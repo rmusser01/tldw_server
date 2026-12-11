@@ -174,7 +174,7 @@ def _make_bundle_zip(datasets=None, manifest_overrides=None, tamper_checksum=Fal
             "user_id": None,
             "datasets": datasets,
             "files": files_meta,
-            "schema_versions": {},
+            "schema_versions": dict.fromkeys(datasets, 1),
             "notes": "test bundle",
             "platform": {"os": "test", "python": "3.12", "sqlite": "3.40"},
         }

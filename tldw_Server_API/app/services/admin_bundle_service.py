@@ -16,7 +16,7 @@ import zipfile
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from pathlib import PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
 from typing import Any, Callable
 
@@ -41,9 +41,10 @@ from tldw_Server_API.app.core.exceptions import (
     BundleSchemaIncompatibleError,
     UnsupportedBackupBackendError,
 )
-from tldw_Server_API.app.core.Utils.path_utils import safe_join
+from tldw_Server_API.app.services import admin_bundle_archive as bundle_archive
 from tldw_Server_API.app.services.admin_data_ops_service import (
     _backup_base_dir,
+    _backup_dir_for_dataset,
     _postgresql_database_config,
     _require_supported_backup_storage,
     _reserve_backup_output,
@@ -168,9 +169,16 @@ def _record_rate_limit(user_id: int, op_type: str) -> None:
     _rate_limit_windows[key] = window
 
 
+def _existing_directory(path: str) -> Path:
+    """Find the target volume without creating a missing database directory."""
+    directory = Path(path).resolve()
+    while not directory.exists() and directory != directory.parent:
+        directory = directory.parent
+    return directory
+
+
 def _check_disk_space(path: str, required_bytes: int) -> None:
-    os.makedirs(path, exist_ok=True)
-    usage = shutil.disk_usage(path)
+    usage = shutil.disk_usage(_existing_directory(path))
     if usage.free < required_bytes:
         raise BundleDiskSpaceError("insufficient_disk_space")
 
@@ -192,40 +200,38 @@ def _check_import_disk_space(
     required_bytes: int,
     datasets: list[str],
     user_id: int | None,
+    member_sizes: dict[str, int] | None = None,
 ) -> None:
-    """Verify free disk space for all import write targets.
-
-    Import writes can touch:
-    - configured backup root (contained staging and safety snapshots),
-    - system temp dir,
-    - upload/temp file directory,
-    - live DB directories for datasets in the manifest.
-    """
-    check_paths: set[str] = {
-        os.path.realpath(tempfile.gettempdir()),
-        os.path.realpath(_backup_base_dir()),
-        os.path.realpath(os.path.dirname(file_path) or _bundle_base_dir()),
+    """Reserve headroom for staging, safety snapshots and restore on each volume."""
+    costs = {
+        os.path.realpath(tempfile.gettempdir()): 0,
+        os.path.realpath(os.path.dirname(file_path) or "."): 0,
+        os.path.realpath(_backup_base_dir()): sum((member_sizes or {}).values()),
     }
+    for ds in set(datasets):
+        owner = None if ds == "authnz" else user_id
+        live, _ = _resolve_dataset_db_path(ds, owner)
+        incoming = (member_sizes or {}).get(ds, 0)
+        snapshot = incoming
+        if ds == "authnz" and str(live).startswith("postgres"):
+            # The PostgreSQL client inspects and restores its own private copy.
+            costs[os.path.realpath(tempfile.gettempdir())] += incoming
+        else:
+            # The rollback journal or WAL can be as large as the existing database.
+            current = sum(os.path.getsize(path) for path in (live, f"{live}-wal") if os.path.isfile(path))
+            snapshot = max(incoming, current)
+            directory = os.path.realpath(os.path.dirname(live) or ".")
+            costs[directory] = costs.get(directory, 0) + incoming + current
+        safety = os.path.realpath(_backup_dir_for_dataset(ds, owner))
+        costs[safety] = costs.get(safety, 0) + snapshot
 
-    for ds in datasets:
-        ds_user_id = None if ds == "authnz" else user_id
-        try:
-            live_db_path, _ = _resolve_dataset_db_path(ds, ds_user_id)
-        except Exception as exc:
-            logger.warning(
-                "Skipping live DB disk-space precheck for dataset {}: {}",
-                ds,
-                exc,
-            )
-            continue
-        # A PostgreSQL DSN is not a local write target or a server-disk check.
-        if ds == "authnz" and str(live_db_path).startswith("postgres"):
-            continue
-        live_dir = os.path.dirname(live_db_path) or "."
-        check_paths.add(os.path.realpath(live_dir))
-
-    for path in sorted(check_paths):
-        _check_disk_space(path, required_bytes)
+    volumes = {path: _existing_directory(path).stat().st_dev for path in costs}
+    totals: dict[int, int] = {}
+    for path, size in costs.items():
+        volume = volumes[path]
+        totals[volume] = totals.get(volume, 0) + size
+    for path in sorted(costs):
+        _check_disk_space(path, max(required_bytes, totals[volumes[path]]))
 
 
 def _get_app_version() -> str | None:
@@ -346,18 +352,9 @@ def _read_manifest_cached(zip_path: str) -> dict[str, Any]:
     return _read_manifest_from_zip(zip_path)
 
 
-def _read_manifest_from_zip(zip_path: str) -> dict[str, Any]:
-    with zipfile.ZipFile(zip_path, "r") as zf:
-        for name in zf.namelist():
-            posix, windows = PurePosixPath(name), PureWindowsPath(name)
-            if posix.is_absolute() or windows.drive or ".." in posix.parts or ".." in windows.parts:
-                raise BundleImportError("path_traversal_detected", error_code="path_traversal_detected")
-        if "manifest.json" not in zf.namelist():
-            raise BundleImportError(
-                "missing_manifest", error_code="missing_manifest"
-            )
-        with zf.open("manifest.json") as mf:
-            return json.loads(mf.read())
+def _read_manifest_from_zip(zip_path: str, *, importing: bool = False) -> dict[str, Any]:
+    with bundle_archive.open_bundle(zip_path, importing=importing) as archive:
+        return bundle_archive.read_manifest(archive)
 
 
 def _prune_expired_bundles(
@@ -496,6 +493,7 @@ def create_bundle(
     estimated = _estimate_total_db_size(effective_datasets, user_id)
     dest_dir = _bundle_base_dir()
     _check_disk_space(dest_dir, estimated * 2)
+    os.makedirs(dest_dir, exist_ok=True)
 
     scope = str(user_id) if user_id is not None else "global"
     if database_scope:
@@ -751,7 +749,10 @@ def _validated_postgresql_archive(
             or metadata.get("hash_algorithm") != "sha256"
         ):
             raise ValueError("invalid_database_artifact")
-        size = int(metadata["size_bytes"])
+        declared = metadata["size_bytes"]
+        if isinstance(declared, (bool, float)):
+            raise ValueError("invalid_database_size")
+        size = int(declared)
         expected_hash = metadata["sha256"]
         if size < 32 or not isinstance(expected_hash, str) or len(expected_hash) != 64:
             raise ValueError("invalid_database_integrity")
@@ -763,25 +764,26 @@ def _validated_postgresql_archive(
         raise BundleImportError(str(exc), error_code="unsupported_backup_backend") from exc
     staging = tempfile.mkdtemp(prefix="tldw_pg_bundle_", dir=staging_parent)
     preserve_staging = False
-    dump_path = os.path.join(staging, filename)
+    dump_path = os.path.join(staging, "database.dump")
     try:
         try:
-            with zipfile.ZipFile(file_path) as archive:
+            with bundle_archive.open_bundle(file_path) as archive:
                 if (
                     sorted(archive.namelist()) != sorted(["manifest.json", filename])
                     or archive.getinfo(filename).file_size != size
                 ):
                     raise ValueError("invalid_database_members")
+                _check_disk_space(staging, size)
                 digest = hashlib.sha256()
                 total = 0
                 with archive.open(filename) as source, open(dump_path, "wb") as target:
                     header = source.read(32)
-                    if not header.startswith(b"PGDMP") or len(header) < 32:
+                    if not header.startswith(b"PGDMP") or len(header) != 32:
                         raise ValueError("invalid_database_dump")
                     target.write(header)
                     digest.update(header)
                     total += len(header)
-                    while chunk := source.read(1024 * 1024):
+                    for chunk in bundle_archive.chunks(source, size - total):
                         if time.monotonic() >= deadline:
                             raise ValueError("archive_validation_timeout")
                         target.write(chunk)
@@ -789,6 +791,8 @@ def _validated_postgresql_archive(
                         digest.update(chunk)
                 if total != size or digest.hexdigest() != expected_hash:
                     raise ValueError("database_integrity_mismatch")
+        except BundleImportError:
+            raise
         except (KeyError, TypeError, ValueError, OSError, zipfile.BadZipFile) as exc:
             raise BundleImportError("invalid_bundle_manifest", error_code="invalid_bundle_manifest") from exc
         status = validate_postgres_backup(dump_path, timeout_seconds=deadline - time.monotonic())
@@ -808,6 +812,54 @@ def _validated_postgresql_archive(
 # ---------------------------------------------------------------------------
 # Import
 # ---------------------------------------------------------------------------
+def _member_sizes(
+    archive: zipfile.ZipFile, files: dict[str, dict[str, Any]], version: int
+) -> dict[str, int]:
+    """Prove exact coverage and allocate each member its own streamed byte limit."""
+    names = set(archive.namelist())
+    if not names.issuperset(files):
+        raise BundleImportError("missing_file_in_bundle", error_code="missing_file_in_bundle")
+    if names != {"manifest.json", *files}:
+        raise BundleImportError("invalid_bundle_manifest", error_code="invalid_bundle_manifest")
+    sizes = {}
+    for name, meta in files.items():
+        size = archive.getinfo(name).file_size
+        declared = meta.get("size_bytes", size if version == 0 else None)
+        if declared not in (size, str(size)) or isinstance(declared, (bool, float)):
+            raise BundleImportError("size_verification_failed", error_code="size_verification_failed")
+        sizes[meta["dataset"]] = size
+    return sizes
+
+
+def _stage_datasets(
+    archive: zipfile.ZipFile, files: dict[str, dict[str, Any]], staging: str, user_id: int | None
+) -> dict[str, str]:
+    """Write only verified dataset identities, never paths supplied by an archive."""
+    verified = {}
+    for name, meta in files.items():
+        ds = meta["dataset"]
+        target, _ = _resolve_dataset_db_path(ds, None if ds == "authnz" else user_id)
+        postgres = ds == "authnz" and str(target).startswith("postgres")
+        expected = b"PGDMP" if postgres else b"SQLite format 3\0"
+        extracted = os.path.join(staging, ds + (".dump" if postgres else ".db"))
+        member = archive.getinfo(name)
+        digest = hashlib.sha256()
+        with archive.open(member) as source, open(extracted, "xb") as output:
+            for block in bundle_archive.chunks(source, member.file_size):
+                output.write(block)
+                digest.update(block)
+        if digest.hexdigest() != meta["sha256"]:
+            raise BundleImportError("checksum_verification_failed", error_code="checksum_verification_failed")
+        with open(extracted, "rb") as source:
+            if source.read(len(expected)) != expected:
+                raise BundleImportError(
+                    f"backup_format_mismatch:{ds}: expected {'PostgreSQL custom dump' if postgres else 'SQLite backup'}; restore requires the same database backend",
+                    error_code="backup_format_mismatch",
+                )
+        verified[ds] = extracted
+    return verified
+
+
 def import_bundle(
     *,
     file_path: str,
@@ -825,12 +877,8 @@ def import_bundle(
     if not os.path.isfile(file_path):
         raise BundleImportError("file_not_found", error_code="file_not_found")
 
-    # Estimate required import space from bundle size.
-    zip_size = os.path.getsize(file_path)
-    required = zip_size * 3
-
     try:
-        manifest = _read_manifest_from_zip(file_path)
+        manifest = _read_manifest_from_zip(file_path, importing=True)
     except BundleImportError:
         raise
     except Exception as exc:
@@ -869,7 +917,7 @@ def import_bundle(
             error_code="unsupported_manifest_version",
         )
 
-    manifest_versions = manifest.get("schema_versions", {})
+    manifest_versions = manifest.get("schema_versions", {} if m_version == 0 else None)
     datasets = manifest.get("datasets")
     files_meta = manifest.get("files")
     try:
@@ -879,6 +927,7 @@ def import_bundle(
             or not isinstance(files_meta, dict)
             or not files_meta
             or not isinstance(manifest_versions, dict)
+            or (manifest.get("app_version") is not None and not isinstance(manifest["app_version"], str))
         ):
             raise ValueError("missing_dataset_coverage")
         datasets = [_validate_backup_dataset(ds) for ds in datasets if isinstance(ds, str)]
@@ -895,10 +944,17 @@ def import_bundle(
                 or not isinstance(meta.get("dataset"), str)
             ):
                 raise ValueError("invalid_file_metadata")
+            bundle_archive.validate_name(filename)
+            if filename.casefold() == "manifest.json" or meta.get("hash_algorithm", "sha256") != "sha256":
+                raise ValueError("invalid_file_metadata")
+            if not isinstance(meta.get("sha256"), str) or len(meta["sha256"]) != 64:
+                raise ValueError("invalid_checksum")
             meta["dataset"] = _validate_backup_dataset(meta["dataset"])
             file_datasets.append(meta["dataset"])
         if sorted(file_datasets) != sorted(datasets):
             raise ValueError("incomplete_dataset_coverage")
+    except BundleImportError:
+        raise
     except ValueError as exc:
         raise BundleImportError("invalid_bundle_manifest", error_code="invalid_bundle_manifest") from exc
     _preflight_backup_storage(datasets, BundleImportError)
@@ -911,14 +967,6 @@ def import_bundle(
             user_id = DatabasePaths.get_single_user_id()
         except Exception as exc:
             raise BundleImportError("user_id_required", error_code="user_id_required") from exc
-
-    # Check disk space across all import write targets.
-    _check_import_disk_space(
-        file_path=file_path,
-        required_bytes=required,
-        datasets=datasets,
-        user_id=user_id,
-    )
 
     warnings: list[str] = []
     validations: list[dict[str, Any]] = []
@@ -936,6 +984,10 @@ def import_bundle(
     for ds in datasets:
         m_ver = manifest_versions.get(ds)
         c_ver = current_versions.get(ds)
+        if (m_version == 1 and c_ver is not None and m_ver is None) or (
+            m_ver is not None and (not isinstance(m_ver, int) or isinstance(m_ver, bool) or m_ver < 0)
+        ):
+            raise BundleImportError("invalid_bundle_manifest", error_code="invalid_bundle_manifest")
         validation: dict[str, Any] = {
             "dataset": ds,
             "manifest_version": m_ver,
@@ -962,64 +1014,22 @@ def import_bundle(
             }
         raise BundleSchemaIncompatibleError(f"schema_incompatible: {', '.join(v['dataset'] for v in incompatible)}")
 
-    # Extract once to staging dir — verify checksums and path safety in
-    # a single pass (avoids the previous double-extraction overhead).
-    os.makedirs(_backup_base_dir(), exist_ok=True)
-    staging_dir = tempfile.mkdtemp(prefix="tldw_bundle_import_", dir=_backup_base_dir())
     safety_snapshots: dict[str, str] = {}
     datasets_restored: list[str] = []
-
+    staging_dir = None
     try:
-        # Extract with path traversal protection
-        with zipfile.ZipFile(file_path, "r") as zf:
-            for member in zf.infolist():
-                target = os.path.realpath(os.path.join(staging_dir, member.filename))
-                if not target.startswith(os.path.realpath(staging_dir) + os.sep) and target != os.path.realpath(
-                    staging_dir
-                ):
-                    raise BundleImportError(
-                        f"path_traversal_detected: {member.filename}",
-                        error_code="path_traversal_detected",
-                    )
-                zf.extract(member, staging_dir)
-
-        # Manifest file names are untrusted independently of ZIP members.
-        validated_files: dict[str, str] = {}
-        for filename, meta in files_meta.items():
-            extracted = safe_join(staging_dir, filename)
-            if extracted is None:
-                raise BundleImportError("path_traversal_detected", error_code="path_traversal_detected")
-            if not os.path.isfile(extracted):
-                raise BundleImportError(
-                    f"missing_file_in_bundle: {filename}",
-                    error_code="missing_file_in_bundle",
-                )
-            actual_size = os.path.getsize(extracted)
-            expected_size = meta.get("size_bytes")
-            if expected_size is not None and actual_size != int(expected_size):
-                raise BundleImportError(
-                    f"size_verification_failed: {filename} (expected {expected_size}, got {actual_size})",
-                    error_code="size_verification_failed",
-                )
-            actual_hash = _compute_sha256(extracted)
-            expected_hash = meta.get("sha256", "")
-            if actual_hash != expected_hash:
-                raise BundleImportError(
-                    f"checksum_verification_failed: {filename}",
-                    error_code="checksum_verification_failed",
-                )
-            ds = meta.get("dataset")
-            target_path, _ = _resolve_dataset_db_path(ds, None if ds == "authnz" else user_id)
-            postgres_target = ds == "authnz" and str(target_path).startswith("postgres")
-            with open(extracted, "rb") as source:
-                header = source.read(16)
-            expected = b"PGDMP" if postgres_target else b"SQLite format 3\0"
-            if not header.startswith(expected):
-                raise BundleImportError(
-                    f"backup_format_mismatch:{ds}: expected {'PostgreSQL custom dump' if postgres_target else 'SQLite backup'}; restore requires the same database backend",
-                    error_code="backup_format_mismatch",
-                )
-            validated_files[filename] = extracted
+        with bundle_archive.open_bundle(file_path) as archive:
+            sizes = _member_sizes(archive, files_meta, m_version)
+            _check_import_disk_space(
+                file_path=file_path,
+                required_bytes=0,
+                datasets=datasets,
+                user_id=user_id,
+                member_sizes=sizes,
+            )
+            os.makedirs(_backup_base_dir(), exist_ok=True)
+            staging_dir = tempfile.mkdtemp(prefix="tldw_bundle_import_", dir=_backup_base_dir())
+            validated_files = _stage_datasets(archive, files_meta, staging_dir, user_id)
 
         if dry_run:
             return {
@@ -1034,9 +1044,7 @@ def import_bundle(
         for ds in datasets:
             ds_user_id = None if ds == "authnz" else user_id
 
-            # Create safety snapshot before overwriting — if this fails we
-            # must NOT overwrite the live DB because rollback would be
-            # impossible.  Skip the dataset with a warning instead.
+            # All targets must be recoverable before the first live write.
             try:
                 safety = create_backup_snapshot(
                     dataset=ds,
@@ -1046,27 +1054,19 @@ def import_bundle(
                 )
                 safety_snapshots[ds] = safety.filename
             except Exception as exc:
-                logger.warning("Safety snapshot failed for {}: {}", ds, exc)
-                warnings.append(f"Skipped restoring '{ds}': safety snapshot failed ({exc})")
-                continue
+                logger.warning("Safety snapshot failed for {}", ds)
+                raise BundleImportError(
+                    f"safety_snapshot_failed:{ds}", error_code="safety_snapshot_failed"
+                ) from exc
 
-            # Find the matching file in the bundle
-            ds_filename = None
-            for filename, meta in files_meta.items():
-                if meta.get("dataset") == ds:
-                    ds_filename = filename
-                    break
-
-            if ds_filename is None:
-                warnings.append(f"No file found in bundle for dataset '{ds}'")
-                continue
-
+        for ds in datasets:
+            ds_user_id = None if ds == "authnz" else user_id
             # Resolve live DB path and copy
             try:
                 restore_backup_file(
                     dataset=ds,
                     user_id=ds_user_id,
-                    backup_path=validated_files[ds_filename],
+                    backup_path=validated_files[ds],
                 )
                 datasets_restored.append(ds)
             except Exception as exc:
@@ -1113,7 +1113,8 @@ def import_bundle(
             "rollback_failures": [],
         }
     finally:
-        shutil.rmtree(staging_dir, ignore_errors=True)
+        if staging_dir is not None:
+            shutil.rmtree(staging_dir, ignore_errors=True)
 
 
 async def import_bundle_async(
