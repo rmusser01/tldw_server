@@ -1,6 +1,7 @@
 """Reconcile paused native APS timers against owner-scoped durable schedule stores."""
 
 import asyncio
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,6 +12,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import WorkflowsSchedulerDB
 from tldw_Server_API.app.services import _scheduler_common
 from tldw_Server_API.app.services.reminders_scheduler import _RemindersScheduler
 from tldw_Server_API.app.services.workflows_scheduler import _WFRecurringScheduler
@@ -54,13 +56,115 @@ async def paused_timers(scheduler):
         scheduler._aps.shutdown(wait=False)
 
 
-def seed_workflow(store, sid, owner, *, acp=False):
+def seed_workflow(store, sid, owner, *, acp=False, enabled=True):
     store.create_schedule(
         id=sid, tenant_id="team", user_id=str(owner), workflow_id=None, name=sid,
         cron="5 * * * *", timezone="UTC", inputs={},
         acp_config_json='{"prompt":"fixture"}' if acp else None,
+        enabled=enabled,
     )
     return sid
+
+
+@pytest.mark.parametrize("override", ["path", "url"])
+async def test_shared_sqlite_store_is_opened_once_and_paged_once_per_scan(
+    private_stores, monkeypatch, tmp_path, override,
+):
+    shared_path = tmp_path / "scheduler.sqlite"
+    if override == "path":
+        monkeypatch.setenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", str(shared_path))
+    else:
+        monkeypatch.setenv("WORKFLOWS_SCHEDULER_DATABASE_URL", f"sqlite://{shared_path}")
+    for owner in (11, 22, 33):
+        (private_stores / str(owner)).mkdir()
+
+    opens = []
+    pages = []
+    ensure_schema = WorkflowsSchedulerDB._ensure_schema
+    list_all = WorkflowsSchedulerDB.list_all_schedules
+
+    def count_open(db):
+        opens.append(db)
+        return ensure_schema(db)
+
+    def count_page(db, **kwargs):
+        pages.append((db, kwargs["limit"], kwargs["offset"]))
+        return list_all(db, **kwargs)
+
+    monkeypatch.setattr(WorkflowsSchedulerDB, "_ensure_schema", count_open)
+    monkeypatch.setattr(WorkflowsSchedulerDB, "list_all_schedules", count_page)
+    scheduler = _WFRecurringScheduler()
+    store = scheduler._db
+    seed_workflow(store, "wf", 22)
+    seed_workflow(store, "acp", 33, acp=True)
+    for row in range(999):
+        seed_workflow(store, f"disabled-{row}", 11, enabled=False)
+
+    async with paused_timers(scheduler):
+        for scan in (scheduler._load_all, scheduler._rescan_once):
+            pages.clear()
+            await scan()
+            assert pages == [(store, 1000, 0), (store, 1000, 1000)]  # nosec B101
+            assert {job.args for job in scheduler._aps.get_jobs()} == {("wf", 22), ("acp", 33)}  # nosec B101
+            assert opens == [store]  # nosec B101
+
+
+async def test_workflow_read_does_not_block_async_work_or_overwrite_an_edit(private_stores, monkeypatch):
+    scheduler = _WFRecurringScheduler()
+    first, second = (scheduler._get_db(uid) for uid in (11, 22))
+    seed_workflow(first, "first", 11)
+    seed_workflow(second, "second", 22, acp=True)
+    entered = threading.Event()
+    release = threading.Event()
+    list_all = second.list_all_schedules
+
+    def delay_after_read(**kwargs):
+        snapshot = list_all(**kwargs)
+        entered.set()
+        return snapshot if release.wait(1) else []
+
+    async def disable_while_read_waits():
+        while not entered.is_set():
+            await asyncio.sleep(0)
+        try:
+            assert scheduler._aps.get_job("second") is not None  # nosec B101
+            assert scheduler.update("second", {"enabled": False})  # nosec B101
+        finally:
+            release.set()
+
+    async with paused_timers(scheduler):
+        await scheduler._load_all()
+        monkeypatch.setattr(second, "list_all_schedules", delay_after_read)
+        update = asyncio.create_task(disable_while_read_waits())
+        try:
+            await scheduler._rescan_once()
+            await asyncio.wait_for(update, timeout=2)
+        finally:
+            release.set()
+        assert {job.args for job in scheduler._aps.get_jobs()} == {("first", 11)}  # nosec B101
+        assert not second.get_schedule("second").enabled  # nosec B101
+
+
+async def test_unreadable_shared_sqlite_store_retains_timer_after_owner_directory_disappears(
+    private_stores, monkeypatch, tmp_path,
+):
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", str(tmp_path / "shared.sqlite"))
+    removed = private_stores / "7"
+    removed.mkdir()
+    scheduler = _WFRecurringScheduler()
+    store = scheduler._db
+    seed_workflow(store, "shared", 22)
+
+    async with paused_timers(scheduler):
+        await scheduler._load_all()
+        original = scheduler._aps.get_job("shared")
+        assert original.args == ("shared", 22)  # nosec B101
+        removed.rmdir()
+        _scheduler_common.reset_enumeration_cache()
+        with monkeypatch.context() as failing:
+            failing.setattr(store, "list_all_schedules", outage)
+            await scheduler._rescan_once()
+        assert scheduler._aps.get_job("shared") is original  # nosec B101
 
 
 @pytest.mark.parametrize("service", ["workflow", "reminder"])

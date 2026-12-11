@@ -704,6 +704,12 @@ class DatabasePaths:
         return workflows_dir / DatabasePaths.WORKFLOWS_SCHEDULER_DB_NAME
 
     @staticmethod
+    def resolve_workflows_scheduler_db_path(user_id: Optional[UserId]) -> Path:
+        """Resolve the scheduler database path without creating directories."""
+        user_dir = DatabasePaths.resolve_user_base_directory(user_id)
+        return user_dir / DatabasePaths.WORKFLOWS_SUBDIR / DatabasePaths.WORKFLOWS_SCHEDULER_DB_NAME
+
+    @staticmethod
     def get_research_sessions_db_path(user_id: Optional[UserId]) -> Path:
         """Get the path to the user's research sessions database."""
         user_dir = DatabasePaths.get_user_base_directory(user_id)
