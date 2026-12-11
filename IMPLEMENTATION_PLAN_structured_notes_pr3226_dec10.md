@@ -1,7 +1,7 @@
 # Structured Notes PR3226 current-dev integration (2026-12-10)
 
 Published source: `393c64159c5683889e5d2f29486aa8221269620f`.
-Pinned integration base: `dce61a70cb02e924e82a4f9e823bc7f50cf1cdeb`.
+Pinned integration base: `084196722f03eb35cbd8069ee6c57a39305fd2a2` (original Dec10 base dce61a70 retained in dated receipts).
 Tracking: TASK-16326 (published TASK-13598), with the feature identity map in Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md.
 Safety ref: `codex/structured-notes-pr3226-pre-dec10`.
 Read-only assessment: `/private/tmp/structured-notes-pr-resume-2026-12-10/s-assessment.md`.
@@ -20,7 +20,7 @@ Reason: preserve approved source, nullable opaque language, native undo, complet
 ## Stage 2: Rebase and direct current-owner port
 
 **Goal**: Continue the existing draft PR on pinned dev while preserving all current owners.
-**Success Criteria**: All feature hunks and 76 upstream-overlap paths reviewed; source and language travel through current ChaChaContext/storage/migration owners, Sync_Contracts home modules, domain API methods and canonical save/navigation/Knowledge owners. Current Rich bridge, Inspector/Tasks, transaction/savepoint and CI partitions retained. Proposed schema allocations SQLite90/PG96 are rechecked at implementation. Old feature SQLite79/PG83 lineage is inspected before migration; an unsupported divergent SQLite79/PG83 lineage is refused through the existing admitted normal connection before logical schema/data migration, legacy repair, bootstrap, seeding or index changes, with an actionable notice. Existing connection/journal/permission handling is allowed and disclosed. Verify unchanged logical catalog/rows/exact source; byte hashes only where stable. No new read-only authority owner, speculative conversion or broadened admission.
+**Success Criteria**: All feature hunks and 76 upstream-overlap paths reviewed; source and language travel through current ChaChaContext/storage/migration owners, Sync_Contracts home modules, domain API methods and canonical save/navigation/Knowledge owners. Current Rich bridge, Inspector/Tasks, transaction/savepoint and CI partitions retained. Final language installations SQLite93/PG99 follow preserved native90-92/96-98 allocations. Old feature SQLite79/PG83 lineage is inspected before migration; an unsupported divergent SQLite79/PG83 lineage is refused through the existing admitted normal connection before logical schema/data migration, legacy repair, bootstrap, seeding or index changes, with an actionable notice. Existing connection/journal/permission handling is allowed and disclosed. Verify unchanged logical catalog/rows/exact source; byte hashes only where stable. No new read-only authority owner, speculative conversion or broadened admission.
 **Tests**: Prepare targeted regression controls for new integration consequences. Do not run environments, tests, static checks, builds, typechecks or hosts until Root grants the heavy slot.
 **Status**: In Progress.
 
@@ -36,7 +36,7 @@ Reason: preserve approved source, nullable opaque language, native undo, complet
 **Goal**: Make the exact dev-to-candidate integration reviewable on the existing draft PR.
 **Success Criteria**: Source/evidence freeze recorded; independent requesting-code-review completed; confirmed findings resolved with targeted evidence; task and final notes truthful. Root controls any later expected-head lease publication. No merge or auto-merge.
 **Tests**: Review actual current owners and all overlap resolutions; reverify only findings or new changes that justify checks.
-**Status**: Not Started.
+**Status**: In Progress; Root-directed exact final review/publication remains.
 
 ## 2026-12-10 bounded verification follow-up
 
@@ -57,3 +57,7 @@ Receipt012 returned13 helper-call failures and10passes. The published helper acc
 ## 2026-12-11 same-owner review corrections
 
 Receipts015 and013 passed13 and24 cases respectively; preserve012's earlier10passes and13 fixture REDs separately. Before the latest-dev migration integration, add focused RED/GREEN controls for legacy JSON row typing, organized PATCH and retained Knowledge restore product-version races, and both PATCH branches repairing historical empty-content/overlong-title rows. Guard portable marker inspection by dict type while retaining strict declared-portable preflight; pass captured expected_version to the existing compound product guard; merge PATCH updates into the current row before strict complete-snapshot validation. ADR required: no new ADR; these restore current import compatibility and implement existing optimistic/source authority boundaries. No new conversion or storage policy.
+
+## Final current-owner qualification, 2026-12-11
+
+Feature installs now follow native workspace scope/tools/pins: SQLite92→93 and PostgreSQL98→99. Keep exact published79/83 refusal and native79/83 positives; add genuine direct native92/98 predecessors with explicit absent language/native quota pre-shapes and retained new native fields. Rebind actual modules in a fresh private runtime root, verify tracked SQLite lineage/migration pins, focused protocol/ACK/review regressions and selected current pins/Trash/operation controls, then official required disposable PostgreSQL. Prior90/96 receipts remain historical. Root owns canonical OpenAPI/CI and privately prepared frontend follow-up staging; no backend API/schema change is planned beyond this frozen integration. ADR required: no new policy ADR; feature287-291 and current native authority apply.

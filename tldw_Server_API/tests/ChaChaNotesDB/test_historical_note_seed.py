@@ -128,17 +128,22 @@ def test_published_structured79_catalog_refuses_before_logical_repair(tmp_path: 
         assert connection.execute("SELECT content,content_language FROM notes WHERE id=?", ("legacy-source",)).fetchone() == (source, "future/mode")
 
 
-def test_native79_seed_has_real_pre_language_shape_and_upgrades(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    path = tmp_path / "native79.db"
+@pytest.mark.parametrize("native_version", [79, 92])
+def test_native_pre_language_seed_has_real_shape_and_upgrades(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native_version: int) -> None:
+    path = tmp_path / f"native{native_version}.db"
     source = "\ufeffHistoricNeedle source: <>&\r\n"
     with monkeypatch.context() as patch:
-        patch.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", 79)
+        patch.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", native_version)
         legacy = CharactersRAGDB(path, client_id="owner")
         try:
             connection = legacy.get_connection()
-            assert legacy._get_db_version(connection) == 79
+            assert legacy._get_db_version(connection) == native_version
             assert "content_language" not in {row[1] for row in connection.execute("PRAGMA table_info(notes)")}
             assert "quota_owner_json" in {row[1] for row in connection.execute("PRAGMA table_info(native_chat_quota_intents)")}
+            if native_version == 92:
+                assert "pinned_at" in {row[1] for row in connection.execute("PRAGMA table_info(notes)")}
+                assert "scope_epoch" in {row[1] for row in connection.execute("PRAGMA table_info(conversations)")}
+                assert "tool_policy_binding_revision" in {row[1] for row in connection.execute("PRAGMA table_info(workspaces)")}
             seed_pre_language_note(legacy, "Native", source, note_id="native-source")
         finally:
             legacy.close_all_connections()

@@ -207,7 +207,7 @@ def test_postgres_storage_uses_same_language_contract(pg_db):
     test_exact_title_is_preserved_on_create_and_update(pg_db)
 
 
-@pytest.mark.parametrize("native_version", [83, 95])
+@pytest.mark.parametrize("native_version", [83, 98])
 def test_postgres_real_absent_column_upgrade(pg_database_config, tmp_path, monkeypatch, native_version):
     from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
     from tldw_Server_API.tests.ChaChaNotesDB.historical_note_seed import seed_pre_language_note

@@ -1,5 +1,5 @@
 {
-  "status": "Integration in progress; not a completed review or verification claim",
+  "status": "Pinned084 integrated; targeted SQLite/API/protocol/native-owner51 and real PG03010+0311 qualified; Root final range review/publication pending",
   "publishedHead": "393c64159c5683889e5d2f29486aa8221269620f",
   "oldBase": "2a8ffa78a839a53171a27bc1c5f3ce811bb892b3",
   "pinnedDev": "dce61a70cb02e924e82a4f9e823bc7f50cf1cdeb",
@@ -6240,5 +6240,41 @@
         "final": 291
       }
     }
+  },
+  "currentIntegrationBase": "084196722f03eb35cbd8069ee6c57a39305fd2a2",
+  "latestOwnerIntegration": {
+    "overlapFiles": 11,
+    "conflictFiles": 6,
+    "featureSQLiteInstall": "92\u219293",
+    "featurePostgresInstall": "98\u219299",
+    "nativeMigrationFunctionsPreserved": 6,
+    "qualification": "Recorded51 bounded SQLite/API/protocol/native-owner cases; real PG03010passes/1startup error plus031 corrected1pass; exact final review pending"
+  },
+  "finalEvidence": {
+    "backendLatest": [
+      9,
+      9,
+      24,
+      9
+    ],
+    "postgres030": {
+      "passed": 10,
+      "setupErrors": 1,
+      "skipped": 0
+    },
+    "postgres031": {
+      "passed": 1,
+      "skipped": 0
+    },
+    "frontendSeparateBatches": [
+      185,
+      76
+    ],
+    "liveBrowser": {
+      "passed": 2,
+      "skipped": 0,
+      "flaky": 0
+    },
+    "finalReviewedCodeTree": "b5d5fec371a3a9bcd2735141dfef002b5ca3c4ba"
   }
 }

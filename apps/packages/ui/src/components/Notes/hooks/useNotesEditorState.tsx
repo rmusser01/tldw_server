@@ -163,6 +163,22 @@ type NotesWriteResponse = KnowledgeNoteHead & {
 const noteResourcePath = (id: string | number) =>
   `/api/v1/notes/${encodeURIComponent(String(id))}` as const
 
+const isCompleteRestoreAcknowledgement = (
+  note: NotesWriteResponse | null,
+  noteId: string | number | null | undefined,
+  expectedVersion: number | null,
+  expectedProvenanceVersion: unknown
+): boolean => {
+  const version = toNoteVersion(note)
+  const provenanceVersion = note?.knowledge_provenance_version
+  return noteId != null && typeof note?.content === 'string' &&
+    isCompleteNoteSourceAcknowledgement(note, note.content, noteId) &&
+    version != null && expectedVersion != null && version > expectedVersion &&
+    note.knowledge_provenance_state === 'active' &&
+    typeof provenanceVersion === 'number' && Number.isSafeInteger(provenanceVersion) &&
+    typeof expectedProvenanceVersion === 'number' && provenanceVersion > expectedProvenanceVersion
+}
+
 const toNoteTitle = (note: unknown): string | null => {
   const value = note && typeof note === 'object' ? (note as { title?: unknown }).title : null
   return typeof value === 'string' ? value : null
@@ -2254,10 +2270,11 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
         // re-arms autosave, and saving in parallel would race it into a 409.
         return false
       }
-      const onlinePending = pendingWriteRef.current
+      const pending = pendingWriteRef.current
+      const onlinePending = pending?.authority === authorityEpochRef.current &&
+        pending.selection === noteSelectionEpochRef.current ? pending : null
       if (isOnline && !browserReportsOffline() && queuedDraft?.pendingWrite &&
-          !(onlinePending?.authority === authorityEpochRef.current && onlinePending.selection === noteSelectionEpochRef.current &&
-            onlinePending.request.headers?.['Idempotency-Key'] === queuedDraft.pendingWrite.key)) {
+          onlinePending?.request.headers?.['Idempotency-Key'] !== queuedDraft.pendingWrite.key) {
         // After remount the durable queue still owns the unresolved operation.
         // Settle it before a manual save or autosave may issue a fresh write.
         const epoch = authorityEpochRef.current
@@ -2277,19 +2294,20 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       let requestNoteEpoch = noteSelectionEpochRef.current
       const capturedConfig = connectionConfig ? { ...connectionConfig } : null
       const capability = callerCapabilitiesRef.current
-      const pendingRestore = pendingWriteRef.current
-      const restoreProvenance = requestedRestoreProvenance || Boolean(noteId != null &&
-        pendingRestore?.authority === requestEpoch && pendingRestore.selection === requestNoteEpoch &&
-        pendingRestore.request.path === `${noteResourcePath(noteId)}/provenance/restore`)
+      const pendingRestore = noteId != null &&
+        onlinePending?.request.path === `${noteResourcePath(noteId)}/provenance/restore`
+      // A retained write already owns this selection. Finish its receipt first.
+      const restoreProvenance = onlinePending ? pendingRestore : requestedRestoreProvenance
       const isCurrent = () => saveEpochRef.current === saveEpoch && authorityEpochRef.current === requestEpoch &&
         authorityScopeRef.current === requestAuthorityScope && noteSelectionEpochRef.current === requestNoteEpoch
-      if (!restoreProvenance && noteId == null && snapshot.contentLanguage == null && !isDirtyRef.current && !snapshot.content.trim() && !snapshot.title.trim()) {
+      if (!onlinePending && !restoreProvenance && noteId == null && snapshot.contentLanguage == null &&
+          !isDirtyRef.current && !snapshot.content.trim() && !snapshot.title.trim()) {
         if (showSuccessMessage) {
           message.warning('Nothing to save');
         }
         return false
       }
-      if (!snapshot.content.length) {
+      if (!onlinePending && !queuedDraft?.pendingWrite && !restoreProvenance && !snapshot.content.length) {
         const kept = persistOfflineDraft({ syncState: 'error', lastError: 'Empty content cannot be saved to this server.' })
         setSaveIndicator('error')
         setSaveRecoveryNotice({ kind: 'error', message: kept
@@ -2333,6 +2351,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
         return true
       }
       if (
+        !onlinePending &&
         trigger !== 'keep-mine' &&
         noteId != null &&
         baseVersion != null &&
@@ -2438,9 +2457,13 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
           }
           const response = await bgRequest<NotesWriteResponse>({ ...init, ...ownedRequest, headers: { ...init.headers, ...ownedRequest.headers } })
           const submitted = init.body as Record<string, unknown> | undefined
-          if (submitted && typeof submitted.content === 'string' &&
+          const restoresHistory = noteId != null && init.path === `${noteResourcePath(noteId)}/provenance/restore`
+          const incompleteAck = restoresHistory
+            ? !isCompleteRestoreAcknowledgement(response, noteId, Number(init.headers?.['expected-version']), submitted?.expected_provenance_version)
+            : submitted && typeof submitted.content === 'string' &&
               (!isCompleteNoteSourceAcknowledgement(response, submitted.content, noteId) ||
-                (Object.hasOwn(submitted, 'content_language') && response.content_language !== submitted.content_language))) {
+                (Object.hasOwn(submitted, 'content_language') && response.content_language !== submitted.content_language))
+          if (incompleteAck) {
             throw Object.assign(new Error('Incomplete source acknowledgement; draft kept locally.'), {code: 'NOTES_ACK_INCOMPLETE'})
           }
           onResponse?.(response, init.body)
@@ -2450,14 +2473,25 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
         const omitUntouchedDefault =
           selectedId == null && implicitDefaultLanguage && contentLanguage === null;
         const portableLanguage = contentLanguage !== undefined && !omitUntouchedDefault;
-        if (portableLanguage) {
+        const sendsLanguage = onlinePending
+          ? Object.hasOwn(onlinePending.request.body ?? {}, 'content_language')
+          : !restoreProvenance && portableLanguage
+        if (sendsLanguage) {
           const support = await request({ path: '/api/v1/notes/capabilities', method: 'GET' })
           if (!decodeNotesLanguageCapability(support).available) throw new Error('Portable language is unavailable; draft kept locally.')
         }
         const monitoringContext = { isCurrent, ownerId: user.id, request: ownedRequest, capability }
         const draftKey = offlineDraftKeyFor(noteId, newDraftKeyRef.current)
-        const acknowledgeOfflineDraft = (savedNoteId: string | number, version: number | null, head: KnowledgeNoteHead, acknowledgedLanguage?: string | null) => {
-          if (!hasNewerEdits()) {
+        const acknowledgeOfflineDraft = (
+          savedNoteId: string | number,
+          version: number | null,
+          head: KnowledgeNoteHead,
+          {
+            acknowledgedLanguage,
+            keepDraft = hasNewerEdits(),
+          }: { acknowledgedLanguage?: string | null; keepDraft?: boolean } = {}
+        ) => {
+          if (!keepDraft) {
             if (!removeOfflineDraftByKey(draftKey)) throw new Error("Local recovery cleanup failed; draft kept.")
             pendingWriteRef.current = null
             return
@@ -2493,10 +2527,29 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
             headers: { 'Content-Type': 'application/json', 'expected-version': String(baseVersion) },
             body: { expected_provenance_version: snapshot.originalMetadata.knowledge_provenance_version, expected_provenance_hash: snapshot.originalMetadata.knowledge_provenance_hash },
           })
-          assignSelectedVersion(Math.max(selectedVersionRef.current || 0, toNoteVersion(restored) || 0))
-          setOriginalMetadata(current => ({ ...current, ...knowledgeNoteHead(restored) }))
-          acknowledgeOfflineDraft(noteId, toNoteVersion(restored), knowledgeNoteHead(restored))
-          dispatchSave({ type: 'save-succeeded', hasNewerEdits: isDirtyRef.current || hasNewerEdits() })
+          const restoredVersion = toNoteVersion(restored)
+          const restoredHead = knowledgeNoteHead(restored)
+          // The operation restores history while the editor retains any unsaved text.
+          const latestDraft = editRevisionRef.current
+          const restoredContent = restored.content ?? ''
+          const restoredLinks = extractBacklink(restored)
+          const restoredSource = restored.content_language == null || restored.content_language === 'markdown'
+            ? stripKnowledgeNoteProvenance(restoredContent)
+            : restoredContent
+          const queuedEdits = queuedDraft && (
+            latestDraft.title !== (restored.title ?? '') ||
+            latestDraft.content !== restoredSource ||
+            latestDraft.contentLanguage !== restored.content_language ||
+            JSON.stringify(latestDraft.editorKeywords) !== JSON.stringify(extractKeywords(restored)) ||
+            latestDraft.backlinkConversationId !== restoredLinks.conversation_id ||
+            latestDraft.backlinkMessageId !== restoredLinks.message_id
+          )
+          const keepDraft = Boolean(queuedEdits) || isDirtyRef.current || hasNewerEdits()
+          acknowledgeOfflineDraft(noteId, restoredVersion, restoredHead, { keepDraft })
+          assignSelectedVersion(Math.max(selectedVersionRef.current || 0, restoredVersion || 0))
+          setOriginalMetadata(current => ({ ...current, ...restoredHead }))
+          setDirtyFlag(keepDraft)
+          dispatchSave({ type: 'save-succeeded', hasNewerEdits: keepDraft })
           settled = true
           result = true
           if (showSuccessMessage) message.success(t('option:notesSearch.sourceHistoryRestored', { defaultValue: 'Retained source history restored. Your edits are still in the editor.' }))
@@ -2535,7 +2588,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
           const createdVersion = toNoteVersion(created)
           const createdLastSaved = toNoteLastModified(created)
           if (created?.id != null) {
-            acknowledgeOfflineDraft(created.id, createdVersion, knowledgeNoteHead(created), created.content_language)
+            acknowledgeOfflineDraft(created.id, createdVersion, knowledgeNoteHead(created), { acknowledgedLanguage: created.content_language })
             savedTitleRef.current = { noteId: String(created.id), title: toNoteTitle(created) ?? snapshot.title }
             selectedIdRef.current = created.id
             setSelectedId(created.id)
@@ -2740,7 +2793,8 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       const authorityChanged = () => !requestScope || authorityEpochRef.current !== requestEpoch || authorityScopeRef.current !== requestScope
       const cancelledResult: OfflineDraftSyncResult = { status: 'error', key: draft.key, message: 'Account changed during draft sync.' }
       if (authorityChanged()) return cancelledResult
-      if (!draft.content.length) return { status: 'error', key: draft.key, message: 'Draft kept locally; empty content cannot be saved to this server' }
+      if (!draft.content.length && !draft.pendingWrite)
+        return { status: 'error', key: draft.key, message: 'Draft kept locally; empty content cannot be saved to this server' }
       if (!capturedConfig) return cancelledResult
       const metadata: Record<string, any> = {
         ...(draft.metadata || {}),
@@ -2789,18 +2843,12 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
         }
         const requestScopeOptions = { servicePromptConfig, abortSignal: controller.signal }
         const ownerHeader = { 'X-TLDW-Expected-User-ID': String(user.id) }
-        if (portableLanguage) {
+        let pending = draft.pendingWrite
+        const sendsLanguage = pending ? Object.hasOwn(pending.body, 'content_language') : portableLanguage
+        if (sendsLanguage) {
           const support = await bgRequest({ ...requestScopeOptions, headers: ownerHeader, path: '/api/v1/notes/capabilities', method: 'GET' })
           if (authorityChanged() || !decodeNotesLanguageCapability(support).available) return { status: 'error', key: draft.key, message: 'Portable language is unavailable; draft kept locally.' }
         }
-        const acknowledge = (reply: Record<string, unknown> | null) => {
-          if (
-            !isCompleteNoteSourceAcknowledgement(reply, String(pending!.body.content ?? draft.content), draft.noteId) ||
-            (Object.hasOwn(pending!.body, 'content_language') && reply?.content_language !== pending!.body.content_language)
-          )
-            throw new Error('Incomplete language acknowledgement; draft kept locally.');
-        };
-        let pending = draft.pendingWrite
         if (!pending) {
           let expectedVersion: number | null = null
           let previousTitle: string | null = null
@@ -2834,7 +2882,13 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
           },
           body: pending.body,
         })
-        acknowledge(saved)
+        // Restore carries only provenance preconditions. Its response is the
+        // canonical parent, which may differ from newer local text.
+        const incompleteAck = pending.operation === 'restore'
+          ? !isCompleteRestoreAcknowledgement(saved, draft.noteId, pending.expectedVersion, pending.body.expected_provenance_version)
+          : !isCompleteNoteSourceAcknowledgement(saved, String(pending.body.content), draft.noteId) ||
+            (Object.hasOwn(pending.body, 'content_language') && saved.content_language !== pending.body.content_language)
+        if (incompleteAck) throw new Error('Incomplete source acknowledgement; draft kept locally.')
         // Acknowledged queued renames belong to their captured owner, even after navigation.
         if (draft.noteId && pending.operation !== 'restore') announceSavedTitle(
           draft.noteId, pending.previousTitle ?? null,
@@ -2881,7 +2935,10 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     // The editor's own save in flight already carries the open note's draft.
     const editorDraftKey = savingInFlightRef.current ? offlineDraftKeyFor(selectedIdRef.current, newDraftKeyRef.current) : null
     const queuedEntries = Object.values(offlineDraftQueueRef.current)
-      .filter((entry) => entry.syncState !== 'conflict' && entry.syncState !== 'error' && entry.content.length > 0 && entry.key !== editorDraftKey && (onlyKey == null || entry.key === onlyKey))
+      .filter((entry) => entry.syncState !== 'conflict' &&
+        (entry.syncState !== 'error' || entry.pendingWrite) &&
+        (entry.content.length > 0 || entry.pendingWrite) &&
+        entry.key !== editorDraftKey && (onlyKey == null || entry.key === onlyKey))
       .sort((a, b) => new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime())
     if (queuedEntries.length === 0) return
 
@@ -2916,7 +2973,8 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
           const submitted = syncResult.submittedBody
           const ownsEditor = editorStillSelected() && syncResult.key === selectedDraftKey
           const latest = editRevisionRef.current
-          const adoptCreatedMode = ownsEditor && editorNoteId == null && latestEntry.implicitDefaultLanguage &&
+          const createdWithImplicitMode = latestEntry.noteId == null && latestEntry.implicitDefaultLanguage
+          const adoptCreatedMode = ownsEditor && editorNoteId == null && createdWithImplicitMode &&
             latest.implicitDefaultLanguage && latest.contentLanguage === null
           const acknowledgedLanguage = adoptCreatedMode ? syncResult.contentLanguage : latest.contentLanguage
           const differs = (value: { title: string; content: string; keywords: string[]; content_language?: string | null }) => submitted && (
@@ -2928,9 +2986,13 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
             JSON.stringify(value.keywords) !== JSON.stringify(submitted.keywords || []))
           const current = offlineDraftQueueRef.current
           const queued = current[syncResult.key]
+          const queuedWithAcknowledgedMode = queued && createdWithImplicitMode &&
+            queued.implicitDefaultLanguage && queued.content_language === null
+            ? { ...queued, content_language: syncResult.contentLanguage }
+            : queued
           const newest = ownsEditor && latest.revision !== editorEditRevision
             ? { ...buildCurrentOfflineDraft(), content_language: acknowledgedLanguage }
-            : queued
+            : queuedWithAcknowledgedMode
           const next = { ...current }
           delete next[syncResult.key]
           if (newest && differs(newest)) {
@@ -3395,7 +3457,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     if (!isDirtyRef.current && !savingInFlightRef.current && !interruptedSaveRef.current) return
     if (discardedRevisionRef.current === editRevisionRef.current.revision) return
     const snapshot = editRevisionRef.current
-    if (!snapshot.title.trim() && !snapshot.content.trim()) return
+    if (!snapshot.title.trim() && !snapshot.content.trim() && snapshot.contentLanguage == null) return
     persistOfflineDraft({
       syncState: saveStateRef.current.status === 'conflict' ? 'conflict' : 'queued',
       lastError: null
@@ -3578,7 +3640,10 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
         syncState: existing?.syncState === 'conflict' ? 'conflict' : keepError ? 'error' : 'queued',
         lastError: existing?.lastError ?? null,
       });
-      if (persisted && existing?.syncState === 'error' && !keepError) void syncOfflineDraftQueueRef.current();
+      // An unresolved write belongs to the normal save handoff or a queue
+      // wakeup. Starting a second retry here races the editor's autosave timer.
+      if (persisted && existing?.syncState === 'error' && !keepError && !existing.pendingWrite)
+        void syncOfflineDraftQueueRef.current()
     }, 250)
     return () => {
       window.clearTimeout(timeoutId)

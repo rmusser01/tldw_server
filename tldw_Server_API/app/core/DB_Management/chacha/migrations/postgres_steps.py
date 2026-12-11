@@ -2524,7 +2524,7 @@ def _migrate_from_v98_to_v99_postgres(ctx, conn: Any) -> None:
     """Add source language while preserving the existing tenant and native schemas."""
     ctx.backend.execute("ALTER TABLE notes ADD COLUMN IF NOT EXISTS content_language TEXT", connection=conn)
     postgres_schema._set_schema_version_postgres(ctx, conn, 99)
-    if postgres_schema._get_schema_version_postgres(ctx, conn) != 96:
+    if postgres_schema._get_schema_version_postgres(ctx, conn) != 99:
         raise SchemaError("Structured Notes language migration failed version verification.")  # noqa: TRY003
 
 

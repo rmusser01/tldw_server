@@ -69,6 +69,7 @@ import {
 } from '../hooks/useNotesEditorState'
 import { createNotesGraphAuthorityScope } from '../hooks/useNotesGraphAuthorityScope'
 import { useConnectionStore } from '@/store/connection'
+import { NOTES_OFFLINE_DRAFT_QUEUE_STORAGE_KEY, readOfflineDraftQueue } from '../notes-manager-utils'
 
 const note = (id = 'one', overrides = {}): KnowledgeNoteHead & {
   id: string
@@ -84,6 +85,22 @@ const note = (id = 'one', overrides = {}): KnowledgeNoteHead & {
   last_modified: '2026-09-15T12:00:00Z',
   ...overrides
 })
+const acknowledgeWrite = (
+  request: Pick<BgRequestInit, 'body'>,
+  id: string,
+  overrides: Record<string, unknown> = {}
+) => {
+  const body = request.body as Record<string, unknown> | undefined
+  if (typeof body?.content !== 'string') {
+    throw new Error('A successful note write fixture requires submitted content')
+  }
+  return note(id, {
+    ...(typeof body.title === 'string' ? { title: body.title } : {}),
+    ...overrides,
+    content: body.content,
+    ...(Object.hasOwn(body, 'content_language') ? { content_language: body.content_language } : {})
+  })
+}
 const caps = (allowed = true) => ({
   user_id: mocks.userId,
   can_read_scheduled_tasks: false,
@@ -188,12 +205,15 @@ describe('Notes saved-state hydration and optional monitoring', () => {
       is_active: true
     }))
     mocks.discovery.mockImplementation(async () => caps())
-    mocks.request.mockImplementation(async ({ path, method = 'GET' }) => {
+    mocks.request.mockImplementation(async request => {
+      const { path, method = 'GET' } = request
       if (path.startsWith('/api/v1/monitoring/alerts?'))
         return { items: [alert()] }
-      if (path === '/api/v1/notes/' && method === 'POST') return note('created')
-      if (/^\/api\/v1\/notes\/[^/?]+$/.test(path))
-        return note(path.split('/').at(-1))
+      if (path === '/api/v1/notes/' && method === 'POST') return acknowledgeWrite(request, 'created')
+      if (/^\/api\/v1\/notes\/[^/?]+$/.test(path)) {
+        const id = path.split('/').at(-1)!
+        return method === 'PUT' ? acknowledgeWrite(request, id) : note(id)
+      }
       return {}
     })
     useConnectionStore.setState(({ state }) => ({
@@ -346,10 +366,12 @@ describe('Notes saved-state hydration and optional monitoring', () => {
   })
 
   it('keeps a successful save when protected monitoring403 refreshes discovery', async () => {
-    mocks.request.mockImplementation(async ({ path, method }) => {
+    mocks.request.mockImplementation(async request => {
+      const { path, method } = request
       if (path.startsWith('/api/v1/monitoring/alerts'))
         throw Object.assign(new Error('Permission revoked'), { status: 403 })
-      return note(method === 'POST' ? 'created' : path.split('/').at(-1))
+      if (method === 'POST') return acknowledgeWrite(request, 'created')
+      return note(path.split('/').at(-1))
     })
     const view = renderEditor()
     await act(async () => {})
@@ -378,30 +400,44 @@ describe('Notes saved-state hydration and optional monitoring', () => {
 
   it('does not dispatch a save after the account changes during owner verification', async () => {
     const pending = deferred<unknown>()
-    mocks.user.mockReturnValue(pending.promise)
+    const replacement = deferred<unknown>()
+    const verifySave = vi.fn(() => pending.promise)
+    const user = { id: 7, is_active: true }
     const view = renderEditor()
-    await act(async () => {})
+    await waitFor(() => expect(mocks.request).toHaveBeenCalledWith(expect.objectContaining({
+      method: 'GET', path: '/api/v1/notes/capabilities'
+    })))
     act(() => view.result.current.setContentDirty('Old draft'))
+    mocks.user.mockReturnValue(replacement.promise).mockImplementationOnce(verifySave)
     let saving!: Promise<boolean>
     act(() => {
       saving = view.result.current.saveNote()
     })
-    await waitFor(() => expect(mocks.user).toHaveBeenCalled())
-    view.rerender({ scope: 'bob', online: true })
-    view.rerender({ scope: authority(), online: true })
-    await act(async () => {
-      pending.resolve({ id: 7, is_active: true })
-      await saving
-    })
-    expect(mocks.request).not.toHaveBeenCalled()
-    expect(view.result.current.saving).toBe(false)
+    await waitFor(() => expect(verifySave).toHaveBeenCalledTimes(1))
+    try {
+      view.rerender({ scope: 'bob', online: true })
+      view.rerender({ scope: authority(), online: true })
+      await act(async () => {
+        pending.resolve(user)
+        expect(await saving).toBe(false)
+      })
+      expect(mocks.request.mock.calls.filter(([request]) =>
+        request.method === 'POST' || request.method === 'PUT'
+      )).toHaveLength(0)
+      expect(view.result.current.saving).toBe(false)
+    } finally {
+      view.unmount()
+      replacement.resolve(user)
+    }
   })
 
   it('does not display another owner’s alert even if the response ignores the user filter', async () => {
-    mocks.request.mockImplementation(async ({ path, method }) => {
+    mocks.request.mockImplementation(async request => {
+      const { path, method } = request
       if (path.startsWith('/api/v1/monitoring/alerts'))
         return { items: [alert('created', 8)] }
-      return note(method === 'POST' ? 'created' : path.split('/').at(-1))
+      if (method === 'POST') return acknowledgeWrite(request, 'created')
+      return note(path.split('/').at(-1))
     })
     const view = renderEditor()
     await act(async () => {})
@@ -411,13 +447,18 @@ describe('Notes saved-state hydration and optional monitoring', () => {
 
   it('does not refresh a replacement capability generation for a late protected403', async () => {
     const old = deferred<unknown>()
-    mocks.request.mockImplementation(async ({ path, method }) => {
+    mocks.request.mockImplementation(async request => {
+      const { path, method } = request
       if (path.startsWith('/api/v1/monitoring/alerts')) return old.promise
-      return note(method === 'POST' ? 'created' : path.split('/').at(-1))
+      if (method === 'POST') return acknowledgeWrite(request, 'created')
+      return note(path.split('/').at(-1))
     })
     const view = renderEditor()
     await act(async () => {})
-    await editAndSave(view)
+    expect(await editAndSave(view)).toBe(true)
+    await waitFor(() => expect(mocks.request).toHaveBeenCalledWith(expect.objectContaining({
+      path: expect.stringContaining('/api/v1/monitoring/alerts')
+    })))
     act(() => window.dispatchEvent(new CustomEvent('tldw:config-updated')))
     await waitFor(() => expect(mocks.discovery).toHaveBeenCalledTimes(2))
     await act(async () => {})
@@ -451,10 +492,13 @@ describe('Notes saved-state hydration and optional monitoring', () => {
   it('does not publish an older save’s alert after a newer save of the same Note', async () => {
     const old = deferred<unknown>()
     let monitorReads = 0
-    mocks.request.mockImplementation(async ({ path, method }) => {
+    mocks.request.mockImplementation(async request => {
+      const { path, method } = request
       if (path.startsWith('/api/v1/monitoring/alerts'))
         return ++monitorReads === 1 ? old.promise : { items: [] }
-      return note(method === 'POST' ? 'created' : path.split('/').at(-1))
+      if (method === 'POST') return acknowledgeWrite(request, 'created')
+      if (method === 'PUT') return acknowledgeWrite(request, path.split('/').at(-1)!)
+      return note(path.split('/').at(-1))
     })
     const view = renderEditor()
     await act(async () => {})
@@ -487,7 +531,11 @@ describe('Notes saved-state hydration and optional monitoring', () => {
       act(() => {
         saving = view.result.current.saveNote()
       })
-      await waitFor(() => expect(mocks.request).toHaveBeenCalled())
+      await waitFor(() =>
+        expect(mocks.request).toHaveBeenCalledWith(expect.objectContaining({
+          method: 'POST', path: '/api/v1/notes/'
+        }))
+      )
       if (boundary === 'account') {
         view.rerender({ scope: 'bob', online: true })
         view.rerender({ scope: authority(), online: true })
@@ -512,7 +560,7 @@ describe('Notes saved-state hydration and optional monitoring', () => {
       })
       expect(view.result.current.saving).toBe(true)
       await act(async () => {
-        replacement.resolve(note('two'))
+        replacement.resolve(note('two', { content: 'Replacement draft', version: 3 }))
         await replacementSaving
       })
       expect(view.result.current.saving).toBe(false)
@@ -525,11 +573,13 @@ describe('Notes saved-state hydration and optional monitoring', () => {
     'rejects delayed %s completion across A-to-B-to-A',
     async (boundary) => {
       const old = deferred<unknown>()
-      mocks.request.mockImplementation(async ({ path, method }) => {
+      mocks.request.mockImplementation(async request => {
+        const { path, method } = request
         if (boundary === 'save' && method === 'POST') return old.promise
         if (path.startsWith('/api/v1/monitoring/alerts'))
           return boundary === 'alert' ? old.promise : { items: [alert()] }
-        return note(method === 'POST' ? 'created' : path.split('/').at(-1))
+        if (method === 'POST') return acknowledgeWrite(request, 'created')
+        return note(path.split('/').at(-1))
       })
       const view = renderEditor()
       await act(async () => {})
@@ -571,9 +621,13 @@ describe('Notes saved-state hydration and optional monitoring', () => {
 
   it('preserves a committed create across a canonical benign config event and updates its acknowledged ID', async () => {
     const pending = deferred<unknown>()
-    mocks.request.mockImplementation(async ({ path, method }) =>
-      method === 'POST' ? pending.promise : note(path.split('/').at(-1))
-    )
+    mocks.request.mockImplementation(async request => {
+      if (request.method === 'POST') return pending.promise
+      const id = request.path.split('/').at(-1)!
+      return request.method === 'PUT'
+        ? acknowledgeWrite(request, id, { version: 3 })
+        : note(id, { content: 'Own saved content' })
+    })
     const view = renderEditor()
     await act(async () => {})
     act(() => view.result.current.setContentDirty('Own saved content'))
@@ -594,7 +648,7 @@ describe('Notes saved-state hydration and optional monitoring', () => {
       )
     )
     await act(async () => {
-      pending.resolve(note('created'))
+      pending.resolve(note('created', { content: 'Own saved content' }))
       expect(await saving).toBe(true)
     })
     expect(view.result.current.selectedId).toBe('created')
@@ -703,9 +757,12 @@ describe('Notes saved-state hydration and optional monitoring', () => {
       expect(view.result.current.saveIndicator).toBe('dirty')
       expect(view.result.current.selectedId).toBe('created')
       expect(view.result.current.selectedVersion).toBe(3)
-      mocks.request.mockImplementation(async ({ path }) =>
-        note(path.split('/').at(-1), { version: 4 })
-      )
+      mocks.request.mockImplementation(async request => {
+        const id = request.path.split('/').at(-1)!
+        return request.method === 'PUT'
+          ? acknowledgeWrite(request, id, { version: 4 })
+          : note(id, { version: 4 })
+      })
       await act(async () => {
         expect(await view.result.current.saveNote()).toBe(true)
       })
@@ -777,7 +834,7 @@ describe('Notes saved-state hydration and optional monitoring', () => {
       expect(view.result.current.queuedOfflineDraftCount).toBe(1)
     )
     await act(async () => {
-      pending.resolve(note('created', { version: 3 }))
+      pending.resolve(note('created', { content: 'Original online draft', version: 3 }))
       await saving
     })
     expect(Object.keys(view.result.current.offlineDraftQueue)).toEqual([
@@ -796,8 +853,12 @@ describe('Notes saved-state hydration and optional monitoring', () => {
 
   it('retains the acknowledged ID when a later edit prevents delayed post-create hydration', async () => {
     const hydration = deferred<unknown>()
-    mocks.request.mockImplementation(async ({ method }) =>
-      method === 'POST' ? note('created', { version: 3 }) : hydration.promise
+    mocks.request.mockImplementation(async ({ method, path }) =>
+      method === 'POST'
+        ? note('created', { content: 'Submitted draft', version: 3 })
+        : method === 'GET' && path === '/api/v1/notes/created'
+          ? hydration.promise
+          : {}
     )
     const view = renderEditor()
     await act(async () => {})
@@ -1342,6 +1403,209 @@ describe('Notes saved-state hydration and optional monitoring', () => {
     current.unmount()
   })
 
+  it.each([false, true])('retries an acknowledged history restore after local cleanup fails (dirty=%s)', async (dirty) => {
+    const removed = note('one', { knowledge_provenance_state: 'deleted', knowledge_provenance_version: 4, knowledge_provenance_hash: `sha256:${'a'.repeat(64)}` })
+    const restored = note('one', { version: 3, knowledge_provenance_state: 'active', knowledge_provenance_version: 5 })
+    const response = deferred<ReturnType<typeof note>>()
+    const writes: BgRequestInit[] = []
+    mocks.request.mockImplementation((request) => {
+      if (!request.path.endsWith('/provenance/restore')) return Promise.resolve(removed)
+      writes.push(request)
+      return writes.length === 1 ? response.promise : Promise.resolve(restored)
+    })
+    const view = renderEditor()
+    await waitFor(() => expect(view.result.current.offlineDraftQueueHydrated).toBe(true))
+    await act(async () => { await view.result.current.loadDetail('one') })
+    if (dirty) act(() => view.result.current.setContentDirty('Edit that restore does not send'))
+
+    let restore!: Promise<boolean>
+    act(() => { restore = view.result.current.saveNote({ restoreProvenance: true }) })
+    await waitFor(() => expect(writes).toHaveLength(1))
+    const key = writes[0].headers?.['Idempotency-Key']
+    const storageKey = `${NOTES_OFFLINE_DRAFT_QUEUE_STORAGE_KEY}:${authority()}`
+    expect(key).toBeTruthy()
+    expect(readOfflineDraftQueue(storageKey)['note:one']?.pendingWrite?.key).toBe(key)
+
+    const setItem = Storage.prototype.setItem
+    let failed = false
+    const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, name, value) {
+      if (name === storageKey && !failed && !JSON.parse(value)['note:one']?.pendingWrite) {
+        failed = true
+        throw new DOMException('Quota exceeded', 'QuotaExceededError')
+      }
+      return setItem.call(this, name, value)
+    })
+    try {
+      await act(async () => {
+        response.resolve(restored)
+        expect(await restore).toBe(false)
+      })
+      expect(failed).toBe(true)
+      expect(readOfflineDraftQueue(storageKey)['note:one']?.pendingWrite?.key).toBe(key)
+      await act(async () => {
+        expect(await view.result.current.saveNote({ trigger: 'retry' })).toBe(true)
+      })
+
+      expect(writes).toHaveLength(2)
+      expect(writes[1].path).toBe(writes[0].path)
+      expect(writes[1].body).toEqual(writes[0].body)
+      expect(writes[1].headers).toMatchObject({ 'Idempotency-Key': key, 'expected-version': '2' })
+      expect(view.result.current.selectedVersion).toBe(3)
+      expect(view.result.current.originalMetadata).toMatchObject({
+        knowledge_provenance_state: 'active',
+        knowledge_provenance_version: 5
+      })
+      const retained = readOfflineDraftQueue(storageKey)['note:one']
+      if (dirty) {
+        expect(view.result.current.content).toBe('Edit that restore does not send')
+        expect(view.result.current.isDirty).toBe(true)
+        expect(retained).toMatchObject({
+          content: 'Edit that restore does not send',
+          baseVersion: 3,
+          metadata: { knowledge_provenance_state: 'active', knowledge_provenance_version: 5 }
+        })
+        expect(retained.pendingWrite).toBeUndefined()
+      } else {
+        expect(retained).toBeUndefined()
+      }
+    } finally {
+      storage.mockRestore()
+      response.resolve(restored)
+      await restore
+    }
+  })
+
+  it.each(['retry', 'queue'] as const)('keeps newer empty YAML while replaying retained history via %s', async (via) => {
+    const hash = `sha256:${'a'.repeat(64)}`
+    const removed = note('one', { knowledge_provenance_state: 'deleted', knowledge_provenance_version: 4, knowledge_provenance_hash: hash })
+    const restored = note('one', { version: 3, knowledge_provenance_state: 'active', knowledge_provenance_version: 5, knowledge_provenance_hash: hash })
+    const writes: BgRequestInit[] = []
+    mocks.request.mockImplementation(async (request) => {
+      if (request.method === 'GET') return request.path.endsWith('/capabilities') ? {} : removed
+      expect(request.path).toBe('/api/v1/notes/one/provenance/restore')
+      writes.push(request)
+      return writes.length === 1 ? { ...removed, version: 3 } : restored
+    })
+    let view = renderEditor()
+    await waitFor(() => expect(view.result.current.offlineDraftQueueHydrated).toBe(true))
+    await act(async () => { await view.result.current.loadDetail('one') })
+    await act(async () => {
+      expect(await view.result.current.saveNote({ restoreProvenance: true })).toBe(false)
+    })
+    expect(view.result.current.selectedVersion).toBe(2)
+    expect(view.result.current.originalMetadata?.knowledge_provenance_state).toBe('deleted')
+    act(() => {
+      view.result.current.setContentLanguage('yaml')
+      view.result.current.setContentDirty('')
+    })
+    if (via === 'queue') {
+      view.unmount()
+      view = renderEditor()
+      await waitFor(() => expect(writes).toHaveLength(2))
+      await waitFor(() => expect(view.result.current.offlineDraftQueue['note:one']?.baseVersion).toBe(3))
+      await act(async () => { await view.result.current.loadDetail('one') })
+    } else {
+      await act(async () => {
+        expect(await view.result.current.saveNote({ trigger: 'retry' })).toBe(true)
+      })
+    }
+    expect(writes).toHaveLength(2)
+    expect(writes[1].body).toEqual(writes[0].body)
+    expect(writes[1].headers).toMatchObject({
+      'Idempotency-Key': writes[0].headers?.['Idempotency-Key'],
+      'expected-version': '2'
+    })
+    expect(view.result.current.content).toBe('')
+    expect(view.result.current.contentLanguage).toBe('yaml')
+    expect(view.result.current.offlineDraftQueue['note:one']).toMatchObject({
+      content: '', content_language: 'yaml', baseVersion: 3,
+      metadata: { knowledge_provenance_state: 'active', knowledge_provenance_version: 5 }
+    })
+    expect(view.result.current.offlineDraftQueue['note:one']?.pendingWrite).toBeUndefined()
+  })
+
+  it('keeps a locally queued draft when restoring its canonical history after reopening', async () => {
+    const hash = `sha256:${'a'.repeat(64)}`
+    const removed = note('one', { knowledge_provenance_state: 'deleted', knowledge_provenance_version: 4, knowledge_provenance_hash: hash })
+    const restored = note('one', { version: 3, knowledge_provenance_state: 'active', knowledge_provenance_version: 5, knowledge_provenance_hash: hash })
+    const storageKey = `${NOTES_OFFLINE_DRAFT_QUEUE_STORAGE_KEY}:${authority()}`
+    let recover = false
+    mocks.request.mockImplementation(async (request) => {
+      if (request.path.endsWith('/provenance/restore')) return restored
+      if (request.method === 'PUT') throw Object.assign(new Error('Unavailable'), { status: 503 })
+      return request.path.endsWith('/capabilities') ? {} : recover ? restored : removed
+    })
+    const offline = renderEditor(false)
+    await waitFor(() => expect(offline.result.current.offlineDraftQueueHydrated).toBe(true))
+    await act(async () => { await offline.result.current.loadDetail('one') })
+    act(() => offline.result.current.setContentDirty('Authored only on this device'))
+    await act(async () => { expect(await offline.result.current.saveNote()).toBe(true) })
+    expect(offline.result.current.isDirty).toBe(false)
+    // Keep the existing draft off automatic transport until its owner opens it.
+    const queue = readOfflineDraftQueue(storageKey)
+    expect(queue['note:one']).toMatchObject({ content: 'Authored only on this device', baseVersion: 2 })
+    queue['note:one'].syncState = 'error'
+    localStorage.setItem(storageKey, JSON.stringify(queue))
+    offline.unmount()
+
+    const view = renderEditor()
+    await waitFor(() => expect(view.result.current.offlineDraftQueueHydrated).toBe(true))
+    await act(async () => { await view.result.current.loadDetail('one') })
+    expect(view.result.current.content).toBe('Authored only on this device')
+    expect(view.result.current.isDirty).toBe(false)
+    await act(async () => {
+      expect(await view.result.current.saveNote({ restoreProvenance: true })).toBe(true)
+    })
+    expect(view.result.current.selectedVersion).toBe(3)
+    expect(view.result.current.originalMetadata?.knowledge_provenance_state).toBe('active')
+    expect(readOfflineDraftQueue(storageKey)['note:one']).toMatchObject({
+      baseVersion: 3, content: 'Authored only on this device',
+      metadata: { knowledge_provenance_state: 'active', knowledge_provenance_version: 5 }
+    })
+    expect(readOfflineDraftQueue(storageKey)['note:one']?.pendingWrite).toBeUndefined()
+    recover = true
+    view.unmount()
+  })
+
+  it.each(['retry', 'queue'] as const)('settles an older ordinary write before a newer empty YAML draft via %s', async (via) => {
+    const writes: BgRequestInit[] = []
+    const canonical = note('created', { title: 'Generated', content: 'Initial payload', version: 1 })
+    mocks.request.mockImplementation(async (request) => {
+      if (request.path.endsWith('/capabilities')) return {}
+      if (request.method === 'POST') {
+        writes.push(request)
+        if (writes.length === 1) throw Object.assign(new Error('Lost acknowledgement'), { status: 503 })
+      }
+      return canonical
+    })
+    let view = renderEditor()
+    await waitFor(() => expect(view.result.current.offlineDraftQueueHydrated).toBe(true))
+    act(() => view.result.current.setContentDirty('Initial payload'))
+    await act(async () => { expect(await view.result.current.saveNote()).toBe(false) })
+    act(() => {
+      view.result.current.setContentLanguage('yaml')
+      view.result.current.setContentDirty('')
+    })
+    if (via === 'queue') {
+      view.unmount()
+      view = renderEditor()
+      await waitFor(() => expect(view.result.current.selectedId).toBe('created'))
+    } else {
+      await act(async () => { expect(await view.result.current.saveNote({ trigger: 'retry' })).toBe(true) })
+    }
+    expect(writes).toHaveLength(2)
+    expect(writes[1].body).toEqual(writes[0].body)
+    expect(writes[1].body).not.toHaveProperty('content_language')
+    expect(writes[1].headers?.['Idempotency-Key']).toBe(writes[0].headers?.['Idempotency-Key'])
+    expect(view.result.current.selectedId).toBe('created')
+    expect(view.result.current.content).toBe('')
+    expect(view.result.current.contentLanguage).toBe('yaml')
+    expect(view.result.current.offlineDraftQueue['note:created']).toMatchObject({
+      content: '', content_language: 'yaml', baseVersion: 1
+    })
+    expect(view.result.current.offlineDraftQueue['note:created']?.pendingWrite).toBeUndefined()
+  })
+
   it('does not install an explicit restore acknowledgment after the account changes', async () => {
     const gate = deferred<ReturnType<typeof note>>()
     const removed = note('one', { knowledge_provenance_state: 'deleted', knowledge_provenance_version: 4, knowledge_provenance_hash: `sha256:${'a'.repeat(64)}` })
@@ -1363,8 +1627,11 @@ describe('Notes saved-state hydration and optional monitoring', () => {
   it('does not count acknowledged history heads as authored edits during delayed refresh', async () => {
     const gate = deferred<void>()
     const history = { origin: 'knowledge_qa', question: 'Q' }
-    const saved = note('created', { knowledge_provenance_state: 'active', knowledge_provenance_version: 1, knowledge_provenance: history })
-    mocks.request.mockResolvedValue(saved)
+    let saved = note('created', { knowledge_provenance_state: 'active', knowledge_provenance_version: 1, knowledge_provenance: history })
+    mocks.request.mockImplementation(async request => {
+      if (request.method === 'POST') saved = acknowledgeWrite(request, 'created', saved)
+      return saved
+    })
     const view = renderEditor(true, () => gate.promise)
     act(() => { view.result.current.setContentDirty(`Draft\n\n<!-- tldw-knowledge:v1:${encodeURIComponent(JSON.stringify(history))} -->`) })
     let saving!: Promise<boolean>
@@ -1389,8 +1656,22 @@ describe('Notes saved-state hydration and optional monitoring', () => {
     act(() => { view.result.current.setContentDirty('Current authored draft') })
     const selected = view.result.current.selectedId
     const metadata = view.result.current.originalMetadata
-    await act(async () => { gate.resolve(note('one', { version: 3, knowledge_provenance_state: 'active', knowledge_provenance_version: 1 })) })
-    await waitFor(() => expect(view.result.current.offlineDraftQueue['note:one']).toBeUndefined())
+    const retainedDraft = () =>
+      readOfflineDraftQueue(NOTES_OFFLINE_DRAFT_QUEUE_STORAGE_KEY + ':' + authority())['note:one']
+    if (returnToA) {
+      await waitFor(() => expect(retainedDraft()?.content).toBe('Current authored draft'))
+    }
+    await act(async () => {
+      gate.resolve(note('one', { content: 'Queued A', version: 3, knowledge_provenance_state: 'active', knowledge_provenance_version: 1 }))
+    })
+    if (returnToA) {
+      await waitFor(() => expect(retainedDraft()).toMatchObject({
+        content: 'Current authored draft', baseVersion: 3
+      }))
+      expect(retainedDraft()?.pendingWrite).toBeUndefined()
+    } else {
+      await waitFor(() => expect(view.result.current.offlineDraftQueue['note:one']).toBeUndefined())
+    }
     expect(view.result.current.selectedId).toBe(selected)
     expect(view.result.current.content).toBe('Current authored draft')
     expect(view.result.current.originalMetadata).toEqual(metadata)
