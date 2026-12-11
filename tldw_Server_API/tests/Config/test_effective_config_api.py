@@ -72,3 +72,24 @@ def test_effective_config_sanitizes_resolution_error(monkeypatch, auth_headers):
 
     assert resp.status_code == 500
     assert resp.json()["detail"] == "Failed to resolve effective configuration"
+
+
+def test_effective_evaluations_config_retains_explicit_siblings(tmp_path, monkeypatch, auth_headers):
+    from tldw_Server_API.app.core.Evaluations import config_manager as evaluations
+
+    path = tmp_path / "evaluations.yaml"
+    path.write_text("limits: {batch: 8, timeout: 4}\n", encoding="utf-8")
+    monkeypatch.setenv("EVALUATIONS_CONFIG_OVERRIDES", '{"limits": {"timeout": 7}}')
+    manager = evaluations.EvaluationsConfigManager(config_path=path, enable_hot_reload=False)
+    monkeypatch.setattr(evaluations, "config_manager", manager)
+
+    with TestClient(app) as client:
+        response = client.get(
+            "/api/v1/admin/config/effective",
+            params={"sections": "evaluations", "include_defaults": "false"},
+            headers=auth_headers,
+        )
+    assert response.status_code == 200
+    limits = response.json()["values"]["evaluations"]
+    assert (limits["limits.batch"]["value"], limits["limits.batch"]["source"]) == (8, "yaml")
+    assert (limits["limits.timeout"]["value"], limits["limits.timeout"]["source"]) == (7, "env")
