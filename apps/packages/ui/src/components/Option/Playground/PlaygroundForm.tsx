@@ -2989,7 +2989,8 @@ export const PlaygroundForm = ({
   }, [updateChatModelSetting]);
   const setSelectedSystemPromptForComposer = React.useCallback(
     (id: string | undefined) => {
-      if (id === selectedSystemPrompt) return;
+      // The store starts at null and callers clear with undefined: both mean none.
+      if ((id ?? null) === (selectedSystemPrompt ?? null)) return;
       clearBehaviorTemplateIdentity();
       updateChatModelSetting("systemPrompt", undefined);
       setSelectedSystemPrompt(id);

@@ -484,7 +484,7 @@ const PromptSelectForOwner: React.FC<Props & {
         setSelectedQuickPrompt(prompt.user_prompt)
       }
     } else {
-      setSelectedSystemPrompt(undefined)
+      // A message prompt only fills the draft; the chat's instructions stay.
       setSelectedQuickPrompt(prompt.content)
     }
   }, [data, setSelectedSystemPrompt, setSelectedQuickPrompt, t])
@@ -597,7 +597,6 @@ const PromptSelectForOwner: React.FC<Props & {
             return
           }
         } else {
-          setSelectedSystemPrompt(undefined)
           if (!source.isQuickPromptCurrent() || serverPromptSelectionRef.current !== attempt) return
           const publicationRevision = useStoreMessageOption.getState().quickPromptRevision
           setSelectedQuickPrompt(application.content)
