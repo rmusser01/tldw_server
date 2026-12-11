@@ -373,7 +373,7 @@ def create_workflows_database(
     """Factory for Workflow database instances with backend-aware wiring."""
 
     target_path = Path(db_path) if db_path else Path(single_user_workflows_path)
-    backend_to_use = backend or _ensure_content_backend_loaded()
+    backend_to_use = backend if backend is not None else get_content_backend_instance()
 
     # Only pass backend through when it is a PostgreSQL adapter; SQLite continues to
     # rely on the local file connection for compatibility with existing tests.
@@ -416,9 +416,10 @@ def create_evaluations_database(
 
     When a PostgreSQL content backend is configured, this returns an
     EvaluationsDatabase instance bound to that backend; otherwise it
-    falls back to the SQLite file at `db_path`.
+    uses the SQLite file at `db_path` when SQLite is selected.
+    Initialization failures in PostgreSQL mode propagate to the caller.
     """
-    backend_to_use = backend or _ensure_content_backend_loaded()
+    backend_to_use = backend if backend is not None else get_content_backend_instance()
     return EvaluationsDatabase(str(Path(db_path)), backend=backend_to_use)
 
 

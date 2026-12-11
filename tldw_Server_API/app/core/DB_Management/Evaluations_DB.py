@@ -388,18 +388,8 @@ class EvaluationsDatabase:
         return backend.backend_type if backend else BackendType.SQLITE
 
     def _resolve_backend(self) -> tuple[Optional[DatabaseBackend], bool]:
-        try:
-            cfg = load_comprehensive_config()
-        except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-            return None, False
-
-        try:
-            backend = get_content_backend(cfg)
-        except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-            return None, False
-        if backend is None:
-            return None, False
-        return backend, backend.backend_type == BackendType.POSTGRESQL
+        backend = get_content_backend(load_comprehensive_config())
+        return backend, backend is not None and backend.backend_type == BackendType.POSTGRESQL
 
     def _backend_target_key(self, backend: Optional[DatabaseBackend]) -> str | None:
         return backend_target_key(backend)
