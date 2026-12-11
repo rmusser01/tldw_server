@@ -1284,10 +1284,10 @@ export const CharacterListContent: React.FC<CharacterListContentProps> = (props)
                         className="inline-flex items-center rounded-md border border-transparent p-1.5 text-primary transition motion-reduce:transition-none hover:border-primary/30 hover:bg-primary/10 focus:outline-none focus:ring-2 focus:ring-focus focus:ring-offset-1 focus:ring-offset-bg"
                         aria-label={withCharacterNameInLabel(
                           t("settings:manageCharacters.aria.chatWith", {
-                            defaultValue: "Chat as {{name}}",
+                            defaultValue: "Chat with {{name}}",
                             name
                           }),
-                          "Chat as {{name}}",
+                          "Chat with {{name}}",
                           name
                         )}
                         onClick={() => handleChat(record)}>

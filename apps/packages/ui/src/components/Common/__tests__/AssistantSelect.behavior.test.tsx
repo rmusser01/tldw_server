@@ -16,9 +16,10 @@ const mocks = vi.hoisted(() => ({
   realSelection: false,
   ownerReady: null as Promise<void> | null,
   ownerFailed: false,
-  assistantMeta: { isLoading: false, assistantKey: "alice", isCurrent: (): boolean => true, setRenderValue: vi.fn() },
+  assistantMeta: { isLoading: false, assistantKey: "alice", requestScope: {config: { serverUrl: "http://localhost:8000" }, userId: "alice"}, isCurrent: (): boolean => true, setRenderValue: vi.fn() },
   listAllCharacters: vi.fn(async () => []),
   listPersonaProfiles: vi.fn(async () => []),
+  importCharacterFile: vi.fn(),
   getPersonaProfile: vi.fn(async () => null),
   getCharacter: vi.fn(async () => null),
   selectedAssistant: {
@@ -53,7 +54,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (_key: string, fallback?: string) => fallback || _key
+    t: (key: string, fallback?: string | { defaultValue?: string }) => typeof fallback === "string" ? fallback : fallback?.defaultValue || key
   })
 }))
 
@@ -86,6 +87,7 @@ vi.mock("@/services/service-prompts", async (importOriginal) => ({
 
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
+    importCharacterFile: mocks.importCharacterFile,
     initialize: vi.fn(async () => null),
     listAllCharacters: mocks.listAllCharacters,
     listPersonaProfiles: mocks.listPersonaProfiles,
@@ -319,12 +321,12 @@ describe("AssistantSelect behavior", () => {
     const onTrackedSelection = vi.fn()
       .mockImplementationOnce(() => new Promise<boolean>(resolve => { resolveAlice = resolve }))
       .mockImplementationOnce(() => new Promise<boolean>(resolve => { resolveBob = resolve }))
-    mocks.assistantMeta = { isLoading: false, assistantKey: "alice", isCurrent: () => aliceCurrent, setRenderValue: vi.fn() }
+    mocks.assistantMeta = { requestScope: { config: { serverUrl: "http://localhost:8000" }, userId: "alice" }, isLoading: false, assistantKey: "alice", isCurrent: () => aliceCurrent, setRenderValue: vi.fn() }
     const user = userEvent.setup()
     const mounted = renderAssistantSelect({ variant: "inline", onTrackedSelection })
     await user.click(await screen.findByRole("button", { name: "Alpha" }))
     aliceCurrent = false
-    mocks.assistantMeta = { isLoading: false, assistantKey: "bob", isCurrent: () => true, setRenderValue: vi.fn() }
+    mocks.assistantMeta = { requestScope: { config: { serverUrl: "http://localhost:8000" }, userId: "bob" }, isLoading: false, assistantKey: "bob", isCurrent: () => true, setRenderValue: vi.fn() }
     mounted.rerenderAssistantSelect({ variant: "inline", onTrackedSelection })
     await user.click(await screen.findByRole("button", { name: "Alpha" }))
     expect(onTrackedSelection).toHaveBeenCalledTimes(2)
@@ -351,21 +353,21 @@ describe("AssistantSelect behavior", () => {
   it("retires an old account catalog and rejects its held response", async () => {
     let aliceCurrent = true
     let resolveAlice!: (rows: unknown[]) => void
-    mocks.assistantMeta = { isLoading: false, assistantKey: "alice", isCurrent: () => aliceCurrent, setRenderValue: vi.fn() }
+    mocks.assistantMeta = { requestScope: { config: { serverUrl: "http://localhost:8000" }, userId: "alice" }, isLoading: false, assistantKey: "alice", isCurrent: () => aliceCurrent, setRenderValue: vi.fn() }
     mocks.listAllCharacters.mockImplementationOnce(() => new Promise(resolve => { resolveAlice = resolve }))
     const user = userEvent.setup()
     const mounted = renderAssistantSelect()
     await user.click(screen.getByRole("button", { name: "Select character or persona" }))
     await waitFor(() => expect(resolveAlice).toBeTypeOf("function"))
     aliceCurrent = false
-    mocks.assistantMeta = { isLoading: false, assistantKey: "bob", isCurrent: () => true, setRenderValue: vi.fn() }
+    mocks.assistantMeta = { requestScope: { config: { serverUrl: "http://localhost:8000" }, userId: "bob" }, isLoading: false, assistantKey: "bob", isCurrent: () => true, setRenderValue: vi.fn() }
     mocks.listAllCharacters.mockResolvedValueOnce([{ id: "bob-card", name: "Bob card" }] as never)
     mounted.rerenderAssistantSelect({})
     expect(await screen.findByRole("button", { name: "Bob card" })).toBeInTheDocument()
     await act(async () => { resolveAlice([{ id: "alice-private", name: "Alice private card" }]) })
     expect(screen.queryByRole("button", { name: "Alice private card" })).toBeNull()
     expect(screen.getByRole("button", { name: "Bob card" })).toBeInTheDocument()
-    mocks.assistantMeta = { isLoading: false, assistantKey: "alice", isCurrent: () => true, setRenderValue: vi.fn() }
+    mocks.assistantMeta = { requestScope: { config: { serverUrl: "http://localhost:8000" }, userId: "alice" }, isLoading: false, assistantKey: "alice", isCurrent: () => true, setRenderValue: vi.fn() }
   })
 
   it("owns Escape throughout the real popup before an enclosing disclosure can see it", async () => {
@@ -445,7 +447,7 @@ describe("AssistantSelect behavior", () => {
     vi.clearAllMocks()
     mocks.realSelection = false
     mocks.historySelection = null
-    mocks.assistantMeta = { isLoading: false, assistantKey: "alice", isCurrent: () => true, setRenderValue: vi.fn() }
+    mocks.assistantMeta = { requestScope: { config: { serverUrl: "http://localhost:8000" }, userId: "alice" }, isLoading: false, assistantKey: "alice", isCurrent: () => true, setRenderValue: vi.fn() }
     mocks.ownerReady = null
     mocks.ownerFailed = false
     mocks.selectedAssistant.value = null
@@ -511,7 +513,7 @@ describe("AssistantSelect behavior", () => {
     const user = userEvent.setup()
     renderAssistantSelect()
     await user.click(screen.getByTestId("character-select"))
-    await user.click(screen.getByRole("tab", { name: "Personas" }))
+    await user.click(screen.getByRole("tab", { name: "AI personas" }))
     expect(await screen.findByRole("button", { name: "Guide Persona" })).toBeDisabled()
     expect(screen.queryByRole("button", { name: "Use a persona prompt overlay" })).toBeNull()
     expect(mocks.setSelectedAssistant).not.toHaveBeenCalled()
@@ -523,7 +525,7 @@ describe("AssistantSelect behavior", () => {
     const user = userEvent.setup()
     renderAssistantSelect()
     await user.click(screen.getByTestId("character-select"))
-    await user.click(screen.getByRole("tab", { name: "Personas" }))
+    await user.click(screen.getByRole("tab", { name: "AI personas" }))
     const choice = await screen.findByRole("button", { name: "Guide Persona" })
     expect(choice).toBeDisabled()
     await user.click(screen.getByRole("button", { name: "Use a persona prompt overlay" }))
@@ -697,7 +699,7 @@ describe("AssistantSelect behavior", () => {
     await user.click(
       screen.getByRole("button", { name: "Select character or persona" })
     )
-    await user.click(await screen.findByRole("tab", { name: "Personas" }))
+    await user.click(await screen.findByRole("tab", { name: "AI personas" }))
     await user.click(
       await screen.findByRole("button", { name: "Guide Persona" })
     )
@@ -791,6 +793,75 @@ describe("AssistantSelect behavior", () => {
     expect(status).toHaveTextContent("Loading characters and personas")
   })
 
+  it("reviews and saves a card inside the empty picker before choosing the AI", async () => {
+    mocks.listAllCharacters.mockResolvedValue([])
+    mocks.importCharacterFile.mockResolvedValue({ id: 41, name: "Mira" })
+    const selected = vi.fn()
+    const user = userEvent.setup()
+    renderAssistantSelect({ onSelectionChange: selected })
+    await user.click(screen.getByRole("button", { name: "Select character or persona" }))
+    const file = new File([JSON.stringify({ name: "Mira", description: "Keeper" })], "Mira.json", { type: "application/json" })
+    await user.upload(await screen.findByLabelText("Import character card"), file)
+    await screen.findByRole("button", { name: "Save card to library" })
+    expect((screen.getByLabelText("Import character card") as HTMLInputElement).files?.[0]).toBe(file)
+    expect(mocks.importCharacterFile).not.toHaveBeenCalled()
+    await user.click(screen.getByRole("button", { name: "Save card to library" }))
+    const mira = await screen.findByRole("button", { name: "Mira" })
+    expect(mocks.importCharacterFile).toHaveBeenCalledWith(file, expect.objectContaining({ requestScope: mocks.assistantMeta.requestScope }))
+    expect(selected).not.toHaveBeenCalled()
+    await user.click(mira)
+    expect(selected).toHaveBeenCalledWith(expect.objectContaining({ id: "41", name: "Mira" }))
+  })
+
+  it("offers recovery after an unconfirmed upload without displaying private server details", async () => {
+    mocks.listAllCharacters.mockResolvedValue([])
+    mocks.importCharacterFile.mockRejectedValueOnce(new Error("Import failed at /private/tmp/keeper.json"))
+    const user = userEvent.setup()
+    renderAssistantSelect()
+    await user.click(screen.getByRole("button", { name: "Select character or persona" }))
+    await user.upload(await screen.findByLabelText("Import character card"), new File(['{"name":"Mira"}'], "Mira.json", { type: "application/json" }))
+    await user.click(await screen.findByRole("button", { name: "Save card to library" }))
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveTextContent(/refresh the library/i)
+    expect(alert).not.toHaveTextContent("/private/tmp")
+    expect(screen.getByRole("button", { name: "Refresh characters" })).toBeEnabled()
+  })
+
+  it("explains how to recover when a PNG has no embedded character data", async () => {
+    mocks.listAllCharacters.mockResolvedValue([])
+    mocks.importCharacterFile.mockRejectedValueOnce(Object.assign(new Error("No character metadata"), { status: 422, details: { detail: { code: "missing_character_data", can_import_image_only: true } } }))
+    const user = userEvent.setup()
+    renderAssistantSelect()
+    await user.click(screen.getByRole("button", { name: "Select character or persona" }))
+    await user.upload(await screen.findByLabelText("Import character card"), new File(["image"], "portrait.png", { type: "image/png" }))
+    await user.click(await screen.findByRole("button", { name: "Save card to library" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent(/PNG with embedded character data.*JSON/i)
+    expect(screen.queryByRole("button", { name: "Refresh characters" })).toBeNull()
+  })
+
+  it("cancels a card preview without importing or selecting a speaker", async () => {
+    mocks.listAllCharacters.mockResolvedValue([])
+    const user = userEvent.setup()
+    renderAssistantSelect()
+    await user.click(screen.getByRole("button", { name: "Select character or persona" }))
+    const input = await screen.findByLabelText("Import character card")
+    await user.upload(input, new File(['{"name":"Mira"}'], "Mira.json", { type: "application/json" }))
+    await user.click(await screen.findByRole("button", { name: "Cancel" }))
+    expect(screen.queryByRole("button", { name: "Save card to library" })).toBeNull()
+    expect(mocks.importCharacterFile).not.toHaveBeenCalled()
+    expect(input).toHaveFocus()
+  })
+
+  it("keeps a search miss distinct from an empty library", async () => {
+    const user = userEvent.setup()
+    renderAssistantSelect()
+    await user.click(screen.getByRole("button", { name: "Select character or persona" }))
+    await screen.findByRole("button", { name: "Alpha" })
+    await user.type(screen.getByRole("textbox"), "absent")
+    await screen.findByText("No characters match your search.")
+    expect(screen.queryByLabelText("Import character card")).not.toBeInTheDocument()
+  })
+
   it("shows a retryable character catalog failure instead of an empty list", async () => {
     mocks.listAllCharacters.mockRejectedValueOnce(
       new Error("characters failed")
@@ -826,7 +897,7 @@ describe("AssistantSelect behavior", () => {
     expect(
       await screen.findByRole("button", { name: "Alpha" })
     ).toBeInTheDocument()
-    await user.click(await screen.findByRole("tab", { name: "Personas" }))
+    await user.click(await screen.findByRole("tab", { name: "AI personas" }))
     expect(
       await screen.findByText(/could not load personas/i)
     ).toBeInTheDocument()
@@ -1072,7 +1143,7 @@ describe("AssistantSelect behavior", () => {
       screen.getByRole("tablist", { name: "Character or persona" })
     ).toBeInTheDocument()
     expect(screen.getByRole("tab", { name: "Characters" })).toBeInTheDocument()
-    expect(screen.getByRole("tab", { name: "Personas" })).toBeInTheDocument()
+    expect(screen.getByRole("tab", { name: "AI personas" })).toBeInTheDocument()
     expect(
       screen.getByRole("button", { name: "Optional scene context" })
     ).toBeInTheDocument()
@@ -1089,7 +1160,7 @@ describe("AssistantSelect behavior", () => {
       await screen.findByRole("button", { name: "Select character or persona" })
     )
 
-    await user.click(await screen.findByRole("tab", { name: "Personas" }))
+    await user.click(await screen.findByRole("tab", { name: "AI personas" }))
     expect(
       await screen.findByRole("button", { name: "Guide Persona" })
     ).toBeInTheDocument()
@@ -1128,7 +1199,7 @@ describe("AssistantSelect behavior", () => {
       await screen.findByRole("button", { name: "Select character or persona" })
     )
 
-    await user.click(await screen.findByRole("tab", { name: "Personas" }))
+    await user.click(await screen.findByRole("tab", { name: "AI personas" }))
 
     const personaButton = await screen.findByRole("button", {
       name: "Guide Persona"
@@ -1171,7 +1242,7 @@ describe("AssistantSelect behavior", () => {
     {
       label: "character to persona",
       source: { kind: "character" as const, id: "char-1", name: "Alpha" },
-      targetTab: "Personas",
+      targetTab: "AI personas",
       targetName: "Guide Persona",
       expected: { kind: "persona", id: "persona-1", name: "Guide Persona" }
     },
@@ -1189,7 +1260,7 @@ describe("AssistantSelect behavior", () => {
     {
       label: "none to persona",
       source: null,
-      targetTab: "Personas",
+      targetTab: "AI personas",
       targetName: "Guide Persona",
       expected: { kind: "persona", id: "persona-1", name: "Guide Persona" }
     },
@@ -1453,7 +1524,7 @@ describe("AssistantSelect behavior", () => {
       selectionModePreference: "tracked",
       labelOverride: "Apply assistant"
     })
-    await user.click(await screen.findByRole("tab", { name: "Personas" }))
+    await user.click(await screen.findByRole("tab", { name: "AI personas" }))
     await user.click(
       await screen.findByRole("button", { name: "Guide Persona" })
     )
@@ -1493,7 +1564,7 @@ describe("AssistantSelect behavior", () => {
     })
 
     await waitFor(() => {
-      expect(screen.getByRole("tab", { name: "Personas" })).toHaveAttribute(
+      expect(screen.getByRole("tab", { name: "AI personas" })).toHaveAttribute(
         "aria-selected",
         "true"
       )
@@ -1510,7 +1581,7 @@ describe("AssistantSelect behavior", () => {
     await user.click(
       await screen.findByRole("button", { name: "Apply overlay" })
     )
-    await user.click(await screen.findByRole("tab", { name: "Personas" }))
+    await user.click(await screen.findByRole("tab", { name: "AI personas" }))
     await user.click(
       await screen.findByRole("button", { name: "Guide Persona" })
     )
@@ -1562,7 +1633,7 @@ describe("AssistantSelect behavior", () => {
     await user.click(
       await screen.findByRole("button", { name: "Apply overlay" })
     )
-    await user.click(await screen.findByRole("tab", { name: "Personas" }))
+    await user.click(await screen.findByRole("tab", { name: "AI personas" }))
     await user.click(
       await screen.findByRole("button", { name: "Guide Persona" })
     )

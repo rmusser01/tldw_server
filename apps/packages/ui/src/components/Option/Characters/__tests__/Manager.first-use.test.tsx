@@ -198,6 +198,7 @@ const quickOwnerCurrent = () => true
 const quickOwnerScope = { config: { serverUrl: "http://chat.test", authMode: "multi-user" as const }, userId: "account-a" }
 vi.mock("@/hooks/useChatDraftOwner", async original => ({
   ...await original<typeof import("@/hooks/useChatDraftOwner")>(),
+  useVerifiedChatOwner: () => ({ requestScope: quickOwnerScope, isCurrent: quickOwnerCurrent, retryVerification: vi.fn() }),
   useChatDraftOwner: () => ({ ownerKey: "a".repeat(64), serverScopeKey: "account-a", requestScope: quickOwnerScope, isCurrent: quickOwnerCurrent, verificationState: "ready", retryVerification: vi.fn() })
 }))
 // Renderer-level IO adapters; actual native admission, settlement and durability have separate integration regressions.
@@ -578,11 +579,11 @@ describe("CharactersManager first-use onboarding", () => {
     ).toBe("Edit character Default Assistant")
     expect(
       withCharacterNameInLabel(
-        "Chat as {{name}}",
-        "Chat as {{name}}",
+        "Chat with {{name}}",
+        "Chat with {{name}}",
         "Persona 2"
       )
-    ).toBe("Chat as Persona 2")
+    ).toBe("Chat with Persona 2")
   })
 
   it("requests character list payloads with image data for avatar rendering", async () => {
@@ -4315,7 +4316,7 @@ describe("CharactersManager first-use onboarding", () => {
     render(<CharactersManager />)
 
     await user.click(
-      await screen.findByRole("button", { name: "Chat as Intent Character" })
+      await screen.findByRole("button", { name: "Chat with Intent Character" })
     )
 
     expect(setSelectedCharacterMock).not.toHaveBeenCalled()
@@ -4393,7 +4394,7 @@ describe("CharactersManager first-use onboarding", () => {
     render(<CharactersManager />)
 
     await user.click(
-      await screen.findByRole("button", { name: "Chat as Implicit Catalog Character" })
+      await screen.findByRole("button", { name: "Chat with Implicit Catalog Character" })
     )
 
     expect(setSelectedCharacterMock).not.toHaveBeenCalled()
@@ -4449,7 +4450,7 @@ describe("CharactersManager first-use onboarding", () => {
     render(<CharactersManager />)
 
     await user.click(
-      await screen.findByRole("button", { name: "Chat as Stale Model Character" })
+      await screen.findByRole("button", { name: "Chat with Stale Model Character" })
     )
 
     expect(setSelectedCharacterMock).not.toHaveBeenCalled()
@@ -4801,7 +4802,7 @@ describe("CharactersManager first-use onboarding", () => {
     expect(tldwClientMock.deleteChat).not.toHaveBeenCalled()
   }, 30000)
 
-  it("passes ready row Chat as route intent without clearing the source", async () => {
+  it("passes ready row Chat with route intent without clearing the source", async () => {
     const user = userEvent.setup()
     const record = { id: "ready-card", name: "Ready Card", version: 1 }
     useStorageMock.mockImplementation((key: unknown, fallback: unknown) => [
@@ -4815,7 +4816,7 @@ describe("CharactersManager first-use onboarding", () => {
       return makeUseQueryResult({ data: [] })
     })
     render(<CharactersManager />)
-    await user.click(await screen.findByRole("button", { name: "Chat as Ready Card" }))
+    await user.click(await screen.findByRole("button", { name: "Chat with Ready Card" }))
     expect(navigateMock).toHaveBeenCalledWith("/chat?mode=character&characterId=ready-card")
     expect(setSelectedCharacterMock).not.toHaveBeenCalled()
     for (const action of [storeSetters.setHistory, storeSetters.setMessages, storeSetters.setHistoryId, storeSetters.setServerChatId]) {
@@ -5117,7 +5118,7 @@ describe("CharactersManager first-use onboarding", () => {
     })
     expect(tldwClientMock.importCharacterFile).toHaveBeenCalledWith(
       expect.objectContaining({ name: "uploaded-character.json" }),
-      expect.objectContaining({ allowImageOnly: false })
+      expect.objectContaining({ allowImageOnly: false, requestScope: quickOwnerScope, signal: expect.any(AbortSignal) })
     )
   })
 
@@ -5385,6 +5386,53 @@ describe("CharactersManager first-use onboarding", () => {
     expect(
       screen.getByTestId("character-import-progress-summary")
     ).toHaveTextContent("Queued 1")
+  })
+
+  it("reviews scene fields and distinguishes embedded lore from attached World Books", async () => {
+    render(<CharactersManager />)
+    const card = {
+      spec: "chara_card_v3", spec_version: "3.0",
+      data: {
+        name: "Beacon keeper", first_mes: "Light the lamps.", alternate_greetings: ["A storm?"],
+        system_prompt: "Speak quietly.", post_history_instructions: "Stay calm.", mes_example: "Look west.",
+        character_book: { name: "Beacon notes", entries: [{ keys: ["beacon"] }] }
+      }
+    }
+    const file = new File([JSON.stringify(card)], "keeper.json", { type: "application/json" })
+    fireEvent.drop(screen.getByTestId("character-import-dropzone"), { dataTransfer: { files: [file] } })
+    expect(await screen.findByText("Beacon keeper")).toBeInTheDocument()
+    for (const value of ["Light the lamps.", "A storm?", "Speak quietly.", "Stay calm.", "Look west."]) {
+      expect(screen.getByText(value)).toBeInTheDocument()
+    }
+    expect(screen.getByText(/Beacon notes.*1 entry\b/i)).toBeInTheDocument()
+    expect(screen.getByText(/import.*World Books.*attach/i)).toBeInTheDocument()
+    expect(tldwClientMock.importCharacterFile).not.toHaveBeenCalled()
+  })
+
+  it("shows that image card metadata will be read during import", async () => {
+    render(<CharactersManager />)
+    const file = new File(["image"], "keeper.png", { type: "image/png" })
+    fireEvent.drop(screen.getByTestId("character-import-dropzone"), { dataTransfer: { files: [file] } })
+    expect(await screen.findByText(/server.*reads.*image.*during import/i)).toBeInTheDocument()
+    expect(screen.queryByText(/Fields: 0/)).not.toBeInTheDocument()
+    expect(tldwClientMock.importCharacterFile).not.toHaveBeenCalled()
+  })
+
+  it("guides older extension-carried books through a portable JSON export", async () => {
+    render(<CharactersManager />)
+    const card = {
+      spec: "chara_card_v2", spec_version: "2.0", data: {
+        name: "Returning keeper", extensions: {
+          character_book: { name: "Old atlas", entries: [] },
+          custom_plugin: { enabled: true }
+        }
+      }
+    }
+    const file = new File([JSON.stringify(card)], "older.json", { type: "application/json" })
+    fireEvent.drop(screen.getByTestId("character-import-dropzone"), { dataTransfer: { files: [file] } })
+    expect(await screen.findByText(/Old atlas.*0 entries/)).toBeInTheDocument()
+    expect(screen.getByText(/export.*V3 JSON.*World Books.*attach/i)).toBeInTheDocument()
+    expect(screen.getByText(/custom_plugin/)).toBeInTheDocument()
   })
 
   it("renders per-file runtime status transitions during batch import", async () => {

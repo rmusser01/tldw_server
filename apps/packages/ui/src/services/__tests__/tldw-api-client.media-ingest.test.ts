@@ -310,7 +310,7 @@ describe("TldwApiClient media ingest contract", () => {
       arrayBuffer: vi.fn(async () => rawBuffer)
     } as unknown as File
 
-    await client.importCharacterFile(file, { allowImageOnly: true })
+    await client.importCharacterFile(file, { allowImageOnly: true, requestScope: { config: { serverUrl: "https://example.com", authMode: "multi-user" }, userId: "7" } })
 
     expect(mocks.bgUpload).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -318,6 +318,7 @@ describe("TldwApiClient media ingest contract", () => {
         method: "POST",
         fileFieldName: "character_file",
         fields: { allow_image_only: true },
+        servicePromptConfig: expect.objectContaining({ expectedUserId: "7" }),
         file: expect.objectContaining({
           name: "card.png",
           type: "image/png"

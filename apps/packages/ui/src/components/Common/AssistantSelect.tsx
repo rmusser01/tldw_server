@@ -1,3 +1,4 @@
+import { EmptyCharacterLibrary } from "./EmptyCharacterLibrary"
 import { Dropdown, Input, Tooltip } from "antd"
 import type { InputRef } from "antd"
 import { useStorage } from "@plasmohq/storage/hook"
@@ -217,6 +218,7 @@ export const AssistantSelect: React.FC<Props> = ({
   React.useEffect(() => {
     if (initialTab) setActiveTab(initialTab)
   }, [initialTab])
+  const focusImportedCard = React.useRef<string | null>(null)
   const [characters, setCharacters] = React.useState<CharacterSummary[]>([])
   const [personas, setPersonas] = React.useState<PersonaInfo[]>([])
   const [charactersLoading, setCharactersLoading] = React.useState(true)
@@ -400,6 +402,7 @@ export const AssistantSelect: React.FC<Props> = ({
   const catalogOwnerIsCurrent = assistantMeta?.isCurrent
   React.useLayoutEffect(() => {
     invalidateSelectionLifetime()
+    focusImportedCard.current = null
     setCharacters([])
     setPersonas([])
   }, [assistantMeta?.assistantKey, catalogOwnerIsCurrent, invalidateSelectionLifetime])
@@ -786,7 +789,7 @@ export const AssistantSelect: React.FC<Props> = ({
     },
     {
       key: "persona" as const,
-      label: t("option:assistant.personasTab", "Personas"),
+      label: t("option:assistant.aiPersonasTab", "AI personas"),
       emptyLabel: searchText.trim()
         ? t(
             "option:assistant.noPersonaMatches",
@@ -869,6 +872,14 @@ export const AssistantSelect: React.FC<Props> = ({
   ) : activeTabEntries.length === 0 ? (
     <div className="px-3 py-4 text-center text-sm text-text-subtle">
       {activeTabEmptyLabel}
+      {activeTab === "character" && !searchText.trim() && characters.length === 0 && (
+        <EmptyCharacterLibrary key={assistantMeta?.assistantKey} requestScope={assistantMeta?.requestScope}
+          isCurrent={catalogOwnerIsCurrent} onRefresh={() => void loadCharacters()}
+          onImported={card => {
+            focusImportedCard.current = String(card.id)
+            setCharacters([card])
+          }} />
+      )}
     </div>
   ) : (
     <div
@@ -923,6 +934,12 @@ export const AssistantSelect: React.FC<Props> = ({
               className="flex items-center gap-2">
               <button
                 type="button"
+                ref={button => {
+                  if (button && entry.kind === "character" && focusImportedCard.current === entry.id && !button.disabled) {
+                    focusImportedCard.current = null
+                    button.focus()
+                  }
+                }}
                 aria-label={entry.name}
                 disabled={selectionPending || waitingForTrackedModels || (entry.kind === "persona" && trackedPersonaUnavailable)}
                 aria-describedby={entry.kind === "persona" && trackedPersonaUnavailable ? personaGuidanceId : undefined}
@@ -1004,7 +1021,7 @@ export const AssistantSelect: React.FC<Props> = ({
         setOpen(false)
         restoreReturnFocus()
       }}
-      className="w-[320px] max-w-[calc(100vw-2rem)] rounded-lg border border-border bg-surface text-text shadow-lg">
+      className="max-h-[75dvh] w-[320px] max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain rounded-lg border border-border bg-surface text-text shadow-lg">
       <div className="border-b border-border p-2">
         <Input
           ref={searchInputRef}
@@ -1054,6 +1071,7 @@ export const AssistantSelect: React.FC<Props> = ({
         id={`assistant-tabpanel-${activeTab}`}
         role="tabpanel"
         aria-labelledby={`assistant-tab-${activeTab}`}>
+        {activeTab === "persona" && <p className="px-3 pt-2 text-xs text-text-muted">{t("option:assistant.aiPersonaHelp", "An AI persona replies to you. Set your own player role in the scene details.")}</p>}
         {activeTabContent}
       </div>
       <div className="border-t border-border p-2">

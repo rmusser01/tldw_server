@@ -16,4 +16,8 @@ Reuse the empty assistant picker, Characters workspace and role-play drawer. Kee
 
 The general chat toolbar belongs to the concurrent rewrite. Shared content components may change without a new menu layout. Group campaigns, arbitrary third-party plugins, external media and device sync cannot be promised by a single-chat converter. Document each limitation and test a supported return visit. Use synthetic data only. No new dependency or external provider is required.
 
+## Saved conversation contract
+
+The existing chat-import request accepts an optional roleplay_setup with the selected provider, model and player name. The creation transaction saves a native character conversation and verifies the chosen branch before acknowledging the copy. Validating the bounded player name in saved behavior settings keeps the character prompt consistent on reopen and fork. Existing callers can omit the setup. No database migration is required. The owner check on character upload reuses the existing expected-user header. ADR-069 applies to the generated API fingerprint.
+
 ADR required: no. ADR-138 governs declared import fidelity and native branching. This work uses existing persistence and assistant identity boundaries.

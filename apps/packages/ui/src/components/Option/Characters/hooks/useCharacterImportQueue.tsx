@@ -1,4 +1,7 @@
 import React from "react"
+import { getCharacterImportErrorDetail } from "../utils"
+import { useVerifiedChatOwner } from "@/hooks/useChatDraftOwner"
+import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import type { QueryClient } from "@tanstack/react-query"
 import type { useAntdNotification } from "@/hooks/useAntdNotification"
@@ -13,6 +16,12 @@ type CharacterImportResult = {
   success: boolean
   fileName: string
   message: string
+}
+
+type CharacterImportReview = {
+  requestScope: ServicePromptRequestScope
+  signal: AbortSignal
+  isCurrent: () => boolean
 }
 
 type CharacterImportOptions = {
@@ -62,6 +71,9 @@ export interface UseCharacterImportQueueDeps {
 export function useCharacterImportQueue(deps: UseCharacterImportQueueDeps) {
   const { t, notification, qc, parseCharacterImportPreview } = deps
 
+  const activeController = React.useRef<AbortController | null>(null)
+  const processingReview = React.useRef<CharacterImportReview | null>(null)
+  const [review, setReview] = React.useState<CharacterImportReview | null>(null)
   const [importing, setImporting] = React.useState(false)
   const [importPreviewOpen, setImportPreviewOpen] = React.useState(false)
   const [importPreviewLoading, setImportPreviewLoading] = React.useState(false)
@@ -73,14 +85,6 @@ export function useCharacterImportQueue(deps: UseCharacterImportQueueDeps) {
   )
   const importDropDepthRef = React.useRef(0)
   const importButtonContainerRef = React.useRef<HTMLDivElement | null>(null)
-
-  const resolveImportDetail = (error: unknown) => {
-    const details = (error as any)?.details
-    if (details && typeof details === "object") {
-      return (details as any).detail ?? details
-    }
-    return null
-  }
 
   const revokeImportPreviewAvatarUrls = React.useCallback(
     (items: CharacterImportPreview[]) => {
@@ -102,18 +106,26 @@ export function useCharacterImportQueue(deps: UseCharacterImportQueueDeps) {
   )
 
   const resetImportPreview = React.useCallback(() => {
+    activeController.current?.abort()
+    activeController.current = null
+    processingReview.current = null
+    setReview(null)
+    setImporting(false)
     setImportPreviewOpen(false)
     setImportPreviewProcessing(false)
     setImportPreviewLoading(false)
     importDropDepthRef.current = 0
     dispatchImportQueue({ type: "queue/reset" })
-    setImportPreviewItems((previous) => {
-      revokeImportPreviewAvatarUrls(previous)
-      return []
-    })
-  }, [revokeImportPreviewAvatarUrls])
+    setImportPreviewItems([])
+  }, [])
 
-  // Cleanup avatar object URLs on unmount
+  const { requestScope, isCurrent, retryVerification } = useVerifiedChatOwner({
+    clearComposer: resetImportPreview,
+    verifyBrowserPrincipal: true
+  })
+  React.useEffect(() => () => activeController.current?.abort(), [])
+
+  // Release avatar URLs when the review is replaced or unmounted.
   React.useEffect(() => {
     return () => {
       revokeImportPreviewAvatarUrls(importPreviewItems)
@@ -154,15 +166,19 @@ export function useCharacterImportQueue(deps: UseCharacterImportQueueDeps) {
     async (
       file: File,
       options?: CharacterImportOptions
-    ): Promise<CharacterImportResult> => {
+    ): Promise<CharacterImportResult | null> => {
+      if (!review?.isCurrent()) return null
       const allowImageOnly = options?.allowImageOnly ?? false
       const suppressNotifications = options?.suppressNotifications ?? false
       const invalidateOnSuccess = options?.invalidateOnSuccess ?? true
       setImporting(true)
       try {
         const response = await tldwClient.importCharacterFile(file, {
-          allowImageOnly
+          allowImageOnly,
+          requestScope: review.requestScope,
+          signal: review.signal
         })
+        if (!review.isCurrent()) return null
         if (invalidateOnSuccess) {
           qc.invalidateQueries({ queryKey: ["tldw:listCharacters"] })
         }
@@ -181,7 +197,8 @@ export function useCharacterImportQueue(deps: UseCharacterImportQueueDeps) {
         }
         return { success: true, fileName: file.name, message }
       } catch (err: any) {
-        const detail = resolveImportDetail(err)
+        if (!review.isCurrent()) return null
+        const detail = getCharacterImportErrorDetail(err)
         if (
           detail?.code === "missing_character_data" &&
           detail?.can_import_image_only &&
@@ -197,6 +214,7 @@ export function useCharacterImportQueue(deps: UseCharacterImportQueueDeps) {
             return { success: false, fileName: file.name, message }
           }
           const { Modal } = await import("antd")
+          if (!review.isCurrent()) return null
           Modal.confirm({
             title: t("settings:manageCharacters.import.imageOnlyTitle", {
               defaultValue: "No character data detected"
@@ -226,23 +244,27 @@ export function useCharacterImportQueue(deps: UseCharacterImportQueueDeps) {
         }
         return { success: false, fileName: file.name, message: errorMessage }
       } finally {
-        setImporting(false)
+        if (review.isCurrent()) setImporting(false)
       }
     },
-    [notification, qc, t]
+    [notification, qc, review, t]
   )
 
   const runBatchImport = React.useCallback(
     async (batchItems: CharacterImportPreview[]) => {
+      if (!review?.isCurrent() || processingReview.current === review) return
+      processingReview.current = review
       const results: (CharacterImportResult & { id: string })[] = []
       setImportPreviewProcessing(true)
       try {
         for (const nextItem of batchItems) {
+          if (!review.isCurrent()) return
           dispatchImportQueue({ type: "item/processing", id: nextItem.id })
           const result = await importCharacterFile(nextItem.file, {
             suppressNotifications: true,
             invalidateOnSuccess: false
           })
+          if (!result || !review.isCurrent()) return
           results.push({ ...result, id: nextItem.id })
           if (result.success) {
             dispatchImportQueue({
@@ -259,7 +281,8 @@ export function useCharacterImportQueue(deps: UseCharacterImportQueueDeps) {
           }
         }
       } finally {
-        setImportPreviewProcessing(false)
+        if (processingReview.current === review) processingReview.current = null
+        if (review.isCurrent()) setImportPreviewProcessing(false)
       }
 
       const successCount = results.filter((r) => r.success).length
@@ -306,11 +329,29 @@ export function useCharacterImportQueue(deps: UseCharacterImportQueueDeps) {
         notification.error({ message, description })
       }
     },
-    [importCharacterFile, notification, qc, t]
+    [importCharacterFile, notification, qc, review, t]
   )
 
   const openImportPreviewForBatch = React.useCallback(
     async (batch: File[]) => {
+      if (!requestScope || !isCurrent()) {
+        retryVerification()
+        notification.warning({
+          message: t("settings:manageCharacters.import.verifyAccount", {
+            defaultValue: "Verifying your account. Choose your files again when connected."
+          })
+        })
+        return
+      }
+      resetImportPreview()
+      const controller = new AbortController()
+      activeController.current = controller
+      const currentReview = {
+        requestScope,
+        signal: controller.signal,
+        isCurrent: () => !controller.signal.aborted && isCurrent()
+      }
+      setReview(currentReview)
       setImportPreviewLoading(true)
       try {
         const previews = await Promise.all(
@@ -318,10 +359,11 @@ export function useCharacterImportQueue(deps: UseCharacterImportQueueDeps) {
             parseCharacterImportPreview(nextFile, index)
           )
         )
-        setImportPreviewItems((previous) => {
-          revokeImportPreviewAvatarUrls(previous)
-          return previews
-        })
+        if (!currentReview.isCurrent()) {
+          revokeImportPreviewAvatarUrls(previews)
+          return
+        }
+        setImportPreviewItems(previews)
         dispatchImportQueue({
           type: "queue/replace",
           files: previews.map((item) => ({
@@ -344,6 +386,7 @@ export function useCharacterImportQueue(deps: UseCharacterImportQueueDeps) {
         setImportPreviewProcessing(false)
         setImportPreviewOpen(true)
       } catch (error: any) {
+        if (!currentReview.isCurrent()) return
         notification.error({
           message: t("settings:manageCharacters.import.previewErrorTitle", {
             defaultValue: "Preview unavailable"
@@ -356,14 +399,15 @@ export function useCharacterImportQueue(deps: UseCharacterImportQueueDeps) {
             })
         })
       } finally {
-        setImportPreviewLoading(false)
+        if (currentReview.isCurrent()) setImportPreviewLoading(false)
       }
     },
-    [notification, parseCharacterImportPreview, revokeImportPreviewAvatarUrls, t]
+    [isCurrent, notification, parseCharacterImportPreview, requestScope, resetImportPreview,
+      retryVerification, revokeImportPreviewAvatarUrls, t]
   )
 
   const handleConfirmImportPreview = React.useCallback(async () => {
-    if (importPreviewProcessing) return
+    if (!review?.isCurrent() || importPreviewProcessing) return
 
     const skippedCount = importPreviewItems.length - importablePreviewItems.length
     if (importablePreviewItems.length === 0) {
@@ -380,7 +424,7 @@ export function useCharacterImportQueue(deps: UseCharacterImportQueueDeps) {
 
     await runBatchImport(importablePreviewItems)
 
-    if (skippedCount > 0) {
+    if (review.isCurrent() && skippedCount > 0) {
       notification.warning({
         message: t("settings:manageCharacters.import.previewSkippedTitle", {
           defaultValue: "Some files were skipped"
@@ -397,6 +441,7 @@ export function useCharacterImportQueue(deps: UseCharacterImportQueueDeps) {
     importPreviewItems.length,
     importablePreviewItems,
     notification,
+    review,
     runBatchImport,
     t
   ])

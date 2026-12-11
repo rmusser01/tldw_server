@@ -9,6 +9,7 @@ import { usePlaygroundSessionStore } from "@/store/playground-session"
 import { useActorStore } from "@/store/actor"
 import { createDefaultActorSettings, type ActorSettings } from "@/types/actor"
 import { getAssistantSelectionMode, isProtectedTrackedPersonaUnavailable, type AssistantSelection } from "@/types/assistant-selection"
+import { isSavedRoleplayConversation } from "@/hooks/chat/roleplay-resume-source"
 import { nativeCharacterPreflightMessage } from "@/hooks/chat/native-character-preflight"
 import { captureChatDraftSource } from "@/hooks/chat/chat-draft-transition"
 import type { ModelSettingsOperation } from "@/hooks/chat/model-settings-operation"
@@ -23,7 +24,8 @@ import {
   type ActorSceneRecord
 } from "@/services/actor-settings"
 
-import { RolePlaySetupPreview } from "./RolePlaySetupPreview"
+import { openCharactersWorkspace } from "@/utils/characters-route"
+import { RolePlaySetupPreview, playerRoleGuidance } from "./RolePlaySetupPreview"
 import type { RolePlayState } from "./role-play-state"
 import { getDefaultRolePlayGenerationStyle } from "./role-play-state"
 import { SavedRolePlaySetupsPanel } from "./SavedRolePlaySetupsPanel"
@@ -1133,7 +1135,16 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
             }
           : null
       )
-  const visibleAspects = (draft.aspects ?? []).slice(0, 4)
+  const aspects = draft.aspects ?? []
+  const playerAspect = aspects.find(aspect => aspect.target === "user" && aspect.key === "user_role")
+  const playerRoleHint = playerRoleGuidance({
+    savedCharacter: isSavedRoleplayConversation(historySelection),
+    trackedCharacter: Boolean(historySelection && stagedIdentity?.kind === "character" && getAssistantSelectionMode(stagedIdentity) !== "overlay"),
+    templateIgnoresScene: draft.templateMode === "ignore",
+    enabled: draft.isEnabled,
+    character: selectedIdentity?.kind === "character"
+  })
+  const visibleAspects = aspects.slice(0, 4).filter(aspect => aspect !== playerAspect)
   const activeGenerationKey =
     stagedGenerationKey ??
     (isPresetKey(beforeState.generationStyle?.key)
@@ -1244,13 +1255,17 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
           <p role="status">{t("playground:actor.defaultUnavailable",
             "Character defaults are unavailable. You can still edit and save this scene.")}</p>
         ) : null}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-3">
+          <p className="text-xs text-text-muted">{t("playground:composer.transcriptHelp", "Continuing a SillyTavern scene? Review its JSONL transcript in Characters.")}</p>
+          <Button onClick={() => void openCharactersWorkspace({ from: "roleplay", focus: "transcript" })}>{t("option:assistant.bringSavedChat", "Bring a saved chat")}</Button>
+        </div>
         <section
           aria-label={t("playground:composer.rolePlayLayers", "Role-play layers")}
           className="space-y-2 rounded-md border border-border bg-surface p-3">
           <div className="grid gap-3">
             <div className="space-y-1">
               <div className="text-xs font-medium text-text">
-                {t("playground:composer.context.character", "Character")}
+                {t("playground:composer.aiPlays", "AI plays")}
               </div>
               <AssistantSelect
                 variant="dropdown"
@@ -1264,6 +1279,13 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
                 iconClassName="h-4 w-4"
               />
             </div>
+            {playerAspect && <label className="space-y-1 text-xs text-text">
+              <span className="font-medium">{t("playground:composer.youPlay", "You play")}</span>
+              <Input value={playerAspect.value} disabled={!draft.isEnabled}
+                onChange={event => updateAspectValue(playerAspect.id, event.target.value)}
+                placeholder={t("playground:composer.playerRoleHint", "Your role in this scene")} />
+              <span className="block text-text-muted">{playerRoleHint}</span>
+            </label>}
             <div className="space-y-1">
               <div className="text-xs font-medium text-text">
                 {t("playground:composer.context.behavior", "Behavior")}
@@ -1412,7 +1434,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
           <summary className="cursor-pointer rounded-md border border-border bg-surface p-3 text-sm font-semibold text-text">
             {t("playground:composer.previewChanges", "Preview changes")}
           </summary>
-          <RolePlaySetupPreview before={beforeState} after={afterState} />
+          <RolePlaySetupPreview before={beforeState} after={afterState} playerRole={playerAspect?.value} playerRoleHint={playerRoleHint} />
         </details>
 
         {onSaveRolePlaySetup &&

@@ -274,7 +274,7 @@ const choosePersona = async () => {
     ).toBeEnabled(),
   );
   await user.click(screen.getByTestId("character-select"));
-  await user.click(await screen.findByRole("tab", { name: "Personas" }));
+  await user.click(await screen.findByRole("tab", { name: "AI personas" }));
   await user.click(
     await screen.findByRole("button", { name: "Guide Persona" }),
   );

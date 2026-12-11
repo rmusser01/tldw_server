@@ -16,9 +16,14 @@ describe("settings index RAG discoverability", () => {
     ).toBe(true)
     expect(
       characterResults.some(
-        (setting) => setting.id === "setting-characters" && setting.route === "/settings/characters"
+        (setting) => setting.id === "setting-characters" && setting.route === "/characters"
       )
     ).toBe(true)
+  })
+
+  it("routes familiar migration terms straight to the relevant workspaces", () => {
+    expect(searchSettings("world info", translate).map(item => item.route)).toContain("/world-books")
+    expect(searchSettings("character card", translate).map(item => item.route)).toContain("/characters")
   })
 
   it("finds the unified RAG defaults page by knowledge QA query", () => {

@@ -72,7 +72,7 @@ const notifySelectedAssistantSubscribers = (value: OwnedSelection) => {
 export const useSelectedAssistant = (
   initialValue: AssistantSelection | null = null
 ) => {
-  const { ownerKey, isCurrent, verificationState, retryVerification } =
+  const { ownerKey, isCurrent, verificationState, retryVerification, requestScope } =
     useChatDraftOwner(() => {
       // Invalidate queued writers before another principal can use this hook.
       selectedAssistantOperationRevision++
@@ -290,6 +290,7 @@ export const useSelectedAssistant = (
         (meta?.isLoading ?? false),
       verificationState,
       retryVerification,
+      requestScope: isCurrent() ? requestScope : null,
       ownerKey: isCurrent() ? ownerKey : null,
       assistantKey: ownerKey ? assistantKey : null,
       isCurrent,
