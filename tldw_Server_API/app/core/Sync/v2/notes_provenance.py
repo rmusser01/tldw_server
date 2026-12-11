@@ -22,12 +22,11 @@ from .materializers.guarded_product_mutation import GuardedProductMutation
 from .materializers.notes import NotesMaterializer
 from .models import (
     SyncDataset,
-    complete_note_snapshot,
     SyncDomain,
     SyncEnvelope,
     SyncEnvelopeCreate,
     SyncObjectState,
-    validate_notes_note_upsert_payload,
+    complete_note_snapshot,
 )
 from .mutation_group_validation import (
     materialization_group_view,
@@ -41,7 +40,7 @@ from .notes_provenance_contract import (
 )
 
 if TYPE_CHECKING:
-    from .server_origin_batch import ServerOriginMutationStep
+    from .server_origin_batch import ServerOriginBatchResult, ServerOriginMutationStep
     from .service import SyncV2Service
     from .store import SyncV2Store
 

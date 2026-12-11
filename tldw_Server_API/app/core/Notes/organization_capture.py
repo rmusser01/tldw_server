@@ -18,8 +18,8 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
 )
 from tldw_Server_API.app.core.Sync.v2 import server_origin
 from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
-from tldw_Server_API.app.core.Sync.v2.models import complete_note_snapshot
 from tldw_Server_API.app.core.Sync.v2.materializers.guarded_product_mutation import GuardedProductMutation
+from tldw_Server_API.app.core.Sync.v2.models import complete_note_snapshot
 from tldw_Server_API.app.core.Sync.v2.notes_organization_coordinator import (
     NotesOrganizationCoordinator,
     PlannedNotesMutation,
