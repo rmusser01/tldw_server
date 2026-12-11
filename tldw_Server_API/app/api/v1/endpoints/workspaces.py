@@ -29,7 +29,7 @@ from starlette.concurrency import run_in_threadpool
 import tldw_Server_API.app.api.v1.API_Deps.jobs_deps as _jobs_deps
 import tldw_Server_API.app.core.Sharing.workspace_deletion_hook as _workspace_deletion_hook
 import tldw_Server_API.app.core.Workspaces.service_capabilities as _service_capabilities
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user, require_expected_user_if_present
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import try_get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps import try_get_prompts_db_for_user
@@ -76,6 +76,7 @@ from tldw_Server_API.app.api.v1.schemas.workspace_schemas import (
     WorkspaceSandboxRootProvisionResponse,
     WorkspaceSourceCreateRequest,
     WorkspaceSourcePreviewResponse,
+    WorkspaceSourceLayoutRequest,
     WorkspaceSourceReorderRequest,
     WorkspaceSourceResponse,
     WorkspaceSourceReviewStateBatchRequest,
@@ -297,6 +298,8 @@ def _ws_to_response(
     return WorkspaceResponse.model_validate(
         {
             "id": ws["id"],
+            "source_selection_explicit": bool(ws.get("source_selection_explicit")),
+            "source_revision": ws.get("source_revision"),
             "name": ws.get("name"),
             "description": ws.get("description"),
             "archived": bool(ws.get("archived", False)),
@@ -1138,7 +1141,7 @@ async def list_workspaces(
 @router.get(
     "/{workspace_id}",
     response_model=WorkspaceResponse,
-    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user_if_present), Depends(WORKSPACES_READ_RATE_LIMIT)],
     summary="Get workspace",
 )
 async def get_workspace(
@@ -1157,7 +1160,7 @@ async def get_workspace(
 @router.put(
     "/{workspace_id}",
     response_model=WorkspaceResponse,
-    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user_if_present), Depends(WORKSPACES_WRITE_RATE_LIMIT)],
     summary="Create or update workspace",
 )
 async def upsert_workspace(
@@ -1739,7 +1742,7 @@ def delete_source_saved_view(
 @router.get(
     "/{workspace_id}/sources",
     response_model=list[WorkspaceSourceResponse],
-    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user_if_present), Depends(WORKSPACES_READ_RATE_LIMIT)],
     summary="List workspace sources",
 )
 async def list_sources(
@@ -2434,7 +2437,7 @@ async def get_source_preview(
     "/{workspace_id}/sources",
     response_model=WorkspaceSourceResponse,
     status_code=201,
-    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user_if_present), Depends(WORKSPACES_WRITE_RATE_LIMIT)],
     summary="Add source to workspace",
 )
 async def add_source(
@@ -2447,7 +2450,7 @@ async def add_source(
     """Add a media source to a workspace."""
     _require_workspace(db, workspace_id)
     try:
-        src = db.workspace_store.add_workspace_source(workspace_id, body.model_dump())
+        src = db.workspace_store.add_workspace_source(workspace_id, body.model_dump(exclude_unset=True))
         _enqueue_workspace_source_ingest_job(
             jm=jm,
             current_user=current_user,
@@ -2462,7 +2465,7 @@ async def add_source(
 @router.put(
     "/{workspace_id}/sources/selection",
     response_model=StatusResponse,
-    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user_if_present), Depends(WORKSPACES_WRITE_RATE_LIMIT)],
     summary="Batch-update source selection",
 )
 async def update_source_selection(
@@ -2474,11 +2477,32 @@ async def update_source_selection(
     """Set which sources are selected in a workspace (batch operation)."""
     _require_workspace(db, workspace_id)
     try:
-        db.workspace_store.update_workspace_source_selection(workspace_id, selected_ids=body.selected_ids)
+        db.workspace_store.update_workspace_source_selection(workspace_id, **body.model_dump(exclude_unset=True))
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(
             exc, default_detail="Failed to update workspace source selection"
         ) from exc
+    return StatusResponse()
+
+
+@router.patch(
+    "/{workspace_id}/sources/layout",
+    response_model=StatusResponse,
+    dependencies=[Depends(require_expected_user_if_present), Depends(WORKSPACES_WRITE_RATE_LIMIT)],
+    summary="Conditionally reorder and unlink workspace sources",
+)
+async def edit_source_layout(
+    workspace_id: str,
+    body: WorkspaceSourceLayoutRequest,
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+) -> StatusResponse:
+    """Apply the browser's explicit edits against its observed native source revision."""
+    _require_workspace(db, workspace_id)
+    try:
+        db.workspace_store.apply_source_layout(workspace_id, body.expected_revision, body.ordered_ids, body.remove_ids)
+    except (ConflictError, InputError, CharactersRAGDBError) as exc:
+        raise map_db_error_to_http(exc, default_detail="Failed to update source layout") from exc
     return StatusResponse()
 
 

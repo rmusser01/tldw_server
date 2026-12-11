@@ -338,6 +338,12 @@ request. `blob_id_acks` is capped at 800 entries.
 
 The separate `owned_workspaces_v1` capability enrolls a Chatbook device in its authenticated owner's personal library. Its endpoint prefix is `/api/v1/sync/owned-workspaces`. Readiness, device selection, paged scan, ancestry and conditional item updates use the personal library protocol. Records contain the portable version, name, description and reversible archive state. The native owner database retains the UUID-to-workspace mapping, conditional heads and immutable mutation receipts. Owned workspaces shared with collaborators remain visible through the existing grant. Recipient handles stay in the sharing service. [Owned workspace exchange](../ADR/160-owned-workspace-sync.md)
 
+The `research_workspace_sources_v1` capability adds a separate device selection under `/api/v1/sync/research-workspace-sources`. It uses the same owner epoch and conditional operations as owned workspaces. Scans and item operations require that device's owned workspace, Research source and managed Library original selections. The item ID is the parent's portable workspace UUID.
+
+Each version 1 record contains `sources`, an ordered array of `{"id": association_uuid, "media_id": media_uuid}` entries, and `selection`. The latter is either `null` for implicit all or an explicit array of association UUIDs in source order, including `[]` for none. Each workspace supports up to 4,096 unique associations and Media targets. An untouched workspace with no sources and implicit selection contributes no item on first link. A missing or ineligible target holds the complete source set until the target is available. Unlinking removes the native workspace association and preserves Library Media. A shared workspace continues to expose its owner's source set through the existing sharing permissions.
+
+The native workspace API accepts `selected_ids: null` on `PUT /api/v1/workspaces/{workspace_id}/sources/selection` to choose implicit all. When adding a native source, an omitted or null `selected` flag inherits the workspace's mode. A new source joins an implicit selection automatically. An explicit selection requires `selected: true` to include the new source. A legacy workspace with any deselected source migrates to explicit selection. Earlier schemas stored only per-row flags, so an empty or all-selected legacy workspace starts in implicit mode.
+
 ### `POST /api/v1/sync/datasets/enroll`
 
 Creates or enrolls a dataset:

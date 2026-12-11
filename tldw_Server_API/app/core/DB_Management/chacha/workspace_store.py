@@ -3978,6 +3978,11 @@ class WorkspaceStore:
             "reviewed_by_user_id": actor if state == "reviewed" else None,
         }
 
+    def _lock_source_workspace(self, conn: Any, workspace_id: str) -> None:
+        """Serialize source-set edits with the conditional Research exchange."""
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            conn.execute("SELECT id FROM workspaces WHERE id=? FOR UPDATE", (workspace_id,)).fetchone()
+
     def add_workspace_source(self, workspace_id: str, data: dict[str, Any]) -> dict[str, Any]:
         """Add a source to a workspace."""
         source_id = data.get("id")
@@ -3992,7 +3997,8 @@ class WorkspaceStore:
             "INSERT INTO workspace_sources "
             "(id, workspace_id, media_id, title, source_type, url, position, selected, added_at, "
             "review_state, review_state_updated_at, reviewed_at, reviewed_by_user_id, version) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, COALESCE(?, (SELECT NOT source_selection_explicit FROM workspaces WHERE id=?)), "
+            "?, ?, ?, ?, ?, 1) "
             "ON CONFLICT(workspace_id, id) DO NOTHING"
         )
         params = (
@@ -4003,7 +4009,8 @@ class WorkspaceStore:
             data.get("source_type", ""),
             data.get("url"),
             data.get("position", 0),
-            bool(data.get("selected", True)),
+            bool(data["selected"]) if data.get("selected") is not None else None,
+            workspace_id,
             now,
             review_transition["review_state"],
             review_transition["review_state_updated_at"],
@@ -4011,6 +4018,7 @@ class WorkspaceStore:
             review_transition["reviewed_by_user_id"],
         )
         with self._ctx.transaction() as conn:
+            self._lock_source_workspace(conn, workspace_id)
             try:
                 conn.execute(query, params)
             except sqlite3.IntegrityError as exc:
@@ -4048,7 +4056,7 @@ class WorkspaceStore:
     def list_workspace_sources(self, workspace_id: str) -> list[dict[str, Any]]:
         """List all sources for a workspace ordered by position."""
         cursor = self._ctx.execute_query(
-            "SELECT * FROM workspace_sources WHERE workspace_id = ? ORDER BY position, added_at",
+            "SELECT * FROM workspace_sources WHERE workspace_id = ? ORDER BY position, added_at, id",
             (workspace_id,),
         )
         return [dict(row) for row in cursor.fetchall()]
@@ -4318,6 +4326,7 @@ class WorkspaceStore:
         query = f"UPDATE workspace_sources SET {', '.join(set_clauses)} WHERE workspace_id = ? AND id = ? AND version = ?"  # nosec B608
         params.extend([workspace_id, source_id, expected_version])
         with self._ctx.transaction() as conn:
+            self._lock_source_workspace(conn, workspace_id)
             cursor = conn.execute(query, tuple(params))
             if cursor.rowcount == 0:
                 raise ConflictError(  # noqa: TRY003
@@ -4325,6 +4334,8 @@ class WorkspaceStore:
                     entity="workspace_sources",
                     entity_id=source_id,
                 )
+            if "selected" in updates:
+                self.set_source_selection_mode(conn, workspace_id, explicit=True)
         return self._get_workspace_source(workspace_id, source_id)  # type: ignore[return-value]
 
     def update_workspace_source_review_states(
@@ -4396,27 +4407,74 @@ class WorkspaceStore:
     def delete_workspace_source(self, workspace_id: str, source_id: str) -> None:
         """Hard-delete a workspace source."""
         with self._ctx.transaction() as conn:
+            self._lock_source_workspace(conn, workspace_id)
             conn.execute(
                 "DELETE FROM workspace_sources WHERE workspace_id = ? AND id = ?",
                 (workspace_id, source_id),
             )
 
-    def update_workspace_source_selection(self, workspace_id: str, *, selected_ids: list[str]) -> None:
+    def update_workspace_source_selection(
+        self, workspace_id: str, *, selected_ids: list[str] | None, expected_revision: str | None = None
+    ) -> None:
         """Batch-update selection: mark listed ids as selected, all others as unselected.
 
         Bumps the version of every affected row so clients holding stale versions
         will see a conflict on their next individual update.
         """
         with self._ctx.transaction() as conn:
+            self._lock_source_workspace(conn, workspace_id)
+            if expected_revision is not None:
+                self._assert_source_revision(conn, workspace_id, expected_revision)
             conn.execute(
                 "UPDATE workspace_sources SET selected = ?, version = version + 1 WHERE workspace_id = ?",
-                (False, workspace_id),
+                (selected_ids is None, workspace_id),
             )
             if selected_ids:
                 placeholders = ", ".join("?" for _ in selected_ids)
                 conn.execute(
                     f"UPDATE workspace_sources SET selected = ?, version = version + 1 WHERE workspace_id = ? AND id IN ({placeholders})",  # nosec B608
                     (True, workspace_id, *selected_ids),
+                )
+            self.set_source_selection_mode(conn, workspace_id, explicit=selected_ids is not None)
+
+    @staticmethod
+    def set_source_selection_mode(conn: Any, workspace_id: str, *, explicit: bool) -> None:
+        """Persist authored selection even on a workspace with no sources."""
+        conn.execute(
+            """UPDATE workspaces SET source_selection_explicit=?,source_revision=?
+               WHERE id=? AND source_selection_explicit<>?""",
+            (explicit, str(uuid.uuid4()), workspace_id, explicit),
+        )
+
+    @staticmethod
+    def _assert_source_revision(conn: Any, workspace_id: str, expected: str) -> None:
+        row = conn.execute(
+            "SELECT source_revision FROM workspaces WHERE id=? AND deleted=?", (workspace_id, False)
+        ).fetchone()
+        if not row or row["source_revision"] != expected:
+            raise ConflictError("Workspace sources changed. Reopen the workspace.", entity="workspace_sources", entity_id=workspace_id)
+
+    def apply_source_layout(
+        self, workspace_id: str, expected_revision: str, ordered_ids: list[str], remove_ids: list[str]
+    ) -> None:
+        """Reorder retained associations and unlink explicitly removed rows in one native revision."""
+        with self._ctx.transaction() as conn:
+            self._lock_source_workspace(conn, workspace_id)
+            self._assert_source_revision(conn, workspace_id, expected_revision)
+            rows = conn.execute("SELECT id FROM workspace_sources WHERE workspace_id=?", (workspace_id,)).fetchall()
+            all_ids = {row["id"] for row in rows}
+            keep, remove = set(ordered_ids), set(remove_ids)
+            if (
+                len(keep) != len(ordered_ids) or len(remove) != len(remove_ids)
+                or keep & remove or keep | remove != all_ids
+            ):
+                raise ConflictError("Workspace sources changed. Reopen the workspace.", entity="workspace_sources", entity_id=workspace_id)
+            for source_id in remove_ids:
+                conn.execute("DELETE FROM workspace_sources WHERE workspace_id=? AND id=?", (workspace_id, source_id))
+            for position, source_id in enumerate(ordered_ids):
+                conn.execute(
+                    "UPDATE workspace_sources SET position=?, version=version+1 WHERE workspace_id=? AND id=? AND position<>?",
+                    (position, workspace_id, source_id, position),
                 )
 
     def reorder_workspace_sources(self, workspace_id: str, ordered_ids: list[str]) -> None:
@@ -4425,6 +4483,7 @@ class WorkspaceStore:
         Bumps the version of every reordered row for conflict detection.
         """
         with self._ctx.transaction() as conn:
+            self._lock_source_workspace(conn, workspace_id)
             for idx, source_id in enumerate(ordered_ids):
                 conn.execute(
                     "UPDATE workspace_sources SET position = ?, version = version + 1 WHERE workspace_id = ? AND id = ?",

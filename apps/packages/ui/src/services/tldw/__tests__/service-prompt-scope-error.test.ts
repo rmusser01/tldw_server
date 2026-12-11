@@ -667,3 +667,17 @@ it.each([
 ])("bounds saved Chat original download %s %s", (path, method, allowed) => {
   expect(isServicePromptRequestPath(path, method)).toBe(allowed)
 })
+
+it.each([
+  ["/api/v1/workspaces/fieldwork", "GET", true],
+  ["/api/v1/workspaces/fieldwork", "DELETE", false],
+  ["/api/v1/workspaces/fieldwork/sources", "POST", true],
+  ["/api/v1/workspaces/fieldwork/sources", "DELETE", false],
+  ["/api/v1/workspaces/fieldwork/sources/layout", "PATCH", true],
+  ["/api/v1/workspaces/fieldwork/sources/layout", "PUT", false],
+  ["/api/v1/workspaces/fieldwork/sources/selection", "PUT", true],
+  ["/api/v1/workspaces/fieldwork/sources/selection", "PATCH", false],
+  ["/api/v1/workspaces/fieldwork/sources/unknown", "PATCH", false]
+])("bounds Research workspace source requests %s %s", (path, method, allowed) => {
+  expect(isServicePromptRequestPath(path, method)).toBe(allowed)
+})

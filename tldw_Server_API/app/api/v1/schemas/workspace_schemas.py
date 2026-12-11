@@ -527,6 +527,8 @@ class WorkspacePatchRequest(BaseModel):
 
 class WorkspaceResponse(BaseModel):
     id: str
+    source_selection_explicit: bool = False
+    source_revision: str | None = None
     name: str | None = None
     description: str | None = None
     archived: bool = False
@@ -765,7 +767,10 @@ class WorkspaceSourceCreateRequest(BaseModel):
     source_type: str
     url: str | None = None
     position: int = 0
-    selected: bool = True
+    selected: bool | None = Field(
+        default=None,
+        description="Omit or send null to inherit workspace selection. A new source is selected in implicit-all mode.",
+    )
     review_state: WorkspaceSourceCreateReviewState = "unset"
 
 
@@ -810,7 +815,14 @@ class WorkspaceSourceResponse(BaseModel):
 
 
 class WorkspaceSourceSelectionRequest(BaseModel):
-    selected_ids: list[str]
+    selected_ids: list[str] | None
+    expected_revision: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class WorkspaceSourceLayoutRequest(BaseModel):
+    expected_revision: str = Field(min_length=1, max_length=128)
+    ordered_ids: list[str] = Field(max_length=4096)
+    remove_ids: list[str] = Field(max_length=4096)
 
 
 class WorkspaceSourceReorderRequest(BaseModel):

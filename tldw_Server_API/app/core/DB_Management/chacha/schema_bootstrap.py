@@ -1097,6 +1097,10 @@ def _postgres_schema_is_current(
             from .owned_workspace_schema import verify_postgres
 
             verify_postgres(ctx, conn)
+        if current_version >= 101:
+            from .research_source_schema import verify_postgres as verify_research_sources
+
+            verify_research_sources(ctx, conn)
     if current_version >= 97 and not study_pack_jobs.postgres_study_pack_job_receipts_ready(
         ctx, conn, repair=repair_receipts,
     ):
