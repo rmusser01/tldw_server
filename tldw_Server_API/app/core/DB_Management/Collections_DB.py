@@ -66,10 +66,10 @@ from tldw_Server_API.app.core.exceptions import (
     StoragePathValidationError,
     StorageUnavailableError,
 )
-from tldw_Server_API.app.core.reminder_schedule import build_reminder_trigger
 from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 from tldw_Server_API.app.core.Utils.keyword_identity import dedupe_keywords, normalize_keyword_identity
+from tldw_Server_API.app.core.Utils.reminder_schedule import build_reminder_trigger
 
 from .backends.base import BackendType, DatabaseBackend, DatabaseConfig, DatabaseError, UniqueConstraintError
 from .backends.factory import (
