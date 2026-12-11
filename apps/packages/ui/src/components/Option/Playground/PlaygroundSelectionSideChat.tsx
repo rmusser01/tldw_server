@@ -248,7 +248,7 @@ export const PlaygroundSelectionSideChat: React.FC<
     return (
       <div
         data-testid="playground-selection-sidechat-empty"
-        className="flex h-full flex-col items-center justify-center px-4 py-8 text-center text-xs text-text-muted"
+        className="flex h-full flex-col items-center justify-center px-4 py-8 text-center text-caption text-text-muted"
       >
         <MessageSquareQuote
           className="mb-2 size-6 text-text-subtle"
@@ -270,13 +270,13 @@ export const PlaygroundSelectionSideChat: React.FC<
   return (
     <div
       data-testid="playground-selection-sidechat"
-      className="flex h-full min-h-0 flex-col"
+      className="flex h-full min-h-0 flex-col text-caption"
     >
       <div className="shrink-0 border-b border-border bg-surface2/40 px-3 py-2.5">
         <div className="flex items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-text-muted">
-            <MessageSquareQuote className="size-3.5" aria-hidden="true" />
-            <span>
+          <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-text-muted">
+            <MessageSquareQuote className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 break-words">
               {t(
                 "playground:sideChat.ephemeralBadge",
                 "Ephemeral · Not saved to main chat"
@@ -290,20 +290,20 @@ export const PlaygroundSelectionSideChat: React.FC<
               handleStop()
               onDiscard()
             }}
-            className="inline-flex min-h-7 items-center gap-1 rounded px-2 text-[11px] font-medium text-text-muted hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            className="inline-flex min-h-7 shrink-0 items-center gap-1 rounded px-2 font-medium text-text-muted hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           >
             <Trash2 className="size-3" aria-hidden="true" />
             <span>{t("common:discard", "Discard")}</span>
           </button>
         </div>
-        <blockquote className="mt-2 border-l-2 border-border pl-2.5 text-xs italic text-text line-clamp-4">
+        <blockquote className="mt-2 line-clamp-4 break-words border-l-2 border-border pl-2.5 italic text-text">
           {seed.excerpt}
         </blockquote>
       </div>
 
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3">
         {turns.length === 0 ? (
-          <div className="space-y-2 text-xs text-text-muted">
+          <div className="space-y-2 text-text-muted">
             <p>
               {t(
                 "playground:sideChat.promptHint",
@@ -325,7 +325,7 @@ export const PlaygroundSelectionSideChat: React.FC<
                   key={suggestion}
                   type="button"
                   onClick={() => void sendQuestion(suggestion, turns)}
-                  className="rounded-full border border-border bg-surface px-2.5 py-1 text-[11px] text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                  className="max-w-full break-words rounded-full border border-border bg-surface px-2.5 py-1 text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                 >
                   {suggestion}
                 </button>
@@ -339,13 +339,13 @@ export const PlaygroundSelectionSideChat: React.FC<
               <div
                 key={turn.id}
                 data-testid={`sidechat-turn-${turn.role}`}
-                className={`rounded-lg border px-3 py-2 text-xs ${
+                className={`rounded-lg border px-3 py-2 ${
                   turn.role === "user"
                     ? "border-border bg-surface2/60 text-text"
                     : "border-border bg-surface text-text"
                 }`}
               >
-                <div className="mb-1 flex items-center justify-between gap-2 text-[10px] font-medium text-text-muted">
+                <div className="mb-1 flex items-center justify-between gap-2 font-medium text-text-muted">
                   <span>
                     {turn.role === "user"
                       ? t("common:you", "You")
@@ -405,11 +405,11 @@ export const PlaygroundSelectionSideChat: React.FC<
                   )}
                 </div>
                 {turn.error ? (
-                  <p role="alert" className="text-xs text-danger">
+                  <p role="alert" className="break-words text-danger">
                     {turn.error}
                   </p>
                 ) : (
-                  <p className="whitespace-pre-wrap leading-relaxed">
+                  <p className="whitespace-pre-wrap break-words leading-relaxed">
                     {turn.content ||
                       (isStreaming && isLast
                         ? t("common:loading.title", "Loading…")
@@ -446,7 +446,7 @@ export const PlaygroundSelectionSideChat: React.FC<
               "playground:sideChat.inputPlaceholder",
               "Ask about this selection…"
             )}
-            className="min-h-[44px] flex-1 resize-none rounded-md border border-border bg-surface2/50 px-2.5 py-2 text-xs text-text placeholder:text-text-subtle focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            className="min-h-[44px] min-w-0 flex-1 resize-none rounded-md border border-border bg-surface2/50 px-2.5 py-2 text-caption text-text placeholder:text-text-subtle focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           />
           {isStreaming ? (
             <button
