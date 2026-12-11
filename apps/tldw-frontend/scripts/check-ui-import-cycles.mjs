@@ -47,7 +47,7 @@ export const BASELINE = [
   ]
 ]
 
-// Static-import boundaries (ADR-152). The transitive static imports of each entry must stay
+// Static-import boundaries (ADR-160). The transitive static imports of each entry must stay
 // clear of the listed files and directory prefixes (paths relative to packages/ui/src). The API
 // client statically imports every domain mixin, so one static import of it, of its barrel or of
 // a domain module puts the whole API surface into the chunk that loads the entry.

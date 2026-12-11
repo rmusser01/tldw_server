@@ -54,7 +54,7 @@ it.each([
 })
 
 it.each(["local", "sync", "session"] as const)("rejects a failed %s read even when getConfig returns null", async area => {
-  // The config cache and its storage handles live on the client's config service (ADR-152).
+  // The config cache and its storage handles live on the client's config service (ADR-160).
   const internal = client.configService as unknown as { storage: Storage; sessionStorage: Storage }
   const store = area === "sync" ? null : internal[area === "local" ? "storage" : "sessionStorage"]
   const get = Storage.prototype.get

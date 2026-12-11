@@ -4800,5 +4800,5 @@ Object.assign(TldwApiClient.prototype, {
 export type TldwApiClientCore = TldwApiClient
 
 // Singleton instance. It shares the exported config service with the modules that reach
-// connection config without loading this client (ADR-152).
+// connection config without loading this client (ADR-160).
 export const tldwClient = new TldwApiClient(tldwConfigService)
