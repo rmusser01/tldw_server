@@ -1,11 +1,15 @@
 """Real PostgreSQL regressions for idempotent Collections schema setup."""
 
+from collections.abc import AsyncIterator
+from pathlib import Path
+
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+from tldw_Server_API.app.core.Utils.app_services import AppServices
 
 
 @pytest.fixture
@@ -1052,16 +1056,39 @@ async def test_reading_import_job_records_and_replays_its_receipt_under_rls(owne
     assert owner.execute(count).first["n"] == 1  # nosec B101
 
 
+@pytest.fixture
+async def export_owner_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fresh_services: AppServices,
+) -> AsyncIterator[int]:
+    """Provide the export worker with a real AuthNZ owner and isolated quota storage."""
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
+    from tldw_Server_API.app.services.storage_quota_service import reset_storage_service
+    from tldw_Server_API.tests.helpers.authnz_seed import ensure_test_user
+
+    monkeypatch.setenv("AUTH_MODE", "multi_user")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'export-auth.db'}")
+    reset_settings()
+    await reset_storage_service()
+    try:
+        pool = await get_db_pool()
+        # Keep the export owner distinct from the first AuthNZ user.
+        await ensure_test_user(pool, "collections-other-owner")
+        yield await ensure_test_user(pool, "collections-export-owner")
+    finally:
+        await reset_storage_service()
+
+
 @pytest.mark.asyncio
-async def test_export_job_failure_cleans_its_temp_file_under_rls(owner_background_env, monkeypatch):
+async def test_export_job_failure_cleans_its_temp_file_under_rls(owner_background_env, export_owner_id, monkeypatch):
     """A lost export race removes the temp file and leaves no cleanup row behind."""
     from tldw_Server_API.app.core.DB_Management.Collections_DB import FileExportChanged
     from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
     from tldw_Server_API.app.core.File_Artifacts.jobs_worker import _handle_export_job
 
     _, serving = owner_background_env
-    with scoped_context(user_id=2):
-        row = CollectionsDatabase.from_backend(2, serving).create_file_artifact(
+    with scoped_context(user_id=export_owner_id):
+        row = CollectionsDatabase.from_backend(export_owner_id, serving).create_file_artifact(
             file_type="data_table", title="Roster", validation_json="{}", export_status="pending",
             structured_json='{"columns": ["Name"], "rows": [["Ada"]]}',
         )
@@ -1070,8 +1097,11 @@ async def test_export_job_failure_cleans_its_temp_file_under_rls(owner_backgroun
         raise FileExportChanged("lost")
 
     monkeypatch.setattr(CollectionsDatabase, "update_file_artifact_export", lose_race)
-    job = {"job_type": "file_artifact_export", "payload": {"file_id": row.id, "user_id": "2", "export_format": "csv"}}
+    job = {
+        "job_type": "file_artifact_export",
+        "payload": {"file_id": row.id, "user_id": str(export_owner_id), "export_format": "csv"},
+    }
     result = await _handle_export_job(job)
     assert result["skipped"] is True  # nosec B101
-    assert list(DatabasePaths.get_user_temp_outputs_dir(2).glob("file_*")) == []  # nosec B101
-    assert _owner_rows("file_artifact_export_cleanup", 2, serving) == []  # nosec B101
+    assert list(DatabasePaths.get_user_temp_outputs_dir(export_owner_id).glob("file_*")) == []  # nosec B101
+    assert _owner_rows("file_artifact_export_cleanup", export_owner_id, serving) == []  # nosec B101
