@@ -358,11 +358,17 @@ def _summarize(
     """Encode exact catalog counts and only independently verified other-root chains."""
     catalogs = []
     for inspection, proofs in zip(inspections, other_proofs, strict=True):
-        if set(inspection) != {"descriptor", "native_table_counts", "unqualified_file_count", "non_file_count", "chains"}:
+        if set(inspection) != {
+            "descriptor", "native_table_counts", "unqualified_file_count", "non_file_count", "chains", "terminal_chains",
+        }:
             raise ValueError(_UNPROVEN)
         unknown = inspection["unqualified_file_count"]
         chains = inspection["chains"]
-        if type(unknown) is not int or unknown != 0 or type(chains) is not list or len(chains) != len(proofs):
+        terminals = inspection["terminal_chains"]
+        if (
+            type(unknown) is not int or unknown != 0 or type(chains) is not list or type(terminals) is not list
+            or len(chains) + len(terminals) != len(proofs)
+        ):
             raise ValueError(_UNPROVEN)
         catalogs.append({
             "descriptor": inspection["descriptor"],

@@ -24,6 +24,7 @@ from tldw_Server_API.app.core.Storage.native_storage_authority import NativeCata
 
 from .native_catalog_convergence import qualify_chat_catalogs
 from .native_erasure_schema import NATIVE_ERASURE_TABLES, native_erasure_schema_statements
+from .native_erasure_types import ErasedAssetIdentity
 from .native_fork_schema import NATIVE_CHAT_TABLES, native_fork_schema_statements
 from .native_ownership_schema import NATIVE_OWNERSHIP_TABLES, native_ownership_schema_statements
 from .native_ownership_types import NativeAdmission
@@ -53,6 +54,7 @@ _OPERATIONS = "native_chat_operations"
 _CANDIDATES = "native_chat_asset_candidates"
 _TRANSFERS = "native_chat_transfers"
 _INTENTS = "native_chat_quota_intents"
+_SETTLEMENTS = "native_chat_erasure_settlements"
 _LIFECYCLE = "native_chat_owner_lifecycle"
 _WORK = "native_chat_cleanup_work"
 _STARTUP = "workspace_chat_startup_receipts"
@@ -77,6 +79,10 @@ _CHAIN_FIELDS = {
     ),
     _INTENTS: ("client_id", "candidate_id", "intent_kind", "owner_key", "size_bytes", "state", "quota_owner_json"),
 }
+_TERMINAL_FIELDS = (
+    *(name if name != "pool_ids" else "pool_ids_json" for name in ErasedAssetIdentity.__dataclass_fields__),
+    "closed_epoch", "receipt_version",
+)
 
 
 @dataclass
@@ -96,6 +102,14 @@ class PreparedCatalogChain:
     candidate: dict[str, Any]
     transfer: dict[str, Any]
     intent: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class TerminalCatalogChain:
+    """Redacted settlement facts awaiting exact AuthNZ and physical proof."""
+
+    identity: ErasedAssetIdentity
+    closed_epoch: int
 
 
 def _remaining(deadline: float) -> float:
@@ -288,10 +302,9 @@ def _inline_manifest_matches(
     return True
 
 
-def _read_chain_rows(
-    conn: Any, table: str, count: int, *, schema: str | None, deadline: float, budget: CatalogChainBudget,
-) -> dict[tuple[str, str], dict[str, Any]]:
-    fields = _CHAIN_FIELDS[table]
+def _debit_chain_metadata(
+    conn: Any, table: str, fields: tuple[str, ...], *, schema: str | None, deadline: float, budget: CatalogChainBudget,
+) -> None:
     relation = _relation_name(table, schema)
     length = "octet_length" if schema is not None else "length"
     cast = "TEXT" if schema is not None else "BLOB"
@@ -303,6 +316,14 @@ def _read_chain_rows(
     if consumed > budget.remaining:
         raise ValueError(_UNPROVEN)
     budget.remaining -= consumed
+
+
+def _read_chain_rows(
+    conn: Any, table: str, count: int, *, schema: str | None, deadline: float, budget: CatalogChainBudget,
+) -> dict[tuple[str, str], dict[str, Any]]:
+    fields = _CHAIN_FIELDS[table]
+    relation = _relation_name(table, schema)
+    _debit_chain_metadata(conn, table, fields, schema=schema, deadline=deadline, budget=budget)
     _before_query(conn, deadline, postgres=schema is not None)
     rows = conn.execute(
         f"SELECT {', '.join(fields)} FROM {relation}",  # nosec B608 # Fixed fields and quoted relation.
@@ -371,6 +392,95 @@ def _prepared_operation_chains(
     ]
 
 
+def _require_terminal_catalog(conn: Any, schema: str | None, inventory_role: str | None, *, deadline: float) -> None:
+    """Prove the deployed deletion, erasure and alias guards before consuming terminal rows."""
+    _before_query(conn, deadline, postgres=schema is not None)
+    if schema is None:
+        qualify_chat_catalogs(conn, postgres=False, require_settlement=True)
+        return
+    from psycopg import sql
+
+    if inventory_role is None:
+        raise ValueError(_UNPROVEN)
+    # The structural verifier recognizes policy definitions from the configured
+    # login. All owner rows below are read after restoring the inventory role.
+    login = conn.info.user
+    conn.execute("SET LOCAL ROLE NONE")
+    _require_snapshot_scope(conn, login, login, "", deadline=deadline)
+    conn.execute(sql.SQL("SET LOCAL search_path TO pg_catalog, {}").format(sql.Identifier(schema)))
+    qualify_chat_catalogs(conn, postgres=True, schema=schema, require_settlement=True)
+    conn.execute("SET LOCAL search_path TO pg_catalog")
+    conn.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(inventory_role)))
+    _require_snapshot_scope(conn, login, inventory_role, "", deadline=deadline)
+
+
+def _terminal_catalog_chains(
+    conn: Any, *, schema: str | None, inventory_role: str | None, deadline: float, budget: CatalogChainBudget,
+) -> tuple[list[TerminalCatalogChain], int]:
+    """Consume only fully acknowledged rows with verified redaction and no live descriptor."""
+    _require_terminal_catalog(conn, schema, inventory_role, deadline=deadline)
+    _debit_chain_metadata(conn, _SETTLEMENTS, _TERMINAL_FIELDS, schema=schema, deadline=deadline, budget=budget)
+    settlements = _relation_name(_SETTLEMENTS, schema)
+    epochs = _relation_name("native_chat_erasure_epochs", schema)
+    requests = _relation_name("native_chat_erasure_requests", schema)
+    owners = _relation_name(_LIFECYCLE, schema)
+    work = _relation_name(_WORK, schema)
+    burned = _relation_name("native_chat_erased_keys", schema)
+    candidates = _relation_name(_CANDIDATES, schema)
+    transfers = _relation_name(_TRANSFERS, schema)
+    # The qualified delete guard checks the operation's burn at redaction.
+    # Retained burn keys establish owner-level consistency, without an asset link.
+    _before_query(conn, deadline, postgres=schema is not None)
+    rows = conn.execute(f"""SELECT {', '.join('s.' + field for field in _TERMINAL_FIELDS)},
+        (SELECT w.work_id FROM {work} w WHERE w.client_id=s.client_id AND w.owner_namespace_id=s.owner_namespace_id
+           AND w.candidate_id=s.candidate_id AND w.attempt_generation=s.attempt_generation
+           AND w.kind='candidate_generation' AND w.phase='settle_assets' AND w.state='verified'
+           AND length(w.work_id) BETWEEN 1 AND 256) AS verified_work_id
+        FROM {settlements} s JOIN {epochs} e ON e.client_id=s.client_id
+          AND e.owner_namespace_id=s.owner_namespace_id AND e.closed_epoch=s.closed_epoch
+        JOIN {owners} l ON l.client_id=s.client_id AND l.owner_namespace_id=s.owner_namespace_id
+        WHERE s.physical_erased AND s.quota_erased AND s.receipt_version='native-erased-v1'
+          AND EXISTS (SELECT 1 FROM {requests} r WHERE r.client_id=s.client_id
+                     AND r.owner_namespace_id=s.owner_namespace_id AND r.closed_epoch=s.closed_epoch)
+          AND EXISTS (SELECT 1 FROM {work} w WHERE w.client_id=s.client_id
+                     AND w.owner_namespace_id=s.owner_namespace_id AND w.closed_epoch=s.closed_epoch
+                     AND w.kind='epoch_phase' AND w.phase='redact_settled' AND w.state='verified')
+          AND ((e.phase IN ('verify','verified') AND l.state='erasing' AND l.admission_epoch=s.closed_epoch)
+               OR (e.phase='reopened' AND (l.admission_epoch>s.closed_epoch
+                        OR (l.admission_epoch=s.closed_epoch AND l.state='open'))
+                   AND EXISTS (SELECT 1 FROM {work} w WHERE w.client_id=s.client_id
+                        AND w.owner_namespace_id=s.owner_namespace_id AND w.closed_epoch=s.closed_epoch
+                        AND w.kind='epoch_phase' AND w.phase='reopened' AND w.state='verified')
+                   AND NOT EXISTS (SELECT 1 FROM {requests} r WHERE r.client_id=s.client_id
+                        AND r.owner_namespace_id=s.owner_namespace_id AND r.closed_epoch=s.closed_epoch
+                        AND r.acknowledgment_state!='acknowledged')))
+          AND EXISTS (SELECT 1 FROM {burned} b WHERE b.client_id=s.client_id
+                      AND b.operation_kind='native_asset_retention_v1')
+          AND NOT EXISTS (SELECT 1 FROM {candidates} c WHERE c.client_id=s.client_id
+                      AND (c.candidate_id=s.candidate_id OR c.storage_namespace_id=s.namespace_id OR c.upload_id=s.upload_id))
+          AND NOT EXISTS (SELECT 1 FROM {transfers} t WHERE t.client_id=s.client_id
+                      AND (t.candidate_id=s.candidate_id OR t.storage_namespace_id=s.namespace_id OR t.upload_id=s.upload_id))
+        ORDER BY s.client_id,s.candidate_id,s.attempt_generation,s.closed_epoch""").fetchall()  # nosec B608 # Fixed fields and quoted catalog.
+    chains = []
+    verified_work = set()
+    for row in rows:
+        _remaining(deadline)
+        pool_ids = tuple(json.loads(row["pool_ids_json"]))
+        if row["pool_ids_json"] != json.dumps(pool_ids, separators=(",", ":")):
+            raise ValueError(_UNPROVEN)
+        identity = ErasedAssetIdentity(**{
+            key: pool_ids if key == "pool_ids" else row[key] for key in ErasedAssetIdentity.__dataclass_fields__
+        })
+        chains.append(TerminalCatalogChain(identity, row["closed_epoch"]))
+        work_id = row["verified_work_id"]
+        if type(work_id) is str:
+            budget.remaining -= len(work_id.encode("utf-8"))
+            if budget.remaining < 0:
+                raise ValueError(_UNPROVEN)
+            verified_work.add((identity.client_id, work_id))
+    return chains, len(verified_work)
+
+
 def _summarize(
     conn: Any, descriptor: NativeCatalogDescriptor, names: set[str], *, schema: str | None,
     expected_owner: tuple[str, str] | None, deadline: float, budget: CatalogChainBudget, allow_prepared: bool,
@@ -396,6 +506,11 @@ def _summarize(
             f"SELECT COUNT(*) AS n FROM {work} WHERE kind<>'epoch_phase' OR candidate_id IS NOT NULL"  # nosec B608 # Quoted fixed table.
         ).fetchone()["n"]
 
+    terminal_chains, verified_work = (
+        _terminal_catalog_chains(conn, schema=schema, inventory_role=inventory_role, deadline=deadline, budget=budget)
+        if counts.get(_SETTLEMENTS) and allow_prepared else ([], 0)
+    )
+    unknown -= len(terminal_chains) + verified_work
     chains = []
     prepared_operations = 0
     non_file = 0
@@ -450,6 +565,7 @@ def _summarize(
         "unqualified_file_count": unknown,
         "non_file_count": non_file,
         "chains": sorted(chains, key=lambda chain: (chain.candidate["client_id"], chain.candidate["candidate_id"])),
+        "terminal_chains": terminal_chains,
     }
 
 

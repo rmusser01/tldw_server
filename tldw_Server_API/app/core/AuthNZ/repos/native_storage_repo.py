@@ -213,13 +213,17 @@ class AuthnzNativeStorageRepo:
     ) -> ErasedAssetReceipt | None:
         row = await self._row(
             conn,
-            "SELECT original_quota_json,identity_json,receipt_version FROM native_chat_quota_erased_reservations "
-            "WHERE user_id=? AND candidate_key=?",
+            """SELECT e.original_quota_json,e.identity_json,e.receipt_version,
+                      EXISTS (SELECT 1 FROM native_chat_quota_reservations r
+                              WHERE r.user_id=e.user_id AND r.candidate_key=e.candidate_key) AS allocation_present
+               FROM native_chat_quota_erased_reservations e WHERE e.user_id=? AND e.candidate_key=?""",
             user_id,
             identity.quota_reservation_key,
         )
         if row is None:
             return None
+        if row["allocation_present"]:
+            raise _NativeConflict("native_reservation_identity_mismatch")
         if (row["original_quota_json"], row["identity_json"], row["receipt_version"]) != (
             original_json, identity_json, "native-erased-v1",
         ):
@@ -230,7 +234,7 @@ class AuthnzNativeStorageRepo:
         """Resolve only the exact original content-free terminal reservation."""
         user_id, original_json, identity_json = self._erased_reservation_scope(identity)
         try:
-            async with self._transaction() as conn:
+            async with self._transaction(read_only=True) as conn:
                 await require_native_quota_erasure_catalog(conn, postgres=self._postgres)
                 return await self._erased_reservation(conn, identity, user_id, original_json, identity_json)
         except _NativeConflict as exc:
@@ -284,6 +288,11 @@ class AuthnzNativeStorageRepo:
             raise NativeStorageUnavailable(str(exc)) from None
 
     @staticmethod
+    def _inventory_proof_key(proof: dict[str, Any]) -> tuple[str, str, str, str]:
+        key = "terminal_digest" if proof.get("proof_kind") == "terminal_v2" else "transfer_digest"
+        return proof["authority_id"], proof["root_generation"], key, proof[key]
+
+    @staticmethod
     def _inventory(
         value: str, *, host_id: str, canonical_root: str, subject: FrozenChatSubject,
     ) -> dict[str, Any]:
@@ -333,10 +342,18 @@ class AuthnzNativeStorageRepo:
                     raise ValueError
                 local_proofs = []
                 for proof in proofs:
-                    if type(proof) is not dict or set(proof) != {
+                    shared = {
                         "authority_id", "root_generation", "user_id", "user_pool_id", "host_id", "canonical_root",
-                        "authority_snapshot_digest", "transfer_digest", "count",
-                    }:
+                        "authority_snapshot_digest", "count",
+                    }
+                    if type(proof) is not dict:
+                        raise ValueError
+                    fields = set(proof)
+                    if fields == shared | {"transfer_digest"}:
+                        digest_field = "transfer_digest"
+                    elif fields == shared | {"proof_kind", "terminal_digest"} and proof["proof_kind"] == "terminal_v2":
+                        digest_field = "terminal_digest"
+                    else:
                         raise ValueError
                     _integer(proof["user_id"], 1)
                     _integer(proof["count"], 1)
@@ -348,10 +365,10 @@ class AuthnzNativeStorageRepo:
                         or (proof["host_id"], proof["canonical_root"]) == (host_id, canonical_root)
                     ):
                         raise ValueError
-                    for key in ("authority_snapshot_digest", "transfer_digest"):
+                    for key in ("authority_snapshot_digest", digest_field):
                         if type(proof[key]) is not str or re.fullmatch(r"[0-9a-f]{64}", proof[key]) is None:
                             raise ValueError
-                    identity = (proof["authority_id"], proof["root_generation"], proof["transfer_digest"])
+                    identity = AuthnzNativeStorageRepo._inventory_proof_key(proof)
                     if identity in proof_keys:
                         raise ValueError
                     proof_keys.add(identity)

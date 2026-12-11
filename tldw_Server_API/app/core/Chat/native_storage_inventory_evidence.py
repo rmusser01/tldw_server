@@ -7,18 +7,22 @@ import hashlib
 import json
 import time
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject
+from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject, execution_json
 from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import AuthnzNativeStorageRepo, NativeStorageUnavailable
-from tldw_Server_API.app.core.DB_Management.chacha.native_catalog_inventory import PreparedCatalogChain
+from tldw_Server_API.app.core.DB_Management.chacha.native_catalog_inventory import (
+    PreparedCatalogChain,
+    TerminalCatalogChain,
+)
 from tldw_Server_API.app.core.DB_Management.chacha.native_chat_asset_store import (
     NativeChatAssetStore,
     NativeRetentionStorage,
 )
+from tldw_Server_API.app.core.DB_Management.chacha.native_erasure_types import ErasedAssetReceipt
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import (
     NativeQuotaConflictError,
@@ -29,6 +33,7 @@ from tldw_Server_API.app.core.Storage.native_storage_authority import (
     NativeCatalogDescriptor,
     NativeStorageAuthority,
     managed_native_root,
+    native_authority_snapshot_digest,
 )
 
 from .native_fork_projection import AuthorizedNativeOwner
@@ -68,17 +73,36 @@ async def _original_roots(
     return roots
 
 
-async def _prove_chain(
-    root: _OriginalRoot, chain: PreparedCatalogChain, descriptor: NativeCatalogDescriptor, ledger: NativeQuotaReservationStore,
-) -> dict[str, Any]:
+def _require_chain_route(root: _OriginalRoot, descriptor: NativeCatalogDescriptor) -> None:
     subject, authority = root.subject, root.authority
-    candidate, transfer, intent = chain.candidate, chain.transfer, chain.intent
     if descriptor not in root.catalogs or (
         descriptor.backend == "sqlite" and (
             descriptor.catalog_identity, descriptor.owner_user_id, descriptor.owner_user_pool_id,
         ) != (str(authority.root.parent / DatabasePaths.CHACHA_DB_NAME), subject.user_id, subject.user_pool_id)
     ):
         raise NativeStorageUnavailable(_UNPROVEN)
+
+
+def _root_proof(root: _OriginalRoot) -> dict[str, Any]:
+    subject, authority = root.subject, root.authority
+    return {
+        "authority_id": authority.authority_id,
+        "root_generation": authority.root_generation,
+        "user_id": subject.user_id,
+        "user_pool_id": subject.user_pool_id,
+        "host_id": authority.host_id,
+        "canonical_root": str(authority.root),
+        "authority_snapshot_digest": native_authority_snapshot_digest(authority),
+        "count": 1,
+    }
+
+
+async def _prove_chain(
+    root: _OriginalRoot, chain: PreparedCatalogChain, descriptor: NativeCatalogDescriptor, ledger: NativeQuotaReservationStore,
+) -> dict[str, Any]:
+    _require_chain_route(root, descriptor)
+    subject, authority = root.subject, root.authority
+    candidate, transfer, intent = chain.candidate, chain.transfer, chain.intent
     owner = AuthorizedNativeOwner(candidate["client_id"], candidate["owner_key"], chain.scope)
     quota_owner = NativeQuotaOwner(**json.loads(intent["quota_owner_json"]))
     storage = NativeRetentionStorage(subject, authority, quota_owner)
@@ -105,17 +129,24 @@ async def _prove_chain(
         )
     ):
         raise NativeStorageUnavailable(_UNPROVEN)
-    return {
-        "authority_id": authority.authority_id,
-        "root_generation": authority.root_generation,
-        "user_id": subject.user_id,
-        "user_pool_id": subject.user_pool_id,
-        "host_id": authority.host_id,
-        "canonical_root": str(authority.root),
-        "authority_snapshot_digest": transfer["authority_snapshot_digest"],
-        "transfer_digest": transfer["transfer_digest"],
-        "count": 1,
-    }
+    return {**_root_proof(root), "transfer_digest": transfer["transfer_digest"]}
+
+
+async def _require_terminal_owner(
+    root: _OriginalRoot, chain: TerminalCatalogChain, descriptor: NativeCatalogDescriptor, native: AuthnzNativeStorageRepo,
+) -> None:
+    _require_chain_route(root, descriptor)
+    identity, subject, authority = chain.identity, root.subject, root.authority
+    if (
+        identity.client_id, identity.owner_namespace_id, identity.user_pool_id, identity.authority_id,
+        identity.root_generation, identity.host_id,
+    ) != (
+        subject.client_id, subject.owner_namespace_id, subject.user_pool_id, authority.authority_id,
+        authority.root_generation, authority.host_id,
+    ):
+        raise NativeStorageUnavailable(_UNPROVEN)
+    if await native.resolve_erased_reservation(identity) != ErasedAssetReceipt(identity, True, True):
+        raise NativeStorageUnavailable(_UNPROVEN)
 
 
 def _verify_prepared_file(
@@ -148,26 +179,36 @@ def _verify_prepared_file(
 
 def _verify_root_contents(
     authority: NativeStorageAuthority, chains: list[PreparedCatalogChain], *, deadline: float,
-) -> tuple[str, ...]:
+    terminals: Sequence[TerminalCatalogChain] = (),
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
     def check_time() -> None:
         if time.monotonic() >= deadline:
             raise NativeStorageUnavailable(_UNPROVEN)
 
+    retired = [chain.identity for chain in terminals]
     guards = [candidate_guard_name(chain.candidate["client_id"], chain.candidate["candidate_id"]) for chain in chains]
+    guards.extend(candidate_guard_name(identity.client_id, identity.candidate_id) for identity in retired)
     uploads = [chain.candidate["upload_id"] for chain in chains]
     namespaces = [chain.candidate["storage_namespace_id"] for chain in chains]
-    if any(len(set(names)) != len(chains) for names in (guards, uploads, namespaces)):
+    if any(len(set(names)) != len(guards) for names in (
+        guards, [*uploads, *(identity.upload_id for identity in retired)],
+        [*namespaces, *(identity.namespace_id for identity in retired)],
+    )):
         raise NativeStorageUnavailable(_UNPROVEN)
     contents = {
         "": (".native", "_locks", "_uploads", "blobs"),
-        ".native": ("authority.json",),
+        ".native": ("authority.json", "erased") if retired else ("authority.json",),
         "_locks": ("native-candidates",),
         "_locks/native-candidates": guards,
         "_uploads": uploads,
         "blobs": ("v2",),
         "blobs/v2": namespaces,
     }
-    with _open_verified_native_storage_root(authority) as (_, directories, check_root):
+    with _open_verified_native_storage_root(authority) as (tree, directories, check_root):
+        if retired:
+            directories[".native/erased"] = tree.directory(directories[".native"], "erased")
+            contents[".native/erased"] = [f"{identity.namespace_id}.json" for identity in retired]
+
         def check_layout() -> None:
             check_time()
             check_root()
@@ -176,8 +217,17 @@ def _verify_root_contents(
 
         check_layout()
         sealed = tuple(_verify_prepared_file(authority, chain, check=check_time) for chain in chains)
+        erased = []
+        if terminals:
+            from .native_storage_terminal import verify_registered_erased_asset
+
+            for chain in terminals:
+                check_time()
+                evidence = verify_registered_erased_asset(authority, chain.identity)
+                commitment = execution_json({"closed_epoch": chain.closed_epoch, "physical_terminal": evidence})
+                erased.append(hashlib.sha256(commitment.encode("utf-8")).hexdigest())
         check_layout()
-        return sealed
+        return sealed, tuple(erased)
 
 
 async def prove_other_root_inventory(
@@ -192,7 +242,8 @@ async def prove_other_root_inventory(
         ledger = NativeQuotaReservationStore(native.db_pool)
         proofs = []
         by_root = defaultdict(list)
-        for inspection in inspections:
+        terminal_by_root = defaultdict(list)
+        for index, inspection in enumerate(inspections):
             descriptor = NativeCatalogDescriptor(**inspection["descriptor"])
             matched = []
             for chain in inspection["chains"]:
@@ -202,14 +253,23 @@ async def prove_other_root_inventory(
                     raise NativeStorageUnavailable(_UNPROVEN)
                 matched.append(await _prove_chain(roots[authority_id], chain, descriptor, ledger))
                 by_root[authority_id].append(chain)
-            proofs.append(sorted(matched, key=lambda proof: (
-                proof["authority_id"], proof["root_generation"], proof["transfer_digest"],
-            )))
+            for terminal in inspection["terminal_chains"]:
+                authority_id = terminal.identity.authority_id
+                await _require_terminal_owner(roots[authority_id], terminal, descriptor, native)
+                terminal_by_root[authority_id].append((index, terminal))
+            proofs.append(matched)
         evidence = {}
         for authority_id, root in roots.items():
-            evidence[authority_id] = await asyncio.to_thread(
+            terminals = terminal_by_root[authority_id]
+            prepared_receipts, terminal_digests = await asyncio.to_thread(
                 _verify_root_contents, root.authority, by_root[authority_id], deadline=deadline,
+                terminals=[chain for _, chain in terminals],
             )
+            evidence[authority_id] = (*prepared_receipts, *terminal_digests)
+            for (index, _), digest in zip(terminals, terminal_digests, strict=True):
+                proofs[index].append({**_root_proof(root), "proof_kind": "terminal_v2", "terminal_digest": digest})
+        for matched in proofs:
+            matched.sort(key=native._inventory_proof_key)
         return proofs, evidence
     except (OSError, ValueError, KeyError, TypeError, NativeQuotaConflictError, NativeStorageUnavailable):
         raise NativeStorageUnavailable(_UNPROVEN) from None

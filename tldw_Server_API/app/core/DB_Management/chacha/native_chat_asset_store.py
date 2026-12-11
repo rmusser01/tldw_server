@@ -8,9 +8,20 @@ import re
 from collections import Counter
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from tldw_Server_API.app.core.Chat.native_fork_schemas import (
+    NativeAssetContextUpdateV1,
+    NativeAssetContextV1,
+    NativeAssetManifestEntryV1,
+    NativeAssetRetentionRequestV1,
+)
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.Storage.native_storage_authority import (
+    NativeStorageAuthority,
+    native_authority_snapshot_json,
+)
 from tldw_Server_API.app.core.Sync_Contracts.blob_keys import namespace_storage_key
 
 from .native_fork_store import NativeForkStoreError
@@ -18,17 +29,11 @@ from .native_ownership_types import NativeAdmission
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject
-    from tldw_Server_API.app.core.Chat.native_fork_schemas import (
-        NativeAssetContextUpdateV1,
-        NativeAssetContextV1,
-        NativeAssetRetentionRequestV1,
-    )
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
     from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import (
         NativeQuotaOwner,
         NativeQuotaReservation,
     )
-    from tldw_Server_API.app.core.Storage.native_storage_authority import NativeStorageAuthority
 
 
 @dataclass(frozen=True)
@@ -47,6 +52,21 @@ class NativeRetentionStorage:
     subject: FrozenChatSubject
     authority: NativeStorageAuthority
     quota_owner: NativeQuotaOwner
+
+    @classmethod
+    def from_release(
+        cls, subject: FrozenChatSubject, authority_snapshot: str, release_ack: str,
+    ) -> NativeRetentionStorage:
+        """Decode stored authority inputs for the exact reclamation proof check."""
+        from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import NativeQuotaOwner
+
+        fields = json.loads(authority_snapshot)
+        fields["root"] = Path(fields["root"])
+        authority = NativeStorageAuthority(**fields)
+        if type(release_ack) is not str or not 1 <= len(release_ack) <= 4096:
+            raise ValueError("native_asset_settlement_mismatch")
+        quota_owner = NativeQuotaOwner(**json.loads(release_ack)["owner"])
+        return cls(subject, authority, quota_owner)
 
 
 @dataclass(frozen=True)
@@ -203,10 +223,6 @@ class NativeChatAssetStore:
         storage: NativeRetentionStorage | None = None,
     ) -> NativeCandidate:
         """Bind staging metadata to the original reviewed reference and live lease."""
-        from tldw_Server_API.app.core.Chat.native_fork_schemas import (
-            NativeAssetRetentionRequestV1,
-        )
-
         self._db.native_forks._require_active_transaction(conn)
         if not isinstance(request, NativeAssetRetentionRequestV1):
             raise ValueError("invalid_retention_request")
@@ -319,10 +335,6 @@ class NativeChatAssetStore:
     ) -> dict[str, Any]:
         """Recompute immutable transfer fields from the same original candidate and authority."""
         from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject, execution_json
-        from tldw_Server_API.app.core.Storage.native_storage_authority import (
-            NativeStorageAuthority,
-            native_authority_snapshot_json,
-        )
 
         if not isinstance(storage, NativeRetentionStorage):
             raise ValueError("native_storage_identity_mismatch")
@@ -439,8 +451,6 @@ class NativeChatAssetStore:
     def _require_retention_transfer_request(
         self, owner: Any, request: NativeAssetRetentionRequestV1, *, conn: Any,
     ) -> None:
-        from tldw_Server_API.app.core.Chat.native_fork_schemas import NativeAssetRetentionRequestV1
-
         from .native_storage_schema import require_native_storage_catalog
 
         self._db.native_forks._require_active_transaction(conn)
@@ -1424,13 +1434,6 @@ class NativeChatAssetStore:
 
     def read_native_asset_context(self, owner: Any, conversation_id: str, *, conn: Any) -> NativeAssetContextV1:
         """Read private fork-backed context metadata; never read bytes or publish readiness."""
-        import json
-
-        from tldw_Server_API.app.core.Chat.native_fork_schemas import (
-            NativeAssetContextV1,
-            NativeAssetManifestEntryV1,
-        )
-
         self._db.native_forks._require_active_transaction(conn)
         if owner.client_id != self._db.client_id:
             raise ValueError("operation_owner_mismatch")
@@ -1730,10 +1733,6 @@ class NativeChatAssetStore:
         conn: Any,
     ) -> NativeAssetContextV1:
         """Remove one reviewed reference atomically; replacement authority is unqualified."""
-        import json
-
-        from tldw_Server_API.app.core.Chat.native_fork_schemas import NativeAssetContextUpdateV1
-
         self._db.native_forks._require_active_transaction(conn)
         if not isinstance(request, NativeAssetContextUpdateV1):
             raise ValueError("invalid_native_asset_context_request")

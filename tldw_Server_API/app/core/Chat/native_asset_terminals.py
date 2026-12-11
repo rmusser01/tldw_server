@@ -7,7 +7,8 @@ import json
 import os
 import re
 from collections.abc import Callable
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
+from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.chacha.native_erasure_types import ErasedAssetIdentity
 from tldw_Server_API.app.core.Sync.v2.blob_store import (
@@ -23,6 +24,83 @@ from tldw_Server_API.app.core.Sync_Contracts.blob_keys import _storage_namespace
 
 _ANCHOR_PATH = (".native", "erased")
 _ANCHOR_LIMIT = 8192
+_REGISTERED_ANCHOR_VERSION = "native-erased-v2"
+_Inode = tuple[int, int]
+
+
+@dataclass(frozen=True, slots=True)
+class _RetiredIdentities:
+    """Only the fixed retirement paths' original device and inode pairs."""
+
+    upload: _Inode
+    namespace: _Inode
+    registration: _Inode
+    publication: _Inode | None
+    removal: _Inode
+
+
+@dataclass(frozen=True, slots=True)
+class _RegisteredAnchor:
+    """Content-free authority to finish retiring the named metadata."""
+
+    identity: ErasedAssetIdentity
+    guard_identity: _Inode
+    anchor_identity: _Inode
+    directory_identity: _Inode
+    retired: _RetiredIdentities
+
+
+def _inode_pair(pair: Any) -> _Inode:
+    """Read one strictly qualified device and inode pair."""
+    if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+        raise ValueError("native_storage_identity_mismatch")
+    device, inode = pair
+    if type(device) is not int or not 0 <= device < 2**64 or type(inode) is not int or not 0 < inode < 2**64:
+        raise ValueError("native_storage_identity_mismatch")
+    return (device, inode)
+
+
+def _registered_anchor_bytes(anchor: _RegisteredAnchor) -> bytes:
+    return json.dumps(
+        {"version": _REGISTERED_ANCHOR_VERSION, "state": "removed", **asdict(anchor)},
+        sort_keys=True, separators=(",", ":"),
+    ).encode("utf-8")
+
+
+def _parse_registered_anchor(
+    body: bytes, namespace_id: str, *, inode: _Inode, directory: _Inode,
+) -> _RegisteredAnchor:
+    """Qualify the canonical v2 envelope and its original anchor file and directory."""
+    if not 1 <= len(body) <= _ANCHOR_LIMIT:
+        raise ValueError("native_storage_identity_mismatch")
+    try:
+        value = json.loads(body)
+        recorded = value["identity"]
+        if type(recorded["pool_ids"]) is not list:
+            raise ValueError("native_storage_identity_mismatch")
+        recorded["pool_ids"] = tuple(recorded["pool_ids"])
+        identity = ErasedAssetIdentity(**recorded)
+        retired = value["retired"]
+        publication = retired["publication"]
+        evidence = _RegisteredAnchor(
+            identity, _inode_pair(value["guard_identity"]), inode, directory,
+            _RetiredIdentities(
+                _inode_pair(retired["upload"]), _inode_pair(retired["namespace"]),
+                _inode_pair(retired["registration"]), None if publication is None else _inode_pair(publication),
+                _inode_pair(retired["removal"]),
+            ),
+        )
+    except (TypeError, KeyError, RecursionError):
+        raise ValueError("native_storage_identity_mismatch") from None
+    entries = (inode, directory, evidence.guard_identity, *(
+        pair for pair in asdict(evidence.retired).values() if pair is not None
+    ))
+    if (
+        identity.namespace_id != namespace_id or len(set(entries)) != len(entries)
+        or any(device != inode[0] for device, _ in entries) or body != _registered_anchor_bytes(evidence)
+    ):
+        raise ValueError("native_storage_identity_mismatch")
+    return evidence
 
 
 def _anchor_bytes(identity: ErasedAssetIdentity, guard_identity: tuple[int, int]) -> bytes:
@@ -38,7 +116,9 @@ def _anchor_bytes(identity: ErasedAssetIdentity, guard_identity: tuple[int, int]
     ).encode()
 
 
-def read_erased_asset_anchor(root: int, namespace_id: str) -> tuple[ErasedAssetIdentity, tuple[int, int]] | None:
+def read_erased_asset_anchor(
+    root: int, namespace_id: str, *, legacy_only: bool = False,
+) -> tuple[ErasedAssetIdentity, tuple[int, int]] | None:
     """Read an exact terminal or prove absence without creating any path."""
     name = _storage_namespace_id(namespace_id) + ".json"
     try:
@@ -52,9 +132,18 @@ def read_erased_asset_anchor(root: int, namespace_id: str) -> tuple[ErasedAssetI
                 current = os.stat(name, dir_fd=directory, follow_symlinks=False)
                 if not _same_inode(named, os.fstat(handle.fileno())) or not _same_inode(named, current):
                     raise ValueError
+            directory_stat = os.fstat(directory)
         if len(body) > _ANCHOR_LIMIT:
             raise ValueError
         value = json.loads(body)
+        if value["version"] == _REGISTERED_ANCHOR_VERSION:
+            if legacy_only:
+                raise ValueError
+            anchor = _parse_registered_anchor(
+                body, namespace_id, inode=(named.st_dev, named.st_ino),
+                directory=(directory_stat.st_dev, directory_stat.st_ino),
+            )
+            return anchor.identity, anchor.guard_identity
         recorded = value["identity"]
         if type(recorded["pool_ids"]) is not list:
             raise ValueError
@@ -104,7 +193,7 @@ def seal_erased_asset_anchor(
     require_absence()
     guard = check_guard()
     expected = (identity, guard)
-    found = read_erased_asset_anchor(root, namespace)
+    found = read_erased_asset_anchor(root, namespace, legacy_only=True)
     if found is not None and found != expected:
         raise SyncBlobStoreError("native_storage_identity_mismatch")
     create = found is None
@@ -131,7 +220,7 @@ def seal_erased_asset_anchor(
             os.fsync(directory)
         os.fsync(native)
     os.fsync(root)
-    if read_erased_asset_anchor(root, namespace) != expected:
+    if read_erased_asset_anchor(root, namespace, legacy_only=True) != expected:
         raise SyncBlobStoreError("native_storage_identity_mismatch")
     require_absence()
     if check_guard() != guard:

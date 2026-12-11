@@ -410,6 +410,149 @@ async def exercise_registration(db, adapter, native, owner, value, admission, kw
             assert saved['prepared_proof_json'] == sealed_after['prepared_proof_json']
             assert final.stat().st_ino == replacement and final.read_bytes() == content
 
+    async def exercise_terminal_metadata(key, transfer, staging):
+        from tldw_Server_API.app.core.DB_Management.chacha.native_erasure_types import ErasedAssetReceipt
+        from tldw_Server_API.tests.DB_Management.test_native_erasure_epochs import bind, persisted_receipt
+        from tldw_Server_API.tests.DB_Management.test_native_settled_asset_redaction import _advance_to_redaction
+
+        anchor = root / '.native' / 'erased' / (transfer['storage_namespace_id'] + '.json')
+        namespace = root / 'blobs' / 'v2' / transfer['storage_namespace_id']
+        (guard,) = (root / '_locks' / 'native-candidates').iterdir()
+        guard_inode = guard.stat().st_ino
+        original_intents = rows()
+        account = {'pool': native.db_pool, 'user_id': quota_owner.user_id}
+        receipt = await persisted_receipt(account, db, 'registered-terminal-' + case)
+        with patch.dict(os.environ, {'CHAT_ERASURE_ENABLED': 'true'}):
+            with db.transaction() as conn:
+                db.native_owners.acknowledge_writer_cutover(
+                    owner_namespace_id=admission.owner_namespace_id, expected_epoch=admission.epoch,
+                    protocol_version=1, conn=conn,
+                )
+            epoch = bind(db, receipt)
+
+        async def erase(closed_epoch=epoch.closed_epoch):
+            return await adapter.erase_settled_metadata(
+                owner, closed_epoch=closed_epoch, candidate_id=key, attempt_generation=attempt.generation,
+                quota_service=service, host_id=host,
+            )
+
+        def acknowledged():
+            with db.transaction() as conn:
+                return db.native_erasure.get_settlement(epoch.closed_epoch, key, attempt.generation, conn=conn)
+
+        with pytest.raises(ValueError, match='native_erasure_phase_stale'):
+            await erase()
+        assert staging.is_dir() and namespace.is_dir() and not anchor.exists()
+        with db.transaction() as conn:
+            epoch = _advance_to_redaction(db, epoch, conn=conn)
+        with pytest.raises(ValueError, match='native_erasure_epoch_missing'):
+            await erase(epoch.closed_epoch + 1)
+        assert rows() == original_intents and acknowledged() is None
+
+        if case == 'registration_reclaim_terminal_missing_quota':
+            from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import NativeQuotaReservationStore
+
+            with patch.object(NativeQuotaReservationStore, 'resolve_registered', return_value=None):
+                with pytest.raises(NativeStorageUnavailable, match='native_reservation_identity_mismatch'):
+                    await erase()
+            assert staging.is_dir() and namespace.is_dir() and not anchor.exists()
+            assert rows() == original_intents and acknowledged() is None
+
+        if case == 'registration_reclaim_terminal_foreign':
+            foreign = staging / 'foreign-metadata.json'
+            foreign.write_bytes(b'belongs to another operation')
+            with pytest.raises(NativeStorageUnavailable, match='native_storage_identity_mismatch'):
+                await erase()
+            assert foreign.read_bytes() == b'belongs to another operation'
+            assert namespace.is_dir() and not anchor.exists() and acknowledged() is None
+            assert rows()[1][0]['blocker_code'] == 'native_storage_identity_mismatch'
+            assert (await service.resolve_native_reservation(quota_owner, key)).state == 'released'
+            return
+
+        if case == 'registration_reclaim_terminal_lost_physical_ack':
+            record = db.native_erasure.record_settlement
+
+            def lose_ack(*args, **kwargs):
+                record(*args, **kwargs)
+                raise RuntimeError('lost ChaCha terminal write')
+
+            with patch.object(db.native_erasure, 'record_settlement', lose_ack):
+                with pytest.raises(RuntimeError, match='lost ChaCha terminal write'):
+                    await erase()
+            assert anchor.exists() and not staging.exists() and not namespace.exists()
+            assert acknowledged() is None
+            assert (await service.resolve_native_reservation(quota_owner, key)).state == 'released'
+
+        if case == 'registration_reclaim_terminal_lost_quota_ack':
+            erase_quota = service.erase_released_reservation
+
+            async def lose_quota_ack(*args, **kwargs):
+                assert not db._connection_state().conn.in_transaction
+                physical = acknowledged()
+                assert physical.physical_erased and not physical.quota_erased
+                assert (await erase_quota(*args, **kwargs)).quota_erased
+                raise RuntimeError('lost AuthNZ terminal reply')
+
+            with patch.object(service, 'erase_released_reservation', lose_quota_ack):
+                with pytest.raises(RuntimeError, match='lost AuthNZ terminal reply'):
+                    await erase()
+            assert acknowledged().physical_erased and not acknowledged().quota_erased
+            assert anchor.exists() and not staging.exists() and not namespace.exists()
+
+        if case == 'registration_reclaim_terminal_changed_after_quota':
+            erase_quota = service.erase_released_reservation
+            foreign = staging / 'unrecognized.json'
+
+            async def change_after_quota(*args, **kwargs):
+                terminal = await erase_quota(*args, **kwargs)
+                staging.mkdir()
+                foreign.write_bytes(b'unknown after physical acknowledgment')
+                return terminal
+
+            with patch.object(service, 'erase_released_reservation', change_after_quota):
+                with pytest.raises(NativeStorageUnavailable, match='native_storage_identity_mismatch'):
+                    await erase()
+            physical = acknowledged()
+            assert physical.physical_erased and not physical.quota_erased
+            assert await native.resolve_erased_reservation(physical.identity) == ErasedAssetReceipt(physical.identity, True, True)
+            assert foreign.read_bytes() == b'unknown after physical acknowledgment'
+            assert rows()[1][0]['blocker_code'] == 'native_storage_identity_mismatch'
+            with db.transaction() as conn:
+                assert db.native_erasure.redact_settled_operations(epoch.closed_epoch, limit=1, conn=conn) == 0
+            return
+
+        old_anchor = anchor.stat().st_ino if anchor.exists() else None
+        if case == 'registration_reclaim_terminal_concurrent':
+            result, replay = await asyncio.gather(erase(), erase())
+            assert replay == result
+        else:
+            result = await erase()
+        assert result == ErasedAssetReceipt(result.identity, physical_erased=True, quota_erased=True)
+        assert result.identity.candidate_id == key and result.identity.pool_ids == (pool_id,)
+        assert result.identity.owner_namespace_id == admission.owner_namespace_id
+        assert acknowledged() == await native.resolve_erased_reservation(result.identity) == result
+        assert not staging.exists() and not namespace.exists() and guard.stat().st_ino == guard_inode
+        anchor_inode = anchor.stat().st_ino
+        if old_anchor is not None:
+            assert anchor_inode == old_anchor
+        terminal = anchor.read_text()
+        for descriptor in (transfer['expected_hash'], transfer['transfer_digest'], transfer['storage_key']):
+            assert descriptor not in terminal
+        assert json.loads(terminal)['version'] == 'native-erased-v2'
+        assert not await native.db_pool.fetch(
+            'SELECT * FROM native_chat_quota_reservations WHERE user_id=? AND candidate_key=?', quota_owner.user_id, key,
+        )
+        with db.transaction() as conn:
+            assert db.native_erasure.redact_settled_operations(epoch.closed_epoch, limit=1, conn=conn) == 1
+            assert db.native_erasure.redact_settled_operations(epoch.closed_epoch, limit=1, conn=conn) == 0
+            assert conn.execute('SELECT operation_id FROM native_chat_erased_keys').fetchone()['operation_id'] == value.operation_id
+            assert conn.execute('SELECT COUNT(*) FROM native_chat_operations').fetchone()[0] == 0
+        assert rows() == ([], [], [])
+        assert await erase() == result
+        assert anchor.stat().st_ino == anchor_inode and anchor.read_text() == terminal
+        with pytest.raises(NativeStorageUnavailable, match='native_reservation_erased'):
+            await service.reserve_native_bytes(quota_owner, key, len(content), chat_subject=subject)
+
     async def exercise_registered_reclamation():
         key = candidate['candidate_id']
         await register()
@@ -529,6 +672,8 @@ async def exercise_registration(db, adapter, native, owner, value, admission, kw
         with patch.object(service, 'release_verified_native_bytes', side_effect=AssertionError('discarded candidate re-released')):
             assert not await reclaim()
         assert rows() == saved
+        if case.startswith('registration_reclaim_terminal_'):
+            await exercise_terminal_metadata(key, saved[1][0] | {'expected_hash': saved[0][0]['expected_hash']}, staging)
 
     if case == 'registration_missing':
         attempt = claim_attempt()
@@ -731,7 +876,7 @@ async def main():
         content = 'Résumé 😀'.encode()
         if case.startswith('registration_publish_'):
             content = b'reviewed native document\n' * 3000
-        if case in {'registration_publish_empty_text', 'registration_publish_empty_pdf'}:
+        if case in {'registration_publish_empty_text', 'registration_publish_empty_pdf', 'registration_reclaim_terminal_empty'}:
             content = b''
         representation, mime, filename = 'document_text_v1', 'text/plain', 'reviewed.txt'
         if case in {'mime', 'registration_publish_empty_pdf'}:
@@ -1051,4 +1196,17 @@ def test_registered_retention_publishes_only_original_allocated_bytes(tmp_path, 
     "registration_reclaim_concurrent",
 ))
 def test_registered_retention_reclaims_only_original_verified_bytes(tmp_path, request, backend, case):
+    assert _run_retention_runtime(tmp_path, request, backend, case) == {"case": case}
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(sys.platform != "darwin", reason="native root qualification covers local Darwin APFS")
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+@pytest.mark.parametrize("case", (
+    "registration_reclaim_terminal_complete", "registration_reclaim_terminal_empty",
+    "registration_reclaim_terminal_foreign", "registration_reclaim_terminal_lost_physical_ack",
+    "registration_reclaim_terminal_lost_quota_ack", "registration_reclaim_terminal_missing_quota",
+    "registration_reclaim_terminal_concurrent", "registration_reclaim_terminal_changed_after_quota",
+))
+def test_registered_retention_erases_only_settled_metadata(tmp_path, request, backend, case):
     assert _run_retention_runtime(tmp_path, request, backend, case) == {"case": case}

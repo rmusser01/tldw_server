@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import DsrExecutionReceipt
+from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import DsrExecutionReceipt, FrozenChatSubject
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.testing import env_flag_enabled
 
@@ -17,12 +17,14 @@ from .native_erasure_types import (
     ChatErasureEpoch,
     ErasedAssetIdentity,
     ErasedAssetReceipt,
+    NativeAssetSettlementSource,
     _counter,
     _identity,
 )
 from .native_fork_store import NativeForkStoreError
 
 if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Chat.native_fork_projection import AuthorizedNativeOwner
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
 
@@ -326,22 +328,28 @@ class NativeErasureStore:
             conn, postgres=self._db.backend_type == BackendType.POSTGRESQL, require_erasure=True, require_settlement=True,
         )
 
-    def _settlement_epoch(self, closed_epoch: int, *, conn: Any, phase: str | None = None) -> ChatErasureEpoch:
+    def _bound_settlement_epoch(self, closed_epoch: int, *, conn: Any) -> tuple[ChatErasureEpoch, Any]:
+        """Lock the owner and require durable request authority for the original epoch."""
         owner = self._lock(conn=conn)
         epoch = self.get_epoch_or_none(closed_epoch, conn=conn)
         if epoch is None:
             raise NativeForkStoreError("native_erasure_epoch_missing")
         if owner["owner_namespace_id"] != epoch.owner_namespace_id:
             raise NativeForkStoreError("native_owner_namespace_stale")
+        if conn.execute(
+            "SELECT 1 FROM native_chat_erasure_requests WHERE client_id=? AND owner_namespace_id=? AND closed_epoch=?",
+            (epoch.client_id, epoch.owner_namespace_id, closed_epoch),
+        ).fetchone() is None:
+            raise NativeForkStoreError("native_erasure_phase_stale")
+        return epoch, owner
+
+    def _settlement_epoch(self, closed_epoch: int, *, conn: Any, phase: str | None = None) -> ChatErasureEpoch:
+        epoch, owner = self._bound_settlement_epoch(closed_epoch, conn=conn)
         if (
             owner["state"] != "erasing"
             or owner["admission_epoch"] != closed_epoch
             or epoch.phase in {"verified", "reopened"}
             or (phase is not None and epoch.phase != phase)
-            or conn.execute(
-                "SELECT 1 FROM native_chat_erasure_requests WHERE client_id=? AND owner_namespace_id=? AND closed_epoch=?",
-                (epoch.client_id, epoch.owner_namespace_id, closed_epoch),
-            ).fetchone() is None
         ):
             raise NativeForkStoreError("native_erasure_phase_stale")
         return epoch
@@ -371,6 +379,106 @@ class NativeErasureStore:
         _identity(candidate_id)
         _counter(attempt_generation, 1)
         return self._get_settlement(self.get_epoch(closed_epoch, conn=conn), candidate_id, attempt_generation, conn=conn)
+
+    def read_registered_asset_settlement(
+        self, owner: AuthorizedNativeOwner, *, closed_epoch: int, candidate_id: str,
+        attempt_generation: int, conn: Any,
+    ) -> NativeAssetSettlementSource:
+        """Resolve the exact discarded transfer or its completed content-free receipt."""
+        from tldw_Server_API.app.core.Chat.native_fork_projection import (
+            AuthorizedNativeOwner,
+            native_asset_retention_request_digest,
+        )
+        from tldw_Server_API.app.core.Chat.native_fork_schemas import NativeAssetRetentionRequestV1
+
+        from .native_chat_asset_store import NativeRetentionStorage
+
+        _identity(candidate_id)
+        _counter(attempt_generation, 1)
+        _counter(closed_epoch, 1)
+        if not isinstance(owner, AuthorizedNativeOwner) or owner.client_id != self._db.client_id:
+            raise NativeForkStoreError("operation_owner_mismatch")
+        self._require_settlement_catalog(conn=conn)
+
+        key = (owner.client_id, candidate_id)
+        target_query = (
+            "SELECT operation_kind,operation_id,attempt_generation FROM native_chat_asset_candidates "
+            "WHERE client_id=? AND candidate_id=?"
+        )
+        target = conn.execute(target_query, key).fetchone()
+        operation = None
+        if target is not None:
+            if target["attempt_generation"] != attempt_generation:
+                raise NativeForkStoreError("stale_reclamation")
+            operation = self._db.native_forks._row(owner, target["operation_kind"], target["operation_id"], conn=conn)
+
+        epoch, lifecycle = self._bound_settlement_epoch(closed_epoch, conn=conn)
+        receipt = self._get_settlement(epoch, candidate_id, attempt_generation, conn=conn)
+        complete = receipt is not None and receipt.physical_erased and receipt.quota_erased
+        if epoch.phase == "redact_settled" or (complete and epoch.phase == "verify"):
+            allowed = lifecycle["state"] == "erasing" and lifecycle["admission_epoch"] == closed_epoch
+        else:
+            allowed = complete and epoch.phase in {"verified", "reopened"} and lifecycle["admission_epoch"] >= closed_epoch
+        if not allowed:
+            raise NativeForkStoreError("native_erasure_phase_stale")
+
+        if operation is None:
+            if (
+                not complete or receipt is None
+                or conn.execute(target_query, key).fetchone() is not None
+                or conn.execute(
+                    "SELECT 1 FROM native_chat_transfers WHERE client_id=? AND candidate_id=?", key,
+                ).fetchone() is not None
+                or receipt.identity.quota_reservation_key != candidate_id
+                or receipt.identity.pool_ids[0] != receipt.identity.user_pool_id
+            ):
+                raise NativeForkStoreError("native_asset_settlement_mismatch")
+            return NativeAssetSettlementSource(receipt.identity, receipt, None, None, None)
+
+        if (
+            operation["operation_kind"] != "native_asset_retention_v1"
+            or operation["admission_namespace_id"] != epoch.owner_namespace_id
+            or type(operation["admission_epoch"]) is not int
+            or not 0 <= operation["admission_epoch"] < closed_epoch
+        ):
+            raise NativeForkStoreError("native_asset_settlement_mismatch")
+
+        original = conn.execute(
+            "SELECT quota_user_id,quota_user_pool_id,authority_snapshot_json,release_ack_json "
+            "FROM native_chat_transfers WHERE client_id=? AND candidate_id=? AND attempt_generation=?",
+            (*key, attempt_generation),
+        ).fetchone()
+        if original is None:
+            raise NativeForkStoreError("native_asset_settlement_mismatch")
+        try:
+            subject = FrozenChatSubject(
+                original["quota_user_id"], original["quota_user_pool_id"], owner.client_id, epoch.owner_namespace_id,
+            )
+            storage = NativeRetentionStorage.from_release(subject, original["authority_snapshot_json"], original["release_ack_json"])
+            request = NativeAssetRetentionRequestV1.model_validate_json(operation["canonical_request_json"])
+            if (
+                request.operation_id != operation["operation_id"]
+                or request.request_digest != operation["request_digest"]
+                or request.request_digest != native_asset_retention_request_digest(request)
+            ):
+                raise ValueError
+        except (KeyError, TypeError, ValueError, RecursionError):
+            raise NativeForkStoreError("native_asset_settlement_mismatch") from None
+
+        transfer = self._db.native_assets.read_registered_retention_reclamation(
+            owner, request, attempt_generation, candidate_id, storage, conn=conn,
+        )
+        if transfer["state"] != "discarded":
+            raise NativeForkStoreError("native_asset_settlement_mismatch")
+        identity = ErasedAssetIdentity(
+            owner.client_id, epoch.owner_namespace_id, candidate_id, attempt_generation, transfer["quota_reservation_key"],
+            subject.user_pool_id, tuple(json.loads(transfer["original_quota_json"])["pool_ids"]),
+            storage.authority.authority_id, storage.authority.root_generation, storage.authority.host_id,
+            transfer["storage_namespace_id"], transfer["upload_id"],
+        )
+        if receipt is not None and (receipt.identity != identity or not receipt.physical_erased):
+            raise NativeForkStoreError("native_asset_settlement_mismatch")
+        return NativeAssetSettlementSource(identity, receipt, transfer, storage.authority, storage.quota_owner)
 
     def record_settlement(self, receipt: ErasedAssetReceipt, *, closed_epoch: int, conn: Any) -> None:
         """Monotonically acknowledge the exact discarded transfer in its bound owner epoch."""
@@ -459,6 +567,9 @@ class NativeErasureStore:
                            WHERE s.client_id=c.client_id AND s.candidate_id=c.candidate_id
                            AND s.attempt_generation=c.attempt_generation AND s.closed_epoch=?
                            AND s.owner_namespace_id=o.admission_namespace_id AND s.physical_erased AND s.quota_erased)
+                           OR NOT EXISTS (SELECT 1 FROM native_chat_transfers t
+                               WHERE t.client_id=c.client_id AND t.candidate_id=c.candidate_id
+                               AND t.attempt_generation=c.attempt_generation AND t.blocker_code IS NULL)
                            OR EXISTS (SELECT 1 FROM native_chat_asset_claims a WHERE a.client_id=c.client_id
                                AND a.candidate_id=c.candidate_id AND a.state='live')))
                  AND NOT EXISTS (SELECT 1 FROM conversations h WHERE h.client_id=o.client_id
@@ -490,13 +601,21 @@ class NativeErasureStore:
                     )
                     conn.execute("DELETE FROM native_chat_asset_claims WHERE client_id=? AND candidate_id=? AND state='released'", target)
                     conn.execute("DELETE FROM native_chat_quota_intents WHERE client_id=? AND candidate_id=?", target)
-                    for table in ("native_chat_transfers", "native_chat_asset_candidates"):
-                        removed = conn.execute(
-                            f"DELETE FROM {table} WHERE client_id=? AND candidate_id=? AND attempt_generation=?",  # nosec B608 # fixed table
-                            (*target, row["attempt_generation"]),
-                        ).rowcount
-                        if removed != 1:
-                            raise NativeForkStoreError("native_asset_settlement_mismatch")
+                    generation_key = (*target, row["attempt_generation"])
+                    # Physical rechecks may report drift after the operation was selected.
+                    removed = conn.execute(
+                        "DELETE FROM native_chat_transfers "
+                        "WHERE client_id=? AND candidate_id=? AND attempt_generation=? AND blocker_code IS NULL",
+                        generation_key,
+                    ).rowcount
+                    if removed != 1:
+                        raise NativeForkStoreError("native_asset_settlement_mismatch")
+                    removed = conn.execute(
+                        "DELETE FROM native_chat_asset_candidates WHERE client_id=? AND candidate_id=? AND attempt_generation=?",
+                        generation_key,
+                    ).rowcount
+                    if removed != 1:
+                        raise NativeForkStoreError("native_asset_settlement_mismatch")
                 removed = conn.execute(
                     "DELETE FROM native_chat_operations WHERE client_id=? AND operation_kind=? AND operation_id=?", key,
                 ).rowcount

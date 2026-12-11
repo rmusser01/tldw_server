@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import NativeQuotaOwner
+    from tldw_Server_API.app.core.Storage.native_storage_authority import NativeStorageAuthority
 
 PHASES = ("purge", "redact_local", "settle_assets", "redact_settled", "verify", "verified", "reopened")
 BLOCK_CODES = (
@@ -152,3 +156,14 @@ class ErasedAssetReceipt:
             or self.receipt_version != "native-erased-v1"
         ):
             raise ValueError("invalid_native_erased_receipt")
+
+
+@dataclass(frozen=True)
+class NativeAssetSettlementSource:
+    """Verified original candidate facts detached from the owning transaction."""
+
+    identity: ErasedAssetIdentity
+    receipt: ErasedAssetReceipt | None
+    transfer: dict[str, Any] | None
+    authority: NativeStorageAuthority | None
+    quota_owner: NativeQuotaOwner | None

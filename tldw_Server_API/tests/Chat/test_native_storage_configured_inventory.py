@@ -588,6 +588,7 @@ async def test_configured_postgres_registered_retention_lifecycle(
     from starlette.datastructures import UploadFile
 
     from tldw_Server_API.app.api.v1.schemas.native_fork_schemas import NativeScopeV1
+    from tldw_Server_API.app.core.AuthNZ.repos.data_subject_requests_repo import AuthnzDataSubjectRequestsRepo
     from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import original_quota_json
     from tldw_Server_API.app.core.Chat.native_chat_assets import NativeChatAssetIO
     from tldw_Server_API.app.core.Chat.native_fork_projection import AuthorizedNativeOwner
@@ -602,9 +603,11 @@ async def test_configured_postgres_registered_retention_lifecycle(
         NativeQuotaReservationStore,
     )
     from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService
+    from tldw_Server_API.tests.Admin.test_dsr_execution_receipts import request_values
     from tldw_Server_API.tests.Chat.test_native_asset_quota_erasure import _postgres_quota_pool
     from tldw_Server_API.tests.DB_Management.test_native_catalog_inventory import configured_pg_inventory_role
     from tldw_Server_API.tests.DB_Management.test_native_retention_receipts import payload, request
+    from tldw_Server_API.tests.DB_Management.test_native_settled_asset_redaction import _advance_to_redaction
 
     config = pg_restricted_backend.config
     monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "postgresql")
@@ -618,7 +621,6 @@ async def test_configured_postgres_registered_retention_lifecycle(
     auth = _postgres_quota_pool(pg_secondary_database_config)
     admin = DatabaseBackendFactory.create_backend(pg_database_config)
     db = None
-    second_db = None
     try:
         await auth.initialize()
         assert await auth.fetchval("SELECT current_database()") == pg_secondary_database_config.pg_database
@@ -792,25 +794,31 @@ async def test_configured_postgres_registered_retention_lifecycle(
         assert await ledger.resolve_registered(quota_owner, "candidate-one", subject) == original_charge
         assert await quota.native_usage(user) == expected_usage
 
-        second_user = await ensure_test_user(auth, "retention-second", "retention-second@example.test")
-        with chacha_operation(independent=True):
-            second_db = CharactersRAGDB(
-                DatabasePaths.get_chacha_db_path(second_user), client_id=str(second_user),
-                owner_user_id=str(second_user), backend=content,
+        async def provision_other(label):
+            other_user = await ensure_test_user(auth, label, f"{label}@example.test")
+            with chacha_operation(independent=True):
+                other_db = CharactersRAGDB(
+                    DatabasePaths.get_chacha_db_path(other_user), client_id=str(other_user),
+                    owner_user_id=str(other_user), backend=content,
+                )
+                try:
+                    other_admission = other_db.capture_chat_write_admission()
+                finally:
+                    other_db.close_connection()
+            other_pool = await native.subject_pool_identity(other_user)
+            await native.bind_chat_store_namespace(
+                user_pool_id=other_pool, owner_namespace_id=other_admission.owner_namespace_id,
             )
-            second_admission = second_db.capture_chat_write_admission()
-        second_pool = await native.subject_pool_identity(second_user)
-        await native.bind_chat_store_namespace(
-            user_pool_id=second_pool, owner_namespace_id=second_admission.owner_namespace_id,
-        )
-        second_subject = await native.resolve_original_chat_subject(
-            client_id=second_admission.client_id, owner_namespace_id=second_admission.owner_namespace_id,
-        )
-        with configured_pg_inventory_role(admin, pg_restricted_backend, monkeypatch) as inventory_role:
-            second = await provision_native_storage(
-                subject=second_subject, host_id=HOST, native=native,
-                confirm_drained=True, inventory_role=inventory_role,
+            other_subject = await native.resolve_original_chat_subject(
+                client_id=other_admission.client_id, owner_namespace_id=other_admission.owner_namespace_id,
             )
+            with configured_pg_inventory_role(admin, pg_restricted_backend, monkeypatch) as inventory_role:
+                return await provision_native_storage(
+                    subject=other_subject, host_id=HOST, native=native,
+                    confirm_drained=True, inventory_role=inventory_role,
+                )
+
+        second = await provision_other("retention-second")
         second_inventory = json.loads(await auth.fetchval(
             "SELECT inventory_json FROM native_storage_authorities WHERE authority_id=?", second.authority_id,
         ))
@@ -846,9 +854,49 @@ async def test_configured_postgres_registered_retention_lifecycle(
             original_charge[1],
         )
         assert await quota.native_usage(user) == {"bytes": 0, "count": 0}
+
+        dsr = AuthnzDataSubjectRequestsRepo(db_pool=auth)
+        await dsr.ensure_schema()
+        original_request = await dsr.record_erasure_request(
+            request_values=request_values(user, key="registered-terminal-pg", categories=["chat_messages"]),
+            subject=subject,
+        )
+        monkeypatch.setenv("CHAT_ERASURE_ENABLED", "true")
+        with chacha_operation(independent=True), db.transaction() as conn:
+            db.native_owners.acknowledge_writer_cutover(
+                owner_namespace_id=admission.owner_namespace_id, expected_epoch=admission.epoch,
+                protocol_version=1, conn=conn,
+            )
+            epoch = db.native_erasure.bind_request(original_request, conn=conn)
+            epoch = _advance_to_redaction(db, epoch, conn=conn)
+
+        async def erase_metadata():
+            return await adapter.erase_settled_metadata(
+                owner, closed_epoch=epoch.closed_epoch, candidate_id="candidate-one",
+                attempt_generation=attempt.generation, quota_service=quota, host_id=HOST,
+            )
+
+        terminal = await erase_metadata()
+        assert terminal.physical_erased and terminal.quota_erased
+        assert await native.resolve_erased_reservation(terminal.identity) == terminal
+        assert not upload.exists() and not namespace.exists()
+        assert guard.stat().st_ino == inodes[0]
+        with chacha_operation(independent=True), db.transaction() as conn:
+            assert db.native_erasure.redact_settled_operations(epoch.closed_epoch, limit=1, conn=conn) == 1
+            epoch = db.native_erasure.advance_phase(
+                epoch.closed_epoch, expected_revision=epoch.revision, expected_phase=epoch.phase,
+                next_phase="verify", conn=conn,
+            )
+        assert await erase_metadata() == terminal
+        third = await provision_other("retention-third")
+        third_inventory = json.loads(await auth.fetchval(
+            "SELECT inventory_json FROM native_storage_authorities WHERE authority_id=?", third.authority_id,
+        ))
+        (terminal_proof,) = [proof for catalog in third_inventory["catalogs"] for proof in catalog["proven_other"]]
+        assert terminal_proof["authority_id"] == ready.authority_id
+        assert len(terminal_proof["terminal_digest"]) == 64
+        assert await native.resolve_erased_reservation(terminal.identity) == terminal
     finally:
-        if second_db is not None:
-            second_db.close_connection()
         if db is not None:
             db.close_connection()
         if content is not None:

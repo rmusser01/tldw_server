@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 from contextlib import closing
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from urllib.parse import quote
 from uuid import uuid4
@@ -15,6 +15,7 @@ import asyncpg
 import pytest
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import execution_json
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
 from tldw_Server_API.app.core.AuthNZ.migrations import apply_authnz_migrations
 from tldw_Server_API.app.core.AuthNZ.native_quota_erasure_schema import require_native_quota_erasure_catalog
@@ -205,6 +206,66 @@ async def test_sqlite_verified_cleanup_releases_before_reserve(sqlite_receipt_se
         pool_ids=(subject.user_pool_id,),
     )
     await _assert_verified_release_before_reserve(pool, subject, identity)
+
+
+@pytest.mark.asyncio
+async def test_sqlite_terminal_requires_original_allocation_absent(sqlite_receipt_setup):
+    pool = sqlite_receipt_setup["pool"]
+    db = sqlite_receipt_setup["db"]
+    native = AuthnzNativeStorageRepo(pool)
+    token = db.capture_chat_write_admission()
+    subject = await native.resolve_original_chat_subject(
+        client_id=token.client_id, owner_namespace_id=token.owner_namespace_id,
+    )
+    identity = replace(
+        _identity(db, 1), client_id=subject.client_id, user_pool_id=subject.user_pool_id,
+        pool_ids=(subject.user_pool_id,),
+    )
+    await _assert_incomplete_terminal_is_refused(pool, subject, identity)
+
+
+@pytest.mark.asyncio
+async def test_postgres_terminal_requires_original_allocation_absent(pg_database_config):
+    pool = _postgres_quota_pool(pg_database_config)
+    try:
+        await pool.initialize()
+        subject, identity = await _postgres_quota_identity(pool)
+        await _assert_incomplete_terminal_is_refused(
+            pool, subject, identity, pg_database=pg_database_config.pg_database,
+        )
+    finally:
+        await pool.close()
+
+
+async def _assert_incomplete_terminal_is_refused(pool, subject, identity, *, pg_database=None):
+    native = AuthnzNativeStorageRepo(pool)
+    quota = StorageQuotaService(pool)
+    user_uuid = await pool.fetchval("SELECT uuid FROM users WHERE id=?", subject.user_id)
+    owner = NativeQuotaOwner(subject.user_id, "native:original", str(user_uuid))
+    key = identity.quota_reservation_key
+    await quota.reserve_native_bytes(owner, key, 13, chat_subject=subject)
+    await quota.release_native_bytes(owner, key)
+    stamp = original_quota_json(subject.owner_namespace_id, subject.user_pool_id, identity.pool_ids)
+    # Commit a deliberately incomplete terminal transition in the disposable ledger.
+    statement = (
+        "INSERT INTO native_chat_quota_erased_reservations "
+        "(user_id,candidate_key,original_quota_json,identity_json,receipt_version,erased_at) "
+        "VALUES (?,?,?,?,'native-erased-v1',?)"
+    )
+    args = (
+        subject.user_id, key, stamp, execution_json(asdict(identity)), datetime.now(UTC).isoformat(),
+    )
+    if pg_database is None:
+        await pool.execute(statement, *args)
+    else:
+        async with unmanaged_authnz_pg_connection(pg_database) as conn:
+            await native._execute(conn, statement, *args)
+    with pytest.raises(NativeStorageUnavailable, match="native_reservation_identity_mismatch"):
+        await native.resolve_erased_reservation(identity)
+    assert await pool.fetchval(
+        "SELECT size_bytes FROM native_chat_quota_reservations WHERE user_id=? AND candidate_key=?",
+        subject.user_id, key,
+    ) == 13
 
 
 @pytest.mark.asyncio

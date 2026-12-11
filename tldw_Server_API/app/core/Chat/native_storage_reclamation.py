@@ -120,6 +120,14 @@ def _read_removal_intent(
         fd = layout.tree.open_file(layout.upload, _REMOVAL_RECEIPT).fileno()
     except FileNotFoundError:
         return None
+    return _verify_removal_intent(fd, device, proof, publication_receipt, locations)
+
+
+def _verify_removal_intent(
+    fd: int, device: int, proof: dict[str, Any],
+    publication_receipt: tuple[int, int] | None, locations: tuple[str, ...],
+) -> _RemovalIntent:
+    """Match the original inode-bound receipt on its open descriptor."""
     body = os.pread(fd, _MAX_RECEIPT_BYTES + 1, 0)
     for location in locations:
         if body == _intent_body(fd, device, proof, publication_receipt, location):

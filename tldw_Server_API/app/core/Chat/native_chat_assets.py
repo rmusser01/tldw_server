@@ -19,7 +19,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO, TypeVar
 
 from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject
-from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import AuthnzNativeStorageRepo, NativeStorageUnavailable
+from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import (
+    AuthnzNativeStorageRepo,
+    NativeReservationErased,
+    NativeStorageUnavailable,
+)
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.chacha.native_chat_asset_store import (
     NativeQuotaReleasePendingError,
@@ -53,6 +57,7 @@ if TYPE_CHECKING:
     from tldw_Server_API.app.core.Chat.native_fork_projection import AuthorizedNativeOwner
     from tldw_Server_API.app.core.Chat.native_fork_schemas import NativeAssetRetentionRequestV1
     from tldw_Server_API.app.core.DB_Management.chacha.native_chat_asset_store import NativeCandidate
+    from tldw_Server_API.app.core.DB_Management.chacha.native_erasure_types import NativeAssetSettlementSource
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
     from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import (
         NativeQuotaOwner,
@@ -940,6 +945,159 @@ class NativeChatAssetIO:
                 return assets.finish_registered_retention_reclamation(
                     owner, request, generation, candidate_id, storage, reservation=released, stamp=stamp, conn=conn,
                 )
+
+    async def erase_settled_metadata(
+        self, owner: AuthorizedNativeOwner, *, closed_epoch: int, candidate_id: str, attempt_generation: int,
+        quota_service: StorageQuotaService, host_id: str,
+    ) -> ErasedAssetReceipt:
+        """Redact a discarded registered candidate within its bound owner erasure epoch."""
+        from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+        from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import _verify_configured_owner
+        from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import (
+            NativeQuotaReservation,
+            NativeQuotaReservationStore,
+        )
+        from tldw_Server_API.app.core.Storage.native_storage_authority import managed_native_root
+
+        from .native_storage_provisioning import require_ready_native_storage_root
+        from .native_storage_terminal import erase_registered_native_candidate_metadata
+
+        self._require_retention_outermost(owner)
+        erasure = self._db.native_erasure
+        lookup = partial(
+            erasure.read_registered_asset_settlement, owner, closed_epoch=closed_epoch,
+            candidate_id=candidate_id, attempt_generation=attempt_generation,
+        )
+        with chacha_operation(independent=True):
+            _verify_configured_owner(self._db, int(self._owner_user_id))
+            with self._db.transaction() as conn:
+                original = lookup(conn=conn)
+        identity = original.identity
+        if host_id != identity.host_id:
+            raise NativeStorageUnavailable("native_storage_identity_mismatch")
+
+        await quota_service.initialize()
+        if not isinstance(quota_service.db_pool, DatabasePool):
+            raise ValueError("native_quota_requires_committed_authority")
+        native = AuthnzNativeStorageRepo(quota_service.db_pool)
+        subject = await native.resolve_original_chat_subject(
+            client_id=identity.client_id, owner_namespace_id=identity.owner_namespace_id,
+        )
+        if subject.user_pool_id != identity.user_pool_id:
+            raise NativeStorageUnavailable("native_storage_identity_mismatch")
+        root = managed_native_root(subject.user_id)
+        authority = await native.read_ready_authority(host_id=host_id, canonical_root=str(root), subject=subject)
+        if (
+            (authority.authority_id, authority.root_generation) != (identity.authority_id, identity.root_generation)
+            or (original.authority is not None and authority != original.authority)
+        ):
+            raise NativeStorageUnavailable("native_storage_identity_mismatch")
+
+        physical = ErasedAssetReceipt(identity, physical_erased=True, quota_erased=False)
+        terminal = ErasedAssetReceipt(identity, physical_erased=True, quota_erased=True)
+        quota_ack = await native.resolve_erased_reservation(identity)
+        transfer = original.transfer
+        if quota_ack is None:
+            if transfer is None or original.quota_owner is None or original.receipt == terminal:
+                raise NativeStorageUnavailable("native_reservation_identity_mismatch")
+            ledger = NativeQuotaReservationStore(native.db_pool)
+            try:
+                original_allocation = await ledger.resolve_registered(
+                    original.quota_owner, identity.quota_reservation_key, subject,
+                )
+            except NativeReservationErased:
+                quota_ack = await native.resolve_erased_reservation(identity)
+                if quota_ack is None:
+                    raise NativeStorageUnavailable("native_reservation_identity_mismatch") from None
+            else:
+                released = NativeQuotaReservation(
+                    original.quota_owner, identity.quota_reservation_key, transfer["expected_size_bytes"], "released",
+                )
+                if original_allocation != (released, transfer["original_quota_json"]):
+                    raise NativeStorageUnavailable("native_reservation_identity_mismatch")
+
+        def require_configuration() -> None:
+            self._require_retention_outermost(owner)
+            _verify_configured_owner(self._db, subject.user_id, subject.owner_namespace_id)
+            if managed_native_root(subject.user_id) != root or root != self._user_root / "chat_assets":
+                raise NativeStorageUnavailable("native_storage_identity_mismatch")
+
+        def exact_source(conn: Any) -> NativeAssetSettlementSource:
+            current = lookup(conn=conn)
+            if (
+                current.identity != identity
+                or (current.authority is not None and current.authority != authority)
+                or (current.transfer is not None and current.transfer != transfer)
+            ):
+                raise NativeStorageUnavailable("native_storage_identity_mismatch")
+            return current
+
+        def acknowledge(receipt: ErasedAssetReceipt, require_active: Callable[[], None]) -> None:
+            with chacha_operation(independent=True):
+                require_configuration()
+                with self._db.transaction() as conn:
+                    current = exact_source(conn)
+                    require_active()
+                    if current.receipt != terminal and current.receipt != receipt:
+                        erasure.record_settlement(receipt, closed_epoch=closed_epoch, conn=conn)
+                    require_active()
+
+        def erase(cancelled: threading.Event, *, confirmed_anchor: bytes | None = None) -> bytes:
+            verify_only = confirmed_anchor is not None or quota_ack is not None or original.receipt is not None
+
+            def require_active() -> None:
+                if cancelled.is_set():
+                    raise ValueError("native_erasure_cancelled")
+
+            def read_recorded() -> dict[str, Any] | None:
+                require_active()
+                with chacha_operation(independent=True):
+                    require_configuration()
+                    with self._db.transaction() as conn:
+                        current = exact_source(conn)
+                require_active()
+                return current.transfer if verify_only or current.receipt is None else None
+
+            def admit() -> None:
+                read_recorded()
+
+            def block_mismatch() -> None:
+                if transfer is not None and original.quota_owner is not None:
+                    self._block_retention_mismatch(
+                        NativeRetentionStorage(subject, authority, original.quota_owner),
+                        candidate_id, attempt_generation, transfer["transfer_digest"],
+                        transfer["physical_registration_digest"],
+                    )
+
+            require_active()
+            with erase_registered_native_candidate_metadata(
+                authority, identity, read_recorded=read_recorded, admit=admit, on_mismatch=block_mismatch,
+                require_terminal=verify_only,
+            ) as anchor:
+                if confirmed_anchor is not None and anchor != confirmed_anchor:
+                    block_mismatch()
+                    raise NativeStorageUnavailable("native_storage_identity_mismatch")
+                acknowledge(physical if confirmed_anchor is None else terminal, require_active)
+            return anchor
+
+        async def acknowledge_under_guard(confirmed_anchor: bytes | None = None) -> bytes:
+            await require_ready_native_storage_root(native, subject, authority)
+            try:
+                return await _run_candidate_worker(partial(erase, confirmed_anchor=confirmed_anchor))
+            except NativeStorageUnavailable:
+                await require_ready_native_storage_root(native, subject, authority)
+                raise
+
+        anchor = await acknowledge_under_guard()
+        self._require_retention_outermost(owner)
+        if quota_service.db_pool is not native.db_pool:
+            raise ValueError("native_quota_requires_committed_authority")
+        if quota_ack is None:
+            quota_ack = await quota_service.erase_released_reservation(identity, physical_ack=physical)
+        if quota_ack != terminal:
+            raise NativeStorageUnavailable("native_reservation_identity_mismatch")
+        await acknowledge_under_guard(anchor)
+        return terminal
 
     async def prepare_retention_upload(
         self,

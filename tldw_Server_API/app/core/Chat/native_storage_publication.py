@@ -231,17 +231,21 @@ def _verify_exact_payload(
         raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
 
 
-def _publish_scratch(upload: int, namespace: int, name: str) -> None:
-    """Move the verified inode across pinned APFS directories without replacing an entry."""
+def _rename_exclusive_at(source: int, source_name: str, destination: int, destination_name: str) -> None:
+    """Move a verified inode between pinned APFS directories without replacing an entry."""
     try:
         rename = ctypes.CDLL(None, use_errno=True).renameatx_np
     except AttributeError:
         raise NativeStorageUnavailable(_UNAVAILABLE) from None
     rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
-    if rename(upload, os.fsencode(_SCRATCH), namespace, os.fsencode(name), 0x4) != 0:  # RENAME_EXCL
+    if rename(source, os.fsencode(source_name), destination, os.fsencode(destination_name), 0x4) != 0:  # RENAME_EXCL
         if ctypes.get_errno() in (errno.EEXIST, errno.ENOENT, errno.ENOTDIR):
             raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
         raise NativeStorageUnavailable(_UNAVAILABLE)
+
+
+def _publish_scratch(upload: int, namespace: int, name: str) -> None:
+    _rename_exclusive_at(upload, _SCRATCH, namespace, name)
 
 
 @contextmanager

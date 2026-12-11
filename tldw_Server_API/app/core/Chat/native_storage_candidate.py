@@ -116,9 +116,8 @@ def _check_candidate_storage(on_mismatch: Callable[[], None]) -> Iterator[None]:
         raise
 
 
-def _require_candidate_ids(
-    authority: NativeStorageAuthority, client_id: str, candidate_id: str,
-    namespace_id: str, upload_id: str, transfer_digest: str,
+def _require_candidate_path_ids(
+    authority: NativeStorageAuthority, client_id: str, candidate_id: str, namespace_id: str, upload_id: str,
 ) -> None:
     """Require canonical path segments and the enrolled client before filesystem access."""
     if (
@@ -126,8 +125,16 @@ def _require_candidate_ids(
         or not isinstance(candidate_id, str) or not 1 <= len(candidate_id) <= 256
         or not isinstance(namespace_id, str) or not re.fullmatch(r"[0-9a-f]{32}", namespace_id)
         or not isinstance(upload_id, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,254}", upload_id)
-        or not isinstance(transfer_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", transfer_digest)
     ):
+        raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
+
+
+def _require_candidate_ids(
+    authority: NativeStorageAuthority, client_id: str, candidate_id: str,
+    namespace_id: str, upload_id: str, transfer_digest: str,
+) -> None:
+    _require_candidate_path_ids(authority, client_id, candidate_id, namespace_id, upload_id)
+    if not isinstance(transfer_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", transfer_digest):
         raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
 
 
@@ -176,14 +183,31 @@ class _SealedCandidate:
     check_seal: Callable[[], None]
 
 
+@dataclass(frozen=True, slots=True)
+class _GuardedCandidate:
+    """Keep the original candidate guard bound to the enrolled directory chain."""
+
+    tree: _PinnedTree
+    directories: dict[str, int]
+    check_root: Callable[[], None]
+    guard: int
+    name: str
+    device: int
+
+    def check_guard(self) -> tuple[int, int]:
+        self.check_root()
+        if os.fstat(self.guard).st_size:
+            raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
+        return _identity(self.guard, self.device, directory=False)
+
+
 @contextmanager
-def _open_sealed_native_candidate(
+def _open_existing_native_candidate_guard(
     authority: NativeStorageAuthority, *, client_id: str, candidate_id: str, namespace_id: str,
-    upload_id: str, transfer_digest: str, on_mismatch: Callable[[], None],
-    read_recorded: Callable[[], _RecordedProofs],
-) -> Iterator[tuple[_SealedCandidate, _RecordedProofs]]:
-    """Open existing paths and check the latest committed seal under the candidate guard."""
-    _require_candidate_ids(authority, client_id, candidate_id, namespace_id, upload_id, transfer_digest)
+    upload_id: str, on_mismatch: Callable[[], None],
+) -> Iterator[_GuardedCandidate]:
+    """Acquire the candidate's existing lock without requiring either payload directory."""
+    _require_candidate_path_ids(authority, client_id, candidate_id, namespace_id, upload_id)
     name = candidate_guard_name(client_id, candidate_id)
     with _open_verified_native_storage_root(authority) as (tree, directories, check_root):
         locks = directories["_locks/native-candidates"]
@@ -197,18 +221,35 @@ def _open_sealed_native_candidate(
                 )
         finally:
             _release_platform_file_lock(locks)
+        yield _GuardedCandidate(tree, directories, check_root, guard, name, authority.root_device)
 
+
+@contextmanager
+def _open_sealed_native_candidate(
+    authority: NativeStorageAuthority, *, client_id: str, candidate_id: str, namespace_id: str,
+    upload_id: str, transfer_digest: str, on_mismatch: Callable[[], None],
+    read_recorded: Callable[[], _RecordedProofs],
+) -> Iterator[tuple[_SealedCandidate, _RecordedProofs]]:
+    """Open existing paths and check the latest committed seal under the candidate guard."""
+    _require_candidate_ids(authority, client_id, candidate_id, namespace_id, upload_id, transfer_digest)
+    with _open_existing_native_candidate_guard(
+        authority, client_id=client_id, candidate_id=candidate_id, namespace_id=namespace_id,
+        upload_id=upload_id, on_mismatch=on_mismatch,
+    ) as original:
         recorded = read_recorded()
         sealed = recorded[0]
+        tree, directories = original.tree, original.directories
+        guard, name = original.guard, original.name
         with _check_candidate_storage(on_mismatch):
             if type(sealed) is not str:
                 raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
+            _require_unerased_namespace(directories[""], namespace_id)
             upload = tree.directory(directories["_uploads"], upload_id)
             namespace = tree.directory(directories["blobs/v2"], namespace_id)
             registration = tree.open_file(upload, _RECEIPT_NAME).fileno()
 
             def check_seal() -> None:
-                check_root()
+                original.check_root()
                 _require_unerased_namespace(directories[""], namespace_id)
                 proof = _candidate_registration_proof(
                     authority, transfer_digest, guard=(f"_locks/native-candidates/{name}", guard),
