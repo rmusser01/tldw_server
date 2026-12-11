@@ -3,6 +3,7 @@
 
 import copy
 import os
+import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -59,13 +60,28 @@ class ResourceConfig:
     warmup_models: list[str] = field(default_factory=list)
 
 
+def validate_batching_limits(max_batch_size: int, batch_timeout_ms: float) -> None:
+    """Check that the worker can collect a batch and compute a finite deadline."""
+    if isinstance(max_batch_size, bool) or not isinstance(max_batch_size, int) or max_batch_size < 1:
+        raise ValueError("batching.max_batch_size must be a positive integer")
+    if (
+        isinstance(batch_timeout_ms, bool)
+        or not isinstance(batch_timeout_ms, (int, float))
+        or not 0 <= batch_timeout_ms <= sys.float_info.max
+    ):
+        raise ValueError("batching.batch_timeout_ms must be a finite, nonnegative number of milliseconds")
+
+
 @dataclass
 class BatchingConfig:
     """Request batching configuration"""
     enabled: bool = True
     max_batch_size: int = 32
-    batch_timeout_ms: int = 100
+    batch_timeout_ms: float = 100
     adaptive_batching: bool = True
+
+    def __post_init__(self) -> None:
+        validate_batching_limits(self.max_batch_size, self.batch_timeout_ms)
 
 
 @dataclass
@@ -175,6 +191,11 @@ class EmbeddingsConfig:
     def validate(self) -> list[str]:
         """Validate configuration and return list of issues"""
         issues = []
+
+        try:
+            validate_batching_limits(self.batching.max_batch_size, self.batching.batch_timeout_ms)
+        except ValueError as exc:
+            issues.append(str(exc))
 
         # Check for at least one enabled provider
         if not self.get_enabled_providers():
@@ -474,8 +495,8 @@ resources:
 # Request batching
 batching:
   enabled: true
-  max_batch_size: 32
-  batch_timeout_ms: 100
+  max_batch_size: 32  # Positive integer
+  batch_timeout_ms: 100  # Initial collection window in milliseconds (zero collects immediately)
   adaptive_batching: true
 
 # Security
