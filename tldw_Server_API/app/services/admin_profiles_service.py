@@ -378,7 +378,6 @@ async def _load_bulk_user_candidates(
     user_ids: list[int] | None,
 ) -> list[int]:
     """Resolve target user IDs for batch profile operations."""
-    repo = await AuthnzUsersRepo.from_pool()
     scope = await _get_profile_admin_scope(principal)
     org_ids: list[int] | None = None
     team_user_ids: set[int] | None = None
@@ -408,11 +407,16 @@ async def _load_bulk_user_candidates(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Not authorized to access this team",
                 )
-        team_user_ids = await _load_team_user_ids({int(team_id)})
         if org_ids is None:
             org_ids = [team_org_id]
         elif team_org_id not in org_ids:
             return []
+
+    if user_ids == []:
+        return []
+
+    if team_id is not None:
+        team_user_ids = await _load_team_user_ids({int(team_id)})
 
     if not scope.is_platform_admin and org_ids is None:
         if scope.org_admin_ids:
@@ -434,6 +438,7 @@ async def _load_bulk_user_candidates(
         if not team_user_ids:
             return []
 
+    repo = await AuthnzUsersRepo.from_pool()
     target_ids: set[int] = set()
     offset = 0
     limit = 500
@@ -455,7 +460,7 @@ async def _load_bulk_user_candidates(
         if len(target_ids) >= total:
             break
 
-    if user_ids:
+    if user_ids is not None:
         target_ids &= {int(uid) for uid in user_ids}
     if team_user_ids is not None:
         target_ids &= team_user_ids
