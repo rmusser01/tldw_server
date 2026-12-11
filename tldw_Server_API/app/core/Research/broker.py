@@ -146,90 +146,42 @@ class ResearchBroker:
         provider_config: dict[str, Any],
         context: dict[str, Any],
     ) -> tuple[list[tuple[str, list[dict[str, Any]]]], list[dict[str, str]], dict[str, int]]:
-        lane_errors: list[dict[str, str]] = []
-        lane_attempts = {"local": 0, "academic": 0, "web": 0}
-
-        local_records, local_error = await self._run_lane(
-            lane_name="local",
-            provider=self._local_provider,
-            search_fn=self._local_search_fn,
-            focus_area=focus_area,
-            query=query,
-            owner_user_id=owner_user_id,
-            config=provider_config.get("local", {}) if isinstance(provider_config.get("local"), dict) else {},
-            context=context,
+        local = ("local", self._local_provider, self._local_search_fn)
+        external = (
+            ("academic", self._academic_provider, self._academic_search_fn),
+            ("web", self._web_provider, self._web_search_fn),
         )
-        lane_attempts["local"] += 1
-        if local_error is not None:
-            lane_errors.append(local_error)
-
         if source_policy == "local_only":
-            return [("local", local_records)], lane_errors, lane_attempts
+            lanes = (local,)
+        elif source_policy == "external_only":
+            lanes = external
+        elif source_policy == "external_first":
+            lanes = (*external, local)
+        else:
+            lanes = (local, *external)
 
-        if source_policy == "external_only":
-            academic_records, academic_error = await self._run_lane(
-                lane_name="academic",
-                provider=self._academic_provider,
-                search_fn=self._academic_search_fn,
+        results = []
+        lane_errors = []
+        lane_attempts = {"local": 0, "academic": 0, "web": 0}
+        for name, provider, search_fn in lanes:
+            config = provider_config.get(name)
+            records, error = await self._run_lane(
+                lane_name=name,
+                provider=provider,
+                search_fn=search_fn,
                 focus_area=focus_area,
                 query=query,
                 owner_user_id=owner_user_id,
-                config=provider_config.get("academic", {}) if isinstance(provider_config.get("academic"), dict) else {},
+                config=config if isinstance(config, dict) else {},
                 context=context,
             )
-            lane_attempts["academic"] += 1
-            if academic_error is not None:
-                lane_errors.append(academic_error)
-
-            web_records, web_error = await self._run_lane(
-                lane_name="web",
-                provider=self._web_provider,
-                search_fn=self._web_search_fn,
-                focus_area=focus_area,
-                query=query,
-                owner_user_id=owner_user_id,
-                config=provider_config.get("web", {}) if isinstance(provider_config.get("web"), dict) else {},
-                context=context,
-            )
-            lane_attempts["web"] += 1
-            if web_error is not None:
-                lane_errors.append(web_error)
-            return [("academic", academic_records), ("web", web_records)], lane_errors, lane_attempts
-
-        if source_policy == "local_first" and len(local_records) >= 2:
-            return [("local", local_records)], lane_errors, lane_attempts
-
-        academic_records, academic_error = await self._run_lane(
-            lane_name="academic",
-            provider=self._academic_provider,
-            search_fn=self._academic_search_fn,
-            focus_area=focus_area,
-            query=query,
-            owner_user_id=owner_user_id,
-            config=provider_config.get("academic", {}) if isinstance(provider_config.get("academic"), dict) else {},
-            context=context,
-        )
-        lane_attempts["academic"] += 1
-        if academic_error is not None:
-            lane_errors.append(academic_error)
-
-        web_records, web_error = await self._run_lane(
-            lane_name="web",
-            provider=self._web_provider,
-            search_fn=self._web_search_fn,
-            focus_area=focus_area,
-            query=query,
-            owner_user_id=owner_user_id,
-            config=provider_config.get("web", {}) if isinstance(provider_config.get("web"), dict) else {},
-            context=context,
-        )
-        lane_attempts["web"] += 1
-        if web_error is not None:
-            lane_errors.append(web_error)
-
-        if source_policy == "external_first":
-            return [("academic", academic_records), ("web", web_records), ("local", local_records)], lane_errors, lane_attempts
-        return [("local", local_records), ("academic", academic_records), ("web", web_records)], lane_errors, lane_attempts
+            lane_attempts[name] += 1
+            if error is not None:
+                lane_errors.append(error)
+            results.append((name, records))
+            if source_policy == "local_first" and name == "local" and len(records) >= 2:
+                break
+        return results, lane_errors, lane_attempts
 
     async def _run_lane(
         self,
