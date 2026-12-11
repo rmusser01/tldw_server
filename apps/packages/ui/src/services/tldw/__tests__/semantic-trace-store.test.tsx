@@ -113,6 +113,8 @@ describe("Horizon 2.6: Safe/Full Semantic Trace Capture (D04-D06)", () => {
 
   it("requires explicit interactive confirmation before enabling Full trace mode and leaves mode unchanged on Cancel", () => {
     render(<PlaygroundSemanticTraceControls />)
+    expect(screen.getByTestId("inspector-semantic-traces")).toHaveClass("text-caption")
+    expect(screen.getByText("Semantic traces")).toHaveClass("text-body")
     expect(getSemanticTraceMode()).toBe("off")
 
     fireEvent.click(screen.getByTestId("trace-mode-safe"))
@@ -120,7 +122,9 @@ describe("Horizon 2.6: Safe/Full Semantic Trace Capture (D04-D06)", () => {
 
     // Clicking Full opens confirmation dialog without switching mode yet
     fireEvent.click(screen.getByTestId("trace-mode-full"))
-    expect(screen.getByTestId("trace-full-confirm-modal")).toBeInTheDocument()
+    expect(screen.getByRole("alertdialog")).toHaveTextContent(
+      "Full mode records prompt and tool payload bodies locally on this device."
+    )
     expect(getSemanticTraceMode()).toBe("safe")
 
     // Cancel keeps Safe active
