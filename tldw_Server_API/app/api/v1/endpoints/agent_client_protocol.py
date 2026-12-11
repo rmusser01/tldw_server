@@ -73,7 +73,10 @@ from tldw_Server_API.app.api.v1.schemas.agent_client_protocol import (
 from tldw_Server_API.app.core.Agent_Client_Protocol.agent_registry import classify_agent_entrypoint
 from tldw_Server_API.app.core.Agent_Client_Protocol.consumers.checkpoint_consumer import CheckpointConsumer
 from tldw_Server_API.app.core.Agent_Client_Protocol.consumers.sse_consumer import SSEConsumer
-from tldw_Server_API.app.core.Agent_Client_Protocol.event_bus import SessionEventBus
+from tldw_Server_API.app.core.Agent_Client_Protocol.event_bus import (
+    get_or_create_session_event_bus,
+    get_session_event_bus,
+)
 from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import (
     SessionWebSocketSender,
     ACPGovernanceDeniedError,
@@ -100,45 +103,6 @@ import tldw_Server_API.app.core.Agent_Client_Protocol.runner_client as _runner_c
 import tldw_Server_API.app.core.Streaming.streams as _streams
 
 router = APIRouter(prefix="/acp", tags=["acp"])
-
-# ---------------------------------------------------------------------------
-# Per-session event bus registry (shared across SSE, WS, and ACP runtime)
-# ---------------------------------------------------------------------------
-
-_SESSION_EVENT_BUSES: dict[str, SessionEventBus] = {}
-_SESSION_EVENT_BUSES_LOCK = threading.Lock()
-
-
-def register_session_event_bus(session_id: str, bus: SessionEventBus) -> None:
-    """Register a session's event bus so SSE/WS consumers can find it.
-
-    Called by the ACP runtime when a session starts.
-    """
-    with _SESSION_EVENT_BUSES_LOCK:
-        _SESSION_EVENT_BUSES[session_id] = bus
-
-
-def get_session_event_bus(session_id: str) -> SessionEventBus | None:
-    """Return the event bus registered for *session_id*, or ``None``."""
-    with _SESSION_EVENT_BUSES_LOCK:
-        return _SESSION_EVENT_BUSES.get(session_id)
-
-
-def get_or_create_session_event_bus(session_id: str) -> SessionEventBus:
-    """Return the SessionEventBus for *session_id*, creating one if needed.
-
-    Prefers a bus registered by the ACP runtime via
-    :func:`register_session_event_bus`.  Falls back to creating a
-    standalone bus so that SSE consumers work even if the runtime has
-    not yet registered one.
-    """
-    with _SESSION_EVENT_BUSES_LOCK:
-        bus = _SESSION_EVENT_BUSES.get(session_id)
-        if bus is None:
-            bus = SessionEventBus(session_id=session_id)
-            _SESSION_EVENT_BUSES[session_id] = bus
-        return bus
-
 
 # ---------------------------------------------------------------------------
 # Per-session checkpoint consumer registry
