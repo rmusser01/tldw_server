@@ -32,8 +32,6 @@ Small bug fixes, local implementation details, product copy, temporary experimen
 
 The proposed decision for single-user Docker credential persistence and rotation is [ADR-159](159-container-single-user-bootstrap-state.md).
 
-[ADR-293](293-ordinary-workspace-soft-deletion.md) records which workspace deletions resume per protected child and which changes commit with the parent.
-
 The proposed persona robustness recipe contract covers admission, trace identity and supervised results. [ADR-134](134-persona-recipe-admission-and-reporting.md)
 
 | ADR | Status | Decision |
@@ -215,5 +213,7 @@ The proposed persona robustness recipe contract covers admission, trace identity
 The original backfill inventory is [the 2026-06-03 decision inventory](inventory/2026-06-03-decision-inventory.md). See the [2026-09-25 reconciliation](inventory/2026-09-25-decision-inventory-reconciliation.md) for current dispositions of its unresolved rows.
 
 Use the [historical task-reference reconciliation](inventory/2026-09-25-adr-task-reference-reconciliation.md) when an older ADR cites a renumbered Backlog task.
+
+[ADR-293](293-ordinary-workspace-soft-deletion.md) records the workspace soft deletion transaction boundaries.
 
 The proposed decision on dataset snapshots for evaluation recipes is [ADR-133](133-evaluation-recipe-dataset-snapshots.md).
