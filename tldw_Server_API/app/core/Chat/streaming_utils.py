@@ -1061,6 +1061,20 @@ async def _flush_text_transform(transform: object) -> str:
     return result
 
 
+def _complete_indexed_text_choices(choices: list[Any]) -> bool:
+    """Recognize a completed generation sent as one indexed SSE frame."""
+    return len(choices) > 1 and all(
+        isinstance(choice, dict)
+        and type(choice.get("index")) is int
+        and choice["index"] == index
+        and choice.get("finish_reason") == "stop"
+        and isinstance(delta := choice.get("delta"), dict)
+        and delta.keys() == {"content"}
+        and isinstance(delta["content"], str)
+        for index, choice in enumerate(choices)
+    )
+
+
 class StreamingResponseHandler:
     """
     Handles streaming responses with proper error handling, cleanup, and timeouts.
@@ -1452,13 +1466,13 @@ class StreamingResponseHandler:
             return True
         return self.is_cancelled and not self.error_occurred
 
-    def _append_response_content(self, text: str, *, reasoning: bool = False) -> bool:
+    def _append_response_content(self, text: str, *, reasoning: bool = False, retain: bool = True) -> bool:
         """Append one text delta and account for a pending closing delimiter."""
         if not text:
             return True
         if reasoning:
             text = text.replace("&", "&#x000026;").replace("<", "&#x00003c;")
-        if reasoning != self.reasoning_open:
+        if retain and reasoning != self.reasoning_open:
             text = ("<think>" if reasoning else "</think>") + text
         size = len(text.encode("utf-8"))
         closing_size = len("</think>") if reasoning else 0
@@ -1469,9 +1483,10 @@ class StreamingResponseHandler:
                 f"Response list length exceeded max ({MAX_RESPONSE_LIST_LENGTH}) for {self.conversation_id}"
             )
             return False
-        self.full_response.append(text)
+        if retain:
+            self.full_response.append(text)
+            self.reasoning_open = reasoning
         self.response_size += size
-        self.reasoning_open = reasoning
         return True
 
     def _response_text(self) -> str:
@@ -2051,6 +2066,10 @@ class StreamingResponseHandler:
                         additional = data.get("additional_kwargs")
                         extra_reasoning = additional.get("reasoning_content") if isinstance(additional, dict) else None
                         if isinstance(choices, list) and choices:
+                            complete_choices = (
+                                not self.openai_sse_seen and not self.semantic_output_seen
+                                and _complete_indexed_text_choices(choices)
+                            )
                             self.openai_sse_seen = True
                             for choice in choices:
                                 if not isinstance(choice, dict):
@@ -2128,6 +2147,10 @@ class StreamingResponseHandler:
                                     try:
                                         if self.text_transform:
                                             text_piece = await _apply_text_transform(self.text_transform, text_piece)
+                                            if complete_choices:
+                                                # The whole candidate has been moderated. Never combine its
+                                                # held-back tail with the next independent response.
+                                                text_piece += await _flush_text_transform(self.text_transform) or ""
                                     except ModerationExecutionError:
                                         outputs.append(self._moderation_error_frame())
                                         return outputs, True
@@ -2164,7 +2187,9 @@ class StreamingResponseHandler:
                                         outputs.append(sse_data(err_payload))
                                         self.error_occurred = True
                                         return outputs, True
-                                    if not self._append_response_content(text_piece):
+                                    if not self._append_response_content(
+                                        text_piece, retain=not complete_choices or choice["index"] == 0,
+                                    ):
                                         return [response_size_error()], True
                                     delta["content"] = text_piece
                             # A transform can stop above without forwarding the choice.
