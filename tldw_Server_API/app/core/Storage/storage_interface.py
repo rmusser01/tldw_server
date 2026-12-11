@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
+from datetime import datetime
 from typing import BinaryIO, Optional, Union
 
 
@@ -18,6 +19,20 @@ class StorageBackend(ABC):
     Implementations must provide methods for storing, retrieving, and managing
     files in the underlying storage system.
     """
+
+    shared_transient_bytes = False
+
+    def transient_key(self, object_id: str) -> str:
+        """Return an exact recoverable owned key; opt-in staging capability."""
+        raise NotImplementedError("Transient storage is unavailable")
+
+    async def store_transient(self, key: str, data: bytes, mime_type: str, expires_at: datetime) -> str:
+        """Write an owned object, fenced against deletion and late expiry writes."""
+        raise NotImplementedError("Transient storage is unavailable")
+
+    async def delete_transient(self, key: str) -> None:
+        """Confirm removal of all owned bytes, including interrupted writes."""
+        raise NotImplementedError("Transient storage is unavailable")
 
     @abstractmethod
     async def store(

@@ -29,6 +29,14 @@ def test_redacts_ticket_token_without_changing_other_paths() -> None:
     )
 
 
+def test_redacts_image_staging_token_in_uvicorn_access_message() -> None:
+    message = '127.0.0.1 - "GET /api/v1/research/image-staging/fixture-token HTTP/1.1" 404'
+
+    assert redact_access_log_message(message) == (
+        '127.0.0.1 - "GET /api/v1/research/image-staging/[REDACTED] HTTP/1.1" 404'
+    )
+
+
 def test_redacts_ticket_token_in_uvicorn_access_message() -> None:
     message = (
         '127.0.0.1:54000 - "GET '

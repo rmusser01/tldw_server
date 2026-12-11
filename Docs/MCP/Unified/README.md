@@ -19,6 +19,7 @@ The MCP Unified stack is the production Model Context Protocol surface that ship
 - `User_Guide.md` - HTTP and WebSocket workflows, authentication, troubleshooting
 - `Modules.md` - Reference for creating and managing pluggable MCP modules
 - `CodeGraph.md` - Native CodeGraph module setup, indexing modes, tools, and operations
+- [Reverse image search](../../Development/REVERSE_IMAGE_SEARCH.md) - Three image tools, owned uploads, provider setup, custom v1 contract, private submission and deployment limits
 - `Governance_Operations.md` - Rollout modes, compatibility guarantees, and runbook for unified governance operations
 - `Documentation_Ingestion_Playbook.md` - Step-by-step workflow for ingesting project docs and exposing them through MCP tools
 - `Client_Snippets.md` - Minimal JS/Python examples for initialize → tools/list → tools/call

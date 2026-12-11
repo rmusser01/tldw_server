@@ -61,6 +61,41 @@ _TOOL_HOOK_SUMMARY_ID_FIELDS = (
 )
 
 
+def is_image_search_request(request: Any, registry: Any) -> bool:
+    """Classify before exception formatting, including resolved module aliases."""
+    params = request.get("params") if isinstance(request, dict) else getattr(request, "params", None)
+    if not isinstance(params, dict) or not isinstance(params.get("name"), str):
+        return False
+    name = params["name"]
+    if is_image_search_call(name):
+        return True
+    return is_image_search_call(name, registry.get_module_id_for_tool(name))
+
+
+def safe_image_exception(exc: Exception) -> Exception:
+    """Produce fixed text before telemetry sees an image-bearing exception."""
+    if isinstance(exc, InvalidParamsException):
+        safe = InvalidParamsException("Invalid image search arguments")
+    elif isinstance(exc, ApprovalRequiredError):
+        safe = ApprovalRequiredError("Image approval required", approval={"reason": "image_approval_unavailable"})
+    elif isinstance(exc, PermissionError):
+        safe = PermissionError("Image search permission denied")
+    else:
+        safe = RuntimeError("Image search failed")
+    safe._mcp_masked_secret = True
+    return safe
+
+
+def is_image_search_call(tool_name: str, module_id: str | None = None, tool_def: Any = None) -> bool:
+    """Recognize canonical image tools and resolved module aliases before capture."""
+    metadata = tool_def.get("metadata", {}) if isinstance(tool_def, dict) else {}
+    return (
+        module_id == "image_search"
+        or tool_name in {"web.image_sources", "web.image_similar", "web.image_identify"}
+        or (isinstance(metadata, dict) and metadata.get("sensitive_image_arguments") is True)
+    )
+
+
 class ToolExecutionHooks:
     def __init__(
         self,
@@ -185,6 +220,8 @@ class ToolExecutionHooks:
     @staticmethod
     def _hook_safe_tool_args(tool_args: Any, *, tool_name: str | None = None) -> dict[str, Any] | None:
         """Return detached sanitized tool arguments for hook evaluation."""
+        if is_image_search_call(tool_name):
+            return {}
         if not isinstance(tool_args, dict):
             return None
         copied = ToolExecutionHooks._hook_safe_copy(tool_args)
@@ -230,23 +267,24 @@ class ToolExecutionHooks:
         error: Exception | None = None,
     ) -> ToolHookCallContext:
         """Build a bounded, detached context object for lifecycle hook evaluation."""
+        image_call = is_image_search_call(tool_name, module_id, tool_def)
         return ToolHookCallContext(
             phase="post" if phase == "post" else "pre",
             tool_name=str(tool_name),
             module_id=module_id,
             is_write=is_write,
             tool_category=self._tool_use_category(tool_def),
-            arguments_hash=arguments_hash,
+            arguments_hash=None if image_call else arguments_hash,
             request_id=str(context.request_id),
             user_id=context.user_id,
             client_id=context.client_id,
             session_id=context.session_id,
-            metadata=self._hook_safe_metadata(context),
-            tool_args=self._hook_safe_tool_args(tool_args, tool_name=tool_name),
+            metadata={} if image_call else self._hook_safe_metadata(context),
+            tool_args={} if image_call else self._hook_safe_tool_args(tool_args, tool_name=tool_name),
             status=status,
             duration_ms=duration_ms,
             error_type=error.__class__.__name__ if error is not None else None,
-            scope_payload=self._hook_safe_scope_payload(scope_payload),
+            scope_payload=None if image_call else self._hook_safe_scope_payload(scope_payload),
         )
 
     @staticmethod
@@ -364,7 +402,8 @@ class ToolExecutionHooks:
         except asyncio.CancelledError:
             raise
         except self._noncritical_exceptions as exc:
-            logger.exception(
+            log_failure = logger.error if is_image_search_call(tool_name, module_id, tool_def) else logger.exception
+            log_failure(
                 "MCP pre-tool hook failed closed: tool_name={} module_id={} request_id={} error_type={}",
                 tool_name,
                 module_id,
@@ -492,7 +531,8 @@ class ToolExecutionHooks:
         except asyncio.CancelledError:
             raise
         except self._noncritical_exceptions as exc:
-            logger.exception(
+            log_failure = logger.error if is_image_search_call(tool_name, module_id, tool_def) else logger.exception
+            log_failure(
                 "MCP post-tool hook failed; suppressed to preserve tool outcome: "
                 "tool_name={} module_id={} request_id={} status={} error_type={}",
                 tool_name,

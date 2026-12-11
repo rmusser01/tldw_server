@@ -50,6 +50,8 @@ def test_maintenance_scheduler_worker_specs_match_ownership_matrix() -> None:
     specs = _specs_by_name(startup_maintenance)
 
     expected_task_names = {
+        "image_search_capabilities": "image_search_capabilities",
+        "image_search_staging_sweeper": "image_search_staging_sweeper",
         "quality_eval_task": "rag_quality_eval_scheduler",
         "outputs_purge_task": "outputs_purge_scheduler",
         "kanban_activity_cleanup_scheduler": "kanban_activity_cleanup_scheduler",

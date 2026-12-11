@@ -65,7 +65,8 @@ def ensure_sqlite_media_keyword_fts(db: Any, conn: sqlite3.Connection) -> None:
             synonyms = sqlite_fts_synonyms()
             media_rows = (
                 "SELECT id, title, coalesce(content, '') FROM Media "
-                "WHERE deleted = 0 AND system_operation_id IS NULL"
+                "WHERE deleted = 0 AND system_operation_id IS NULL "
+                "AND NOT (type = 'image' AND content = '')"
             )
             if synonyms:
                 rows = conn.execute(media_rows)

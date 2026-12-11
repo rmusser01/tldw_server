@@ -52,6 +52,12 @@ def _update_fts_media(
     content: str | None,
 ) -> None:
     if self.backend_type == BackendType.SQLITE:
+        if content == "" and conn.execute(
+            "SELECT 1 FROM Media WHERE id = ? AND type = 'image' AND content = ''",
+            (media_id,),
+        ).fetchone() is not None:
+            self._delete_fts_media(conn, media_id)
+            return
         fts_content = sqlite_fts_content(title, content, sqlite_fts_synonyms())
         try:
             conn.execute(
@@ -222,7 +228,7 @@ def sync_refresh_fts_for_entity(
 
         if operation in {"create", "update"}:
             if operation == "update" and not any(
-                key in payload for key in ("title", "content", "deleted")
+                key in payload for key in ("type", "title", "content", "deleted")
             ):
                 return
             self._update_fts_media(
