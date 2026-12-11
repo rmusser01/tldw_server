@@ -51,6 +51,10 @@ vi.mock("react-router-dom", () => ({
   useNavigate: () => sharingMocks.navigate
 }))
 
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({ t: (_key: string, fallback: string) => fallback })
+}))
+
 describe("SharedWithMe states", () => {
   beforeEach(() => {
     sharingMocks.mutate.mockReset()
@@ -139,7 +143,7 @@ describe("SharedWithMe states", () => {
     expect(diagnostics).not.toContain("[antd: Space] `direction` is deprecated")
   })
 
-  it("renders the canonical empty response", () => {
+  it("renders the shared empty state for a canonical empty response", () => {
     const emptyResponse = {
       items: [],
       total: 0
@@ -153,24 +157,30 @@ describe("SharedWithMe states", () => {
     render(<SharedWithMe />)
 
     expect(
-      screen.getByText("No shared workspaces available yet.")
-    ).toBeInTheDocument()
+      screen
+        .getByRole("heading", { name: "No shared workspaces available yet." })
+        .closest('[data-ds-component="EmptyState"]')
+    ).toHaveAttribute("data-ds-component", "EmptyState")
   })
 
-  it("renders the loading state", () => {
+  it("announces loading with the shared loading state", () => {
     sharingMocks.useSharedWithMe.mockReturnValue({
       data: undefined,
       isLoading: true,
       error: null
     })
 
-    const { container } = render(<SharedWithMe />)
+    render(<SharedWithMe />)
 
-    expect(container.querySelector(".ant-spin")).not.toBeNull()
+    const loading = screen.getByRole("status")
+    expect(
+      loading.querySelector('[data-ds-component="LoadingState"]')
+    ).toBeInTheDocument()
+    expect(loading).toHaveTextContent("Loading...")
     expect(screen.queryByText("Policy Deck")).not.toBeInTheDocument()
   })
 
-  it("renders the query error", () => {
+  it("announces the query error with the shared alert", () => {
     sharingMocks.useSharedWithMe.mockReturnValue({
       data: undefined,
       isLoading: false,
@@ -179,9 +189,9 @@ describe("SharedWithMe states", () => {
 
     render(<SharedWithMe />)
 
-    expect(
-      screen.getByText("Could not load shared workspaces")
-    ).toBeInTheDocument()
+    const alert = screen.getByRole("alert")
+    expect(alert).toHaveAttribute("data-ds-component", "Alert")
+    expect(alert).toHaveTextContent("Could not load shared workspaces")
   })
 
   it("renders fallback access labels and friendlier owner text", () => {
