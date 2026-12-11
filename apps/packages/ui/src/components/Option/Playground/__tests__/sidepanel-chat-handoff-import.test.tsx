@@ -1094,6 +1094,36 @@ describe("sidepanel chat handoff import", () => {
     )
   })
 
+  // W7-9a: a copy for a new Character or Persona chat opens that chat first,
+  // then offers the draft and page references there.
+  it.each([
+    { label: "Character", routeIntent: { path: "/chat", mode: "character" as const, characterId: "char-7" }, search: "?mode=character&characterId=char-7" },
+    { label: "Persona", routeIntent: { path: "/chat", mode: "character" as const }, search: "?mode=character" }
+  ])("opens a new $label chat from its copy, then imports the draft there", async ({ routeIntent, search }) => {
+    serviceMocks.readSidepanelChatHandoff.mockResolvedValue(buildPackage({ routeIntent }))
+    renderWithRoute(<HookHarness />)
+    await waitFor(() => expect(screen.getByTestId("location-search").textContent).toBe(search))
+    fireEvent.click(await screen.findByRole("button", { name: "Insert" }))
+    await waitFor(() => expect(screen.getByLabelText("Composer")).toHaveValue("Imported draft"))
+    expect(screen.getByRole("region", { name: "Imported sidepanel context" })).toHaveTextContent("Imported article")
+    expect(screen.getByTestId("location-search").textContent).toBe(search)
+    await waitFor(() =>
+      expect(serviceMocks.consumeSidepanelChatHandoff).toHaveBeenCalledWith("handoff-1", expect.any(Function))
+    )
+  })
+
+  it("keeps the new Character chat open when its copy is cancelled", async () => {
+    serviceMocks.readSidepanelChatHandoff.mockResolvedValue(
+      buildPackage({ routeIntent: { path: "/chat", mode: "character", characterId: "char-7" } })
+    )
+    renderWithRoute(<HookHarness initialDraft="KEEP" />)
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }))
+    await waitFor(() => expect(serviceMocks.consumeSidepanelChatHandoff).toHaveBeenCalledWith("handoff-1", expect.any(Function)))
+    expect(screen.getByTestId("location-search").textContent).toBe("?mode=character&characterId=char-7")
+    expect(screen.getByLabelText("Composer")).toHaveValue("KEEP")
+    expect(screen.queryByRole("status", { name: "Sidepanel handoff conflict" })).toBeNull()
+  })
+
   it("includes imported page context in requestOverrides.messageForModel on submit", async () => {
     const user = userEvent.setup()
     renderWithRoute(<SubmitImportHarness />)
