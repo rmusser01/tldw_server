@@ -22,12 +22,16 @@ GitHub Actions rejects .github/workflows/ci.yml before creating jobs when it exc
 - [x] #1 The legacy workflow stays below the GitHub file size limit and a CI contract test detects a regression.
 - [x] #2 All parsed workflow jobs, shard rows, triggers, permissions and release outputs are unchanged.
 - [x] #3 The repair is published as a separate draft PR without merge or auto-merge.
+- [x] #4 Assign the five files reported by hosted shard coverage to exactly one appropriate legacy shard in each platform matrix, without changing skip or baseline rules.
+- [ ] #5 Dispatch and verify full legacy CI on the updated draft PR head.
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 No new ADR: the existing dev and release qualification policies remain unchanged. The first GitHub zero-job push (48232018982) crossed from 511818 to 512253 bytes; 48755318724 also created zero jobs at 523426 bytes. Shared YAML data reduces ci.yml to 354751 bytes; all 26 parsed jobs and top-level settings are identical. Independent review moved the real-file size assertion into the required dev workflow contract suite instead of advisory actionlint. It rejects the exact base and 512001 bytes, accepts the repair and 512000 bytes. Exact required contract suite: 451 passed locally. Broader validation of the initial repair found one unchanged and independently reproduced Admin coverage failure (four missing shard assignments). Pinned actionlint, scoped Ruff, Bandit baseline comparison, diff checks and ordinary pre-commit passed. Published as draft PR #4572; no merge or auto-merge.
+Follow-up authorized: hosted full release dispatch 48842977428 on 0e02a93c3e started correctly; shard coverage job 150187674759 failed with five unassigned files (four Admin and Notes trash purge), reproducible with the unchanged dev workflow. Plan: add explicit paths to their existing shards, validate all six matrices and the five files, then push and run the same full release route. No architecture, CI routing, baseline, or merge-policy change.
+Shard follow-up adds the five guard-reported files and the single Admin E2E Jobs SLA fixture node exposed by the exact coverage contract. Each has exactly one owner in each of six matrices; removing these path additions yields parsed workflow equality with 0e02a93c3e. Size 356380 bytes, zero newly unassigned files, 610 workflow contract tests and 51 focused tests passed (the latter on Python 3.12, exit 0). Pinned actionlint and diff checks passed; no Python source changed, so no new Bandit scope. Separate failures in the earlier run (Windows missing fcntl and macOS plugin-isolation assertion) are not modified by these path assignments.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

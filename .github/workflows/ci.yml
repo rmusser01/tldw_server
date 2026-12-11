@@ -812,6 +812,7 @@ jobs:
           - name: admin-byok-core
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_byok_service_sanitizers.py
+              tldw_Server_API/tests/Admin/test_admin_byok_usage_summary.py
           - name: admin-byok-validation
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_byok_validation_*.py
@@ -856,6 +857,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_seed_returns_stable_fixture_ids
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_seed_returns_debug_role_principals
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_seed_requires_explicit_fixture_passwords
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_jobs_sla_fixture_requires_support_key_and_creates_only_fixture_job
           - name: admin-e2e-single-user
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_seed_returns_single_user_login_key
@@ -894,6 +896,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_maintenance_*.py
               tldw_Server_API/tests/Admin/test_admin_misc_endpoints.py
+              tldw_Server_API/tests/Admin/test_flag_maintenance_audit_reasons.py
               tldw_Server_API/tests/Admin/test_maintenance_*.py
           - name: admin-monitoring
             paths: >-
@@ -905,9 +908,11 @@ jobs:
           - name: admin-ops-endpoints
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_ops_new_endpoints.py
+              tldw_Server_API/tests/Admin/test_hosted_billing_capabilities.py
           - name: admin-ops-webhooks-orgs
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_ops_reports.py
+              tldw_Server_API/tests/Admin/test_compliance_report_delivery.py
               tldw_Server_API/tests/Admin/test_admin_orgs_*.py
           - name: admin-profiles-rate-registration
             paths: >-
@@ -2000,6 +2005,7 @@ jobs:
               tldw_Server_API/tests/Services/test_notes_graph_projection_worker.py
               tldw_Server_API/tests/Services/test_notes_graph_suggestions_workers.py
               tldw_Server_API/tests/Services/test_notes_semantic_workers.py
+              tldw_Server_API/tests/Services/test_notes_trash_purge_service.py
               tldw_Server_API/tests/Services/test_outputs_*.py
               tldw_Server_API/tests/Services/test_persona_*.py
               tldw_Server_API/tests/Services/test_phase5_crawl_outcomes.py
@@ -2659,6 +2665,7 @@ jobs:
           - name: admin-byok-core
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_byok_service_sanitizers.py
+              tldw_Server_API/tests/Admin/test_admin_byok_usage_summary.py
           - name: admin-byok-validation
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_byok_validation_*.py
@@ -2703,6 +2710,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_seed_returns_stable_fixture_ids
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_seed_returns_debug_role_principals
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_seed_requires_explicit_fixture_passwords
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_jobs_sla_fixture_requires_support_key_and_creates_only_fixture_job
           - name: admin-e2e-single-user
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_seed_returns_single_user_login_key
@@ -2741,6 +2749,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_maintenance_*.py
               tldw_Server_API/tests/Admin/test_admin_misc_endpoints.py
+              tldw_Server_API/tests/Admin/test_flag_maintenance_audit_reasons.py
               tldw_Server_API/tests/Admin/test_maintenance_*.py
           - name: admin-monitoring
             paths: >-
@@ -2752,9 +2761,11 @@ jobs:
           - name: admin-ops-endpoints
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_ops_new_endpoints.py
+              tldw_Server_API/tests/Admin/test_hosted_billing_capabilities.py
           - name: admin-ops-webhooks-orgs
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_ops_reports.py
+              tldw_Server_API/tests/Admin/test_compliance_report_delivery.py
               tldw_Server_API/tests/Admin/test_admin_orgs_*.py
           - name: admin-profiles-rate-registration
             paths: >-
@@ -3856,6 +3867,7 @@ jobs:
               tldw_Server_API/tests/Services/test_notes_graph_projection_worker.py
               tldw_Server_API/tests/Services/test_notes_graph_suggestions_workers.py
               tldw_Server_API/tests/Services/test_notes_semantic_workers.py
+              tldw_Server_API/tests/Services/test_notes_trash_purge_service.py
               tldw_Server_API/tests/Services/test_outputs_*.py
               tldw_Server_API/tests/Services/test_persona_*.py
               tldw_Server_API/tests/Services/test_phase5_crawl_outcomes.py
@@ -4321,6 +4333,7 @@ jobs:
           - name: admin-byok-core
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_byok_service_sanitizers.py
+              tldw_Server_API/tests/Admin/test_admin_byok_usage_summary.py
           - name: admin-byok-validation
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_byok_validation_*.py
@@ -4365,6 +4378,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_seed_returns_stable_fixture_ids
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_seed_returns_debug_role_principals
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_seed_requires_explicit_fixture_passwords
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_jobs_sla_fixture_requires_support_key_and_creates_only_fixture_job
           - name: admin-e2e-single-user
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_seed_returns_single_user_login_key
@@ -4403,6 +4417,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_maintenance_*.py
               tldw_Server_API/tests/Admin/test_admin_misc_endpoints.py
+              tldw_Server_API/tests/Admin/test_flag_maintenance_audit_reasons.py
               tldw_Server_API/tests/Admin/test_maintenance_*.py
           - name: admin-monitoring
             paths: >-
@@ -4414,9 +4429,11 @@ jobs:
           - name: admin-ops-endpoints
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_ops_new_endpoints.py
+              tldw_Server_API/tests/Admin/test_hosted_billing_capabilities.py
           - name: admin-ops-webhooks-orgs
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_ops_reports.py
+              tldw_Server_API/tests/Admin/test_compliance_report_delivery.py
               tldw_Server_API/tests/Admin/test_admin_orgs_*.py
           - name: admin-profiles-rate-registration
             paths: >-
@@ -5512,6 +5529,7 @@ jobs:
               tldw_Server_API/tests/Services/test_notes_graph_projection_worker.py
               tldw_Server_API/tests/Services/test_notes_graph_suggestions_workers.py
               tldw_Server_API/tests/Services/test_notes_semantic_workers.py
+              tldw_Server_API/tests/Services/test_notes_trash_purge_service.py
               tldw_Server_API/tests/Services/test_outputs_*.py
               tldw_Server_API/tests/Services/test_persona_*.py
               tldw_Server_API/tests/Services/test_phase5_crawl_outcomes.py
