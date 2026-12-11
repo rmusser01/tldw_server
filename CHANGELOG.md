@@ -46,6 +46,7 @@ and this project adheres to Some kind of Versioning
 ### Fixed
 
 - **Windows server startup with workspace terminals.** Registering workspace routes no longer requires Unix-only PTY modules. Host terminals remain POSIX-only and report an unsupported-platform error on Windows, even when enabled (TASK-16146).
+- **Admin configuration edits reject bare carriage returns.** Import and section update reject those values without changing the INI file or its rollback snapshot; normal multiline values still work (TASK-16182).
 - **`POST /api/v1/embeddings` with `embedding_provider = local_api` uses `[Embeddings] embedding_api_url`** when no `LOCAL_API_URL` or BYOK endpoint is set, and sends `[Embeddings] embedding_api_key` with that URL when the caller gave neither a URL nor a key (TASK-13950.222).
 - **The administrator's workflow webhook retry list on a PostgreSQL content database.** It called a helper that did not exist and failed on every call. The retry worker's own read has the same defect and is not changed here (TASK-15683; the worker is TASK-15894).
 - **A missing embeddings engine package no longer stops the app from importing**; embeddings report unavailable (503 on `/embeddings/health`) instead (TASK-13950.224).
