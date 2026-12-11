@@ -2911,17 +2911,9 @@ class NoteSemanticStore:
             return None
         dataset = self._scope(dataset_id)
         self._set_scope(tx, dataset)
-        config = tx.execute(
-            "SELECT g.id AS target_generation_id FROM note_semantic_index_configs c "
-            "JOIN note_semantic_generations g ON g.owner_user_id=c.owner_user_id "
-            "AND g.dataset_id=c.dataset_id WHERE c.owner_user_id=? AND c.dataset_id=? "
-            "AND c.desired_state='enabled' AND g.state IN ('staging','active') "
-            "ORDER BY CASE WHEN g.state='staging' THEN 0 ELSE 1 END LIMIT 1",
-            (self.owner_user_id, dataset),
-        ).fetchone()
-        if config is None:
+        generation_id = self._local_mutation_generation_locked(tx, dataset)
+        if generation_id is None:
             return None
-        generation_id = str(config["target_generation_id"])
         tx.execute(
             "DELETE FROM note_semantic_work WHERE owner_user_id=? AND dataset_id=? "
             "AND kind='delete_note_vectors' AND note_id=?",
@@ -2936,6 +2928,199 @@ class NoteSemanticStore:
             now=now,
             tx=tx,
         )
+
+    def _local_mutation_generation_locked(
+        self,
+        tx: SemanticConnection,
+        dataset: str,
+    ) -> str | None:
+        """Return the generation a local Note write updates: staging first, else active."""
+
+        config = tx.execute(
+            "SELECT g.id AS target_generation_id FROM note_semantic_index_configs c "
+            "JOIN note_semantic_generations g ON g.owner_user_id=c.owner_user_id "
+            "AND g.dataset_id=c.dataset_id WHERE c.owner_user_id=? AND c.dataset_id=? "
+            "AND c.desired_state='enabled' AND g.state IN ('staging','active') "
+            "ORDER BY CASE WHEN g.state='staging' THEN 0 ELSE 1 END LIMIT 1",
+            (self.owner_user_id, dataset),
+        ).fetchone()
+        return None if config is None else str(config["target_generation_id"])
+
+    def load_indexed_note_manifest(
+        self,
+        *,
+        dataset_id: str | None,
+        note_id: str,
+        tx: SemanticConnection,
+    ) -> tuple[SemanticNoteRecord, tuple[SemanticChunkRecord, ...]] | None:
+        """Lock and return one Note's indexed manifest in the generation local writes update.
+
+        Returns ``None`` when semantics are off for the dataset or the Note is not indexed
+        there (pending, failed, excluded, tombstoned or absent).
+        """
+
+        if dataset_id is None:
+            return None
+        dataset = self._scope(dataset_id)
+        self._set_scope(tx, dataset)
+        generation_id = self._local_mutation_generation_locked(tx, dataset)
+        if generation_id is None:
+            return None
+        query = (
+            "SELECT * FROM note_semantic_note_state WHERE owner_user_id=? AND dataset_id=? "
+            "AND generation_id=? AND note_id=? AND state='indexed'"
+        )
+        if self.is_postgres:
+            query += " FOR UPDATE"
+        row = tx.execute(query, (self.owner_user_id, dataset, generation_id, note_id)).fetchone()
+        if row is None:
+            return None
+        chunks = tuple(
+            SemanticChunkRecord(
+                chunk_id=str(chunk["chunk_id"]),
+                generation_id=str(chunk["generation_id"]),
+                note_id=str(chunk["note_id"]),
+                content_version=int(chunk["content_version"]),
+                ordinal=int(chunk["ordinal"]),
+                field=str(chunk["field"]),
+                start_offset=int(chunk["start_offset"]),
+                end_offset=int(chunk["end_offset"]),
+                chunk_fingerprint=str(chunk["chunk_fingerprint"]),
+                normalization_version=str(chunk["normalization_version"]),
+                chunker_version=str(chunk["chunker_version"]),
+            )
+            for chunk in tx.execute(
+                "SELECT chunk_id,generation_id,note_id,content_version,ordinal,field,"
+                "start_offset,end_offset,chunk_fingerprint,normalization_version,chunker_version "
+                "FROM note_semantic_chunks WHERE owner_user_id=? AND dataset_id=? "
+                "AND generation_id=? AND note_id=? ORDER BY ordinal,chunk_id",
+                (self.owner_user_id, dataset, generation_id, note_id),
+            ).fetchall()
+        )
+        return self._note_from_row(row), chunks
+
+    def advance_indexed_note(
+        self,
+        *,
+        dataset_id: str,
+        generation_id: str,
+        note_id: str,
+        from_version: int,
+        content_version: int,
+        content_fingerprint: str,
+        chunk_fingerprints: Sequence[tuple[str, str]],
+        now: datetime,
+        tx: SemanticConnection,
+    ) -> SemanticNoteRecord | None:
+        """Re-bind an indexed manifest to a later Note version and keep its vectors.
+
+        The caller has checked that the Note's canonical text is unchanged since
+        ``from_version`` and passes each chunk's fingerprint at ``content_version``, in
+        manifest order. Chunk ids are the vector ids, so they stay, and nothing is queued
+        for embedding. Returns ``None`` and changes nothing when the record is no longer
+        that indexed manifest.
+        """
+
+        dataset = self._scope(dataset_id)
+        if (
+            not isinstance(content_version, int)
+            or not isinstance(from_version, int)
+            or from_version < 1
+            or content_version <= from_version
+        ):
+            raise ValueError("notes_semantic_content_version_invalid")
+        fingerprint = self._digest(content_fingerprint, field="content_fingerprint")
+        rebound = {
+            chunk_id: self._digest(chunk_fingerprint, field="chunk_fingerprint")
+            for chunk_id, chunk_fingerprint in chunk_fingerprints
+        }
+        timestamp = self._timestamp(now)
+        self._set_scope(tx, dataset)
+        before = self._note_publication_contribution_locked(
+            tx,
+            dataset=dataset,
+            generation_id=generation_id,
+            note_id=note_id,
+            lock=True,
+        )
+        rows = tx.execute(
+            "SELECT chunk_id,ordinal,field,start_offset,end_offset FROM note_semantic_chunks "
+            "WHERE owner_user_id=? AND dataset_id=? AND generation_id=? AND note_id=? "
+            "AND content_version=? ORDER BY ordinal,chunk_id",
+            (self.owner_user_id, dataset, generation_id, note_id, from_version),
+        ).fetchall()
+        chunk_ids = [str(row["chunk_id"]) for row in rows]
+        if not rows or chunk_ids != [chunk_id for chunk_id, _ in chunk_fingerprints]:
+            return None
+        manifest_hash = self._manifest_digest(
+            [
+                {
+                    "chunk_id": str(row["chunk_id"]),
+                    "ordinal": int(row["ordinal"]),
+                    "field": str(row["field"]),
+                    "start": int(row["start_offset"]),
+                    "end": int(row["end_offset"]),
+                    "fingerprint": rebound[str(row["chunk_id"])],
+                }
+                for row in rows
+            ]
+        )
+        updated = tx.execute(
+            "UPDATE note_semantic_note_state SET content_version=?,content_fingerprint=?,"
+            "manifest_hash=? WHERE owner_user_id=? AND dataset_id=? AND generation_id=? "
+            "AND note_id=? AND state='indexed' AND content_version=? AND chunk_count=?",
+            (
+                content_version,
+                fingerprint,
+                manifest_hash,
+                self.owner_user_id,
+                dataset,
+                generation_id,
+                note_id,
+                from_version,
+                len(rows),
+            ),
+        )
+        if updated.rowcount != 1:
+            return None
+        for chunk_id in chunk_ids:
+            tx.execute(
+                "UPDATE note_semantic_chunks SET content_version=?,chunk_fingerprint=? "
+                "WHERE owner_user_id=? AND dataset_id=? AND generation_id=? AND chunk_id=?",
+                (
+                    content_version,
+                    rebound[chunk_id],
+                    self.owner_user_id,
+                    dataset,
+                    generation_id,
+                    chunk_id,
+                ),
+            )
+        generation = tx.execute(
+            "SELECT state FROM note_semantic_generations WHERE owner_user_id=? "
+            "AND dataset_id=? AND id=?",
+            (self.owner_user_id, dataset, generation_id),
+        ).fetchone()
+        if generation is not None and str(generation["state"]) == SemanticGenerationState.ACTIVE.value:
+            # Visible results now carry the new version, as after a manifest publication.
+            tx.execute(
+                "UPDATE note_semantic_index_configs SET semantic_index_revision="
+                "semantic_index_revision+1,updated_at=? WHERE owner_user_id=? AND dataset_id=?",
+                (timestamp, self.owner_user_id, dataset),
+            )
+        self._apply_note_contribution_delta_locked(
+            tx,
+            dataset=dataset,
+            generation_id=generation_id,
+            note_id=note_id,
+            before=before,
+        )
+        row = tx.execute(
+            "SELECT * FROM note_semantic_note_state WHERE owner_user_id=? AND dataset_id=? "
+            "AND generation_id=? AND note_id=?",
+            (self.owner_user_id, dataset, generation_id, note_id),
+        ).fetchone()
+        return self._note_from_row(row)
 
     def mark_note_tombstoned(
         self,
