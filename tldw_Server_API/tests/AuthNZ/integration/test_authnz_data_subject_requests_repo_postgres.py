@@ -80,3 +80,7 @@ async def test_authnz_data_subject_requests_repo_idempotent_postgres(
     rows, total = await repo.list_requests(limit=10, offset=0)
     assert total == 1
     assert rows[0]["client_request_id"] == "pg-dsr-1"
+
+    from tldw_Server_API.tests.helpers.dsr_intake_cases import check_intake_replay
+
+    await check_intake_replay(repo, int(requested_by["id"]), int(subject["id"]))

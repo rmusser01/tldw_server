@@ -10,6 +10,16 @@ from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import load_json
+from tldw_Server_API.app.core.exceptions import TransactionPassthroughError
+
+_SCOPE_FIELD = "_intake_scope_v1"
+
+
+class DataSubjectRequestConflict(TransactionPassthroughError):
+    """A client ID is already assigned to a different or unverifiable request."""
+
+    def __init__(self) -> None:
+        super().__init__("client_request_id_conflict")
 
 
 @dataclass
@@ -62,6 +72,7 @@ class AuthnzDataSubjectRequestsRepo:
         record["preview_summary"] = load_json(record.get("preview_summary"), list)
         record["coverage_metadata"] = load_json(record.get("coverage_metadata"), dict)
 
+        record["coverage_metadata"].pop(_SCOPE_FIELD, None)
         if "requested_at" in record and record["requested_at"] is not None:
             with contextlib.suppress(Exception):
                 if hasattr(record["requested_at"], "isoformat"):
@@ -82,12 +93,37 @@ class AuthnzDataSubjectRequestsRepo:
         coverage_metadata: dict[str, Any] | None,
         requested_by_user_id: int | None,
         notes: str | None,
+        intake_scope: str | None = None,
     ) -> dict[str, Any]:
-        """Persist a request unless the client idempotency key already exists."""
+        """Return a previous record only for the same authorized operation."""
         now = datetime.now(timezone.utc)
         selected_categories_json = json.dumps(selected_categories or [])
         preview_summary_json = json.dumps(preview_summary or [])
-        coverage_metadata_json = json.dumps(coverage_metadata or {})
+        coverage = dict(coverage_metadata or {})
+        coverage.pop(_SCOPE_FIELD, None)
+        if intake_scope:
+            coverage[_SCOPE_FIELD] = intake_scope
+        coverage_metadata_json = json.dumps(coverage)
+
+        def replay(row: Any) -> dict[str, Any]:
+            if row is None:
+                raise RuntimeError("Failed to fetch persisted data subject request")
+            record = self._normalize_record(row)
+            stored_scope = load_json(row["coverage_metadata"], dict).get(_SCOPE_FIELD)
+            categories = record["selected_categories"]
+            if (
+                resolved_user_id is None
+                or record.get("resolved_user_id") != resolved_user_id
+                or record.get("requested_by_user_id") != requested_by_user_id
+                or (requested_by_user_id is None and not intake_scope)
+                or stored_scope != intake_scope
+                or record.get("request_type") != request_type
+                or record.get("notes") != notes
+                or not all(isinstance(key, str) for key in categories)
+                or set(categories) != set(selected_categories)
+            ):
+                raise DataSubjectRequestConflict()
+            return record
 
         try:
             async with self.db_pool.transaction() as conn:
@@ -129,11 +165,12 @@ class AuthnzDataSubjectRequestsRepo:
                             "SELECT * FROM data_subject_requests WHERE client_request_id = $1",
                             client_request_id,
                         )
+                        return replay(row)
                     return self._normalize_record(row)
 
-                await conn.execute(
+                inserted = await conn.execute(
                     """
-                    INSERT OR IGNORE INTO data_subject_requests (
+                    INSERT INTO data_subject_requests (
                         client_request_id,
                         requester_identifier,
                         resolved_user_id,
@@ -146,6 +183,7 @@ class AuthnzDataSubjectRequestsRepo:
                         requested_at,
                         notes
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (client_request_id) DO NOTHING
                     """,
                     (
                         client_request_id,
@@ -166,11 +204,15 @@ class AuthnzDataSubjectRequestsRepo:
                     (client_request_id,),
                 )
                 row = await cursor.fetchone()
+                if not inserted.rowcount:
+                    return replay(row)
                 if row is None:
                     raise RuntimeError("Failed to fetch persisted data subject request")
                 return self._normalize_record(row)
+        except DataSubjectRequestConflict:
+            raise
         except Exception as exc:  # pragma: no cover - surfaced via callers
-            logger.error(f"AuthnzDataSubjectRequestsRepo.create_or_get_request failed: {exc}")
+            logger.error("DSR intake failed ({})", type(exc).__name__)
             raise
 
     _VALID_STATUSES = {"pending", "recorded", "executing", "completed", "failed"}

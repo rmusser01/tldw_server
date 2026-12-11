@@ -571,3 +571,39 @@ async def test_create_hides_out_of_scope_requesters_before_counting(monkeypatch,
 
     assert response.status_code == 404, response.text
     assert response.json()["detail"] == "requester_not_found"
+
+@pytest.mark.asyncio
+async def test_media_only_preview_and_intake_reject_non_equivalent_replay(monkeypatch, tmp_path, fresh_services):
+    from tldw_Server_API.app.services import admin_data_subject_requests_service as service
+
+    _setup_env(tmp_path)
+    await _reset_auth_state()
+    subject = await _seed_user(username="first_subject", email="first@example.test")
+    other = await _seed_user(username="other_subject", email="other@example.test")
+    calls = []
+
+    async def media(user_id):
+        calls.append(user_id)
+        return 7
+
+    async def unrelated(user_id):
+        pytest.fail("An unselected data store was opened")
+
+    monkeypatch.setattr(service, "_count_media_records", media)
+    for name in ("notes", "chat_messages", "audit_events", "embeddings"):
+        monkeypatch.setattr(service, "_count_" + name, unrelated)
+    payload = {"requester_identifier": "first@example.test", "request_type": "export", "categories": ["media_records"]}
+    url = "/api/v1/admin/data-subject-requests"
+    with TestClient(app, headers={"X-API-KEY": os.environ["SINGLE_USER_API_KEY"]}) as client:
+        preview = client.post(url + "/preview", json=payload)
+        assert preview.status_code == 200, preview.text
+        assert [(entry["key"], entry["count"]) for entry in preview.json()["summary"]] == [("media_records", 7)]
+        payload.update(client_request_id="shared-client-id", notes="private fixture notes")
+        original = client.post(url, json=payload)
+        assert original.status_code == 200, original.text
+        repeat = client.post(url, json={**payload, "requester_identifier": str(subject)})
+        assert repeat.json()["item"] == original.json()["item"]
+        collision = client.post(url, json={**payload, "requester_identifier": str(other)})
+        assert collision.status_code == 409
+        assert collision.json() == {"detail": "client_request_id_conflict"}
+        assert calls == [subject, subject, subject, other]
