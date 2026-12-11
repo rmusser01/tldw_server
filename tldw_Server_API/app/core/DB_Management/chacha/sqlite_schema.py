@@ -4648,3 +4648,16 @@ def _self_heal_character_cards_fts_sqlite(ctx, conn: sqlite3.Connection) -> None
     except sqlite3.Error as exc:
         logger.error("Failed rebuilding character_cards_fts: {}", exc)
         raise SchemaError(f"Failed rebuilding character_cards_fts: {exc}") from exc  # noqa: TRY003
+
+
+def _refuse_unsupported_structured_notes_lineage(conn: sqlite3.Connection, current_version: int) -> None:
+    """Refuse an unreleased numeric collision before logical schema repair or migration."""
+    if current_version != 79 or "content_language" not in {row[1] for row in conn.execute("PRAGMA table_info(notes)")}:
+        return
+    if "quota_owner_json" in {row[1] for row in conn.execute("PRAGMA table_info(native_chat_quota_intents)")}:
+        return
+    raise SchemaError(
+        "Unsupported structured-Notes schema lineage. No logical migration was applied. "
+        "Keep this database and open it with the matching PR3226 build to export Notes; "
+        "import them into a separate current database."
+    )  # noqa: TRY003

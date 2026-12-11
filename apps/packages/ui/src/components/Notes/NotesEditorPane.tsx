@@ -1,5 +1,15 @@
 import { KnowledgeNoteHistory } from "./KnowledgeNoteHistory"
 import React from 'react'
+import { DocumentDiagnostics } from "./DocumentDiagnostics";
+import {
+  StructuredNoteSource,
+  type StructuredNoteSourceHandle,
+} from "./StructuredNoteSource";
+import { useDocumentDiagnostics } from "./hooks/useDocumentDiagnostics";
+import {
+  createDocumentRequest,
+  type DocumentRequest,
+} from "@/services/document-editing/types";
 import type { InputRef } from 'antd'
 import { Input, Typography, Select, Button, Dropdown, Tooltip, Spin } from 'antd'
 import {
@@ -121,6 +131,11 @@ export interface NoteRelationsShape {
 }
 
 export interface NotesEditorPaneProps {
+  documentRequest?: DocumentRequest | null;
+  contentLanguage?: string | null;
+  markdownAllowed?: boolean;
+  languagePersistence?: "portable" | "temporary" | "unavailable";
+  onContentLanguageChange?: (language: string | null) => void;
   /** The Move to Trash Undo offer, shown here while the notes list is hidden (XP-17). */
   undoBanner?: React.ReactNode
   // Layout
@@ -374,6 +389,11 @@ export const NotesEditorEmptyState: React.FC<{
 }
 
 const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
+  documentRequest = null,
+  contentLanguage,
+  markdownAllowed = true,
+  languagePersistence = "portable",
+  onContentLanguageChange,
   undoBanner,
   isMobileViewport,
   setMobileSidebarOpen,
@@ -756,6 +776,119 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   })
   const saveIssueRef = React.useRef<HTMLDivElement | null>(null)
   const saveStatusDescriptionId = saveIssue ? NOTES_SAVE_STATUS_MESSAGE_ID : null
+  const contentDescribedBy = joinAriaIds(NOTES_EDITOR_CONTENT_HELP_ID, saveStatusDescriptionId)
+  const nativeSource = React.useRef<StructuredNoteSourceHandle>(null);
+  const sourceReadOnly = React.useRef<HTMLPreElement>(null);
+  const [nativeReady, setNativeReady] = React.useState(false);
+  const [composing, setComposing] = React.useState(false);
+  const [visible, setVisible] = React.useState(
+    () => document.visibilityState !== "hidden",
+  );
+  React.useEffect(() => {
+    const changed = () => setVisible(document.visibilityState !== "hidden");
+    document.addEventListener("visibilitychange", changed);
+    return () => document.removeEventListener("visibilitychange", changed);
+  }, []);
+  const structured = ["yaml", "json", "jsonl"].includes(contentLanguage ?? "");
+  const sourceSession = documentRequest
+    ? JSON.stringify([
+        documentRequest.key.authority_id,
+        documentRequest.key.document_id,
+        documentRequest.key.session_generation,
+      ])
+    : "";
+  const active =
+    visible &&
+    !editorDisabled &&
+    !loadingDetail &&
+    !showEmptyState &&
+    saveIssue?.kind !== "conflict" &&
+    currentOfflineDraft?.syncState !== "conflict" &&
+    editorMode !== "preview" &&
+    (!structured || nativeReady);
+  const admission = React.useRef({ token: "", generation: 0 });
+  const admissionToken = JSON.stringify([sourceSession, active]);
+  if (admission.current.token !== admissionToken) {
+    admission.current = {
+      token: admissionToken,
+      generation: admission.current.generation + 1,
+    };
+  }
+  const admissionGeneration = admission.current.generation;
+  const request = React.useMemo(
+    () =>
+      documentRequest && active
+        ? createDocumentRequest({
+            ...documentRequest,
+            key: {
+              ...documentRequest.key,
+              session_generation: admissionGeneration,
+            },
+          })
+        : null,
+    [documentRequest, active, admissionGeneration],
+  );
+  const currentRequest = React.useRef(request);
+  currentRequest.current = request;
+  const diagnostics = useDocumentDiagnostics(request, composing);
+  const formatRefused = Boolean(
+    diagnostics.result &&
+    (!diagnostics.result.complete || !diagnostics.result.format_allowed),
+  );
+  const formatDocument = async () => {
+    const captured = currentRequest.current;
+    if (!captured || !nativeSource.current?.captureRequest(captured)) return;
+    await diagnostics.format((result) => {
+      const latest = currentRequest.current;
+      return Boolean(
+        latest &&
+        nativeSource.current?.applyFormat(result, latest, active && !composing),
+      );
+    });
+  };
+  const sourceOnly = content.includes("\r") && !structured;
+  const sourceFence = (
+    <>
+      <p role="status" className="text-xs text-text-muted">
+        {t("option:notesDocument.sourceOnly", {
+          defaultValue:
+            "Source retained exactly. Body editing is unavailable for this representation; title and Save remain available.",
+        })}
+      </p>
+      <pre
+        ref={sourceReadOnly}
+        role="textbox"
+        tabIndex={0}
+        aria-label={t("option:notesSearch.editorAriaLabel", {
+          defaultValue: "Note content",
+        })}
+        aria-readonly="true"
+        className="overflow-auto whitespace-pre-wrap break-words rounded border border-border bg-surface2 p-4 text-sm font-mono"
+      >
+        {content}
+      </pre>
+    </>
+  );
+  const nativeEditor = (
+    <StructuredNoteSource
+      ref={nativeSource}
+      value={content}
+      session={sourceSession}
+      editable={
+        !editorDisabled &&
+        !loadingDetail &&
+        saveIssue?.kind !== "conflict" &&
+        currentOfflineDraft?.syncState !== "conflict"
+      }
+      onReady={setNativeReady}
+      onCompositionChange={setComposing}
+      onChange={(value, cursor) =>
+        handleEditorChange({
+          target: { value, selectionStart: cursor },
+        } as React.ChangeEvent<HTMLTextAreaElement>)
+      }
+    />
+  );
 
   // NE-01: React never owns the WYSIWYG editor's children (no
   // dangerouslySetInnerHTML), so re-renders caused by typing leave the DOM and
@@ -773,7 +906,6 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
     for (const checkbox of node.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')) checkbox.disabled = editorDisabled
     appliedWysiwygRef.current = { node, revision: wysiwygRevision }
   })
-  const contentDescribedBy = joinAriaIds(NOTES_EDITOR_CONTENT_HELP_ID, saveStatusDescriptionId)
   const saveIssueKind = saveIssue?.kind ?? null
 
   // A new conflict or error after an explicit Save moves focus to its choices;
@@ -809,9 +941,15 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
       onClick={handlePreviewLinkClick}
       data-testid={testId}
     >
-      <React.Suspense fallback={null}>
-        <LazyMarkdownPreview content={previewContent} size="sm" />
-      </React.Suspense>
+      {markdownAllowed ? (
+        <React.Suspense fallback={null}>
+          <LazyMarkdownPreview content={previewContent} size="sm" />
+        </React.Suspense>
+      ) : (
+        <pre className="whitespace-pre-wrap break-words font-mono">
+          {content}
+        </pre>
+      )}
     </div>
   )
 
@@ -846,14 +984,14 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
       style={editorMode === 'split' ? { height: pairedHeight || editorMaxHeight, maxHeight: editorMaxHeight } : undefined}
       className={`flex min-h-0 flex-col gap-3 ${editorMode === 'split' ? 'overflow-auto flex-none' : 'flex-1'}`}
     >
-      <TaskChecklistToggle
+      {markdownAllowed && <TaskChecklistToggle
         content={content}
         tasks={noteTasks}
         isDirty={isDirty}
         disabled={editorDisabled}
         onToggleLocal={toggleTaskCheckboxLocal}
         onToggleTaskStatus={toggleTaskCheckboxStatus}
-      />
+      />}
       {renderMarkdownPreviewSurface(testId)}
     </div>
   )
@@ -918,7 +1056,12 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
           (title.trim().length > 0 || content.trim().length > 0)
         }
         canGenerateFlashcards={!editorDisabled && content.trim().length > 0}
-        canOpenNotesStudio={!editorDisabled && selectedId != null && content.trim().length > 0}
+        canOpenNotesStudio={
+          markdownAllowed &&
+          !editorDisabled &&
+          selectedId != null &&
+          content.trim().length > 0
+        }
         canExport={Boolean(title || content)}
         canDuplicate={!editorDisabled && (title.trim().length > 0 || content.trim().length > 0)}
         canPin={!editorDisabled && selectedId != null}
@@ -1028,7 +1171,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
             </span>
           </div>
         )}
-        {selectedStudioState && editorMode === 'preview' ? (
+        {markdownAllowed && selectedStudioState && editorMode === 'preview' ? (
           <NotesStudioView
             note={selectedStudioState.note}
             studioDocument={selectedStudioState.studio_document}
@@ -1364,7 +1507,20 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
             </div>
           )}
         </div>
-        {editorMode !== 'preview' && (
+        {onContentLanguageChange && <DocumentDiagnostics language={contentLanguage} persistence={languagePersistence}
+          languageDisabled={editorDisabled || loadingDetail || !documentRequest}
+          disabled={!active || composing || !documentRequest} formatDisabled={!structured || !active || composing || !documentRequest || formatRefused}
+          formatRefused={formatRefused} status={diagnostics.status} announce={diagnostics.announce} diagnostics={diagnostics.diagnostics} complete={diagnostics.result?.complete} truncated={diagnostics.result?.truncated} source={content}
+          onLanguageChange={onContentLanguageChange} onCheck={diagnostics.checkNow} onFormat={() => void formatDocument()}
+          onNavigate={(start, end) => {
+            if (structured) nativeSource.current?.navigate(start, end)
+            else {
+              const textarea = typeof contentTextareaRef === 'object' ? contentTextareaRef?.current : null
+              if (textarea) {textarea.focus(); textarea.setSelectionRange(start, end)}
+              else sourceReadOnly.current?.focus()
+            }
+          }} />}
+        {editorMode !== 'preview' && markdownAllowed && (
           <div
             role="toolbar"
             aria-label={t('option:notesSearch.formattingToolbarAria', {
@@ -1591,10 +1747,25 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
           </div>
         )}
         <div className="mt-2 flex-1 min-h-0">
-          {editorMode === 'preview' ? (
-            content.trim().length > 0 ? (
-              <div className="h-full flex flex-col">
-                <Typography.Text
+              {structured ? (
+                <div className="flex h-full min-h-0 flex-col gap-3">
+                  <div
+                    className={
+                      editorMode === "preview"
+                        ? "hidden"
+                        : "flex min-h-0 flex-1 flex-col"
+                    }
+                  >
+                    {nativeEditor}
+                  </div>
+                  {editorMode !== "edit"
+                    ? renderMarkdownPreviewSurface("notes-preview-surface")
+                    : null}
+                </div>
+              ) : editorMode === "preview" ? (
+                content.trim().length > 0 ? (
+                  <div className="h-full flex flex-col">
+                    <Typography.Text
                   type="secondary"
                   className="block text-[11px] mb-2 text-text-muted"
                 >
@@ -1650,7 +1821,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                     defaultValue: 'Edit'
                   })}
                 </Typography.Text>
-                {editorInputMode === 'wysiwyg' ? (
+                {sourceOnly ? sourceFence : markdownAllowed && editorInputMode === 'wysiwyg' ? (
                   <div className="relative flex min-h-0 flex-1 flex-col">
                     <div
                       ref={richEditorRef}
@@ -1739,7 +1910,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                   id={NOTES_EDITOR_CONTENT_HELP_ID}
                   className="block mt-1"
                 >
-                  {notesEditorSupportHint(t, editorInputMode, showEmptyState, editorDisabled)}
+                  {!markdownAllowed ? t('option:notesDocument.rawSource', { defaultValue: 'Exact source' }) : notesEditorSupportHint(t, editorInputMode, showEmptyState, editorDisabled)}
                 </MetaText>
               </div>
               <div className="flex min-h-0 flex-col">
@@ -1807,7 +1978,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
             </div>
           ) : (
             <div className="flex h-full min-h-0 flex-col">
-              {editorInputMode === 'wysiwyg' ? (
+              {sourceOnly ? sourceFence : markdownAllowed && editorInputMode === 'wysiwyg' ? (
                 <div className="relative flex min-h-0 flex-1 flex-col">
                   <div
                     ref={richEditorRef}
@@ -1894,7 +2065,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                 id={NOTES_EDITOR_CONTENT_HELP_ID}
                 className="block mt-1"
               >
-                {notesEditorSupportHint(t, editorInputMode, showEmptyState, editorDisabled)}
+                {!markdownAllowed ? t('option:notesDocument.rawSource', { defaultValue: 'Exact source' }) : notesEditorSupportHint(t, editorInputMode, showEmptyState, editorDisabled)}
               </MetaText>
             </div>
           )}

@@ -3,6 +3,8 @@
 import csv
 import io
 import json
+import secrets
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -980,6 +982,108 @@ def test_reads_fence_committed_child_ahead_of_rolled_back_applied_head(client, s
     assert (current["version"], current["knowledge_provenance_version"]) == (2, 3)
 
 
+@pytest.mark.parametrize("language", ["yaml", "json", "text", "future/mode"])
+def test_structured_provenance_export_retains_exact_source(api, language, sync_service):
+    sync_service.settings = replace(sync_service.settings, pull_token_signing_secret=secrets.token_urlsafe(32))
+    client, _ = api
+    source = retain_notes_provenance("  source: <>&\r\n", {"origin": "reviewed_sources"}) + "\r\n "
+    saved = create(api, content=source, content_language=language)
+    exported = client.post(BASE + "/export", json={"note_ids": [saved["id"]]}).json()["notes"][0]
+    assert exported["content"] == source
+    assert exported["content_language"] == language
+    assert exported["knowledge_provenance"] == PAYLOAD
+    assert client.get(BASE + "/" + saved["id"]).json()["content"] == source
+
+
+def test_structured_source_import_does_not_infer_markdown_provenance(api, sync_service):
+    sync_service.settings = replace(sync_service.settings, pull_token_signing_secret=secrets.token_urlsafe(32))
+    client, _ = api
+    source = retain_notes_provenance("source: <>&", PAYLOAD)
+    response = client.post(
+        BASE + "/import", json={"items": [{"format": "source", "file_name": "config.yaml", "content": source}]}
+    )
+    assert response.status_code == 200, response.text
+    row = client.get(BASE + "/").json()["notes"][0]
+    assert row["content"] == source
+    assert row["content_language"] == "yaml"
+    assert row["knowledge_provenance_state"] == "absent"
+
+
+@pytest.mark.parametrize(
+    "language_fields",
+    [{}, {"content_language": None}, {"content_language": "yaml"}, {"content_language": "future/mode"}],
+)
+def test_compound_ack_language_survives_newer_row_and_receipt_replay(api, sync_service, language_fields):
+    sync_service.settings = replace(sync_service.settings, pull_token_signing_secret=secrets.token_urlsafe(32))
+    client, _ = api
+    source = " exact <>&\r\n"
+    body = {
+        "title": "Immutable",
+        "content": source,
+        "knowledge_provenance": PAYLOAD,
+        "expected_provenance_version": 0,
+        **language_fields,
+    }
+    create_headers = {"Idempotency-Key": "language-create"}
+    first = client.post(BASE + "/", json=body, headers=create_headers)
+    assert first.status_code == 201, first.text
+    saved = first.json()
+    assert saved["content"] == source
+    assert saved["content_language"] == language_fields.get("content_language")
+    assert saved["knowledge_provenance"] == PAYLOAD
+    path = BASE + "/" + saved["id"]
+    updated_body = {
+        "content": source + "updated",
+        "knowledge_provenance": PAYLOAD,
+        "expected_provenance_version": 1,
+        **language_fields,
+    }
+    update_headers = {"expected-version": "1", "Idempotency-Key": "language-update"}
+    updated = client.put(path, json=updated_body, headers=update_headers)
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["content_language"] == language_fields.get("content_language")
+    assert updated.json()["content"] == source + "updated"
+    assert updated.json()["knowledge_provenance"] == PAYLOAD
+    later = client.put(
+        path,
+        json={"content": "newest source", "content_language": "text"},
+        headers={"expected-version": str(updated.json()["version"])},
+    )
+    assert later.status_code == 200, later.text
+    current = client.get(path).json()
+    assert (current["content"], current["content_language"]) == ("newest source", "text")
+    replay_create = client.post(BASE + "/", json=body, headers=create_headers)
+    replay_update = client.put(path, json=updated_body, headers=update_headers)
+    assert replay_create.status_code == 201, replay_create.text
+    assert replay_update.status_code == 200, replay_update.text
+    assert replay_create.json() == saved
+    assert replay_update.json() == updated.json()
+    assert client.get(path).json() == current
+
+
+@pytest.mark.parametrize(
+    "language_fields",
+    [{}, {"content_language": None}, {"content_language": "yaml"}, {"content_language": "future/mode"}],
+)
+def test_immutable_compound_response_preserves_language_field_presence(language_fields):
+    from tldw_Server_API.app.core.Sync.v2.notes_organization_coordinator import NotesOrganizationCoordinator
+    from tldw_Server_API.app.core.Sync.v2.server_origin_batch import ServerOriginMutationStep
+
+    coordinator = object.__new__(NotesOrganizationCoordinator)
+    step = ServerOriginMutationStep(
+        domain="notes.note",
+        operation="upsert",
+        object_id="legacy-or-current",
+        payload={"title": "Snapshot", "content": " exact <>&\r\n", **language_fields},
+        routing_metadata={"notes_organization_note_response": {"version": 2}},
+    )
+    response = coordinator._load_note_response(step, dataset_id="immutable-manifest")
+    assert ("content_language" in response) == ("content_language" in language_fields)
+    if language_fields:
+        assert response["content_language"] == language_fields["content_language"]
+    assert response["content"] == step.payload["content"]
+
+
 @pytest.mark.parametrize("sourced", [False, True], ids=["plain", "sourced"])
 @pytest.mark.parametrize("organized", [False, True], ids=["bare", "organized"])
 def test_inactive_keyed_create_replays_original_ack_after_edit(client, chacha_db, monkeypatch, sourced, organized):
@@ -1122,3 +1226,86 @@ def test_local_provenance_save_refuses_non_object_ack_without_committing(chacha_
             load_result=invalid_ack,
         )
     assert chacha_db.get_note_by_id("invalid-ack") is None
+
+
+@pytest.mark.parametrize("method", ["put", "patch"])
+@pytest.mark.parametrize("change", [{"content": "\ufeffConcurrent source\r\n"}, {"content_language": "future/mode"}])
+def test_organized_save_rechecks_captured_product_before_append(client, chacha_db, sync_service, monkeypatch, method, change):
+    from tldw_Server_API.app.core.Notes import organization_capture
+
+    sync_service.adapters = default_sync_v2_registry()
+    sync_service.settings = replace(sync_service.settings, pull_token_signing_secret="synthetic-product-race-key")
+    created = client.post(BASE + "/", json={"title": "Original", "content": "\ufeffOriginal source\r\n", "content_language": "yaml", "keywords": ["Original"]})
+    assert created.status_code == 201, created.text
+    saved = created.json()
+    dataset_id = sync_service.profile(user_id="user-1").active_dataset_id
+    before = sync_service.store.list_envelopes_after(dataset_id, 0, limit=100)
+    planner = organization_capture.plan_compound_note
+
+    def interleave(*args, **kwargs):
+        chacha_db.update_note(saved["id"], change, expected_version=1)
+        return planner(*args, **kwargs)
+
+    monkeypatch.setattr(organization_capture, "plan_compound_note", interleave)
+    rejected = getattr(client, method)(BASE + "/" + saved["id"], json={"title": "Must not persist", "keywords": ["After"]}, headers={"expected-version": "1", "Idempotency-Key": "organized-product-race"})
+    assert rejected.status_code == 409, rejected.text
+    current = chacha_db.get_note_by_id(saved["id"])
+    assert (current["title"], current["content"], current["content_language"], current["version"]) == ("Original", change.get("content", saved["content"]), change.get("content_language", "yaml"), 2)
+    assert sync_service.store.list_envelopes_after(dataset_id, 0, limit=100) == before
+
+
+@pytest.mark.parametrize("change", [{"content": "\ufeffConcurrent source\r\n"}, {"content_language": "future/mode"}])
+def test_retained_restore_rechecks_captured_product_before_append(client, chacha_db, sync_service, monkeypatch, change):
+    from tldw_Server_API.app.core.Notes import organization_capture
+
+    sync_service.adapters = default_sync_v2_registry()
+    sync_service.settings = replace(sync_service.settings, pull_token_signing_secret="synthetic-restore-race-key")
+    saved = create((client, True), content="\ufeffOriginal source\r\n", content_language="yaml")
+    path = BASE + "/" + saved["id"]
+    assert client.delete(path, headers={"expected-version": "1"}).status_code == 204
+    trash = client.get(BASE + "/trash").json()["notes"][0]
+    restored = client.post(path + "/restore?expected_version=2")
+    assert restored.status_code == 200, restored.text
+    retained = chacha_db.note_provenance_store.get(saved["id"], include_deleted=True)
+    dataset_id = sync_service.profile(user_id="user-1").active_dataset_id
+    before = sync_service.store.list_envelopes_after(dataset_id, 0, limit=100)
+    planner = organization_capture.plan_compound_note
+
+    def interleave(*args, **kwargs):
+        plan = planner(*args, **kwargs)
+        chacha_db.update_note(saved["id"], change, expected_version=3)
+        return plan
+
+    monkeypatch.setattr(organization_capture, "plan_compound_note", interleave)
+    rejected = client.post(path + "/provenance/restore", headers={"expected-version": "3", "Idempotency-Key": "restore-product-race"}, json={"expected_provenance_version": 2, "expected_provenance_hash": trash["knowledge_provenance_hash"]})
+    assert rejected.status_code == 409, rejected.text
+    current = chacha_db.get_note_by_id(saved["id"])
+    assert (current["content"], current["content_language"], current["version"]) == (change.get("content", saved["content"]), change.get("content_language", "yaml"), 4)
+    assert chacha_db.note_provenance_store.get(saved["id"], include_deleted=True) == retained
+    assert sync_service.store.list_envelopes_after(dataset_id, 0, limit=100) == before
+
+
+@pytest.mark.parametrize("organized", [False, True])
+@pytest.mark.parametrize("field,bad_value,repaired", [("title", "x" * 256, "  Repaired  "), ("content", "", "\ufeffRepaired source\r\n")], ids=["overlong-title", "empty-content"])
+def test_patch_repairs_historical_row_before_snapshot_validation(client, chacha_db, sync_service, organized, field, bad_value, repaired):
+    sync_service.adapters = default_sync_v2_registry()
+    sync_service.settings = replace(sync_service.settings, pull_token_signing_secret="synthetic-repair-key")
+    created = client.post(BASE + "/", json={"title": "Original", "content": "\ufeffOriginal source\r\n", "content_language": "future/mode"})
+    assert created.status_code == 201, created.text
+    saved = created.json()
+    # Historical native rows can predate the current API input bounds.
+    with chacha_db.transaction() as connection:
+        if field == "title":
+            connection.execute("UPDATE notes SET title=?,version=2 WHERE id=?", (bad_value, saved["id"]))
+        else:
+            connection.execute("UPDATE notes SET content=?,version=2 WHERE id=?", (bad_value, saved["id"]))
+    assert chacha_db.get_note_by_id(saved["id"])[field] == bad_value
+    body = {field: repaired}
+    if organized:
+        body["keywords"] = ["Repaired"]
+    response = client.patch(BASE + "/" + saved["id"], json=body, headers={"expected-version": "2", "Idempotency-Key": "historical-row-repair"})
+    assert response.status_code == 200, response.text
+    current = chacha_db.get_note_by_id(saved["id"])
+    assert current[field] == repaired
+    assert current["content_language"] == "future/mode"
+    assert current["content" if field == "title" else "title"] == saved["content" if field == "title" else "title"]

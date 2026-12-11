@@ -2520,6 +2520,14 @@ def _migrate_from_v97_to_v98_postgres(ctx, conn: Any) -> None:
 # `_initialize_schema_postgres`. Names are resolved on this module at call time. Pinned by test_chacha_structure_pins.py
 # (FROZEN_POSTGRES). To add a migration: write `_migrate_from_v<N>_to_v<N+1>_postgres(ctx, conn)` here, add its key below, raise
 # `_POSTGRES_SCHEMA_VERSION` on CharactersRAGDB, and extend FROZEN_POSTGRES in the pins file.
+def _migrate_from_v98_to_v99_postgres(ctx, conn: Any) -> None:
+    """Add source language while preserving the existing tenant and native schemas."""
+    ctx.backend.execute("ALTER TABLE notes ADD COLUMN IF NOT EXISTS content_language TEXT", connection=conn)
+    postgres_schema._set_schema_version_postgres(ctx, conn, 99)
+    if postgres_schema._get_schema_version_postgres(ctx, conn) != 96:
+        raise SchemaError("Structured Notes language migration failed version verification.")  # noqa: TRY003
+
+
 POSTGRES_STEPS: dict[int, str] = {
     72: "_migrate_from_v72_to_v73_postgres",
     73: "_migrate_from_v73_to_v74_postgres",
@@ -2547,4 +2555,5 @@ POSTGRES_STEPS: dict[int, str] = {
     95: "_migrate_from_v95_to_v96_postgres",
     96: "_migrate_from_v96_to_v97_postgres",
     97: "_migrate_from_v97_to_v98_postgres",
+    98: "_migrate_from_v98_to_v99_postgres",
 }

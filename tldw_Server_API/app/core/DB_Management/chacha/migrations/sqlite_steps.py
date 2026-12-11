@@ -2551,6 +2551,23 @@ def _migrate_from_v91_to_v92_sqlite(ctx, conn: sqlite3.Connection) -> None:
 # patch serves the class's step map and the legacy ladder's direct calls. Pinned by test_chacha_structure_pins.py (FROZEN_SQLITE).
 # To add a migration: write `_migrate_from_v<N>_to_v<N+1>(ctx, conn)` here, add its key below, raise `_CURRENT_SCHEMA_VERSION`
 # on CharactersRAGDB, and extend FROZEN_SQLITE in the pins file.
+def _migrate_from_v92_to_v93_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Add nullable source language without rewriting note bodies or native history."""
+    if "content_language" not in {row[1] for row in conn.execute("PRAGMA table_info(notes)")}:
+        conn.execute("ALTER TABLE notes ADD COLUMN content_language TEXT")
+    statement = ""
+    for line in schema_sql._NOTE_CONTENT_LANGUAGE_SQLITE_TRIGGERS.splitlines(keepends=True):
+        statement += line
+        if sqlite3.complete_statement(statement):
+            conn.execute(statement)
+            statement = ""
+    conn.execute(
+        "UPDATE db_schema_version SET version = 93 WHERE schema_name = ? AND version = 92", (ctx.schema_name,)
+    )
+    if sqlite_schema._get_db_version(ctx, conn) != 93:
+        raise SchemaError("Structured Notes language migration failed version verification.")  # noqa: TRY003
+
+
 SQLITE_STEPS: dict[int, str] = {
     4: "_migrate_from_v4_to_v5",
     5: "_migrate_from_v5_to_v6",
@@ -2640,4 +2657,5 @@ SQLITE_STEPS: dict[int, str] = {
     89: "_migrate_from_v89_to_v90_sqlite",
     90: "_migrate_from_v90_to_v91_sqlite",
     91: "_migrate_from_v91_to_v92_sqlite",
+    92: "_migrate_from_v92_to_v93_sqlite",
 }

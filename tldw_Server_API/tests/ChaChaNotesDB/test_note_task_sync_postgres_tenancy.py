@@ -20,6 +20,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     ConflictError,
     SchemaError,
 )
+from tldw_Server_API.tests.ChaChaNotesDB.historical_note_seed import seed_pre_language_note
 
 pytestmark = pytest.mark.integration
 
