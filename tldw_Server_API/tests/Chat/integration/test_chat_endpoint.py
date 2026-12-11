@@ -625,19 +625,16 @@ def test_missing_api_key_for_required_provider(
     labels = {"provider": "openai", "operation": "chat"}
     before = reg.get_metric_stats("byok_missing_credentials_total", labels=labels).get("count", 0)
 
-    # Empty the endpoint's get_api_keys and the server credential snapshot (patched below) so no real key or env leaks in
+    # Empty the server credential snapshot so no real key or environment setting leaks in.
     # Do NOT enable TEST_MODE here, since TEST_MODE enables auto-mock for some providers and bypasses 503.
     monkeypatch.delenv("TEST_MODE", raising=False)
     monkeypatch.setattr(
         "tldw_Server_API.app.core.AuthNZ.provider_credential_runtime.load_server_config_snapshot",
         lambda: {},
     )
-    from unittest.mock import patch as _patch
-
-    with _patch("tldw_Server_API.app.api.v1.endpoints.chat.get_api_keys", return_value={}):
-        response = client.post_with_csrf(
-            "/api/v1/chat/completions", json=request_data_openai.model_dump(), headers={"Authorization": valid_auth_token}
-        )
+    response = client.post_with_csrf(
+        "/api/v1/chat/completions", json=request_data_openai.model_dump(), headers={"Authorization": valid_auth_token}
+    )
 
     assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
     detail = response.json()["detail"]

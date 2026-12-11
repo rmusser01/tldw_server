@@ -12,12 +12,9 @@ import inspect
 import json
 import math
 import os
-import re
 import sys
-import threading
 import time
 import uuid
-from collections import OrderedDict, deque
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache, partial
@@ -47,7 +44,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_request_user,
     rbac_rate_limit,
     require_expected_user,
-    resolve_user_id_for_request,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
+    resolve_user_id_for_request,
 )
 from tldw_Server_API.app.api.v1.schemas.history_selection_schemas import (
     HistoryCaptureRequestV1,
@@ -87,7 +84,6 @@ def is_authentication_required() -> bool:
 
 
 from loguru import logger
-from starlette.responses import JSONResponse, StreamingResponse
 
 from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import get_audit_service_for_user
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import (
@@ -124,18 +120,8 @@ from tldw_Server_API.app.api.v1.schemas.chat_knowledge_schemas import (
 from tldw_Server_API.app.api.v1.schemas.chat_request_schemas import (
     ChatCompletionRequest,
     ChatCompletionResponse,
-    ChatCompletionSystemMessageParam,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
-    ChatCompletionUserMessageParam,
     RagContext,
     SavedMediaAnalysisResponse,
-)
-from tldw_Server_API.app.api.v1.schemas.chat_validators import (
-    validate_character_id,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
-    validate_conversation_id,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
-    validate_max_tokens,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
-    validate_request_size,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
-    validate_temperature,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
-    validate_tool_definitions,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
 )
 from tldw_Server_API.app.core.Character_Chat.chat_settings_validation import (
     ChatSettingsSizeError,
@@ -147,25 +133,16 @@ from tldw_Server_API.app.core.Chat.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Chat.Chat_Deps import (
     ChatAuthenticationError,
     ChatConfigurationError,
-    SanitizedProviderStreamError,
 )
 from tldw_Server_API.app.core.Chat.chat_exceptions import (
-    ChatDatabaseError,
-    ChatErrorCode,
-    ChatModuleException,
     set_request_id,
 )
 
-# Note: streaming utilities are handled inside chat_service. No direct import needed here.
-from tldw_Server_API.app.core.Chat.chat_helpers import (
-    validate_request_payload,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
-)
 from tldw_Server_API.app.core.Chat.chat_metrics import get_chat_metrics
 from tldw_Server_API.app.core.Chat.chat_service import (
     build_call_params_from_request,
     estimate_tokens_from_json,  # noqa: F401 - read by tests and the completion modules
     execute_streaming_call,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
-    perform_chat_api_call,
     resolve_provider_and_model,
     resolve_provider_api_key,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
 )
@@ -174,33 +151,26 @@ from tldw_Server_API.app.core.Chat.chat_target_resolution import (
     get_default_model_for_provider,
     get_default_provider,
 )
+from tldw_Server_API.app.core.Chat.conversation_scope import (
+    _resolve_conversation_scope,
+    _scoped_conversation_fields,
+    _verify_conversation_ownership,
+)
 from tldw_Server_API.app.core.Chat.knowledge_save import (
     KnowledgeFlashcardError,
     resolve_knowledge_flashcard,
 )
 from tldw_Server_API.app.core.Chat.persistence_service import (
-    assistant_generation_extra,
-    call_display_placeholder,
+    _process_content_for_db_sync as _process_content_for_db_sync,
+    _save_message_turn_to_db as _save_message_turn_to_db,
 )
 
 from tldw_Server_API.app.core.Chat.streaming_utils import (
-    PROVIDER_STREAM_ERROR_MESSAGES,  # noqa: F401 - test_chat_endpoint_simplified.py reads it from the endpoint
-    StreamTaskCapacityError,
-    create_bounded_stream_task,
-    invoke_stream_close_bounded,
-    is_trusted_local_stream_frame,
-    normalize_provider_stream_error,
-    provider_payload_structural_error_code,
     provider_result_contains_error,
-    provider_stream_error_payload,
     sanitized_provider_stream_exception,
-)
-from tldw_Server_API.app.core.config_llm_providers import (
-    get_api_keys,
 )
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
-    CharactersRAGDBError,
     ConflictError,
     InputError,
 )
@@ -223,7 +193,6 @@ from tldw_Server_API.app.core.LLM_Calls.routing import auto_select as _auto_sele
 from tldw_Server_API.app.core.LLM_Calls.routing.auto_select import (
     extract_latest_user_turn_text as _extract_latest_user_turn_text,
 )
-from tldw_Server_API.app.core.LLM_Calls.sse import is_done_line, sse_data, sse_done
 from tldw_Server_API.app.core.Notes.organization_capture import (
     active_coordinator,
     capture_note_upsert,
@@ -236,9 +205,7 @@ from tldw_Server_API.app.core.Workspaces.assistant_defaults import (
     project_assistant_startup,
 )
 
-_ORIGINAL_PERFORM_CHAT_API_CALL = perform_chat_api_call
-from fastapi.encoders import jsonable_encoder
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 
 from tldw_Server_API.app.api.v1.API_Deps.billing_deps import (
     LimitEnforcer,
@@ -274,21 +241,13 @@ from tldw_Server_API.app.api.v1.utils.chat_http_errors import (  # noqa: F401 - 
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
 from tldw_Server_API.app.core.Usage.llm_budget_guard import enforce_llm_budget
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_READ, SYSTEM_LOGS
-from tldw_Server_API.app.core.Billing.enforcement import LimitCategory, get_billing_enforcer
+from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
 from tldw_Server_API.app.core.Chat import command_router
 from tldw_Server_API.app.core.Chat.command_authorization import (
     authorize_command,
     build_command_authorization_context,
 )
 from tldw_Server_API.app.core.Chat.validate_dictionary import validate_dictionary as _validate_dictionary
-from tldw_Server_API.app.core.Chat_Macros.context_snapshot import build_macro_context_snapshot
-from tldw_Server_API.app.core.Chat_Macros.exceptions import MacroStorageError
-from tldw_Server_API.app.core.Chat_Macros.jobs import enqueue_chat_macro_run_job
-from tldw_Server_API.app.core.Chat_Macros.parser import enforce_background_execution, parse_macro_args
-from tldw_Server_API.app.core.Chat_Macros.repository import ChatMacroRepository
-from tldw_Server_API.app.core.Chat_Macros.service import ChatMacroCatalogItem, ChatMacrosService
-from tldw_Server_API.app.core.Chat_Macros.storage import ChatMacroStorage
-from tldw_Server_API.app.core.Persona.memory_integration import persist_persona_turn
 from tldw_Server_API.app.core.Provider_Credentials.byok_helpers import (
     derive_trusted_credential_scope,
 )
@@ -299,7 +258,6 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
     PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
     ProviderCredentialRuntime,
 )
-from tldw_Server_API.app.core.Resource_Governance import cost_units
 from tldw_Server_API.app.core.testing import (
     env_flag_enabled as _shared_env_flag_enabled,
 )
@@ -315,11 +273,8 @@ from .llm_providers import get_configured_providers
 
 from tldw_Server_API.app.core.Chat.completion_admission import (  # noqa: F401 - re-exported, moved by TASK-13950.26
     _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS,
-    _ChatMacroJobsUnavailableError,
 )
 from tldw_Server_API.app.core.Chat.completion_execution import (  # noqa: F401 - re-exported, moved by TASK-13950.26
-    _PERSONA_ID_ALIAS_REMOVAL_DATE,
-    _build_persona_alias_deprecation_headers,
     _build_test_mode_chat_response,
 )
 from tldw_Server_API.app.core.Chat.completion_preparation import (  # noqa: F401 - re-exported, moved by TASK-13950.26
@@ -469,20 +424,16 @@ import tldw_Server_API.app.core.Chat.provider_manager as _provider_manager
 import tldw_Server_API.app.core.Chat.request_queue as _request_queue
 import tldw_Server_API.app.core.LLM_Calls.gateway as _gateway
 import tldw_Server_API.app.core.LLM_Calls.routing as _routing
-import tldw_Server_API.app.core.Metrics.metrics_logger as _metrics_logger
 import tldw_Server_API.app.core.Metrics.metrics_manager as _metrics_manager
 import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as _llm_provider_overrides
-import tldw_Server_API.app.core.Utils.chunked_image_processor as _chunked_image_processor
-import tldw_Server_API.app.core.Utils.image_validation as _image_validation
 import tldw_Server_API.app.core.config as __config
 import tldw_Server_API.app.core.testing as _testing
 from tldw_Server_API.app.core.Chat import call_state as _call_state
+from tldw_Server_API.app.core.Chat import completion_settings as _completion_settings
+from tldw_Server_API.app.core.Chat.completion_settings import DEFAULT_SAVE_TO_DB as DEFAULT_SAVE_TO_DB
 
-_config = load_comprehensive_config()
-# ConfigParser uses sections, check if Chat-Module section exists
-_chat_config = {}
-if _config and _config.has_section('Chat-Module'):
-    _chat_config = dict(_config.items('Chat-Module'))
+_config = _completion_settings.CONFIG
+_chat_config = _completion_settings.CHAT_CONFIG
 _chat_commands_config = {}
 if _config and _config.has_section('Chat-Commands'):
     try:
@@ -491,9 +442,6 @@ if _config and _config.has_section('Chat-Commands'):
         _chat_commands_config = {}
 
 # Use centralized image limits/utilities (config-aware)
-MAX_TEXT_LENGTH: int = int(_chat_config.get('max_text_length_per_message', 400000))
-MAX_MESSAGES_PER_REQUEST: int = int(_chat_config.get('max_messages_per_request', 1000))
-MAX_IMAGES_PER_REQUEST: int = int(_chat_config.get('max_images_per_request', 10))
 # Back-compat for tests expecting a constant from this module
 MAX_BASE64_BYTES: int = get_max_base64_bytes()
 # Provider fallback setting - disabled by default for production stability
@@ -506,82 +454,6 @@ def _cfg_float(key: str, fallback: float) -> float:
         return float(raw) if raw is not None else fallback
     except (TypeError, ValueError):
         return fallback
-
-
-# Absolute stream-prime bounds. Tests monkeypatch these module constants.
-PROVIDER_STREAM_PRIME_MAX_ELAPSED_SECONDS = 60.0
-PROVIDER_STREAM_PRIME_MAX_BUFFERED_BYTES = 1024 * 1024
-PROVIDER_STREAM_PRIME_MAX_BUFFERED_CHUNKS = 1024
-PROVIDER_STREAM_PRIME_CLEANUP_TIMEOUT_SECONDS = 0.05
-PROVIDER_STREAM_TASK_CANCEL_DRAIN_SECONDS = 0.01
-
-
-def _resolve_persona_default_budget_tokens(chat_config: dict[str, Any]) -> int:
-    """Resolve default persona exemplar budget from env/config with safe bounds."""
-    fallback = 600
-    max_budget = 20_000
-
-    env_raw = os.getenv("PERSONA_EXEMPLAR_DEFAULT_BUDGET_TOKENS")
-    raw_value: Any = env_raw if isinstance(env_raw, str) and env_raw.strip() else chat_config.get(
-        "persona_exemplar_default_budget_tokens"
-    )
-
-    if raw_value is None:
-        return fallback
-    try:
-        parsed = int(str(raw_value).strip())
-    except (TypeError, ValueError):
-        return fallback
-
-    if parsed < 1:
-        return 1
-    if parsed > max_budget:
-        return max_budget
-    return parsed
-
-
-def _resolve_persona_ioo_budget_auto_adjust_enabled(chat_config: dict[str, Any]) -> bool:
-    """Resolve whether sustained IOO alerts should auto-adjust persona budget."""
-    env_raw = os.getenv("PERSONA_IOO_BUDGET_AUTO_ADJUST_ENABLED")
-    if isinstance(env_raw, str) and env_raw.strip():
-        return _shared_is_truthy(env_raw)
-
-    cfg_raw = chat_config.get("persona_ioo_budget_auto_adjust_enabled")
-    if cfg_raw is None:
-        return True
-    return _shared_is_truthy(cfg_raw)
-
-
-def _resolve_persona_ioo_budget_auto_reduction_factor(chat_config: dict[str, Any]) -> float:
-    """Resolve multiplier used when sustained IOO alerts trigger budget adjustment."""
-    fallback = 0.75
-    env_raw = os.getenv("PERSONA_IOO_BUDGET_AUTO_REDUCTION_FACTOR")
-    raw_value: Any = env_raw if isinstance(env_raw, str) and env_raw.strip() else chat_config.get(
-        "persona_ioo_budget_auto_reduction_factor"
-    )
-    if raw_value is None:
-        return fallback
-    try:
-        parsed = float(str(raw_value).strip())
-    except (TypeError, ValueError):
-        return fallback
-    return max(0.10, min(0.95, parsed))
-
-
-def _resolve_persona_ioo_budget_auto_min_tokens(chat_config: dict[str, Any]) -> int:
-    """Resolve lower bound for persona budget after auto-adjustment."""
-    fallback = 240
-    env_raw = os.getenv("PERSONA_IOO_BUDGET_AUTO_MIN_TOKENS")
-    raw_value: Any = env_raw if isinstance(env_raw, str) and env_raw.strip() else chat_config.get(
-        "persona_ioo_budget_auto_min_tokens"
-    )
-    if raw_value is None:
-        return fallback
-    try:
-        parsed = int(str(raw_value).strip())
-    except (TypeError, ValueError):
-        return fallback
-    return max(1, min(20_000, parsed))
 
 
 RECENCY_HALF_LIFE_DAYS: float = _cfg_float("half_life_days", 14.0)
@@ -635,48 +507,6 @@ if _env_autoswitch is not None:
 else:
     _cfg_autoswitch = _chat_config.get("allow_autoswitch_to_openai") if _chat_config else None
     ALLOW_AUTOSWITCH_TO_OPENAI = _to_bool(_cfg_autoswitch) if _cfg_autoswitch is not None else False
-
-# Default persistence behavior for chats
-# Priority: env > Chat-Module.chat_save_default/default_save_to_db > Auto-Save.save_character_chats > False
-_env_default_save = os.getenv("CHAT_SAVE_DEFAULT") or os.getenv("DEFAULT_CHAT_SAVE")
-if _env_default_save is not None:
-    DEFAULT_SAVE_TO_DB: bool = _to_bool(_env_default_save)
-else:
-    default_from_chat_section = None
-    if _chat_config:
-        default_from_chat_section = (
-            _chat_config.get('chat_save_default') or _chat_config.get('default_save_to_db')
-        )
-    if default_from_chat_section is not None:
-        DEFAULT_SAVE_TO_DB = _to_bool(default_from_chat_section)
-    else:
-        # Fallback to Auto-Save.save_character_chats if available
-        auto_save_default = None
-        if _config and _config.has_section('Auto-Save'):
-            try:
-                auto_save_default = _config.get('Auto-Save', 'save_character_chats', fallback=None)
-            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                auto_save_default = None
-        DEFAULT_SAVE_TO_DB = _to_bool(auto_save_default) if auto_save_default is not None else False
-
-
-_PERSONA_EXEMPLAR_DEFAULT_BUDGET = _resolve_persona_default_budget_tokens(_chat_config)
-_PERSONA_IOO_ALERT_THRESHOLD = 0.30
-_PERSONA_IOR_LOW_ALERT_THRESHOLD = 0.10
-_PERSONA_IOR_HIGH_ALERT_THRESHOLD = 0.60
-_PERSONA_IOO_SUSTAIN_WINDOW = 8
-_PERSONA_IOO_SUSTAIN_MIN_HITS = 3
-_PERSONA_IOO_WINDOW_MAX_KEYS = 10000
-_PERSONA_TELEMETRY_ASSISTANT_ID_MAX_LEN = 128
-_PERSONA_TELEMETRY_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]+$")
-_PERSONA_IOO_BUDGET_AUTO_ADJUST_ENABLED = _resolve_persona_ioo_budget_auto_adjust_enabled(_chat_config)
-_PERSONA_IOO_BUDGET_AUTO_REDUCTION_FACTOR = _resolve_persona_ioo_budget_auto_reduction_factor(_chat_config)
-_PERSONA_IOO_BUDGET_AUTO_MIN_TOKENS = _resolve_persona_ioo_budget_auto_min_tokens(_chat_config)
-_PERSONA_ID_ALIAS_DEPRECATION_START_DATE = date(2026, 2, 9)
-_PERSONA_ID_ALIAS_SUNSET_DATE = date(2026, 6, 30)
-_persona_ioo_windows: OrderedDict[str, deque[int]] = OrderedDict()
-_persona_alert_guard = threading.Lock()
-
 
 def _schedule_audit_background_task(awaitable: Any, *, task_name: str) -> asyncio.Task[Any] | None:
     """Schedule audit work and observe failures to avoid silent task exceptions."""
@@ -755,528 +585,9 @@ async def _build_context_and_messages_compat(
     return await _chat_service.build_context_and_messages(**call_kwargs)
 
 
-async def _existing_input_validation_request(
-    request_data: ChatCompletionRequest, request: Request, current_user: User,
-    db: CharactersRAGDB, scope_type: str | None, workspace_id: str | None,
-) -> ChatCompletionRequest:
-    """Apply normal size, policy and accounting checks to the canonical saved text."""
-    from tldw_Server_API.app.core.Chat.history_context import selected_unanswered_text_question
-    from tldw_Server_API.app.core.Chat.persistence_service import native_history_owner_key
-
-    selection = request_data.tldw_history_server_existing_input_v1.model_dump(mode="json")
-    owner = native_history_owner_key(request, current_user.id)
-    if selection["owner_key"] != owner:
-        raise HTTPException(409, detail={"code": "owner_conversation_mismatch"})
-    supplied_scope = _resolve_conversation_scope(scope_type, workspace_id) if scope_type is not None or workspace_id is not None else None
-
-    def read_question() -> str:
-        _verify_conversation_ownership(db, request_data.conversation_id, current_user, supplied_scope,
-            use_stored_scope=supplied_scope is None, conceal_foreign=True)
-        with db.transaction() as conn:
-            snapshot, content = db.validate_history_selection(request_data.conversation_id, selection,
-                owner_client_id=str(current_user.id), owner_key=owner, conn=conn)
-            return selected_unanswered_text_question(snapshot, content, selection)["message"]
-
-    try:
-        text = await asyncio.to_thread(read_question)
-    except HistorySelectionError as exc:
-        raise HTTPException(409, detail={"code": exc.code}) from exc
-    try:
-        message = ChatCompletionUserMessageParam(role="user", content=text)
-    except ValidationError as exc:
-        raise HTTPException(413, detail="Saved question exceeds the supported message size.") from exc
-    # Current system-only instructions come first, then the saved question (ADR-068).
-    instructions = [instruction.model_copy(deep=True) for instruction in request_data.messages]
-    return request_data.model_copy(deep=True, update={"messages": [*instructions, message]})
 
 
 _trusted_credential_runtime_scope = derive_trusted_credential_scope
-
-
-def _attach_credential_runtime_cleanup(
-    response: Any,
-    runtime: ProviderCredentialRuntime,
-    initial_chunks: tuple[Any, ...] = (),
-    stream_error_state: dict[str, Any] | None = None,
-    *,
-    sanitize_provider_errors: bool = True,
-    initial_metadata: dict[str, Any] | None = None,
-) -> Any:
-    """Keep credentials alive through streaming and release them on termination."""
-    body_iterator = response.body_iterator
-
-    async def iterator():
-        error_emitted = False
-
-        async def emit(chunk: Any):
-            nonlocal error_emitted
-            if is_trusted_local_stream_frame(chunk):
-                # Provenance is process-local only; strip the subclass before
-                # handing the frame to Starlette/ASGI or any later consumer.
-                yield str(chunk)
-                return
-            error_code, _, _ = _inspect_provider_stream_chunk(chunk)
-            pending_code = (stream_error_state or {}).get("code")
-            if (
-                error_emitted
-                and error_code is not None
-                and error_code == pending_code
-            ):
-                return
-            error_emitted = error_emitted or error_code is not None
-            yield _provider_stream_error_frame_for_code(error_code) if error_code else chunk
-
-        try:
-            if initial_metadata is not None:
-                yield sse_data(initial_metadata)
-            if not sanitize_provider_errors:
-                async for chunk in body_iterator:
-                    yield chunk
-                return
-            for chunk in initial_chunks:
-                async for emitted_chunk in emit(chunk):
-                    yield emitted_chunk
-            async for chunk in body_iterator:
-                async for emitted_chunk in emit(chunk):
-                    yield emitted_chunk
-        finally:
-            try:
-                await _close_provider_stream_iterator(body_iterator)
-            finally:
-                await runtime.close()
-
-    response.body_iterator = iterator()
-    return response
-
-
-def _provider_stream_error_frame_for_code(code: str) -> str:
-    """Build a canonical sanitized SSE error frame."""
-    payload = provider_stream_error_payload(code)
-    return sse_data(payload)
-
-
-def _provider_stream_frame_count(chunk: Any) -> int:
-    if not isinstance(chunk, (str, bytes)):
-        return 1
-    raw = chunk.decode("utf-8", errors="replace") if isinstance(chunk, bytes) else chunk
-    frames = [frame for frame in re.split(r"(?:\r?\n){2,}", raw) if frame.strip()]
-    return max(1, len(frames))
-
-
-def _provider_stream_frame_size(chunk: Any) -> int:
-    if isinstance(chunk, bytes):
-        return len(chunk)
-    if isinstance(chunk, str):
-        return len(chunk.encode("utf-8", errors="replace"))
-    try:
-        return len(json.dumps(chunk, default=str).encode("utf-8", errors="replace"))
-    except (TypeError, ValueError, OverflowError):
-        return PROVIDER_STREAM_PRIME_MAX_BUFFERED_BYTES + 1
-
-
-def _provider_stream_monotonic() -> float:
-    """Return monotonic time for provider-stream preflight accounting."""
-
-    return time.monotonic()
-
-
-def _provider_stream_prime_deadline(error_state: dict[str, Any]) -> float:
-    """Return the execution-local absolute preflight deadline."""
-
-    started_at = float(
-        error_state.setdefault("prime_started_at", _provider_stream_monotonic())
-    )
-    return float(
-        error_state.setdefault(
-            "prime_deadline",
-            started_at + PROVIDER_STREAM_PRIME_MAX_ELAPSED_SECONDS,
-        )
-    )
-
-
-def _provider_stream_prime_remaining(error_state: dict[str, Any]) -> float:
-    """Return remaining seconds in the shared provider-stream preflight budget."""
-
-    return _provider_stream_prime_deadline(error_state) - _provider_stream_monotonic()
-
-
-def _record_provider_stream_prime_frame(chunk: Any, error_state: dict[str, Any]) -> bool:
-    """Count one raw provider frame against execution-local absolute budgets."""
-    deadline = _provider_stream_prime_deadline(error_state)
-    error_state["prime_buffered_chunks"] = int(error_state.get("prime_buffered_chunks", 0)) + (
-        _provider_stream_frame_count(chunk)
-    )
-    error_state["prime_buffered_bytes"] = int(error_state.get("prime_buffered_bytes", 0)) + (
-        _provider_stream_frame_size(chunk)
-    )
-    exceeded = bool(
-        _provider_stream_monotonic() > deadline
-        or error_state["prime_buffered_chunks"] > PROVIDER_STREAM_PRIME_MAX_BUFFERED_CHUNKS
-        or error_state["prime_buffered_bytes"] > PROVIDER_STREAM_PRIME_MAX_BUFFERED_BYTES
-    )
-    if exceeded:
-        error_state.update(
-            code="provider_unavailable",
-            replay_certified=False,
-            prime_budget_exceeded=True,
-        )
-    return exceeded
-
-
-def _record_provider_stream_error(
-    error: SanitizedProviderStreamError,
-    error_state: dict[str, Any],
-) -> None:
-    error_state["code"] = error.code
-    error_state["replay_certified"] = bool(
-        not error_state.get("raw_frame_observed")
-        and error.upstream_dispatched is False
-        and error.output_emitted is False
-        and error.allow_non_stream_fallback is True
-    )
-    error_state["credential_refresh_retry_certified"] = bool(
-        not error_state.get("raw_frame_observed")
-        and error.output_emitted is False
-        and getattr(error, "credential_refresh_retry_safe", None) is True
-    )
-    if error.code == "model_not_available":
-        error_state["model_not_available_message"] = error.message
-
-
-def _sanitize_provider_stream_call(
-    call_func: Callable[[], Any],
-    error_state: dict[str, Any],
-) -> Callable[[], Any]:
-    """Sanitize typed credential failures raised while creating or iterating a stream."""
-
-    def sanitized_call():
-        # This marks that the wrapper can count raw provider frames which may be
-        # swallowed by the downstream SSE normalizer during preflight.
-        error_state["prime_raw_counting"] = True
-        try:
-            stream = call_func()
-        except LLMPolicyRefusal:
-            raise
-        except Exception as exc:
-            sanitized_error = sanitized_provider_stream_exception(exc)
-            _record_provider_stream_error(sanitized_error, error_state)
-
-            def eager_error_iterator():
-                raise sanitized_error
-                yield  # pragma: no cover - keeps this a lazy iterator
-
-            return eager_error_iterator()
-
-        if hasattr(stream, "__aiter__"):
-
-            async def async_iterator():
-                try:
-                    async for chunk in stream:
-                        error_state["raw_frame_observed"] = True
-                        if _provider_stream_chunk_has_output(chunk):
-                            error_state["output_started"] = True
-                        chunk_error_code, _, _ = _inspect_provider_stream_chunk(chunk)
-                        if chunk_error_code is not None:
-                            error_state["code"] = chunk_error_code
-                            error_state["replay_certified"] = False
-                        if error_state.get("prime_active") and _record_provider_stream_prime_frame(
-                            chunk,
-                            error_state,
-                        ):
-                            raise sanitized_provider_stream_exception("provider_unavailable")
-                        yield chunk
-                except Exception as exc:
-                    sanitized_error = sanitized_provider_stream_exception(exc)
-                    _record_provider_stream_error(sanitized_error, error_state)
-                    raise_detached_error(sanitized_error)
-                finally:
-                    close = getattr(stream, "aclose", None)
-                    if callable(close):
-                        try:
-                            await invoke_stream_close_bounded(
-                                close,
-                                PROVIDER_STREAM_PRIME_CLEANUP_TIMEOUT_SECONDS,
-                            )
-                        except asyncio.TimeoutError:
-                            logger.debug(
-                                "Provider async stream close exceeded bounded timeout"
-                            )
-                        except Exception as close_error:
-                            logger.debug(
-                                "Provider async stream close failed error_type={}",
-                                type(close_error).__name__,
-                            )
-
-            return async_iterator()
-
-        if not hasattr(stream, "__iter__"):
-            # Preserve invalid return values so execute_streaming_call can reject
-            # them before creating a 200 streaming response. Wrapping these in a
-            # generator would defer the TypeError until after response start.
-            return stream
-
-        def sync_iterator():
-            try:
-                for chunk in stream:
-                    error_state["raw_frame_observed"] = True
-                    if _provider_stream_chunk_has_output(chunk):
-                        error_state["output_started"] = True
-                    chunk_error_code, _, _ = _inspect_provider_stream_chunk(chunk)
-                    if chunk_error_code is not None:
-                        error_state["code"] = chunk_error_code
-                        error_state["replay_certified"] = False
-                    if error_state.get("prime_active") and _record_provider_stream_prime_frame(
-                        chunk,
-                        error_state,
-                    ):
-                        raise sanitized_provider_stream_exception("provider_unavailable")
-                    yield chunk
-            except Exception as exc:
-                sanitized_error = sanitized_provider_stream_exception(exc)
-                _record_provider_stream_error(sanitized_error, error_state)
-                raise_detached_error(sanitized_error)
-            finally:
-                close = getattr(stream, "close", None)
-                if callable(close):
-                    try:
-                        close()
-                    except Exception as close_error:
-                        logger.debug(
-                            "Provider sync stream close failed error_type={}",
-                            type(close_error).__name__,
-                        )
-
-        return sync_iterator()
-
-    return sanitized_call
-
-
-def _provider_stream_chunk_has_output(chunk: Any) -> bool:
-    """Return whether a raw provider chunk contains visible content or tool output."""
-    error_code, has_output, _ = _inspect_provider_stream_chunk(chunk)
-    if has_output:
-        return True
-    if error_code is not None:
-        return False
-    raw_chunk = chunk.decode("utf-8", errors="replace") if isinstance(chunk, bytes) else str(chunk)
-    stripped_chunk = raw_chunk.lstrip("\ufeff\u200b\u200c\u200d\u2060")
-    is_sse_framed = (
-        "\n\n" in raw_chunk or "\r\n\r\n" in raw_chunk or stripped_chunk.startswith((":", "event:", "data:"))
-    )
-    for raw_line in raw_chunk.splitlines():
-        line = raw_line.strip()
-        if (
-            not line
-            or line.startswith(":")
-            or line.startswith("event:")
-            or (is_sse_framed and line.startswith(("id:", "retry:")))
-        ):
-            continue
-        if not line.startswith("data:"):
-            return True
-    return False
-
-
-def _inspect_provider_stream_chunk(chunk: Any) -> tuple[str | None, bool, bool]:
-    """Inspect an SSE chunk for a typed error, provider output, or completion."""
-    error_code: str | None = None
-    has_output = False
-    is_complete = False
-    payloads: list[Any] = []
-    if isinstance(chunk, dict):
-        payloads.append(chunk)
-    else:
-        raw_chunk = chunk.decode("utf-8", errors="replace") if isinstance(chunk, bytes) else str(chunk)
-        for raw_line in raw_chunk.splitlines():
-            line = raw_line.strip()
-            if not line.startswith("data:"):
-                continue
-            payload_text = line[len("data:") :].strip()
-            if is_done_line(line):
-                is_complete = True
-                continue
-            try:
-                payloads.append(json.loads(payload_text))
-            except (TypeError, ValueError, json.JSONDecodeError):
-                normalized_error = normalize_provider_stream_error(raw_line)
-                if normalized_error is not None:
-                    error_code = normalized_error.code
-                elif payload_text:
-                    has_output = True
-        if (
-            not payloads
-            and error_code is None
-            and not isinstance(chunk, (str, bytes))
-        ):
-            normalized_error = normalize_provider_stream_error(chunk)
-            if normalized_error is not None:
-                error_code = normalized_error.code
-
-    for payload in payloads:
-        if payload not in (None, "", [], {}) and not isinstance(payload, dict):
-            has_output = True
-        if not isinstance(payload, dict):
-            continue
-        structural_error_code = provider_payload_structural_error_code(payload)
-        if structural_error_code is not None:
-            error_code = structural_error_code
-            continue
-        choices = payload.get("choices")
-        if not isinstance(choices, list):
-            continue
-        for choice in choices:
-            if not isinstance(choice, dict):
-                continue
-            delta = choice.get("delta")
-            if (isinstance(delta, str) and delta) or (
-                isinstance(delta, dict)
-                and any(
-                    delta.get(field) not in (None, "", [], {})
-                    for field in (
-                        "content",
-                        "tool_calls",
-                        "function_call",
-                        "refusal",
-                        "reasoning_content",
-                        "reasoning",
-                        "reasoning_details",
-                        "thinking",
-                        "analysis",
-                    )
-                )
-            ):
-                has_output = True
-            if choice.get("finish_reason") == "content_filter":
-                has_output = True
-    return error_code, has_output, is_complete
-
-
-def _observe_provider_stream_task(task: asyncio.Future[Any]) -> None:
-    """Consume a detached task result so late completion cannot emit warnings."""
-    try:
-        task.exception()
-    except asyncio.CancelledError:
-        return
-
-
-async def _cancel_provider_stream_task(task: asyncio.Future[Any]) -> None:
-    """Cancel and briefly drain a task without letting cleanup extend forever."""
-    if task.done():
-        _observe_provider_stream_task(task)
-        return
-    task.cancel()
-    done, _ = await asyncio.wait(
-        {task},
-        timeout=PROVIDER_STREAM_TASK_CANCEL_DRAIN_SECONDS,
-    )
-    if task in done:
-        _observe_provider_stream_task(task)
-    else:
-        task.add_done_callback(_observe_provider_stream_task)
-
-
-async def _await_provider_stream_operation(awaitable: Any, timeout: float) -> Any:
-    """Await an operation with a hard bound that does not wait for cancellation."""
-    if timeout <= 0:
-        if inspect.iscoroutine(awaitable):
-            awaitable.close()
-        elif isinstance(awaitable, asyncio.Future):
-            awaitable.cancel()
-        raise asyncio.TimeoutError
-    task = create_bounded_stream_task(awaitable)
-    try:
-        done, _ = await asyncio.wait({task}, timeout=max(0.0, timeout))
-    except asyncio.CancelledError:
-        await _cancel_provider_stream_task(task)
-        raise
-    if task not in done:
-        await _cancel_provider_stream_task(task)
-        raise asyncio.TimeoutError
-    return task.result()
-
-
-async def _call_sync_stream_close(close: Callable[[], Any], timeout: float) -> Any:
-    """Run a potentially blocking close and await its released daemon lease."""
-
-    return await invoke_stream_close_bounded(close, timeout)
-
-
-async def _prime_provider_stream_response(
-    response: Any,
-    error_state: dict[str, Any],
-) -> tuple[tuple[Any, ...], str | None, bool, bool]:
-    """Read through stream metadata until provider output, a typed error, or completion."""
-    buffered: list[Any] = []
-    body_iterator = response.body_iterator
-    _provider_stream_prime_deadline(error_state)
-    error_state.setdefault("prime_active", True)
-
-    async def budget_failure() -> tuple[tuple[Any, ...], str, bool, bool]:
-        error_state.update(
-            code="provider_unavailable",
-            replay_certified=False,
-            prime_budget_exceeded=True,
-        )
-        await _close_provider_stream_response(response)
-        return (), "provider_unavailable", False, False
-
-    try:
-        while True:
-            remaining = _provider_stream_prime_remaining(error_state)
-            if remaining <= 0:
-                return await budget_failure()
-            try:
-                chunk = await _await_provider_stream_operation(body_iterator.__anext__(), remaining)
-            except (asyncio.TimeoutError, StreamTaskCapacityError):
-                return await budget_failure()
-            except asyncio.CancelledError:
-                await _close_provider_stream_response(response)
-                raise
-            except StopAsyncIteration:
-                return tuple(buffered), None, False, True
-            if not error_state.get("prime_raw_counting"):
-                if _record_provider_stream_prime_frame(chunk, error_state):
-                    return await budget_failure()
-            if error_state.get("prime_budget_exceeded"):
-                return await budget_failure()
-            buffered.append(chunk)
-            if is_trusted_local_stream_frame(chunk):
-                return tuple(buffered), None, True, False
-            pending_code = error_state.get("code")
-            if pending_code and not error_state.get("output_started"):
-                return tuple(buffered), str(pending_code), False, False
-            error_code, has_output, is_complete = _inspect_provider_stream_chunk(chunk)
-            if error_code is not None or has_output or is_complete:
-                return tuple(buffered), error_code, has_output, is_complete
-    finally:
-        # Budgets protect preflight only. Long or high-volume streams must not
-        # inherit the priming limits once output or completion is observable.
-        error_state["prime_active"] = False
-
-
-async def _close_provider_stream_response(response: Any) -> None:
-    """Close a primed response iterator before retrying or returning an HTTP error."""
-    if getattr(response, "_tldw_provider_stream_closed", False):
-        return
-    response._tldw_provider_stream_closed = True
-    await _close_provider_stream_iterator(response.body_iterator)
-
-
-async def _close_provider_stream_iterator(iterator: Any) -> None:
-    """Close one captured provider iterator within the cleanup deadline."""
-    close = getattr(iterator, "aclose", None)
-    if not callable(close):
-        close = getattr(iterator, "close", None)
-    try:
-        if callable(close):
-            await invoke_stream_close_bounded(
-                close,
-                PROVIDER_STREAM_PRIME_CLEANUP_TIMEOUT_SECONDS,
-            )
-    except asyncio.TimeoutError:
-        logger.debug("Provider stream close exceeded bounded cleanup timeout")
-    except Exception as close_error:
-        logger.debug("Provider stream close failed error_type={}", type(close_error).__name__)
 
 
 async def _select_auto_chat_llm_router_choice(
@@ -1545,484 +856,6 @@ async def _resolve_auto_chat_routing_decision(
     )
 
 
-def _persona_alias_today() -> date:
-    """Return current UTC date for persona alias policy checks."""
-    return datetime.now(timezone.utc).date()
-
-
-def _resolve_character_id_from_persona_alias(request_data: ChatCompletionRequest) -> bool:
-    """Best-effort compatibility resolver from legacy persona_id to character_id."""
-    character_id = str(getattr(request_data, "character_id", "") or "").strip()
-    if character_id:
-        return False
-
-    raw_persona_id = getattr(request_data, "persona_id", None)
-    if raw_persona_id is None:
-        return False
-
-    persona_id = str(raw_persona_id).strip()
-    if not persona_id:
-        return False
-
-    if _persona_alias_today() >= _PERSONA_ID_ALIAS_REMOVAL_DATE:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                f"persona_id alias was removed on {_PERSONA_ID_ALIAS_REMOVAL_DATE.isoformat()}. "
-                "Use character_id explicitly."
-            ),
-        )
-
-    if not persona_id.isdigit():
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="persona_id alias could not be resolved to character_id. Provide character_id explicitly.",
-        )
-
-    request_data.character_id = persona_id
-    return True
-
-
-def _normalize_persona_telemetry_assistant_id(value: Any, *, default: str = "none") -> str:
-    """Return a bounded, redaction-safe assistant id for telemetry labels."""
-    raw_value = str(value or "").strip()
-    if not raw_value:
-        return default
-    if (
-        len(raw_value) <= _PERSONA_TELEMETRY_ASSISTANT_ID_MAX_LEN
-        and _PERSONA_TELEMETRY_SAFE_ID_RE.fullmatch(raw_value)
-    ):
-        return raw_value
-    digest = hashlib.sha256(raw_value.encode("utf-8")).hexdigest()[:16]
-    return f"hash:{digest}"
-
-
-def _persona_ioo_window_key(
-    *,
-    user_id: str | None,
-    character_id: int | None,
-    assistant_kind: str | None = None,
-    assistant_id: str | None = None,
-) -> str:
-    """Return the IOO alert-window key while preserving legacy character keying."""
-    normalized_user_id = str(user_id or "unknown")
-    normalized_assistant_kind = str(assistant_kind or "").strip().lower()
-    if normalized_assistant_kind == "persona":
-        safe_assistant_id = _normalize_persona_telemetry_assistant_id(assistant_id)
-        return f"{normalized_user_id}:persona:{safe_assistant_id}:{str(character_id or 'none')}"
-    return f"{normalized_user_id}:{character_id}"
-
-
-def _get_persona_ioo_window_locked(window_key: str) -> deque[int]:
-    """Return a bounded LRU alert window for ``window_key``."""
-    window = _persona_ioo_windows.get(window_key)
-    if window is None:
-        while len(_persona_ioo_windows) >= max(1, _PERSONA_IOO_WINDOW_MAX_KEYS):
-            _persona_ioo_windows.popitem(last=False)
-        window = deque(maxlen=_PERSONA_IOO_SUSTAIN_WINDOW)
-        _persona_ioo_windows[window_key] = window
-    else:
-        _persona_ioo_windows.move_to_end(window_key)
-    return window
-
-
-def _has_sustained_persona_ioo_alerts(user_id: str | None, character_id: int | None) -> bool:
-    """Return True when the per-user/character IOO window indicates sustained over-copying risk."""
-    if not user_id or character_id is None:
-        return False
-    window_key = _persona_ioo_window_key(user_id=user_id, character_id=character_id)
-    with _persona_alert_guard:
-        window = _persona_ioo_windows.get(window_key)
-        if not window:
-            return False
-        _persona_ioo_windows.move_to_end(window_key)
-        if len(window) < _PERSONA_IOO_SUSTAIN_WINDOW:
-            return False
-        return sum(window) >= _PERSONA_IOO_SUSTAIN_MIN_HITS
-
-
-def _resolve_effective_persona_budget_tokens(
-    *,
-    budget_override: Any,
-    user_id: str | None,
-    character_id: int | None,
-) -> tuple[int, bool, str | None]:
-    """
-    Resolve effective persona exemplar budget with optional sustained-IOO auto-adjust.
-
-    Returns:
-        (effective_budget_tokens, adjusted, adjustment_reason)
-    """
-    if budget_override is not None:
-        parsed = int(budget_override)
-        return max(1, parsed), False, "request_override"
-
-    base_budget = int(_PERSONA_EXEMPLAR_DEFAULT_BUDGET)
-    if (
-        not _PERSONA_IOO_BUDGET_AUTO_ADJUST_ENABLED
-        or not _has_sustained_persona_ioo_alerts(user_id, character_id)
-    ):
-        return max(1, base_budget), False, None
-
-    adjusted_budget = max(
-        _PERSONA_IOO_BUDGET_AUTO_MIN_TOKENS,
-        int(math.floor(base_budget * _PERSONA_IOO_BUDGET_AUTO_REDUCTION_FACTOR)),
-    )
-    adjusted_budget = max(1, min(base_budget, adjusted_budget))
-    if adjusted_budget < base_budget:
-        return adjusted_budget, True, "ioo_sustained_alert_window"
-    return max(1, base_budget), False, None
-
-
-def _build_chat_macro_service(
-    *,
-    current_user: User,
-    chat_db: CharactersRAGDB,
-    user_base_dir: Any,
-) -> ChatMacrosService | None:
-    """Build the current user's macro service when durable context is available."""
-    user_id = getattr(current_user, "id", None)
-    if user_id is None or user_base_dir is None:
-        return None
-    repository = ChatMacroRepository(chat_db)
-    repository.ensure_ready()
-    return ChatMacrosService(
-        user_id=str(user_id),
-        storage=ChatMacroStorage(user_base_dir),
-        repository=repository,
-        core_commands=command_router.reserved_core_command_names(),
-    )
-
-
-def _chat_macro_completion_payload(
-    *,
-    request_data: ChatCompletionRequest,
-    model: str | None,
-    content: str,
-    metadata: dict[str, Any],
-) -> dict[str, Any]:
-    """Build an OpenAI-compatible completion carrying chat macro metadata."""
-    return {
-        "id": f"chatmacro-{uuid.uuid4().hex[:12]}",
-        "object": "chat.completion",
-        "created": int(time.time()),
-        "model": model or request_data.model or "chat-macro",
-        "choices": [
-            {
-                "index": 0,
-                "message": {
-                    "role": "assistant",
-                    "content": content,
-                    "metadata": {"chat_macro": metadata},
-                },
-                "finish_reason": "stop",
-            }
-        ],
-        "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
-        "tldw_conversation_id": request_data.conversation_id,
-    }
-
-
-def _chat_macro_completion_response(
-    request_data: ChatCompletionRequest,
-    payload: dict[str, Any],
-) -> JSONResponse | StreamingResponse:
-    """Return JSON or OpenAI-compatible SSE according to the request stream flag."""
-    if not request_data.stream:
-        return JSONResponse(content=payload)
-    message = payload["choices"][0]["message"]
-    first_chunk = {
-        "id": payload["id"],
-        "object": "chat.completion.chunk",
-        "created": payload["created"],
-        "model": payload["model"],
-        "choices": [
-            {
-                "index": 0,
-                "delta": {
-                    "role": "assistant",
-                    "content": message["content"],
-                    "metadata": message["metadata"],
-                },
-                "finish_reason": None,
-            }
-        ],
-    }
-    final_chunk = {
-        "id": payload["id"],
-        "object": "chat.completion.chunk",
-        "created": payload["created"],
-        "model": payload["model"],
-        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
-    }
-    frames = [
-        f"data: {json.dumps(first_chunk, separators=(',', ':'))}\n\n",
-        f"data: {json.dumps(final_chunk, separators=(',', ':'))}\n\n",
-        sse_done(),
-    ]
-    return StreamingResponse(
-        iter(frames),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
-    )
-
-
-def _chat_macro_error_payload(
-    *,
-    request_data: ChatCompletionRequest,
-    model: str | None,
-    command: str,
-    error_code: str,
-    public_error: str,
-) -> dict[str, Any]:
-    """Build a bounded chat-visible failure for a positively identified macro."""
-    return _chat_macro_completion_payload(
-        request_data=request_data,
-        model=model,
-        content=f"Could not run /{command}: {public_error}",
-        metadata={
-            "command": command,
-            "status": "error",
-            "error_code": error_code,
-            "error": public_error,
-        },
-    )
-
-
-def _create_chat_macro_run_payload(
-    *,
-    request_data: ChatCompletionRequest,
-    service: ChatMacrosService,
-    item: ChatMacroCatalogItem,
-    raw_args: str | None,
-    selected_provider: str | None,
-    selected_model: str | None,
-    job_manager: Any | None,
-) -> dict[str, Any]:
-    """Create and enqueue a durable macro run, returning its status completion."""
-    normalized_args = parse_macro_args(
-        raw_args,
-        item.definition.args,
-        max_repeated_values=item.definition.execution.max_branches,
-    )
-    enforce_background_execution(normalized_args)
-    normalized_args["mode"] = str(
-        normalized_args.get("mode") or item.definition.execution.mode_default
-    )
-    output_profile = str(normalized_args.get("output_profile") or item.definition.output_profile)
-    resolved_profile = service.resolve_output_profile(output_profile)
-    normalized_args["output_profile"] = resolved_profile.name
-    if job_manager is None:
-        raise _ChatMacroJobsUnavailableError("Jobs manager unavailable.")
-
-    request_metadata = dict(request_data.__pydantic_extra__ or {})
-    snapshot = build_macro_context_snapshot(
-        chat_db=None,
-        conversation_id=request_data.conversation_id,
-        workspace_id=request_metadata.get("workspace_id"),
-        acp_session_id=request_metadata.get("acp_session_id"),
-        request_messages=request_data.messages,
-        model_selection={
-            "api_provider": selected_provider or request_data.api_provider,
-            "model": selected_model,
-        },
-        output_profile=resolved_profile.name,
-        request_metadata=request_metadata,
-    )
-    run = service.repository.create_run(
-        user_id=service.user_id,
-        macro_name=item.name,
-        macro_command=item.command,
-        macro_source=item.source,
-        macro_version=item.builtin_version,
-        macro_digest=item.digest,
-        normalized_args=normalized_args,
-        status="pending",
-        surface="chat",
-        conversation_id=request_data.conversation_id,
-        output_profile=resolved_profile.name,
-        workspace_id=snapshot.workspace_id,
-        acp_session_id=snapshot.acp_session_id,
-        context_snapshot=snapshot.model_dump(mode="json"),
-        model_selection=snapshot.model_selection,
-    )
-    try:
-        enqueue_chat_macro_run_job(
-            macro_run_id=run.run_id,
-            user_id=service.user_id,
-            macro_digest=item.digest,
-            normalized_args=normalized_args,
-            job_manager=job_manager,
-        )
-    except (MacroStorageError, TypeError, ValueError, RuntimeError) as exc:
-        service.repository.update_run_status(
-            run.run_id,
-            status="failed",
-            error_code="job_enqueue_failed",
-            error_message="Failed to enqueue macro run.",
-        )
-        raise MacroStorageError("Failed to enqueue macro run.") from exc
-
-    metadata = {
-        "run_id": run.run_id,
-        "name": item.name,
-        "command": item.command,
-        "status": run.status,
-        "detail_url": f"/api/v1/chat/macros/runs/{run.run_id}",
-        "output_profile": run.output_profile,
-    }
-    return _chat_macro_completion_payload(
-        request_data=request_data,
-        model=selected_model,
-        content=f"Started /{item.command}. Macro run {run.run_id} is pending.",
-        metadata=metadata,
-    )
-
-
-def _persona_memory_write_enabled(assistant_context: dict[str, Any] | None) -> bool:
-    if not isinstance(assistant_context, dict):
-        return False
-    return (
-        assistant_context.get("assistant_kind") == "persona"
-        and bool(assistant_context.get("assistant_id"))
-        and assistant_context.get("persona_memory_mode") == "read_write"
-    )
-
-
-async def _persist_persona_chat_reply_if_enabled(
-    *,
-    assistant_context: dict[str, Any] | None,
-    user_id: str | None,
-    conversation_id: str | None,
-    assistant_text: str,
-) -> bool:
-    """Persist assistant replies for persona-backed chats when writeback is enabled."""
-    if not _persona_memory_write_enabled(assistant_context):
-        return False
-    if not conversation_id:
-        return False
-    content = str(assistant_text or "").strip()
-    if not content:
-        return False
-
-    persona_id = str(assistant_context.get("assistant_id") or "").strip()
-    if not persona_id:
-        return False
-
-    loop = asyncio.get_running_loop()
-    return bool(
-        await loop.run_in_executor(
-            None,
-            partial(
-                persist_persona_turn,
-                user_id=user_id,
-                session_id=conversation_id,
-                persona_id=persona_id,
-                role="assistant",
-                content=content,
-                turn_type="assistant_delta",
-                metadata={
-                    "source": "chat_completions",
-                    "conversation_id": conversation_id,
-                },
-                store_as_memory=True,
-            ),
-        )
-    )
-
-
-def _record_persona_telemetry_hooks(
-    *,
-    telemetry: dict[str, Any],
-    provider: str,
-    model: str,
-    user_id: str | None,
-    character_id: int | None,
-    assistant_kind: str | None,
-    assistant_id: str | None,
-    debug_id: str | None,
-) -> None:
-    """Emit metric/log hooks for persona telemetry diagnostics."""
-    normalized_assistant_kind = str(
-        assistant_kind or ""
-    ).strip().lower() or "unknown"
-    labels = {
-        "provider": str(provider or "unknown"),
-        "model": str(model or "unknown"),
-        "user_id": str(user_id or "unknown"),
-        "character_id": str(character_id or "none"),
-    }
-    if normalized_assistant_kind == "persona":
-        labels["assistant_kind"] = "persona"
-        labels["assistant_id"] = _normalize_persona_telemetry_assistant_id(assistant_id)
-
-    try:
-        ioo = float(telemetry.get("ioo", 0.0))
-    except (TypeError, ValueError):
-        ioo = 0.0
-    try:
-        ior = float(telemetry.get("ior", 0.0))
-    except (TypeError, ValueError):
-        ior = 0.0
-    try:
-        lcs = float(telemetry.get("lcs", 0.0))
-    except (TypeError, ValueError):
-        lcs = 0.0
-
-    _metrics_logger.log_histogram("chat_persona_ioo_ratio", max(0.0, min(1.0, ioo)), labels=labels)
-    _metrics_logger.log_histogram("chat_persona_ior_ratio", max(0.0, min(1.0, ior)), labels=labels)
-    _metrics_logger.log_histogram("chat_persona_lcs_ratio", max(0.0, min(1.0, lcs)), labels=labels)
-
-    safety_flags = telemetry.get("safety_flags")
-    if isinstance(safety_flags, list):
-        for flag in safety_flags:
-            _metrics_logger.log_counter(
-                "chat_persona_safety_flag_total",
-                labels={**labels, "flag": str(flag)},
-            )
-
-    if ioo >= _PERSONA_IOO_ALERT_THRESHOLD:
-        _metrics_logger.log_counter("chat_persona_ioo_threshold_exceeded_total", labels=labels)
-        if normalized_assistant_kind == "persona":
-            logger.warning(
-                "Persona telemetry IOO threshold exceeded debug_id={} ioo={} user_id={} character_id={} assistant_kind={} assistant_id={}",
-                debug_id or "n/a",
-                ioo,
-                labels["user_id"],
-                labels["character_id"],
-                labels["assistant_kind"],
-                labels["assistant_id"],
-            )
-        else:
-            logger.warning(
-                "Persona telemetry IOO threshold exceeded debug_id={} ioo={} user_id={} character_id={}",
-                debug_id or "n/a",
-                ioo,
-                labels["user_id"],
-                labels["character_id"],
-            )
-
-    if ior < _PERSONA_IOR_LOW_ALERT_THRESHOLD:
-        _metrics_logger.log_counter("chat_persona_ior_out_of_band_total", labels={**labels, "band": "low"})
-    elif ior > _PERSONA_IOR_HIGH_ALERT_THRESHOLD:
-        _metrics_logger.log_counter("chat_persona_ior_out_of_band_total", labels={**labels, "band": "high"})
-
-    window_key = _persona_ioo_window_key(
-        user_id=user_id,
-        character_id=character_id,
-        assistant_kind=normalized_assistant_kind,
-        assistant_id=assistant_id,
-    )
-    with _persona_alert_guard:
-        window = _get_persona_ioo_window_locked(window_key)
-        window.append(1 if ioo >= _PERSONA_IOO_ALERT_THRESHOLD else 0)
-        if (
-            len(window) == window.maxlen
-            and sum(window) >= _PERSONA_IOO_SUSTAIN_MIN_HITS
-        ):
-            _metrics_logger.log_counter("chat_persona_ioo_sustained_alert_total", labels=labels)
-
-
 # ------------------------------------------------------------------------------------
 # New Endpoints: Chat Commands discovery and Dictionary Validation
 # ------------------------------------------------------------------------------------
@@ -2157,32 +990,6 @@ def _config_default_llm_provider() -> str | None:
     return config_default_llm_provider(__config.load_and_log_configs())
 
 
-def _any_cloud_provider_has_key() -> bool:
-    """Return True if at least one cloud LLM provider has an API key configured.
-
-    This is used to distinguish "no providers configured at all" (new install)
-    from "this specific provider's key is missing."
-    """
-    try:
-        from tldw_Server_API.app.core.LLM_Calls.provider_metadata import PROVIDER_REQUIRES_KEY
-    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-        # If we can't import the metadata, assume providers might be configured
-        return True
-
-    try:
-        all_keys = get_api_keys() or {}
-    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-        return True  # If key loading fails, don't block with a misleading error
-
-    for provider_name, requires_key in PROVIDER_REQUIRES_KEY.items():
-        if not requires_key:
-            continue
-        key_val = all_keys.get(provider_name)
-        if key_val and str(key_val).strip():
-            return True
-    return False
-
-
 def _get_default_provider() -> str:
     """Compatibility wrapper for tests patching ordinary chat defaults."""
     return get_default_provider(
@@ -2239,473 +1046,6 @@ def _validate_explicit_model_availability(
     return _model_not_available_detail(provider_name, model_name)
 
 
-async def _process_content_for_db_sync(
-    content_iterable: Any, # Can be list of dicts or string
-    conversation_id: str, # For logging
-    *,
-    image_details: list[str] | None = None,
-) -> tuple[list[str], list[tuple[bytes, str]]]:
-    """
-    Async helper to process message content, including base64 decoding.
-    Runs within the event loop (uses async image processor when available).
-    When supplied, image_details receives one option per successfully decoded image.
-    """
-    text_parts_sync: list[str] = []
-    images_sync: list[tuple[bytes, str]] = []   # (bytes, mime)
-
-    processed_content_iterable: Any # Define type more specifically if possible
-    if content_iterable is None:
-        processed_content_iterable = []
-    elif isinstance(content_iterable, str):
-        processed_content_iterable = [{"type": "text", "text": content_iterable}]
-    elif isinstance(content_iterable, list):
-        processed_content_iterable = content_iterable
-    else:
-        logger.warning(
-            '[DB SYNC] Unsupported content type={} for conv={}, treating as unsupported text.',
-            type(content_iterable),
-            conversation_id
-        )
-        processed_content_iterable = [{"type": "text", "text": f"<unsupported content type: {type(content_iterable).__name__}>"}]
-
-    for part in processed_content_iterable:
-        if isinstance(part, str):
-            text_parts_sync.append(part)
-            continue
-        if not isinstance(part, dict):
-            if hasattr(part, "model_dump"):
-                try:
-                    part = part.model_dump(exclude_none=True)
-                except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as e:
-                    logger.debug(
-                        'model_dump failed for part type={}, falling back to string: {}',
-                        type(part).__name__,
-                        e,
-                    )
-                    part = {"type": "text", "text": str(part)}
-            else:
-                p_type_attr = getattr(part, "type", None)
-                if p_type_attr == "text":
-                    text_parts_sync.append(str(getattr(part, "text", "")))
-                    continue
-                if p_type_attr == "image_url":
-                    image_url_obj = getattr(part, "image_url", None)
-                    if hasattr(image_url_obj, "model_dump"):
-                        try:
-                            image_url_obj = image_url_obj.model_dump(exclude_none=True)
-                        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as e:
-                            logger.debug("model_dump failed for image_url_obj, setting to None: {}", e)
-                            image_url_obj = None
-                    if not isinstance(image_url_obj, dict):
-                        image_url_obj = {"url": getattr(image_url_obj, "url", "") if image_url_obj is not None else ""}
-                    part = {"type": "image_url", "image_url": image_url_obj}
-                else:
-                    text_parts_sync.append(str(part))
-                    continue
-        p_type = part.get("type")
-        if p_type == "text":
-            snippet = str(part.get("text", ""))[:MAX_TEXT_LENGTH + 1] # Ensure text is string
-            if len(snippet) > MAX_TEXT_LENGTH:
-                logger.info(
-                    '[DB SYNC] Trimmed over-long text part (>{} chars) for conv={}',
-                    MAX_TEXT_LENGTH,
-                    conversation_id
-                )
-                snippet = snippet[:MAX_TEXT_LENGTH]
-            text_parts_sync.append(snippet)
-        elif p_type == "image_url":
-            url_dict = part.get("image_url", {})
-            if not isinstance(url_dict, dict):
-                if hasattr(url_dict, "model_dump"):
-                    try:
-                        url_dict = url_dict.model_dump(exclude_none=True)
-                    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                        url_dict = {}
-                if not isinstance(url_dict, dict):
-                    url_dict = {"url": getattr(url_dict, "url", "")}
-            url_str = url_dict.get("url", "")
-            detail = url_dict.get("detail")
-            if not isinstance(detail, str) or detail not in {"auto", "high", "low"}:
-                detail = "auto"
-
-            if url_str.startswith("data:"):
-                # Use chunked image processor for large images
-                image_processor = _chunked_image_processor.get_image_processor()
-                if image_processor and len(url_str) > 100000:  # Large image, use chunked processing
-                    is_valid, decoded_bytes, mime_type, error_msg = await image_processor.process_image_url(
-                        url_str, get_max_base64_bytes()
-                    )
-                    if is_valid and decoded_bytes:
-                        images_sync.append((decoded_bytes, mime_type))
-                        if image_details is not None:
-                            image_details.append(detail)
-                        logger.debug("[DB SYNC] Successfully processed large image for conv={}", conversation_id)
-                    else:
-                        logger.warning(
-                            '[DB SYNC] Large image processing failed for conv={}: {}',
-                            conversation_id, error_msg
-                        )
-                        text_parts_sync.append(f"<Image failed: {error_msg}>")
-                else:
-                    # Small image or processor not available - use standard validation
-                    is_valid, mime_type, decoded_bytes = _image_validation.validate_image_url(url_str)
-                    if is_valid and decoded_bytes:
-                        images_sync.append((decoded_bytes, mime_type))
-                        if image_details is not None:
-                            image_details.append(detail)
-                        logger.debug("[DB SYNC] Successfully validated and decoded image for conv={}", conversation_id)
-                    else:
-                        logger.warning(
-                            '[DB SYNC] Image validation failed for conv={}, storing as text placeholder',
-                            conversation_id
-                        )
-                        # Provide more context about the failed image
-                        text_parts_sync.append(f"<Image failed validation: {mime_type if mime_type else 'unknown type'}>")
-            else:
-                logger.warning(
-                    "[DB SYNC] image_url part was not a valid data URI or did not pass checks, storing as text placeholder. conv={}, url_start='{}...'",
-                    conversation_id, url_str
-                )
-                text_parts_sync.append(f"<Image URL (not processed): {url_str[:200]}>")
-    return text_parts_sync, images_sync
-
-
-def _jsonify_metadata_payload(value: Any) -> Any:
-    """Best-effort conversion of metadata objects to JSON-safe structures."""
-    if value is None:
-        return None
-    try:
-        encoded = jsonable_encoder(value)
-    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-        encoded = value
-    try:
-        return json.loads(json.dumps(encoded, default=str))
-    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning(
-            'Failed to normalize metadata payload of type {}: {}',
-            type(value).__name__,
-            exc,
-        )
-        if isinstance(encoded, (dict, list, str, int, float, bool)) or encoded is None:
-            return encoded
-        return str(encoded)
-
-
-def _normalize_message_timestamp(value: Any) -> str | None:
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        dt = value
-    elif isinstance(value, date):
-        dt = datetime(value.year, value.month, value.day, tzinfo=timezone.utc)
-    elif isinstance(value, (int, float)):
-        try:
-            dt = datetime.fromtimestamp(float(value), tz=timezone.utc)
-        except (ValueError, OSError, OverflowError):
-            return None
-    elif isinstance(value, str):
-        s = value.strip()
-        if not s:
-            return None
-        s_norm = s[:-1] + "+00:00" if s.endswith("Z") else s
-        try:
-            dt = datetime.fromisoformat(s_norm)
-        except ValueError:
-            try:
-                dt = datetime.fromtimestamp(float(s), tz=timezone.utc)
-            except (ValueError, OSError, OverflowError):
-                return None
-    else:
-        return None
-
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return (
-        dt.astimezone(timezone.utc)
-        .isoformat(timespec="milliseconds")
-        .replace("+00:00", "Z")
-    )
-
-
-def _persist_message_sync(
-    db: CharactersRAGDB,
-    payload: dict[str, Any],
-    tool_calls: Any | None,
-    extra_metadata: dict[str, Any] | None,
-) -> str | None:
-    """Persist a message and optional metadata synchronously."""
-    message_id = db.add_message(payload)
-    if tool_calls is not None or extra_metadata is not None:
-        success = db.add_message_metadata(message_id, tool_calls=tool_calls, extra=extra_metadata)
-        if not success:
-            raise CharactersRAGDBError(
-                f"Failed to persist metadata for message {message_id}"
-            )
-    return message_id
-
-
-async def _save_message_turn_to_db(
-    db: CharactersRAGDB,
-    conversation_id: str,
-    message_obj: dict[str, Any],
-    use_transaction: bool = False,
-) -> str | None:
-    """
-    Persist a single user/assistant message.
-    - Validates size/format.
-    - CPU-bound content processing (image decoding) is run in an executor.
-    - DB write is run in an executor.
-    - Logs only metadata, never raw content.
-    - Can optionally use transactions for atomic operations.
-    """
-    from tldw_Server_API.app.core.Buddy.publication import current_buddy_publication
-    from tldw_Server_API.app.core.exceptions import BuddyPublicationRevokedError
-
-    # Capture before run_in_executor: executor threads do not inherit ContextVars.
-    publication = current_buddy_publication.get()
-    metrics = _chat_metrics.get_chat_metrics()
-    current_loop = asyncio.get_running_loop()
-    role = message_obj.get("role")
-    if role not in ("user", "assistant", "tool", "system"):
-        logger.warning("Skip DB save: invalid role='{}' for conv={}", role, conversation_id)
-        return None
-
-    content = message_obj.get("content")
-
-    try:
-        # Track image processing if content contains images
-        image_start_time = time.time()
-        # Call async function directly instead of using run_in_executor
-        image_details: list[str] = []
-        text_parts, images = await _process_content_for_db_sync(
-            content, conversation_id, image_details=image_details,
-        )
-
-        # Track image processing metrics if images were processed
-        if images:
-            image_processing_time = time.time() - image_start_time
-            for img_bytes, _ in images:
-                try:
-                    size = len(img_bytes) if img_bytes is not None else 0
-                except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                    size = 0
-                metrics.track_image_processing(
-                    size_bytes=size,
-                    validation_time=image_processing_time
-                )
-    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as e_proc:
-        error = ChatDatabaseError(
-            message="Failed to process message content for saving",
-            operation="message_content_processing",
-            details={"conversation_id": conversation_id, "role": role},
-            cause=e_proc
-        )
-        error.log()
-        return None
-
-    tool_calls_raw = message_obj.get("tool_calls")
-    function_call_raw = message_obj.get("function_call")
-    serialized_tool_calls = _jsonify_metadata_payload(tool_calls_raw) if tool_calls_raw else None
-    serialized_extra: dict[str, Any] | None = None
-    if function_call_raw is not None:
-        serialized_extra = {"function_call": _jsonify_metadata_payload(function_call_raw)}
-    tool_call_id_raw = message_obj.get("tool_call_id")
-    if tool_call_id_raw is not None:
-        if serialized_extra is None:
-            serialized_extra = {}
-        serialized_extra["tool_call_id"] = _jsonify_metadata_payload(tool_call_id_raw)
-    if role == "tool":
-        tool_name = message_obj.get("name")
-        if tool_name:
-            if serialized_extra is None:
-                serialized_extra = {}
-            serialized_extra["tool_name"] = _jsonify_metadata_payload(tool_name)
-    # Preserve sender role/name separately to avoid role misclassification when sender is custom.
-    sender_meta: dict[str, Any] = {}
-    if role in ("user", "assistant", "system", "tool"):
-        sender_meta["sender_role"] = _jsonify_metadata_payload(role)
-    sender_name_raw = message_obj.get("name")
-    if role in ("user", "assistant", "system") and sender_name_raw:
-        sender_meta["sender_name"] = _jsonify_metadata_payload(sender_name_raw)
-    placeholder_reason: str | None = None
-
-    if not "\n".join(text_parts) and not images:
-        if serialized_tool_calls is not None:
-            text_parts = [call_display_placeholder("tool_calls", serialized_tool_calls)]
-            placeholder_reason = "tool_calls"
-        elif role == "tool" and content == "" and tool_call_id_raw is not None:
-            text_parts = ["[empty tool result]"]
-            placeholder_reason = "empty_tool_result"
-        elif function_call_raw is not None:
-            placeholder_reason = "function_call"
-            text_parts = [call_display_placeholder("function_call", serialized_extra["function_call"])]
-        else:
-            logger.warning(
-                'Message with no valid content after processing for conv={}, saving placeholder',
-                conversation_id,
-            )
-            text_parts = ["<Message processing failed - no valid content>"]
-            placeholder_reason = "invalid_content"
-
-    if placeholder_reason:
-        if serialized_extra is None:
-            serialized_extra = {}
-        serialized_extra["content_placeholder_reason"] = placeholder_reason
-
-    # This application-only correlation is written with the user, even if the provider fails.
-    client_message_id = message_obj.get("client_message_id")
-    if role == "user" and isinstance(client_message_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", client_message_id):
-        if serialized_extra is None:
-            serialized_extra = {}
-        serialized_extra["client_message_id"] = client_message_id
-
-    system_block_id = message_obj.get("system_instruction_block_id")
-    if role == "system" and isinstance(system_block_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", system_block_id):
-        if serialized_extra is None:
-            serialized_extra = {}
-        serialized_extra["system_instruction_block_id"] = system_block_id
-
-    if sender_meta:
-        if serialized_extra is None:
-            serialized_extra = {}
-        serialized_extra.update(sender_meta)
-
-    generation_extra = assistant_generation_extra(message_obj)
-    if generation_extra:
-        if serialized_extra is None:
-            serialized_extra = {}
-        serialized_extra.update(generation_extra)
-
-    if serialized_extra is not None and not serialized_extra:
-        serialized_extra = None
-
-    # Persist the primary image via the schema-supported columns.
-    primary_image_data: bytes | None = None
-    primary_image_mime: str | None = None
-    normalized_images: list[dict[str, Any]] = []
-    if images:
-        for img_bytes, img_mime in images:
-            if img_bytes is None or img_mime is None:
-                continue
-            normalized_images.append({"data": img_bytes, "mime": img_mime})
-        if normalized_images:
-            primary_image_data = normalized_images[0]["data"]
-            primary_image_mime = normalized_images[0]["mime"]
-
-    if normalized_images:
-        if serialized_extra is None:
-            serialized_extra = {}
-        serialized_extra["image_details"] = image_details
-
-    if not text_parts and normalized_images:
-        text_parts = [f"<Image attachment x{len(normalized_images)}>"]
-        if serialized_extra is None:
-            serialized_extra = {}
-        serialized_extra["content_placeholder_reason"] = "image_attachment"
-
-    # Store sender role in DB; preserve display name in metadata.
-    sender = role or "assistant"
-    if role == "tool":
-        sender = "tool"
-    parent_message_id_raw = message_obj.get("parent_message_id")
-    parent_message_id = (
-        parent_message_id_raw.strip()
-        if isinstance(parent_message_id_raw, str)
-        else None
-    )
-    db_payload = {
-        "conversation_id": conversation_id,
-        "sender": sender,
-        "content": "\n".join(text_parts) if text_parts else "",
-        "image_data": primary_image_data,
-        "image_mime_type": primary_image_mime,
-        "client_id": db.client_id,
-    }
-    if parent_message_id:
-        db_payload["parent_message_id"] = parent_message_id
-    timestamp = _normalize_message_timestamp(message_obj.get("timestamp"))
-    if timestamp:
-        db_payload["timestamp"] = timestamp
-    if normalized_images:
-        # Remove helper position key before persisting
-        db_payload["images"] = [{"data": item["data"], "mime": item["mime"]} for item in normalized_images]
-
-    try:
-        async with metrics.track_database_operation("save_message"):
-            if use_transaction or publication is not None:
-                def _persist_with_transaction() -> tuple[str | None, int]:
-                    retries = 0
-                    max_retries = 3
-                    while True:
-                        try:
-                            with db.transaction() as conn:
-                                if publication is not None:
-                                    publication.repository.assert_publication(conn, publication.turn, conversation_id)
-                                message_id = _persist_message_sync(
-                                    db,
-                                    db_payload,
-                                    serialized_tool_calls,
-                                    serialized_extra,
-                                )
-                                if publication is not None:
-                                    publication.repository.record_message(conn, publication.turn["id"], role, message_id)
-                                return message_id, retries
-                        except ConflictError:
-                            retries += 1
-                            if retries >= max_retries:
-                                raise
-                            time.sleep(0.1 * (2 ** retries))
-                        except InputError:
-                            raise
-                        except CharactersRAGDBError:
-                            raise
-
-                try:
-                    result, retries = await current_loop.run_in_executor(None, _persist_with_transaction)
-                    metrics.track_transaction(success=True, retries=retries)
-                    metrics.track_message_saved(conversation_id, role)
-                    return result
-                except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                    metrics.track_transaction(success=False, retries=0)
-                    raise
-            else:
-                saver = partial(
-                    _persist_message_sync,
-                    db,
-                    db_payload,
-                    serialized_tool_calls,
-                    serialized_extra,
-                )
-                result = await current_loop.run_in_executor(None, saver)
-                metrics.track_message_saved(conversation_id, role)
-                return result
-    except BuddyPublicationRevokedError:
-        # Fail closed. Ordinary best-effort persistence must not swallow Stop.
-        raise
-    except (InputError, ConflictError, CharactersRAGDBError) as e_db:
-        error = ChatDatabaseError(
-            message="Database error saving message",
-            operation="save_message",
-            details={
-                "conversation_id": conversation_id,
-                "error_type": type(e_db).__name__,
-                "sender": db_payload.get("sender")
-            },
-            cause=e_db
-        )
-        error.log()
-        return None
-    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as e_unexpected_db:
-        error = ChatModuleException(
-            code=ChatErrorCode.INT_UNEXPECTED_ERROR,
-            message="Unexpected error saving message to database",
-            details={"conversation_id": conversation_id},
-            cause=e_unexpected_db
-        )
-        error.log(level="critical")
-        return None
-
-
 def _active_message_sync_service(current_user: Any, scope: Any) -> Any:
     """Look ``character_messages._active_message_sync_service`` up at call time (tests patch it there; core must not import the api layer)."""
     from tldw_Server_API.app.api.v1.endpoints import character_messages as _character_messages
@@ -2717,66 +1057,18 @@ _THIS_MODULE = sys.modules[__name__]
 
 
 class _ChatCompletionDeps:
-    """Call-time view of this module for the use cases moved to ``core/Chat`` (TASK-13950.26).
-
-    Tests patch these names on this module, so the use cases read them here at the moment of the call: the
-    proxy stores nothing and never captures a value.
-    """
+    """Call-time access to the remaining endpoint-patched completion dependencies."""
 
     __slots__ = ()
     NAMES: frozenset[str] = frozenset(
         {
-            "MAX_TEXT_LENGTH",
-            "MAX_MESSAGES_PER_REQUEST",
-            "MAX_IMAGES_PER_REQUEST",
-            "_PERSONA_EXEMPLAR_DEFAULT_BUDGET",
             "_get_default_provider",
-            "validate_request_payload",
-            "validate_request_size",
-            "validate_character_id",
-            "validate_conversation_id",
-            "validate_max_tokens",
-            "validate_temperature",
-            "validate_tool_definitions",
-            "resolve_user_id_for_request",
-            "_existing_input_validation_request",
-            "_prepare_saved_media_analysis",
-            "_resolve_conversation_scope",
-            "_scoped_conversation_fields",
-            "_verify_conversation_ownership",
-            "_resolve_character_id_from_persona_alias",
-            "_build_chat_macro_service",
-            "_chat_macro_completion_response",
-            "_chat_macro_error_payload",
-            "_create_chat_macro_run_payload",
-            "ChatCompletionSystemMessageParam",
             "ALLOW_AUTOSWITCH_TO_OPENAI",
-            "DEFAULT_SAVE_TO_DB",
             "_build_context_and_messages_compat",
             "_validate_explicit_model_availability",
             "resolve_provider_api_key",
-            "_process_content_for_db_sync",
-            "_save_message_turn_to_db",
-            "_resolve_effective_persona_budget_tokens",
-            "_provider_credential_http_exception_for_code",
-            "_any_cloud_provider_has_key",
-            "_active_message_sync_service",
             "QUEUED_EXECUTION",
-            "PROVIDER_STREAM_PRIME_MAX_ELAPSED_SECONDS",
             "execute_streaming_call",
-            "_await_provider_stream_operation",
-            "_provider_stream_monotonic",
-            "_provider_stream_prime_remaining",
-            "_prime_provider_stream_response",
-            "_close_provider_stream_response",
-            "_sanitize_provider_stream_call",
-            "_attach_credential_runtime_cleanup",
-            "_build_streaming_commit_cb",
-            "_record_persona_telemetry_hooks",
-            "_persist_persona_chat_reply_if_enabled",
-            "_provider_credential_error_code",
-            "_provider_credential_http_exception",
-            "_ORIGINAL_PERFORM_CHAT_API_CALL",
         }
     )
 
@@ -3045,7 +1337,14 @@ async def create_chat_completion(
             # If it fails, FastAPI raises 401 before reaching here. No further checks needed.
 
             # Slash command handling: compute, moderate, then optionally inject
-            await _completion_admission.admit_chat_completion_request(state, _CHAT_COMPLETION_DEPS)
+            await _completion_admission.admit_chat_completion_request(
+                state,
+                prepare_saved_media_analysis=_prepare_saved_media_analysis,
+                resolve_rate_limit_user_id=partial(
+                    resolve_user_id_for_request, state.current_user,
+                    error_status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                ),
+            )
 
             # Billing and the usage-quota check below size the request with the
             # estimate admission already made for this body.
@@ -3103,12 +1402,14 @@ async def create_chat_completion(
             state.selected_model = state.model
 
             if (
-                early := await _completion_admission.finish_chat_completion_admission(state, _CHAT_COMPLETION_DEPS)
+                early := await _completion_admission.finish_chat_completion_admission(state)
             ) is not None:
                 return early
 
             try:
-                await _completion_preparation.prepare_chat_completion_call(state, _CHAT_COMPLETION_DEPS)
+                await _completion_preparation.prepare_chat_completion_call(
+                    state, _CHAT_COMPLETION_DEPS, active_message_sync_service=_active_message_sync_service,
+                )
 
                 return await _completion_execution.execute_chat_completion(
                     state, _CHAT_COMPLETION_DEPS, llm_surface="chat.completions"
@@ -3216,84 +1517,6 @@ async def get_chat_queue_activity(
         return {"enabled": True, "error": "Queue activity unavailable"}
 
 
-def _build_streaming_commit_cb(
-    rg_handle_id: str | None,
-    request: Request | None,
-    billing_enforcer: LimitEnforcer | None,
-    billing_org_id: int | None,
-) -> Callable[[int], Any] | None:
-    """Build the rg_commit_cb for streaming chat that handles both RG and billing.
-
-    The callback is invoked by chat_service when the stream finishes with the
-    recorded token count: the provider's usage chunk when it sent one, else the
-    estimate.  It must:
-      - Record billing usage via apply_usage_delta (hot cache) AND schedule a
-        durable cost-units ledger write so usage survives cache expiry/restart.
-      - Return an awaitable that the caller awaits, combining the durable
-        ledger write and the RG governor commit.
-    """
-    if not rg_handle_id and not billing_enforcer:
-        return None
-
-    def _commit(total: int) -> Any:
-        tokens = int(total)
-
-        # Billing: record streaming tokens into the enforcer hot cache.
-        if billing_enforcer is not None and billing_org_id is not None:
-            try:
-                billing_enforcer.record_actual(tokens)
-                get_billing_enforcer().apply_usage_delta(
-                    billing_org_id, LimitCategory.LLM_TOKENS_MONTH, tokens,
-                )
-            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
-                logger.warning(
-                    "Billing streaming cache update failed (fail-open): "
-                    "org_id={}, category=LLM_TOKENS_MONTH, tokens={}, error={}",
-                    billing_org_id, tokens, exc,
-                )
-
-        # Build an async wrapper that performs the durable ledger write
-        # and the RG governor commit.  The caller checks for __await__
-        # and awaits the result if present.
-        rg_coro = None
-        if rg_handle_id and request is not None:
-            gov = getattr(request.app.state, "rg_governor", None)
-            if gov is not None:
-                rg_coro = gov.commit(rg_handle_id, actuals={"tokens": tokens})
-
-        needs_durable = (
-            billing_enforcer is not None
-            and billing_org_id is not None
-            and tokens > 0
-        )
-
-        if not needs_durable and rg_coro is None:
-            return None
-
-        async def _durable_and_rg() -> None:
-            # Durable cost-units ledger write so streaming usage persists
-            # across cache expiry / server restart.
-            if needs_durable:
-                try:
-                    await cost_units.record_cost_units_for_entity(
-                        entity_scope="org",
-                        entity_value=str(billing_org_id),
-                        tokens=tokens,
-                    )
-                except Exception as exc:
-                    logger.warning(
-                        "Billing streaming durable ledger write failed (fail-open): "
-                        "org_id={}, category=LLM_TOKENS_MONTH, tokens={}, error={}",
-                        billing_org_id, tokens, exc,
-                    )
-            if rg_coro is not None:
-                await rg_coro
-
-        return _durable_and_rg()
-
-    return _commit
-
-
 def _coerce_datetime(value: Any) -> datetime | None:
     if value is None:
         return None
@@ -3343,28 +1566,8 @@ def _calculate_recency(dt_value: datetime | None, half_life_days: float) -> floa
     return math.exp(-age_days / half_life_days)
 
 
-def _resolve_conversation_scope(
-    scope_type: Literal["global", "workspace"] | None,
-    workspace_id: str | None,
-) -> ConversationScopeParams:
-    try:
-        return ConversationScopeParams(
-            scope_type=scope_type or "global",
-            workspace_id=workspace_id,
-        )
-    except ValidationError as exc:
-        detail = exc.errors()[0].get("msg") if exc.errors() else str(exc)
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=detail,
-        ) from exc
 
 
-def _scoped_conversation_fields(conversation: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "scope_type": conversation.get("scope_type") or "global",
-        "workspace_id": conversation.get("workspace_id"),
-    }
 
 
 def _conversation_assistant_identity_fields(
@@ -3430,47 +1633,6 @@ def _conversation_search_metric_labels(
     }
 
 
-def _verify_conversation_ownership(
-    db: CharactersRAGDB,
-    conversation_id: str,
-    current_user: User,
-    scope: ConversationScopeParams | None = None,
-    *,
-    use_stored_scope: bool = False,
-    conceal_foreign: bool = False,
-) -> dict[str, Any]:
-    """Verify ownership and scope, retaining Chat's concealed foreign-target denial."""
-    conversation = db.get_conversation_by_id(conversation_id)
-    if not conversation or conversation.get("deleted"):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
-    conv_client_id = conversation.get("client_id")
-    user_id = current_user.id
-    ownership_error = HTTPException(
-        status_code=status.HTTP_404_NOT_FOUND if conceal_foreign else status.HTTP_403_FORBIDDEN,
-        detail="Conversation not found" if conceal_foreign else "Forbidden for this conversation",
-    )
-    if conv_client_id is None or user_id is None:
-        raise ownership_error
-    try:
-        if int(conv_client_id) != int(user_id):
-            raise ownership_error
-    except (TypeError, ValueError):
-        if str(conv_client_id) != str(user_id):
-            raise ownership_error from None
-    expected_scope = scope or (
-        _resolve_conversation_scope(**_scoped_conversation_fields(conversation))
-        if use_stored_scope else ConversationScopeParams()
-    )
-    conversation_scope = conversation.get("scope_type") or "global"
-    conversation_workspace_id = conversation.get("workspace_id")
-    if conversation_scope != expected_scope.scope_type:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
-    if (
-        expected_scope.scope_type == "workspace"
-        and conversation_workspace_id != expected_scope.workspace_id
-    ):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
-    return conversation
 
 
 def _verify_message_ownership(

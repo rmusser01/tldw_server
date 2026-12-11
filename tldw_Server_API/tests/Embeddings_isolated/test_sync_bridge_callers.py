@@ -162,7 +162,7 @@ async def _chat(db, character_id, _exemplar_id):
         request_data=SimpleNamespace(
             messages=[{"role": "user", "content": "Answer the press calmly."}],
             persona_exemplar_strategy="embeddings",
-            persona_exemplar_budget_tokens=None,
+            persona_exemplar_budget_tokens=400,
         ),
         persona_debug_requested=False,
         persona_debug_meta=None,
@@ -177,11 +177,7 @@ async def _chat(db, character_id, _exemplar_id):
         should_persist=False,
         final_conversation_id=None,
     )
-    deps = SimpleNamespace(
-        _resolve_effective_persona_budget_tokens=lambda **_kwargs: (400, False, None),
-        _PERSONA_EXEMPLAR_DEFAULT_BUDGET=400,
-    )
-    await completion_preparation._apply_chat_persona_guidance(state, deps)
+    await completion_preparation._apply_chat_persona_guidance(state)
 
 
 @pytest.mark.parametrize(

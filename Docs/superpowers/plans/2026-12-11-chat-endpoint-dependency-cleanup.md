@@ -20,20 +20,20 @@
 
 ## Stage 2: Pin Chat Call State and Dependencies
 
-**Status:** Not Started
+**Status:** Complete
 
-- [ ] Compare `_ChatCompletionDeps.NAMES` to use-case reads and the AST inventory of endpoint patches. Separate existing owners, movable Chat helpers, and truly endpoint-owned adapters.
-- [ ] Add guards that require every Chat proxy name to be used and patched, cap the Chat proxy, and require every copied request parameter to have a real state read. Do not tighten the Persona proxy in this change.
+- [x] Compare `_ChatCompletionDeps.NAMES` to use-case reads and the AST inventory of endpoint patches: 13 of 51 names are patched. Keep the saved-media and history-sync API adapters as explicit stage inputs instead of adding a core-to-API import.
+- [x] Add guards that require every Chat proxy name to be used and patched, cap the Chat proxy, and require every copied request parameter to have a real state read. Do not tighten the Persona proxy in this change.
 
 ## Stage 3: Route Chat Calls to Their Owners
 
-**Status:** Not Started
+**Status:** Complete
 
-- [ ] Move endpoint-local Chat helpers to the existing admission, preparation, execution, or persistence owner. Remove unneeded indirect reads and retarget affected patches and ceilings.
-- [ ] Remove the unread auth-header and routing-store slots from `ChatCompletionCall` without changing the endpoint's FastAPI dependency signature.
+- [x] Move endpoint-local Chat helpers to the owning core modules and keep API-only callbacks explicit. Reduce the proxy from 51 to 7 still-patched names. Tighten the Chat patch ceilings from 85/195 after TASK-13950.215 to 41/186. Move the measured environment-read and delegated DB call ceilings without increasing either total.
+- [x] Remove the unread auth-header and routing-store slots from `ChatCompletionCall` without changing the endpoint's FastAPI dependency signature.
 
 ## Stage 4: Verify the Chat Slice
 
-**Status:** Not Started
+**Status:** In Progress
 
 - [ ] Run affected handler, executor, template, import, and CI contract tests; check whitespace, Ruff, and Bandit. Record the Chat results and explicitly leave the Persona part of TASK-13950.214 open.
