@@ -17,15 +17,13 @@ from uuid import uuid4
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Chatbooks.openwebui_media_inventory import (
-    MAX_OBSERVED_MEDIA,
-    HydratedMediaCreation,
-    OpenWebUIHydrationMediaInventory,
+from tldw_Server_API.app.core.Chatbooks.import_media_inventory import (
+    ImportMediaInventory,
+    has_registered_media_file,
 )
 from tldw_Server_API.app.core.config import get_ingestion_source_allowed_roots
 from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import NativeAdmission
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError
-from tldw_Server_API.app.core.DB_Management.media_db.api import get_document_version
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.DB_Management.OpenWebUI_DB import (
     load_openwebui_chat_file_rows_for_chats,
@@ -509,7 +507,7 @@ def register_non_image_reference(
     processing_hook: Callable[..., Any] | None = None,
     run_dedupe_cache: MutableMapping[tuple[str, str], int] | None = None,
     admission: NativeAdmission = ...,
-    media_inventory: OpenWebUIHydrationMediaInventory | None = None,
+    media_inventory: ImportMediaInventory | None = None,
 ) -> OpenWebUIHydrationPreviewItem:
     """Register one resolved non-image OpenWebUI attachment in Media DB."""
     admission = preflight_non_image_hydration(chacha_db, admission)
@@ -544,41 +542,6 @@ def register_non_image_reference(
         )
 
 
-def _observe_media_creation(
-    media_db: Any, media_id: int, media_uuid: str | None, initial_version_uuid: str, owner_user_id: int,
-) -> HydratedMediaCreation | None:
-    """Prove a claimed insert using the exact new version and its personal Media row."""
-    try:
-        initial = get_document_version(media_db, media_id, version_number=1, include_content=False)
-        if initial is None or initial["uuid"] != initial_version_uuid or initial["client_id"] != str(owner_user_id):
-            return None
-        media = media_db.get_media_by_id(media_id)
-        if (
-            media is None or not media_uuid or media["uuid"] != media_uuid
-            or media["owner_user_id"] != owner_user_id or media["visibility"] != "personal"
-            or media["client_id"] != str(owner_user_id)
-        ):
-            return None
-    except (DatabaseError, KeyError, TypeError, ValueError):
-        logger.debug("OpenWebUI hydration could not qualify the MediaDB creation")
-        return None
-    return HydratedMediaCreation(media_uuid, initial_version_uuid)
-
-
-def _has_registered_original(
-    media_db: Any, media_id: int, file_uuid: str, storage_path: str, owner_user_id: int,
-) -> bool:
-    """Verify the persisted registration independently of the insert response."""
-    try:
-        original = media_db.get_media_file(media_id, "original")
-    except DatabaseError:
-        return False
-    return (
-        original is not None and original.get("uuid") == file_uuid
-        and original.get("client_id") == str(owner_user_id) and original.get("storage_path") == storage_path
-    )
-
-
 def _register_staged_original(
     chacha_db: Any, media_db: Any, reference: OpenWebUIHydrationReference,
     resolved_file: OpenWebUIHydrationResolvedFile, *, message_id: str, staged: BinaryIO,
@@ -586,7 +549,7 @@ def _register_staged_original(
     process_supported_files: bool, processing_hook: Callable[..., Any] | None,
     run_dedupe_cache: MutableMapping[tuple[str, str], int] | None,
     admission: NativeAdmission,
-    media_inventory: OpenWebUIHydrationMediaInventory | None,
+    media_inventory: ImportMediaInventory | None,
 ) -> OpenWebUIHydrationPreviewItem:
     """Register the captured original or reuse an existing owned file."""
     source_key = _source_key_for_digest(reference, checksum)
@@ -656,8 +619,8 @@ def _register_staged_original(
     media_uuid = None
     try:
         if media_id is None:
-            if media_inventory is not None and len(media_inventory.created) < MAX_OBSERVED_MEDIA:
-                initial_version_uuid = str(uuid4())
+            if media_inventory is not None:
+                initial_version_uuid = media_inventory.next_initial_version_uuid()
             media_id, media_uuid, _ = media_db.add_media_with_keywords(
                 url=media_url,
                 title=filename,
@@ -695,14 +658,9 @@ def _register_staged_original(
         )
     media_id = int(media_id)
     if media_inventory is not None:
-        if initial_version_uuid is not None:
-            creation = _observe_media_creation(
-                media_db, media_id, media_uuid, initial_version_uuid, owner_user_id,
-            )
-        if creation is None:
-            media_inventory.unqualified = True
-        else:
-            media_inventory.created.append(creation)
+        creation = media_inventory.record_creation(
+            media_db, media_id, media_uuid, initial_version_uuid, owner_user_id,
+        )
 
     storage_path = None
     media_file_id = None
@@ -737,7 +695,10 @@ def _register_staged_original(
                 )
             )
             if creation is not None and media_inventory is not None:
-                if _has_registered_original(media_db, media_id, media_file_id, storage_path, owner_user_id):
+                if has_registered_media_file(
+                    media_db, media_id, file_type="original", file_uuid=media_file_id,
+                    storage_path=storage_path, owner_user_id=owner_user_id,
+                ):
                     creation.original_file_uuid = media_file_id
                 else:
                     media_inventory.unqualified = True

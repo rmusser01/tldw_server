@@ -38,6 +38,10 @@ from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import (
     capture_owner_chat_write_admission,
     resolve_chat_copy_authority,
 )
+from tldw_Server_API.app.core.Chatbooks.import_media_inventory import (
+    CHATBOOK_ARCHIVE_MEDIA_INVENTORY_KEY,
+    OPENWEBUI_MEDIA_INVENTORY_KEY,
+)
 from tldw_Server_API.app.core.Chatbooks.managed_import_uploads import (
     MANAGED_UPLOAD_KEY,
     RETIRED_UPLOAD_ROOT_KEY,
@@ -49,7 +53,6 @@ from tldw_Server_API.app.core.Chatbooks.openwebui_hydration_jobs import (
     OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE,
     get_openwebui_hydration_job,
 )
-from tldw_Server_API.app.core.Chatbooks.openwebui_media_inventory import OPENWEBUI_MEDIA_INVENTORY_KEY
 from tldw_Server_API.app.core.DB_Management.chacha.native_import_residuals import discard_unaccepted_import_upload
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, ensure_traceparent, get_ps_logger
@@ -211,6 +214,7 @@ def _import_job_response(job: ImportJob) -> ImportJobResponse:
             "claim_lease_id",
             "hydration_parameters",
             "import_parameters",
+            CHATBOOK_ARCHIVE_MEDIA_INVENTORY_KEY,
             MANAGED_UPLOAD_KEY,
             OPENWEBUI_MEDIA_INVENTORY_KEY,
             RETIRED_UPLOAD_ROOT_KEY,

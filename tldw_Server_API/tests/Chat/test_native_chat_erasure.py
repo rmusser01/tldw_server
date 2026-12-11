@@ -191,6 +191,7 @@ async def _accept_managed_import(db, owner, *, cancel=False, source_format="open
     data = {"async_mode": "true", "source_format": source_format}
     if source_format == "chatbook":
         data["import_media"] = "false"
+        data["import_embeddings"] = "false"
         file = ("uploaded.chatbook", _make_chatbook_bytes(), "application/zip")
     elif source_format == "openwebui_db":
         data["selected_openwebui_user_id"] = "source-user"

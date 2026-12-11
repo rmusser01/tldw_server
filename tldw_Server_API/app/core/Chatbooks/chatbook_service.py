@@ -62,6 +62,7 @@ from ..DB_Management.chacha.native_import_residuals import (
     cleanup_stale_import_uploads,
     consume_import_upload_reservation,
 )
+from ..DB_Management.chacha.operation_scope import chacha_operation
 from ..DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from ..DB_Management.db_path_utils import DatabasePaths
 from ..Notes.organization_capture import active_coordinator, capture_note_upsert, stable_note_id
@@ -127,6 +128,7 @@ from .import_adapters.openwebui_db import (
     extract_openwebui_db_user,
     preview_openwebui_db as build_openwebui_db_preview,
 )
+from .import_media_inventory import ImportedMediaCreation, ImportMediaInventory
 from .managed_import_uploads import (
     MANAGED_IMPORT_PREFIX,
     MANAGED_UPLOAD_KEY,
@@ -154,7 +156,6 @@ from .openwebui_hydration import (
     resolve_openwebui_file_path,
     validate_openwebui_data_root,
 )
-from .openwebui_media_inventory import OpenWebUIHydrationMediaInventory
 from .quota_manager import QuotaManager, count_import_quota_rows
 
 _CHATBOOK_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
@@ -1575,6 +1576,8 @@ class ChatbookService:
         media_id: int,
         stored_artifacts: list[dict[str, Any]],
         status: ImportJob,
+        media_inventory: ImportMediaInventory | None = None,
+        creation: ImportedMediaCreation | None = None,
     ) -> tuple[int, int]:
         """Restore bundled media artifact bytes and count pointer-only metadata."""
         restored = 0
@@ -1606,20 +1609,28 @@ class ChatbookService:
                 status.warnings.append("Stored media artifact skipped: could not resolve account-owned destination.")
                 continue
             dest_path, storage_path = destination
+            file_type = str(artifact.get("file_type") or "artifact")
             try:
                 dest_path.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, dest_path)
-                insert_media_file(
+                file_uuid = insert_media_file(
                     media_id=int(media_id),
-                    file_type=str(artifact.get("file_type") or "artifact"),
+                    file_type=file_type,
                     storage_path=storage_path,
                     original_filename=artifact.get("original_filename"),
                     file_size=int(artifact.get("file_size") or source.stat().st_size),
                     mime_type=artifact.get("mime_type"),
                     checksum=artifact.get("checksum"),
                 )
+                if media_inventory is not None:
+                    media_inventory.record_artifact(
+                        creation, media_db, media_id, file_type=file_type, file_uuid=file_uuid,
+                        storage_path=storage_path, owner_user_id=self.user_id_int,
+                    )
                 restored += 1
             except Exception as exc:
+                if media_inventory is not None:
+                    media_inventory.unqualified = True
                 pointer_only += 1
                 status.warnings.append(f"Stored media artifact restore failed: {str(exc)}")
         return restored, pointer_only
@@ -3405,6 +3416,7 @@ class ChatbookService:
         import_embeddings: bool,
         *,
         admission: NativeAdmission = ...,
+        media_inventory: ImportMediaInventory | None = None,
     ) -> tuple[bool, str, dict[str, Any] | None]:
         """
         Synchronously import a chatbook.
@@ -3610,8 +3622,15 @@ class ChatbookService:
                 *args: Any,
                 **kwargs: Any,
             ) -> None:
+                if media_inventory is not None and content_type in (ContentType.MEDIA, ContentType.EMBEDDING):
+                    with chacha_operation(independent=True):
+                        self.db.require_idle_chat_write_connection()
+                        self._require_import_admission(admission)
                 before_successful = import_status.successful_items
-                import_fn(*args, **kwargs)
+                # The queued archive may use the same configured pool for ChaCha and MediaDB.
+                scope = chacha_operation(independent=True) if media_inventory is not None else contextlib.nullcontext()
+                with scope:
+                    import_fn(*args, **kwargs)
                 imported_count = import_status.successful_items - before_successful
                 if imported_count > 0:
                     imported_items[content_type.value] = imported_count
@@ -3676,6 +3695,7 @@ class ChatbookService:
                     import_status,
                     manifest_path_index=manifest_path_index,
                     media_id_map=media_id_map,
+                    media_inventory=media_inventory,
                 )
 
             # Import evaluations after prompts/media because archived definitions can reference both.
@@ -3700,6 +3720,7 @@ class ChatbookService:
                     import_status,
                     manifest_path_index=manifest_path_index,
                     media_id_map=media_id_map,
+                    media_inventory=media_inventory,
                 )
 
             # Import conversations
@@ -3783,13 +3804,16 @@ class ChatbookService:
 
             # Note: We do NOT delete the original import file - the caller owns it
 
-            return _build_import_result(
+            result = _build_import_result(
                 import_status,
                 imported_items,
                 inventory_summary,
                 skipped_non_restorable,
                 account_restore_payload,
             )
+            if media_inventory is not None:
+                media_inventory.finished = True
+            return result
 
         except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Error importing chatbook: {e}")
@@ -4292,7 +4316,7 @@ class ChatbookService:
         process_supported_files: bool = False,
         job_id: str | None = None,
         admission: NativeAdmission = ...,
-        media_inventory: OpenWebUIHydrationMediaInventory | None = None,
+        media_inventory: ImportMediaInventory | None = None,
     ) -> dict[str, Any]:
         """Hydrate OpenWebUI attachments into tldw message images and Media DB records."""
         if admission is Ellipsis:
@@ -8157,6 +8181,7 @@ class ChatbookService:
         status: ImportJob,
         manifest_path_index: ManifestImportPathIndex | None = None,
         media_id_map: dict[str, int | None] | None = None,
+        media_inventory: ImportMediaInventory | None = None,
     ) -> None:
         """Import Media DB rows, transcripts, chunks, and bundled stored artifacts."""
         media_db = self._get_media_db()
@@ -8186,6 +8211,7 @@ class ChatbookService:
                 status.warnings.append(f"Media file not found: {media_path}")
                 continue
 
+            media_write_attempted = False
             try:
                 with open(media_file, encoding="utf-8") as f:
                     payload = json.load(f)
@@ -8223,7 +8249,9 @@ class ChatbookService:
                     media_title = self._renamed_import_title(media_title)
 
                 chunks = self._media_chunks_for_restore(payload)
-                new_media_id, _media_uuid, _message = media_db.add_media_with_keywords(
+                initial_version_uuid = media_inventory.next_initial_version_uuid() if media_inventory else None
+                media_write_attempted = True
+                new_media_id, media_uuid, _message = media_db.add_media_with_keywords(
                     url=payload.get("url"),
                     title=media_title,
                     media_type=payload.get("type") or payload.get("media_type") or "unknown",
@@ -8249,10 +8277,18 @@ class ChatbookService:
                     overwrite=False,
                     chunks=chunks,
                     owner_user_id=self.user_id_int,
+                    **({"initial_version_uuid": initial_version_uuid} if initial_version_uuid else {}),
                 )
                 if not new_media_id:
+                    if media_inventory is not None:
+                        media_inventory.unqualified = True
                     status.failed_items += 1
                     continue
+                creation = None
+                if media_inventory is not None:
+                    creation = media_inventory.record_creation(
+                        media_db, int(new_media_id), media_uuid, initial_version_uuid, self.user_id_int,
+                    )
                 self._restore_media_transcripts(
                     media_db=media_db,
                     media_id=int(new_media_id),
@@ -8265,6 +8301,8 @@ class ChatbookService:
                     media_id=int(new_media_id),
                     stored_artifacts=[item for item in payload.get("stored_artifacts") or [] if isinstance(item, dict)],
                     status=status,
+                    media_inventory=media_inventory,
+                    creation=creation,
                 )
                 if pointer_only:
                     status.warnings.append(
@@ -8278,6 +8316,8 @@ class ChatbookService:
                     self._record_imported_media_ids(media_id_map, media_id_text, payload.get("uuid"), int(new_media_id))
                 status.successful_items += 1
             except Exception as exc:
+                if media_inventory is not None and media_write_attempted:
+                    media_inventory.unqualified = True
                 status.failed_items += 1
                 status.warnings.append(f"Error importing media {media_id_text}: {str(exc)}")
 
@@ -8330,6 +8370,7 @@ class ChatbookService:
         status: ImportJob,
         manifest_path_index: ManifestImportPathIndex | None = None,
         media_id_map: dict[str, int | None] | None = None,
+        media_inventory: ImportMediaInventory | None = None,
     ) -> None:
         """Import Chroma collection embeddings and media vector blobs."""
         if manifest_path_index is None:
@@ -8388,6 +8429,8 @@ class ChatbookService:
                         status.failed_items += 1
                         status.warnings.append("Media embedding import failed: media database is unavailable.")
                         continue
+                    if media_inventory is not None:
+                        media_inventory.unqualified = True
                     self._restore_media_vector_embedding(media_db, int(target_media_id), payload)
                     status.successful_items += 1
                     continue
@@ -8432,6 +8475,8 @@ class ChatbookService:
                 filtered_indexes = [
                     index for index, item_id in enumerate(ids) if item_id in importable_ids
                 ]
+                if media_inventory is not None:
+                    media_inventory.unqualified = True
                 chroma.store_in_chroma(
                     collection_name,
                     [texts[index] for index in filtered_indexes],
@@ -9458,11 +9503,13 @@ class ChatbookService:
                     result = self.db.execute_query(
                         "SELECT id FROM world_books WHERE name = ? AND client_id = ?",
                         (new_name, self.db.client_id),
+                        read_only=True,
                     )
                 else:
                     result = self.db.execute_query(
                         "SELECT id FROM world_books WHERE name = ?",
                         (new_name,),
+                        read_only=True,
                     )
                 rows = self._fetch_results(result) if result is not None else []
                 if not rows:
@@ -9471,7 +9518,8 @@ class ChatbookService:
                 # Check in dictionaries table
                 result = self.db.execute_query(
                     "SELECT id FROM chat_dictionaries WHERE name = ?",
-                    (new_name,)
+                    (new_name,),
+                    read_only=True,
                 )
                 rows = self._fetch_results(result) if result is not None else []
                 if not rows:

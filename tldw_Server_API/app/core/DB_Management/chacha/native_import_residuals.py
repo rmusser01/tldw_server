@@ -8,6 +8,11 @@ from typing import TYPE_CHECKING, Any
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject, execution_json
+from tldw_Server_API.app.core.Chatbooks.import_media_inventory import (
+    CHATBOOK_ARCHIVE_MEDIA_INVENTORY_KEY,
+    OPENWEBUI_MEDIA_INVENTORY_KEY,
+    proves_local_media_import,
+)
 from tldw_Server_API.app.core.Chatbooks.managed_import_uploads import (
     MANAGED_IMPORT_PREFIX,
     MANAGED_UPLOAD_KEY,
@@ -17,7 +22,6 @@ from tldw_Server_API.app.core.Chatbooks.managed_import_uploads import (
     ManagedImportUpload,
     managed_import_directory,
 )
-from tldw_Server_API.app.core.Chatbooks.openwebui_media_inventory import proves_local_hydration
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 
 from .native_ownership_types import NativeAdmission, decode_native_admission, encode_native_admission
@@ -232,6 +236,8 @@ def _require_local_copy_scope(
     unstarted = row["started_at"] is None and (
         status == "pending" or (managed and status in ("cancelled", "failed") and "claim_lease_id" not in metadata)
     )
+    inventory_key = None
+    archive_media_disabled = False
     if kind == "import":
         parameters = metadata.get("import_parameters")
         if not isinstance(parameters, dict) or parameters.get("source_format") not in (
@@ -241,18 +247,25 @@ def _require_local_copy_scope(
         source = row["chatbook_path"]
         if parameters.get("file_token") != source:
             raise ValueError(_UNQUALIFIED)
-        if not unstarted and parameters["source_format"] == "chatbook" and parameters.get("import_media") is not False:
-            raise ValueError(_EXTERNAL_UNQUALIFIED)
+        if parameters["source_format"] == "chatbook":
+            archive_media_disabled = (
+                parameters.get("import_media") is False and parameters.get("import_embeddings") is False
+            )
+            if not archive_media_disabled or CHATBOOK_ARCHIVE_MEDIA_INVENTORY_KEY in metadata:
+                inventory_key = CHATBOOK_ARCHIVE_MEDIA_INVENTORY_KEY
     elif kind == "openwebui_attachment_hydration":
-        local_completion = (
-            status == "completed" and row["started_at"] is not None
-            and metadata.get("acceptance_kind") == kind
-            and proves_local_hydration(metadata, job_id=row["job_id"], admission=admission)
-        )
-        if not unstarted and not local_completion:
-            raise ValueError(_EXTERNAL_UNQUALIFIED)
+        inventory_key = OPENWEBUI_MEDIA_INVENTORY_KEY
     elif kind is not None or status not in _TERMINAL_STATES:
         raise ValueError(_UNQUALIFIED)
+    if inventory_key is not None and not unstarted:
+        completed = status == "completed" and row["started_at"] is not None and metadata.get("acceptance_kind") == kind
+        if (
+            (not archive_media_disabled and not completed)
+            or not proves_local_media_import(
+                metadata, inventory_key=inventory_key, job_id=row["job_id"], admission=admission,
+            )
+        ):
+            raise ValueError(_EXTERNAL_UNQUALIFIED)
 
 
 def _terminals(subject: FrozenChatSubject, directory: ManagedImportDirectory | None) -> tuple[str, str]:

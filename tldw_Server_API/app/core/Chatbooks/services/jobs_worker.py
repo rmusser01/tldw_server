@@ -57,6 +57,11 @@ from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
 )
 from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService, record_failed_import_result
 from tldw_Server_API.app.core.Chatbooks.exceptions import ChatbookException
+from tldw_Server_API.app.core.Chatbooks.import_media_inventory import (
+    CHATBOOK_ARCHIVE_MEDIA_INVENTORY_KEY,
+    OPENWEBUI_MEDIA_INVENTORY_KEY,
+    ImportMediaInventory,
+)
 from tldw_Server_API.app.core.Chatbooks.managed_import_uploads import (
     MANAGED_IMPORT_PREFIX,
     MANAGED_UPLOAD_KEY,
@@ -65,10 +70,6 @@ from tldw_Server_API.app.core.Chatbooks.managed_import_uploads import (
 )
 from tldw_Server_API.app.core.Chatbooks.openwebui_hydration_jobs import (
     OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE,
-)
-from tldw_Server_API.app.core.Chatbooks.openwebui_media_inventory import (
-    OPENWEBUI_MEDIA_INVENTORY_KEY,
-    OpenWebUIHydrationMediaInventory,
 )
 from tldw_Server_API.app.core.DB_Management.chacha.chat_copy_authority import ChatCopyAuthority
 from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import NativeAdmission
@@ -230,7 +231,7 @@ async def _handle_openwebui_attachment_hydration(
     job: dict[str, Any],
     *,
     admission: NativeAdmission,
-    media_inventory: OpenWebUIHydrationMediaInventory,
+    media_inventory: ImportMediaInventory,
 ) -> dict[str, Any]:
     """Run one OpenWebUI attachment hydration job."""
     openwebui_data_root = str(parameters.get("openwebui_data_root") or "").strip()
@@ -442,6 +443,7 @@ async def _handle_import(
     authority: ChatCopyAuthority,
     *,
     staged_upload: object = None,
+    media_inventory: ImportMediaInventory | None = None,
 ) -> tuple[str, bool, str, Any]:
     """Run the accepted import with its stored options and source."""
     source_format = str(parameters.get("source_format") or "chatbook").strip().lower()
@@ -505,6 +507,7 @@ async def _handle_import(
             _payload_bool_or_default(parameters, "import_media", True),
             _payload_bool_or_default(parameters, "import_embeddings", True),
             admission=admission,
+            **({"media_inventory": media_inventory} if media_inventory is not None else {}),
         )
         ok, message, result = await service.finalize_account_restore(ok, message, result)
     else:
@@ -617,20 +620,23 @@ async def _handle_accepted_job(
         if not claimed:
             raise WorkerLeaseLost("Another worker or cancellation settled this import claim")
 
+        media_inventory = ImportMediaInventory()
         if kind == OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE:
-            media_inventory = OpenWebUIHydrationMediaInventory()
+            inventory_key = OPENWEBUI_MEDIA_INVENTORY_KEY
             result = await _handle_openwebui_attachment_hydration(
                 service, parameters, job, admission=authority.admission,
                 media_inventory=media_inventory,
             )
-            if media_inventory.finished:
-                accepted.metadata[OPENWEBUI_MEDIA_INVENTORY_KEY] = media_inventory.to_metadata(
-                    job_id=accepted.job_id, admission=authority.admission, lease_id=lease_id,
-                )
             ok, message = True, None
         else:
+            inventory_key = CHATBOOK_ARCHIVE_MEDIA_INVENTORY_KEY
             source_format, ok, message, result = await _handle_import(
                 service, parameters, authority, staged_upload=accepted.metadata.get(MANAGED_UPLOAD_KEY),
+                media_inventory=media_inventory,
+            )
+        if media_inventory.finished:
+            accepted.metadata[inventory_key] = media_inventory.to_metadata(
+                job_id=accepted.job_id, admission=authority.admission, lease_id=lease_id,
             )
 
         cleanup = True
