@@ -1156,16 +1156,14 @@ def _build_summary(row, *, additive: bool = False) -> dict[str, Any]:
 
 
 def _parse_sort(sort: str | None) -> tuple[str, str]:
-    if not sort:
+    parts = (sort or "").split()
+    if not parts:
         return "created_at", "DESC"
-    parts = sort.strip().split()
     col = parts[0]
-    direction = parts[1] if len(parts) > 1 else "DESC"
-    if col not in {"created_at", "last_modified", "title"}:
+    direction = parts[1].upper() if len(parts) > 1 else "DESC"
+    if len(parts) > 2 or col not in {"created_at", "last_modified", "title"} or direction not in {"ASC", "DESC"}:
         raise HTTPException(status_code=400, detail="invalid_sort")
-    if direction.upper() not in {"ASC", "DESC"}:
-        raise HTTPException(status_code=400, detail="invalid_sort")
-    return col, direction.upper()
+    return col, direction
 
 
 def _resolve_provider(request_provider: str | None) -> str:
