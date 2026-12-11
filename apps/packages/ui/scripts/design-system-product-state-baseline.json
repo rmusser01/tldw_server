@@ -110,39 +110,6 @@
     "migrationQueue": "shared-product-state"
   },
   {
-    "id": "antd-product-state-import:src/components/Option/Setup/AudioInstallerPanel.tsx:Alert#antd-alert-audioinstallerpanel-type-info-line-277-5484oq",
-    "path": "src/components/Option/Setup/AudioInstallerPanel.tsx",
-    "rule": "antd-product-state-import",
-    "subject": "Alert",
-    "state": "allowed_legacy_exception",
-    "owner": "design-system",
-    "reason": "Existing AntD Alert product-state UI in src/components/Option/Setup/AudioInstallerPanel.tsx before the stable duplicate-id guard.",
-    "replacement": "tldw design-system state primitive",
-    "migrationQueue": "shared-product-state"
-  },
-  {
-    "id": "antd-product-state-import:src/components/Option/Setup/AudioInstallerPanel.tsx:Alert#antd-alert-audioinstallerpanel-type-info-line-82-1ow7gw0",
-    "path": "src/components/Option/Setup/AudioInstallerPanel.tsx",
-    "rule": "antd-product-state-import",
-    "subject": "Alert",
-    "state": "allowed_legacy_exception",
-    "owner": "design-system",
-    "reason": "Existing AntD Alert product-state UI in src/components/Option/Setup/AudioInstallerPanel.tsx before the stable duplicate-id guard.",
-    "replacement": "tldw design-system state primitive",
-    "migrationQueue": "shared-product-state"
-  },
-  {
-    "id": "antd-product-state-import:src/components/Option/Setup/AudioInstallerPanel.tsx:Alert#antd-alert-audioinstallerpanel-type-warning-line-243-m3zl71",
-    "path": "src/components/Option/Setup/AudioInstallerPanel.tsx",
-    "rule": "antd-product-state-import",
-    "subject": "Alert",
-    "state": "allowed_legacy_exception",
-    "owner": "design-system",
-    "reason": "Existing AntD Alert product-state UI in src/components/Option/Setup/AudioInstallerPanel.tsx before the stable duplicate-id guard.",
-    "replacement": "tldw design-system state primitive",
-    "migrationQueue": "shared-product-state"
-  },
-  {
     "id": "antd-product-state-import:src/components/Option/Setup/AudioInstallerPanel.tsx:Alert#antd-alert-audioinstallerpanel-type-warning-line-65-1fybpu3",
     "path": "src/components/Option/Setup/AudioInstallerPanel.tsx",
     "rule": "antd-product-state-import",
