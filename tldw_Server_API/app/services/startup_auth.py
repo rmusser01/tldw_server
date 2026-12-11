@@ -15,6 +15,7 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+    from tldw_Server_API.app.core.Utils.app_services import AppServices
 
 _STARTUP_GUARD_EXCEPTIONS = (
     AttributeError,
@@ -44,10 +45,16 @@ async def _get_startup_db_pool() -> DatabasePool:
     """Acquire the current AuthNZ pool or abort startup with a sanitized error."""
     try:
         from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+        from tldw_Server_API.app.core.Utils.app_services import app_services
+        from tldw_Server_API.app.services.startup_rollback import on_startup_failure
 
+        services = app_services()
+        previous = services.db_pool
         db_pool = await get_db_pool()
         if db_pool is None:
             raise AuthStartupError("AUTHNZ_DB_POOL_STARTUP_RETURNED_NONE")
+        if db_pool is not previous:
+            on_startup_failure(_release_startup_pool, services, db_pool)
         return db_pool
     except AuthStartupError:
         raise
@@ -56,6 +63,18 @@ async def _get_startup_db_pool() -> DatabasePool:
             "App Startup: Failed to initialize database pool"
         )
         raise AuthStartupError("AUTHNZ_DB_POOL_STARTUP_FAILED") from None
+
+
+async def _release_startup_pool(services: AppServices, pool: DatabasePool) -> None:
+    """Close this startup's pool under the same lock used for replacement."""
+    from tldw_Server_API.app.core.AuthNZ.database import _db_pool_lifecycle
+
+    async with _db_pool_lifecycle():
+        if services.db_pool is pool:
+            try:
+                await pool.close()
+            finally:
+                services.db_pool = None
 
 
 async def init_auth_services() -> object:
@@ -79,6 +98,11 @@ async def init_auth_services() -> object:
 
     await _ensure_pg_extras(db_pool)
 
+    from tldw_Server_API.app.core.Utils.app_services import app_services
+    from tldw_Server_API.app.services.startup_rollback import on_startup_failure
+
+    services = app_services()
+    before_seed = services.db_pool
     try:
         from tldw_Server_API.app.core.AuthNZ.initialize import ensure_single_user_rbac_seed_if_needed
 
@@ -88,6 +112,11 @@ async def init_auth_services() -> object:
         logger.bind(exception_type=type(exc).__name__).debug(
             "App Startup: RBAC single-user seed ensure skipped"
         )
+    finally:
+        # The seed helper may reset/reopen the pool even before it returns.
+        replacement = services.db_pool
+        if replacement is not None and replacement is not before_seed:
+            on_startup_failure(_release_startup_pool, services, replacement)
 
     # Seeding may replace the registered pool; keep refresh and teardown on its owner.
     db_pool = await _get_startup_db_pool()
@@ -95,7 +124,9 @@ async def init_auth_services() -> object:
     override_store = await refresh_provider_override_snapshot(db_pool)
     if override_store is not None:
         try:
-            override_store.start_llm_provider_override_refresh_service()
+            refresh_task = override_store.start_llm_provider_override_refresh_service()
+            if refresh_task is not None:
+                on_startup_failure(override_store.stop_llm_provider_override_refresh_service, refresh_task)
         except _IMPORT_EXCEPTIONS:
             logger.warning("App Startup: LLM provider override refresh service unavailable")
 

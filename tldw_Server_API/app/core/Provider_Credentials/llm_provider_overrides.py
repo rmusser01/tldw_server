@@ -557,8 +557,8 @@ async def shutdown_llm_provider_override_recovery() -> None:
         raise drain_failures[0]
 
 
-def start_llm_provider_override_refresh_service() -> None:
-    """Start the process-local periodic refresh loop once."""
+def start_llm_provider_override_refresh_service() -> asyncio.Task[None] | None:
+    """Return the newly started periodic refresh task to its first owner."""
     global _OVERRIDE_REFRESH_SERVICE_TASK
 
     try:
@@ -623,6 +623,19 @@ def start_llm_provider_override_refresh_service() -> None:
             cancel_task = True
     if cancel_task:
         _cancel_task_on_owning_loop(task)
+        return None
+    return task
+
+
+async def stop_llm_provider_override_refresh_service(task: asyncio.Task[None]) -> None:
+    """Release this startup's periodic task independently of other override recovery."""
+    global _OVERRIDE_REFRESH_SERVICE_TASK
+
+    with _OVERRIDE_LOCK:
+        if _OVERRIDE_REFRESH_SERVICE_TASK is task:
+            _OVERRIDE_REFRESH_SERVICE_TASK = None
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
 
 
 @contextlib.asynccontextmanager

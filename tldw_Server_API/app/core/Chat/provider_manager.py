@@ -361,6 +361,16 @@ def get_provider_manager() -> Optional[ProviderManager]:
     """Get the global provider manager instance."""
     return _provider_manager
 
+
+async def release_provider_manager(manager: ProviderManager, previous: Optional[ProviderManager]) -> None:
+    """Roll back one startup replacement without displacing a later owner."""
+    global _provider_manager
+    with _provider_manager_init_lock:
+        if _provider_manager is manager:
+            _provider_manager = previous
+    await manager.stop_health_checks()
+
+
 def initialize_provider_manager(providers: list[str], primary_provider: Optional[str] = None):
     """
     Initialize the global provider manager.
