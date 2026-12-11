@@ -43,7 +43,10 @@ def resolve_sources(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 scoped_retrieval_plan = replace(
                     state.retrieval_plan,
                     sources=tuple(state.retrieval_sources),
-                    index_namespace=None,
+                    # A/B collections are selected by the trusted runner for this owner.
+                    index_namespace=state.retrieval_plan.index_namespace
+                    if callable(rcfg.runtime.evaluation_query_embedder)
+                    else None,
                 )
                 state.retrieval_plan = replace(
                     scoped_retrieval_plan,

@@ -503,7 +503,8 @@ def test_extract_contexts_accepts_string_and_mapping_inputs() -> None:
     ) == [{"source": "kb", "text": "Paris is the capital of France."}]
 
 
-def test_live_retrieval_request_preserves_frozen_corpus_scope_constraints() -> None:
+@pytest.mark.parametrize(("alpha", "expected"), [(0.0, 0.0), (0.5, 0.5), (1.0, 1.0), (None, 0.7)])
+def test_live_retrieval_request_preserves_frozen_corpus_scope_constraints(alpha, expected, monkeypatch) -> None:
     class _BaselineRecord:
         recipe_id = "rag_retrieval_tuning"
         recommendation_slots = {"best_overall": {"candidate_run_id": "baseline"}}
@@ -521,7 +522,7 @@ def test_live_retrieval_request_preserves_frozen_corpus_scope_constraints() -> N
                         "retrieval_config": {
                             "search_mode": "hybrid",
                             "top_k": 5,
-                            "hybrid_alpha": 0.7,
+                            "hybrid_alpha": alpha,
                             "enable_reranking": False,
                         },
                     }
@@ -543,10 +544,32 @@ def test_live_retrieval_request_preserves_frozen_corpus_scope_constraints() -> N
         service=_Service(),
     )
 
+    assert request_payload["hybrid_alpha"] == expected
     assert request_payload["sources"] == ["media_db", "notes"]
     assert request_payload["include_media_ids"] == [10, 12]
     assert request_payload["include_note_ids"] == ["note-7"]
     assert request_payload["index_namespace"] == "rag-eval/user/baseline"
+
+
+    from types import SimpleNamespace
+
+    async def retrieve(*, request_payload, user_id):
+        assert request_payload["hybrid_alpha"] == expected and user_id == "41"
+        return {"documents": [{"text": "garden"}]}
+
+    execution = rag_answer_quality_execution
+    monkeypatch.setattr(execution, "run_live_retrieval_request", retrieve)
+    monkeypatch.setattr(execution, "_generate_answer_for_candidate", lambda **kwargs: "garden")
+    record = SimpleNamespace(metadata={
+        "run_config": {
+            "retrieval_baseline_ref": "baseline-run-42", "evaluation_mode": "live_end_to_end",
+            "candidates": [{"provider": "local", "model": "local"}],
+        },
+        "inline_dataset": [{"input": "garden", "reference_answer": "garden", "expected_behavior": "answer"}],
+    })
+    result = execution.execute_rag_answer_quality_recipe_run(record=record, db=None, user_id="41", service=_Service())
+    preset = {key: value for key, value in request_payload.items() if key != "query"}
+    assert result["metadata"]["recipe_report_inputs"]["retrieval_preset_hash"] == execution._hash_payload(preset)
 
 
 def test_live_retrieval_request_does_not_bypass_service_access_checks() -> None:

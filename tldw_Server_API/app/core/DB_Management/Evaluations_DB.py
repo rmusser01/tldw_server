@@ -1677,7 +1677,10 @@ class EvaluationsDatabase:
                 """,
                 (test_id, candidate["arm_id"], candidate["collection_name"], collection_hash, owner or ""),
             ).fetchone()
-            if not donor or not collection_exists(donor["collection_name"]):
+            # Older builds could persist a model's default width despite requesting a different one.
+            if not donor or (dimensions is not None and dimensions != donor["dimensions"]):
+                return None
+            if not collection_exists(donor["collection_name"]):
                 return None
             if donor["arm_id"] == arm_id:
                 conn.execute(
