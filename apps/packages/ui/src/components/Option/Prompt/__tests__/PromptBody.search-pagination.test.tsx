@@ -2192,7 +2192,7 @@ describe("PromptBody inventory search and pagination", () => {
       expect(mocks.incrementPromptUsage).toHaveBeenCalledWith("local-quick")
     })
     expect(mocks.setSelectedQuickPrompt).toHaveBeenCalledWith("Quick insert content")
-    expect(mocks.setSelectedSystemPrompt).toHaveBeenCalledWith(undefined)
+    expect(mocks.setSelectedSystemPrompt).not.toHaveBeenCalled()
     expect(mocks.navigate).toHaveBeenCalledWith("/chat")
   })
 

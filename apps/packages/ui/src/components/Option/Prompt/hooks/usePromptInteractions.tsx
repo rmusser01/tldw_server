@@ -342,8 +342,8 @@ export function usePromptInteractions(deps: UsePromptInteractionsDeps) {
         } else {
           const quickContent = resolvedUser ?? resolvedSystem
           if (!quickContent) return
+          // A message prompt only fills the draft; the chat's instructions stay.
           setSelectedQuickPrompt(quickContent)
-          setSelectedSystemPrompt(undefined)
         }
         setInsertPrompt(null)
         setInsertVariableValues({})
@@ -396,7 +396,6 @@ export function usePromptInteractions(deps: UsePromptInteractionsDeps) {
           record.id,
           () => {
             setSelectedQuickPrompt(quickContent)
-            setSelectedSystemPrompt(undefined)
             navigate("/chat")
           },
           [quickContent],
