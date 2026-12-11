@@ -7,9 +7,11 @@ labels:
 - webui
 dependencies:
 - TASK-15700
-updated_date: 2026-12-11 09:00
+updated_date: 2026-12-11 09:03
 documentation:
 - Docs/ADR/104-account-security-lock.md
+references:
+- https://github.com/rmusser01/tldw_server/pull/4568
 ---
 
 ## Description
