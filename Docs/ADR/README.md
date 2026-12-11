@@ -144,6 +144,7 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-114](114-chat-document-storage-version.md) | Proposed | Install Chatbook document storage under its own version in the ChaCha schema registry. |
 | [ADR-115](115-single-required-check.md) | Proposed | Report PR CI as one versioned required check from one orchestrator that runs the former gates as lanes; heavy E2E on dev runs nightly and for labeled PRs. |
 | [ADR-116](116-watchlists-feed-auto-pause.md) | Proposed | A Watchlists feed that cannot be reached 10 times in a row is paused with a `paused` status; only such checks count, and resuming starts it clean. |
+| [ADR-300](300-websub-push-commit.md) | Proposed | Acknowledge bounded WebSub pushes after the owner’s content, seen keys and completion time commit together. |
 | [ADR-117](117-legacy-output-retention-recovery.md) | Proposed | Retain the owner’s original output row and requested effects until legacy manual or scheduled retention cleanup finishes. |
 | [ADR-118](118-file-artifact-job-handoffs.md) | Proposed | Recover pending File Artifacts with a shared generation across Jobs, Collections publication and generated-file accounting. |
 | [ADR-119](119-audio-pack-local-asset-verification.md) | Proposed | Resolve audio pack assets under operator-approved roots and bind their digest map into new v1 manifests. |
