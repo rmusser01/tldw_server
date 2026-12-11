@@ -9,9 +9,11 @@ from dataclasses import dataclass, field, replace
 from time import monotonic_ns
 from typing import Any, Literal
 
+from tldw_Server_API.app.core.DB_Management import sync_restore_attachments
 from tldw_Server_API.app.core.DB_Management.Sync_DB import (
     PersonalContextHistoryShredReceipt,
     SyncDatabase,
+    SyncRestoreCandidateRange,
     SyncRetentionAcknowledgments,
 )
 
@@ -1531,6 +1533,50 @@ class SyncV2Store:
             dataset_id,
             client_envelope_id,
             connection=self._connection,
+        )
+
+    def restore_candidate_ranges(
+        self, dataset_id: str, versions: Mapping[SyncDomain, Sequence[int]],
+    ) -> dict[SyncDomain, SyncRestoreCandidateRange]:
+        return self.db.restore_candidate_ranges(dataset_id, versions, connection=self._connection)
+
+    def list_restore_object_heads(
+        self, dataset_id: str, versions: Mapping[SyncDomain, Sequence[int]], object_ids: set[str], *, limit: int,
+    ) -> list[SyncEnvelope]:
+        return self.db.list_restore_object_heads(
+            dataset_id, versions, object_ids, limit=limit, connection=self._connection,
+        )
+
+    def restore_object_states(
+        self, dataset_id: str, identities: Sequence[tuple[SyncDomain, str]],
+    ) -> dict[tuple[SyncDomain, str], SyncObjectState]:
+        return self.db.restore_object_states(dataset_id, identities, connection=self._connection)
+
+    def list_restore_attachment_heads(
+        self,
+        dataset_id: str,
+        adapter_versions: Sequence[int],
+        selected_object_ids: set[str],
+        selected_attachment_ids: set[str],
+    ) -> list[SyncEnvelope]:
+        """Read the latest visible attachment references in the requested selection."""
+        return sync_restore_attachments.list_restore_attachment_heads(
+            self.db, dataset_id, adapter_versions, selected_object_ids,
+            selected_attachment_ids, connection=self._connection,
+        )
+
+    def restore_attachment_statuses(
+        self,
+        dataset_id: str,
+        *,
+        dataset_owner: str,
+        blob_owner: str | None,
+        requests: Sequence[tuple[str, str, int | None]],
+    ) -> dict[tuple[str, str, int | None], str]:
+        """Resolve selected attachment availability in one batch."""
+        return sync_restore_attachments.restore_attachment_statuses(
+            self.db, dataset_id, dataset_owner=dataset_owner, blob_owner=blob_owner,
+            requests=requests, connection=self._connection,
         )
 
     def get_object_state(

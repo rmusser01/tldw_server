@@ -300,7 +300,9 @@ def build_local_inventory_index(
             domain=cast(SyncDomain, domain),
             object_id=object_id,
             adapter_version=_positive_int_value(raw.get("adapter_version"), default=1),
-            object_revision=_int_value(raw.get("object_revision") or raw.get("entity_version")),
+            object_revision=_int_value(
+                raw["object_revision"] if raw.get("object_revision") is not None else raw.get("entity_version")
+            ),
             object_hash=_string_value(raw.get("object_hash") or raw.get("payload_hash")),
             deleted=_bool_value(raw.get("deleted", False)),
         )

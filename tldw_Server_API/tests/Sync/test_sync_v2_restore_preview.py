@@ -63,11 +63,19 @@ def _stored_envelope(create: SyncEnvelopeCreate, cursor: int) -> SyncEnvelope:
     return SyncEnvelope(**fields)
 
 
-@pytest.fixture()
-def sync_service(tmp_path: Path) -> SyncV2Service:
+@pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
+def sync_service(tmp_path: Path, request: pytest.FixtureRequest) -> SyncV2Service:
+    if request.param == "postgres":
+        from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+
+        backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+        request.addfinalizer(backend.get_pool().close_all)
+        db = SyncDatabase(backend=backend)
+    else:
+        db = SyncDatabase(sqlite_path=tmp_path / "sync_v2_restore_preview.db")
     default_sync_v2_registry.cache_clear()
     service = SyncV2Service(
-        store=SyncV2Store(SyncDatabase(sqlite_path=tmp_path / "sync_v2_restore_preview.db")),
+        store=SyncV2Store(db),
         adapters=default_sync_v2_registry(),
         clock=_clock,
         id_factory=lambda prefix: f"{prefix}-generated",
@@ -2968,3 +2976,160 @@ def test_restore_preview_endpoint_blocks_requested_cross_user_dataset(
     assert response.json()["detail"]["error_code"] == "sync_resource_not_found"
     assert [dataset["dataset_id"] for dataset in broad_response.json()["datasets"]] == ["dataset-1"]
     assert "other-note" not in str(broad_response.json())
+
+
+@pytest.mark.parametrize("revision_key", ["object_revision", "entity_version"])
+def test_restore_inventory_round_trips_zero_revision(client, sync_service, revision_key):
+    _push(sync_service, _note_envelope())
+    db = sync_service.store.db
+    db.execute("UPDATE sync_object_state SET object_revision=0 WHERE dataset_id='dataset-1' AND object_id='note-1'")
+    db.execute("UPDATE sync_envelopes SET object_revision=0 WHERE dataset_id='dataset-1' AND entity_id='note-1'")
+    response = client.post("/api/v1/sync/restore/preview", json={
+        "dataset_ids": ["dataset-1"], "selected_object_ids": ["note-1"],
+        "local_inventory": [
+            {"domain": "notes.note", "object_id": "note-1", revision_key: 21, "object_hash": "wrong"},
+            {"domain": "notes.note", "object_id": "note-1", "dataset_id": "dataset-1",
+             revision_key: 0, "object_hash": "sha256:note-v1"},
+        ],
+    })
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["object_conflicts"] == []
+    assert [(a["action"], a["server_revision"], a["local_revision"]) for a in result["safe_applies"]] == [
+        ("noop", 0, 0)
+    ]
+
+
+def test_selected_restore_reads_only_selected_heads_as_history_grows(sync_service, monkeypatch, record_property):
+    _push(sync_service, _note_envelope())
+    db = sync_service.store.db
+    calls = []
+    original_execute = db.execute
+
+    def measured(sql, *args, **kwargs):
+        result = original_execute(sql, *args, **kwargs)
+        if sql.lstrip().upper().startswith(("SELECT", "WITH")):
+            transferred = 0
+            for row in result.rows:
+                for field in ("payload_json", "payload_clear_json", "payload_ciphertext"):
+                    value = row.get(field)
+                    if value is not None:
+                        transferred += len(value.encode("utf-8") if isinstance(value, str) else value)
+            calls.append(transferred)
+        return result
+
+    def preview():
+        calls.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr(db, "execute", measured)
+            result = sync_service.restore_preview(
+                user_id="user-1", dataset_ids=["dataset-1"], domains=["notes.note"],
+                selected_object_ids=["note-1"], local_inventory=[],
+            )
+        return result, (len(calls), sum(calls))
+
+    small, small_cost = preview()
+    # Half the historical rows belong to an unrelated object. The remaining revisions
+    # are superseded on the selected object and cannot affect its restore action.
+    db.execute("""
+        WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<2100)
+        INSERT INTO sync_envelopes (dataset_id,domain,entity_id,operation,client_envelope_id,
+            server_timestamp,adapter_version,status,apply_status,payload_json,payload_size_bytes)
+        SELECT 'dataset-1','notes.note',CASE WHEN n=2*(n/2) THEN 'unrelated' ELSE 'note-1' END,
+               'upsert','history-' || n,'2026-05-22T00:00:00+00:00',1,'accepted','superseded',?,1024
+        FROM seq
+    """, (json.dumps({"content": "x" * 1024}),))
+    large, large_cost = preview()
+    record_property("queries_and_transferred_payload_bytes", str((small_cost, large_cost)))
+    assert large.ordered_actions == small.ordered_actions
+    assert large.total_counts == {"notes.note": 2101}
+    assert large.datasets[0].byte_estimates == {"notes.note": 64 + 2100 * 1024}
+    assert [(r.from_cursor, r.to_cursor, r.envelope_count) for r in large.envelope_ranges] == [(1, 2101, 2101)]
+    assert large_cost == small_cost
+    assert large_cost[1] == 0
+
+
+def test_reading_additional_selected_object_states_keeps_query_count_constant(sync_service, monkeypatch):
+    object_ids = [f"note-{i}" for i in range(1, 42)]
+    _push(sync_service, *[
+        _note_envelope(object_id=object_id, client_envelope_id=f"env-{object_id}",
+                       client_sequence=i, stable_key=f"note:{object_id}")
+        for i, object_id in enumerate(object_ids, 1)
+    ])
+    db = sync_service.store.db
+    execute = db.execute
+    calls = []
+
+    def measured(sql, *args, **kwargs):
+        calls.append(sql)
+        return execute(sql, *args, **kwargs)
+
+    monkeypatch.setattr(db, "execute", measured)
+    counts = []
+    for selected in (object_ids[:1], object_ids):
+        calls.clear()
+        result = sync_service.restore_preview(
+            user_id="user-1", dataset_ids=["dataset-1"], domains=["notes.note"],
+            selected_object_ids=selected, local_inventory=[],
+        )
+        assert [a.object_id for a in result.ordered_actions] == selected
+        assert all(a.server_revision == 1 for a in result.safe_applies)
+        counts.append(len(calls))
+    assert counts[0] == counts[1]
+
+
+@pytest.mark.parametrize(
+    ("revisions", "expected_revision", "expected_action"),
+    [
+        ({"object_revision": 0, "entity_version": 1}, 0, "conflict"),
+        ({"object_revision": None, "entity_version": 1}, 1, "noop"),
+        ({}, None, "conflict"),
+    ],
+)
+def test_restore_inventory_preserves_missing_and_canonical_revision(sync_service, revisions, expected_revision, expected_action):
+    _push(sync_service, _note_envelope())
+    result = sync_service.restore_preview(
+        user_id="user-1", dataset_ids=["dataset-1"],
+        local_inventory=[{"domain": "notes.note", "object_id": "note-1",
+                          "object_hash": "sha256:note-v1", **revisions}],
+    )
+    assert result.ordered_actions[0].action == expected_action
+    items = result.object_conflicts if expected_action == "conflict" else result.safe_applies
+    assert items[0].local_revision == expected_revision
+
+
+@pytest.mark.parametrize("selected", ["attachment-2", "sha256:second-blob"])
+@pytest.mark.parametrize("metadata_only", [True, False])
+def test_attachment_only_preview_selects_by_id_or_hash(client, sync_service, selected, metadata_only):
+    first = _attachment_ref_envelope()
+    second = _attachment_ref_envelope(
+        object_id="attachment-2", client_envelope_id="env-attachment-2", client_sequence=31,
+        stable_key="attachment:attachment-2", payload_hash="sha256:second-blob",
+        payload={**first.payload, "attachment_id": "attachment-2", "payload_hash": "sha256:second-blob"},
+    )
+    # V1 references predate writable v2 attachment bindings. Restore reads their persisted history.
+    sync_service.store.insert_envelope(first)
+    sync_service.store.insert_envelope(second)
+    response = client.post("/api/v1/sync/restore/preview", json={
+        "dataset_ids": ["dataset-1"], "domains": ["attachment.ref"],
+        "selected_attachment_ids": [selected], "metadata_only": metadata_only,
+    })
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["total_counts"] == {"attachment.ref": 2}
+    assert [ref["attachment_id"] for ref in data["attachment_refs"]] == ["attachment-2"]
+    assert [ref["attachment_id"] for ref in data["missing_blobs"]] == ([] if metadata_only else ["attachment-2"])
+    assert [(ref["attachment_id"], ref["required_for_restore"]) for ref in data["blob_details"]] == [
+        ("attachment-2", not metadata_only)
+    ]
+
+
+def test_unmatched_object_ids_do_not_widen_or_break_a_selection(sync_service):
+    _push(sync_service, _note_envelope())
+    unusable = ["other\0id", "other\ud800id"]
+    for ids, expected in [(unusable, []), ([*unusable, "note-1"], ["note-1"])]:
+        result = sync_service.restore_preview(
+            user_id="user-1", dataset_ids=["dataset-1"], domains=["notes.note"],
+            selected_object_ids=ids, local_inventory=[],
+        )
+        assert [action.object_id for action in result.ordered_actions] == expected
