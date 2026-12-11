@@ -5131,6 +5131,36 @@ class JobManager:
         finally:
             conn.close()
 
+    def get_keyed_job_activity(
+        self, *, domain: str, job_type: str, owner_user_id: str, idempotency_key: str,
+    ) -> tuple[bool, datetime | str | None]:
+        """Return nonterminal presence and latest creation across queues and archive storage.
+
+        Legacy producers can reuse a key in several queues after reconfiguration.
+        This summary neither selects a replay target nor decodes its payload.
+        """
+        query = """
+            SELECT MAX(created_at) AS latest,
+                   MAX(CASE WHEN status IN ('completed', 'failed', 'cancelled', 'quarantined')
+                            THEN 0 ELSE 1 END) AS active
+            FROM (
+                SELECT status, created_at FROM jobs
+                WHERE domain=? AND job_type=? AND owner_user_id=? AND idempotency_key=?
+                UNION ALL
+                SELECT status, created_at FROM jobs_archive
+                WHERE domain=? AND job_type=? AND owner_user_id=? AND idempotency_key=?
+            ) AS history
+        """
+        params = (domain, job_type, owner_user_id, idempotency_key) * 2
+        with contextlib.closing(self._connect()) as conn:
+            if self.backend == "postgres":
+                with self._pg_cursor(conn) as cur:
+                    cur.execute(query.replace("?", "%s"), params)
+                    row = cur.fetchone()
+            else:
+                row = conn.execute(query, params).fetchone()
+        return bool(row["active"]), row["latest"]
+
     def get_job_or_archived_by_idempotency_key(
         self,
         *,

@@ -14,6 +14,12 @@ from tldw_Server_API.app.core.DB_Management.Ingestion_Sources_DB import (
     postgres_source_schema_is_ready,
     update_ingestion_source_record,
 )
+from tldw_Server_API.app.core.DB_Management.Ingestion_Sources_DB import (
+    get_schedule_occurrence as _get_schedule_occurrence,
+)
+from tldw_Server_API.app.core.DB_Management.Ingestion_Sources_DB import (
+    reserve_schedule_occurrence as _reserve_schedule_occurrence,
+)
 from tldw_Server_API.app.core.exceptions import (
     IngestionSourceSchemaError,
     IngestionSourceValidationError,
@@ -103,6 +109,8 @@ def _with_service_connection(function):
 
 
 source_belongs_to_user = _with_service_connection(ingestion_source_belongs_to_user)
+get_schedule_occurrence = _with_service_connection(_get_schedule_occurrence)
+reserve_schedule_occurrence = _with_service_connection(_reserve_schedule_occurrence)
 
 
 def _utc_now_text() -> str:

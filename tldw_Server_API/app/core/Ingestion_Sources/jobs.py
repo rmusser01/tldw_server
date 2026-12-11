@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from loguru import logger
@@ -14,6 +16,7 @@ from tldw_Server_API.app.core.Ingestion_Sources.service import (
     update_source_snapshot,
 )
 from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.Jobs.operations.contracts import CreateJobCommand, IdempotentOperationCommand
 
 DOMAIN = "ingestion_sources"
 JOB_TYPE_SYNC = "sync"
@@ -56,6 +59,24 @@ def enqueue_ingestion_source_job(
             idempotency_key=idempotency_key,
             max_retries=0,
         )
+
+
+def schedule_command(
+    *, source_id: int, user_id: int, due_at: int, queue: str, dispatch_until: int,
+) -> IdempotentOperationCommand:
+    """Give a source slot one owner-scoped Jobs admission across live and archived storage."""
+    scope = f"ingestion_source_schedule:{source_id}"
+    identity = hashlib.sha256(f"{scope}:{due_at}".encode("ascii")).hexdigest()
+    return IdempotentOperationCommand(
+        job=CreateJobCommand(
+            domain=DOMAIN, queue=queue, job_type="scheduled_sync", owner_user_id=str(user_id),
+            payload={"source_id": source_id, "user_id": str(user_id)}, batch_group=scope, priority=5, max_retries=0,
+        ),
+        key_digest=identity, request_fingerprint=identity, operation_scope=scope,
+        # Jobs requires 30 remaining days for new admission. After dispatch_until,
+        # even a paused old scanner can only replay an already admitted receipt.
+        receipt_expires_at=datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=dispatch_until, days=30),
+    )
 
 
 async def dispatch_archive_upload(pool, *, user_id: int, source_id: int, snapshot_id: int) -> dict[str, Any]:
