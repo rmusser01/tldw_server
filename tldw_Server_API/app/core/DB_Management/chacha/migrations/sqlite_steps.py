@@ -2545,14 +2545,19 @@ def _migrate_from_v90_to_v91_sqlite(ctx, conn: sqlite3.Connection) -> None:
     )
 
 
+def install_note_and_conversation_pins(conn: sqlite3.Connection) -> None:
+    """Add the two nullable, server-local pin timestamps."""
+    conn.execute("ALTER TABLE notes ADD COLUMN pinned_at DATETIME")
+    conn.execute("ALTER TABLE conversations ADD COLUMN pinned_at DATETIME")
+
+
 def _migrate_from_v91_to_v92_sqlite(ctx, conn: sqlite3.Connection) -> None:
     """Add server-side pins to notes and conversations (NL-10, decisions 13 and 29).
 
     ``pinned_at`` is NULL when unpinned. It is not part of the Sync object, so
     setting it leaves ``version`` and ``last_modified`` alone.
     """
-    conn.execute("ALTER TABLE notes ADD COLUMN pinned_at DATETIME")
-    conn.execute("ALTER TABLE conversations ADD COLUMN pinned_at DATETIME")
+    install_note_and_conversation_pins(conn)
     conn.execute(
         "UPDATE db_schema_version SET version = 92 WHERE schema_name = ? AND version = 91",
         (ctx.schema_name,),
@@ -2560,38 +2565,10 @@ def _migrate_from_v91_to_v92_sqlite(ctx, conn: sqlite3.Connection) -> None:
 
 
 def _migrate_from_v92_to_v93_sqlite(ctx, conn: sqlite3.Connection) -> None:
-    """Add the Sync v2 outbox (#3182, decision 20; sync doc section 4.2).
+    """Converge the two released catalogs that both used version 92."""
+    from .sync_history import upgrade_sqlite
 
-    A row records, in the transaction that saved an object, that the object
-    still has to be published to Sync v2. It has no foreign keys, so it outlives
-    a hard delete of its object. The table starts empty: rows saved before this
-    upgrade are enrollment (sync doc section 4.3), not backfilled here.
-    """
-    conn.execute(
-        """CREATE TABLE sync_outbox (
-            seq INTEGER PRIMARY KEY AUTOINCREMENT,
-            owner_id TEXT NOT NULL CHECK (length(owner_id) > 0),
-            object_domain TEXT NOT NULL
-                CHECK (object_domain IN ('chat.conversation', 'chat.message', 'notes.note')),
-            object_id TEXT NOT NULL CHECK (length(object_id) > 0),
-            conversation_id TEXT,
-            kind TEXT NOT NULL CHECK (kind IN ('create', 'tombstone')),
-            tombstone_payload_json TEXT,
-            state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'failed')),
-            attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
-            last_attempt_at TEXT,
-            last_error_code TEXT,
-            error_since TEXT,
-            created_at TEXT NOT NULL,
-            UNIQUE (owner_id, object_domain, object_id),
-            CHECK ((kind = 'tombstone') = (tombstone_payload_json IS NOT NULL))
-        )"""
-    )
-    conn.execute("CREATE INDEX idx_sync_outbox_owner_state_seq ON sync_outbox (owner_id, state, seq)")
-    conn.execute(
-        "UPDATE db_schema_version SET version = 93 WHERE schema_name = ? AND version = 92",
-        (ctx.schema_name,),
-    )
+    upgrade_sqlite(ctx, conn, 92)
 
 
 # Source schema version -> step name, in upgrade order (R3, R12). Names are resolved on this module at call time, so one module

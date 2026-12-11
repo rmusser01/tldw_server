@@ -27,7 +27,7 @@ def test_supported_postgres_histories_converge_and_reopen(pg_restricted_backend,
     for _ in range(2):
         db = CharactersRAGDB(":memory:", "300001", backend=backend)
         try:
-            assert db.runtime_schema_version == 98
+            assert db.runtime_schema_version == 99
             assert db.get_note_by_id("old-note")["content"] == "Iridium bookmark"
             if version >= 96:
                 revision = db.workspace_store.get_tool_binding_revision("binding-ws", owner_id="300001")
@@ -73,6 +73,25 @@ def test_supported_postgres_histories_converge_and_reopen(pg_restricted_backend,
             db.close_connection()
 
 
+@pytest.mark.parametrize("history", ["dev", "joined"])
+def test_conflicting_released_v98_databases_preserve_pins_and_receipts(pg_restricted_backend, history):
+    backend = pg_restricted_backend
+    load_postgres_history(backend, history, 98)
+    for _ in range(2):
+        db = CharactersRAGDB(":memory:", "300001", backend=backend)
+        try:
+            with db.transaction() as conn:
+                assert db.runtime_schema_version == 99
+                for query in ("SELECT pinned_at FROM notes WHERE id='old-note'",
+                              "SELECT pinned_at FROM conversations WHERE id='old-chat'"):
+                    value = conn.execute(query).fetchone()["pinned_at"]
+                    assert (value.isoformat() if value else None) == ("2026-12-11T08:00:00+00:00" if history == "dev" else None)
+                receipt = conn.execute("SELECT receipt FROM notes_sync_first_create_receipts WHERE note_id='old-note'").fetchone()
+                assert (receipt["receipt"] if receipt else None) == ("old-receipt" if history == "joined" else None)
+        finally:
+            db.close_connection()
+
+
 @pytest.mark.parametrize(
     "history,damage",
     [
@@ -106,7 +125,7 @@ def test_postgres_rollback_after_catalog_copy_allows_retry(pg_restricted_backend
     load_postgres_history(backend, history, 95)
     with backend.transaction() as conn:
         conn.execute("""CREATE FUNCTION stop_test_publish() RETURNS trigger LANGUAGE plpgsql AS $$
-                     BEGIN IF NEW.version=98 THEN RAISE EXCEPTION 'simulated interruption'; END IF; RETURN NEW; END $$""")
+                     BEGIN IF NEW.version=99 THEN RAISE EXCEPTION 'simulated interruption'; END IF; RETURN NEW; END $$""")
         conn.execute(
             "CREATE TRIGGER fail_publish BEFORE UPDATE ON db_schema_version FOR EACH ROW EXECUTE FUNCTION stop_test_publish()"
         )
@@ -120,7 +139,7 @@ def test_postgres_rollback_after_catalog_copy_allows_retry(pg_restricted_backend
     backend.execute("DROP TRIGGER fail_publish ON db_schema_version")
     db = CharactersRAGDB(":memory:", "300001", backend=backend)
     try:
-        assert db.runtime_schema_version == 98
+        assert db.runtime_schema_version == 99
     finally:
         db.close_connection()
 

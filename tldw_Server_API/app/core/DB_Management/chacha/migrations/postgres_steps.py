@@ -2520,17 +2520,22 @@ def _migrate_from_v96_to_v97_postgres(ctx, conn: Any) -> None:
         raise SchemaError("Workspace tool binding PostgreSQL migration failed version verification.")  # noqa: TRY003
 
 
+def install_note_and_conversation_pins(ctx, conn: Any) -> None:
+    """Add the two nullable, server-local pin timestamps."""
+    for statement in (
+        "ALTER TABLE notes ADD COLUMN pinned_at TIMESTAMPTZ",
+        "ALTER TABLE conversations ADD COLUMN pinned_at TIMESTAMPTZ",
+    ):
+        ctx.backend.execute(statement, connection=conn)
+
+
 def _migrate_from_v97_to_v98_postgres(ctx, conn: Any) -> None:
     """Add server-side pins to notes and conversations (NL-10, decisions 13 and 29).
 
     ``pinned_at`` is NULL when unpinned. It is not part of the Sync object, so
     setting it leaves ``version`` and ``last_modified`` alone.
     """
-    for statement in (
-        "ALTER TABLE notes ADD COLUMN pinned_at TIMESTAMPTZ",
-        "ALTER TABLE conversations ADD COLUMN pinned_at TIMESTAMPTZ",
-    ):
-        ctx.backend.execute(statement, connection=conn)
+    install_note_and_conversation_pins(ctx, conn)
     ctx.backend.execute(
         "UPDATE db_schema_version SET version = 98 WHERE schema_name = %s AND version = 97",
         (ctx.schema_name,), connection=conn,
@@ -2540,46 +2545,10 @@ def _migrate_from_v97_to_v98_postgres(ctx, conn: Any) -> None:
 
 
 def _migrate_from_v98_to_v99_postgres(ctx, conn: Any) -> None:
-    """Add the Sync v2 outbox with forced owner RLS (#3182, decision 20; sync doc section 4.2).
+    """Converge the two released catalogs that both used version 98."""
+    from .postgres_sync_history import upgrade_postgres
 
-    A row records, in the transaction that saved an object, that the object
-    still has to be published to Sync v2. It has no foreign keys, so it outlives
-    a hard delete of its object. The table starts empty: rows saved before this
-    upgrade are enrollment (sync doc section 4.3), not backfilled here.
-    """
-    for statement in (
-        """CREATE TABLE sync_outbox (
-            seq BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-            owner_id TEXT NOT NULL CHECK (length(owner_id) > 0),
-            object_domain TEXT NOT NULL
-                CHECK (object_domain IN ('chat.conversation', 'chat.message', 'notes.note')),
-            object_id TEXT NOT NULL CHECK (length(object_id) > 0),
-            conversation_id TEXT,
-            kind TEXT NOT NULL CHECK (kind IN ('create', 'tombstone')),
-            tombstone_payload_json TEXT,
-            state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'failed')),
-            attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
-            last_attempt_at TEXT,
-            last_error_code TEXT,
-            error_since TEXT,
-            created_at TEXT NOT NULL,
-            UNIQUE (owner_id, object_domain, object_id),
-            CHECK ((kind = 'tombstone') = (tombstone_payload_json IS NOT NULL))
-        )""",
-        "CREATE INDEX idx_sync_outbox_owner_state_seq ON sync_outbox (owner_id, state, seq)",
-        "ALTER TABLE sync_outbox ENABLE ROW LEVEL SECURITY",
-        "ALTER TABLE sync_outbox FORCE ROW LEVEL SECURITY",
-        """CREATE POLICY sync_outbox_owner ON sync_outbox
-           USING (owner_id = current_setting('app.current_user_id', true))
-           WITH CHECK (owner_id = current_setting('app.current_user_id', true))""",
-    ):
-        ctx.backend.execute(statement, connection=conn)
-    ctx.backend.execute(
-        "UPDATE db_schema_version SET version = 99 WHERE schema_name = %s AND version = 98",
-        (ctx.schema_name,), connection=conn,
-    )
-    if postgres_schema._get_schema_version_postgres(ctx, conn) != 99:
-        raise SchemaError("Sync outbox PostgreSQL migration failed version verification.")  # noqa: TRY003
+    upgrade_postgres(ctx, conn, 98)
 
 
 # Source schema version -> step name for the v72+ upgrades, in order (R3, R12). The v5 to v71 ladder stays inline in
