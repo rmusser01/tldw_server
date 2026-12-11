@@ -15,7 +15,7 @@ pytestmark = pytest.mark.integration
 
 
 @patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call')
-@patch("tldw_Server_API.app.api.v1.endpoints.chat.load_template")
+@patch("tldw_Server_API.app.core.Chat.chat_service.load_template")
 def test_chat_endpoint_records_run_first_rollout_labels(
     mock_load_template,
     mock_chat_api_call,
@@ -115,6 +115,7 @@ def test_chat_endpoint_records_run_first_rollout_labels(
         )
 
         assert response.status_code == 200, response.text
+        mock_load_template.assert_called_once_with(DEFAULT_RAW_PASSTHROUGH_TEMPLATE.name)
         called_kwargs = mock_chat_api_call.call_args.kwargs
         assert [tool["function"]["name"] for tool in called_kwargs["tools"]] == ["run", "notes_search"]
         assert "run(command)" in called_kwargs["system_message"]

@@ -198,6 +198,15 @@ DEFAULT_USER_MESSAGES_FOR_SCHEMA = [
 ]  # This was the missing declaration
 
 
+@pytest.fixture
+def openai_credential_snapshot(monkeypatch):
+    """Provide a synthetic key where the credential runtime now reads it."""
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.AuthNZ.provider_credential_runtime.load_server_config_snapshot",
+        lambda: {"openai_api": {"api_key": "test_key"}},
+    )
+
+
 # Fixture to provide default chat request data
 @pytest.fixture
 def default_chat_request_data():
@@ -592,11 +601,7 @@ def test_api_key_used_from_config(
 
 @pytest.mark.unit
 @patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": ""}))  # Empty key for openai
-@patch("tldw_Server_API.app.api.v1.endpoints.chat.load_template")
-@patch("tldw_Server_API.app.api.v1.endpoints.chat.apply_template_to_string")
 def test_missing_api_key_for_required_provider(
-    mock_apply_template,
-    mock_load_template,
     client,
     default_chat_request_data,
     valid_auth_token,
@@ -604,12 +609,6 @@ def test_missing_api_key_for_required_provider(
     mock_chat_db,
     monkeypatch,
 ):
-    # Simulate that the default template is found and is a passthrough
-    mock_load_template.return_value = DEFAULT_RAW_PASSTHROUGH_TEMPLATE
-    mock_apply_template.side_effect = lambda template_str, data: data.get(
-        "message_content", data.get("original_system_message_from_request", "")
-    )
-
     app.dependency_overrides[get_media_db_for_user] = lambda: mock_media_db
     app.dependency_overrides[get_chacha_db_for_user] = lambda: mock_chat_db
 
@@ -914,10 +913,11 @@ def test_non_iterable_stream_generator_from_shim(
 
 @pytest.mark.skip(reason="Async generator error handling causes timeout - needs refactoring")
 @pytest.mark.unit
+@pytest.mark.usefixtures("openai_credential_snapshot")
 @patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test_key"}))
 @patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call')  # Patches the alias used in chat.py
-@patch("tldw_Server_API.app.api.v1.endpoints.chat.load_template")
-@patch("tldw_Server_API.app.api.v1.endpoints.chat.apply_template_to_string")
+@patch("tldw_Server_API.app.core.Chat.chat_service.load_template")
+@patch("tldw_Server_API.app.core.Chat.chat_service.apply_template_to_string")
 def test_error_within_stream_generator(
     mock_apply_template,
     mock_load_template,
@@ -1037,9 +1037,10 @@ def test_error_within_stream_generator(
 
 
 @pytest.mark.unit
+@pytest.mark.usefixtures("openai_credential_snapshot")
 @patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test_key"}))
 @patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call')
-@patch("tldw_Server_API.app.api.v1.endpoints.chat.load_template")
+@patch("tldw_Server_API.app.core.Chat.chat_service.load_template")
 def test_create_chat_completion_with_optional_params(
     mock_load_template,
     mock_chat_api_call,
@@ -1107,9 +1108,10 @@ def test_create_chat_completion_with_optional_params(
 
 
 @pytest.mark.unit
+@pytest.mark.usefixtures("openai_credential_snapshot")
 @patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test_key"}))
 @patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call')
-@patch("tldw_Server_API.app.api.v1.endpoints.chat.load_template")
+@patch("tldw_Server_API.app.core.Chat.chat_service.load_template")
 def test_non_stream_structured_json_schema_success_returns_metadata(
     mock_load_template,
     mock_chat_api_call,
@@ -1147,7 +1149,8 @@ def test_non_stream_structured_json_schema_success_returns_metadata(
         headers=get_auth_headers(valid_auth_token),
     )
 
-    assert response.status_code == status.HTTP_200_OK
+    assert response.status_code == status.HTTP_200_OK, response.text
+    mock_load_template.assert_called_once_with(DEFAULT_RAW_PASSTHROUGH_TEMPLATE.name)
     payload = response.json()
     assert payload["tldw_structured"]["validated"] is True
     assert payload["tldw_structured"]["validated_payload"] == {"answer": "ok"}
@@ -1159,9 +1162,10 @@ def test_non_stream_structured_json_schema_success_returns_metadata(
 
 
 @pytest.mark.unit
+@pytest.mark.usefixtures("openai_credential_snapshot")
 @patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test_key"}))
 @patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call')
-@patch("tldw_Server_API.app.api.v1.endpoints.chat.load_template")
+@patch("tldw_Server_API.app.core.Chat.chat_service.load_template")
 def test_non_stream_structured_json_schema_failure_returns_400(
     mock_load_template,
     mock_chat_api_call,
@@ -1208,9 +1212,10 @@ def test_non_stream_structured_json_schema_failure_returns_400(
 
 
 @pytest.mark.unit
+@pytest.mark.usefixtures("openai_credential_snapshot")
 @patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test_key"}))
 @patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call')
-@patch("tldw_Server_API.app.api.v1.endpoints.chat.load_template")
+@patch("tldw_Server_API.app.core.Chat.chat_service.load_template")
 def test_create_chat_completion_with_tools_unit(
     mock_load_template,
     mock_chat_api_call,
@@ -1285,9 +1290,10 @@ def test_create_chat_completion_with_tools_unit(
 
 
 @pytest.mark.unit
+@pytest.mark.usefixtures("openai_credential_snapshot")
 @patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test_key"}))
 @patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call')
-@patch("tldw_Server_API.app.api.v1.endpoints.chat.load_template")
+@patch("tldw_Server_API.app.core.Chat.chat_service.load_template")
 def test_save_to_db_not_passed_to_chat_api_call(
     mock_load_template,
     mock_chat_api_call,
@@ -1389,6 +1395,7 @@ def test_create_chat_completion_character_not_found_uses_defaults(
 
 
 @pytest.mark.unit
+@pytest.mark.usefixtures("openai_credential_snapshot")
 @patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test_key"}))
 @patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call')
 @patch("tldw_Server_API.app.core.Chat.chat_service.load_template")

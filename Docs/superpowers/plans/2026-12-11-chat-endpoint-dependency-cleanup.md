@@ -1,0 +1,39 @@
+# Chat Endpoint Dependency Cleanup Implementation Plan
+
+> **For agentic workers:** Use superpowers:executing-plans, test before changing a dependency, and verify each checkpoint.
+
+**Goal:** Finish TASK-13950.215, then complete only the Chat-side work of TASK-13950.214.
+
+**Architecture:** Keep the endpoint signature and execution ordering unchanged. Name the real owner of test patches and let Chat use-case modules call owned helpers directly. Keep only live endpoint overrides on the proxy; Persona is out of scope.
+
+**Tech Stack:** FastAPI, pytest, AST structure pins, Ruff, Bandit, and backlog-py.
+
+**ADR check:** No new ADR. This reduces the temporary endpoint compatibility surface described by TASK-13950.26 without changing provider, authorization, persistence, or public API rules. ADR-025 still governs provider dispatch; ADR-106 still governs CI tiering.
+
+## Stage 1: Repair Prompt Template Tests
+
+**Status:** Complete
+
+- [x] In `tests/Chat/integration/test_chat_endpoint.py`, provide the synthetic frozen credential snapshot and assert that the structured-success case's loader mock was called. The endpoint mock failed with zero calls after the API returned 200.
+- [x] Retarget active template mocks in that file, `test_chat_completions_integration.py`, and `test_chat_run_first_rollout.py` to the bindings read by `core/Chat/chat_service.py`. Remove the redundant mocks from the missing-key case and the endpoint's unused imports.
+- [x] Tighten the Chat entry in the endpoint patch baseline from 206 to 195 non-monkeypatch sites. The seven focused endpoint cases and the run-first/non-external cases passed. The global patch ratchet reports the same 39 unrelated violations as the base, with zero introduced; live provider tests were not run.
+
+## Stage 2: Pin Chat Call State and Dependencies
+
+**Status:** Not Started
+
+- [ ] Compare `_ChatCompletionDeps.NAMES` to use-case reads and the AST inventory of endpoint patches. Separate existing owners, movable Chat helpers, and truly endpoint-owned adapters.
+- [ ] Add guards that require every Chat proxy name to be used and patched, cap the Chat proxy, and require every copied request parameter to have a real state read. Do not tighten the Persona proxy in this change.
+
+## Stage 3: Route Chat Calls to Their Owners
+
+**Status:** Not Started
+
+- [ ] Move endpoint-local Chat helpers to the existing admission, preparation, execution, or persistence owner. Remove unneeded indirect reads and retarget affected patches and ceilings.
+- [ ] Remove the unread auth-header and routing-store slots from `ChatCompletionCall` without changing the endpoint's FastAPI dependency signature.
+
+## Stage 4: Verify the Chat Slice
+
+**Status:** Not Started
+
+- [ ] Run affected handler, executor, template, import, and CI contract tests; check whitespace, Ruff, and Bandit. Record the Chat results and explicitly leave the Persona part of TASK-13950.214 open.
