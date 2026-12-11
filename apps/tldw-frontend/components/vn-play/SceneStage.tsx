@@ -106,7 +106,7 @@ export default function SceneStage({ events, sceneState, showDialogue = true }: 
 
   return (
     <section className="grid gap-4">
-      <div className="relative aspect-[16/9] min-h-72 overflow-hidden rounded-md border border-border bg-bg">
+      <div className="relative aspect-[16/9] min-h-72 w-full overflow-hidden rounded-md border border-border bg-bg">
         <div key={backgroundKey ?? 'no-background'} className={`absolute inset-0 ${styles.asset}`}>
           {backgroundUrl ? (
             <img

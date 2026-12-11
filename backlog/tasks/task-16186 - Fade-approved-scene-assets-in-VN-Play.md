@@ -23,6 +23,7 @@ Complete the V1 fade transitions specified for the VN Play stage. A short fade m
 - [x] #1 A newly loaded background or character sprite fades in. Its image loads before the fade starts, and dialogue-only scene updates keep the existing images mounted.
 - [x] #2 Reduced motion displays the same images immediately. An approved depth companion follows its background and legacy or missing visuals retain the existing fallback.
 - [x] #3 Verify scene identity and fallback behavior in unit tests and normal and reduced motion in Chromium at desktop and phone widths.
+- [x] #4 At a 390 px phone viewport, the stage background fits within the visible page width after a story choice.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -35,12 +36,14 @@ The scoped component type-check passed. The full WebUI type-check reports TS1360
 Renumbered before publication after other open pull requests claimed TASK-16166.
 Renumbered before publication after another open PR claimed TASK-16185.
 Rechecked all 78 VN Play unit tests after syncing with dev. The complete WebUI type-check passes when it resolves the generated API paths from this worktree. The earlier calendar error came from the linked checkout's older API package.
+Chromium measured a 512 px stage on a 390 px viewport with both the original markup and the fade implementation. Constrain the stage to the width available within its grid.
+The new phone-width Chromium regression failed before the width correction and passed after it. The full VN Play suite passed 78 unit tests and two Chromium smoke tests. Artwork fits the 390 px phone viewport, Chromium still applies desktop fades, and the reduced-motion phone route shows zero fades.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Implemented and verified the initial VN Play scene motion. New approved backgrounds and sprites fade in after loading, and reduced motion displays the current scene immediately.
+Approved VN Play backgrounds and sprites fade in after loading. The stage fits narrow screens, and reduced motion displays the current scene immediately.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
