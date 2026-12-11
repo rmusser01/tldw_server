@@ -1173,6 +1173,8 @@ class CharactersRAGDB:
             only_deleted: bool = False,
             sort_by: str = "last_modified",
             sort_order: str = "desc",
+            text_query: str | None = None,
+            pinned_first: bool = False,
         ) -> list[dict[str, Any]]: ...
 
         def merge_keywords(
@@ -1211,6 +1213,7 @@ class CharactersRAGDB:
             match_any: bool = False,
             sort_by: str | None = None,
             sort_order: str | None = None,
+            pinned_first: bool = False,
         ) -> list[dict[str, Any]]: ...
 
         def search_notes_with_keywords(
@@ -1224,6 +1227,7 @@ class CharactersRAGDB:
             sort_by: str | None = None,
             sort_order: str | None = None,
             required_tokens: list[str] | None = None,
+            pinned_first: bool = False,
         ) -> list[dict[str, Any]]: ...
 
         def soft_delete_conversation(self, conversation_id: str, expected_version: int) -> bool | None: ...
@@ -1298,8 +1302,8 @@ class CharactersRAGDB:
             semantic_dataset_id: str | None = None,
         ) -> bool: ...
 
-    _CURRENT_SCHEMA_VERSION = 91  # Owned Workspace tool-binding revisions (unbound only)
-    _POSTGRES_SCHEMA_VERSION = 97
+    _CURRENT_SCHEMA_VERSION = 92  # Server-side pins on notes and conversations (NL-10)
+    _POSTGRES_SCHEMA_VERSION = 98
     _SCHEMA_NAME = "rag_char_chat_schema"  # Used for the db_schema_version table
     runtime_schema_version: int | None = None  # the bootstrap writes it; a DB built without init reads None (R29)
     from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (  # noqa: F401

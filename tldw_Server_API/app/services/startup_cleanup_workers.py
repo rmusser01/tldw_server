@@ -77,6 +77,14 @@ def provide_cleanup_worker_specs(
             enabled=_storage_cleanup_worker_enabled,
             factory=lambda _context, stop_event: _run_storage_cleanup_service(stop_event),
         ),
+        WorkerSpec(
+            name="notes_trash_purge_task",
+            task_name="notes_trash_purge_task",
+            category="cleanup",
+            phase=ShutdownPhase.BACKGROUND_WORKER_SHUTDOWN,
+            enabled=_notes_trash_purge_worker_enabled,
+            factory=lambda _context, stop_event: _run_notes_trash_purge_loop(stop_event),
+        ),
     )
 
 
@@ -92,6 +100,19 @@ def _chatbooks_cleanup_worker_enabled(_context: WorkerLifecycleContext) -> bool:
 def _storage_cleanup_worker_enabled(context: WorkerLifecycleContext) -> bool:
     storage_cleanup_default = "false" if context.test_mode else "true"
     return os.getenv("STORAGE_CLEANUP_ENABLED", storage_cleanup_default).lower() in _TRUTHY_VALUES
+
+
+def _notes_trash_purge_worker_enabled(context: WorkerLifecycleContext) -> bool:
+    """Notes Trash retention (decision 28 of #3101): on by default, off under tests like storage cleanup."""
+    from tldw_Server_API.app.core.config_sections.notes import load_notes_trash_purge_config
+
+    return load_notes_trash_purge_config().job_enabled(default=not context.test_mode)
+
+
+async def _run_notes_trash_purge_loop(stop_event: Any) -> None:
+    from tldw_Server_API.app.services import notes_trash_purge_service
+
+    return await notes_trash_purge_service.run_notes_trash_purge_loop(stop_event)
 
 
 async def _run_storage_cleanup_service(stop_event: Any) -> None:
