@@ -10,9 +10,9 @@ const fixture = vi.hoisted(() => ({
   send: vi.fn()
 }))
 vi.mock("@/services/tldw-server-url", () => ({ getStoredTldwServerURL: async () => fixture.config.serverUrl }))
-vi.mock("@/services/tldw/TldwApiClient", () => ({ tldwClient: {
+vi.mock("@/services/tldw/config-service", () => ({ tldwConfigService: {
   initialize: async () => undefined, getConfig: async () => fixture.config,
-  ragHealth: async () => ({ status: "ok" }), updateConfig: async () => undefined
+  updateConfig: async () => undefined
 } }))
 vi.mock("@/services/api-send", () => ({ apiSend: (...args: unknown[]) => fixture.send(...args) }))
 vi.mock("@/services/tldw/runtime-auth-override", () => ({
