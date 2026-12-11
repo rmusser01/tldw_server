@@ -24,6 +24,8 @@ def client(tmp_path_factory, monkeypatch):
     tmp_dir = tmp_path_factory.mktemp("chatbooks_cancel")
 
     class _DummyCursor:
+        rowcount = 1
+
         def __init__(self, rows):
             self._rows = rows
 
@@ -38,8 +40,14 @@ def client(tmp_path_factory, monkeypatch):
         def get_connection(self):
             return MagicMock()
 
+        def transaction(self):
+            from contextlib import nullcontext
+            return nullcontext()
+
         def execute_query(self, sql, params=(), commit=False):
             sql_norm = " ".join(str(sql).strip().split()).lower()
+            if sql_norm.startswith(("update export_jobs set status=status", "update import_jobs set status=status")):
+                return _DummyCursor([])
             if sql_norm.startswith("create table if not exists export_jobs"):
                 return _DummyCursor([])
             if sql_norm.startswith("create table if not exists import_jobs"):

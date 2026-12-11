@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+from contextlib import nullcontext
 from uuid import uuid4
 
 import pytest
@@ -66,6 +67,13 @@ async def run_startup(service, payload, monkeypatch, *, job_type="import", cance
                 "status": core_status,
                 "cancel_requested_at": "now" if cancel_after is not None and reads >= cancel_after else None,
             }
+
+        def lock_live_lease(self, job_id, _lease, *, cancel_requested=False, cancelled_uuid=None):
+            row = self.get_job(job_id)
+            return nullcontext(row["status"] == "processing" and bool(row["cancel_requested_at"]) == cancel_requested)
+
+        def renew_live_lease(self, *_args, **_kwargs):
+            return True
 
         def complete_job(self, job_id, **kwargs):
             outcomes.append(("completed", job_id, kwargs))
@@ -188,6 +196,8 @@ async def test_startup_runs_real_openwebui_attachment_job(service, tmp_path, mon
 @pytest.mark.parametrize("retryable,backoff", [(True, 7), (False, 1)])
 async def test_startup_delegated_failures_keep_typed_retry_and_authority(service, monkeypatch, retryable, backoff):
     from tldw_Server_API.app.core.Chatbooks.services import jobs_worker
+
+    service._save_import_job(ImportJob(job_id="controlled", user_id="101", status=ImportStatus.PENDING, chatbook_path="unused"))
 
     async def reject(_service, _payload, _job_id):
         raise jobs_worker.ChatbooksJobError("controlled claim refusal", retryable=retryable, backoff_seconds=backoff)

@@ -7315,14 +7315,15 @@ class JobManager:
         finally:
             conn.close()
 
-    def _live_lease_condition(self, placeholder: str) -> str:
+    def _live_lease_condition(self, placeholder: str, *, cancel_requested: bool = False) -> str:
         deadline = (
             "leased_until > clock_timestamp()"
             if self.backend == "postgres"
             else "JULIANDAY(leased_until) > JULIANDAY('now')"
         )
+        cancel_guard = "IS NOT NULL" if cancel_requested else "IS NULL"
         return (
-            "status = 'processing' AND cancel_requested_at IS NULL "
+            f"status = 'processing' AND cancel_requested_at {cancel_guard} "
             f"AND lease_id = {placeholder} AND {deadline}"
         )
 
@@ -7348,29 +7349,48 @@ class JobManager:
             conn.close()
 
     @contextlib.contextmanager
-    def lock_live_lease(self, job_id: int, lease_id: str) -> Iterator[bool]:
+    def lock_live_lease(self, job_id: int, lease_id: str, *, cancel_requested: bool = False, cancelled_uuid: str | None = None) -> Iterator[bool]:
         """Order a bounded external commit against cancellation, release, and redelivery.
 
         No Jobs mutation may run on another connection from inside this scope.
         The database clock decides admission after acquiring the writer lock.
         The context may be entered in a helper thread and closed after an async catalog commit.
         """
+        placeholder = "%s" if self.backend == "postgres" else "?"
+        condition = self._live_lease_condition(placeholder, cancel_requested=cancel_requested)
+        params = (int(job_id), lease_id)
+        if cancelled_uuid is not None:
+            if not cancel_requested:
+                raise ValueError("Terminal cancellation requires a cancellation guard")
+            # Explicit Jobs cancellation clears the lease. The exact terminal UUID remains authoritative.
+            condition = f"({condition} OR (status = 'cancelled' AND uuid = {placeholder}))"
+            params += (cancelled_uuid,)
+        with self._locked_job_condition(job_id, condition, params) as matches:
+            yield matches
+
+    @contextlib.contextmanager
+    def lock_terminal_job(self, job_id: int, job_uuid: str, status: str) -> Iterator[bool]:
+        """Order cleanup of a linked business record against operator replay, deletion and archival."""
+        if status not in {"failed", "quarantined", "cancelled"}:
+            raise ValueError("A terminal job status is required")
+        p = "%s" if self.backend == "postgres" else "?"
+        with self._locked_job_condition(job_id, f"uuid = {p} AND status = {p}", (int(job_id), job_uuid, status)) as matches:
+            yield matches
+
+    @contextlib.contextmanager
+    def _locked_job_condition(self, job_id: int, condition: str, params: tuple) -> Iterator[bool]:
+        placeholder = "%s" if self.backend == "postgres" else "?"
+        query = f"SELECT 1 FROM jobs WHERE id = {placeholder} AND {condition}"  # nosec B608
         conn = self._connect(check_same_thread=False)
         try:
             if self.backend == "postgres":
                 with self._pg_transaction(conn), self._pg_cursor(conn) as cur:
                     cur.execute("SELECT id FROM jobs WHERE id = %s FOR UPDATE", (int(job_id),))
-                    cur.execute(
-                        f"SELECT 1 FROM jobs WHERE id = %s AND {self._live_lease_condition('%s')}",  # nosec B608
-                        (int(job_id), lease_id),
-                    )
+                    cur.execute(query, params)
                     yield cur.fetchone() is not None
             else:
                 conn.execute("BEGIN IMMEDIATE")
-                row = conn.execute(
-                    f"SELECT 1 FROM jobs WHERE id = ? AND {self._live_lease_condition('?')}",  # nosec B608
-                    (int(job_id), lease_id),
-                ).fetchone()
+                row = conn.execute(query, params).fetchone()
                 yield row is not None
         finally:
             conn.close()

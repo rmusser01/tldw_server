@@ -710,7 +710,8 @@ class ChatbookService:
             path.relative_to(base)
         except ValueError as exc:
             raise SecurityError("Chatbook export path escaped export directory") from exc
-        return path
+        from .leased_execution import export_target
+        return export_target(path)
 
     async def _new_work_dir(self, prefix: str, timestamp: str) -> Path:
         """Create a temporary work directory inside the user chatbook temp directory."""
@@ -3096,6 +3097,7 @@ class ChatbookService:
         if async_mode:
             # Create job and run asynchronously
             job_id = str(uuid4())
+            source_uuid = uuid4()
             job = ImportJob(
                 job_id=job_id,
                 user_id=self.user_id,
@@ -3103,6 +3105,7 @@ class ChatbookService:
                 chatbook_path=file_token,
                 metadata={
                     "source_format": source_format_value,
+                    "jobs_source_uuid": str(source_uuid),
                     **(
                         {"source_filename": safe_source_filename}
                         if safe_source_filename
@@ -3142,6 +3145,7 @@ class ChatbookService:
                     "import_embeddings": effective_import_embeddings,
                 }
                 job_created = self._core_jobs.create_job(
+                    job_uuid=source_uuid,
                     domain="chatbooks",
                     queue="default",
                     job_type="import",
@@ -3397,6 +3401,8 @@ class ChatbookService:
                 *args: Any,
                 **kwargs: Any,
             ) -> None:
+                from .leased_execution import starting_import_writes
+                starting_import_writes()
                 before_successful = import_status.successful_items
                 import_fn(*args, **kwargs)
                 imported_count = import_status.successful_items - before_successful
@@ -3600,6 +3606,8 @@ class ChatbookService:
             result.setdefault("errors", []).append("Account restore payload was invalid.")
             return False, "Account profile and settings restore failed", result
 
+        from .leased_execution import starting_import_writes
+        starting_import_writes()
         try:
             restored = await self._restore_account_state_payloads(account_payloads)
         except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
@@ -4619,7 +4627,10 @@ class ChatbookService:
                     chat_warnings.append(
                         f"OpenWebUI chat {chat.external_ref} skipped {skipped_for_role} unsupported or empty messages."
                     )
-                if not importable_messages:
+                if importable_messages:
+                    from .leased_execution import starting_import_writes
+                    starting_import_writes()
+                else:
                     result["failed_chats"] += 1
                     result["skipped_messages"] += chat_skipped_messages
                     result["warnings"].extend(chat_warnings)
@@ -4821,7 +4832,10 @@ class ChatbookService:
                     chat_warnings.append(
                         f"OpenWebUI chat {chat.external_ref} skipped {skipped_for_role} unsupported or empty messages."
                     )
-                if not importable_messages:
+                if importable_messages:
+                    from .leased_execution import starting_import_writes
+                    starting_import_writes()
+                else:
                     result["failed_chats"] += 1
                     result["skipped_messages"] += chat_skipped_messages
                     result["warnings"].extend(chat_warnings)
@@ -5569,7 +5583,7 @@ class ChatbookService:
             cutoff -= timedelta(hours=age_threshold_hours)
             cutoff_str = cutoff.strftime("%Y-%m-%d %H:%M:%S.%f")
             deleted_count = 0
-            no_progress_batches = 0
+            from .leased_execution import sweep_import
 
             # --- Phase 1: clean files for terminal-state jobs ---
             terminal_statuses = (
@@ -5590,14 +5604,8 @@ class ChatbookService:
                     if not results:
                         break
                     for row in results:
-                        if isinstance(row, dict):
-                            chatbook_path = row.get("chatbook_path")
-                        else:
-                            chatbook_path = row[1] if len(row) > 1 else None
-
-                        if chatbook_path:
-                            deleted_count += self._try_delete_import_file(chatbook_path)
-
+                        job_id = row["job_id"] if isinstance(row, dict) else row[0]
+                        deleted_count += sweep_import(self, job_id, status_val)
                     offset += len(results)
                     if len(results) < batch_size:
                         break
@@ -5606,40 +5614,22 @@ class ChatbookService:
             stale_statuses = (
                 ImportStatus.PENDING.value,
                 ImportStatus.VALIDATING.value,
+                ImportStatus.IN_PROGRESS.value,
             )
             for status_val in stale_statuses:
-                cursor = self.db.execute_query(
-                    "SELECT job_id, chatbook_path FROM import_jobs "
-                    "WHERE user_id = ? AND status = ? AND created_at < ? "
-                    "LIMIT ?",
-                    (self.user_id, status_val, cutoff_str, batch_size),
-                )
-                results = self._fetch_results(cursor)
-                for row in (results or []):
-                    if isinstance(row, dict):
-                        job_id = row.get("job_id")
-                        chatbook_path = row.get("chatbook_path")
-                    else:
-                        job_id = row[0] if row else None
-                        chatbook_path = row[1] if len(row) > 1 else None
-
-                    if chatbook_path:
-                        deleted_count += self._try_delete_import_file(chatbook_path)
-
-                    if job_id:
-                        try:
-                            self.db.execute_query(
-                                "UPDATE import_jobs SET status = ?, error_message = ? "
-                                "WHERE job_id = ?",
-                                (
-                                    ImportStatus.FAILED.value,
-                                    "Marked failed by orphan cleanup (stale job)",
-                                    job_id,
-                                ),
-                                commit=True,
-                            )
-                        except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
-                            logger.warning(f"Failed to mark stale import job {job_id} as failed: {e}")
+                after = ""
+                while True:
+                    cursor = self.db.execute_query(
+                        "SELECT job_id FROM import_jobs WHERE user_id = ? AND status = ? "
+                        "AND created_at < ? AND job_id > ? ORDER BY job_id LIMIT ?",
+                        (self.user_id, status_val, cutoff_str, after, batch_size),
+                    )
+                    results = self._fetch_results(cursor)
+                    for row in results:
+                        after = row["job_id"] if isinstance(row, dict) else row[0]
+                        deleted_count += sweep_import(self, after, status_val)
+                    if len(results) < batch_size:
+                        break
 
             # --- Phase 3: scan import_dir and temp_dir for untracked files ---
             for scan_dir in (self.import_dir, self.temp_dir):
@@ -5659,21 +5649,28 @@ class ChatbookService:
                         except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
                             continue
 
-                        # Check if any job references this file (by absolute path or token)
-                        token_ref = self._build_import_file_token(entry.resolve())
-                        cursor = self.db.execute_query(
-                            "SELECT 1 FROM import_jobs WHERE user_id = ? AND (chatbook_path = ? OR chatbook_path = ?) LIMIT 1",
-                            (self.user_id, str(entry), token_ref),
-                        )
-                        refs = self._fetch_results(cursor)
-                        if not refs:
-                            # No job references this file — orphan
-                            try:
-                                entry.unlink()
-                                deleted_count += 1
-                                logger.debug(f"Removed orphaned import file: {entry}")
-                            except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
-                                logger.warning(f"Failed to remove orphaned import file {entry}: {e}")
+                        from .leased_execution import _reader_lock
+                        reader = _reader_lock(self, entry)
+                        if not reader.acquire():
+                            continue
+                        try:
+                            # Check if any job references this file (by absolute path or token)
+                            token_ref = self._build_import_file_token(entry.resolve())
+                            cursor = self.db.execute_query(
+                                "SELECT 1 FROM import_jobs WHERE user_id = ? AND (chatbook_path = ? OR chatbook_path = ?) LIMIT 1",
+                                (self.user_id, str(entry), token_ref),
+                            )
+                            refs = self._fetch_results(cursor)
+                            if not refs:
+                                # No job references this file — orphan
+                                try:
+                                    entry.unlink()
+                                    deleted_count += 1
+                                    logger.debug(f"Removed orphaned import file: {entry}")
+                                except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
+                                    logger.warning(f"Failed to remove orphaned import file {entry}: {e}")
+                        finally:
+                            reader.release()
                 except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
                     logger.warning(f"Error scanning {scan_dir} for orphaned imports: {e}")
 
@@ -8665,13 +8662,30 @@ class ChatbookService:
             self._check_chatbook_job_admission("import", limits)
             self._save_import_job(job, commit=False)
 
-    def _save_export_job(self, job: ExportJob, *, commit: bool = True):
+    def _save_active_job(self, job):
+        """Lock the existing owner row before replacing it, leaving terminal/deleted rows alone."""
+        if isinstance(job, ImportJob):
+            guard = "UPDATE import_jobs SET status=status WHERE job_id=? AND user_id=? AND status IN ('pending','validating','in_progress')"
+            save = self._save_import_job
+        else:
+            guard = "UPDATE export_jobs SET status=status WHERE job_id=? AND user_id=? AND status IN ('pending','in_progress')"
+            save = self._save_export_job
+        with self.db.transaction():
+            cursor = self.db.execute_query(guard, (job.job_id, self.user_id), commit=False)
+            if cursor.rowcount != 1:
+                return False
+            save(job, commit=False)
+            return True
+
+    def _save_export_job(self, job: ExportJob, *, commit: bool = True, active_only: bool = False) -> bool:
         """Save export job to database.
 
         Note: Uses execute_query with commit=True by default, which handles its own transaction.
         Previous _with_transaction wrapper was removed because it created a separate
         connection that didn't share the transaction with execute_query's connection.
         """
+        if active_only:
+            return self._save_active_job(job)
         try:
             if job.status == ExportStatus.COMPLETED:
                 job.progress_percentage = 100
@@ -8710,6 +8724,7 @@ class ChatbookService:
                 self._serialize_job_timestamp(job.expires_at),
                 json.dumps(job.metadata or {}, ensure_ascii=False)
             ), commit=commit)
+            return True
         except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Error saving export job: {e}")
             raise
@@ -8857,13 +8872,15 @@ class ChatbookService:
             logger.error(f"Traceback: {traceback.format_exc()}")
             return None
 
-    def _save_import_job(self, job: ImportJob, *, commit: bool = True):
+    def _save_import_job(self, job: ImportJob, *, commit: bool = True, active_only: bool = False) -> bool:
         """Save import job to database.
 
         Note: Uses execute_query with commit=True by default, which handles its own transaction.
         Previous _with_transaction wrapper was removed because it created a separate
         connection that didn't share the transaction with execute_query's connection.
         """
+        if active_only:
+            return self._save_active_job(job)
         try:
             if job.status == ImportStatus.COMPLETED:
                 job.progress_percentage = 100
@@ -8903,6 +8920,7 @@ class ChatbookService:
                 job.skipped_items, json.dumps(job.conflicts), json.dumps(job.warnings),
                 json.dumps(job.metadata or {}, ensure_ascii=False)
             ), commit=commit)
+            return True
         except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Error saving import job: {e}")
             raise
@@ -9116,7 +9134,8 @@ class ChatbookService:
             return False
 
         job.status = ExportStatus.CANCELLED
-        self._save_export_job(job)
+        if not self._save_export_job(job, active_only=True) and self._get_export_job(job_id).status != ExportStatus.CANCELLED:
+            return False
         # Best-effort cancel of in-process task
         task = self._tasks.pop(job_id, None)
         if task:
@@ -9152,7 +9171,8 @@ class ChatbookService:
         if job.status in [ImportStatus.COMPLETED, ImportStatus.FAILED]:
             return False
         job.status = ImportStatus.CANCELLED
-        self._save_import_job(job)
+        if not self._save_import_job(job, active_only=True) and self._get_import_job(job_id).status != ImportStatus.CANCELLED:
+            return False
         task = self._tasks.pop(job_id, None)
         if task:
             with contextlib.suppress(_CHATBOOK_NONCRITICAL_EXCEPTIONS):
@@ -9172,6 +9192,8 @@ class ChatbookService:
                         pass
         except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
             pass
+        from .leased_execution import retire_cancelled_import
+        retire_cancelled_import(self, job)
         return True
 
     def delete_export_job(self, job_id: str, delete_file: bool = True) -> bool:

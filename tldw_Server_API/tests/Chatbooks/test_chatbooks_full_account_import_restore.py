@@ -498,6 +498,7 @@ async def test_live_worker_restores_bundled_media_and_records_inventory_result(t
         def acquire_next_job(self, **_kwargs):
             return {
                 "id": 43,
+                "uuid": "source-43",
                 "owner_user_id": "1",
                 "payload": {
                     "action": "import",
@@ -528,8 +529,12 @@ async def test_live_worker_restores_bundled_media_and_records_inventory_result(t
         def finalize_cancelled(self, *_args, **_kwargs):
             stop_event.set()
 
-        def renew_job_lease(self, *_args, **_kwargs):
-            return None
+        def renew_live_lease(self, *_args, **_kwargs):
+            return True
+
+        def lock_live_lease(self, *_args, cancel_requested=False, **_kwargs):
+            from contextlib import nullcontext
+            return nullcontext(not cancel_requested)
 
     monkeypatch.setattr(core_jobs_worker, "JobManager", FakeJobManager)
     monkeypatch.setattr(core_jobs_worker, "_build_chacha_db_for_user", lambda _owner: db)

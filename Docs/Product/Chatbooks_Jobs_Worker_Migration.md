@@ -63,12 +63,15 @@ Move chatbooks async export/import execution onto the core Jobs worker SDK. Jobs
 
 New import jobs use `selection_mode: allowlist` when specific manifest items are requested. An empty allowlist imports zero items. Older jobs with a missing, null or empty `content_selections` and no mode restore all manifest items. Older jobs with a populated selection restore only the listed IDs.
 
-### 5.4 Worker Flow
-- Acquire jobs via `WorkerSDK`.
-- Instantiate `ChatbookService` for `owner_user_id`.
-- Claim export/import job rows to avoid duplicates.
-- Execute export/import using existing ChatbookService helpers.
-- Update export/import tables and complete/fail Jobs rows.
+### 5.4 Worker flow and recovery
+
+Both the API-managed worker and the standalone Jobs worker open the submitting owner's Chatbook store. A live Jobs lease authorizes each business claim and terminal update. Redelivery can resume an in-progress import or export. An export builds a private ZIP for its lease and publishes the download under the business job ID. A completed business record supplies the result on a later delivery.
+
+Drain older workers and let their in-flight imports finish before starting the updated worker set. Older workers can still remove an upload while an updated worker is reading it.
+
+Run workers against the same per-owner import, temporary and export directories as the API. The shared filesystem must support native file locking and atomic rename. For archive, OpenWebUI JSON and OpenWebUI SQLite imports, the worker holds a reader lock until the synchronous reader has exited. A retry after an early read failure can reopen the staged file. Once the importer returns, a private result beside the staged imports lets a replacement publish the counts and status without repeating destination writes.
+
+The importer can commit notes, conversations, media and other content independently. A process exit after destination writes begin and before the result is recorded leaves the outcome uncertain. Recovery marks the business job failed with `metadata.import_outcome_uncertain` and retains the staged file. Inspect the destination before submitting a new import, especially with the `rename` conflict policy. Scheduled cleanup preserves this evidence while the failed job record exists. Normal terminal results and explicit cancellation retire the upload once its reader releases it. The maintenance worker also protects queued work, including submissions from older server versions.
 
 ## 6. Validation
 - Run chatbooks roundtrip E2E in async mode with worker running.

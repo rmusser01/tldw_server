@@ -26,6 +26,8 @@ async def test_core_worker_honors_mid_processing_cancellation(
 
     class FakeExportJob:
         def __init__(self, jid: str):
+            self.user_id = "1"
+            self.metadata = {}
             self.job_id = jid
             self.status = ExportStatus.PENDING
             self.started_at = None
@@ -39,11 +41,12 @@ async def test_core_worker_honors_mid_processing_cancellation(
     class FakeChatbookService:
         def __init__(self, user_id, db, **kwargs):
             self._jobs = {}
+            self.export_dir = tmp_path
 
         def _get_export_job(self, jid: str):
             return self._jobs.get(jid)
 
-        def _save_export_job(self, ej):
+        def _save_export_job(self, ej, **kwargs):
             self._jobs[ej.job_id] = ej
 
         def _build_download_url(self, job_id, _exp):
@@ -139,6 +142,8 @@ async def test_core_worker_allows_supported_import_media_and_embeddings(
 
     class FakeImportJob:
         def __init__(self, jid: str):
+            self.user_id = "1"
+            self.metadata = {}
             self.job_id = jid
             self.status = ImportStatus.PENDING
             self.started_at = None
@@ -152,12 +157,12 @@ async def test_core_worker_allows_supported_import_media_and_embeddings(
         called_args = None
 
         def __init__(self, user_id, db, **kwargs):
-            pass
+            self.import_dir = tmp_path
 
         def _get_import_job(self, jid: str):
             return FakeChatbookService.jobs.get(jid)
 
-        def _save_import_job(self, ij):
+        def _save_import_job(self, ij, **kwargs):
             FakeChatbookService.jobs[ij.job_id] = ij
 
         def _import_chatbook_sync(
@@ -187,6 +192,8 @@ async def test_core_worker_allows_supported_import_media_and_embeddings(
         ) -> tuple[bool, str, dict[str, object]]:
             return ok, message, result
 
+        _build_import_file_token = staticmethod(str)
+
         def _resolve_import_archive_path(self, file_ref):
             return Path(file_ref)
 
@@ -209,6 +216,7 @@ async def test_core_worker_allows_supported_import_media_and_embeddings(
     # Create dummy archive file for cleanup
     file_path = tmp_path / "import.chatbook"
     file_path.write_text("dummy", encoding="utf-8")
+    FakeChatbookService.jobs["cb-imp-1"].chatbook_path = str(file_path)
 
     job = jm.create_job(
         domain="chatbooks",
@@ -267,6 +275,8 @@ async def test_core_worker_cleans_export_file_and_stops_renew_after_midflight_ca
 
     class FakeExportJob:
         def __init__(self, jid: str):
+            self.user_id = "1"
+            self.metadata = {}
             self.job_id = jid
             self.status = ExportStatus.PENDING
             self.started_at = None
@@ -287,7 +297,7 @@ async def test_core_worker_cleans_export_file_and_stops_renew_after_midflight_ca
         def _get_export_job(self, jid: str):
             return FakeChatbookService.jobs.get(jid)
 
-        def _save_export_job(self, ej):
+        def _save_export_job(self, ej, **kwargs):
             FakeChatbookService.jobs[ej.job_id] = ej
 
         def _get_export_expiry(self, now_utc):
@@ -300,20 +310,22 @@ async def test_core_worker_cleans_export_file_and_stops_renew_after_midflight_ca
             return f"http://test/{job_id}"
 
         async def _create_chatbook_sync_wrapper(self, **kwargs):
-            export_path.write_text("payload", encoding="utf-8")
+            from tldw_Server_API.app.core.Chatbooks.leased_execution import export_target
+            path = export_target(export_path)
+            path.write_text("payload", encoding="utf-8")
             await asyncio.sleep(0.4)
-            return True, None, str(export_path)
+            return True, None, str(path)
 
     import tldw_Server_API.app.services.core_jobs_worker as worker
 
     renew_calls = {"count": 0}
-    original_renew = jm.renew_job_lease
+    original_renew = jm.renew_live_lease
 
     def _counted_renew(*args, **kwargs):
         renew_calls["count"] += 1
         return original_renew(*args, **kwargs)
 
-    monkeypatch.setattr(jm, "renew_job_lease", _counted_renew)
+    monkeypatch.setattr(jm, "renew_live_lease", _counted_renew)
 
     class JMProxy:
         def __init__(self):
@@ -398,6 +410,8 @@ async def test_core_worker_stops_renew_after_successful_export(
 
     class FakeExportJob:
         def __init__(self, jid: str):
+            self.user_id = "1"
+            self.metadata = {}
             self.job_id = jid
             self.status = ExportStatus.PENDING
             self.started_at = None
@@ -418,7 +432,7 @@ async def test_core_worker_stops_renew_after_successful_export(
         def _get_export_job(self, jid: str):
             return FakeChatbookService.jobs.get(jid)
 
-        def _save_export_job(self, ej):
+        def _save_export_job(self, ej, **kwargs):
             FakeChatbookService.jobs[ej.job_id] = ej
 
         def _get_export_expiry(self, now_utc):
@@ -431,9 +445,11 @@ async def test_core_worker_stops_renew_after_successful_export(
             return f"http://test/{job_id}"
 
         async def _create_chatbook_sync_wrapper(self, **kwargs):
-            export_path.write_text("payload", encoding="utf-8")
+            from tldw_Server_API.app.core.Chatbooks.leased_execution import export_target
+            path = export_target(export_path)
+            path.write_text("payload", encoding="utf-8")
             await asyncio.sleep(0.2)
-            return True, None, str(export_path)
+            return True, None, str(path)
 
         def build_export_job_metadata(self, _file_path: str) -> dict[str, object]:
             return {}
@@ -441,13 +457,13 @@ async def test_core_worker_stops_renew_after_successful_export(
     import tldw_Server_API.app.services.core_jobs_worker as worker
 
     renew_calls = {"count": 0}
-    original_renew = jm.renew_job_lease
+    original_renew = jm.renew_live_lease
 
     def _counted_renew(*args, **kwargs):
         renew_calls["count"] += 1
         return original_renew(*args, **kwargs)
 
-    monkeypatch.setattr(jm, "renew_job_lease", _counted_renew)
+    monkeypatch.setattr(jm, "renew_live_lease", _counted_renew)
 
     class JMProxy:
         def __init__(self):
@@ -484,7 +500,7 @@ async def test_core_worker_stops_renew_after_successful_export(
             await asyncio.sleep(0.05)
         jr = jm.get_job(int(job["id"]))
         assert jr and jr["status"] == "completed"
-        assert export_path.exists()
+        assert Path(FakeChatbookService.jobs["cb-ok-1"].output_path).exists()
 
         await asyncio.sleep(0.2)
         renew_count_after_complete = renew_calls["count"]
