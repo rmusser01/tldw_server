@@ -315,7 +315,7 @@ async def test_native_fastapi_excludes_image_spans_logs_and_processor_data(monke
     from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
     from tldw_Server_API.app.core.Image_Search.contracts import ImageSearchRequest
-    from tldw_Server_API.app.core.Metrics.telemetry import instrument_fastapi_app
+    from tldw_Server_API.app.core.Metrics.telemetry import configure_native_image_exclusions
 
     monkeypatch.setenv("OTEL_SDK_DISABLED", "false")
     monkeypatch.setenv("OTEL_PYTHON_FASTAPI_EXCLUDED_URLS", "/env-excluded")
@@ -365,8 +365,8 @@ async def test_native_fastapi_excludes_image_spans_logs_and_processor_data(monke
     async def sibling():
         raise RuntimeError("safe sibling failure")
 
-    instrument_fastapi_app(app, SimpleNamespace(tracer_provider=tracer, meter_provider=None))
-    instrument_fastapi_app(app, SimpleNamespace(tracer_provider=tracer, meter_provider=None))
+    configure_native_image_exclusions(app)
+    configure_native_image_exclusions(app)
     try:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="https://test"
@@ -423,7 +423,7 @@ async def test_real_mcp_http_native_exclusion_retains_safe_protocol_spans(servic
     from tldw_Server_API.app.core.MCP_unified.modules.registry import ModuleRegistry
     from tldw_Server_API.app.core.MCP_unified.server import MCPServer
     from tldw_Server_API.app.core.MCP_unified.tests.test_protocol_tool_hooks import _protocol
-    from tldw_Server_API.app.core.Metrics.telemetry import TelemetryManager, instrument_fastapi_app
+    from tldw_Server_API.app.core.Metrics.telemetry import TelemetryManager, configure_native_image_exclusions
 
     monkeypatch.setenv("OTEL_SDK_DISABLED", "false")
     instance, submissions, _, _ = service
@@ -457,7 +457,7 @@ async def test_real_mcp_http_native_exclusion_retains_safe_protocol_spans(servic
     app.dependency_overrides[endpoint.get_mcp_auth_context] = lambda: endpoint.McpAuthContext(
         user=TokenData(sub="u1"), principal=None, api_key_info=None, raw_api_key=None
     )
-    instrument_fastapi_app(app, SimpleNamespace(tracer_provider=tracer, meter_provider=None))
+    configure_native_image_exclusions(app)
     try:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="https://test"
