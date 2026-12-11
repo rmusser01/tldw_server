@@ -1801,6 +1801,16 @@ export const wysiwygHtmlToMarkdown = (html: string): string => {
   return blocks.join('\n\n').replace(/\n{3,}/g, '\n\n').trim()
 }
 
+/**
+ * A Rich edit re-serializes the whole note through wysiwygHtmlToMarkdown, so it is
+ * only lossless (ADR-031) when that round trip reproduces the Markdown. Tables, code
+ * fences and hard line breaks don't survive it yet. Outer whitespace is ignored.
+ */
+export const richEditKeepsMarkdown = (markdown: string): boolean => {
+  const source = String(markdown || '').replace(/\r\n/g, '\n').trim()
+  return wysiwygHtmlToMarkdown(markdownToWysiwygHtml(source)) === source
+}
+
 /** Characters of text before the selection's end inside `root`, or null when the selection is elsewhere. */
 export const getEditableCaretOffset = (root: HTMLElement): number | null => {
   const selection = root.ownerDocument.defaultView?.getSelection()

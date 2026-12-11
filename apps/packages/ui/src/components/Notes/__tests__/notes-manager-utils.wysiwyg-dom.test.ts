@@ -8,6 +8,7 @@ import {
   continueEditableChecklist,
   markdownToWysiwygHtml,
   replaceEditableHtml,
+  richEditKeepsMarkdown,
   setEditableCaretOffset,
   unwrapListsFromBlocks,
   wysiwygHtmlToMarkdown
@@ -485,5 +486,24 @@ describe("unwrapListsFromBlocks", () => {
     unwrapListsFromBlocks(editor)
 
     expect(editor.innerHTML).toBe(html)
+  })
+})
+
+describe("richEditKeepsMarkdown (ADR-031 lossless guard)", () => {
+  it("accepts notes the Rich bridge reproduces byte for byte", () => {
+    expect(richEditKeepsMarkdown("")).toBe(true)
+    expect(richEditKeepsMarkdown("# Title\n\nA **bold** line with [[Other note]].\n\n- one\n- two")).toBe(true)
+  })
+
+  it("rejects a table, whose rows a Rich edit would split apart", () => {
+    expect(richEditKeepsMarkdown("| a | b |\n| --- | --- |\n| 1 | 2 |")).toBe(false)
+  })
+
+  it("rejects a fenced code block, whose spacing a Rich edit would change", () => {
+    expect(richEditKeepsMarkdown("```python\nprint(1)  \n```")).toBe(false)
+  })
+
+  it("rejects a hard line break, which a Rich edit turns into a new paragraph", () => {
+    expect(richEditKeepsMarkdown("first line  \nsecond line")).toBe(false)
   })
 })

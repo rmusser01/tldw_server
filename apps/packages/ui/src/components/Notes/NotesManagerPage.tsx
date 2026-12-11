@@ -108,6 +108,7 @@ import {
   tagSetsMatch,
   toKeywordSyncWarning,
   markdownToWysiwygHtml,
+  richEditKeepsMarkdown,
   wysiwygHtmlToMarkdown,
   getEditableSelectionBlock,
   getEditableCaretOffset,
@@ -2350,6 +2351,17 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     ed.setEditorInputMode('markdown')
     ed.setWysiwygSessionDirty(false)
   }, [ed])
+
+  // ADR-031: a Rich edit would rewrite a note the bridge can't round-trip (tables, code fences),
+  // so such a note stays in Markdown, whether Rich was chosen for it or was on when it loaded.
+  React.useEffect(() => {
+    if (ed.editorInputMode !== 'wysiwyg' || ed.wysiwygSessionDirty) return
+    if (richEditKeepsMarkdown(ed.content)) return
+    exitWysiwygMode()
+    message.info(t('option:notesSearch.richEditWouldRewrite', {
+      defaultValue: 'This note stays in Markdown: Rich editing would change its tables, code blocks or line breaks.'
+    }))
+  }, [ed.content, ed.editorInputMode, ed.wysiwygSessionDirty, exitWysiwygMode, message, t])
 
   const handleEditorInputModeChange = React.useCallback(
     (nextMode: NotesInputMode) => {

@@ -183,7 +183,8 @@ const MARKDOWN_PLACEHOLDER = "Write your note here... (Markdown supported)"
 
 const INITIAL_NOTES: Record<string, { title: string; content: string }> = {
   "note-a": { title: "Alpha note", content: "Alpha source body" },
-  "note-b": { title: "Beta note", content: "Beta source body" }
+  "note-b": { title: "Beta note", content: "Beta source body" },
+  "note-c": { title: "Table note", content: "| a | b |\n| --- | --- |\n| 1 | 2 |" }
 }
 
 const renderPage = () => {
@@ -282,7 +283,7 @@ describe("NotesManagerPage WYSIWYG typing (NE-01)", { timeout: 60_000 }, () => {
             pagination: { total_items: Object.keys(serverNotes).length, total_pages: 1 }
           }
         }
-        const noteMatch = path.match(/^\/api\/v1\/notes\/(note-[ab])$/)
+        const noteMatch = path.match(/^\/api\/v1\/notes\/(note-[abc])$/)
         if (noteMatch && serverNotes[noteMatch[1]]) {
           const id = noteMatch[1]
           if (method === "PUT" && conflictOnPut) {
@@ -381,6 +382,20 @@ describe("NotesManagerPage WYSIWYG typing (NE-01)", { timeout: 60_000 }, () => {
         body: expect.objectContaining({ content: "Alpha source body edited" })
       })
     )
+  })
+
+  it("keeps a note with a table in Markdown, because a Rich edit would rewrite it (ADR-031)", async () => {
+    renderPage()
+    fireEvent.click(await screen.findByTestId("notes-open-button-note-c"))
+    const textarea = await screen.findByPlaceholderText(MARKDOWN_PLACEHOLDER)
+    await waitFor(() => expect(textarea).toHaveValue("| a | b |\n| --- | --- |\n| 1 | 2 |"))
+
+    fireEvent.click(screen.getByTestId("notes-input-mode-wysiwyg"))
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("notes-wysiwyg-editor")).not.toBeInTheDocument()
+    })
+    expect(screen.getByPlaceholderText(MARKDOWN_PLACEHOLDER)).toHaveValue("| a | b |\n| --- | --- |\n| 1 | 2 |")
   })
 
   it("replaces the WYSIWYG content with the server version on a conflict reload", async () => {
