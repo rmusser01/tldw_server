@@ -212,7 +212,7 @@ it("review: rejects stale cached sign-in before transmitting credentials", async
   const { tldwClient } = await import("../TldwApiClient");
   const { TldwAuthService } = await import("../TldwAuth");
   const { bgRequest } = await import("@/services/background-proxy");
-  (tldwClient as unknown as { config: unknown }).config = target;
+  (tldwClient.configService as unknown as { config: unknown }).config = target;
   mocks.storage.set("tldwConfig", {
     ...target,
     serverUrl: "https://auth.example.test/other",
@@ -232,7 +232,7 @@ it("accepts its own successful storage account event without cancelling login", 
   const { tldwClient } = await import("../TldwApiClient");
   const { TldwAuthService } = await import("../TldwAuth");
   const { bgRequest } = await import("@/services/background-proxy");
-  (tldwClient as unknown as { config: unknown }).config = null;
+  (tldwClient.configService as unknown as { config: unknown }).config = null;
   vi.mocked(bgRequest).mockResolvedValue({
     access_token: "own-new-token",
     token_type: "bearer",
@@ -262,7 +262,7 @@ it("does not publish login after its view unmounts during the storage write", as
   const { tldwClient } = await import("../TldwApiClient");
   const { TldwAuthService } = await import("../TldwAuth");
   const { bgRequest } = await import("@/services/background-proxy");
-  (tldwClient as unknown as { config: unknown }).config = null;
+  (tldwClient.configService as unknown as { config: unknown }).config = null;
   vi.mocked(bgRequest).mockResolvedValue({
     access_token: "own-new-token",
     token_type: "bearer",
@@ -466,7 +466,7 @@ it("review: rejects an account ABA while the completed storage write promise is 
   const { bgRequest } = await import("@/services/background-proxy");
   const jwt = (sub: string) =>
     `header.${btoa(JSON.stringify({ sub }))}.signature`;
-  (tldwClient as unknown as { config: unknown }).config = null;
+  (tldwClient.configService as unknown as { config: unknown }).config = null;
   vi.mocked(bgRequest).mockResolvedValue({
     access_token: jwt("alice"),
     token_type: "bearer",
