@@ -923,6 +923,7 @@ def _get_default_tts_config() -> dict[str, Any]:
     }
 
 def load_openai_mappings() -> dict:
+    """Read the packaged TTS aliases on request, falling back to the minimal mapping."""
     # Determine path relative to this file.
     # config.py is in project_root/tldw_server_api/app/core/config.py
     # Config_Files is assumed to be in project_root/tldw_server_api/Config_Files/
@@ -942,8 +943,8 @@ def load_openai_mappings() -> dict:
             "voices": {"alloy": "alloy"}
         }
 
-_openai_mappings = load_openai_mappings()
 
+# Public compatibility aliases are fixed. Explicit JSON reads never override them.
 openai_tts_mappings = {
     "models": {
         "tts-1": "openai_official_tts-1",
