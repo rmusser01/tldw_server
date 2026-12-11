@@ -34,7 +34,7 @@ class ABTestRetrieval(BaseModel):
     model_config = ConfigDict(extra='forbid')
     k: int = Field(ge=1, le=1000, description="Top-k results to return")
     search_mode: Literal['fts', 'vector', 'hybrid'] | None = Field(default='vector', description="Retrieval mode")
-    hybrid_alpha: float | None = Field(default=None, description="0=FTS only, 1=Vector only (hybrid blend)")
+    hybrid_alpha: float | None = Field(default=None, ge=0, le=1, description="0=FTS only, 1=Vector only (hybrid blend)")
     re_ranker: ABTestReRanker | None = Field(default=None, description="Optional reranker config")
     index_params: dict[str, str] | None = Field(default=None, description="Index parameters for vector store")
     apply_reranker: bool | None = Field(default=False, description="Apply reranker in vector-only mode when re_ranker is set")
