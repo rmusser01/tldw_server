@@ -1,11 +1,11 @@
 ---
 id: TASK-16182
 title: Port reverse-image search to current dev
-status: In Progress
+status: Done
 references:
 - Docs/ADR/152-reverse-image-search-authority-and-storage.md
 - Docs/Design/2026-09-05-reverse-image-search-tools-design.md
-- Docs/superpowers/plans/IMPLEMENTATION_PLAN_reverse_image_search_dev_port.md
+- Docs/Development/REVERSE_IMAGE_SEARCH.md
 ---
 
 ## Description
@@ -19,7 +19,7 @@ Port the approved reverse-image search design and tested feature from codex/reve
 - [x] #1 Apply the feature delta without stale history, historical task ID collisions, or unrelated baseline changes.
 - [x] #2 Preserve dev AuthNZ migration and storage behavior while supporting image originals and staging on both backends.
 - [x] #3 Integrate the three tools, REST, providers and startup with current interfaces and the approved security contract.
-- [ ] #4 Record feature and cross-cutting tests, static and Bandit results, independent review and remaining verification limits.
+- [x] #4 Record feature and cross-cutting tests, static and Bandit results, independent review and remaining verification limits.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -38,14 +38,15 @@ Final unit smoke on the port passed all 760 tests with 422 deselected, matching 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Implementation commit 4407d49b8b ports the three opt-in Unified MCP tools and matching REST operations, Google Lens and Bing Visual Search via SerpApi, TinEye, and the configurable self-hosted HTTP contract. The branch starts at dev 2c529961e2. Verification passed 658 feature tests plus the optional contrib test separately, all 760 backend unit smoke tests, 13 PostgreSQL approval and FTS checks, and 42 media persistence checks. Independent review found no blockers after fixes. The OpenAPI snapshot and wheel were verified. Bandit identified no new production finding. Two unrelated router contract failures also reproduce on dev. Live commercial behavior, physical multi-instance staging storage, and automatic recovery of inherited interrupted-original records remain outside the verified scope. The completed execution plan is recorded in the implementation commit.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
