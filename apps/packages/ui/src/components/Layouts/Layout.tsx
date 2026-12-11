@@ -18,7 +18,8 @@ import {
   useChatShortcuts,
   useSidebarShortcuts,
   useQuickChatShortcuts,
-  useModeNavigationShortcuts
+  useModeNavigationShortcuts,
+  useWebSearchShortcuts
 } from "@/hooks/keyboard/useKeyboardShortcuts"
 import { useQuickChatStore } from "@/store/quick-chat"
 import { useLayoutUiStore } from "@/store/layout-ui"
@@ -300,6 +301,8 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
 
   // Initialize shortcuts
   useChatShortcuts(clearChat, true)
+  // The command palette shows this shortcut, so the shell binds it.
+  useWebSearchShortcuts(commandPaletteProps.onToggleWebSearch, true)
   useSidebarShortcuts(toggleSidebar, shellSidebarEnabled)
   useQuickChatShortcuts(toggleQuickChat, shellSidebarEnabled)
   useModeNavigationShortcuts(navigate, !hideHeader)
