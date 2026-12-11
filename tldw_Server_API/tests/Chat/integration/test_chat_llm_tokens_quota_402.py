@@ -3,6 +3,8 @@
 import pytest
 from fastapi import HTTPException, status
 
+import tldw_Server_API.app.core.LLM_Calls.gateway as _gateway
+
 pytestmark = pytest.mark.integration
 
 from tldw_Server_API.app.api.v1.endpoints import chat as chat_ep
@@ -39,7 +41,7 @@ def test_chat_completions_402_on_monthly_llm_token_quota(
 
     monkeypatch.setattr("tldw_Server_API.app.core.Usage.quota_checks.user_quota", _tiny_llm_tokens_limit)
     monkeypatch.setattr("tldw_Server_API.app.core.Usage.quota_checks.llm_tokens_this_month", _month_already_spent)
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _recording_dispatch)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', _recording_dispatch)
     monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_orchestrator.chat_api_call", _recording_dispatch)
     monkeypatch.setattr(config_llm_providers, "get_api_keys", api_keys_source({"local-llm": "dummy-key"}))
 
@@ -94,7 +96,7 @@ def test_chat_completions_402_on_daily_llm_cost_quota(
 
     monkeypatch.setattr("tldw_Server_API.app.core.Usage.quota_checks.user_quota", _daily_cost_limit)
     monkeypatch.setattr("tldw_Server_API.app.core.Usage.quota_checks.llm_cost_today", _spent_fifty_cents)
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _recording_dispatch)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', _recording_dispatch)
     monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_orchestrator.chat_api_call", _recording_dispatch)
     monkeypatch.setattr(config_llm_providers, "get_api_keys", api_keys_source({"local-llm": "dummy-key"}))
 
@@ -146,7 +148,7 @@ def test_chat_completions_admits_an_over_limit_user_whose_provider_runs_on_their
 
     refuse_llm_work(monkeypatch)
     monkeypatch.setattr(usage_quota_deps, "users_own_key_serves", _own_key)
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _dispatch)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', _dispatch)
 
     request_data = ChatCompletionRequest(
         model="local-llm",
@@ -179,7 +181,7 @@ def test_chat_completions_answers_402_when_the_call_itself_is_refused(
             category="llm_tokens_month", current=0, limit=0, message="Monthly LLM token limit reached", retry_after=60
         )
 
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _refused_at_the_call)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', _refused_at_the_call)
 
     request_data = ChatCompletionRequest(
         model="local-llm",
@@ -259,7 +261,7 @@ def test_the_hosted_plan_does_not_check_a_request_on_the_users_own_key(
 
     _on_a_hosted_plan(client, monkeypatch)
     monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps.users_own_key_serves", _own_key)
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _dispatch)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', _dispatch)
 
     request_data = ChatCompletionRequest(
         model="local-llm",
@@ -313,7 +315,7 @@ def test_a_hosted_over_limit_request_on_the_users_own_key_looks_the_key_up_once(
     refuse_llm_work(monkeypatch)
     monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps.users_own_key_serves", _own_key)
     monkeypatch.setattr(usage_quota_deps, "users_own_key_serves", _own_key)
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _dispatch)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', _dispatch)
 
     request_data = ChatCompletionRequest(
         model="local-llm",
@@ -362,7 +364,6 @@ def own_key_failover(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import MagicMock
 
-    from tldw_Server_API.app.core.Chat import chat_service
     from tldw_Server_API.app.core.Chat.Chat_Deps import ChatProviderError
     from tldw_Server_API.tests.Chat.integration.test_chat_endpoint_simplified import _certified_pre_dispatch
     from tldw_Server_API.tests.helpers.llm_quota import users_own_key
@@ -423,8 +424,8 @@ def own_key_failover(monkeypatch):
             doubles.dispatched.append(str(kwargs.get("api_endpoint")))
             return doubles.reply
 
-        monkeypatch.setattr(chat_service, "perform_chat_api_call", _call)
-        monkeypatch.setattr(chat_service, "perform_chat_api_call_async", _call_async)
+        monkeypatch.setattr(_gateway, "perform_chat_api_call", _call)
+        monkeypatch.setattr(_gateway, "perform_chat_api_call_async", _call_async)
 
     doubles.install = install
     return doubles
@@ -484,3 +485,36 @@ def test_a_failed_hosted_plan_lookup_withholds_failover_but_not_the_own_key_requ
     assert "hi" in response.text
     own_key_failover.provider_manager.get_available_provider.assert_not_called()
     assert own_key_failover.dispatched == ["openai"]
+
+
+@pytest.mark.parametrize(
+    ("own_key", "expected"),
+    [(True, (200, None, ["anthropic"])), (False, (403, "model_not_allowed", []))],
+    ids=["own-key-fallback", "server-key-fallback"],
+)
+def test_a_failover_runs_a_model_off_the_allowlist_only_on_the_users_own_key(
+    authenticated_client, own_key_failover, monkeypatch, own_key, expected
+):
+    """TASK-15616 (#3544's final review, M3): the health check fails openai over to anthropic, whose default model is
+    off anthropic's allowed_models. On the user's own anthropic key the fallback dispatches; on the server's key it is
+    refused model_not_allowed. chat.py's failover check takes the allowlist from the fallback key's source."""
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+        LLMProviderOverride,
+        set_llm_provider_overrides_cache_for_tests,
+    )
+    from tldw_Server_API.tests.helpers.llm_quota import users_own_key
+
+    own_key_failover.install("health_switch")
+    if own_key:
+        users_own_key(monkeypatch, "anthropic", api_key="sk-users-anthropic-key")
+    set_llm_provider_overrides_cache_for_tests(
+        {"anthropic": LLMProviderOverride(provider="anthropic", allowed_models=["claude-only-this"])}
+    )
+
+    response = authenticated_client.post("/api/v1/chat/completions", json=_failover_request(False).model_dump())
+
+    assert (
+        response.status_code,
+        (response.json().get("detail") or {}).get("error_code"),
+        own_key_failover.dispatched,
+    ) == expected

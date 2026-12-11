@@ -1,11 +1,15 @@
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor } from "@testing-library/react"
+import { render } from "../../shared/__tests__/render-with-watchlists-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { SourceSeenDrawer } from "../SourceSeenDrawer"
 
 const mockState = vi.hoisted(() => ({
   getSourceSeenStatsMock: vi.fn(),
   clearSourceSeenMock: vi.fn(),
+  getFeedWebSubStatusMock: vi.fn(),
+  subscribeFeedWebSubMock: vi.fn(),
+  unsubscribeFeedWebSubMock: vi.fn(),
   messageSuccessMock: vi.fn(),
   messageErrorMock: vi.fn(),
 }))
@@ -118,6 +122,9 @@ vi.mock("@/utils/dateFormatters", () => ({
 vi.mock("@/services/watchlists", () => ({
   getSourceSeenStats: (...args: any[]) => mockState.getSourceSeenStatsMock(...args),
   clearSourceSeen: (...args: any[]) => mockState.clearSourceSeenMock(...args),
+  getFeedWebSubStatus: (...args: any[]) => mockState.getFeedWebSubStatusMock(...args),
+  subscribeFeedWebSub: (...args: any[]) => mockState.subscribeFeedWebSubMock(...args),
+  unsubscribeFeedWebSub: (...args: any[]) => mockState.unsubscribeFeedWebSubMock(...args),
 }))
 
 const sampleStats = {
@@ -139,6 +146,18 @@ describe("SourceSeenDrawer", () => {
       user_id: 1,
       cleared: 15,
       cleared_backoff: true,
+    })
+    mockState.getFeedWebSubStatusMock.mockResolvedValue(null)
+    mockState.subscribeFeedWebSubMock.mockResolvedValue({
+      id: 1,
+      source_id: 42,
+      hub_url: "https://hub.example",
+      topic_url: "https://feed.example",
+      state: "active"
+    })
+    mockState.unsubscribeFeedWebSubMock.mockResolvedValue({
+      message: "Unsubscribed",
+      state: "unsubscribed"
     })
   })
 
@@ -167,18 +186,34 @@ describe("SourceSeenDrawer", () => {
     expect(screen.getByTestId("desc-value-Latest Seen")).toHaveTextContent("relative(2026-02-06T12:00:00Z)")
   })
 
+  it("keeps the selected feed's stats when an earlier feed responds late", async () => {
+    let finishFirstRequest!: (stats: typeof sampleStats) => void
+    mockState.getSourceSeenStatsMock
+      .mockReturnValueOnce(new Promise((resolve) => { finishFirstRequest = resolve }))
+      .mockResolvedValueOnce({ ...sampleStats, source_id: 43, seen_count: 27 })
+
+    const onClose = vi.fn()
+    const { rerender } = render(<SourceSeenDrawer open onClose={onClose} sourceId={42} />)
+    rerender(<SourceSeenDrawer open onClose={onClose} sourceId={43} />)
+    await waitFor(() => expect(screen.getByTestId("desc-value-Seen Count")).toHaveTextContent("27"))
+
+    await act(async () => { finishFirstRequest(sampleStats) })
+
+    expect(screen.getByTestId("desc-value-Seen Count")).toHaveTextContent("27")
+  })
+
   it("shows backoff badge", async () => {
     render(
       <SourceSeenDrawer open={true} onClose={vi.fn()} sourceId={42} />
     )
     await waitFor(() => {
-      const tag = screen.getByTestId("desc-value-Backoff Status").querySelector("[data-testid='tag']")
-      expect(tag).toBeInTheDocument()
-      expect(tag).toHaveAttribute("data-color", "orange")
+      const badge = screen.getByTestId("source-seen-backoff-badge")
+      expect(badge).toBeInTheDocument()
+      expect(badge).toHaveAttribute("data-ds-variant", "warning")
     })
   })
 
-  it("shows high backoff for consec >= 5", async () => {
+  it("shows calm quiet-feed badge for consec_not_modified >= 5 instead of red danger", async () => {
     mockState.getSourceSeenStatsMock.mockResolvedValue({
       ...sampleStats,
       consec_not_modified: 7,
@@ -187,8 +222,9 @@ describe("SourceSeenDrawer", () => {
       <SourceSeenDrawer open={true} onClose={vi.fn()} sourceId={42} />
     )
     await waitFor(() => {
-      const tag = screen.getByTestId("desc-value-Backoff Status").querySelector("[data-testid='tag']")
-      expect(tag).toHaveAttribute("data-color", "red")
+      const badge = screen.getByTestId("source-seen-backoff-badge")
+      expect(badge).toHaveAttribute("data-ds-variant", "info")
+      expect(badge).toHaveTextContent("Quiet feed (304 × 7)")
     })
   })
 
@@ -202,8 +238,8 @@ describe("SourceSeenDrawer", () => {
       <SourceSeenDrawer open={true} onClose={vi.fn()} sourceId={42} />
     )
     await waitFor(() => {
-      const tag = screen.getByTestId("desc-value-Backoff Status").querySelector("[data-testid='tag']")
-      expect(tag).toHaveAttribute("data-color", "green")
+      const badge = screen.getByTestId("source-seen-backoff-badge")
+      expect(badge).toHaveAttribute("data-ds-variant", "success")
     })
   })
 
@@ -300,17 +336,32 @@ describe("SourceSeenDrawer", () => {
     expect(screen.getByTestId("load-target-btn")).toBeInTheDocument()
   })
 
-  it("shows source name in title when provided", async () => {
+  it("shows the feed's health and resumes it when it is paused", async () => {
+    const onResume = vi.fn()
+    const paused = {
+      id: 42,
+      name: "My Feed",
+      url: "https://feed.example",
+      source_type: "rss" as const,
+      active: false,
+      tags: [],
+      status: "paused:404",
+      consec_errors: 10,
+      created_at: "2026-01-01T00:00:00Z"
+    }
     render(
       <SourceSeenDrawer
         open={true}
         onClose={vi.fn()}
         sourceId={42}
-        sourceName="My Feed"
+        source={paused}
+        onResume={onResume}
       />
     )
     await waitFor(() => {
-      expect(screen.getByTestId("drawer-title")).toHaveTextContent("My Feed")
+      expect(screen.getByTestId("drawer-title")).toHaveTextContent("Feed health: My Feed")
     })
+    fireEvent.click(screen.getByRole("button", { name: "Resume feed" }))
+    expect(onResume).toHaveBeenCalledWith(paused)
   })
 })

@@ -27,7 +27,8 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError, ResponseValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.openapi.docs import get_swagger_ui_html, get_swagger_ui_oauth2_redirect_html
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.routing import APIRoute
 from loguru import logger
 from starlette import status as _starlette_status
@@ -36,6 +37,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from starlette.staticfiles import StaticFiles
 
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
+from tldw_Server_API.app.core.config_sections.auth import load_auth_config
 from tldw_Server_API.app.core.startup_logging import (
     normalize_startup_log_level as _normalize_startup_log_level,
     startup_api_key_log_value as _startup_api_key_log_value,
@@ -1775,8 +1777,7 @@ _swagger_static_dir = BASE_DIR / "static" / "swagger"
 _swagger_bundle = _swagger_static_dir / "swagger-ui-bundle.js"
 _swagger_css = _swagger_static_dir / "swagger-ui.css"
 _swagger_use_local = _swagger_bundle.exists() and _swagger_css.exists()
-_swagger_ui_js_url = "/static/swagger/swagger-ui-bundle.js" if _swagger_use_local else None
-_swagger_ui_css_url = "/static/swagger/swagger-ui.css" if _swagger_use_local else None
+_swagger_oauth2_redirect_url = f"{_docs_url}/oauth2-redirect"
 
 # Merge Swagger UI parameters and include our overrides via customCssUrl
 _swagger_ui_params = {
@@ -1809,13 +1810,39 @@ app = FastAPI(
     },
     openapi_tags=OPENAPI_TAGS,
     swagger_ui_parameters=_swagger_ui_params,
-    swagger_ui_js_url=_swagger_ui_js_url,
-    swagger_ui_css_url=_swagger_ui_css_url,
-    docs_url=_docs_url,
+    swagger_ui_oauth2_redirect_url=_swagger_oauth2_redirect_url,
+    docs_url=None if _swagger_use_local else _docs_url,
     redoc_url=_redoc_url,
     openapi_url=_openapi_url,
     lifespan=lifespan,
 )
+
+
+async def _local_swagger_ui(request: Request) -> HTMLResponse:
+    """Serve the bundled Swagger UI under the app's deployment prefix."""
+    root_path = request.scope.get("root_path", "").rstrip("/")
+    return get_swagger_ui_html(
+        openapi_url=f"{root_path}{_openapi_url}",
+        title=f"{app.title} - Swagger UI",
+        swagger_js_url=f"{root_path}/static/swagger/{_swagger_bundle.name}",
+        swagger_css_url=f"{root_path}/static/swagger/{_swagger_css.name}",
+        oauth2_redirect_url=f"{root_path}{_swagger_oauth2_redirect_url}",
+        swagger_ui_parameters={
+            **_swagger_ui_params,
+            "customCssUrl": f"{root_path}{_swagger_ui_params['customCssUrl']}",
+        },
+    )
+
+
+async def _swagger_oauth2_redirect(_request: Request) -> HTMLResponse:
+    """Complete Swagger UI's OAuth2 redirect flow."""
+    return get_swagger_ui_oauth2_redirect_html()
+
+
+if _swagger_use_local:
+    app.add_route(_docs_url, _local_swagger_ui, include_in_schema=False)
+    app.add_route(_swagger_oauth2_redirect_url, _swagger_oauth2_redirect, include_in_schema=False)
+
 _startup_trace("FastAPI app created")
 
 
@@ -1997,11 +2024,12 @@ def _apply_runtime_cors_headers(request: Request, response: Any) -> Any:
 # "Exception in ASGI application" in the uvicorn log.
 # ---------------------------------------------------------------------------
 from tldw_Server_API.app.api.v1.utils.exception_handlers import (  # noqa: E402, I001
+    admin_refusal_exception_handler as _admin_refusal_handler,
     client_disconnect_handler as _client_disconnect_handler,
     global_unhandled_exception_handler as _global_handler,
     tts_public_http_exception_handler as _tts_public_http_handler,
 )
-from tldw_Server_API.app.core.exceptions import TTSPublicHTTPException  # noqa: E402
+from tldw_Server_API.app.core.exceptions import ChatConfigurationError, TTSPublicHTTPException  # noqa: E402
 
 
 def _run_startup_config_validation() -> None:
@@ -2073,6 +2101,16 @@ async def _standalone_response_validation_exception_handler(
 @app.exception_handler(ClientDisconnect)
 async def _client_disconnect_exception_handler(request: Request, exc: ClientDisconnect):
     response = await _client_disconnect_handler(request, exc)
+    return _apply_runtime_cors_headers(request, response)
+
+
+@app.exception_handler(ChatConfigurationError)
+async def _admin_refusal_exception_handler(request: Request, exc: ChatConfigurationError):
+    # An admin provider-override refusal no endpoint mapped answers 403/503 (TASK-15581). A standalone Slides route
+    # and any other ChatConfigurationError go on to the catch-all handler, as before.
+    if is_standalone_sensitive_route(request.method, request.url.path):
+        raise exc
+    response = await _admin_refusal_handler(request, exc)
     return _apply_runtime_cors_headers(request, response)
 
 
@@ -2511,7 +2549,7 @@ else:
         from tldw_Server_API.app.core.AuthNZ.settings import get_settings as _get_cors_settings
         _cors_auth_mode = _get_cors_settings().AUTH_MODE
     except Exception:
-        _cors_auth_mode = os.getenv("AUTH_MODE", "single_user")
+        _cors_auth_mode = load_auth_config().mode
 
     _SINGLE_USER_LOCALHOST_ORIGINS = [
         "http://localhost:8080",

@@ -85,6 +85,22 @@ class SharedWithMeResponse(BaseModel):
     total: int
 
 
+class LinkedChatbookItem(BaseModel):
+    link_id: int
+    name: str
+    owner_user_id: int
+
+
+class LinkedChatbookList(BaseModel):
+    items: list[LinkedChatbookItem]
+
+
+class LinkedChatbookPreview(BaseModel):
+    name: str
+    description: str
+    content_counts: dict[str, int]
+
+
 # ── Share Tokens ──
 
 class CreateTokenRequest(BaseModel):

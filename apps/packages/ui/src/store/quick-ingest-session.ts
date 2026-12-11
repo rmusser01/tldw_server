@@ -23,6 +23,7 @@ import {
 } from "zustand/middleware"
 import { createWithEqualityFn } from "zustand/traditional"
 import type { ConferenceRetryRequestItem } from "@/services/tldw/conference-collections"
+import { extractCompletedIngestJobPayload } from "@/services/tldw/ingest-job-results"
 
 const STORAGE_KEY = "tldw-quick-ingest-session"
 
@@ -40,6 +41,7 @@ export type PersistedQuickIngestTracking = {
   batchId?: string
   batchIds?: string[]
   collectionId?: string
+  planKey?: string
   plannedItemIds?: string[]
   retryItems?: ConferenceRetryRequestItem[]
   jobIds?: number[]
@@ -55,6 +57,7 @@ export type PersistedQuickIngestTracking = {
 export type PersistedWizardQueueItem = {
   id: string
   kind?: string
+  fileOrigin?: "upload" | "paste"
   fileName?: string
   name?: string
   key?: string
@@ -69,6 +72,7 @@ export type PersistedWizardQueueItem = {
   validation: QueueItemValidation
   playlist?: PlaylistQueueMetadata
   processAgain?: boolean
+  sourceUrlEdited?: boolean
   conferenceOverride?: ConferenceItemMetadataOverride
   fileStub?: {
     key?: string
@@ -139,6 +143,7 @@ export type RecentImport = {
   batchIds: string[]
   jobIds: number[]
   savedMediaIds: number[]
+  collectionId?: string | null
 }
 
 type QuickIngestSessionPersistedState = {
@@ -305,6 +310,7 @@ const sanitizeTracking = (
       (batchIds.length > 0 ? batchIds[batchIds.length - 1] : undefined),
     batchIds: batchIds.length > 0 ? batchIds : undefined,
     collectionId: tracking.collectionId?.trim() || undefined,
+    planKey: typeof tracking.planKey === "string" ? tracking.planKey.trim() || undefined : undefined,
     plannedItemIds: plannedItemIds.length > 0 ? plannedItemIds : undefined,
     retryItems: Array.isArray(tracking.retryItems)
       ? tracking.retryItems.map((item) => ({
@@ -359,6 +365,7 @@ const mergeTracking = (
     batchId: next.batchId || base.batchId,
     batchIds: [...(base.batchIds || []), ...(next.batchIds || [])],
     collectionId: next.collectionId || base.collectionId,
+    planKey: next.planKey || base.planKey,
     retryItems: next.retryItems || base.retryItems,
     plannedItemIds: [
       ...(base.plannedItemIds || []),
@@ -391,6 +398,7 @@ const sanitizeQueueItems = (
     const next: PersistedWizardQueueItem = {
       id: String(item?.id || generateSessionId()),
       kind: typeof item?.kind === "string" ? item.kind : undefined,
+      fileOrigin: item?.fileOrigin === "upload" || item?.fileOrigin === "paste" ? item.fileOrigin : undefined,
       fileName:
         typeof item?.fileName === "string" ? item.fileName : undefined,
       name: typeof item?.name === "string" ? item.name : undefined,
@@ -422,6 +430,7 @@ const sanitizeQueueItems = (
             : undefined,
       validation: item?.validation || { valid: true },
       processAgain: item?.processAgain === true,
+      sourceUrlEdited: item?.sourceUrlEdited === true,
       playlist: item?.playlist,
       conferenceOverride: item?.conferenceOverride,
     }
@@ -495,7 +504,10 @@ const sanitizeRecentImports = (records: RecentImport[] = []): RecentImport[] =>
       completedAt: item.completedAt || null,
       batchIds: normalizeStringIds(item.batchIds),
       jobIds: positiveIds(item.jobIds || []),
-      savedMediaIds: positiveIds(item.savedMediaIds || [])
+      savedMediaIds: positiveIds(item.savedMediaIds || []),
+      ...(typeof item.collectionId === "string" && item.collectionId.trim()
+        ? { collectionId: item.collectionId.trim() }
+        : {})
     }))
     .slice(0, 10)
 
@@ -528,7 +540,10 @@ const withRecentImport = (
       ...(previous?.jobIds || []),
       ...(session.tracking?.jobIds || [])
     ]),
-    savedMediaIds: positiveIds(getSavedMediaIds(session.results))
+    savedMediaIds: positiveIds(getSavedMediaIds(session.results)),
+    ...(session.tracking?.collectionId || previous?.collectionId
+      ? { collectionId: session.tracking?.collectionId || previous?.collectionId || null }
+      : {})
   }
   return [metadata, ...records.filter((item) => item.id !== session.id)].slice(
     0,
@@ -631,13 +646,16 @@ const sanitizeSession = (
   const customBasePreset = isCustomBasePreset(session.customBasePreset)
     ? session.customBasePreset
     : DEFAULT_PRESET
+  // Older wizards let a running import persist an editable draft step.
+  const restoreProcessingStep = session.lifecycle === "processing" && session.tracking &&
+    session.processingState?.status === "running" && session.currentStep < 4
 
   return {
     id: session.id || generateSessionId(),
     authorityKey: session.authorityKey,
     visibility: session.visibility === "hidden" ? "hidden" : "visible",
     lifecycle: session.lifecycle || "draft",
-    currentStep: session.currentStep || 1,
+    currentStep: restoreProcessingStep ? 4 : session.currentStep || 1,
     queueItems: sanitizeQueueItems(session.queueItems),
     selectedPreset: session.selectedPreset || DEFAULT_PRESET,
     customBasePreset,
@@ -687,10 +705,22 @@ const normalizeCountLike = (value: unknown): number | null => {
 const buildPersistedState = (
   session: QuickIngestSessionRecord | null,
   recentImports: RecentImport[]
-): QuickIngestSessionPersistedState => ({
-  session: sanitizeSession(session),
-  recentImports: sanitizeRecentImports(recentImports)
-})
+): QuickIngestSessionPersistedState => {
+  const storedSession = sanitizeSession(session)
+  if (storedSession) {
+    storedSession.results = storedSession.results.map(result => {
+      if (!result.omitDataOnReload) return result
+      const { data, ...receipt } = result
+      if (result.status === "error" || result.outcome === "skipped") {
+        const { code, extraction_failures, errors, db_message } = extractCompletedIngestJobPayload(data) ?? {}
+        const accountLocked = result.status === "error" && result.httpStatus === 423 && code === "account_locked"
+        return { ...receipt, data: { extraction_failures, errors, db_message, code: accountLocked ? code : undefined } }
+      }
+      return receipt
+    })
+  }
+  return { session: storedSession, recentImports: sanitizeRecentImports(recentImports) }
+}
 
 export const createEmptyQuickIngestSession = (): QuickIngestSessionRecord => {
   const now = Date.now()

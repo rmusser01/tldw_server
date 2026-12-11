@@ -4,12 +4,17 @@
 #######################################################################################################################
 import asyncio
 import base64
+import inspect
 import json
+import struct
+import weakref
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Dict, Iterable, List, Optional
+from unittest.mock import create_autospec
 
 import pytest
-from fastapi import WebSocketException
+from fastapi import FastAPI, WebSocketException
+from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketState
 
 from tldw_Server_API.app.api.v1.endpoints import voice_assistant
@@ -192,9 +197,8 @@ class DummyRegistry:
         return []
 
 
-@pytest.fixture
-def mock_ws_dependencies(monkeypatch: pytest.MonkeyPatch) -> tuple:
-    """Fixture that sets up common mocks for Voice Assistant WebSocket tests."""
+def _stub_ws_services(monkeypatch: pytest.MonkeyPatch) -> tuple:
+    """Substitute session, routing and TTS services for WebSocket tests."""
 
     # Mock authentication: the first-frame protocol, with "valid-token" as user 1's credential
     async def _auth(websocket) -> int:
@@ -237,13 +241,240 @@ def mock_ws_dependencies(monkeypatch: pytest.MonkeyPatch) -> tuple:
 
     monkeypatch.setattr(voice_assistant, "_stream_tts_response", _stream_tts_response)
 
+    return session_manager, command_router
+
+
+@pytest.fixture
+def mock_ws_dependencies(monkeypatch):
     # Mock transcription
     async def _transcribe(audio_bytes, config):
         return "transcribed text"
 
     monkeypatch.setattr(voice_assistant, "_transcribe_audio", _transcribe)
 
-    return session_manager, command_router
+    return _stub_ws_services(monkeypatch)
+
+
+@pytest.fixture
+def pcm_socket(monkeypatch):
+    """Run the mounted audio commit route with only the native STT model substituted."""
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Transcription_Lib as stt
+
+    _, router = _stub_ws_services(monkeypatch)
+    calls = []
+    signature = inspect.signature(stt.transcribe_audio)
+
+    def transcribe(*args, **kwargs):
+        bound = signature.bind(*args, **kwargs)
+        bound.apply_defaults()
+        calls.append({**bound.arguments, "audio_data": bound.arguments["audio_data"].tobytes()})
+        return "open notes"
+
+    monkeypatch.setattr(stt, "transcribe_audio", create_autospec(stt.transcribe_audio, side_effect=transcribe))
+    monkeypatch.setenv("VOICE_ASSISTANT_MAX_AUDIO_BYTES", "16")
+    app = FastAPI()
+    app.include_router(voice_assistant.ws_router)
+    with TestClient(app) as client, client.websocket_connect("/assistant") as ws:
+        ws.send_json({"type": "auth", "token": "valid-token"})
+        assert ws.receive_json()["type"] == "auth_ok"
+        yield ws, calls, router
+
+
+def _send_pcm(ws, data):
+    ws.send_json({"type": "audio", "data": base64.b64encode(data).decode("ascii")})
+
+
+def _until_config_ack(ws):
+    """Use the next config response as an ordered end marker, also for rejected commits."""
+    ws.send_json({"type": "config"})
+    messages = []
+    while (event := ws.receive_json())["type"] != "config_ack":
+        messages.append(event)
+    return messages
+
+
+@pytest.mark.parametrize(("model", "provider", "whisper_model"), [
+    ("parakeet", "parakeet", None),
+    ("canary", "canary", None),
+    ("qwen2audio", "qwen2audio", None),
+    ("external:MySpeech", "external:MySpeech", None),
+    ("whisper", "faster-whisper", "distil-large-v3"),
+    ("whisper-small", "faster-whisper", "small"),
+])
+def test_mounted_commit_passes_exact_pcm_and_requested_model(pcm_socket, model, provider, whisper_model):
+    ws, calls, router = pcm_socket
+    ws.send_json({"type": "config", "stt_model": model, "stt_language": "fr", "sample_rate": 22050})
+    assert ws.receive_json()["type"] == "config_ack"
+    pcm = struct.pack("<ffff", 0.25, -0.5, 0.0, 1.0)
+    _send_pcm(ws, pcm[:7])
+    _send_pcm(ws, pcm[7:])
+    ws.send_json({"type": "commit"})
+    events = _until_config_ack(ws)
+    assert [e["text"] for e in events if e["type"] == "transcription"] == ["open notes"]
+    assert any(e["type"] == "intent" for e in events)
+    assert router.processed_commands == ["open notes"]
+    call, = calls
+    assert (call["audio_data"], call["transcription_provider"], call["sample_rate"], call["speaker_lang"]) == (
+        pcm, provider, 22050, "fr"
+    )
+    if whisper_model is not None:
+        assert call["whisper_model"] == whisper_model
+
+
+@pytest.mark.parametrize("boundary", ["commit", "cancel"])
+def test_mounted_overflow_discards_only_the_failed_utterance(pcm_socket, boundary):
+    ws, calls, _ = pcm_socket
+    _send_pcm(ws, bytes(16))
+    _send_pcm(ws, bytes(1))
+    _send_pcm(ws, bytes(4))
+    ws.send_json({"type": boundary})
+    events = _until_config_ack(ws)
+    assert any(e["type"] == "error" and e["recoverable"] for e in events)
+    assert calls == []
+    next_pcm = struct.pack("<f", 0.5)
+    _send_pcm(ws, next_pcm)
+    ws.send_json({"type": "commit"})
+    _until_config_ack(ws)
+    assert [c["audio_data"] for c in calls] == [next_pcm]
+
+
+def test_malformed_frame_discards_the_partial_recording(pcm_socket):
+    ws, calls, _ = pcm_socket
+    _send_pcm(ws, bytes(4))
+    ws.send_json({"type": "audio", "data": "?"})
+    _send_pcm(ws, bytes(4))
+    ws.send_json({"type": "commit"})
+    events = _until_config_ack(ws)
+    assert any(e["type"] == "error" and e["recoverable"] for e in events)
+    assert calls == []
+
+
+def test_mounted_unsupported_model_is_recoverable(pcm_socket):
+    ws, calls, _ = pcm_socket
+    ws.send_json({"type": "config", "stt_model": "not-a-speech-model"})
+    _send_pcm(ws, bytes(4))
+    ws.send_json({"type": "commit"})
+    ws.send_json({"type": "cancel"})
+    events = []
+    while (event := ws.receive_json()).get("state") != "idle":
+        events.append(event)
+    assert any(e["type"] == "error" and e["recoverable"] and "model" in e["error"].lower() for e in events)
+    assert calls == []
+
+
+def test_null_model_defaults_and_malformed_model_is_recoverable(pcm_socket):
+    ws, calls, _ = pcm_socket
+    ws.send_json({"type": "config", "stt_model": 0})
+    reply = ws.receive_json()
+    assert reply["type"] == "error" and reply["recoverable"]
+    ws.send_json({"type": "config", "stt_model": None})
+    assert ws.receive_json()["stt_model"] == "parakeet"
+    _send_pcm(ws, bytes(4))
+    ws.send_json({"type": "commit"})
+    _until_config_ack(ws)
+    assert calls[0]["transcription_provider"] == "parakeet"
+
+
+def test_commit_transfers_one_buffer_and_releases_it_before_tts(monkeypatch, request):
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Transcription_Lib as stt
+
+    class TrackedPCM(bytearray):
+        """Allow a weak reference to the utterance without keeping it alive in the test."""
+
+    monkeypatch.setattr(voice_assistant, "bytearray", TrackedPCM, raising=False)
+    ws, _, _ = request.getfixturevalue("pcm_socket")
+    owned = []
+    released = []
+
+    def transcribe(audio_data, transcription_provider, **kwargs):
+        owned.append(weakref.ref(audio_data.base.obj))
+        return "open notes"
+
+    async def stream_tts(websocket, text, config):
+        released.append(owned[-1]() is None)
+
+    monkeypatch.setattr(stt, "transcribe_audio", transcribe)
+    monkeypatch.setattr(voice_assistant, "_stream_tts_response", stream_tts)
+    _send_pcm(ws, struct.pack("<f", 0.25))
+    _send_pcm(ws, struct.pack("<f", -0.5))
+    ws.send_json({"type": "commit"})
+    events = _until_config_ack(ws)
+    assert [e["text"] for e in events if e["type"] == "transcription"] == ["open notes"]
+    assert released == [True]
+
+
+@pytest.mark.parametrize("sample_rate,pcm", [
+    (0, bytes(4)), (7999, bytes(4)), (192001, bytes(4)), (16000, bytes(3)),
+])
+def test_invalid_pcm_or_rate_is_recoverable(pcm_socket, sample_rate, pcm):
+    ws, calls, _ = pcm_socket
+    ws.send_json({"type": "config", "sample_rate": sample_rate})
+    assert ws.receive_json()["type"] == "config_ack"
+    _send_pcm(ws, pcm)
+    ws.send_json({"type": "commit"})
+    events = _until_config_ack(ws)
+    assert any(e["type"] == "error" and e["recoverable"] for e in events)
+    assert calls == []
+
+
+@pytest.mark.parametrize("model_output", [
+    "Canary transcription error", "[No transcription produced]", "[No speech detected]", "  ",
+])
+def test_unsuccessful_transcription_is_never_dispatched_as_an_intent(monkeypatch, pcm_socket, model_output):
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Transcription_Lib as stt
+
+    ws, _, router = pcm_socket
+    monkeypatch.setattr(stt, "transcribe_audio", lambda *a, **kw: model_output)
+    _send_pcm(ws, bytes(4))
+    ws.send_json({"type": "commit"})
+    events = _until_config_ack(ws)
+    assert any(e["type"] == "error" and e["recoverable"] for e in events)
+    assert router.processed_commands == []
+
+
+def test_rate_change_applies_only_between_recordings(pcm_socket):
+    ws, calls, _ = pcm_socket
+    _send_pcm(ws, bytes(4))
+    assert ws.receive_json()["state"] == "listening"
+    ws.send_json({"type": "config", "sample_rate": 22050})
+    reply = ws.receive_json()
+    assert reply["type"] == "error" and reply["recoverable"]
+    ws.send_json({"type": "commit"})
+    ws.send_json({"type": "config", "sample_rate": 22050})
+    while ws.receive_json()["type"] != "config_ack":
+        pass
+    _send_pcm(ws, bytes(4))
+    ws.send_json({"type": "commit"})
+    _until_config_ack(ws)
+    assert [call["sample_rate"] for call in calls] == [16000, 22050]
+
+
+@pytest.mark.asyncio
+async def test_idle_socket_releases_each_encoded_frame(monkeypatch, mock_ws_dependencies):
+    class EncodedPCM(str):
+        pass
+
+    monkeypatch.setenv("VOICE_ASSISTANT_MAX_AUDIO_BYTES", "4")
+    ws = DummyWebSocket([{"type": "auth", "token": "valid-token"}])
+    original_receive = ws.receive_json
+    frames = iter(["AAAAAA==", "AAAA", "AAAA"])
+    refs = []
+
+    async def next_message():
+        if ws._messages:
+            return await original_receive()
+        if refs:
+            assert refs[-1]() is None
+        value = next(frames, None)
+        if value is None:
+            return await original_receive()
+        frame = EncodedPCM(value)
+        refs.append(weakref.ref(frame))
+        return {"type": "audio", "data": frame}
+
+    monkeypatch.setattr(ws, "receive_json", next_message)
+    await voice_assistant.websocket_voice_assistant(ws)
+    assert len(refs) == 3
 
 
 class TestWebSocketAuthentication:

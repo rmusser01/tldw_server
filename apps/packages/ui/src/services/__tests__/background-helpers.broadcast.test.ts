@@ -75,8 +75,8 @@ describe("createSidepanelOpenOnceGuard", () => {
 
 describe("createBackgroundStatusBroadcaster", () => {
   const deps = vi.hoisted(() => ({
-    openSidepanel: vi.fn(async () => undefined),
-    sendMessage: vi.fn(async () => ({ handled: true })),
+    openSidepanel: vi.fn(async (_tabId?: number) => undefined),
+    sendMessage: vi.fn(async (_message: unknown) => ({ handled: true })),
     logError: vi.fn()
   }))
 
@@ -91,8 +91,8 @@ describe("createBackgroundStatusBroadcaster", () => {
     deps.sendMessage.mockResolvedValue({ handled: true })
     deps.openSidepanel.mockResolvedValue(undefined)
     broadcaster = createBackgroundStatusBroadcaster({
-      openSidepanel: (tabId) => deps.openSidepanel(tabId),
-      sendMessage: (message) => deps.sendMessage(message),
+      openSidepanel: deps.openSidepanel,
+      sendMessage: deps.sendMessage,
       logError: deps.logError
     })
   })
@@ -165,6 +165,80 @@ describe("createBackgroundStatusBroadcaster", () => {
       "open sidebar",
       expect.any(Error)
     )
+  })
+
+  it("retries opening the sidepanel on subsequent broadcasts after an open failure", async () => {
+    deps.openSidepanel
+      .mockRejectedValueOnce(new Error("transient failure"))
+      .mockResolvedValueOnce(undefined)
+
+    await broadcaster(8, "media-ingest-status", { funnelId: "ingest-retry" })
+    // Let the rejected open settle and evict the correlation key.
+    await Promise.resolve()
+
+    await broadcaster(8, "media-ingest-status", { funnelId: "ingest-retry" })
+    await Promise.resolve()
+
+    // Once an open resolves, later broadcasts for the same funnel skip open.
+    await broadcaster(8, "media-ingest-status", { funnelId: "ingest-retry" })
+
+    expect(deps.openSidepanel).toHaveBeenCalledTimes(2)
+    expect(deps.sendMessage).toHaveBeenCalledTimes(3)
+    expect(deps.logError).toHaveBeenCalledTimes(1)
+    expect(deps.logError).toHaveBeenCalledWith(
+      "open sidebar",
+      expect.any(Error)
+    )
+  })
+
+  it("coalesces concurrent broadcasts while an open attempt is in flight", async () => {
+    let resolveOpen!: () => void
+    deps.openSidepanel.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveOpen = resolve
+        })
+    )
+
+    await Promise.all([
+      broadcaster(8, "media-ingest-status", { funnelId: "ingest-concurrent" }),
+      broadcaster(8, "media-ingest-status", { funnelId: "ingest-concurrent" }),
+      broadcaster(8, "media-ingest-status", { funnelId: "ingest-concurrent" })
+    ])
+
+    expect(deps.openSidepanel).toHaveBeenCalledTimes(1)
+    expect(deps.sendMessage).toHaveBeenCalledTimes(3)
+
+    resolveOpen()
+    await Promise.resolve()
+
+    await broadcaster(8, "media-ingest-status", { funnelId: "ingest-concurrent" })
+    expect(deps.openSidepanel).toHaveBeenCalledTimes(1)
+    expect(deps.sendMessage).toHaveBeenCalledTimes(4)
+  })
+
+  it("allows retry after a coalesced in-flight open attempt rejects", async () => {
+    let rejectOpen!: (reason?: unknown) => void
+    deps.openSidepanel
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectOpen = reject
+          })
+      )
+      .mockResolvedValueOnce(undefined)
+
+    await Promise.all([
+      broadcaster(8, "media-ingest-status", { funnelId: "ingest-inflight-fail" }),
+      broadcaster(8, "media-ingest-status", { funnelId: "ingest-inflight-fail" })
+    ])
+    expect(deps.openSidepanel).toHaveBeenCalledTimes(1)
+
+    rejectOpen(new Error("sidepanel unavailable"))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    await broadcaster(8, "media-ingest-status", { funnelId: "ingest-inflight-fail" })
+    expect(deps.openSidepanel).toHaveBeenCalledTimes(2)
   })
 
   it("retries a failed runtime send once after 500ms and delivers it", async () => {

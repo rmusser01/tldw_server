@@ -2,170 +2,243 @@
 
 exports[`ReviewTab create CTA visibility > matches baseline snapshot for active review state 1`] = `
 <div
-  class="mb-3 flex flex-wrap items-center gap-2 rounded border border-border/70 bg-surface2/60 p-2"
-  data-testid="flashcards-review-topbar"
+  class="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface px-3 py-2"
+  data-testid="flashcards-focus-header"
 >
   <div
-    class="ant-select ant-select-outlined min-w-64 max-w-full flex-1 css-var-root ant-select-css-var css-dev-only-do-not-override-3uaqrl ant-select-single ant-select-allow-clear ant-select-show-arrow"
-    data-testid="flashcards-review-deck-select"
+    class="flex flex-wrap items-center gap-2"
   >
+    <button
+      class="ant-btn css-dev-only-do-not-override-3uaqrl css-var-root ant-btn-default ant-btn-color-default ant-btn-variant-outlined ant-btn-sm"
+      data-testid="flashcards-focus-exit"
+      type="button"
+    >
+      <span
+        class="ant-btn-icon"
+      >
+        <svg
+          aria-hidden="true"
+          class="lucide lucide-arrow-left size-4"
+          fill="none"
+          height="24"
+          stroke="currentColor"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          stroke-width="2"
+          viewBox="0 0 24 24"
+          width="24"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <path
+            d="m12 19-7-7 7-7"
+          />
+          <path
+            d="M19 12H5"
+          />
+        </svg>
+      </span>
+      <span>
+        Decks
+      </span>
+    </button>
+    <span
+      class="ant-typography text-sm css-dev-only-do-not-override-3uaqrl css-var-root"
+    >
+      <strong>
+        Deck 11
+      </strong>
+    </span>
     <div
-      class="ant-select-content"
+      aria-label="segmented control"
+      aria-orientation="horizontal"
+      class="ant-segmented ant-segmented-sm css-dev-only-do-not-override-3uaqrl css-var-root"
+      data-testid="flashcards-review-mode-toggle"
+      role="radiogroup"
+      tabindex="0"
     >
       <div
-        class="ant-select-content-value"
-        style="visibility: visible;"
-        title="11"
+        class="ant-segmented-group"
       >
-        11
+        <label
+          class="ant-segmented-item ant-segmented-item-selected"
+        >
+          <input
+            checked=""
+            class="ant-segmented-item-input"
+            name="test-id"
+            type="radio"
+          />
+          <div
+            class="ant-segmented-item-label"
+            title="Due only"
+          >
+            Due only
+          </div>
+        </label>
+        <label
+          class="ant-segmented-item"
+        >
+          <input
+            class="ant-segmented-item-input"
+            name="test-id"
+            type="radio"
+          />
+          <div
+            class="ant-segmented-item-label"
+            title="Cram"
+          >
+            Cram
+          </div>
+        </label>
       </div>
-      <input
-        aria-autocomplete="list"
-        aria-expanded="false"
-        aria-haspopup="listbox"
-        autocomplete="off"
-        class="ant-select-input"
-        id="test-id"
-        readonly=""
-        role="combobox"
-        type="search"
-        value=""
-      />
     </div>
     <div
-      class="ant-select-suffix"
+      aria-label="segmented control"
+      aria-orientation="horizontal"
+      class="ant-segmented ant-segmented-sm css-dev-only-do-not-override-3uaqrl css-var-root"
+      data-testid="flashcards-review-prompt-side-toggle"
+      role="radiogroup"
+      tabindex="0"
     >
-      <span
-        aria-label="down"
-        class="anticon anticon-down"
-        role="img"
+      <div
+        class="ant-segmented-group"
       >
-        <svg
-          aria-hidden="true"
-          data-icon="down"
-          fill="currentColor"
-          focusable="false"
-          height="1em"
-          viewBox="64 64 896 896"
-          width="1em"
+        <label
+          class="ant-segmented-item ant-segmented-item-selected"
         >
-          <path
-            d="M884 256h-75c-5.1 0-9.9 2.5-12.9 6.6L512 654.2 227.9 262.6c-3-4.1-7.8-6.6-12.9-6.6h-75c-6.5 0-10.3 7.4-6.5 12.7l352.6 486.1c12.8 17.6 39 17.6 51.7 0l352.6-486.1c3.9-5.3.1-12.7-6.4-12.7z"
+          <input
+            checked=""
+            class="ant-segmented-item-input"
+            name="test-id"
+            type="radio"
           />
-        </svg>
-      </span>
-    </div>
-    <div
-      class="ant-select-clear"
-    >
-      <span
-        aria-label="close-circle"
-        class="anticon anticon-close-circle"
-        role="img"
-      >
-        <svg
-          aria-hidden="true"
-          data-icon="close-circle"
-          fill="currentColor"
-          fill-rule="evenodd"
-          focusable="false"
-          height="1em"
-          viewBox="64 64 896 896"
-          width="1em"
+          <div
+            class="ant-segmented-item-label"
+            title="Front first"
+          >
+            Front first
+          </div>
+        </label>
+        <label
+          class="ant-segmented-item"
         >
-          <path
-            d="M512 64c247.4 0 448 200.6 448 448S759.4 960 512 960 64 759.4 64 512 264.6 64 512 64zm127.98 274.82h-.04l-.08.06L512 466.75 384.14 338.88c-.04-.05-.06-.06-.08-.06a.12.12 0 00-.07 0c-.03 0-.05.01-.09.05l-45.02 45.02a.2.2 0 00-.05.09.12.12 0 000 .07v.02a.27.27 0 00.06.06L466.75 512 338.88 639.86c-.05.04-.06.06-.06.08a.12.12 0 000 .07c0 .03.01.05.05.09l45.02 45.02a.2.2 0 00.09.05.12.12 0 00.07 0c.02 0 .04-.01.08-.05L512 557.25l127.86 127.87c.04.04.06.05.08.05a.12.12 0 00.07 0c.03 0 .05-.01.09-.05l45.02-45.02a.2.2 0 00.05-.09.12.12 0 000-.07v-.02a.27.27 0 00-.05-.06L557.25 512l127.87-127.86c.04-.04.05-.06.05-.08a.12.12 0 000-.07c0-.03-.01-.05-.05-.09l-45.02-45.02a.2.2 0 00-.09-.05.12.12 0 00-.07 0z"
+          <input
+            class="ant-segmented-item-input"
+            name="test-id"
+            type="radio"
           />
-        </svg>
-      </span>
+          <div
+            class="ant-segmented-item-label"
+            title="Back first"
+          >
+            Back first
+          </div>
+        </label>
+      </div>
     </div>
   </div>
   <div
-    aria-label="segmented control"
-    aria-orientation="horizontal"
-    class="ant-segmented css-dev-only-do-not-override-3uaqrl css-var-root"
-    data-testid="flashcards-review-mode-toggle"
-    role="radiogroup"
-    tabindex="0"
+    class="ant-space css-dev-only-do-not-override-3uaqrl ant-space-horizontal ant-space-align-center ant-space-gap-row-small ant-space-gap-col-small css-var-root"
+    style="flex-wrap: wrap;"
   >
     <div
-      class="ant-segmented-group"
+      class="ant-space-item"
     >
-      <label
-        class="ant-segmented-item ant-segmented-item-selected"
+      <button
+        class="ant-btn css-dev-only-do-not-override-3uaqrl css-var-root ant-btn-default ant-btn-color-default ant-btn-variant-outlined ant-btn-sm"
+        type="button"
       >
-        <input
-          checked=""
-          class="ant-segmented-item-input"
-          name="test-id"
-          type="radio"
-        />
-        <div
-          class="ant-segmented-item-label"
-          title="Due only"
-        >
-          Due only
-        </div>
-      </label>
-      <label
-        class="ant-segmented-item"
-      >
-        <input
-          class="ant-segmented-item-input"
-          name="test-id"
-          type="radio"
-        />
-        <div
-          class="ant-segmented-item-label"
-          title="Cram"
-        >
-          Cram
-        </div>
-      </label>
+        <span>
+          Browse cards
+        </span>
+      </button>
     </div>
-  </div>
-  <div
-    aria-label="segmented control"
-    aria-orientation="horizontal"
-    class="ant-segmented css-dev-only-do-not-override-3uaqrl css-var-root"
-    data-testid="flashcards-review-prompt-side-toggle"
-    role="radiogroup"
-    tabindex="0"
-  >
     <div
-      class="ant-segmented-group"
+      class="ant-space-item"
     >
-      <label
-        class="ant-segmented-item ant-segmented-item-selected"
+      <button
+        class="ant-btn css-dev-only-do-not-override-3uaqrl css-var-root ant-btn-default ant-btn-color-default ant-btn-variant-outlined ant-btn-sm"
+        data-testid="flashcards-focus-bury"
+        type="button"
       >
-        <input
-          checked=""
-          class="ant-segmented-item-input"
-          name="test-id"
-          type="radio"
-        />
-        <div
-          class="ant-segmented-item-label"
-          title="Front first"
+        <span
+          class="ant-btn-icon"
         >
-          Front first
-        </div>
-      </label>
-      <label
-        class="ant-segmented-item"
+          <svg
+            aria-hidden="true"
+            class="lucide lucide-clock size-3.5"
+            fill="none"
+            height="24"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="2"
+            viewBox="0 0 24 24"
+            width="24"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <path
+              d="M12 6v6l4 2"
+            />
+            <circle
+              cx="12"
+              cy="12"
+              r="10"
+            />
+          </svg>
+        </span>
+        <span>
+          Bury
+        </span>
+      </button>
+    </div>
+    <div
+      class="ant-space-item"
+    >
+      <button
+        class="ant-btn css-dev-only-do-not-override-3uaqrl css-var-root ant-btn-default ant-btn-color-default ant-btn-variant-outlined ant-btn-sm"
+        data-testid="flashcards-focus-suspend"
+        type="button"
       >
-        <input
-          class="ant-segmented-item-input"
-          name="test-id"
-          type="radio"
-        />
-        <div
-          class="ant-segmented-item-label"
-          title="Back first"
+        <span
+          class="ant-btn-icon"
         >
-          Back first
-        </div>
-      </label>
+          <svg
+            aria-hidden="true"
+            class="lucide lucide-circle-pause size-3.5"
+            fill="none"
+            height="24"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="2"
+            viewBox="0 0 24 24"
+            width="24"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <circle
+              cx="12"
+              cy="12"
+              r="10"
+            />
+            <line
+              x1="10"
+              x2="10"
+              y1="15"
+              y2="9"
+            />
+            <line
+              x1="14"
+              x2="14"
+              y1="15"
+              y2="9"
+            />
+          </svg>
+        </span>
+        <span>
+          Suspend
+        </span>
+      </button>
     </div>
   </div>
 </div>
@@ -173,7 +246,7 @@ exports[`ReviewTab create CTA visibility > matches baseline snapshot for active 
 
 exports[`ReviewTab create CTA visibility > matches baseline snapshot for active review state 2`] = `
 <div
-  class="ant-card ant-card-bordered css-dev-only-do-not-override-3uaqrl css-var-root"
+  class="ant-card ant-card-bordered mx-auto max-w-3xl css-dev-only-do-not-override-3uaqrl css-var-root"
   data-testid="flashcards-review-active-card"
 >
   <div
@@ -216,14 +289,17 @@ exports[`ReviewTab create CTA visibility > matches baseline snapshot for active 
           </button>
         </div>
       </div>
-      <div>
-        <h5
-          class="ant-typography !mb-2 css-dev-only-do-not-override-3uaqrl css-var-root"
+      <div
+        class="focus:outline-none"
+        tabindex="-1"
+      >
+        <h2
+          class="mb-2 text-sm font-semibold text-text-muted"
         >
           Front
-        </h5>
+        </h2>
         <div
-          class="rounded border border-border bg-surface p-3 text-sm text-text"
+          class="rounded border border-border bg-surface p-4 text-sm text-text"
         >
           <div
             class="whitespace-pre-wrap"
@@ -233,49 +309,47 @@ exports[`ReviewTab create CTA visibility > matches baseline snapshot for active 
         </div>
       </div>
       <div
-        class="relative flex flex-col gap-2"
+        class="flex flex-wrap items-center justify-between gap-2"
       >
-        <div>
-          <button
-            aria-expanded="false"
-            class="ant-btn css-dev-only-do-not-override-3uaqrl css-var-root ant-btn-default ant-btn-color-default ant-btn-variant-outlined"
-            data-testid="flashcards-review-assistant-toggle"
-            type="button"
+        <button
+          aria-expanded="false"
+          class="ant-btn css-dev-only-do-not-override-3uaqrl css-var-root ant-btn-default ant-btn-color-default ant-btn-variant-outlined"
+          data-testid="flashcards-review-assistant-toggle"
+          type="button"
+        >
+          <span
+            class="ant-btn-icon"
           >
-            <span
-              class="ant-btn-icon"
+            <svg
+              aria-hidden="true"
+              class="lucide lucide-circle-question-mark size-4"
+              fill="none"
+              height="24"
+              stroke="currentColor"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              stroke-width="2"
+              viewBox="0 0 24 24"
+              width="24"
+              xmlns="http://www.w3.org/2000/svg"
             >
-              <svg
-                aria-hidden="true"
-                class="lucide lucide-circle-question-mark size-4"
-                fill="none"
-                height="24"
-                stroke="currentColor"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                stroke-width="2"
-                viewBox="0 0 24 24"
-                width="24"
-                xmlns="http://www.w3.org/2000/svg"
-              >
-                <circle
-                  cx="12"
-                  cy="12"
-                  r="10"
-                />
-                <path
-                  d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"
-                />
-                <path
-                  d="M12 17h.01"
-                />
-              </svg>
-            </span>
-            <span>
-              Need help?
-            </span>
-          </button>
-        </div>
+              <circle
+                cx="12"
+                cy="12"
+                r="10"
+              />
+              <path
+                d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"
+              />
+              <path
+                d="M12 17h.01"
+              />
+            </svg>
+          </span>
+          <span>
+            Need help?
+          </span>
+        </button>
       </div>
       <div
         class="mt-2 flex flex-col gap-3"
@@ -285,7 +359,7 @@ exports[`ReviewTab create CTA visibility > matches baseline snapshot for active 
         >
           <button
             aria-label="Show answer (Space)"
-            class="ant-btn css-dev-only-do-not-override-3uaqrl css-var-root ant-btn-primary ant-btn-color-primary ant-btn-variant-solid"
+            class="ant-btn css-dev-only-do-not-override-3uaqrl css-var-root ant-btn-primary ant-btn-color-primary ant-btn-variant-solid min-h-12 w-full sm:w-auto sm:self-center sm:px-10"
             data-testid="flashcards-review-show-answer"
             type="button"
           >
@@ -326,7 +400,7 @@ exports[`ReviewTab create CTA visibility > matches baseline snapshot for active 
 
 exports[`ReviewTab create CTA visibility > matches baseline snapshot for caught-up completion state 1`] = `
 <div
-  class="mb-3 flex flex-wrap items-center gap-2 "
+  class="mb-3 flex flex-wrap items-center gap-2"
   data-testid="flashcards-review-topbar"
 >
   <div
@@ -404,6 +478,14 @@ exports[`ReviewTab create CTA visibility > matches baseline snapshot for caught-
       </span>
     </div>
   </div>
+  <button
+    class="ant-btn css-dev-only-do-not-override-3uaqrl css-var-root ant-btn-default ant-btn-color-default ant-btn-variant-outlined"
+    type="button"
+  >
+    <span>
+      Browse cards
+    </span>
+  </button>
   <div
     aria-label="segmented control"
     aria-orientation="horizontal"

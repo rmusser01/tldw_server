@@ -5,12 +5,15 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
 _UNSET = object()
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
 
 
@@ -63,6 +66,7 @@ class ResearchSessionRow:
     completed_at: str | None
     chat_id: str | None = None
     phase_dispatch_json: dict[str, Any] = field(default_factory=dict)
+    workspace_launch: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -150,15 +154,26 @@ class ResearchPhaseChangedError(ValueError):
     retryable = False
 
 
+class ResearchWorkspaceLaunchConflict(ValueError):
+    """The same authenticated launch already has a different or deleted run."""
+
+
 class ResearchSessionsDB:
     """SQLite-backed storage for research sessions and related metadata."""
 
-    def __init__(self, db_path: str | Path):
+    def __init__(self, db_path: str | Path, *, eager: bool = True):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._ensure_schema()
         self._phase_writer: ResearchSessionRow | None = None
         self._phase_lease_check: Callable[[], None] | None = None
+        if eager:
+            # Direct constructors historically provision the file before returning.
+            self._connect().close()
+
+    @classmethod
+    def for_user(cls, owner_user_id: str, *, db_path: str | Path | None = None) -> ResearchSessionsDB:
+        """Resolve the owner path each time. The first real operation opens and validates it."""
+        return cls(db_path or DatabasePaths.get_research_sessions_db_path(owner_user_id), eager=False)
 
     def bind_phase_writer(self, expected: ResearchSessionRow, lease_check: Callable[[], None]) -> None:
         """Bind one worker instance to its captured phase and externally owned Job lease."""
@@ -195,19 +210,52 @@ class ResearchSessionsDB:
     def assert_phase_writer(self) -> None:
         """Check before functional file work; the manifest write checks again under its lock."""
         if self._phase_writer is not None:
-            with self._connect() as conn:
+            with self._transaction() as conn:
                 self._assert_phase_writer(conn)
 
     def _connect(self) -> sqlite3.Connection:
+        """Return an initialized SQLite connection owned by the caller."""
         conn = sqlite3.connect(self.db_path)
-        conn.row_factory = sqlite3.Row
-        configure_sqlite_connection(conn)
+        try:
+            conn.row_factory = sqlite3.Row
+            configure_sqlite_connection(conn)
+            with conn:
+                self._ensure_schema(conn)
+        except BaseException:
+            conn.close()
+            raise
         return conn
 
-    def _ensure_schema(self) -> None:
-        with self._connect() as conn:
-            conn.executescript(
-                """
+    @contextmanager
+    def _transaction(self) -> Iterator[sqlite3.Connection]:
+        """Commit or roll back before closing the operation's connection."""
+        with closing(self._connect()) as conn, conn:
+            yield conn
+
+    @staticmethod
+    def _schema_version(conn: sqlite3.Connection) -> int:
+        try:
+            row = conn.execute("SELECT version FROM research_schema_version WHERE id = 1").fetchone()
+        except sqlite3.OperationalError as exc:
+            if str(exc) != "no such table: research_schema_version":
+                raise
+            return 0
+        if row and row[0] not in (1, 2):
+            raise RuntimeError(f"Unsupported research schema version {row[0]}")
+        return int(row[0]) if row else 0
+
+    @classmethod
+    def _ensure_schema(cls, conn: sqlite3.Connection) -> None:
+        # Read the marker from this connection, so restoring a file at the same owner
+        # path also restores its migration state. Phase-writer authority stays per instance.
+        if cls._schema_version(conn) >= 2:
+            return
+        conn.execute("BEGIN IMMEDIATE")
+        version = cls._schema_version(conn)
+        if version < 1:
+            # These are fixed table/index declarations. executescript would implicitly
+            # commit the writer lock before the legacy ALTERs and the version marker.
+            statements = """
                 CREATE TABLE IF NOT EXISTS research_sessions (
                     id TEXT PRIMARY KEY,
                     owner_user_id TEXT NOT NULL,
@@ -218,6 +266,7 @@ class ResearchSessionsDB:
                     autonomy_mode TEXT NOT NULL,
                     limits_json TEXT NOT NULL DEFAULT '{}',
                     provider_overrides_json TEXT NOT NULL DEFAULT '{}',
+                    phase_dispatch_json TEXT NOT NULL DEFAULT '{}',
                     follow_up_json TEXT NOT NULL DEFAULT '{}',
                     control_state TEXT NOT NULL DEFAULT 'running',
                     progress_percent REAL,
@@ -311,7 +360,9 @@ class ResearchSessionsDB:
                 CREATE INDEX IF NOT EXISTS idx_research_chat_handoffs_owner_chat
                     ON research_chat_handoffs(owner_user_id, chat_id, handoff_status);
                 """
-            )
+            for statement in statements.split(";"):
+                if statement.strip():
+                    conn.execute(statement)
             columns = {str(row["name"]) for row in conn.execute("PRAGMA table_info('research_sessions')").fetchall()}
             if "phase_dispatch_json" not in columns:
                 conn.execute("ALTER TABLE research_sessions ADD COLUMN phase_dispatch_json TEXT NOT NULL DEFAULT '{}'")
@@ -327,6 +378,28 @@ class ResearchSessionsDB:
                 conn.execute("ALTER TABLE research_sessions ADD COLUMN progress_percent REAL")
             if "progress_message" not in columns:
                 conn.execute("ALTER TABLE research_sessions ADD COLUMN progress_message TEXT")
+
+            conn.execute("CREATE TABLE IF NOT EXISTS research_schema_version (id INTEGER PRIMARY KEY, version INTEGER NOT NULL)")
+            conn.execute("INSERT INTO research_schema_version (id, version) VALUES (1, 1)")
+            version = 1
+
+        if version < 2:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS research_workspace_launches (
+                    owner_user_id TEXT NOT NULL,
+                    launch_id TEXT NOT NULL,
+                    request_digest TEXT NOT NULL CHECK(length(request_digest) = 64),
+                    session_id TEXT UNIQUE REFERENCES research_sessions(id) ON DELETE SET NULL,
+                    workspace_context_json TEXT CHECK(
+                        workspace_context_json IS NULL OR length(workspace_context_json) <= 65536
+                    ),
+                    PRIMARY KEY(owner_user_id, launch_id),
+                    CHECK(session_id IS NOT NULL OR workspace_context_json IS NULL)
+                )
+                """
+            )
+            conn.execute("UPDATE research_schema_version SET version = 2 WHERE id = 1")
 
     @staticmethod
     def _session_from_row(row: sqlite3.Row | None) -> ResearchSessionRow | None:
@@ -493,40 +566,125 @@ class ResearchSessionsDB:
         status: str = "queued",
         phase: str = "drafting_plan",
     ) -> ResearchSessionRow:
+        with self._transaction() as conn:
+            return self._insert_session(
+                conn,
+                owner_user_id=owner_user_id,
+                query=query,
+                source_policy=source_policy,
+                autonomy_mode=autonomy_mode,
+                limits_json=limits_json,
+                provider_overrides_json=provider_overrides_json,
+                follow_up_json=follow_up_json,
+                status=status,
+                phase=phase,
+            )
+
+    @classmethod
+    def _insert_session(
+        cls,
+        conn: sqlite3.Connection,
+        *,
+        owner_user_id: str,
+        query: str,
+        source_policy: str,
+        autonomy_mode: str,
+        limits_json: dict[str, Any] | None = None,
+        provider_overrides_json: dict[str, Any] | None = None,
+        follow_up_json: dict[str, Any] | None = None,
+        status: str = "queued",
+        phase: str = "drafting_plan",
+        phase_dispatch_json: dict[str, Any] | None = None,
+    ) -> ResearchSessionRow:
         session_id = f"rs_{uuid.uuid4().hex[:12]}"
         now = _utc_now()
-        payload = json.dumps(limits_json or {}, sort_keys=True)
-        provider_payload = json.dumps(provider_overrides_json or {}, sort_keys=True)
-        follow_up_payload = json.dumps(follow_up_json or {}, sort_keys=True)
-        with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO research_sessions (
-                    id, owner_user_id, status, phase, query, source_policy,
-                    autonomy_mode, limits_json, provider_overrides_json, follow_up_json,
-                    control_state, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    session_id,
-                    str(owner_user_id),
-                    status,
-                    phase,
-                    query,
-                    source_policy,
-                    autonomy_mode,
-                    payload,
-                    provider_payload,
-                    follow_up_payload,
-                    "running",
-                    now,
-                    now,
-                ),
-            )
-        session = self.get_session(session_id)
+        conn.execute(
+            """
+            INSERT INTO research_sessions (
+                id, owner_user_id, status, phase, query, source_policy,
+                autonomy_mode, limits_json, provider_overrides_json, follow_up_json,
+                control_state, created_at, updated_at, phase_dispatch_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                session_id, str(owner_user_id), status, phase, query, source_policy,
+                autonomy_mode, json.dumps(limits_json or {}, sort_keys=True),
+                json.dumps(provider_overrides_json or {}, sort_keys=True),
+                json.dumps(follow_up_json or {}, sort_keys=True), "running", now, now,
+                json.dumps(phase_dispatch_json or {}, sort_keys=True, allow_nan=False),
+            ),
+        )
+        session = cls._session_from_row(
+            conn.execute("SELECT * FROM research_sessions WHERE id = ?", (session_id,)).fetchone()
+        )
         if session is None:
             raise RuntimeError("failed_to_create_research_session")
         return session
+
+    @classmethod
+    def _lookup_workspace_launch(
+        cls, conn: sqlite3.Connection, owner_user_id: str, launch_id: str, request_digest: str
+    ) -> ResearchSessionRow | None:
+        row = conn.execute(
+            "SELECT session_id, request_digest FROM research_workspace_launches "
+            "WHERE owner_user_id = ? AND launch_id = ?",
+            (owner_user_id, launch_id),
+        ).fetchone()
+        if row is None:
+            return None
+        if row["request_digest"] != request_digest:
+            raise ResearchWorkspaceLaunchConflict("This launch has a different saved request")
+        session = cls._session_from_row(conn.execute(
+            "SELECT * FROM research_sessions WHERE id = ? AND owner_user_id = ?",
+            (row["session_id"], owner_user_id),
+        ).fetchone())
+        if session is None:
+            raise ResearchWorkspaceLaunchConflict("The native research run was deleted")
+        return session
+
+    def find_workspace_launch(
+        self, owner_user_id: str, launch_id: str, request_digest: str
+    ) -> ResearchSessionRow | None:
+        """Resolve the native owner for this exact request, including after a restart."""
+        with self._transaction() as conn:
+            return self._lookup_workspace_launch(conn, owner_user_id, launch_id, request_digest)
+
+    def create_workspace_session(
+        self,
+        *,
+        owner_user_id: str,
+        launch_id: str,
+        query: str,
+        request_digest: str,
+        workspace_context_json: str,
+        phase_dispatch: dict[str, Any],
+    ) -> ResearchSessionRow:
+        """Commit the run, its launch record, and initial dispatch in one transaction."""
+        with self._transaction() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            existing = self._lookup_workspace_launch(conn, owner_user_id, launch_id, request_digest)
+            if existing is not None:
+                return existing
+            session = self._insert_session(
+                conn, owner_user_id=owner_user_id, query=query,
+                source_policy="balanced", autonomy_mode="checkpointed", phase_dispatch_json=phase_dispatch,
+            )
+            conn.execute(
+                "INSERT INTO research_workspace_launches "
+                "(owner_user_id, launch_id, request_digest, session_id, workspace_context_json) VALUES (?, ?, ?, ?, ?)",
+                (owner_user_id, launch_id, request_digest, session.id, workspace_context_json),
+            )
+            return session
+
+    def get_workspace_launch(self, owner_user_id: str, session_id: str) -> dict[str, Any] | None:
+        """Read the launch for a current native run under its account."""
+        with self._transaction() as conn:
+            row = conn.execute(
+                "SELECT workspace_context_json FROM research_workspace_launches "
+                "WHERE session_id = ? AND owner_user_id = ?",
+                (session_id, owner_user_id),
+            ).fetchone()
+        return json.loads(row["workspace_context_json"]) if row else None
 
     def create_discovery_snapshot(
         self,
@@ -542,7 +700,7 @@ class ResearchSessionsDB:
         snapshot_id = f"rd_{uuid.uuid4().hex[:12]}"
         created_at = datetime.now(UTC)
         expires_at = created_at + timedelta(hours=retention_hours)
-        with self._connect() as conn:
+        with self._transaction() as conn:
             conn.execute(
                 """
                 INSERT INTO research_discovery_snapshots (
@@ -580,7 +738,7 @@ class ResearchSessionsDB:
         *,
         owner_user_id: str,
     ) -> ResearchDiscoverySnapshotRow | None:
-        with self._connect() as conn:
+        with self._transaction() as conn:
             row = conn.execute(
                 """
                 SELECT * FROM research_discovery_snapshots
@@ -595,7 +753,7 @@ class ResearchSessionsDB:
 
     def delete_expired_discovery_snapshots(self, now: str | None = None) -> int:
         cutoff = now or _utc_now()
-        with self._connect() as conn:
+        with self._transaction() as conn:
             cursor = conn.execute(
                 "DELETE FROM research_discovery_snapshots WHERE expires_at <= ?",
                 (cutoff,),
@@ -611,7 +769,7 @@ class ResearchSessionsDB:
         launch_message_id: str | None = None,
     ) -> ResearchChatHandoffRow:
         now = _utc_now()
-        with self._connect() as conn:
+        with self._transaction() as conn:
             conn.execute(
                 """
                 INSERT INTO research_chat_handoffs (
@@ -640,7 +798,7 @@ class ResearchSessionsDB:
         return handoff
 
     def get_chat_handoff(self, session_id: str) -> ResearchChatHandoffRow | None:
-        with self._connect() as conn:
+        with self._transaction() as conn:
             row = conn.execute(
                 "SELECT * FROM research_chat_handoffs WHERE session_id = ?",
                 (session_id,),
@@ -655,7 +813,7 @@ class ResearchSessionsDB:
         terminal_limit: int = 10,
     ) -> list[ResearchChatLinkedRunRow]:
         bounded_terminal_limit = max(0, int(terminal_limit))
-        with self._connect() as conn:
+        with self._transaction() as conn:
             rows = conn.execute(
                 """
                 WITH linked_runs AS (
@@ -712,7 +870,7 @@ class ResearchSessionsDB:
         delivered_chat_message_id: str,
     ) -> ResearchChatHandoffRow:
         now = _utc_now()
-        with self._connect() as conn:
+        with self._transaction() as conn:
             conn.execute(
                 """
                 UPDATE research_chat_handoffs
@@ -740,7 +898,7 @@ class ResearchSessionsDB:
         delivered_notification_id: int,
     ) -> ResearchChatHandoffRow:
         now = _utc_now()
-        with self._connect() as conn:
+        with self._transaction() as conn:
             conn.execute(
                 """
                 UPDATE research_chat_handoffs
@@ -763,7 +921,7 @@ class ResearchSessionsDB:
 
     def mark_chat_handoff_failed(self, session_id: str, *, last_error: str) -> ResearchChatHandoffRow:
         now = _utc_now()
-        with self._connect() as conn:
+        with self._transaction() as conn:
             conn.execute(
                 """
                 UPDATE research_chat_handoffs
@@ -783,7 +941,7 @@ class ResearchSessionsDB:
         return handoff
 
     def get_session(self, session_id: str) -> ResearchSessionRow | None:
-        with self._connect() as conn:
+        with self._transaction() as conn:
             row = conn.execute(
                 "SELECT * FROM research_sessions WHERE id = ?",
                 (session_id,),
@@ -817,36 +975,162 @@ class ResearchSessionsDB:
                 LIMIT ? OFFSET ?
                 """
         params.extend([bounded_limit, bounded_offset])
-        with self._connect() as conn:
+        with self._transaction() as conn:
             rows = conn.execute(
                 query,
                 tuple(params),
             ).fetchall()
         return [session for row in rows if (session := self._session_from_row(row)) is not None]
 
-    def delete_session_cascade(self, session_id: str) -> bool:
-        with self._connect() as conn:
-            conn.execute(
-                "DELETE FROM research_chat_handoffs WHERE session_id = ?",
-                (session_id,),
-            )
-            conn.execute(
-                "DELETE FROM research_run_events WHERE session_id = ?",
-                (session_id,),
-            )
-            conn.execute(
-                "DELETE FROM research_artifacts WHERE session_id = ?",
-                (session_id,),
-            )
-            conn.execute(
-                "DELETE FROM research_checkpoints WHERE session_id = ?",
-                (session_id,),
-            )
-            cursor = conn.execute(
-                "DELETE FROM research_sessions WHERE id = ?",
-                (session_id,),
-            )
+    @staticmethod
+    def _delete_session_rows(conn: sqlite3.Connection, session_id: str) -> bool:
+        conn.execute(
+            "UPDATE research_workspace_launches SET workspace_context_json = NULL WHERE session_id = ?",
+            (session_id,),
+        )
+        conn.execute(
+            "DELETE FROM research_chat_handoffs WHERE session_id = ?",
+            (session_id,),
+        )
+        conn.execute(
+            "DELETE FROM research_run_events WHERE session_id = ?",
+            (session_id,),
+        )
+        conn.execute(
+            "DELETE FROM research_artifacts WHERE session_id = ?",
+            (session_id,),
+        )
+        conn.execute(
+            "DELETE FROM research_checkpoints WHERE session_id = ?",
+            (session_id,),
+        )
+        cursor = conn.execute(
+            "DELETE FROM research_sessions WHERE id = ?",
+            (session_id,),
+        )
         return bool(cursor.rowcount)
+
+    def delete_session_cascade(self, session_id: str) -> bool:
+        """Remove database records only."""
+        with self._transaction() as conn:
+            return self._delete_session_rows(conn, session_id)
+
+    @staticmethod
+    def _has_cleanup_schema(conn: sqlite3.Connection) -> bool:
+        return conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'research_run_cleanup'"
+        ).fetchone() is not None
+
+    @staticmethod
+    def _install_cleanup_schema(conn: sqlite3.Connection) -> None:
+        # The caller owns BEGIN IMMEDIATE. Individual statements keep setup and the
+        # first receipt in the same transaction, including on upgraded databases.
+        conn.execute("""CREATE TABLE research_run_cleanup (
+            session_id TEXT PRIMARY KEY, owner_user_id TEXT NOT NULL, outputs_dir TEXT NOT NULL
+        )""")
+        conn.execute("""CREATE TABLE research_run_cleanup_files (
+            id INTEGER PRIMARY KEY,
+            session_id TEXT NOT NULL REFERENCES research_run_cleanup(session_id) ON DELETE CASCADE,
+            artifact_name TEXT NOT NULL, storage_path TEXT NOT NULL
+        )""")
+        conn.execute("""CREATE TABLE research_shared_outputs (
+            storage_path TEXT PRIMARY KEY, outputs_dir TEXT NOT NULL, session_id TEXT NOT NULL
+        )""")
+        conn.execute("CREATE INDEX idx_research_cleanup_files_session ON research_run_cleanup_files(session_id, id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_research_artifacts_storage_path ON research_artifacts(storage_path)")
+
+    def pending_cleanup_root(self, session_id: str, owner: str) -> Path | None:
+        with closing(self._connect()) as conn:
+            if not self._has_cleanup_schema(conn):
+                return None
+            row = conn.execute(
+                "SELECT outputs_dir FROM research_run_cleanup WHERE session_id = ? AND owner_user_id = ?",
+                (session_id, owner),
+            ).fetchone()
+        return Path(row["outputs_dir"]) if row else None
+
+    def begin_output_cleanup(self, session_id: str, owner: str, outputs_dir: Path) -> Path:
+        """Detach the run and transfer its manifest to a retryable owner-scoped cleanup."""
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not self._has_cleanup_schema(conn):
+                self._install_cleanup_schema(conn)
+            pending = conn.execute(
+                "SELECT outputs_dir FROM research_run_cleanup WHERE session_id = ? AND owner_user_id = ?",
+                (session_id, owner),
+            ).fetchone()
+            if pending:
+                return Path(pending["outputs_dir"])
+            if not conn.execute(
+                "SELECT 1 FROM research_sessions WHERE id = ? AND owner_user_id = ?", (session_id, owner)
+            ).fetchone():
+                raise KeyError(session_id)
+            conn.execute(
+                "INSERT INTO research_run_cleanup(session_id, owner_user_id, outputs_dir) VALUES (?, ?, ?)",
+                (session_id, owner, str(outputs_dir)),
+            )
+            conn.execute(
+                """INSERT INTO research_run_cleanup_files(session_id, artifact_name, storage_path)
+                   SELECT DISTINCT session_id, artifact_name, storage_path FROM research_artifacts
+                   WHERE session_id = ?""",
+                (session_id,),
+            )
+            self._delete_session_rows(conn, session_id)
+            return outputs_dir
+
+    def cleanup_manifest_page(self, session_id: str, after: int, limit: int) -> list[sqlite3.Row]:
+        with closing(self._connect()) as conn:
+            return conn.execute(
+                """SELECT id, artifact_name, storage_path FROM research_run_cleanup_files
+                   WHERE session_id = ? AND id > ? ORDER BY id LIMIT ?""",
+                (session_id, after, limit),
+            ).fetchall()
+
+    @contextmanager
+    def retire_output_paths(
+        self, owned: dict[str, tuple[str, str]], aliases: dict[str, str]
+    ) -> Iterator[dict[str, tuple[str, str]]]:
+        """Hold verified ownership through the final live reference, including across restarts."""
+        if not aliases:
+            yield {}
+            return
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            # A path merely appearing in a manifest is insufficient to claim it. Only
+            # an original writer's private path or an earlier verified receipt qualifies.
+            candidates = owned.copy()
+            for row in conn.execute(
+                """SELECT storage_path, outputs_dir, session_id FROM research_shared_outputs
+                   WHERE storage_path IN (SELECT value FROM json_each(?))""",
+                (json.dumps(list(set(aliases.values()))),),
+            ):
+                candidates[row["storage_path"]] = (row["outputs_dir"], row["session_id"])
+            shared = {aliases[row[0]] for row in conn.execute(
+                """SELECT DISTINCT storage_path FROM research_artifacts
+                   WHERE storage_path IN (SELECT value FROM json_each(?))""",
+                (json.dumps(list(aliases)),),
+            )}
+            conn.executemany(
+                """INSERT OR IGNORE INTO research_shared_outputs(storage_path, outputs_dir, session_id)
+                   VALUES (?, ?, ?)""",
+                [(path, *origin) for path, origin in candidates.items() if path in shared],
+            )
+            available = {path: origin for path, origin in candidates.items() if path not in shared}
+            # Serialize new registrations with this bounded batch of unlinks. A failed
+            # unlink rolls back receipt retirement; files already absent are replay-safe.
+            yield available
+            conn.executemany("DELETE FROM research_shared_outputs WHERE storage_path = ?", [(p,) for p in available])
+
+    def finish_output_cleanup(self, session_id: str, owner: str) -> None:
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                """DELETE FROM research_run_cleanup_files WHERE session_id = ? AND EXISTS
+                   (SELECT 1 FROM research_run_cleanup WHERE session_id = ? AND owner_user_id = ?)""",
+                (session_id, session_id, owner),
+            )
+            conn.execute("DELETE FROM research_run_cleanup WHERE session_id = ? AND owner_user_id = ?",
+                         (session_id, owner))
 
     def compare_and_set_phase(
         self,
@@ -861,7 +1145,7 @@ class ResearchSessionsDB:
         progress_message: str | None | object = _UNSET,
     ) -> ResearchSessionRow | None:
         """Commit a still-owned phase, its dispatch descriptor and status event together."""
-        with self._connect() as conn:
+        with self._transaction() as conn:
             return self._compare_and_set_phase(
                 conn,
                 expected,
@@ -974,7 +1258,7 @@ class ResearchSessionsDB:
             or artifact["event_type"] != "artifact"
         ):
             raise ValueError("research_checkpoint_artifact_invalid")
-        with self._connect() as conn:
+        with self._transaction() as conn:
             conn.execute("BEGIN IMMEDIATE")
             current_checkpoint = self._checkpoint_from_row(
                 conn.execute(
@@ -1155,7 +1439,7 @@ class ResearchSessionsDB:
             """
             params = (phase, status, completed_at, control_state, active_job_id, now, session_id)
         payload_json = json.dumps(event_payload or {}, sort_keys=True)
-        with self._connect() as conn:
+        with self._transaction() as conn:
             conn.execute(sql, params)
             event_id = self._record_run_event_with_conn(
                 conn,
@@ -1243,7 +1527,7 @@ class ResearchSessionsDB:
             """
             params = (control_state, active_job_id, now, session_id)
         payload_json = json.dumps(event_payload or {}, sort_keys=True)
-        with self._connect() as conn:
+        with self._transaction() as conn:
             conn.execute(sql, params)
             event_id = self._record_run_event_with_conn(
                 conn,
@@ -1295,7 +1579,7 @@ class ResearchSessionsDB:
     ) -> tuple[ResearchSessionRow, ResearchRunEventRow]:
         now = _utc_now()
         payload_json = json.dumps(event_payload or {}, sort_keys=True)
-        with self._connect() as conn:
+        with self._transaction() as conn:
             conn.execute(
                 """
                 UPDATE research_sessions
@@ -1395,7 +1679,7 @@ class ResearchSessionsDB:
         sql: str,
         params: tuple[Any, ...],
     ) -> ResearchSessionRow:
-        with self._connect() as conn:
+        with self._transaction() as conn:
             self._assert_phase_writer(conn)
             conn.execute(sql, params)
         session = self.get_session(session_id)
@@ -1414,7 +1698,7 @@ class ResearchSessionsDB:
         checkpoint_id = f"cp_{uuid.uuid4().hex[:12]}"
         now = _utc_now()
         proposed_json = json.dumps(proposed_payload or {}, sort_keys=True)
-        with self._connect() as conn:
+        with self._transaction() as conn:
             self._assert_phase_writer(conn)
             conn.execute(
                 """
@@ -1449,7 +1733,7 @@ class ResearchSessionsDB:
         return checkpoint
 
     def get_checkpoint(self, checkpoint_id: str) -> ResearchCheckpointRow | None:
-        with self._connect() as conn:
+        with self._transaction() as conn:
             row = conn.execute(
                 "SELECT * FROM research_checkpoints WHERE id = ?",
                 (checkpoint_id,),
@@ -1464,7 +1748,7 @@ class ResearchSessionsDB:
         user_patch_payload: dict[str, Any] | None = None,
     ) -> ResearchCheckpointRow:
         now = _utc_now()
-        with self._connect() as conn:
+        with self._transaction() as conn:
             conn.execute(
                 """
                 UPDATE research_checkpoints
@@ -1499,7 +1783,7 @@ class ResearchSessionsDB:
     ) -> ResearchArtifactRow:
         artifact_id = f"ra_{uuid.uuid4().hex[:12]}"
         now = _utc_now()
-        with self._connect() as conn:
+        with self._transaction() as conn:
             self._record_artifact_with_conn(
                 conn,
                 artifact_id=artifact_id,
@@ -1577,7 +1861,7 @@ class ResearchSessionsDB:
         artifact_id = f"ra_{uuid.uuid4().hex[:12]}"
         now = _utc_now()
         payload_json = json.dumps(event_payload or {}, sort_keys=True)
-        with self._connect() as conn:
+        with self._transaction() as conn:
             self._record_artifact_with_conn(
                 conn,
                 artifact_id=artifact_id,
@@ -1622,7 +1906,7 @@ class ResearchSessionsDB:
     ) -> ResearchRunEventRow:
         now = _utc_now()
         payload_json = json.dumps(event_payload or {}, sort_keys=True)
-        with self._connect() as conn:
+        with self._transaction() as conn:
             event_id = self._record_run_event_with_conn(
                 conn,
                 owner_user_id=str(owner_user_id),
@@ -1696,7 +1980,7 @@ class ResearchSessionsDB:
             updated_at=now,
         )
         payload_json = json.dumps(event_payload or {}, sort_keys=True)
-        with self._connect() as conn:
+        with self._transaction() as conn:
             conn.execute(sql, params)
             event_id = self._record_run_event_with_conn(
                 conn,
@@ -1717,7 +2001,7 @@ class ResearchSessionsDB:
         return session, event
 
     def get_run_event(self, event_id: int) -> ResearchRunEventRow | None:
-        with self._connect() as conn:
+        with self._transaction() as conn:
             row = conn.execute(
                 "SELECT * FROM research_run_events WHERE id = ?",
                 (int(event_id),),
@@ -1741,7 +2025,7 @@ class ResearchSessionsDB:
         if limit is not None:
             sql += " LIMIT ?"
             params = params + (int(limit),)
-        with self._connect() as conn:
+        with self._transaction() as conn:
             rows = conn.execute(sql, params).fetchall()
         return [event for row in rows if (event := self._run_event_from_row(row)) is not None]
 
@@ -1752,7 +2036,7 @@ class ResearchSessionsDB:
         session_id: str,
         event_type: str,
     ) -> ResearchRunEventRow | None:
-        with self._connect() as conn:
+        with self._transaction() as conn:
             row = conn.execute(
                 """
                 SELECT * FROM research_run_events
@@ -1770,7 +2054,7 @@ class ResearchSessionsDB:
         owner_user_id: str,
         session_id: str,
     ) -> int:
-        with self._connect() as conn:
+        with self._transaction() as conn:
             row = conn.execute(
                 """
                 SELECT id FROM research_run_events
@@ -1785,7 +2069,7 @@ class ResearchSessionsDB:
         return int(row["id"])
 
     def get_artifact(self, artifact_id: str) -> ResearchArtifactRow | None:
-        with self._connect() as conn:
+        with self._transaction() as conn:
             row = conn.execute(
                 "SELECT * FROM research_artifacts WHERE id = ?",
                 (artifact_id,),
@@ -1793,7 +2077,7 @@ class ResearchSessionsDB:
         return self._artifact_from_row(row)
 
     def list_artifacts(self, session_id: str) -> list[ResearchArtifactRow]:
-        with self._connect() as conn:
+        with self._transaction() as conn:
             rows = conn.execute(
                 """
                 SELECT * FROM research_artifacts

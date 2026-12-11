@@ -100,6 +100,8 @@ export type NativeCompletionCapabilityV1 = {
   readonly policy: "selected_history_v1"
   readonly supported: boolean
   readonly reasoning_history_supported?: true
+  /** An existing-input Retry may carry system-only instructions (decision 22, ADR-068). */
+  readonly existing_input_system_messages_supported?: true
   readonly storage_context_digest: string
 }
 
@@ -189,6 +191,7 @@ export type ForkRequestV1 = {
   readonly owner_key: string
   readonly destination_owner_key: string
   readonly request_digest: string
+  readonly atomic_native_capture?: import("@/services/native-fork-client").NativeForkCaptureV1
   readonly input:
     | { readonly kind: "normal"; readonly selection: HistorySelectionV1 }
     | { readonly kind: "comparison"; readonly selection: CompareHistorySelectionV1 }

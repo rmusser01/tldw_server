@@ -148,7 +148,7 @@ def test_navigation_core_imports_read_helpers_from_media_db_api(
 
     reloaded = importlib.reload(navigation_core)
     assert reloaded.get_latest_transcription is media_db_api.get_latest_transcription
-    assert reloaded.get_media_transcripts is media_db_api.get_media_transcripts
+    assert reloaded.get_latest_transcript_row is media_db_api.get_latest_transcript_row
     endpoint = importlib.reload(navigation_endpoint)
     assert endpoint.load_navigation_document is reloaded.load_navigation_document
     assert endpoint._select_source_nodes is reloaded._select_source_nodes

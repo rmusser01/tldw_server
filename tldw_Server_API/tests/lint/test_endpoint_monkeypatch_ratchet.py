@@ -30,8 +30,8 @@ first). Only module bindings give a path: ``import a.b`` (``a``), ``import a.b a
 tuple unpacking) is unresolved, and so is anything it shadows.
 
 Exit metric. Only ``monkeypatch`` counts toward the exit (``other`` is a ceiling too, but no target).
-Phase 2 of TASK-13950.20 drains it from SEED, the total on dev when this ratchet landed (5810 on
-3c91d1a279), to EXIT_TARGET, 55% of it, or below.
+Phase 2 of TASK-13950.20 drains it from SEED, the total on dev when this ratchet landed (5829 on
+cc2108f319), to EXIT_TARGET, 55% of it, or below.
 
 Known limits. These escape the count: the builtin ``setattr(ep, ...)``; ``patch.dict``,
 ``patch.multiple`` and ``monkeypatch.setitem(<endpoint>.X, ...)``; a module object supplied by a
@@ -540,6 +540,21 @@ def test_sandbox_service_copies_are_found(tmp_path: Path) -> None:
 def test_no_module_copies_the_default_sandbox_service() -> None:
     """Callers read default_service.sandbox_service at call time, so one patch reaches routes and the ACP runner."""
     assert sandbox_service_copies() == []
+
+
+def test_audio_endpoints_hold_no_shim_lookups() -> None:
+    """A by-name lookup on the package lets a test patch hide behind a string; collaborators come from their home."""
+    root = APP_ROOT / "api" / "v1" / "endpoints" / "audio"
+    endpoints = "tldw_Server_API.app.api.v1.endpoints"
+    hits = []
+    for path in sorted(root.glob("*.py")):
+        for node in ast.walk(ast.parse(path.read_bytes())):
+            if isinstance(node, ast.FunctionDef) and node.name == "_audio_shim_attr":
+                hits.append(f"{path.name}:{node.lineno} def")
+            elif isinstance(node, ast.ImportFrom) and node.col_offset > 0 and node.module in {endpoints, f"{endpoints}.audio"} \
+                    and any(alias.name == "audio" for alias in node.names):
+                hits.append(f"{path.name}:{node.lineno} import")
+    assert hits == []
 
 
 if __name__ == "__main__":

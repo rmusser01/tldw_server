@@ -25,16 +25,18 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> dict:
     """Ledger seconds the test controls, per period."""
     used = {"today": 0.0, "month": 0.0}
 
-    async def _today(entity_value: str, category: str) -> float:
+    async def _today(scope: str, entity_value: str, category: str) -> float:
         """Today's recorded seconds."""
         return used["today"] if category == "minutes" else 0.0
 
-    async def _month(entity_value: str, category: str) -> float:
+    async def _month(scope, entity_value, category, start, end):
         """This month's recorded seconds."""
-        return used["month"] if category == "minutes" else 0.0
+        return {"total": used["month"] if category == "minutes" else 0.0}
 
-    monkeypatch.setattr(audio_quota, "ledger_used_today", _today)
-    monkeypatch.setattr(audio_quota, "ledger_used_this_month", _month)
+    async def get_ledger():
+        return SimpleNamespace(total_for_day=_today, peek_range=_month)
+
+    monkeypatch.setattr(audio_quota, "_get_daily_ledger", get_ledger)
     return used
 
 
@@ -88,6 +90,33 @@ async def test_monthly_denial_is_named_monthly_with_no_daily_limit(
     allowed, _remaining = await audio_quota.check_daily_minutes_allow(7, 5.0)
     assert allowed is False
     assert await audio_quota.monthly_minutes_exhausted(7, 5.0) is True
+
+
+@pytest.mark.parametrize("store_failure", ["none", "unavailable"])
+async def test_monthly_minutes_exhausted_fails_open_when_store_unavailable(
+    store_failure: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Public monthly_minutes_exhausted fails open on store outage while admission checks still raise."""
+    from tldw_Server_API.app.core.exceptions import AudioQuotaStoreUnavailable
+
+    async def _limits(_user_id: int) -> dict:
+        """A monthly limit with no daily limit."""
+        return {"daily_minutes": None, "monthly_minutes": 60, "concurrent_jobs": None}
+
+    async def _unavailable_ledger():
+        """Return None or raise AudioQuotaStoreUnavailable depending on the case."""
+        if store_failure == "unavailable":
+            raise AudioQuotaStoreUnavailable("ledger offline")
+        return None
+
+    monkeypatch.setattr(audio_quota, "get_limits_for_user", _limits)
+    monkeypatch.setattr(audio_quota, "_get_daily_ledger", _unavailable_ledger)
+
+    assert await audio_quota.monthly_minutes_exhausted(7, 1.0) is False
+    with pytest.raises(AudioQuotaStoreUnavailable):
+        await audio_quota.check_daily_minutes_allow(7, 1.0)
+    with pytest.raises(AudioQuotaStoreUnavailable):
+        await audio_quota.consume_daily_minutes(7, 1.0)
 
 
 def test_dead_rg_handle_machinery_is_gone() -> None:
@@ -215,18 +244,13 @@ def test_monthly_breach_message_names_the_month(
             """Resolve to the external stub."""
             return "external", "external:stub", None
 
-    original_shim = audio_tx._audio_shim_attr
-
-    def _shim(name: str):
-        """Serve the fake monthly check; defer everything else."""
-        return _exhausted if name == "monthly_minutes_exhausted" else original_shim(name)
-
+    quota = "tldw_Server_API.app.core.Usage.audio_quota"
     for name in ("can_start_job", "check_daily_minutes_allow"):
-        monkeypatch.setattr(audio_ep, name, _allow)
+        monkeypatch.setattr(f"{quota}.{name}", _allow)
     for name in ("increment_jobs_started", "finish_job", "add_daily_minutes"):
-        monkeypatch.setattr(audio_ep, name, _noop)
+        monkeypatch.setattr(f"{quota}.{name}", _noop)
     monkeypatch.setattr(audio_tx, "_consume_daily_minutes", _deny)
-    monkeypatch.setattr(audio_tx, "_audio_shim_attr", _shim)
+    monkeypatch.setattr(f"{quota}.monthly_minutes_exhausted", _exhausted)
     monkeypatch.setattr(stt_adapter, "get_stt_provider_registry", lambda: _Registry())
     monkeypatch.setattr(atlib, "convert_to_wav", lambda path, *_a, **_k: path)
 
@@ -257,11 +281,6 @@ async def test_ws_minutes_quota_name_follows_the_monthly_check(
         asked.append((user_id, minutes))
         return monthly
 
-    original = audio_streaming._audio_shim_attr
-    monkeypatch.setattr(
-        audio_streaming,
-        "_audio_shim_attr",
-        lambda name: _exhausted if name == "monthly_minutes_exhausted" else original(name),
-    )
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.monthly_minutes_exhausted", _exhausted)
     assert await audio_streaming._minutes_quota_name(7, 0.5) == expected
     assert asked == [(7, 0.5)]

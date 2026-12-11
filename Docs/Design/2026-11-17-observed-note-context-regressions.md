@@ -56,7 +56,7 @@ performance.
 
 ## ADR check
 
-ADR required: no new ADR. Proposed [ADR-096](../ADR/096-research-citation-bound-claims-verification.md)
+ADR required: no new ADR. Proposed [ADR-152](../ADR/152-research-citation-bound-claims-verification.md)
 separates attribution context, cited evidence, automated verdicts and reviewer
 decisions. [ADR-015](../ADR/015-evaluations-existing-evaluator-integration.md)
 retains the existing evaluation integration. This additive fixture introduces no

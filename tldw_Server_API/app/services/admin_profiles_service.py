@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import time
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import HTTPException, status
@@ -28,7 +29,7 @@ from tldw_Server_API.app.api.v1.schemas.user_profile_schemas import (
 from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.api_key_manager import get_api_key_manager
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
-from tldw_Server_API.app.core.AuthNZ.exceptions import UserNotFoundError
+from tldw_Server_API.app.core.AuthNZ.exceptions import TransactionCleanupAfterCommitError, UserNotFoundError
 from tldw_Server_API.app.core.AuthNZ.orgs_teams import (
     get_team,
     list_memberships_for_user,
@@ -37,27 +38,36 @@ from tldw_Server_API.app.core.AuthNZ.orgs_teams import (
 )
 from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS, PLATFORM_ADMIN_ROLES
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.AuthNZ.rate_limiter import get_rate_limiter
 from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
+from tldw_Server_API.app.core.AuthNZ.repos.rate_limits_repo import AuthnzRateLimitsRepo
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
+from tldw_Server_API.app.core.AuthNZ.transaction_bound_pool import TransactionBoundPool
 from tldw_Server_API.app.core.AuthNZ.transaction_policy import (
     get_authnz_transaction_policy,
 )
 from tldw_Server_API.app.core.config import load_comprehensive_config
 from tldw_Server_API.app.core.Usage.quota_resolver import invalidate_all as invalidate_all_quotas
-from tldw_Server_API.app.core.UserProfiles.bulk_command_service import ProfileBulkCommandService
+from tldw_Server_API.app.core.UserProfiles.bulk_command_service import BulkProfileSnapshot, ProfileBulkCommandService
 from tldw_Server_API.app.core.UserProfiles.command_service import ProfileCommandService
 from tldw_Server_API.app.core.UserProfiles.contracts import (
     ProfileContractMode,
     ProfileReadRequest,
     ProfileUpdateCommand,
 )
-from tldw_Server_API.app.core.UserProfiles.overrides_repo import OrgProfileOverridesRepo, TeamProfileOverridesRepo
+from tldw_Server_API.app.core.UserProfiles.overrides_repo import (
+    OrgProfileOverridesRepo,
+    TeamProfileOverridesRepo,
+    UserProfileOverridesRepo,
+)
 from tldw_Server_API.app.core.UserProfiles.query_service import ProfileQueryService
 from tldw_Server_API.app.core.UserProfiles.response_mappers import (
     LegacyProfileCommandResult,
 )
 from tldw_Server_API.app.core.UserProfiles.service import UserProfileService
 from tldw_Server_API.app.core.UserProfiles.update_service import (
+    AppliedProfileEntry,
+    BulkEmailPreview,
     ProfileUpdateScope,
     UserProfileUpdateService,
     _validate_value,
@@ -144,14 +154,16 @@ def _profile_error_response(
     error_code: str,
     detail: str,
     errors: list[UserProfileErrorDetail] | None = None,
+    retry_after: int | None = None,
 ) -> JSONResponse:
-    """Return a structured profile error response payload."""
+    """Return a structured profile error response payload; ``retry_after`` sets the Retry-After header."""
     payload = UserProfileErrorResponse(
         error_code=error_code,
         detail=detail,
         errors=errors or [],
     )
-    return JSONResponse(status_code=status_code, content=payload.model_dump())
+    headers = {"Retry-After": str(retry_after)} if retry_after is not None else None
+    return JSONResponse(status_code=status_code, content=payload.model_dump(), headers=headers)
 
 
 def _legacy_profile_command_response(
@@ -163,6 +175,7 @@ def _legacy_profile_command_response(
             error_code=result.error_code or "profile_update_invalid",
             detail=result.detail or "One or more updates failed validation",
             errors=[UserProfileErrorDetail(**item) for item in result.skipped],
+            retry_after=result.retry_after,
         )
     return UserProfileUpdateResponse(
         profile_version=result.profile_version,
@@ -171,145 +184,76 @@ def _legacy_profile_command_response(
     )
 
 
-def _mask_profile_diff_value(
-    profile_service: UserProfileService,
-    catalog_map: dict[str, Any],
-    key: str,
-    value: Any,
-) -> Any:
-    """Format and mask per-field diff values for bulk updates."""
-    try:
-        return profile_service._format_value(
-            key,
-            value,
-            include_sources=False,
-            source=None,
-            catalog_map=catalog_map,
-            mask_secrets=True,
-        )
-    except Exception:
-        return value
-
-
 async def _build_bulk_update_before_values(
     *,
     user_id: int,
     updates: list[UserProfileUpdateEntry],
-    profile_service: UserProfileService,
-    user_repo: AuthnzUsersRepo,
-    catalog_map: dict[str, Any],
-) -> dict[str, Any]:
-    """Compute before-values for bulk update diffs."""
-    keys = [entry.key for entry in updates]
-    key_set = set(keys)
-    before: dict[str, Any] = {}
-
-    identity_keys = {
-        "identity.email",
-        "identity.role",
-        "identity.is_active",
-        "identity.is_verified",
-        "identity.is_locked",
-    }
-    needs_user_record = bool(key_set & identity_keys)
-    user_row: dict[str, Any] | None = None
-    if needs_user_record:
-        user = await user_repo.get_user_by_id(int(user_id))
-        if not user:
-            return before
-        user_row = dict(user)
-
-    if user_row and (key_set & identity_keys):
-        identity = profile_service._build_identity(user_row)
-        await profile_service._attach_lockout_status(identity)
-        identity_map = {
-            "identity.email": identity.get("email"),
-            "identity.role": identity.get("role"),
-            "identity.is_active": identity.get("is_active"),
-            "identity.is_verified": identity.get("is_verified"),
-            "identity.is_locked": identity.get("is_locked"),
-        }
-        for key, value in identity_map.items():
-            if key in key_set:
-                before[key] = _mask_profile_diff_value(
-                    profile_service,
-                    catalog_map,
-                    key,
-                    value,
+    db: TransactionBoundPool,
+) -> BulkProfileSnapshot:
+    """Read direct values and initial inheritance sources before the user is changed."""
+    keys = {entry.key for entry in updates}
+    profile = UserProfileService(db)
+    snapshot = BulkProfileSnapshot()
+    if any(key.startswith("identity.") for key in keys):
+        user = await AuthnzUsersRepo(db).get_user_by_id(user_id)
+        if user:
+            identity = profile._build_identity(user)
+            if "identity.is_locked" in keys:
+                until = await AuthnzRateLimitsRepo(db).get_active_lockout(
+                    identifier=user["username"],
+                    now=datetime.now(timezone.utc),
+                    prune_expired=False,
                 )
-
-    if any(key.startswith("memberships.") for key in key_set):
-        org_memberships = await list_org_memberships_for_user(user_id)
-        team_memberships = await list_memberships_for_user(user_id)
-        org_roles = {
-            int(m.get("org_id")): m.get("role")
-            for m in org_memberships
-            if m.get("org_id") is not None
+                identity["is_locked"] = until is not None
+            snapshot.direct.update({f"identity.{key}": value for key, value in identity.items()})
+    config_keys = {key for key in keys if key.startswith(("limits.", "preferences."))}
+    if config_keys:
+        snapshot.defaults = {
+            entry.key: entry.default for entry in load_user_profile_catalog().entries if entry.key in config_keys
         }
-        team_roles = {
-            int(m.get("team_id")): m.get("role")
-            for m in team_memberships
-            if m.get("team_id") is not None
-        }
-
-        for entry in updates:
-            if entry.key == "memberships.orgs.role":
-                if isinstance(entry.value, dict) and "org_id" in entry.value:
-                    try:
-                        org_id = int(entry.value.get("org_id"))
-                    except (TypeError, ValueError):
-                        continue
-                    before_val = org_roles.get(org_id)
-                    before[entry.key] = _mask_profile_diff_value(
-                        profile_service,
-                        catalog_map,
-                        entry.key,
-                        before_val,
-                    )
-            elif entry.key == "memberships.teams.role":
-                if isinstance(entry.value, dict) and "team_id" in entry.value:
-                    try:
-                        team_id = int(entry.value.get("team_id"))
-                    except (TypeError, ValueError):
-                        continue
-                    before_val = team_roles.get(team_id)
-                    before[entry.key] = _mask_profile_diff_value(
-                        profile_service,
-                        catalog_map,
-                        entry.key,
-                        before_val,
-                    )
-            elif entry.key == "memberships.teams.member":
-                if isinstance(entry.value, dict) and "team_id" in entry.value:
-                    try:
-                        team_id = int(entry.value.get("team_id"))
-                    except (TypeError, ValueError):
-                        continue
-                    role = team_roles.get(team_id)
-                    before_val = {"member": team_id in team_roles, "role": role}
-                    before[entry.key] = _mask_profile_diff_value(
-                        profile_service,
-                        catalog_map,
-                        entry.key,
-                        before_val,
-                    )
-
-    needs_effective = any(
-        key not in identity_keys and not key.startswith("memberships.") for key in key_set
-    )
-    if needs_effective:
-        effective = await profile_service._build_effective_config(
-            int(user_id),
-            include_sources=False,
-            mask_secrets=True,
+        users = UserProfileOverridesRepo(db)
+        await users.ensure_tables()
+        snapshot.direct.update(
+            {
+                row["key"]: row["value"]
+                for row in await users.list_overrides_for_user(user_id)
+                if row["key"] in config_keys and row.get("value") is not None
+            }
         )
-        for key in key_set:
-            if key in before:
-                continue
-            if key in effective:
-                before[key] = effective.get(key)
+        org_ids, team_ids = await profile._get_membership_ids(user_id)
+        snapshot.active_team_ids = set(team_ids)
+        if org_ids:
+            orgs = OrgProfileOverridesRepo(db)
+            await orgs.ensure_tables()
+            snapshot.org_rows = await orgs.list_overrides_for_orgs(org_ids)
+    return snapshot
 
-    return before
+
+async def _load_bulk_team_overrides(
+    db: TransactionBoundPool,
+    user_id: int,
+    snapshot: BulkProfileSnapshot,
+    entries: list[AppliedProfileEntry],
+) -> None:
+    """Load policies for initial and newly eligible teams before replaying the receipt."""
+    if not any(entry.key.startswith(("limits.", "preferences.")) for entry in entries):
+        return
+    added_teams = {
+        entry.value["team_id"]
+        for entry in entries
+        if entry.key == "memberships.teams.member"
+        and entry.value["action"] == "add"
+        and not entry.membership_before["member"]
+    }
+    snapshot.eligible_team_ids = snapshot.active_team_ids.copy()
+    groups = AuthnzOrgsTeamsRepo(db)
+    snapshot.eligible_team_ids.update(
+        await groups.eligible_profile_override_team_ids(user_id, sorted(added_teams - snapshot.active_team_ids))
+    )
+    if snapshot.eligible_team_ids:
+        teams = TeamProfileOverridesRepo(db)
+        await teams.ensure_tables()
+        snapshot.team_rows = await teams.list_overrides_for_teams(sorted(snapshot.eligible_team_ids))
 
 
 def _parse_user_id_list(raw: str | None) -> list[int] | None:
@@ -817,6 +761,7 @@ async def update_user_profile(
         active_org_id=principal.active_org_id,
         active_team_id=principal.active_team_id,
         contract_mode=ProfileContractMode.LEGACY_V1,
+        current_password=payload.current_password.get_secret_value() if payload.current_password else None,
     )
     result = await ProfileCommandService(db_pool=db_pool).apply(
         command,
@@ -888,9 +833,9 @@ async def bulk_update_user_profiles(
     profile_service = UserProfileService(db_pool)
     catalog = load_user_profile_catalog()
     catalog_map = {entry.key: entry for entry in catalog.entries}
-    user_repo = await AuthnzUsersRepo.from_pool()
     roles = _derive_profile_update_roles(principal)
     updates = [(entry.key, entry.value) for entry in payload.updates]
+    writes_lockout = not payload.dry_run and any(key == "identity.is_locked" for key, _ in updates)
     contains_membership_updates = any(
         entry.key.startswith("memberships.") for entry in payload.updates
     )
@@ -903,6 +848,11 @@ async def bulk_update_user_profiles(
     updated_count = 0
     skipped_count = 0
     failed_count = 0
+    email_preview = (
+        BulkEmailPreview()
+        if payload.dry_run and any(key == "identity.email" for key, _ in updates)
+        else None
+    )
 
     for user_id in target_ids:
         try:
@@ -921,106 +871,90 @@ async def bulk_update_user_profiles(
             )
             continue
 
+        receipt = None
+        error = None
         try:
-            before_values = await _build_bulk_update_before_values(
-                user_id=int(user_id),
-                updates=payload.updates,
-                profile_service=profile_service,
-                user_repo=user_repo,
-                catalog_map=catalog_map,
-            )
-
-            if payload.dry_run:
+            if writes_lockout:
+                # Cold initialization provisions its schema using a separate checkout.
+                await get_rate_limiter().initialize()
+            async with db_pool.transaction(
+                acquire_timeout_seconds=transaction_acquire_timeout_seconds,
+                read_only=payload.dry_run,
+            ) as conn:
+                if not payload.dry_run:
+                    if contains_membership_updates:
+                        await profile_service.lock_profile_users(
+                            user_ids=tuple(sorted({int(principal.user_id), int(user_id)})),
+                            db_conn=conn,
+                        )
+                    else:
+                        await profile_service.get_profile_version(user_id=int(user_id), db_conn=conn, lock_user=True)
+                db = TransactionBoundPool(conn, postgres=bool(getattr(db_pool, "pool", None)))
+                snapshot = await _build_bulk_update_before_values(
+                    user_id=int(user_id),
+                    updates=payload.updates,
+                    db=db,
+                )
+                previous_email = snapshot.direct.get("identity.email") if email_preview is not None else None
+                # Only the self-service route can authorize a change of the caller's own email.
                 result = await update_service.apply_updates(
                     user_id=int(user_id),
                     updates=updates,
                     roles=roles,
-                    dry_run=True,
-                    db_conn=db_pool,
+                    dry_run=payload.dry_run,
+                    db_conn=conn,
                     updated_by=principal.user_id,
+                    bulk_receipt=True,
+                    email_preview=email_preview,
                     scope=ProfileUpdateScope(
                         actor_user_id=principal.user_id,
                         active_org_id=principal.active_org_id,
                         active_team_id=principal.active_team_id,
                     ),
                 )
-            else:
-                async with db_pool.transaction(
-                    acquire_timeout_seconds=transaction_acquire_timeout_seconds,
-                ) as conn:
-                    if contains_membership_updates:
-                        await profile_service.lock_profile_users(
-                            user_ids=tuple(
-                                sorted({int(principal.user_id), int(user_id)})
-                            ),
-                            db_conn=conn,
-                        )
-                    else:
-                        await profile_service.get_profile_version(
-                            user_id=int(user_id),
-                            db_conn=conn,
-                            lock_user=True,
-                        )
-                    result = await update_service.apply_updates(
-                        user_id=int(user_id),
-                        updates=updates,
-                        roles=roles,
-                        dry_run=False,
-                        db_conn=conn,
-                        updated_by=principal.user_id,
-                        scope=ProfileUpdateScope(
-                            actor_user_id=principal.user_id,
-                            active_org_id=principal.active_org_id,
-                            active_team_id=principal.active_team_id,
-                        ),
-                    )
-
-            profile_version = await profile_service.get_profile_version(user_id=int(user_id))
-            skipped_entries = [UserProfileUpdateError(**item) for item in result.skipped]
-            diffs = bulk_command_service.build_diffs(
-                updates=updates,
-                applied_keys=result.applied,
-                before_values=before_values,
-                mask_value=lambda key, value: _mask_profile_diff_value(
-                    profile_service,
-                    catalog_map,
-                    key,
-                    value,
-                ),
-            )
-            results.append(
-                UserProfileBulkUpdateUserResult(
+                version = await profile_service.get_profile_version(user_id=int(user_id), db_conn=conn)
+                await _load_bulk_team_overrides(db, int(user_id), snapshot, result.entries)
+                receipt = UserProfileBulkUpdateUserResult(
                     user_id=int(user_id),
-                    profile_version=profile_version,
+                    profile_version=version,
                     applied=result.applied,
-                    skipped=skipped_entries,
-                    diffs=diffs,
+                    skipped=[UserProfileUpdateError(**item) for item in result.skipped],
+                    diffs=bulk_command_service.build_diffs(
+                        entries=result.entries,
+                        snapshot=snapshot,
+                        mask_value=lambda key, value: profile_service._format_value(
+                            key,
+                            value,
+                            include_sources=False,
+                            source=None,
+                            catalog_map=catalog_map,
+                            mask_secrets=True,
+                        ),
+                    ),
                 )
-            )
-            if result.applied:
-                updated_count += 1
-            else:
-                skipped_count += 1
+        except TransactionCleanupAfterCommitError:
+            # The pool logged the cleanup failure. The receipt describes an acknowledged commit.
+            error = None
         except HTTPException as exc:
-            failed_count += 1
-            results.append(
-                UserProfileBulkUpdateUserResult(
-                    user_id=int(user_id),
-                    error=str(exc.detail) if exc.detail else "update_failed",
-                )
-            )
+            error = str(exc.detail) if exc.detail else "update_failed"
         except Exception as exc:
             logger.bind(error_type=type(exc).__name__).error(
                 "Bulk profile update failed for user {}",
                 user_id,
             )
+            error = "update_failed"
+
+        if error is not None or receipt is None:
             failed_count += 1
-            results.append(
-                UserProfileBulkUpdateUserResult(
-                    user_id=int(user_id),
-                    error="update_failed",
-                )
-            )
+            results.append(UserProfileBulkUpdateUserResult(user_id=int(user_id), error=error or "update_failed"))
+        else:
+            results.append(receipt)
+            if email_preview is not None:
+                email_preview.accept(int(user_id), previous_email, result.entries)
+            if receipt.applied:
+                updated_count += 1
+            else:
+                skipped_count += 1
 
     try:
         registry = profile_service._get_metrics_registry()

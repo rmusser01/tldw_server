@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import React from "react"
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { fireEvent, screen, waitFor, within } from "@testing-library/react"
+import { render } from "@/components/Option/Watchlists/shared/__tests__/render-with-watchlists-query"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { extractPipelineErrorMessage, OverviewTab } from "../OverviewTab"
@@ -30,6 +31,8 @@ const mocks = vi.hoisted(() => ({
   openRunDetail: vi.fn(),
   selectedWatchlistId: 42 as number | null
 }))
+
+vi.mock("../../shared/AudioProviderNotice", () => ({ AudioProviderNotice: () => null }))
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -109,13 +112,13 @@ const readyPipelineAction = async (name: string) => {
   return button
 }
 
-const openPipelineWithSources = async (triggerName = "Test now") => {
+const openPipelineWithSources = async (triggerName = "Set up briefing") => {
   const sourceFetchesBeforeOpen = mocks.fetchSources.mock.calls.length
   fireEvent.click(await screen.findByRole("button", { name: triggerName }))
   await screen.findByRole("dialog", { name: "Set up briefing" })
   await waitFor(() => {
     expect(mocks.fetchSources).toHaveBeenCalledTimes(sourceFetchesBeforeOpen + 1)
-    expect(pipeline().queryByText("Loading sources...")).not.toBeInTheDocument()
+    expect(pipeline().queryByText("Loading feeds...")).not.toBeInTheDocument()
     expect(pipeline().getByLabelText("AI Feed")).toBeEnabled()
   })
 }
@@ -145,6 +148,9 @@ const reachTestStep = async () => {
   fireEvent.change(pipeline().getByLabelText("Monitor name"), { target: { value: "Morning Brief" } })
   fireEvent.click(pipeline().getByRole("button", { name: "Next: Briefing" }))
   await waitFor(() => expect(pipeline().getByRole("button", { name: "Next: Delivery" })).toBeInTheDocument())
+  // Audio is opt-in; these tests cover the audio path.
+  const audio = pipeline().getByRole("switch", { name: "Audio" })
+  if (audio.getAttribute("aria-checked") !== "true") fireEvent.click(audio)
   fireEvent.click(pipeline().getByRole("button", { name: "Next: Delivery" }))
   await waitFor(() => expect(pipeline().getByRole("button", { name: "Next: Test" })).toBeInTheDocument())
   fireEvent.click(pipeline().getByRole("button", { name: "Next: Test" }))
@@ -219,6 +225,7 @@ describe("OverviewTab canonical setup", { timeout: 60_000 }, () => {
 
   it("leads with Latest and exposes one canonical setup action", async () => {
     mocks.fetchOverview.mockResolvedValue(overview(0, 0))
+    mocks.fetchSources.mockResolvedValue({ items: [], total: 0 })
     render(<OverviewTab />)
 
     const latestHeading = await screen.findByRole("heading", { name: "Latest briefing" })
@@ -229,10 +236,10 @@ describe("OverviewTab canonical setup", { timeout: 60_000 }, () => {
     expect(screen.queryByTestId("watchlists-overview-cta-guided-setup")).not.toBeInTheDocument()
     expect(screen.queryByTestId("watchlists-overview-cta-pipeline-builder")).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "View all reports" })).not.toBeInTheDocument()
-    expect(screen.getAllByRole("button", { name: "Test now" })).toHaveLength(1)
-    expect(latestHeading.compareDocumentPosition(screen.getByText("System healthy")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.getAllByRole("button", { name: "Set up briefing" })).toHaveLength(1)
+    expect(latestHeading.compareDocumentPosition(screen.getByTestId("watchlists-overview-first-run")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 
-    const setupTrigger = screen.getByRole("button", { name: "Test now" })
+    const setupTrigger = screen.getByRole("button", { name: "Set up briefing" })
     const sourceFetchesBeforeOpen = mocks.fetchSources.mock.calls.length
     setupTrigger.focus()
     fireEvent.click(setupTrigger)
@@ -240,7 +247,9 @@ describe("OverviewTab canonical setup", { timeout: 60_000 }, () => {
     await waitFor(() =>
       expect(mocks.fetchSources).toHaveBeenCalledTimes(sourceFetchesBeforeOpen + 1)
     )
-    expect(pipeline().getByLabelText("Use existing sources")).toBeChecked()
+    // With no feeds yet there is nothing to reuse (disabled radio toggle stays hidden).
+    expect(pipeline().queryByLabelText("Use existing feeds")).not.toBeInTheDocument()
+    expect(pipeline().getByLabelText("Feed URL")).toBeInTheDocument()
     expect(screen.queryByRole("dialog", { name: "Add initial collection" })).not.toBeInTheDocument()
 
     fireEvent.click(pipeline().getByRole("button", { name: "Cancel" }))
@@ -257,7 +266,7 @@ describe("OverviewTab canonical setup", { timeout: 60_000 }, () => {
     fireEvent.click(setupTrigger)
 
     expect(await screen.findByRole("dialog", { name: "Set up briefing" })).toBeInTheDocument()
-    expect(pipeline().getByLabelText("Use existing sources")).toBeChecked()
+    expect(pipeline().getByLabelText("Use existing feeds")).toBeChecked()
     fireEvent.click(pipeline().getByRole("button", { name: "Cancel" }))
     await waitFor(() => expect(setupTrigger).toHaveFocus())
   })
@@ -288,7 +297,7 @@ describe("OverviewTab canonical setup", { timeout: 60_000 }, () => {
 
     await openPipelineWithSources()
     await setExistingSourceSelected("AI Feed", true)
-    fireEvent.click(pipeline().getByRole("button", { name: "Test source" }))
+    fireEvent.click(pipeline().getByRole("button", { name: "Test feed" }))
     await waitFor(() => expect(mocks.testSource).toHaveBeenCalledWith(
       { url: "https://example.com/ai.xml", source_type: "rss" },
       { limit: 6 }
@@ -360,7 +369,7 @@ describe("OverviewTab canonical setup", { timeout: 60_000 }, () => {
     fireEvent.click(pipeline().getByRole("button", { name: "Generate 60-second sample" }))
     await waitFor(() => expect(mocks.createJob).toHaveBeenCalledTimes(1))
 
-    fireEvent.click(pipeline().getByRole("button", { name: "Sources" }))
+    fireEvent.click(pipeline().getByRole("button", { name: "Feeds" }))
     fireEvent.click(pipeline().getByLabelText("AI Feed"))
     fireEvent.click(pipeline().getByLabelText("Security Feed"))
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Cadence" }))
@@ -379,26 +388,28 @@ describe("OverviewTab canonical setup", { timeout: 60_000 }, () => {
   it("updates a persisted new source when its draft identity changes", async () => {
     mocks.fetchOverview.mockResolvedValue(overview(0, 0))
     render(<OverviewTab />)
-    fireEvent.click(await screen.findByRole("button", { name: "Test now" }))
-    fireEvent.click(pipeline().getByLabelText("Add a new source"))
+    fireEvent.click(await screen.findByRole("button", { name: "Set up briefing" }))
+    if (pipeline().queryByLabelText("Add a new feed")) {
+      fireEvent.click(pipeline().getByLabelText("Add a new feed"))
+    }
 
-    fireEvent.change(pipeline().getByLabelText("Source name"), { target: { value: "Policy feed" } })
-    fireEvent.change(pipeline().getByLabelText("Source URL"), { target: { value: "https://example.com/one.xml" } })
+    fireEvent.change(pipeline().getByLabelText("Feed name"), { target: { value: "Policy feed" } })
+    fireEvent.change(pipeline().getByLabelText("Feed URL"), { target: { value: "https://example.com/one.xml" } })
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Cadence" }))
     fireEvent.change(pipeline().getByLabelText("Monitor name"), { target: { value: "Policy monitor" } })
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Briefing" }))
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Delivery" }))
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Test" }))
-    fireEvent.click(pipeline().getByRole("button", { name: "Generate 60-second sample" }))
+    fireEvent.click(pipeline().getByRole("button", { name: "Generate test report" }))
     await waitFor(() => expect(mocks.createSource).toHaveBeenCalledTimes(1))
 
-    fireEvent.click(pipeline().getByRole("button", { name: "Sources" }))
-    fireEvent.change(pipeline().getByLabelText("Source URL"), { target: { value: "https://example.com/two.xml" } })
+    fireEvent.click(pipeline().getByRole("button", { name: "Feeds" }))
+    fireEvent.change(pipeline().getByLabelText("Feed URL"), { target: { value: "https://example.com/two.xml" } })
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Cadence" }))
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Briefing" }))
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Delivery" }))
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Test" }))
-    fireEvent.click(pipeline().getByRole("button", { name: "Generate full test episode" }))
+    fireEvent.click(pipeline().getByRole("button", { name: "Generate test report" }))
 
     await waitFor(() => expect(mocks.updateSource).toHaveBeenCalledWith(
       501,
@@ -419,10 +430,10 @@ describe("OverviewTab canonical setup", { timeout: 60_000 }, () => {
     fireEvent.click(pipeline().getByRole("button", { name: "Generate 60-second sample" }))
     await waitFor(() => expect(mocks.createJob).toHaveBeenCalledTimes(1))
 
-    fireEvent.click(pipeline().getByRole("button", { name: "Sources" }))
-    fireEvent.click(pipeline().getByLabelText("Add a new source"))
-    fireEvent.change(pipeline().getByLabelText("Source name"), { target: { value: "New policy feed" } })
-    fireEvent.change(pipeline().getByLabelText("Source URL"), { target: { value: "https://example.com/new.xml" } })
+    fireEvent.click(pipeline().getByRole("button", { name: "Feeds" }))
+    fireEvent.click(pipeline().getByLabelText("Add a new feed"))
+    fireEvent.change(pipeline().getByLabelText("Feed name"), { target: { value: "New policy feed" } })
+    fireEvent.change(pipeline().getByLabelText("Feed URL"), { target: { value: "https://example.com/new.xml" } })
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Cadence" }))
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Briefing" }))
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Delivery" }))
@@ -440,26 +451,28 @@ describe("OverviewTab canonical setup", { timeout: 60_000 }, () => {
   it("rebinds a wizard-created source job to the current existing selection", async () => {
     mocks.fetchOverview.mockResolvedValue(overview(0, 0))
     render(<OverviewTab />)
-    fireEvent.click(await screen.findByRole("button", { name: "Test now" }))
-    fireEvent.click(pipeline().getByLabelText("Add a new source"))
-    fireEvent.change(pipeline().getByLabelText("Source name"), { target: { value: "New feed" } })
-    fireEvent.change(pipeline().getByLabelText("Source URL"), { target: { value: "https://example.com/new.xml" } })
+    fireEvent.click(await screen.findByRole("button", { name: "Set up briefing" }))
+    if (pipeline().queryByLabelText("Add a new feed")) {
+      fireEvent.click(pipeline().getByLabelText("Add a new feed"))
+    }
+    fireEvent.change(pipeline().getByLabelText("Feed name"), { target: { value: "New feed" } })
+    fireEvent.change(pipeline().getByLabelText("Feed URL"), { target: { value: "https://example.com/new.xml" } })
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Cadence" }))
     fireEvent.change(pipeline().getByLabelText("Monitor name"), { target: { value: "Monitor" } })
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Briefing" }))
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Delivery" }))
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Test" }))
-    fireEvent.click(pipeline().getByRole("button", { name: "Generate 60-second sample" }))
+    fireEvent.click(pipeline().getByRole("button", { name: "Generate test report" }))
     await waitFor(() => expect(mocks.createSource).toHaveBeenCalledTimes(1))
 
-    fireEvent.click(pipeline().getByRole("button", { name: "Sources" }))
-    fireEvent.click(pipeline().getByLabelText("Use existing sources"))
+    fireEvent.click(pipeline().getByRole("button", { name: "Feeds" }))
+    fireEvent.click(pipeline().getByLabelText("Use existing feeds"))
     fireEvent.click(pipeline().getByLabelText("Security Feed"))
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Cadence" }))
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Briefing" }))
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Delivery" }))
     fireEvent.click(pipeline().getByRole("button", { name: "Next: Test" }))
-    fireEvent.click(pipeline().getByRole("button", { name: "Generate full test episode" }))
+    fireEvent.click(pipeline().getByRole("button", { name: "Generate test report" }))
 
     await waitFor(() => expect(mocks.updateJob).toHaveBeenCalledWith(
       303,

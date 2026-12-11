@@ -15,9 +15,12 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     ProviderCallCredentials,
 )
+
+from .optimization_budget import OptimizationBudgetExhausted, check_provider_budget
 
 
 class PromptQualityScorer:
@@ -26,9 +29,9 @@ class PromptQualityScorer:
     def __init__(self, executor: Any | None = None, scorer_model: str | None = None, cache_ttl_sec: int = 600):
         self._executor = executor
         self._scorer_model = scorer_model
+        self._on_tokens: Callable[[int], None] | None = None
         self._cache_ttl = cache_ttl_sec
         self._cache: dict[str, tuple[float, float]] = {}  # key -> (score, expires_at)
-        self._on_tokens = None  # Optional callback(int)
 
     def set_executor(self, executor: Any) -> None:
         self._executor = executor
@@ -36,7 +39,8 @@ class PromptQualityScorer:
     def set_model(self, model_name: str | None) -> None:
         self._scorer_model = model_name
 
-    def set_token_callback(self, cb) -> None:
+    def set_token_callback(self, cb: Callable[[int], None] | None) -> None:
+        """Optionally observe tokens from this scorer's uncached LLM calls."""
         self._on_tokens = cb
 
     def _heuristic(self, *, system_text: str, user_text: str) -> float:
@@ -95,6 +99,7 @@ class PromptQualityScorer:
         on_provider_success: Callable[[], Awaitable[None]] | None = None,
         strict_provider_errors: bool = False,
         cache_scope: str | None = None,
+        on_dispatch: Callable[[], None] | None = None,
         use_cache: bool = True,
     ) -> float:
         """Return a quality score in [0..10] with optional LLM assist.
@@ -107,11 +112,13 @@ class PromptQualityScorer:
         if not (self._executor and selected_model):
             return base
 
+        selected_config = model_config or {}
+        provider = str(selected_config.get("provider") or selected_config.get("api_name") or "openai")
         key = self._cache_key(
             system_text,
             user_text,
             selected_model,
-            cache_scope,
+            f"{provider}\0{cache_scope or ''}",
         )
         now = time.time()
         hit = self._cache.get(key) if use_cache else None
@@ -124,11 +131,13 @@ class PromptQualityScorer:
             "User prompt (context):\n" + (user_text[:1500] if user_text else "") + "\n\nScore:"
         )
         try:
-            selected_config = model_config or {}
             parameters = dict(selected_config.get("parameters") or {})
             parameters.update({"temperature": 0.0, "max_tokens": 5})
+            check_provider_budget()
+            if on_dispatch is not None:
+                on_dispatch()
             res = await self._executor._call_llm(
-                provider=str(selected_config.get("provider") or "openai"),
+                provider=provider,
                 model=selected_model,
                 prompt=prompt,
                 parameters=parameters,
@@ -151,6 +160,8 @@ class PromptQualityScorer:
             if use_cache:
                 self._cache[key] = (final, now + self._cache_ttl)
             return final
+        except (LLMPolicyRefusal, OptimizationBudgetExhausted):
+            raise
         except Exception:
             if strict_provider_errors:
                 raise

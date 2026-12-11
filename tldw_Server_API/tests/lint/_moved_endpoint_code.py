@@ -1,7 +1,8 @@
 """Code moved out of ``api/v1/endpoints`` that the endpoint-scoped guards must keep scanning.
 
-Five guards scope themselves to the endpoints tree: the bearer-parsing ratchet, the auth-deps
-import boundary, the two AuthNZ call-site guardrails and the raw-SQL ratchet. When a task moves
+Seven guards scope themselves to the endpoints tree: the bearer-parsing ratchet, the auth-deps
+import boundary, the two AuthNZ call-site guardrails, the raw-SQL ratchet, the claim-first
+single-user-mode guardrail and the privilege-catalog scope sync. When a task moves
 endpoint code elsewhere, it appends the destination here so the move never leaves that code
 unguarded (TASK-13950.20 ruling 9). Entries are exact files, or a directory standing for its
 ``*.py`` files; a whole shared package is not listed because it holds code the guards were
@@ -20,7 +21,9 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 MOVED_OUT_OF_ENDPOINTS: tuple[str, ...] = (
     "tldw_Server_API/app/api/v1/utils/pagination.py",
     "tldw_Server_API/app/api/v1/utils/chatops",
+    "tldw_Server_API/app/api/v1/utils/chat_http_errors.py",
     "tldw_Server_API/app/api/v1/utils/chat_import_transport.py",
+    "tldw_Server_API/app/api/v1/utils/embeddings_requests.py",
     "tldw_Server_API/app/api/v1/utils/in_memory_limits.py",
     "tldw_Server_API/app/api/v1/utils/kanban.py",
     "tldw_Server_API/app/api/v1/utils/media_deprecation_signals.py",
@@ -31,9 +34,25 @@ MOVED_OUT_OF_ENDPOINTS: tuple[str, ...] = (
     "tldw_Server_API/app/api/v1/utils/storage_helpers.py",
     "tldw_Server_API/app/api/v1/utils/workspace_chat_startup_transport.py",
     "tldw_Server_API/app/api/v1/utils/workspaces_rate_limit_policy.py",
+    "tldw_Server_API/app/core/Chat/completion_admission.py",
+    "tldw_Server_API/app/core/Chat/completion_execution.py",
+    "tldw_Server_API/app/core/Chat/completion_preparation.py",
+    "tldw_Server_API/app/core/Embeddings/engine_execution.py",
     "tldw_Server_API/app/core/Embeddings/media_embeddings.py",
+    "tldw_Server_API/app/core/Embeddings/provider_runtime.py",
+    "tldw_Server_API/app/core/Embeddings/request_execution.py",
+    "tldw_Server_API/app/core/Embeddings/request_policy.py",
+    "tldw_Server_API/app/core/Persona/live_stream_dispatch.py",
+    "tldw_Server_API/app/core/Persona/live_stream_events.py",
+    "tldw_Server_API/app/core/Persona/live_stream_helpers.py",
+    "tldw_Server_API/app/core/Persona/live_stream_state.py",
+    "tldw_Server_API/app/core/Persona/live_stream_tools.py",
+    "tldw_Server_API/app/core/Persona/live_stream_turn.py",
+    "tldw_Server_API/app/core/Persona/live_stream_voice.py",
     "tldw_Server_API/app/core/Sandbox/default_service.py",
+    "tldw_Server_API/app/core/Watchlists/output_policy.py",
     "tldw_Server_API/app/core/LLM_Calls/model_metadata.py",
+    "tldw_Server_API/app/core/LLM_Calls/routing/auto_select.py",
 )
 
 

@@ -56,7 +56,6 @@ PRIVATE_COERCER_BASELINE: dict[str, int] = {
     "tldw_Server_API/app/api/v1/endpoints/media/ingest_jobs.py": 1,
     "tldw_Server_API/app/core/Media/navigation.py": 1,  # Moved unchanged from the endpoint (TASK-15505.8).
     "tldw_Server_API/app/core/Embeddings/media_embeddings.py": 1,
-    "tldw_Server_API/app/api/v1/endpoints/persona.py": 1,
     "tldw_Server_API/app/api/v1/endpoints/prompt_studio/prompt_studio_optimization.py": 2,
     "tldw_Server_API/app/api/v1/endpoints/resource_governor.py": 1,
     "tldw_Server_API/app/api/v1/endpoints/sandbox_workspace_diagnostics.py": 1,
@@ -139,6 +138,7 @@ PRIVATE_COERCER_BASELINE: dict[str, int] = {
     "tldw_Server_API/app/core/Monitoring/topic_monitoring_service.py": 1,
     "tldw_Server_API/app/core/Notes_Graph/graph_cache.py": 1,
     "tldw_Server_API/app/core/Notes_Graph/graph_service.py": 2,
+    "tldw_Server_API/app/core/Persona/live_stream_helpers.py": 1,  # moved from api/v1/endpoints/persona.py (TASK-13950.26 PR M)
     "tldw_Server_API/app/core/Persona/session_materialization.py": 1,
     "tldw_Server_API/app/core/Persona/visual_import_preview_validators.py": 1,
     "tldw_Server_API/app/core/Persona/visual_portability/provider_envelope.py": 1,
@@ -158,7 +158,6 @@ PRIVATE_COERCER_BASELINE: dict[str, int] = {
     "tldw_Server_API/app/core/Sandbox/operator_status.py": 1,
     "tldw_Server_API/app/core/Sandbox/runners/docker_runner.py": 1,
     "tldw_Server_API/app/core/Sandbox/runners/firecracker_runner.py": 1,
-    "tldw_Server_API/app/core/Sandbox/runners/lima_enforcer.py": 1,
     "tldw_Server_API/app/core/Sandbox/runners/lima_runner.py": 1,
     "tldw_Server_API/app/core/Sandbox/runners/seatbelt_runner.py": 1,
     "tldw_Server_API/app/core/Sandbox/runners/vz_common.py": 1,
@@ -190,7 +189,6 @@ PRIVATE_COERCER_BASELINE: dict[str, int] = {
     "tldw_Server_API/app/core/Watchlists/report_evidence.py": 2,
     "tldw_Server_API/app/core/Watchlists/template_store.py": 1,
     "tldw_Server_API/app/core/Web_Scraping/Article_Extractor_Lib.py": 1,
-    "tldw_Server_API/app/core/Web_Scraping/WebSearch_APIs.py": 1,
     "tldw_Server_API/app/core/Web_Scraping/enhanced_web_scraping.py": 2,
     "tldw_Server_API/app/core/Web_Scraping/extraction/pipeline.py": 1,
     "tldw_Server_API/app/core/Web_Scraping/extraction/strategies/cluster.py": 1,

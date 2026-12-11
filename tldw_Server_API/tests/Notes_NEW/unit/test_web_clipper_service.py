@@ -5,26 +5,32 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from tldw_Server_API.app.api.v1.schemas.web_clipper_schemas import (
     WebClipperEnrichmentPayload,
     WebClipperSaveRequest,
 )
+from tldw_Server_API.app.core import config
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
     ConflictError,
     InputError,
 )
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db import api as media_db_api
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+from tldw_Server_API.app.core.Notes.attachment_policy import note_attachment_max_bytes
 from tldw_Server_API.app.core.Notes.organization_capture import stable_note_id
-from tldw_Server_API.app.core.WebClipper import service as web_clipper_service_module
 from tldw_Server_API.app.core.WebClipper.schemas import MAX_CAPTURE_METADATA_JSON_CHARS
-from tldw_Server_API.app.core.WebClipper.service import WebClipperService
+from tldw_Server_API.app.core.WebClipper.service import WebClipperService, _attachment_bytes
 
 pytestmark = pytest.mark.unit
 
@@ -32,7 +38,7 @@ pytestmark = pytest.mark.unit
 @pytest.fixture()
 def clipper_db(tmp_path: Path):
     db = CharactersRAGDB(str(tmp_path / "web_clipper_unit.db"), client_id="web_clipper_unit")
-    db.upsert_workspace("ws-1", "Research Workspace")
+    db.workspace_store.upsert_workspace("ws-1", "Research Workspace")
     yield db
     db.close_connection()
 
@@ -208,28 +214,85 @@ def test_save_clip_rejects_existing_non_clipper_note_id(clipper_db):
     assert clipper_db.get_note_clipper_document_by_clip_id("existing-note") is None
 
 
-def test_save_clip_rechecks_clipper_document_inside_transaction(clipper_db, monkeypatch: pytest.MonkeyPatch):
-    note_id = stable_note_id("web-clipper", "1\0clip-race")
-    clipper_db.add_note(title="Existing Clip", content="Previous body", note_id=note_id)
+def test_concurrent_first_clip_saves_and_retry_preserve_ordinary_note(clipper_db, monkeypatch):
+    clip_id = "clip-race"
+    clipper_db.add_note(title="Imported note", content="Original text", note_id=clip_id)
+    ordinary_note = clipper_db.get_note_by_id(clip_id)
+    assert ordinary_note is not None
+    expected_note_id = stable_note_id("web-clipper", f"1\0{clip_id}")
+    request = _save_request(clip_id=clip_id, destination_mode="note")
+    request.note.keywords = []
+    both_read = Barrier(2)
+    read_document = WebClipperService._document_for_save
+    connections = []
+
+    def read_before_either_write(service, clip_id, *, conn=None):
+        document = read_document(service, clip_id, conn=conn)
+        if conn is None:
+            assert document is None
+            connections.append(service.db.get_connection())
+            both_read.wait(timeout=10)
+        return document
+
+    def save():
+        db = CharactersRAGDB(clipper_db.db_path_str, client_id=clipper_db.client_id)
+        try:
+            return WebClipperService(db=db, user_id=1).save_clip(request)
+        finally:
+            db.close_connection()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(WebClipperService, "_document_for_save", read_before_either_write)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(save) for _ in range(2)]
+            first, second = (future.result(timeout=20) for future in futures)
+
+    assert len(connections) == 2 and connections[0] is not connections[1]
+    retry = WebClipperService(db=clipper_db, user_id=1).save_clip(request)
+    for result in (first, second, retry):
+        assert result.status == "saved", result.warnings
+        assert result.note is not None
+        assert result.note.id == expected_note_id
+    assert first.note.version == second.note.version == retry.note.version
+
+    assert clipper_db.get_note_by_id(clip_id) == ordinary_note
+    assert clipper_db.get_note_clipper_document_by_note_id(clip_id) is None
+    assert clipper_db.count_notes(include_deleted=True) == 2
+    assert _canonical_note(clipper_db, clip_id)["id"] == expected_note_id
+    assert clipper_db.get_note_clipper_document_by_note_id(expected_note_id)["clip_id"] == clip_id
+
+
+@pytest.mark.parametrize("clip_id, note_id", [
+    pytest.param("b1ded865-21f7-412a-a722-121636d92501", "b1ded865-21f7-412a-a722-121636d92501", id="legacy-uuid"),
+    pytest.param("historical-clip", stable_note_id("web-clipper-migration", "historical-clip"), id="v56-rekeyed"),
+])
+def test_existing_clip_with_historical_note_id_reuses_its_association(clipper_db, clip_id, note_id):
+    clipper_db.add_note(title="Previous clip title", content="Previous body", note_id=note_id)
     clipper_db.upsert_note_clipper_document(
-        clip_id="clip-race",
+        clip_id=clip_id,
         note_id=note_id,
         clip_type="article",
         source_url="https://example.com/story",
-        source_title="Example Story",
+        source_title="Previous clip title",
         capture_metadata={"captured_at": "2026-01-01T00:00:00+00:00"},
         enrichments={},
         content_budget={},
         source_note_version=1,
     )
-    monkeypatch.setattr(clipper_db, "get_note_clipper_document_by_clip_id", lambda _clip_id: None)
     service = WebClipperService(db=clipper_db, user_id=1)
+    request = _save_request(clip_id=clip_id, destination_mode="note")
+    updated = service.save_clip(request)
+    replay = service.save_clip(request)
 
-    result = service.save_clip(_save_request(clip_id="clip-race", destination_mode="note"))
-
-    assert result.status == "saved"
-    assert result.note is not None
-    assert result.note.id == note_id
+    assert updated.status == replay.status == "saved"
+    assert updated.note.id == replay.note.id == note_id
+    assert updated.note.version == replay.note.version
+    note = _canonical_note(clipper_db, clip_id)
+    assert note["id"] == note_id
+    assert note["title"] == "Example Story"
+    assert "Alpha paragraph." in note["content"]
+    assert clipper_db.count_notes(include_deleted=True) == 1
+    assert clipper_db.get_note_by_id(stable_note_id("web-clipper", f"1\0{clip_id}")) is None
 
 
 def test_save_clip_retry_reuses_note_workspace_and_attachment(clipper_db):
@@ -306,7 +369,7 @@ def test_save_clip_creates_media_backed_workspace_source(clipper_db, media_db):
     assert result.status == "saved"
     assert result.workspace_placement is not None
 
-    sources = clipper_db.list_workspace_sources("ws-1")
+    sources = clipper_db.workspace_store.list_workspace_sources("ws-1")
     assert len(sources) == 1
     source = sources[0]
     assert source["id"] == "web-clipper:clip-source"
@@ -343,7 +406,7 @@ def test_save_clip_can_default_promoted_workspace_source_to_needs_review(
         )
     )
 
-    sources = clipper_db.list_workspace_sources("ws-1")
+    sources = clipper_db.workspace_store.list_workspace_sources("ws-1")
     assert len(sources) == 1
     assert sources[0]["review_state"] == "needs_review"
 
@@ -381,7 +444,7 @@ def test_save_clip_retry_reuses_workspace_source_and_still_attempts_job_enqueue(
     service.save_clip(request)
     service.save_clip(request)
 
-    sources = clipper_db.list_workspace_sources("ws-1")
+    sources = clipper_db.workspace_store.list_workspace_sources("ws-1")
     assert len(sources) == 1
     assert sources[0]["id"] == "web-clipper:clip-source-retry"
     assert len(calls) == 2
@@ -398,7 +461,7 @@ def test_save_clip_returns_partially_saved_when_workspace_creation_fails_after_n
     def _boom(*_args, **_kwargs):
         raise CharactersRAGDBError("workspace note persistence failed")
 
-    monkeypatch.setattr(clipper_db, "add_workspace_note", _boom)
+    monkeypatch.setattr(clipper_db.workspace_store, "add_workspace_note", _boom)
 
     result = service.save_clip(_save_request())
 
@@ -622,6 +685,53 @@ def test_save_clip_truncates_visible_body_to_content_budget(clipper_db):
     assert len(clip_doc["content_budget_json"]["visible_body"]) <= 12029
 
 
+@pytest.mark.parametrize("length", [12_000, 12_001, 15_000, 20_000, 20_001])
+def test_note_only_clip_preserves_the_body_at_each_budget_boundary(clipper_db, length, tmp_path, monkeypatch):
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
+    service = WebClipperService(db=clipper_db, user_id=1)
+    body = "α" * (length - 4) + "TAIL"
+    request = _save_request(destination_mode="note", full_extract=None)
+    request.content = WebClipperSaveRequest.ContentPayload(visible_body=body)
+
+    service.save_clip(request)
+    note = _canonical_note(clipper_db, request.clip_id)
+    status = service.get_clip_status(request.clip_id)
+    budget = status.content_budget
+    assert budget["visible_body_length"] == length
+    assert status.attachments == []
+    if length == 12_000:
+        assert note["content"].endswith(body)
+        assert budget["visible_body_truncated"] is False
+        assert budget["full_extract_spillover"] is None
+    else:
+        assert budget["visible_body_truncated"] is True
+        assert "TAIL" not in note["content"]
+        assert note["content"].endswith("Truncated. Full extract preserved in clip metadata.")
+        assert budget["full_extract_spillover"] == body
+        assert budget.get("visible_body_spillover") is None
+
+
+@pytest.mark.parametrize("alternate_length", [20, 20_000, 20_001])
+def test_truncated_clip_retains_the_cut_source_across_replay(clipper_db, alternate_length, tmp_path, monkeypatch):
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
+    service = WebClipperService(db=clipper_db, user_id=1)
+    first_paragraph = "A" * 10_000
+    body = "  " + first_paragraph + "\n\n" + "B" * 5_000 + "\r\n  "
+    alternate = "C" * alternate_length
+    request = _save_request(destination_mode="note", include_attachment=True)
+    request.content = WebClipperSaveRequest.ContentPayload(selected_text=body, full_extract=alternate)
+
+    first = service.save_clip(request)
+    second = service.save_clip(request)
+    assert first.note.id == second.note.id
+    note = _canonical_note(clipper_db, request.clip_id)
+    status = service.get_clip_status(request.clip_id)
+    assert note["content"].endswith(first_paragraph + "\nTruncated. Full visible body preserved in clip metadata.")
+    assert status.content_budget["visible_body_spillover"] == body
+    assert status.content_budget["full_extract_spillover"] == (alternate if alternate_length > 20_000 else None)
+    assert [attachment.slot for attachment in status.attachments] == ["page-screenshot"]
+
+
 def test_save_clip_records_pending_enhancement_requests_and_status(clipper_db):
     service = WebClipperService(db=clipper_db, user_id=1)
     request = _save_request(destination_mode="note")
@@ -681,7 +791,7 @@ def test_save_clip_resyncs_existing_workspace_note_and_keywords(clipper_db):
     )
     result = service.save_clip(second_request)
 
-    placement = clipper_db.list_note_clipper_workspace_placements("clip-workspace-sync")[0]
+    placement = clipper_db.workspace_store.list_note_clipper_workspace_placements("clip-workspace-sync")[0]
     workspace_note = clipper_db.execute_query(
         "SELECT title, content, keywords_json FROM workspace_notes WHERE workspace_id = ? AND id = ? AND deleted = 0",
         ("ws-1", int(placement["workspace_note_id"])),
@@ -715,9 +825,15 @@ def test_save_clip_returns_failed_when_canonical_note_cannot_be_created(clipper_
     assert clipper_db.get_note_clipper_document_by_clip_id("clip-123") is None
 
 
-def test_save_clip_rejects_oversized_attachment_payloads_as_warnings(clipper_db, monkeypatch: pytest.MonkeyPatch):
+def test_save_clip_rejects_oversized_attachment_payloads_as_warnings(clipper_db, tmp_path, monkeypatch):
+    monkeypatch.setattr(DatabasePaths, "get_user_base_directory", lambda _user: tmp_path)
     service = WebClipperService(db=clipper_db, user_id=1)
-    monkeypatch.setattr(web_clipper_service_module, "_MAX_ATTACHMENT_BYTES", 16)
+    monkeypatch.setitem(config.settings, "NOTES_ATTACHMENT_MAX_BYTES", 16)
+
+    def unexpected_decode(*args, **kwargs):
+        pytest.fail("over-limit attachment reached the Base64 decoder")
+
+    monkeypatch.setattr(base64, "b64decode", unexpected_decode)
 
     request = _save_request(destination_mode="note", clip_id="clip-oversized")
     request.attachments = [
@@ -735,6 +851,30 @@ def test_save_clip_rejects_oversized_attachment_payloads_as_warnings(clipper_db,
     assert result.status == "saved_with_warnings"
     assert status.status == "saved_with_warnings"
     assert status.attachments == []
+    assert not (tmp_path / "notes_attachments").exists()
+
+
+@given(content=st.one_of(st.binary(max_size=40), st.text(max_size=40)), limit=st.integers(1, 40))
+def test_clip_attachment_limit_counts_bytes(content: bytes | str, limit: int):
+    if isinstance(content, bytes):
+        attachment = WebClipperSaveRequest.AttachmentPayload(
+            slot="binary", media_type="image/png", content_base64=base64.b64encode(content).decode("ascii"),
+        )
+        expected = content
+    else:
+        attachment = WebClipperSaveRequest.AttachmentPayload(slot="text", media_type="text/plain", text_content=content)
+        expected = content.encode("utf-8")
+    if len(expected) <= limit:
+        assert _attachment_bytes(attachment, limit) == expected
+    else:
+        with pytest.raises(InputError, match="exceeds maximum size"):
+            _attachment_bytes(attachment, limit)
+
+
+@pytest.mark.parametrize("setting", [None, "invalid", "0", "-1"])
+def test_missing_or_invalid_attachment_limit_uses_25_mib(monkeypatch: pytest.MonkeyPatch, setting):
+    monkeypatch.setitem(config.settings, "NOTES_ATTACHMENT_MAX_BYTES", setting)
+    assert note_attachment_max_bytes() == 25 * 1024 * 1024
 
 
 def _capture_request(*, text: str = "  accepted café article  ", clip_id: str = "11111111-1111-4111-8111-111111111111"):
@@ -800,7 +940,7 @@ def test_capture_digest_rejected_before_note_save(clipper_db, media_db, text):
         service.save_clip(request)
     assert clipper_db.get_note_clipper_document_by_clip_id(request.clip_id) is None
     assert clipper_db.get_note_by_id(stable_note_id("web-clipper", f"1\0{request.clip_id}")) is None
-    assert clipper_db.list_workspace_sources("ws-1") == []
+    assert clipper_db.workspace_store.list_workspace_sources("ws-1") == []
 
 
 def test_capture_full_text_retry_and_refresh_preserve_exact_versions(clipper_db, media_db):
@@ -811,7 +951,7 @@ def test_capture_full_text_retry_and_refresh_preserve_exact_versions(clipper_db,
     first = service.save_clip(request)
     retry = service.save_clip(request)
     assert first.note.id == retry.note.id
-    sources = clipper_db.list_workspace_sources("ws-1")
+    sources = clipper_db.workspace_store.list_workspace_sources("ws-1")
     assert len(sources) == 1
     media_id = int(sources[0]["media_id"])
     versions = media_db_api.list_document_versions(media_db, media_id, include_content=True)
@@ -824,7 +964,7 @@ def test_capture_full_text_retry_and_refresh_preserve_exact_versions(clipper_db,
     refresh_payload["capture_metadata"]["web_capture_v1"]["refresh_of"] = request.clip_id
     refresh = service.save_clip(WebClipperSaveRequest.model_validate(refresh_payload))
     assert refresh.note.id != first.note.id
-    assert len(clipper_db.list_workspace_sources("ws-1")) == 2
+    assert len(clipper_db.workspace_store.list_workspace_sources("ws-1")) == 2
     assert (
         media_db_api.get_document_version(media_db, media_id, versions[0]["version_number"])["content"] == text.strip()
     )
@@ -844,14 +984,14 @@ def test_capture_identical_refresh_keeps_distinct_media_and_prior_snapshots(clip
         assert result.status == "saved"
         note_ids.add(result.note.id)
         source = next(
-            row for row in clipper_db.list_workspace_sources("ws-1") if row["id"] == f"web-clipper:{request.clip_id}"
+            row for row in clipper_db.workspace_store.list_workspace_sources("ws-1") if row["id"] == f"web-clipper:{request.clip_id}"
         )
         media_id = int(source["media_id"])
         assert media_id not in snapshots
         media = media_db_api.get_media_by_id(media_db, media_id)
         assert media["uuid"] not in {snapshot[1]["uuid"] for snapshot in snapshots.values()}
         for old_media_id, (old_source, old_media, old_version, old_chunk) in snapshots.items():
-            assert old_source in clipper_db.list_workspace_sources("ws-1")
+            assert old_source in clipper_db.workspace_store.list_workspace_sources("ws-1")
             assert media_db_api.get_media_by_id(media_db, old_media_id) == old_media
             assert media_db_api.get_document_version(media_db, old_media_id, 1) == old_version
             assert media_db_api.get_unvectorized_chunks_in_range(media_db, old_media_id, 0, 0) == old_chunk
@@ -877,7 +1017,7 @@ def test_capture_identical_refresh_keeps_distinct_media_and_prior_snapshots(clip
         retry = service.save_clip(request)
         assert retry.note.id in note_ids
         source, _media, version, chunk = snapshot
-        assert source in clipper_db.list_workspace_sources("ws-1")
+        assert source in clipper_db.workspace_store.list_workspace_sources("ws-1")
         current = media_db_api.get_document_version(media_db, media_id, 1)
         assert (current["uuid"], current["content"], current["safe_metadata"]) == (
             version["uuid"],
@@ -895,7 +1035,7 @@ def test_capture_identical_refresh_keeps_distinct_media_and_prior_snapshots(clip
                     media_db_api.get_unvectorized_chunks_in_range(media_db, other_media_id, 0, 0) == other_snapshot[3]
                 )
         snapshots[media_id] = (source, _media, current, current_chunk)
-    assert len(clipper_db.list_workspace_sources("ws-1")) == 3
+    assert len(clipper_db.workspace_store.list_workspace_sources("ws-1")) == 3
 
 
 def test_capture_descriptor_url_must_match_source_without_rewriting():
@@ -923,22 +1063,22 @@ def test_capture_partial_promotion_retries_same_note_and_source(clipper_db, medi
     partial = service.save_clip(request)
     assert partial.note is not None
     assert any("promotion" in warning for warning in partial.warnings)
-    assert clipper_db.list_workspace_sources("ws-1") == []
+    assert clipper_db.workspace_store.list_workspace_sources("ws-1") == []
     service.media_db = media_db
     recovered = service.save_clip(request)
     assert recovered.status == "saved"
     assert recovered.note.id == partial.note.id
-    assert len(clipper_db.list_workspace_sources("ws-1")) == 1
+    assert len(clipper_db.workspace_store.list_workspace_sources("ws-1")) == 1
 
 
 def test_capture_removed_workspace_retains_note_without_source(clipper_db, media_db):
     request = WebClipperSaveRequest.model_validate(_capture_request())
-    clipper_db.delete_workspace("ws-1", clipper_db.get_workspace("ws-1")["version"])
+    clipper_db.workspace_store.delete_workspace("ws-1", clipper_db.workspace_store.get_workspace("ws-1")["version"])
     service = WebClipperService(db=clipper_db, media_db=media_db, user_id=1, promote_workspace_sources=True)
     result = service.save_clip(request)
     assert result.status == "partially_saved"
     assert _canonical_note(clipper_db, request.clip_id) is not None
-    assert clipper_db.list_workspace_sources("ws-1") == []
+    assert clipper_db.workspace_store.list_workspace_sources("ws-1") == []
 
 
 @pytest.mark.parametrize("stage", ["add_workspace_note", "add_workspace_source"])
@@ -951,7 +1091,7 @@ def test_capture_backend_workspace_failure_keeps_note_and_recovers_exact_retry(
     service = WebClipperService(db=clipper_db, media_db=media_db, user_id=1, promote_workspace_sources=True)
     original = WebClipperSaveRequest.model_validate(_capture_request(clip_id="33333333-3333-4333-8333-333333333333"))
     assert service.save_clip(original).status == "saved"
-    original_source = clipper_db.list_workspace_sources("ws-1")[0]
+    original_source = clipper_db.workspace_store.list_workspace_sources("ws-1")[0]
     original_media_id = int(original_source["media_id"])
     original_version = media_db_api.get_document_version(media_db, original_media_id, 1)
     original_chunk = media_db_api.get_unvectorized_chunk_by_index(media_db, original_media_id, 0)
@@ -960,17 +1100,17 @@ def test_capture_backend_workspace_failure_keeps_note_and_recovers_exact_retry(
         raise DatabaseError("workspace database temporarily unavailable")
 
     with monkeypatch.context() as patch:
-        patch.setattr(clipper_db, stage, fail)
+        patch.setattr(clipper_db.workspace_store, stage, fail)
         partial = service.save_clip(request)
     assert partial.note is not None
     assert partial.status in {"partially_saved", "saved_with_warnings"}
     assert partial.warnings
     assert _canonical_note(clipper_db, request.clip_id)["id"] == partial.note.id
-    assert clipper_db.list_workspace_sources("ws-1") == [original_source]
+    assert clipper_db.workspace_store.list_workspace_sources("ws-1") == [original_source]
     recovered = service.save_clip(request)
     assert recovered.status == "saved"
     assert recovered.note.id == partial.note.id
-    sources = clipper_db.list_workspace_sources("ws-1")
+    sources = clipper_db.workspace_store.list_workspace_sources("ws-1")
     assert len(sources) == 2
     recovered_source = next(row for row in sources if row["id"] == f"web-clipper:{request.clip_id}")
     assert recovered_source["media_id"] != original_media_id
@@ -983,6 +1123,6 @@ def test_ordinary_clips_keep_same_content_deduplication(clipper_db, media_db):
     first = service.save_clip(_save_request(clip_id="ordinary-first"))
     second = service.save_clip(_save_request(clip_id="ordinary-second"))
     assert first.status == second.status == "saved"
-    sources = clipper_db.list_workspace_sources("ws-1")
+    sources = clipper_db.workspace_store.list_workspace_sources("ws-1")
     assert len(sources) == 2
     assert sources[0]["media_id"] == sources[1]["media_id"]

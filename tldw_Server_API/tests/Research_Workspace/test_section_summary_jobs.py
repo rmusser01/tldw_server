@@ -236,6 +236,7 @@ def test_reference_only_extraction_requires_descriptive_source_bound_evidence():
 
 class Workspace:
     def __init__(self):
+        self.workspace_store = self
         self.row = {"id": "summary-1", "version": 1, "version_metadata": {}}
         self.write_versions = []
 

@@ -3,6 +3,11 @@ import { decodeChatErrorPayload } from "@/utils/chat-error-message"
 import { removeReasoning } from "@/libs/reasoning"
 import { isImageGenerationMessageType } from "@/utils/image-generation-chat"
 import {
+  RETAINED_THINKING_KEY,
+  buildRetainedThinkingReplayKwargs
+} from "@/utils/retained-thinking"
+import { parseProviderQualifiedModelSelection } from "@/utils/resolve-api-provider"
+import {
   HumanMessage,
   AIMessage,
   ToolMessage,
@@ -19,11 +24,17 @@ export const generateHistory = (
     images?: string[]
     tool_calls?: Record<string, unknown>[] | null
     tool_call_id?: string
+    moonshotReasoning?: string
     function_call?: Record<string, unknown>
     messageType?: string
+    metadataExtra?: Record<string, unknown>
   }[],
   model: string,
-  options?: { versioned: boolean }
+  options?: {
+    versioned?: boolean
+    targetProvider?: string | null
+    targetModel?: string | null
+  }
 ) => {
   const history: BaseMessage[] = []
   const isCustom = isCustomModel(model)
@@ -97,10 +108,34 @@ export const generateHistory = (
       )
     } else if (message.role === "assistant") {
       if (decodeChatErrorPayload(message.content)) continue
+      const parsedSelection = parseProviderQualifiedModelSelection(model)
+      const effectiveTargetProvider =
+        options?.targetProvider ?? parsedSelection.provider
+      const effectiveTargetModel =
+        options?.targetModel ?? (parsedSelection.modelId || model)
+      const replayThinkingKwargs =
+        effectiveTargetProvider && message.metadataExtra?.[RETAINED_THINKING_KEY]
+          ? buildRetainedThinkingReplayKwargs(
+              message.metadataExtra[RETAINED_THINKING_KEY],
+              {
+                targetProvider: effectiveTargetProvider,
+                targetModel: effectiveTargetModel
+              }
+            )
+          : {}
+      const additionalKwargs: Record<string, unknown> = {
+        ...(options?.versioned && message.tool_calls
+          ? { tool_calls: message.tool_calls }
+          : {}),
+        ...(options?.versioned && message.moonshotReasoning
+          ? { moonshotReasoning: message.moonshotReasoning }
+          : {}),
+        ...replayThinkingKwargs
+      }
       history.push(
         new AIMessage({
-          ...(options?.versioned && message.tool_calls
-            ? { additional_kwargs: { tool_calls: message.tool_calls } }
+          ...(Object.keys(additionalKwargs).length > 0
+            ? { additional_kwargs: additionalKwargs }
             : {}),
           content: isCustom
             ? removeReasoning(message.content)

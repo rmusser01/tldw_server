@@ -3,11 +3,15 @@ import json
 
 import pytest
 
+from tldw_Server_API.tests.helpers.gateway_routing import route_gateway_adapters
+
 from tldw_Server_API.app.api.v1.schemas.data_tables_schemas import DATA_TABLES_MAX_ROWS_LIMIT
 from tldw_Server_API.app.core.Data_Tables import jobs_worker
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.exceptions import DataTablesJobError
 from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.LLM_Calls import gateway
+from tldw_Server_API.tests.helpers.run_config_spy import spy_from_kwargs
 
 pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("healthy_no_override_tts_credential_snapshot")]
 
@@ -99,7 +103,7 @@ def test_close_chacha_db_sanitizes_close_failure_log(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_data_tables_worker_generates_rows(monkeypatch, tmp_path):
+async def test_data_tables_worker_generates_rows(monkeypatch, tmp_path, request):
     media_path = tmp_path / "media.db"
     chacha_path = tmp_path / "chacha.db"
     monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
@@ -140,7 +144,9 @@ async def test_data_tables_worker_generates_rows(monkeypatch, tmp_path):
         ],
     }
 
-    monkeypatch.setattr(jobs_worker, "_get_adapter", lambda _provider: _StubAdapter(llm_payload))
+    route_gateway_adapters(monkeypatch, lambda _provider: _StubAdapter(llm_payload))
+    seen: list[tuple] = []
+    request.addfinalizer(gateway.add_policy_hooks(pre_call=lambda call: seen.append((call.surface, call.user_id))))
     monkeypatch.setattr(jobs_worker, "_resolve_model", lambda *_args, **_kwargs: "test-model")
     monkeypatch.setattr(jobs_worker, "provider_requires_api_key", lambda _p: False)
     monkeypatch.setattr(jobs_worker, "resolve_provider_api_key", lambda *_a, **_k: ("", {}))
@@ -174,6 +180,7 @@ async def test_data_tables_worker_generates_rows(monkeypatch, tmp_path):
                            completion_token=job["lease_id"], enforce=True)  # nosec B101 -- actual completion.
     assert jobs_worker.publish_completed_generation(jm, job["id"], expected_uuid=job["uuid"], db=db) == "ready"  # nosec B101 -- actual saved result.
     assert result["row_count"] == 2
+    assert seen == [("data_tables.generation", 1)]  # the job owner is the LLM user: their policy overlay and quota apply
 
     refreshed = db.get_data_table(table_id, include_deleted=True)
     assert refreshed["status"] == "ready"
@@ -356,11 +363,14 @@ async def test_rag_query_source_clamps_retrieval_and_snapshot(monkeypatch, tmp_p
         for idx in range(75)
     ]
 
-    async def fake_unified_rag_pipeline(**kwargs):
+    passed = spy_from_kwargs(monkeypatch)
+
+    async def fake_unified_rag_pipeline(rcfg):
+        kwargs = rcfg.as_kwargs()
         captured.update(kwargs)
         return {"documents": documents}
 
-    monkeypatch.setattr(jobs_worker, "unified_rag_pipeline", fake_unified_rag_pipeline)
+    monkeypatch.setattr(jobs_worker, "run_rag_pipeline", fake_unified_rag_pipeline)
     monkeypatch.setattr(jobs_worker, "get_user_chacha_db_path", lambda _user_id: str(tmp_path / "chacha.db"))
 
     class MediaDbStub:
@@ -381,6 +391,7 @@ async def test_rag_query_source_clamps_retrieval_and_snapshot(monkeypatch, tmp_p
     assert captured["sources"] == ["media_db", "notes"]
     assert captured["top_k"] == 50
     assert captured["min_score"] == 0.0
+    assert passed["min_score"] == 0.0  # clamped by the worker; 0.0 is also the config default
     assert len(snapshot["chunks"]) == 50
     assert "content 49" in text
     assert "content 50" not in text
@@ -445,7 +456,7 @@ async def test_retryable_llm_timeout_keeps_table_retriable(monkeypatch, tmp_path
     )
     table_id = int(table.get("id"))
 
-    monkeypatch.setattr(jobs_worker, "_get_adapter", lambda _provider: _TimeoutAdapter())
+    route_gateway_adapters(monkeypatch, lambda _provider: _TimeoutAdapter())
     monkeypatch.setattr(jobs_worker, "_resolve_model", lambda *_args, **_kwargs: "test-model")
     monkeypatch.setattr(jobs_worker, "provider_requires_api_key", lambda _p: False)
     monkeypatch.setattr(jobs_worker, "resolve_provider_api_key", lambda *_a, **_k: ("", {}))
@@ -481,6 +492,69 @@ async def test_retryable_llm_timeout_keeps_table_retriable(monkeypatch, tmp_path
     refreshed = db.get_data_table(table_id, include_deleted=True)
     assert refreshed["status"] == "queued"
     assert refreshed["last_error"] == "llm_timeout"
+
+
+@pytest.mark.parametrize(
+    ("status_code", "code", "message", "retryable", "table_status"),
+    [
+        (403, "model_denied", "The selected model is disabled by administrator policy.", False, "failed"),
+        # A store outage is retried, as every queued embeddings job retries it (ADR-086).
+        (503, "credential_store_unavailable", "Provider credential storage is temporarily unavailable.", True, "queued"),
+    ],
+    ids=["policy_refusal", "store_outage"],
+)
+async def test_embeddings_refusal_fails_the_table_and_only_an_outage_retries(
+    monkeypatch, tmp_path, status_code, code, message, retryable, table_status
+):
+    from fastapi import HTTPException
+
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
+
+    media_path = tmp_path / "media.db"
+    monkeypatch.setattr(jobs_worker, "get_user_media_db_path", lambda _user_id: str(media_path))
+    monkeypatch.setattr(jobs_worker, "get_user_chacha_db_path", lambda _user_id: str(tmp_path / "chacha.db"))
+    db = MediaDatabase(db_path=str(media_path), client_id="1")
+    table = db.create_data_table(name="Denied Table", prompt="Summarize", description="unit", status="queued", row_count=0)
+    table_id = int(table.get("id"))
+
+    # The refusal an admin-denied embedding model raises out of the RAG pipeline (TASK-13950.221).
+    refusal = HTTPException(status_code=status_code, detail={"error_code": code, "message": message})
+    assert is_embeddings_refusal(refusal)
+    pipeline_calls: list[str] = []
+
+    async def denied_pipeline(rcfg):
+        pipeline_calls.append(rcfg.request.query)
+        raise refusal
+
+    monkeypatch.setattr(jobs_worker, "run_rag_pipeline", denied_pipeline)
+    route_gateway_adapters(monkeypatch, lambda _provider: _StubAdapter({"columns": [], "rows": []}))
+    monkeypatch.setattr(jobs_worker, "_resolve_model", lambda *_args, **_kwargs: "test-model")
+    monkeypatch.setattr(jobs_worker, "provider_requires_api_key", lambda _p: False)
+    monkeypatch.setattr(jobs_worker, "resolve_provider_api_key", lambda *_a, **_k: ("", {}))
+    monkeypatch.setattr(jobs_worker, "get_default_provider", lambda: "openai")
+    monkeypatch.setattr(jobs_worker, "load_and_log_configs", lambda: {})
+
+    job = {
+        "id": 1,
+        "job_type": "data_table_generate",
+        "owner_user_id": "1",
+        "payload": {
+            "table_id": table_id,
+            "table_uuid": table.get("uuid"),
+            "prompt": "Summarize",
+            "sources": [{"source_type": "rag_query", "source_id": "denied query"}],
+            "max_rows": 5,
+        },
+    }
+    jm = JobManager(tmp_path / "jobs.db")
+    job = _acquire_generation(jm, job)
+    with pytest.raises(DataTablesJobError) as exc:
+        await jobs_worker._handle_job(job, jm)
+
+    assert (str(exc.value), exc.value.retryable) == (code, retryable)  # the Jobs SDK retries only an outage
+    assert pipeline_calls == ["denied query"]
+    refreshed = db.get_data_table(table_id, include_deleted=True)
+    assert (refreshed["status"], refreshed["last_error"]) == (table_status, code)
 
 
 async def test_llm_request_includes_adapter_timeout(monkeypatch, tmp_path):
@@ -522,7 +596,7 @@ async def test_llm_request_includes_adapter_timeout(monkeypatch, tmp_path):
         row_count=0,
     )
 
-    monkeypatch.setattr(jobs_worker, "_get_adapter", lambda _provider: CapturingAdapter())
+    route_gateway_adapters(monkeypatch, lambda _provider: CapturingAdapter())
     monkeypatch.setattr(jobs_worker, "_resolve_model", lambda *_args, **_kwargs: "test-model")
     monkeypatch.setattr(jobs_worker, "provider_requires_api_key", lambda _p: False)
     monkeypatch.setattr(jobs_worker, "resolve_provider_api_key", lambda *_a, **_k: ("", {}))
@@ -639,7 +713,7 @@ async def test_provider_thread_exits_before_job_can_finish_or_retry(monkeypatch,
             finally:
                 exited.set()
 
-    monkeypatch.setattr(jobs_worker, "_get_adapter", lambda _provider: HeldAdapter())
+    route_gateway_adapters(monkeypatch, lambda _provider: HeldAdapter())
     db = MediaDatabase(db_path=str(media_path), client_id="1")
     jm = JobManager(tmp_path / "owned-jobs.db")
     table = db.create_data_table(name="Owned inference", prompt="Source facts", status="queued")

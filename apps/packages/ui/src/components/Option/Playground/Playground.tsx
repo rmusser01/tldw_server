@@ -8,19 +8,51 @@ import { useChatSettingsRecord } from "@/hooks/chat/useChatSettingsRecord";
 import { savedReplyActionAvailability, savedReplyRegenerateUnavailableReason } from "@/hooks/chat/saved-reply-actions";
 import { resolveModelSelectorSelection } from "@/hooks/playground/modelSelectorUtils";
 import { HistorySelectionProvider, useHistorySelectionContext, parseHistorySelectionHandoff } from "@/hooks/chat/useHistorySelection";
+import { isViewingNonLatestHistoryTip } from "@/utils/history-selection";
 import { captureChatDraftLoad, captureChatDraftSource } from "@/hooks/chat/chat-draft-transition";
 import { HistorySelectionReview } from "@/components/Common/Playground/HistorySelectionReview";
 import { formatSelectedHistory } from "@/db/dexie/helpers";
 import { loadServicePromptSnapshot } from "@/services/service-prompts";
 import React from "react";
+import { useLayoutUiStore } from "@/store/layout-ui";
 import { PlaygroundForm, type ApplyCharacterRoute } from "./PlaygroundForm";
 import { PlaygroundChat } from "./PlaygroundChat";
 import { MessageViewSelect } from "@/components/Common/Playground/MessageViewSelect";
 import type { ChatTimelineNavigation } from "./VirtualChatTimeline";
+import { PlaygroundFocusBar } from "./PlaygroundFocusBar";
+import { ChatReplyAnnouncerProvider } from "@/components/Common/Playground/ChatReplyAnnouncer";
 import {
   PlaygroundCockpitShell,
   type PlaygroundCockpitMode,
 } from "./PlaygroundCockpitShell";
+import {
+  PlaygroundWorkbenchSlot,
+  type PlaygroundWorkbenchTab,
+  type PlaygroundWorkbenchWidth,
+} from "./PlaygroundWorkbenchSlot";
+import {
+  ConnectedChangesPanel,
+  ConnectedFleetPanel,
+  ConnectedTerminalPanel,
+  ConnectedWorkspaceBindingBar,
+  useAgentWorkbenchRouteSync,
+} from "./PlaygroundAgentWorkbenchPanels";
+import { useAgentWorkbenchStore } from "@/store/agent-workbench";
+import {
+  PlaygroundConversationInspector,
+  type InspectorContextCapacity,
+} from "./PlaygroundConversationInspector";
+import { PlaygroundInspectorContextAddons } from "./PlaygroundInspectorContextAddons";
+import { CompactionPreviewModal } from "./CompactionPreviewModal";
+import { PlaygroundReviewAnnotationsContainer } from "./PlaygroundReviewAnnotationsContainer";
+import { ConnectedSyncConflictDrawer } from "./SyncConflictDrawer";
+import type { ChatCompactionBoundary } from "@/types/chat-session-settings";
+import {
+  TranscriptSelectionPill,
+  type TranscriptSelectionPayload,
+} from "./TranscriptSelectionPill";
+import { PlaygroundSelectionSideChat } from "./PlaygroundSelectionSideChat";
+import { useAntdNotification } from "@/hooks/useAntdNotification";
 import { PlaygroundAssistantContext } from "./PlaygroundAssistantContext";
 import {
   PlaygroundContextRail,
@@ -83,6 +115,10 @@ import {
 import { hasCurrentServerChatSelection, usePlaygroundSessionStore } from "@/store/playground-session";
 import { useServerChatRouteSync } from "@/hooks/chat/useServerChatRouteSync";
 import { settleHistoryHandoff } from "@/hooks/chat/server-chat-route";
+import { useServerChatSaveStatus } from "@/hooks/chat/useServerChatSaveStatus";
+import { useConversationContextComposition } from "@/hooks/chat/useConversationContextComposition";
+import { resolveChatPersistenceKind } from "@/utils/chat-persistence-status";
+import { isFireFoxPrivateMode } from "@/utils/is-private-mode";
 import { getDesignSystemState } from "@/design-system";
 import { useSmartScroll } from "@/hooks/useSmartScroll";
 import { ScrollToLatestButton } from "@/components/Common/ScrollToLatestButton";
@@ -90,7 +126,9 @@ import { useComposerDockHeight } from "@/hooks/useComposerDockHeight";
 import {
   Keyboard,
   Maximize2,
+  MessageSquareQuote,
   Minimize2,
+  PanelRight,
   PanelRightOpen,
   Search,
   X,
@@ -103,7 +141,7 @@ import {
   CHAT_WINDOW_OPACITY_SETTING,
   resolveOpacityAlpha,
 } from "@/services/settings/ui-settings";
-import { otherUnsupportedTypes } from "../Knowledge/utils/unsupported-types";
+import { usePlaygroundDropTarget } from "./hooks/usePlaygroundDropTarget";
 import { useTranslation } from "react-i18next";
 import { useStoreMessageOption, type Message } from "@/store/option";
 import { useArtifactsStore } from "@/store/artifacts";
@@ -160,6 +198,7 @@ import {
   decodeSidepanelChatWebUiHandoff,
   SIDEPANEL_CHAT_WEBUI_HANDOFF_PARAM,
 } from "@/services/tldw/sidepanel-chat-webui-handoff";
+import { hasSidepanelChatHandoffInHref } from "@/services/sidepanel-chat-handoff";
 import { useChatSurfaceCoordinatorStore } from "@/store/chat-surface-coordinator";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
@@ -188,6 +227,7 @@ import { useKeepInterruptedHistoryTurns } from "@/hooks/chat/useKeepInterruptedH
 import { getAssistantSelectionMode } from "@/types/assistant-selection";
 import { isEditableTarget } from "@/utils/editable-target"
 import { useFocusReturn } from "./hooks/useFocusReturn";
+import { useKeepFocusedComposerControlInView } from "./composer-dock-scroll";
 
 const readSidepanelChatWebUiHandoffFromLocation = () => {
   if (typeof window === "undefined") return null;
@@ -402,15 +442,14 @@ const PlaygroundContent = () => {
     followUpMountedRef.current = true;
     return () => { followUpMountedRef.current = false; followUpAttemptRef.current = null; };
   }, []);
-  const drop = React.useRef<HTMLDivElement>(null);
   const artifactsTriggerRef = React.useRef<HTMLButtonElement>(null);
-  const artifactsEdgeExpandRef = React.useRef<HTMLButtonElement>(null);
   const pendingArtifactsPanelFocusRef = React.useRef(false);
   const threadSearchInputRef = React.useRef<HTMLInputElement>(null);
   const { ref: composerDockRef, height: composerDockHeight } =
     useComposerDockHeight()
+  const composerDockScrollRef = React.useRef<HTMLDivElement>(null);
+  useKeepFocusedComposerControlInView(composerDockScrollRef, composerDockHeight);
 
-  const [droppedFiles, setDroppedFiles] = React.useState<File[]>([]);
   const researchAttachmentIntentRef = React.useRef(0);
   const [attachedResearchContext, setAttachedResearchContext] =
     React.useState<AttachedResearchContext | null>(null);
@@ -438,8 +477,9 @@ const PlaygroundContent = () => {
   const onCharacterRouteApplyReady = React.useCallback((apply: ApplyCharacterRoute | null) => {
     setApplyCharacterRoute(() => apply);
   }, []);
-  const catalogConnection = useConnectionState();
-  const catalogConnectionReady = catalogConnection.isConnected && catalogConnection.phase === ConnectionPhase.CONNECTED;
+  const { catalogConnectionReady } = useConnectionState((s) => ({
+    catalogConnectionReady: s.isConnected && s.phase === ConnectionPhase.CONNECTED,
+  }));
   const { data: readinessChatModels, isFetching: chatModelsFetching, isError: chatModelsError, refetch: refreshCharacterChatModels } = useChatModelCatalog(catalogConnectionReady);
   const [composerKeyboardInsetPx, setComposerKeyboardInsetPx] =
     React.useState(0)
@@ -472,6 +512,33 @@ const PlaygroundContent = () => {
   );
   const isMobileViewport = useMobile();
   const isDesktopViewport = useDesktop();
+  const [isCompactDesktopViewport, setIsCompactDesktopViewport] =
+    React.useState(() =>
+      typeof window !== "undefined" && typeof window.matchMedia === "function"
+        ? window.matchMedia("(min-width: 1024px) and (max-width: 1439px)")
+            .matches
+        : false,
+    );
+  React.useEffect(() => {
+    if (
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
+      return;
+    }
+    const mq = window.matchMedia("(min-width: 1024px) and (max-width: 1439px)");
+    setIsCompactDesktopViewport(mq.matches);
+    const onChange = (event: MediaQueryListEvent) => {
+      setIsCompactDesktopViewport(event.matches);
+    };
+    if (mq.addEventListener) {
+      mq.addEventListener("change", onChange);
+      return () => mq.removeEventListener("change", onChange);
+    }
+    mq.addListener(onChange);
+    return () => mq.removeListener(onChange);
+  }, []);
+  const isWideDesktopViewport = isDesktopViewport && !isCompactDesktopViewport;
   const location = useLocation();
   // The address names the open saved chat: /chat?chat=<id> (XP-05).
   useServerChatRouteSync();
@@ -507,9 +574,7 @@ const PlaygroundContent = () => {
   const routeCharacterIntentChatId = routeCharacterIntent?.chatId ?? null;
   const routeCharacterIntentId = routeCharacterIntent?.characterId ?? null;
   const routeRequestsCharacterMode = Boolean(routeCharacterIntent);
-  const defaultChatLayoutMode: PlaygroundCockpitMode = isMobileViewport
-    ? "focus"
-    : "cockpit";
+  const defaultChatLayoutMode: PlaygroundCockpitMode = "cockpit";
   const [chatWorkflowMode, setChatWorkflowMode] =
     useStorage<PlaygroundChatWorkflowMode>(
       CHAT_WORKFLOW_MODE_STORAGE_KEY,
@@ -532,7 +597,21 @@ const PlaygroundContent = () => {
     useStorage<boolean>("playgroundChatRuntimeRailVisible", false);
   const [mobileCockpitPanel, setMobileCockpitPanel] = useStorage<
     "context" | "runtime" | null
-  >("playgroundChatMobileCockpitPanel", "context");
+  >("playgroundChatMobileCockpitPanel", null);
+  const [workbenchTab, setWorkbenchTab] =
+    useStorage<PlaygroundWorkbenchTab | null>("playgroundWorkbenchTab", null);
+  const [workbenchWidth, setWorkbenchWidth] =
+    useStorage<PlaygroundWorkbenchWidth>("playgroundWorkbenchWidth", "standard");
+  const inspectTriggerRef = React.useRef<HTMLButtonElement | null>(null);
+  const sideChatTriggerRef = React.useRef<HTMLButtonElement | null>(null);
+  const [sideChatSeed, setSideChatSeed] =
+    React.useState<TranscriptSelectionPayload | null>(null);
+  const [annotationSeed, setAnnotationSeed] =
+    React.useState<TranscriptSelectionPayload | null>(null);
+  const [annotationsDrawerOpen, setAnnotationsDrawerOpen] =
+    React.useState(false);
+  const hasActiveSideChat = Boolean(sideChatSeed);
+  const notificationApi = useAntdNotification();
   const {
     messages,
     history,
@@ -625,6 +704,16 @@ const PlaygroundContent = () => {
     numCtx,
     numPredict,
     reasoningEffort,
+    seed,
+    minP,
+    repeatPenalty,
+    repeatLastN,
+    tfsZ,
+    keepAlive,
+    historyMessageLimit,
+    jsonMode,
+    thinking,
+    extraBody,
     apiProvider,
     activeSettingsScope,
     setActiveSettingsScope,
@@ -710,9 +799,7 @@ const PlaygroundContent = () => {
     bottomOffsetPx: composerBottomOffsetPx,
   });
 
-  const [dropState, setDropState] = React.useState<
-    "idle" | "dragging" | "error"
-  >("idle");
+  const { dragging, droppedFiles, dropFeedback, dropHandlers, onDropComplete } = usePlaygroundDropTarget(t);
   const [threadSearchOpen, setThreadSearchOpen] = React.useState(false);
   const {
     rememberFocus: rememberThreadSearchOpener,
@@ -726,14 +813,7 @@ const PlaygroundContent = () => {
   const [debouncedSearchQuery, setDebouncedSearchQuery] = React.useState("");
   const [threadSearchActiveIndex, setThreadSearchActiveIndex] =
     React.useState(0);
-  const [dropFeedback, setDropFeedback] = React.useState<{
-    type: "info" | "error" | "warning";
-    message: string;
-  } | null>(null);
   const [playgroundReady, setPlaygroundReady] = React.useState(false);
-  const feedbackTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(
-    null,
-  );
   const initializePlaygroundRef = React.useRef(false);
   const initializePlaygroundCallbackRef = React.useRef<
     (signal: AbortSignal) => Promise<void>
@@ -753,7 +833,19 @@ const PlaygroundContent = () => {
     historyLength: history.length,
   });
   const stableHistoryId = historyId && historyId !== "temp" ? historyId : null;
-  const { updateSettings: updateOrdinarySettings, target: ordinarySettingsTarget } = useChatSettingsRecord({ historyId: stableHistoryId, serverChatId });
+  const {
+    settings: ordinarySettings,
+    updateSettings: updateOrdinarySettings,
+    target: ordinarySettingsTarget,
+  } = useChatSettingsRecord({ historyId: stableHistoryId, serverChatId });
+  const [compactionModalOpen, setCompactionModalOpen] = React.useState(false);
+  const [localCompactionBoundary, setLocalCompactionBoundary] =
+    React.useState<ChatCompactionBoundary | null>(null);
+  const activeCompactionBoundary =
+    localCompactionBoundary ?? ordinarySettings?.compactionBoundary ?? null;
+  React.useEffect(() => {
+    setLocalCompactionBoundary(null);
+  }, [stableHistoryId, serverChatId]);
   const { settingsMode: historySettingsMode, forkSettings: historyForkSettings } = historySelection;
   const showStarterDeck =
     messages.length === 0 &&
@@ -787,7 +879,9 @@ const PlaygroundContent = () => {
       params.get(SETTINGS_SERVER_CHAT_ID_PARAM)?.trim() || null;
     const researchReturnRunId =
       params.get(RESEARCH_RETURN_RUN_ID_PARAM)?.trim() || null;
-    const sidepanelHandoff = readSidepanelChatWebUiHandoffFromLocation();
+    // An extension copy (`?handoff=<id>`) opens in a new chat, not the last session (XP-09).
+    const sidepanelHandoff = readSidepanelChatWebUiHandoffFromLocation() ??
+      (hasSidepanelChatHandoffInHref(window.location.href) ? "extension-copy" : null);
     return {
       historyId,
       serverChatId: returnServerChatId,
@@ -921,6 +1015,9 @@ const PlaygroundContent = () => {
   const exitFocusLabel = toText(
     t("playground:cockpit.exitFocus", "Exit focus"),
   );
+  // Phones get Exit focus in the focus bar (CO-01). Wider screens keep the
+  // floating pill, and the transcript starts below it (CO-N1).
+  const exitFocusPillVisible = focusModeActive && !isMobileViewport;
 
   React.useEffect(() => {
     setRouteContext({ routeId: "chat", surface: "webui" });
@@ -1297,130 +1394,8 @@ const PlaygroundContent = () => {
     return () => clearTimeout(timer);
   }, [threadSearchQuery]);
 
-  const showDropFeedback = React.useCallback(
-    (feedback: { type: "info" | "error" | "warning"; message: string }) => {
-      setDropFeedback(feedback);
-      if (feedbackTimerRef.current) {
-        clearTimeout(feedbackTimerRef.current);
-      }
-      feedbackTimerRef.current = setTimeout(() => {
-        setDropFeedback(null);
-        feedbackTimerRef.current = null;
-      }, 6000);
-    },
-    [],
-  );
-
-  React.useEffect(() => {
-    if (!drop.current) {
-      return;
-    }
-    const handleDragOver = (e: DragEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-    };
-
-    const handleDrop = (e: DragEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-
-      setDropState("idle");
-
-      const files = Array.from(e.dataTransfer?.files || []);
-
-      const hasUnsupportedFiles = files.some((file) =>
-        otherUnsupportedTypes.includes(file.type),
-      );
-
-      if (hasUnsupportedFiles) {
-        setDropState("error");
-        showDropFeedback({
-          type: "error",
-          message: t(
-            "playground:drop.unsupported",
-            "That file type isn’t supported. Try images or text-based files.",
-          ),
-        });
-        return;
-      }
-
-      const FILE_LIMIT = 5;
-      const allFiles = Array.from(e.dataTransfer?.files || []).filter(
-        (file) => !otherUnsupportedTypes.includes(file.type),
-      );
-      const newFiles = allFiles.slice(0, FILE_LIMIT);
-      const droppedExtra = allFiles.length - newFiles.length;
-
-      if (newFiles.length > 0) {
-        setDroppedFiles(newFiles);
-
-        // Show warning if files were truncated
-        if (droppedExtra > 0) {
-          showDropFeedback({
-            type: "warning",
-            message: t("playground:drop.limitWarning", {
-              count: newFiles.length,
-              extra: droppedExtra,
-              limit: FILE_LIMIT,
-              defaultValue: `Attached first ${newFiles.length} files. ${droppedExtra} additional file(s) were not attached (limit: ${FILE_LIMIT}).`,
-            }),
-          });
-        } else {
-          showDropFeedback({
-            type: "info",
-            message:
-              newFiles.length > 1
-                ? t("playground:drop.readyMultiple", {
-                    count: newFiles.length,
-                  })
-                : t("playground:drop.readySingle", {
-                    name:
-                      newFiles[0]?.name ||
-                      t("playground:drop.defaultFileName", "File"),
-                  }),
-          });
-        }
-      }
-    };
-    const handleDragEnter = (e: DragEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      setDropState("dragging");
-      showDropFeedback({
-        type: "info",
-        message: t(
-          "playground:drop.hint",
-          "Drop files to attach them to your message",
-        ),
-      });
-    };
-
-    const handleDragLeave = (e: DragEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      setDropState("idle");
-    };
-
-    drop.current.addEventListener("dragover", handleDragOver);
-    drop.current.addEventListener("drop", handleDrop);
-    drop.current.addEventListener("dragenter", handleDragEnter);
-    drop.current.addEventListener("dragleave", handleDragLeave);
-
-    return () => {
-      if (drop.current) {
-        drop.current.removeEventListener("dragover", handleDragOver);
-        drop.current.removeEventListener("drop", handleDrop);
-        drop.current.removeEventListener("dragenter", handleDragEnter);
-        drop.current.removeEventListener("dragleave", handleDragLeave);
-      }
-    };
-  }, [showDropFeedback, t]);
-
   React.useEffect(() => {
     return () => {
-      if (feedbackTimerRef.current) {
-        clearTimeout(feedbackTimerRef.current);
-      }
       pendingTimelineActionRef.current = null;
     };
   }, []);
@@ -1435,6 +1410,7 @@ const PlaygroundContent = () => {
       setAttachedResearchContextBaseline(null);
       setAttachedResearchContextPinned(null);
       setAttachedResearchContextHistory([]);
+      setSideChatSeed(null);
     }
     previousThreadRef.current = currentThreadKey;
   }, [historyId, serverChatId]);
@@ -1493,7 +1469,12 @@ const PlaygroundContent = () => {
               fromPersistedDeepResearchAttachment,
             )
           : [];
-        const restoredActive = restoredAttachment ?? restoredPinnedAttachment;
+        const hasExplicitAttachmentField =
+          settings != null &&
+          Object.prototype.hasOwnProperty.call(settings, "deepResearchAttachment");
+        const restoredActive = hasExplicitAttachmentField
+          ? restoredAttachment
+          : restoredPinnedAttachment;
         setAttachedResearchContext((current) => current ?? restoredActive);
         setAttachedResearchContextBaseline(
           (current) => current ?? restoredActive,
@@ -2309,8 +2290,231 @@ const PlaygroundContent = () => {
   const setArtifactsOpen = useArtifactsStore((state) => state.setOpen);
   const closeArtifacts = useArtifactsStore((state) => state.closeArtifact);
   const markArtifactsRead = useArtifactsStore((state) => state.markRead);
-  const shouldShowArtifactsEdgeExpand =
-    isDesktopViewport && Boolean(activeArtifact) && !artifactsOpen;
+  const hydrateCanvasFromDexie = useArtifactsStore(
+    (state) => state.hydrateConversationFromDexie
+  );
+  React.useEffect(() => {
+    const convKey = serverChatId || historyId || "default";
+    void hydrateCanvasFromDexie?.(convKey);
+  }, [historyId, hydrateCanvasFromDexie, serverChatId]);
+
+  const chatSidebarCollapsed = useLayoutUiStore(
+    (state) => state.chatSidebarCollapsed,
+  );
+  const prevChatSidebarCollapsedRef = React.useRef(chatSidebarCollapsed);
+
+  const handleLeftRailVisibleChange = React.useCallback(
+    (visible: boolean) => {
+      void setCockpitContextRailVisible(visible);
+      if (visible && isDesktopViewport && !isWideDesktopViewport) {
+        void setCockpitRuntimeRailVisible(false);
+        if (artifactsOpen) {
+          closeArtifacts();
+        }
+        useLayoutUiStore.getState().setChatSidebarCollapsed(true);
+      }
+    },
+    [
+      artifactsOpen,
+      closeArtifacts,
+      isDesktopViewport,
+      isWideDesktopViewport,
+      setCockpitContextRailVisible,
+      setCockpitRuntimeRailVisible,
+    ],
+  );
+
+  const handleRightRailVisibleChange = React.useCallback(
+    (visible: boolean) => {
+      void setCockpitRuntimeRailVisible(visible);
+      if (visible && isDesktopViewport) {
+        if (artifactsOpen) {
+          closeArtifacts();
+        }
+        if (!isWideDesktopViewport) {
+          void setCockpitContextRailVisible(false);
+          useLayoutUiStore.getState().setChatSidebarCollapsed(true);
+        }
+      }
+    },
+    [
+      artifactsOpen,
+      closeArtifacts,
+      isDesktopViewport,
+      isWideDesktopViewport,
+      setCockpitContextRailVisible,
+      setCockpitRuntimeRailVisible,
+    ],
+  );
+
+  const normalizedWorkbenchTab: PlaygroundWorkbenchTab | null =
+    workbenchTab === "inspect" ||
+    workbenchTab === "canvas" ||
+    workbenchTab === "side-chat" ||
+    workbenchTab === "changes" ||
+    workbenchTab === "terminal" ||
+    workbenchTab === "fleet"
+      ? workbenchTab
+      : null;
+
+  const agentModeEnabled = useAgentWorkbenchStore((s) => s.agentModeEnabled);
+  const agentActiveSessionId = useAgentWorkbenchStore((s) => s.activeSessionId);
+  const agentActiveWorkspaceId = useAgentWorkbenchStore((s) => s.activeWorkspaceId);
+  const agentActiveScratchId = useAgentWorkbenchStore((s) => s.activeScratchId);
+  const agentChangesCount = useAgentWorkbenchStore(
+    (s) => Object.keys(s.turnDiffsByAttemptId).length
+  );
+  const agentRunningTerminalCount = useAgentWorkbenchStore(
+    (s) => Object.values(s.terminalsById).filter((t) => t.running).length
+  );
+  const agentRunningFleetCount = useAgentWorkbenchStore((s) =>
+    Object.values(s.fleetByParentSessionId)
+      .flat()
+      .filter((c) => c.status === "running").length
+  );
+  const hasAgentWorkbench = Boolean(
+    agentModeEnabled ||
+      agentActiveSessionId ||
+      agentActiveWorkspaceId ||
+      agentActiveScratchId ||
+      agentChangesCount > 0 ||
+      agentRunningTerminalCount > 0 ||
+      agentRunningFleetCount > 0
+  );
+
+  const handleWorkbenchTabChange = React.useCallback(
+    (nextTab: PlaygroundWorkbenchTab | null) => {
+      void setWorkbenchTab(nextTab);
+      if (nextTab === "canvas") {
+        if (activeArtifact && !artifactsOpen) {
+          setArtifactsOpen(true);
+        }
+        markArtifactsRead();
+      } else if (artifactsOpen) {
+        closeArtifacts();
+      }
+      if (nextTab !== null && isDesktopViewport) {
+        if (normalizedCockpitContextRailVisible) {
+          void setCockpitContextRailVisible(false);
+        }
+        if (normalizedCockpitRuntimeRailVisible) {
+          void setCockpitRuntimeRailVisible(false);
+        }
+        if (!isWideDesktopViewport) {
+          useLayoutUiStore.getState().setChatSidebarCollapsed(true);
+        }
+      }
+    },
+    [
+      activeArtifact,
+      artifactsOpen,
+      closeArtifacts,
+      isDesktopViewport,
+      isWideDesktopViewport,
+      markArtifactsRead,
+      normalizedCockpitContextRailVisible,
+      normalizedCockpitRuntimeRailVisible,
+      setArtifactsOpen,
+      setCockpitContextRailVisible,
+      setCockpitRuntimeRailVisible,
+      setWorkbenchTab,
+    ],
+  );
+
+  useAgentWorkbenchRouteSync(handleWorkbenchTabChange);
+
+  const handleWorkbenchReturnFocus = React.useCallback(
+    (closingTab: PlaygroundWorkbenchTab) => {
+      requestAnimationFrame(() => {
+        if (closingTab === "canvas") {
+          artifactsTriggerRef.current?.focus();
+        } else if (closingTab === "side-chat") {
+          sideChatTriggerRef.current?.focus();
+        } else {
+          inspectTriggerRef.current?.focus();
+        }
+      });
+    },
+    [],
+  );
+
+  React.useEffect(() => {
+    if (artifactsOpen && normalizedWorkbenchTab !== "canvas") {
+      void setWorkbenchTab("canvas");
+    } else if (!artifactsOpen && normalizedWorkbenchTab === "canvas") {
+      void setWorkbenchTab(null);
+    }
+  }, [artifactsOpen, normalizedWorkbenchTab, setWorkbenchTab]);
+
+  React.useEffect(() => {
+    const wasCollapsed = prevChatSidebarCollapsedRef.current;
+    prevChatSidebarCollapsedRef.current = chatSidebarCollapsed;
+    if (!isDesktopViewport || isWideDesktopViewport) return;
+
+    if (wasCollapsed && !chatSidebarCollapsed) {
+      if (normalizedCockpitContextRailVisible) {
+        void setCockpitContextRailVisible(false);
+      }
+      if (normalizedCockpitRuntimeRailVisible) {
+        void setCockpitRuntimeRailVisible(false);
+      }
+      if (normalizedWorkbenchTab !== null) {
+        void setWorkbenchTab(null);
+      }
+      if (artifactsOpen) {
+        closeArtifacts();
+      }
+      return;
+    }
+
+    if (
+      normalizedCockpitContextRailVisible &&
+      normalizedCockpitRuntimeRailVisible
+    ) {
+      void setCockpitRuntimeRailVisible(false);
+    }
+    if (
+      !chatSidebarCollapsed &&
+      (normalizedCockpitContextRailVisible ||
+        normalizedCockpitRuntimeRailVisible ||
+        normalizedWorkbenchTab !== null)
+    ) {
+      useLayoutUiStore.getState().setChatSidebarCollapsed(true);
+    }
+  }, [
+    artifactsOpen,
+    chatSidebarCollapsed,
+    closeArtifacts,
+    isDesktopViewport,
+    isWideDesktopViewport,
+    normalizedCockpitContextRailVisible,
+    normalizedCockpitRuntimeRailVisible,
+    normalizedWorkbenchTab,
+    setCockpitContextRailVisible,
+    setCockpitRuntimeRailVisible,
+    setWorkbenchTab,
+  ]);
+
+  React.useEffect(() => {
+    if (!artifactsOpen || !isDesktopViewport) return;
+    if (normalizedCockpitRuntimeRailVisible) {
+      void setCockpitRuntimeRailVisible(false);
+    }
+    if (!isWideDesktopViewport) {
+      if (normalizedCockpitContextRailVisible) {
+        void setCockpitContextRailVisible(false);
+      }
+      useLayoutUiStore.getState().setChatSidebarCollapsed(true);
+    }
+  }, [
+    artifactsOpen,
+    isDesktopViewport,
+    isWideDesktopViewport,
+    normalizedCockpitContextRailVisible,
+    normalizedCockpitRuntimeRailVisible,
+    setCockpitContextRailVisible,
+    setCockpitRuntimeRailVisible,
+  ]);
 
   const parentMeta =
     historyId && compareParentByHistory
@@ -2371,12 +2575,6 @@ const PlaygroundContent = () => {
       artifactsTriggerRef.current?.focus();
     });
   }, [closeArtifacts]);
-  const openArtifactsFromEdge = React.useCallback(() => {
-    if (!activeArtifact) return;
-    pendingArtifactsPanelFocusRef.current = true;
-    setArtifactsOpen(true);
-    markArtifactsRead();
-  }, [activeArtifact, markArtifactsRead, setArtifactsOpen]);
 
   React.useEffect(() => {
     if (!artifactsOpen || !pendingArtifactsPanelFocusRef.current) return;
@@ -2419,14 +2617,58 @@ const PlaygroundContent = () => {
 
     const handleShortcut = (event: KeyboardEvent) => {
       const editableTarget = isEditableTarget(event.target);
+      const targetElement =
+        event.target instanceof Element ? event.target : document.activeElement;
+      const insideModal = Boolean(
+        targetElement?.closest('[role="dialog"], [aria-modal="true"]'),
+      );
       if (
         (event.metaKey || event.ctrlKey) &&
         !event.altKey &&
         !event.shiftKey &&
         event.key.toLowerCase() === "f"
       ) {
+        if (
+          insideModal ||
+          (editableTarget && event.target !== threadSearchInputRef.current)
+        ) {
+          return;
+        }
         event.preventDefault();
         openThreadSearch();
+        return;
+      }
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === "i"
+      ) {
+        if (insideModal || editableTarget) {
+          return;
+        }
+        event.preventDefault();
+        handleWorkbenchTabChange(
+          normalizedWorkbenchTab === "inspect" ? null : "inspect",
+        );
+        return;
+      }
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key === "."
+      ) {
+        if (insideModal || editableTarget) {
+          return;
+        }
+        if (!activeArtifact && normalizedWorkbenchTab !== "canvas") {
+          return;
+        }
+        event.preventDefault();
+        handleWorkbenchTabChange(
+          normalizedWorkbenchTab === "canvas" ? null : "canvas",
+        );
         return;
       }
       if (threadSearchOpen && event.key === "Escape") {
@@ -2473,7 +2715,9 @@ const PlaygroundContent = () => {
     closeArtifacts,
     compareFeatureEnabled,
     closeThreadSearch,
+    handleWorkbenchTabChange,
     markArtifactsRead,
+    normalizedWorkbenchTab,
     openThreadSearch,
     setArtifactsOpen,
     threadSearchOpen,
@@ -2482,10 +2726,6 @@ const PlaygroundContent = () => {
   React.useEffect(() => {
     if (typeof window === "undefined") return;
     const handleFocusArtifactsTrigger = () => {
-      if (artifactsEdgeExpandRef.current) {
-        artifactsEdgeExpandRef.current.focus();
-        return;
-      }
       artifactsTriggerRef.current?.focus();
     };
     window.addEventListener(
@@ -2787,6 +3027,14 @@ const PlaygroundContent = () => {
     hasPromptContext ||
     cockpitAssistantSummary.mode !== "none",
   );
+  const serverChatSaveStatus = useServerChatSaveStatus(serverChatId);
+  const chatPersistenceKind = resolveChatPersistenceKind({
+    temporaryChat,
+    serverChatId,
+    serverSaveStatus: serverChatSaveStatus,
+    serverChatNotLoaded:
+      serverChatLoadState === "failed" && messages.length === 0,
+  });
   const sessionSummary = buildCockpitSessionSummary({
     temporaryChat,
     serverChatId,
@@ -2797,6 +3045,7 @@ const PlaygroundContent = () => {
     serverChatState,
     serverChatTopic,
     serverChatSource,
+    persistenceKind: chatPersistenceKind,
     copy: {
       failedDetail: toText(
         t(
@@ -3229,7 +3478,7 @@ const PlaygroundContent = () => {
         kind: "media" as const,
         label: toText(t("playground:cockpit.media", "Media")),
         title: toText(
-          t("playground:cockpit.mediaScopeLabel", "Media scope {{id}}", {
+          t("playground:cockpit.mediaScopeLabel", "Media item {{id}}", {
             id: mediaId,
           }),
         ),
@@ -3243,10 +3492,10 @@ const PlaygroundContent = () => {
         onOpen: () => openSearchAndContext({ tab: "context" }),
         onRemove: () => removeRagMediaAt(index),
         openLabel: toText(
-          t("playground:cockpit.openMediaSource", "Open media scope"),
+          t("playground:cockpit.openMediaSource", "Open media item"),
         ),
         removeLabel: toText(
-          t("playground:cockpit.removeMediaSource", "Remove media scope"),
+          t("playground:cockpit.removeMediaSource", "Remove media item"),
         ),
       })),
     ] satisfies Array<PlaygroundContextSource | null>
@@ -3307,6 +3556,78 @@ const PlaygroundContent = () => {
           label: toText(t("playground:cockpit.reasoning", "Reasoning")),
           value: reasoningEffort,
           source: getRuntimeSettingSource("reasoningEffort"),
+        }
+      : null,
+    typeof seed === "number"
+      ? {
+          label: toText(t("playground:cockpit.seed", "Seed")),
+          value: String(seed),
+          source: getRuntimeSettingSource("seed"),
+        }
+      : null,
+    typeof minP === "number"
+      ? {
+          label: toText(t("playground:cockpit.minP", "Min P")),
+          value: String(minP),
+          source: getRuntimeSettingSource("minP"),
+        }
+      : null,
+    typeof repeatPenalty === "number"
+      ? {
+          label: toText(t("playground:cockpit.repeatPenalty", "Repeat penalty")),
+          value: String(repeatPenalty),
+          source: getRuntimeSettingSource("repeatPenalty"),
+        }
+      : null,
+    typeof repeatLastN === "number"
+      ? {
+          label: toText(t("playground:cockpit.repeatLastN", "Repeat window")),
+          value: String(repeatLastN),
+          source: getRuntimeSettingSource("repeatLastN"),
+        }
+      : null,
+    typeof tfsZ === "number"
+      ? {
+          label: toText(t("playground:cockpit.tfsZ", "TFS Z")),
+          value: String(tfsZ),
+          source: getRuntimeSettingSource("tfsZ"),
+        }
+      : null,
+    typeof keepAlive === "string" && keepAlive.trim().length > 0
+      ? {
+          label: toText(t("playground:cockpit.keepAlive", "Keep alive")),
+          value: keepAlive.trim(),
+          source: getRuntimeSettingSource("keepAlive"),
+        }
+      : null,
+    typeof historyMessageLimit === "number"
+      ? {
+          label: toText(
+            t("playground:cockpit.historyMessageLimit", "History limit"),
+          ),
+          value: String(historyMessageLimit),
+          source: getRuntimeSettingSource("historyMessageLimit"),
+        }
+      : null,
+    jsonMode
+      ? {
+          label: toText(t("playground:cockpit.jsonMode", "JSON mode")),
+          value: toText(t("common:on", "On")),
+          source: getRuntimeSettingSource("jsonMode"),
+        }
+      : null,
+    thinking !== undefined
+      ? {
+          label: toText(t("playground:cockpit.thinking", "Thinking")),
+          value: thinking ? toText(t("common:on", "On")) : toText(t("common:off", "Off")),
+          source: getRuntimeSettingSource("thinking"),
+        }
+      : null,
+    typeof extraBody === "string" && extraBody.trim().length > 0
+      ? {
+          label: toText(t("playground:cockpit.extraBody", "Extra body")),
+          value: toText(t("playground:cockpit.configured", "Configured")),
+          source: getRuntimeSettingSource("extraBody"),
         }
       : null,
   ];
@@ -3387,7 +3708,45 @@ const PlaygroundContent = () => {
       ),
     },
   });
-  const compositionStatus = "idle" as const;
+  const activeConversationContextSettings =
+    (historySettingsMode(serverChatId) === "fork"
+      ? historyForkSettings
+      : ordinarySettings) ?? null;
+  const activeWorldBookIds = React.useMemo(
+    () =>
+      Array.isArray(
+        activeConversationContextSettings?.conversationContext?.world_book_ids,
+      )
+        ? activeConversationContextSettings.conversationContext.world_book_ids
+        : [],
+    [activeConversationContextSettings],
+  );
+  const activeDictionaryIds = React.useMemo(() => {
+    const fromContext =
+      activeConversationContextSettings?.conversationContext
+        ?.chat_dictionary_ids;
+    const topLevel = activeConversationContextSettings?.chat_dictionary_ids;
+    const combined = [
+      ...(Array.isArray(fromContext) ? fromContext : []),
+      ...(Array.isArray(topLevel) ? topLevel : []),
+    ];
+    return Array.from(new Set(combined));
+  }, [activeConversationContextSettings]);
+  const conversationContextComposition = useConversationContextComposition({
+    draftMessage: "",
+    selection: {
+      chatId: serverChatId ?? undefined,
+      characterId: activeCharacterSelection?.id ?? null,
+      worldBookIds: activeWorldBookIds,
+      dictionaryIds: activeDictionaryIds,
+      providerId: providerRouteSummary.selectedProvider ?? undefined,
+      modelId: providerRouteSummary.selectedModel ?? undefined,
+    },
+    enabled:
+      Boolean(providerRouteSummary.selectedModel) &&
+      !isSavedRoleplayConversation(historySelection),
+    debounceMs: 250,
+  });
   const compositionPreviewSummary = buildPlaygroundCompositionPreviewSummary({
     promptSummary,
     assistantSummary: cockpitAssistantSummary,
@@ -3395,8 +3754,8 @@ const PlaygroundContent = () => {
     settingSummaries: runtimeSettingSummaries,
     contextSources,
     toolSummary: cockpitToolSummary,
-    compositionStatus,
-    composition: null,
+    compositionStatus: conversationContextComposition.status,
+    composition: conversationContextComposition.composition,
     modelUsabilityStatus: activeChatModelUsability?.status ?? null,
     modelUsabilityCanSend: activeChatModelUsability?.canSend ?? null,
     modelUsabilityDetail: activeChatModelUsabilityMessage,
@@ -3546,11 +3905,11 @@ const PlaygroundContent = () => {
       : null,
     ragMediaIdCount > 0
       ? ragMediaIdCount === 1
-        ? toText(t("playground:cockpit.contextMediaCountOne", "1 media scope"))
+        ? toText(t("playground:cockpit.contextMediaCountOne", "1 media item"))
         : toText(
             t(
               "playground:cockpit.contextMediaCountMany",
-              `${ragMediaIdCount} media scopes`,
+              `${ragMediaIdCount} media items`,
               { count: ragMediaIdCount },
             ),
           )
@@ -3576,9 +3935,25 @@ const PlaygroundContent = () => {
       sessionDetail={sessionSummary.detail}
       sessionError={sessionSummary.error}
       historyLinked={Boolean(historyId)}
-      webSearch={webSearch}
-      onToggleWebSearch={toggleWebSearchFromCockpit}
       temporaryChat={temporaryChat}
+      temporaryChatLocked={(temporaryChat && history.length > 0) || isFireFoxPrivateMode}
+      temporaryChatLockedReason={
+        isFireFoxPrivateMode
+          ? toText(
+              t(
+                "playground:composer.privateModeLocked",
+                "Temporary chat stays on in private browsing.",
+              ),
+            )
+          : temporaryChat && history.length > 0
+            ? toText(
+                t(
+                  "playground:composer.privateChatLockedBody",
+                  "Start a new chat to switch back to saved history.",
+                ),
+              )
+            : null
+      }
       onToggleTemporaryChat={setTemporaryChatFromCockpit}
       contextCounts={{
         files: contextFileCount,
@@ -3683,11 +4058,150 @@ const PlaygroundContent = () => {
     } as any),
     composerMessageCount,
   );
+  const nonLatestBranchState = React.useMemo(() => {
+    if (historySelection?.capture?.status !== "captured") {
+      return { isNonLatest: false, latestTipId: null as string | null };
+    }
+    return isViewingNonLatestHistoryTip(
+      historySelection.capture.snapshot.nodes,
+      historySelection.capture.view.cursor,
+    );
+  }, [historySelection?.capture]);
+
+  const handleSaveSelectionToNote = React.useCallback(
+    async (payload: TranscriptSelectionPayload) => {
+      try {
+        await tldwClient.initialize().catch(() => null);
+        if (serverChatId && payload.serverMessageId) {
+          await tldwClient.saveChatKnowledge({
+            conversation_id: serverChatId,
+            message_id: payload.serverMessageId,
+            snippet: payload.excerpt,
+          });
+        } else {
+          const titleSnippet = payload.excerpt.replace(/\s+/g, " ").trim();
+          const title =
+            titleSnippet.length > 64
+              ? `${titleSnippet.slice(0, 61)}…`
+              : titleSnippet ||
+                toText(t("playground:selection.noteTitle", "Chat excerpt"));
+          await tldwClient.createNote(payload.excerpt, {
+            title,
+            conversation_id: serverChatId ?? stableHistoryId ?? undefined,
+            message_id: payload.messageId ?? undefined,
+            metadata: {
+              conversation_id: serverChatId ?? stableHistoryId ?? null,
+              message_id: payload.messageId ?? null,
+              revision:
+                historySelection?.capture?.status === "captured"
+                  ? historySelection.capture.snapshot.fences.history
+                  : null,
+              excerpt: payload.excerpt,
+            },
+          });
+        }
+        notificationApi.success?.({
+          message: toText(t("playground:selection.savedNoteTitle", "Saved to Notes")),
+          description: toText(
+            t(
+              "playground:selection.savedNoteDescription",
+              "The selected excerpt was saved with conversation provenance.",
+            ),
+          ),
+        });
+      } catch (error) {
+        notificationApi.error({
+          message: toText(t("common:error.label", "Error")),
+          description:
+            error instanceof Error
+              ? error.message
+              : toText(
+                  t(
+                    "playground:selection.saveNoteError",
+                    "Could not save the excerpt to Notes.",
+                  ),
+                ),
+        });
+      }
+    },
+    [
+      historySelection?.capture,
+      notificationApi,
+      serverChatId,
+      stableHistoryId,
+      t,
+    ],
+  );
+
+  const handleAskSideChat = React.useCallback(
+    (payload: TranscriptSelectionPayload) => {
+      setSideChatSeed(payload);
+      handleWorkbenchTabChange("side-chat");
+    },
+    [handleWorkbenchTabChange],
+  );
+
+  const handleDiscardSideChat = React.useCallback(() => {
+    setSideChatSeed(null);
+    if (normalizedWorkbenchTab === "side-chat") {
+      handleWorkbenchTabChange(null);
+    }
+  }, [handleWorkbenchTabChange, normalizedWorkbenchTab]);
+
+  const inspectorContextCapacity = React.useMemo<InspectorContextCapacity>(() => {
+    const systemPromptChars =
+      typeof systemPrompt === "string" ? systemPrompt.trim().length : 0;
+    const messageChars = (messages || []).reduce(
+      (sum, msg) => sum + String(msg?.message || "").length,
+      0,
+    );
+    const estimatedConversationTokens = Math.ceil(
+      (systemPromptChars + messageChars) / 4,
+    );
+    if (typeof numCtx === "number" && Number.isFinite(numCtx) && numCtx > 0) {
+      return {
+        maxTokens: numCtx,
+        source: "num_ctx_override",
+        estimatedConversationTokens,
+      };
+    }
+    const modelId = String(selectedModel || "").trim();
+    const matchedModel = Array.isArray(readinessChatModels)
+      ? (readinessChatModels as any[]).find(
+          (item) =>
+            String(item?.model || item?.id || item?.name || "").trim() ===
+            modelId,
+        )
+      : null;
+    const rawMetaLength =
+      matchedModel?.context_length ??
+      matchedModel?.contextLength ??
+      matchedModel?.details?.context_length ??
+      matchedModel?.details?.contextLength;
+    const numericMetaLength =
+      typeof rawMetaLength === "number" &&
+      Number.isFinite(rawMetaLength) &&
+      rawMetaLength > 0
+        ? rawMetaLength
+        : null;
+    if (numericMetaLength) {
+      return {
+        maxTokens: numericMetaLength,
+        source: "model_metadata",
+        estimatedConversationTokens,
+      };
+    }
+    return {
+      maxTokens: 32768,
+      source: "fallback_32k",
+      estimatedConversationTokens,
+    };
+  }, [messages, numCtx, readinessChatModels, selectedModel, systemPrompt]);
 
   return (
     <div
-      ref={drop}
-      data-is-dragging={dropState === "dragging"}
+      {...dropHandlers}
+      data-is-dragging={dragging}
       className="relative flex h-full min-h-0 w-full flex-col items-center bg-bg text-text data-[is-dragging=true]:bg-surface2"
       style={{
         "--chat-message-opacity": String(chatMessageOpacityAlpha),
@@ -3714,7 +4228,7 @@ const PlaygroundContent = () => {
         />
       )}
 
-      {dropState === "dragging" && (
+      {dragging && (
         <div className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center">
           <div className="rounded-2xl border border-dashed border-border bg-elevated px-6 py-4 text-center text-sm font-medium text-text shadow-card">
             {t(
@@ -3731,9 +4245,7 @@ const PlaygroundContent = () => {
             role="status"
             aria-live="polite"
             className={`max-w-lg rounded-full px-4 py-2 text-sm shadow-lg backdrop-blur-sm ${
-              dropFeedback.type === "error"
-                ? "border border-danger bg-danger text-white"
-                : dropFeedback.type === "warning"
+              dropFeedback.type === "warning"
                   ? "border border-warn bg-warn/10 text-warn"
                   : "border border-border bg-elevated text-text"
             }`}
@@ -3743,7 +4255,7 @@ const PlaygroundContent = () => {
         </div>
       )}
 
-      {focusModeActive && (
+      {exitFocusPillVisible && (
         <button
           type="button"
           data-testid="playground-chat-layout-mode-trigger"
@@ -3761,20 +4273,37 @@ const PlaygroundContent = () => {
       <div className="relative z-10 flex h-full min-h-0 w-full">
         <PlaygroundCockpitShell
           mode={normalizedChatLayoutMode}
+          activeSurface={isDesktopViewport ? "desktop" : "mobile"}
           themedBackdrop={Boolean(chatBackgroundImage)}
           leftRailVisible={normalizedCockpitContextRailVisible}
           rightRailVisible={normalizedCockpitRuntimeRailVisible}
-          onLeftRailVisibleChange={setCockpitContextRailVisible}
-          onRightRailVisibleChange={setCockpitRuntimeRailVisible}
+          onLeftRailVisibleChange={handleLeftRailVisibleChange}
+          onRightRailVisibleChange={handleRightRailVisibleChange}
           mobilePanel={mobileCockpitPanel}
           onMobilePanelChange={setMobileCockpitPanel}
           leftRail={cockpitLeftRail}
           rightRail={cockpitRightRail}
+          overlayBottomInset={composerDockHeight}
+          hideEdgeRestoreTabs={
+            !normalizedCockpitContextRailVisible &&
+            !normalizedCockpitRuntimeRailVisible
+          }
+          hideMobileRailBar={
+            !normalizedCockpitContextRailVisible &&
+            !normalizedCockpitRuntimeRailVisible &&
+            !mobileCockpitPanel
+          }
         >
           <div
             data-testid="playground-chat-shell"
             className="flex h-full min-h-0 min-w-0 flex-1 flex-col"
           >
+            {focusModeActive && isMobileViewport && (
+              <PlaygroundFocusBar
+                exitFocusLabel={exitFocusLabel}
+                onExitFocus={() => handleChatLayoutModeChange("cockpit")}
+              />
+            )}
             {!focusModeActive && parentMeta?.parentHistoryId && (
               <div className="flex w-full justify-center px-5 pt-2">
                 <div className="inline-flex flex-wrap items-center justify-center gap-2">
@@ -3831,7 +4360,7 @@ const PlaygroundContent = () => {
                   <MessageViewSelect value={messageView} onChange={setMessageView} />
                   <span
                     data-testid="playground-active-chat-mode"
-                    className={`hidden max-w-full items-center rounded-full border px-2 py-0.5 font-medium md:inline-flex ${
+                    className={`hidden max-w-full shrink-0 whitespace-nowrap items-center rounded-full border px-2 py-0.5 font-medium xl:inline-flex ${
                       characterWorkflowActive
                         ? "border-primary/40 bg-primary/10 text-primaryStrong"
                         : "border-transparent text-text-muted"
@@ -3853,6 +4382,37 @@ const PlaygroundContent = () => {
                       </span>
                     ) : null}
                   </span>
+                  {nonLatestBranchState.isNonLatest &&
+                    nonLatestBranchState.latestTipId && (
+                      <span
+                        data-testid="playground-non-latest-branch-pill"
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text-muted"
+                      >
+                        <span>
+                          {t(
+                            "playground:branch.earlierBranch",
+                            "Viewing earlier branch",
+                          )}
+                        </span>
+                        <button
+                          type="button"
+                          data-testid="playground-return-to-latest-branch"
+                          onClick={() => {
+                            if (!nonLatestBranchState.latestTipId) return;
+                            void historySelection.choose({
+                              kind: "after_message",
+                              message_id: nonLatestBranchState.latestTipId,
+                            });
+                          }}
+                          className="font-medium text-primaryStrong underline hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus rounded"
+                        >
+                          {t(
+                            "playground:branch.returnToLatest",
+                            "Return to latest",
+                          )}
+                        </button>
+                      </span>
+                    )}
                 </div>
                 <div className="flex items-center gap-1.5">
                   <button
@@ -3880,9 +4440,9 @@ const PlaygroundContent = () => {
                         shortcut: formatShortcut({ key: "f", modifiers: [getPlatformModifier()] }),
                       } as any) as string
                     }
-                    className="inline-flex min-h-[26px] min-w-[26px] items-center justify-center rounded-full border border-border bg-surface2 px-1.5 py-0.5 text-text hover:bg-surface sm:px-2"
+                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md px-2 text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   >
-                    <Search className="h-3 w-3" aria-hidden="true" />
+                    <Search className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                   <button
                     type="button"
@@ -3895,30 +4455,93 @@ const PlaygroundContent = () => {
                         "Open keyboard shortcuts (?)",
                       ) as string
                     }
-                    className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-md px-2 text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md px-2 text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   >
-                    <Keyboard className="h-3 w-3" aria-hidden="true" />
-                    <span className="hidden sm:inline">
+                    <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="sr-only">
                       {t("common:shortcuts.showKeyboardShortcuts", "Show keyboard shortcuts")}
                     </span>
                   </button>
+                  <button
+                    ref={inspectTriggerRef}
+                    type="button"
+                    data-testid="playground-workbench-inspect-trigger"
+                    aria-pressed={normalizedWorkbenchTab === "inspect"}
+                    onClick={() =>
+                      handleWorkbenchTabChange(
+                        normalizedWorkbenchTab === "inspect" ? null : "inspect",
+                      )
+                    }
+                    title={
+                      t("playground:workbench.inspectShortcut", "Inspect conversation ({{shortcut}})", {
+                        shortcut: formatShortcut({ key: "i", modifiers: [getPlatformModifier()] }),
+                      } as any) as string
+                    }
+                    className={`inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-md px-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+                      normalizedWorkbenchTab === "inspect"
+                        ? "bg-surface2 text-text font-medium"
+                        : "text-text-muted hover:bg-surface2 hover:text-text"
+                    }`}
+                  >
+                    <PanelRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="hidden sm:inline">
+                      {t("playground:workbench.inspect", "Inspect")}
+                    </span>
+                    {(serverReadinessState === "blocked" ||
+                      serverReadinessState === "degraded" ||
+                      activeChatModelUsabilityBlocks) && (
+                      <span
+                        aria-hidden="true"
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          serverReadinessState === "degraded"
+                            ? "bg-warn"
+                            : "bg-danger"
+                        }`}
+                      />
+                    )}
+                  </button>
+                  {(hasActiveSideChat || normalizedWorkbenchTab === "side-chat") && (
+                    <button
+                      ref={sideChatTriggerRef}
+                      type="button"
+                      data-testid="playground-workbench-sidechat-trigger"
+                      aria-pressed={normalizedWorkbenchTab === "side-chat"}
+                      onClick={() =>
+                        handleWorkbenchTabChange(
+                          normalizedWorkbenchTab === "side-chat"
+                            ? null
+                            : "side-chat",
+                        )
+                      }
+                      title={t("playground:workbench.sideChat", "Side-Chat") as string}
+                      className={`inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-md px-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+                        normalizedWorkbenchTab === "side-chat"
+                          ? "bg-surface2 text-text font-medium"
+                          : "text-text-muted hover:bg-surface2 hover:text-text"
+                      }`}
+                    >
+                      <MessageSquareQuote className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span className="hidden sm:inline">
+                        {t("playground:workbench.sideChat", "Side-Chat")}
+                      </span>
+                    </button>
+                  )}
                   <button
                     ref={artifactsTriggerRef}
                     type="button"
                     data-testid="playground-artifacts-trigger"
                     disabled={!activeArtifact && !artifactsOpen}
                     onClick={() => {
-                      if (artifactsOpen) {
-                        closeArtifacts();
+                      if (artifactsOpen || normalizedWorkbenchTab === "canvas") {
+                        handleWorkbenchTabChange(null);
                         return;
                       }
                       if (!activeArtifact) {
                         return;
                       }
-                      setArtifactsOpen(true);
-                      markArtifactsRead();
+                      handleWorkbenchTabChange("canvas");
                     }}
-                    aria-pressed={artifactsOpen}
+                    aria-pressed={artifactsOpen || normalizedWorkbenchTab === "canvas"}
                     title={!activeArtifact && !artifactsOpen
                       ? toText(t("playground:regions.noArtifactsYet", "No artifacts yet"))
                       : artifactBadgeLabel as string}
@@ -3937,7 +4560,7 @@ const PlaygroundContent = () => {
                     {artifactUnreadCount > 0 && (
                       <span
                         data-testid="playground-artifacts-unread"
-                        className="rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-white"
+                        className="rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-primary-foreground"
                       >
                         {toText(
                           t(
@@ -3997,6 +4620,10 @@ const PlaygroundContent = () => {
                     <input
                       ref={threadSearchInputRef}
                       value={threadSearchQuery}
+                      aria-label={t(
+                        "playground:search.placeholder",
+                        "Search messages in this conversation",
+                      ) as string}
                       onChange={(event) => {
                         setThreadSearchQuery(event.target.value);
                         setThreadSearchActiveIndex(0);
@@ -4011,7 +4638,7 @@ const PlaygroundContent = () => {
                         "playground:search.placeholder",
                         "Search messages in this conversation",
                       )}
-                      className="h-7 w-full rounded border border-border bg-surface pl-7 pr-2 text-xs text-text placeholder:text-text-subtle focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                      className="min-h-11 w-full rounded border border-border bg-surface pl-7 pr-2 text-xs text-text placeholder:text-text-subtle focus:outline-none focus-visible:ring-2 focus-visible:ring-focus sm:h-8 sm:min-h-8"
                     />
                   </div>
                   <span
@@ -4038,7 +4665,7 @@ const PlaygroundContent = () => {
                     type="button"
                     onClick={() => stepThreadSearchMatch(-1)}
                     disabled={threadSearchMatches.length === 0}
-                    className={`rounded border px-2 py-0.5 text-[10px] font-medium ${
+                    className={`min-h-11 rounded border px-2.5 py-0.5 text-xs font-medium sm:min-h-7 sm:px-2 sm:text-[10px] ${
                       threadSearchMatches.length === 0
                         ? "cursor-not-allowed border-border bg-surface text-text-subtle opacity-60"
                         : "border-border bg-surface text-text hover:bg-surface2"
@@ -4050,7 +4677,7 @@ const PlaygroundContent = () => {
                     type="button"
                     onClick={() => stepThreadSearchMatch(1)}
                     disabled={threadSearchMatches.length === 0}
-                    className={`rounded border px-2 py-0.5 text-[10px] font-medium ${
+                    className={`min-h-11 rounded border px-2.5 py-0.5 text-xs font-medium sm:min-h-7 sm:px-2 sm:text-[10px] ${
                       threadSearchMatches.length === 0
                         ? "cursor-not-allowed border-border bg-surface text-text-subtle opacity-60"
                         : "border-border bg-surface text-text hover:bg-surface2"
@@ -4062,7 +4689,7 @@ const PlaygroundContent = () => {
                     type="button"
                     onClick={closeThreadSearch}
                     title={t("common:close", "Close") as string}
-                    className="inline-flex items-center rounded border border-border bg-surface px-2 py-0.5 text-[10px] font-medium text-text hover:bg-surface2"
+                    className="inline-flex min-h-11 items-center rounded border border-border bg-surface px-2.5 py-0.5 text-xs font-medium text-text hover:bg-surface2 sm:min-h-7 sm:px-2 sm:text-[10px]"
                   >
                     <X className="mr-1 h-3 w-3" aria-hidden="true" />
                     {t("common:close", "Close")}
@@ -4092,44 +4719,62 @@ const PlaygroundContent = () => {
               ) : null}
             </div>
             )}
-            <div
-              ref={containerRef}
-              data-testid={
-                stickyChatInput ? "playground-chat-transcript" : undefined
-              }
-              role="log"
-              aria-live="polite"
-              aria-relevant="additions"
-              aria-label={t("playground:aria.chatTranscript", "Chat messages")}
-              className="custom-scrollbar flex-1 min-h-[20%] w-full overflow-x-hidden overflow-y-auto px-2 sm:px-4"
-            >
-              <div className={`mx-auto w-full ${chatContentWidthClassName} pb-6`}>
-                <ChatErrorBoundary>
-                  <HistorySelectionReview selection={historySelection} hideRecovery={hideKeptHistoryTurn} getRetryContext={getRecoveryRetryContext} onRetryRecovery={retryRecoveredHistoryTurn} getSavedQuestionReview={!compareActive && serverChatCharacterId ? getSavedQuestionReview : undefined} onRetrySavedQuestion={!compareActive && serverChatCharacterId ? retrySavedQuestion : undefined} onBind={() => void historySelection.bindUnavailableConversation()} />
-                  <PlaygroundChat
-                    messageView={messageView}
-                    scrollParentRef={containerRef}
-                    navigationRef={chatTimelineRef}
-                    showStarterDeck={showStarterDeck}
-                    searchQuery={threadSearchHighlightQuery(threadSearchOpen, threadSearchQuery)}
-                    matchedMessageIndices={threadSearchMatchSet}
-                    activeSearchMessageIndex={threadSearchActiveMessageIndex}
-                    onAttachResearchContext={handleAttachResearchContext}
-                    onPrepareResearchFollowUp={handlePrepareResearchFollowUp}
-                    returnedResearchRunId={pendingReturnedResearchRunId}
-                    onDismissReturnedResearchRun={() => {
-                      if (!pendingReturnedResearchRunId) {
-                        return;
-                      }
-                      setDismissedReturnedResearchRunId(
-                        pendingReturnedResearchRunId,
-                      );
-                      setPendingReturnedResearchRunId(null);
-                    }}
-                  />
-                </ChatErrorBoundary>
+            {/* The message log is inside PlaygroundChat (AX-11); the announcer says when a reply finished. */}
+            <ChatReplyAnnouncerProvider>
+              <div
+                ref={containerRef}
+                data-testid={
+                  stickyChatInput ? "playground-chat-transcript" : undefined
+                }
+                className={`custom-scrollbar flex-1 min-h-[20%] w-full overflow-x-hidden overflow-y-auto px-2 sm:px-4 [@media(max-height:500px)]:min-h-[min(42dvh,45%)] ${
+                  exitFocusPillVisible ? "pt-14 scroll-pt-14" : ""
+                }`}
+              >
+                <div className={`mx-auto w-full ${chatContentWidthClassName} pb-6`}>
+                  <ChatErrorBoundary>
+                    <HistorySelectionReview selection={historySelection} hideRecovery={hideKeptHistoryTurn} getRetryContext={getRecoveryRetryContext} onRetryRecovery={retryRecoveredHistoryTurn} getSavedQuestionReview={!compareActive ? getSavedQuestionReview : undefined} onRetrySavedQuestion={!compareActive ? retrySavedQuestion : undefined} onBind={() => void historySelection.bindUnavailableConversation()} />
+                    <PlaygroundChat
+                      messageView={messageView}
+                      scrollParentRef={containerRef}
+                      navigationRef={chatTimelineRef}
+                      showStarterDeck={showStarterDeck}
+                      searchQuery={threadSearchHighlightQuery(threadSearchOpen, threadSearchQuery)}
+                      matchedMessageIndices={threadSearchMatchSet}
+                      activeSearchMessageIndex={threadSearchActiveMessageIndex}
+                      onAttachResearchContext={handleAttachResearchContext}
+                      onPrepareResearchFollowUp={handlePrepareResearchFollowUp}
+                      returnedResearchRunId={pendingReturnedResearchRunId}
+                      compactionBoundary={activeCompactionBoundary}
+                      onClearCompactionBoundary={() => {
+                        setLocalCompactionBoundary(null);
+                        void updateOrdinarySettings({ compactionBoundary: null }).catch(
+                          () => undefined
+                        );
+                      }}
+                      onDismissReturnedResearchRun={() => {
+                        if (!pendingReturnedResearchRunId) {
+                          return;
+                        }
+                        setDismissedReturnedResearchRunId(
+                          pendingReturnedResearchRunId,
+                        );
+                        setPendingReturnedResearchRunId(null);
+                      }}
+                    />
+                  </ChatErrorBoundary>
+                </div>
               </div>
-            </div>
+              <TranscriptSelectionPill
+                containerRef={containerRef}
+                disabled={focusModeActive}
+                onSaveToNote={handleSaveSelectionToNote}
+                onAskSideChat={handleAskSideChat}
+                onAnnotate={(payload) => {
+                  setAnnotationSeed(payload);
+                  setAnnotationsDrawerOpen(true);
+                }}
+              />
+            </ChatReplyAnnouncerProvider>
             <div
               ref={composerDockRef}
               data-testid={
@@ -4137,7 +4782,7 @@ const PlaygroundContent = () => {
                   ? "playground-chat-composer-dock"
                   : "playground-chat-composer-region"
               }
-              className={`relative flex max-h-[60%] min-h-0 w-full shrink flex-col ${
+              className={`relative flex max-h-[60%] min-h-0 w-full shrink flex-col [@media(max-height:500px)]:min-h-[4.5rem] ${
                 stickyChatInput
                   ? "sticky bottom-0 z-20 border-t border-border bg-surface/95 backdrop-blur"
                   : ""
@@ -4151,11 +4796,15 @@ const PlaygroundContent = () => {
                   className="absolute -top-12 right-4"
                 />
               )}
-              <div className="min-h-0 overflow-y-auto overscroll-contain">
+              <div
+                ref={composerDockScrollRef}
+                className="min-h-0 overflow-y-auto overscroll-contain"
+              >
                 <PlaygroundForm
                   connectionSetupInTimeline={showStarterDeck && !characterWorkflowActive}
                   onCharacterRouteApplyReady={onCharacterRouteApplyReady}
                   droppedFiles={droppedFiles}
+                  onDroppedFilesProcessed={onDropComplete}
                   stickyDockEnabled={stickyChatInput}
                   mobileCockpitModeActive={mobileCockpitComposerConstrained}
                   forceWideMode={cockpitRailCollapsedWideContent}
@@ -4192,93 +4841,113 @@ const PlaygroundContent = () => {
             </div>
           </div>
         </PlaygroundCockpitShell>
-        {!focusModeActive && shouldShowArtifactsEdgeExpand && (
-          <button
-            ref={artifactsEdgeExpandRef}
-            type="button"
-            data-testid="playground-artifacts-edge-expand"
-            aria-label={
-              t(
-                "playground:regions.expandArtifactsRail",
-                "Expand artifacts rail",
-              ) as string
+        {!focusModeActive && (
+          <PlaygroundWorkbenchSlot
+            activeTab={normalizedWorkbenchTab}
+            onTabChange={handleWorkbenchTabChange}
+            widthMode={workbenchWidth === "wide" ? "wide" : "standard"}
+            onWidthModeChange={(nextWidth) => void setWorkbenchWidth(nextWidth)}
+            isDesktopViewport={isDesktopViewport}
+            hasCanvas={Boolean(activeArtifact) || artifactHistoryCount > 0}
+            hasSideChat={hasActiveSideChat}
+            hasAgentWorkbench={hasAgentWorkbench}
+            changesCount={agentChangesCount}
+            runningTerminalCount={agentRunningTerminalCount}
+            runningFleetCount={agentRunningFleetCount}
+            inspectAttentionDot={
+              serverReadinessState === "blocked" ||
+              serverReadinessState === "degraded" ||
+              activeChatModelUsabilityBlocks
             }
-            title={
-              t(
-                "playground:regions.expandArtifactsRail",
-                "Expand artifacts rail",
-              ) as string
-            }
-            onClick={openArtifactsFromEdge}
-            className="absolute right-0 top-1/2 z-40 inline-flex h-32 w-10 -translate-y-1/2 flex-col items-center justify-center gap-2 rounded-l-lg border border-r-0 border-border bg-surface/95 text-text-muted shadow-lg backdrop-blur transition hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
-          >
-            <PanelRightOpen className="h-4 w-4" aria-hidden="true" />
-            <span
-              aria-hidden="true"
-              className="text-[10px] font-semibold uppercase tracking-[0.16em] [writing-mode:vertical-rl]"
-            >
-              Artifacts
-            </span>
-          </button>
-        )}
-        {!focusModeActive && artifactsOpen && (
-          <>
-            <div className="hidden h-full w-[36%] min-w-[280px] max-w-[520px] shrink-0 lg:flex">
-              {renderArtifactsPanel()}
-            </div>
-            <div className="lg:hidden">
-              <button
-                type="button"
-                aria-label={
-                  t(
-                    "playground:regions.closeArtifactsDrawer",
-                    "Close artifacts drawer",
-                  ) as string
+            canvasUnreadCount={artifactUnreadCount}
+            onReturnFocus={handleWorkbenchReturnFocus}
+            inspectContent={
+              <PlaygroundConversationInspector
+                contextContent={cockpitLeftRail}
+                personalContextContent={
+                  <div className="space-y-3">
+                    {hasAgentWorkbench ? (
+                      <ConnectedWorkspaceBindingBar
+                        sessionKey={serverChatId || stableHistoryId || "chat-session"}
+                      />
+                    ) : null}
+                    <PlaygroundInspectorContextAddons
+                      active={normalizedWorkbenchTab === "inspect"}
+                      onApplyStagedMediaIds={(mediaIds) => {
+                        if (mediaIds.length > 0) {
+                          setRagMediaIds(
+                            Array.from(new Set([...(ragMediaIds || []), ...mediaIds]))
+                          );
+                        }
+                      }}
+                    />
+                  </div>
                 }
-                title={
-                  t(
-                    "playground:regions.closeArtifactsDrawer",
-                    "Close artifacts drawer",
-                  ) as string
+                runtimeContent={cockpitRightRail}
+                messages={messages as any}
+                selectedModel={selectedModel}
+                selectedProvider={apiProvider}
+                contextCapacity={inspectorContextCapacity}
+                canPromoteTemporaryChat={
+                  Boolean(temporaryChat) &&
+                  !serverChatId &&
+                  messages.length > 0
                 }
-                onClick={closeArtifactsWithFocusReturn}
-                className="fixed inset-0 z-40 bg-black/40"
+                onPromoteTemporaryChat={() => {
+                  window.dispatchEvent(
+                    new CustomEvent("tldw:save-temporary-chat"),
+                  );
+                }}
+                canCompactConversation={messages.length >= 2}
+                onOpenCompactionPreview={() => setCompactionModalOpen(true)}
               />
-              <div
-                data-testid="playground-mobile-artifacts-sheet"
-                role="dialog"
-                aria-modal="true"
-                aria-label={t(
-                  "playground:regions.artifacts",
-                  "Artifacts panel",
-                )}
-                className="fixed inset-y-0 right-0 z-50 flex w-full max-w-[520px] flex-col border-l border-border bg-surface"
-              >
-                <div className="flex items-center justify-between border-b border-border px-3 py-2 text-xs text-text">
-                  <span
-                    data-testid="playground-mobile-artifacts-title"
-                    className="font-semibold"
-                  >
-                    {t("playground:regions.artifacts", "Artifacts panel")}
-                  </span>
-                  <button
-                    type="button"
-                    data-testid="playground-mobile-artifacts-return"
-                    onClick={closeArtifactsWithFocusReturn}
-                    className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] font-medium text-text hover:bg-surface"
-                  >
-                    {t(
-                      "playground:regions.returnToTimeline",
-                      "Back to timeline",
-                    )}
-                  </button>
-                </div>
-                <div className="min-h-0 flex-1">{renderArtifactsPanel()}</div>
-              </div>
-            </div>
-          </>
+            }
+            canvasContent={renderArtifactsPanel()}
+            sideChatContent={
+              <PlaygroundSelectionSideChat
+                seed={sideChatSeed}
+                selectedModel={selectedModel}
+                onSaveTurnToNote={handleSaveSelectionToNote}
+                onDiscard={handleDiscardSideChat}
+              />
+            }
+            changesContent={<ConnectedChangesPanel />}
+            terminalContent={<ConnectedTerminalPanel />}
+            fleetContent={<ConnectedFleetPanel />}
+          />
         )}
       </div>
+      <PlaygroundReviewAnnotationsContainer
+        open={annotationsDrawerOpen}
+        seed={annotationSeed}
+        conversationKey={serverChatId || stableHistoryId || "active"}
+        messages={messages}
+        onClose={() => setAnnotationsDrawerOpen(false)}
+      />
+      <ConnectedSyncConflictDrawer />
+      <CompactionPreviewModal
+        open={compactionModalOpen}
+        messages={messages as any}
+        availableModels={selectedModel ? [selectedModel] : []}
+        defaultAuxiliaryModel={ordinarySettings?.auxiliaryCompactionModel ?? null}
+        initialSummary={activeCompactionBoundary?.summaryText}
+        onClose={() => setCompactionModalOpen(false)}
+        onApply={(payload) => {
+          const nextBoundary: ChatCompactionBoundary = {
+            boundaryMessageId: payload.boundaryMessageId,
+            archivedCount: payload.archivedCount,
+            summaryText: payload.summaryText,
+            auxiliaryModel: payload.auxiliaryModel,
+            createdAt: payload.createdAt,
+          };
+          setLocalCompactionBoundary(nextBoundary);
+          void updateOrdinarySettings({
+            compactionBoundary: nextBoundary,
+            auxiliaryCompactionModel: payload.auxiliaryModel,
+          }).catch(() => undefined);
+          setCompactionModalOpen(false);
+        }}
+      />
     </div>
   );
 };

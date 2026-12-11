@@ -54,14 +54,38 @@ const PUBLIC_PROVIDER_ERROR_MESSAGES = {
   credential_scope_revoked:
     'The selected provider credential scope is no longer available.',
   provider_disabled: 'The selected provider is disabled by administrator policy.',
-  model_not_allowed: 'The selected model is not allowed for this provider.',
+  model_not_allowed:
+    "The selected model is not offered on the server's key for this provider. Your own provider key may serve it.",
+  model_denied: 'The selected model is disabled by administrator policy.',
   provider_configuration_invalid:
     'The selected provider configuration is invalid.',
   provider_unavailable: 'The selected provider is currently unavailable.',
+  provider_rate_limited: 'The selected provider reached a rate limit or quota.',
+} as const;
+
+const PUBLIC_AUTH_REFUSAL_MESSAGES = {
+  new_sign_in_protected:
+    'A new sign-in alert can only be dismissed from a browser that was signed in before it, or after 24 hours.',
+  interactive_session_required:
+    'This action needs a browser sign-in. API keys, virtual keys and service tokens cannot end sessions.',
 } as const;
 
 type PublicProviderErrorCode = keyof typeof PUBLIC_PROVIDER_ERROR_MESSAGES;
-type PublicErrorCode = PublicProviderErrorCode | VNGenerationRejectionCode;
+type PublicAuthRefusalCode = keyof typeof PUBLIC_AUTH_REFUSAL_MESSAGES;
+type PublicErrorCode =
+  | PublicProviderErrorCode
+  | PublicAuthRefusalCode
+  | VNGenerationRejectionCode;
+
+function asPublicAuthRefusalCode(value: unknown): PublicAuthRefusalCode | undefined {
+  if (
+    typeof value === 'string' &&
+    Object.prototype.hasOwnProperty.call(PUBLIC_AUTH_REFUSAL_MESSAGES, value)
+  ) {
+    return value as PublicAuthRefusalCode;
+  }
+  return undefined;
+}
 
 function asPublicProviderErrorCode(value: unknown): PublicProviderErrorCode | undefined {
   if (
@@ -85,6 +109,9 @@ function normalizeApiErrorBody(errorBody: ApiErrorResponse, statusCode: number, 
         errorCode,
       };
     }
+    const refusal = statusCode === 403
+      ? asPublicAuthRefusalCode(errorBody.detail.code) : undefined;
+    if (refusal) return { detail: PUBLIC_AUTH_REFUSAL_MESSAGES[refusal], errorCode: refusal };
     const rejection = statusCode === 409 && vnGenerationRequest
       ? asVNGenerationRejectionCode(errorBody.detail.code) : undefined;
     if (rejection) return { detail: VN_GENERATION_REJECTION_MESSAGES[rejection], errorCode: rejection };
@@ -296,7 +323,7 @@ function resolveCredentials(config: ApiRequestConfig): RequestCredentials {
   return withCredentials ? 'include' : 'omit';
 }
 
-async function parseResponseBody<T>(response: Response, responseType?: ApiRequestConfig['responseType']): Promise<T> {
+async function parseResponseBody<T>(response: Response, { responseType, signal }: ApiRequestConfig): Promise<T> {
   if (response.status === 204 || response.status === 205) {
     return undefined as T;
   }
@@ -306,7 +333,12 @@ async function parseResponseBody<T>(response: Response, responseType?: ApiReques
   }
 
   if (responseType === 'blob') {
-    return response.blob() as Promise<T>;
+    // The raw transport releases its abort listener at the headers. Keep the
+    // preview's signal attached while the browser reads the image bytes.
+    const download = signal && response.body
+      ? new Response(response.body.pipeThrough(new TransformStream(), { signal }), { headers: response.headers })
+      : response;
+    return download.blob() as Promise<T>;
   }
 
   const text = await response.text();
@@ -406,7 +438,7 @@ function recordSuccess<T>(response: ApiResponse<T>): void {
       timestamp: new Date().toISOString(),
       requestHeaders: response.config.headers,
       requestBody: response.config.data,
-      responseBody: response.data,
+      responseBody: response.data instanceof Blob ? { size: response.data.size, type: response.data.type } : response.data,
     });
   } catch {
     // Silently ignore history logging errors to not disrupt API responses
@@ -685,8 +717,9 @@ async function request<T = unknown>(
 
   let responseBody: T;
   try {
-    responseBody = await parseResponseBody<T>(response, config.responseType);
+    responseBody = await parseResponseBody<T>(response, config);
   } catch (error) {
+    if (config.responseType === 'blob' && config.signal?.aborted) throw createRequestCancellationError();
     if (error instanceof ApiError) {
       recordFailure(requestConfig, {
         status: response.status,
@@ -770,11 +803,7 @@ export function buildAuthHeaders(method: string = 'GET', contentType?: string): 
     const methodUp = method.toUpperCase();
     const needsCsrf = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(methodUp) && !xApiKey;
     if (needsCsrf) {
-      const cookie = (name: string): string | null => {
-        const match = document.cookie.match(new RegExp('(?:^|; )' + name.replace(/([.$?*|{}()[\]\\/+^])/g, '\\$1') + '=([^;]*)'));
-        return match ? decodeURIComponent(match[1]) : null;
-      };
-      const csrf = cookie('csrf_token');
+      const csrf = getCookie('csrf_token');
       if (csrf) headers['X-CSRF-Token'] = csrf;
     }
   }

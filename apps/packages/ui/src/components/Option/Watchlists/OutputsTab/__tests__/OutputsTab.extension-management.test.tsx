@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import React from "react"
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { fireEvent, screen, waitFor, within } from "@testing-library/react"
+import { render } from "../../shared/__tests__/render-with-watchlists-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { OutputsTab } from "../OutputsTab"
 
@@ -131,6 +132,7 @@ vi.mock("@/services/watchlists", () => ({
   downloadWatchlistOutput: (...args: unknown[]) => mocks.downloadWatchlistOutputMock(...args),
   downloadWatchlistOutputBinary: (...args: unknown[]) => mocks.downloadWatchlistOutputBinaryMock(...args),
   fetchWatchlistJobs: (...args: unknown[]) => mocks.fetchWatchlistJobsMock(...args),
+  fetchWatchlists: async () => ({ items: [watchlist], total: 1 }),
   fetchWatchlistOutputs: (...args: unknown[]) => mocks.fetchWatchlistOutputsMock(...args),
   fetchWatchlistTemplates: (...args: unknown[]) => mocks.fetchWatchlistTemplatesMock(...args),
   recordWatchlistsOnboardingTelemetry: vi.fn(() => Promise.resolve())
@@ -182,30 +184,24 @@ const buildOutput = (overrides: Record<string, unknown> = {}) => ({
   ...overrides
 })
 
+const watchlist = {
+  id: 42,
+  name: "Healthcare ransomware",
+  domain: "cti_osint",
+  status: "active",
+  priority: "critical",
+  tags: [],
+  created_at: "2026-05-15T00:00:00Z"
+}
+
 const baseState = (overrides: Record<string, unknown> = {}) => ({
-  watchlists: [
-    {
-      id: 42,
-      name: "Healthcare ransomware",
-      domain: "cti_osint",
-      status: "active",
-      priority: "critical",
-      tags: [],
-      created_at: "2026-05-15T00:00:00Z"
-    }
-  ],
   selectedWatchlistId: 42,
-  outputs: [buildOutput()],
-  outputsLoading: false,
-  outputsTotal: 1,
   outputsPage: 1,
   outputsPageSize: 20,
   outputsJobFilter: null,
   outputsRunFilter: null,
   outputPreviewOpen: false,
   selectedOutputId: null,
-  setOutputs: vi.fn(),
-  setOutputsLoading: vi.fn(),
   setOutputsPage: vi.fn(),
   setOutputsPageSize: vi.fn(),
   setOutputsJobFilter: vi.fn(),
@@ -246,8 +242,8 @@ describe("OutputsTab constrained management", () => {
     expect(screen.getByRole("button", { name: "Show advanced filters" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Refresh" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Create report" })).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Show failed only" })).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Open failed runs" })).toBeInTheDocument()
+    expect(await screen.findByRole("button", { name: "Show issues" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Open Activity" })).toBeInTheDocument()
 
     const card = screen.getByTestId("watchlists-output-card-18")
     expect(within(card).getByText("CTI Evidence Report")).toBeInTheDocument()
@@ -280,5 +276,32 @@ describe("OutputsTab constrained management", () => {
       expect(screen.getByRole("table", { name: "Reports table" })).toBeInTheDocument()
     })
     expect(screen.queryByTestId("watchlists-outputs-constrained-list")).not.toBeInTheDocument()
+  })
+
+  it("renders pagination controls and 44px touch targets in constrained mobile view", async () => {
+    setViewport(420)
+    const setOutputsPage = vi.fn()
+    mocks.storeStateRef.current = baseState({
+      outputsPage: 1,
+      outputsPageSize: 10,
+      setOutputsPage
+    })
+    mocks.fetchWatchlistOutputsMock.mockResolvedValue({
+      items: [buildOutput()],
+      total: 25,
+      has_more: true
+    })
+
+    render(<OutputsTab />)
+
+    const pagination = await screen.findByTestId("watchlists-outputs-constrained-pagination")
+    expect(pagination).toHaveTextContent("Page 1 of 3")
+    fireEvent.click(within(pagination).getByRole("button", { name: "Next" }))
+    expect(setOutputsPage).toHaveBeenCalledWith(2)
+
+    const card = screen.getByTestId("watchlists-output-card-18")
+    expect(within(card).getByRole("button", { name: "Preview" })).toHaveClass("min-h-11", "min-w-11")
+    expect(within(card).getByRole("button", { name: "Download" })).toHaveClass("min-h-11", "min-w-11")
+    expect(within(card).getByRole("button", { name: "Regenerate" })).toHaveClass("min-h-11", "min-w-11")
   })
 })

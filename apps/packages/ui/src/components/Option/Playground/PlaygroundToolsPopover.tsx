@@ -1,17 +1,14 @@
-import { Button as TldwButton } from "@/components/Common/Button"
-import type { KnowledgeTab } from "@/components/Knowledge"
+import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-toolbar-tokens"
 import { Popover, Radio, Switch, Tooltip } from "antd"
 import {
   ArrowRight,
-  ChevronDown,
+  ArrowUpRight,
   ChevronRight,
   EraserIcon,
   FileText,
   GitBranch,
-  Globe,
   Headphones,
   ImageIcon,
-  Settings2,
   SlidersHorizontal,
   WandSparkles
 } from "lucide-react"
@@ -28,18 +25,13 @@ export interface PlaygroundToolsPopoverProps {
   onToolsPopoverChange: (open: boolean) => void
   isProMode: boolean
 
-  // Attachments
+  // Images
   onOpenImageGenerate: () => void
-  onOpenKnowledgePanel: (tab: KnowledgeTab) => void
-
-  // OCR
   useOCR: boolean
   onUseOCRChange: (value: boolean) => void
 
-  // Web search
+  // Web search settings (its on/off toggle lives in the Tools tray, CC-08)
   hasWebSearch: boolean
-  webSearch: boolean
-  onWebSearchChange: (checked: boolean) => void
   simpleInternetSearch: boolean
   onSimpleInternetSearchChange: (checked: boolean) => void
   defaultInternetSearchOn: boolean
@@ -88,12 +80,9 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
       onToolsPopoverChange,
       isProMode,
       onOpenImageGenerate,
-      onOpenKnowledgePanel,
       useOCR,
       onUseOCRChange,
       hasWebSearch,
-      webSearch,
-      onWebSearchChange,
       simpleInternetSearch,
       onSimpleInternetSearchChange,
       defaultInternetSearchOn,
@@ -138,10 +127,10 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
 
     const content = (
       <div onKeyDown={handleEscape} className="flex w-72 flex-col gap-2 p-1">
-        {/* ATTACHMENTS Section */}
+        {/* IMAGES Section. Search & Context has its own homes (CC-08). */}
         <div className="flex flex-col gap-2">
           <span className="text-[10px] font-semibold uppercase text-text-muted tracking-wider px-2">
-            {t("playground:tools.attachments", "Attachments")}
+            {t("playground:tools.images", "Images")}
           </span>
           <button
             type="button"
@@ -155,31 +144,19 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
             </span>
             <WandSparkles className="h-4 w-4" />
           </button>
-          <button
-            type="button"
-            onClick={() => onOpenKnowledgePanel("context")}
-            className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-sm text-text transition hover:bg-surface2">
-            <span>
-              {t(
-                "playground:attachments.manageContext",
-                "Manage in Knowledge Panel"
-              )}
+          <div className="flex items-center justify-between gap-2 px-2">
+            <span className="flex items-center gap-1.5 text-sm text-text">
+              <span>{t("playground:tools.useOCR", "Use OCR")}</span>
+              <span className="rounded bg-surface2 px-1.5 py-0.5 text-[10px] font-medium text-text-muted">
+                {t("playground:tools.scopeThisChat", "This chat")}
+              </span>
             </span>
-            <Settings2 className="h-4 w-4" />
-          </button>
-        </div>
-
-        <div className="border-t border-border my-1" />
-
-        <div className="flex items-center justify-between px-2">
-          <span className="text-sm text-text">
-            {t("playground:tools.useOCR", "Use OCR")}
-          </span>
-          <Switch
-            size="small"
-            checked={useOCR}
-            onChange={(value) => onUseOCRChange(value)}
-          />
+            <Switch
+              size="small"
+              checked={useOCR}
+              onChange={(value) => onUseOCRChange(value)}
+            />
+          </div>
         </div>
 
         <div className="border-t border-border my-1" />
@@ -187,27 +164,21 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
         {/* WEB SEARCH Section */}
         <div className="flex flex-col gap-2">
           <span className="px-2 text-[10px] font-semibold uppercase tracking-wider text-text-muted">
-            {t("playground:tools.webSearch", "Web Search")}
+            {t("playground:tools.webSearch", "Web search")}
           </span>
           {hasWebSearch ? (
             <>
               <div className="flex items-center justify-between gap-2 px-2">
-                <span className="flex items-center gap-2 text-sm text-text">
-                  <Globe className="h-4 w-4 text-text-subtle" />
-                  {t("playground:tools.webSearchEnabled", "Enable web search")}
-                </span>
-                <Switch
-                  size="small"
-                  checked={webSearch}
-                  onChange={(checked) => onWebSearchChange(checked)}
-                />
-              </div>
-              <div className="flex items-center justify-between gap-2 px-2">
-                <span className="text-sm text-text">
-                  {t(
-                    "playground:tools.webSearchSimpleMode",
-                    "Simple search mode"
-                  )}
+                <span className="flex min-w-0 items-center gap-1.5 text-sm text-text">
+                  <span className="truncate">
+                    {t(
+                      "playground:tools.webSearchSimpleMode",
+                      "Simple search mode"
+                    )}
+                  </span>
+                  <span className="shrink-0 rounded bg-surface2 px-1.5 py-0.5 text-[10px] font-medium text-text-muted">
+                    {t("playground:tools.scopeGlobal", "Global")}
+                  </span>
                 </span>
                 <Switch
                   size="small"
@@ -216,11 +187,16 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
                 />
               </div>
               <div className="flex items-center justify-between gap-2 px-2">
-                <span className="text-sm text-text">
-                  {t(
-                    "playground:tools.webSearchDefaultOn",
-                    "Default on for new chats"
-                  )}
+                <span className="flex min-w-0 items-center gap-1.5 text-sm text-text">
+                  <span className="truncate">
+                    {t(
+                      "playground:tools.webSearchDefaultOn",
+                      "Default on for new chats"
+                    )}
+                  </span>
+                  <span className="shrink-0 rounded bg-surface2 px-1.5 py-0.5 text-[10px] font-medium text-text-muted">
+                    {t("playground:tools.scopeNewChats", "New chats")}
+                  </span>
                 </span>
                 <Switch
                   size="small"
@@ -261,6 +237,7 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
         {/* ADVANCED Section (collapsible) */}
         <button
           type="button"
+          aria-expanded={advancedToolsExpanded}
           onClick={() => onAdvancedToolsExpandedChange(!advancedToolsExpanded)}
           className="flex items-center justify-between px-2 py-1 text-[10px] font-semibold uppercase text-text-muted tracking-wider hover:text-text transition">
           <span>{t("playground:tools.advanced", "Advanced")}</span>
@@ -410,13 +387,15 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
           to="/model-playground"
           title={
             t(
-              "playground:actions.workspacePlayground",
-              "Compare models"
+              "playground:actions.openModelPlayground",
+              "Open Model Playground"
             ) as string
           }
           className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-sm text-text transition hover:bg-surface2">
-          <span>{t("playground:actions.compareModels", "Compare models")}</span>
-          <GitBranch className="h-4 w-4" />
+          <span>
+            {t("playground:actions.openModelPlayground", "Open Model Playground")} ↗
+          </span>
+          <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
         </Link>
         <button
           type="button"
@@ -440,27 +419,22 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
         classNames={{ root: "playground-more-tools" }}
         open={toolsPopoverOpen}
         onOpenChange={onToolsPopoverChange}>
-        <TldwButton
+        {/* Toolbar size tokens: 32px desktop, 44px touch (decision [3]). */}
+        <button
           ref={triggerRef}
+          type="button"
           onKeyDown={toolsPopoverOpen ? handleEscape : undefined}
-          variant="outline"
-          size="sm"
-          shape={isProMode ? "rounded" : "pill"}
-          iconOnly={!isProMode}
-          ariaLabel={t("playground:composer.moreTools", "More tools") as string}
+          aria-haspopup="dialog"
+          aria-expanded={toolsPopoverOpen}
+          aria-label={t("playground:composer.moreTools", "More tools") as string}
           title={t("playground:composer.moreTools", "More tools") as string}
-          data-testid="tools-button">
-          {isProMode ? (
-            <span>{t("playground:composer.toolsButton", "+Tools")}</span>
-          ) : (
-            <>
-              <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
-              <span className="sr-only">
-                {t("playground:composer.moreTools", "More tools")}
-              </span>
-            </>
-          )}
-        </TldwButton>
+          data-testid="tools-button"
+          className={`${COMPOSER_TOOLBAR_TOKENS.iconButton} border border-border bg-transparent text-text transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}>
+          <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+          <span className="sr-only">
+            {t("playground:composer.moreTools", "More tools")}
+          </span>
+        </button>
       </Popover>
     )
   })

@@ -6,18 +6,15 @@ import pytest
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-from tldw_Server_API.app.main import app
-from tldw_Server_API.app.core import config_llm_providers
 from tldw_Server_API.app.core.Chat.chat_metrics import ChatMetricsCollector
 from tldw_Server_API.app.core.Chat.prompt_template_manager import DEFAULT_RAW_PASSTHROUGH_TEMPLATE
-from tldw_Server_API.tests.helpers.provider_keys import api_keys_source
-
+from tldw_Server_API.app.core.Provider_Credentials import provider_credential_runtime
+from tldw_Server_API.app.main import app
 
 pytestmark = pytest.mark.integration
 
 
-@patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test_key"}))
-@patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call")
+@patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call')
 @patch("tldw_Server_API.app.api.v1.endpoints.chat.load_template")
 def test_chat_endpoint_records_run_first_rollout_labels(
     mock_load_template,
@@ -30,6 +27,11 @@ def test_chat_endpoint_records_run_first_rollout_labels(
 ) -> None:
     from tldw_Server_API.app.core.Chat import chat_service
 
+    monkeypatch.setattr(
+        provider_credential_runtime,
+        "load_server_config_snapshot",
+        lambda: {"openai_api": {"api_key": "sk-test-key"}},
+    )
     mock_load_template.return_value = DEFAULT_RAW_PASSTHROUGH_TEMPLATE
     mock_chat_api_call.return_value = {
         "id": "chatcmpl-run-first",

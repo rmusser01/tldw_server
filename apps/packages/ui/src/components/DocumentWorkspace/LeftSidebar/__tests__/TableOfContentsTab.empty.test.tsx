@@ -7,6 +7,7 @@ const state = vi.hoisted(() => ({
   activeDocumentId: 1,
   activeDocumentType: "pdf",
   currentPage: 1,
+  epubTocByDocument: {},
   setCurrentPage: vi.fn()
 }))
 const outline = vi.hoisted(() => ({

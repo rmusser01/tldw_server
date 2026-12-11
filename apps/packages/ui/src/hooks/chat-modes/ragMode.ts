@@ -8,6 +8,7 @@ import {
   type Knowledge
 } from "~/store/option"
 import { generateHistory } from "@/utils/generate-history"
+import { parseProviderQualifiedModelSelection } from "@/utils/resolve-api-provider"
 import { pageAssistModel } from "@/models"
 import { humanMessageFormatter } from "@/utils/human-message"
 import { removeReasoning } from "@/libs/reasoning"
@@ -279,8 +280,12 @@ type PreparedRagRetrieval = {
 
 const selectedSourceRetrievalCache = new WeakMap<object, PreparedRagRetrieval>()
 
-const hasSelectedMediaSources = (ctx: Pick<RagModeParams, "ragMediaIds">) =>
-  Array.isArray(ctx.ragMediaIds) && ctx.ragMediaIds.length > 0
+const selectedMediaIds = (ctx: ChatModeContext<RagModeParams>) =>
+  ctx.historyTurn?.owner.kind === "native" && ctx.historyTurn.owner.documentTarget
+    ? [ctx.historyTurn.owner.documentTarget.mediaId]
+    : ctx.ragMediaIds
+
+const hasSelectedMediaSources = (ctx: ChatModeContext<RagModeParams>) => Boolean(selectedMediaIds(ctx)?.length)
 
 const getRagDocuments = (ragRes: RagResponse | null | undefined) => {
   const docs = ragRes?.results || ragRes?.documents || ragRes?.docs || []
@@ -444,7 +449,7 @@ const buildRagOptions = async (
     ragOptions.sources = ctx.ragSources
   }
   if (hasSelectedMediaSources(ctx)) {
-    ragOptions.include_media_ids = ctx.ragMediaIds
+    ragOptions.include_media_ids = selectedMediaIds(ctx)
     ragOptions.sources = ["media_db"]
     // Explicit source selection is already the user's disambiguation context.
     // Backend intent routing can otherwise bypass retrieval and produce an
@@ -474,25 +479,56 @@ const prepareRagRetrieval = async (
   ctx.assertPreparationCurrent?.()
   const docs = getRagDocuments(ragRes)
   const context = formatDocs(
-    docs.map((doc) => ({
-      pageContent: doc.content || doc.text || doc.chunk || "",
-      metadata: doc.metadata || {}
-    }))
+    docs.map((doc) => {
+      const rawDoc = doc as unknown as Record<string, unknown>
+      const mergedMeta: Record<string, unknown> = {
+        ...(doc.metadata || {}),
+        ...(rawDoc.id != null ? { source_id: (doc.metadata as Record<string, unknown>)?.source_id ?? rawDoc.id } : {}),
+        ...(rawDoc.source_id != null ? { source_id: rawDoc.source_id } : {}),
+        ...(rawDoc.chunk_id != null ? { chunk_id: rawDoc.chunk_id } : {}),
+        ...(rawDoc.revision_id != null ? { revision_id: rawDoc.revision_id } : {}),
+        ...(rawDoc.content_hash != null ? { content_hash: rawDoc.content_hash } : {})
+      }
+      return {
+        pageContent: doc.content || doc.text || doc.chunk || "",
+        metadata: mergedMeta
+      }
+    })
   )
-  const source = docs.map((doc, index) => ({
-    name:
-      getMetadataString(doc.metadata, "title") ||
-      getMetadataString(doc.metadata, "source") ||
-      "untitled",
-    type:
-      getMetadataString(doc.metadata, "type") ||
-      getMetadataString(doc.metadata, "media_type") ||
-      "unknown",
-    mode: "rag" as const,
-    url: getMetadataString(doc.metadata, "url"),
-    pageContent: doc.content || doc.text || doc.chunk || "",
-    metadata: { ...doc.metadata, citation_index: index + 1 }
-  }))
+  const source = docs.map((doc, index) => {
+    const rawDoc = doc as unknown as Record<string, unknown>
+    const docMeta: Record<string, unknown> = {
+      ...(doc.metadata || {}),
+      citation_index: index + 1,
+      ...(rawDoc.id != null ? { id: rawDoc.id } : {}),
+      ...(rawDoc.source_id != null ? { source_id: rawDoc.source_id } : {}),
+      ...(rawDoc.chunk_id != null ? { chunk_id: rawDoc.chunk_id } : {}),
+      ...(rawDoc.revision_id != null ? { revision_id: rawDoc.revision_id } : {}),
+      ...(rawDoc.content_hash != null ? { content_hash: rawDoc.content_hash } : {}),
+      ...(typeof rawDoc.score === "number" ? { score: rawDoc.score } : {})
+    }
+    return {
+      ...(rawDoc.id != null ? { id: String(rawDoc.id) } : {}),
+      ...(rawDoc.source_id != null ? { source_id: String(rawDoc.source_id) } : {}),
+      ...(rawDoc.chunk_id != null ? { chunk_id: String(rawDoc.chunk_id) } : {}),
+      ...(rawDoc.revision_id != null ? { revision_id: String(rawDoc.revision_id) } : {}),
+      ...(rawDoc.content_hash != null ? { content_hash: String(rawDoc.content_hash) } : {}),
+      ...(typeof rawDoc.score === "number" ? { score: rawDoc.score } : {}),
+      name:
+        getMetadataString(doc.metadata, "title") ||
+        getMetadataString(doc.metadata, "source") ||
+        "untitled",
+      type:
+        getMetadataString(doc.metadata, "type") ||
+        getMetadataString(doc.metadata, "media_type") ||
+        getMetadataString(doc.metadata, "source_type") ||
+        "unknown",
+      mode: "rag" as const,
+      url: getMetadataString(doc.metadata, "url"),
+      pageContent: doc.content || doc.text || doc.chunk || "",
+      metadata: docMeta
+    }
+  })
   return {
     query,
     context,
@@ -585,6 +621,7 @@ const ragModeDefinition: ChatModeDefinition<RagModeParams> = {
 
     let context = ""
     let source: RagSourceEntry[] = []
+    let rawRagResponse: Record<string, unknown> | null = null
     try {
       const cachedRetrieval = selectedSourceRetrievalCache.get(ctx)
       if (cachedRetrieval) {
@@ -595,6 +632,10 @@ const ragModeDefinition: ChatModeDefinition<RagModeParams> = {
       ctx.assertPreparationCurrent?.()
       context = retrieval.context
       source = retrieval.source
+      rawRagResponse =
+        retrieval.rawResponse && typeof retrieval.rawResponse === "object"
+          ? (retrieval.rawResponse as unknown as Record<string, unknown>)
+          : null
       if (hasSelectedMediaSources(ctx) && source.length === 0) {
         throw new Error(buildSelectedSourceNoEvidenceText())
       }
@@ -607,6 +648,7 @@ const ragModeDefinition: ChatModeDefinition<RagModeParams> = {
       console.error("tldw ragSearch failed, continuing without context", e)
       context = ""
       source = []
+      rawRagResponse = null
     }
 
     const renderedSystemPrompt = renderServicePromptPart(
@@ -632,9 +674,14 @@ const ragModeDefinition: ChatModeDefinition<RagModeParams> = {
     })
     ctx.assertPreparationCurrent?.()
 
+    const parsedTarget = parseProviderQualifiedModelSelection(ctx.selectedModel)
     let applicationChatHistory = generateHistory(
       ctx.historyForModel ?? ctx.history,
-      ctx.selectedModel
+      ctx.selectedModel,
+      {
+        targetProvider: parsedTarget.provider,
+        targetModel: parsedTarget.modelId || ctx.selectedModel
+      }
     )
 
     const templatesActive = false
@@ -648,7 +695,8 @@ const ragModeDefinition: ChatModeDefinition<RagModeParams> = {
     return {
       chatHistory: applicationChatHistory,
       humanMessage,
-      sources: source
+      sources: source,
+      rawRagResponse
     }
   }
 }

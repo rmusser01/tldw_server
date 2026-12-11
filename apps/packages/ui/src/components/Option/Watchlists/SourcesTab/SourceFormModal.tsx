@@ -1,10 +1,11 @@
-import React, { useEffect, useLayoutEffect, useRef } from "react"
-import { Button, Form, Input, Modal, Select, message } from "antd"
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { Button, Form, Input, Modal, Select, Switch, message } from "antd"
+import { ExternalLink } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { Alert } from "@/components/ui/primitives"
-import { testWatchlistSource, testWatchlistSourceDraft } from "@/services/watchlists"
-import type { JobPreviewResult, SourcePreviewDiagnostics } from "@/types/watchlists"
-import type { SourceType } from "@/types/watchlists"
+import { fetchWatchlistGroups, testWatchlistSource, testWatchlistSourceDraft } from "@/services/watchlists"
+import type { JobPreviewResult, SourcePreviewDiagnostics, SourceType, WatchlistGroup } from "@/types/watchlists"
+import { safeExternalUrl } from "@/utils/safe-external-url"
 import { buildWatchlistsModalChrome, useWatchlistsViewport } from "../shared"
 import { mapWatchlistsError } from "../shared/watchlists-error"
 import {
@@ -26,6 +27,7 @@ type SourceFormInitialValues = {
   url: string
   source_type: SourceType
   tags?: string[]
+  group_ids?: number[]
   settings?: Record<string, unknown> | null
 }
 
@@ -37,11 +39,13 @@ interface SourceFormModalProps {
     url: string
     source_type: SourceType
     tags: string[]
+    group_ids?: number[]
     settings?: Record<string, unknown> | null
   }) => Promise<void>
   initialValues?: SourceFormInitialValues
   mode?: SourceFormMode
   existingTags: string[]
+  groups?: WatchlistGroup[]
   forumsEnabled?: boolean
 }
 
@@ -169,24 +173,47 @@ export const SourceFormModal: React.FC<SourceFormModalProps> = ({
   initialValues,
   mode,
   existingTags,
+  groups,
   forumsEnabled = false
 }) => {
   const { t } = useTranslation(["watchlists", "common"])
   const [form] = Form.useForm()
-  const [submitting, setSubmitting] = React.useState(false)
-  const [testingSource, setTestingSource] = React.useState(false)
-  const [testResult, setTestResult] = React.useState<JobPreviewResult | null>(null)
-  const [testError, setTestError] = React.useState<string | null>(null)
-  const [testErrorHint, setTestErrorHint] = React.useState<string | null>(null)
+  const [submitting, setSubmitting] = useState(false)
+  const [testingSource, setTestingSource] = useState(false)
+  const [testResult, setTestResult] = useState<JobPreviewResult | null>(null)
+  const [testError, setTestError] = useState<string | null>(null)
+  const [testErrorHint, setTestErrorHint] = useState<string | null>(null)
+  const [fetchedGroups, setFetchedGroups] = useState<WatchlistGroup[]>([])
+  const [selectedSourceType, setSelectedSourceType] = useState<SourceType>(
+    initialValues?.source_type ?? "rss"
+  )
   const restoreFocusTargetRef = useRef<HTMLElement | null>(null)
   const wasOpenRef = useRef(false)
   const { isConstrained } = useWatchlistsViewport()
 
+  const availableGroups = groups ?? fetchedGroups
+
+  useEffect(() => {
+    if (!open || groups !== undefined || typeof fetchWatchlistGroups !== "function") return
+    const controller = new AbortController()
+    void fetchWatchlistGroups({ page: 1, size: 200 }, controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted && Array.isArray(res?.items)) {
+          setFetchedGroups(res.items)
+        }
+      })
+      .catch(() => {
+        // Group picker stays optional if lookup fails
+      })
+    return () => controller.abort()
+  }, [open, groups])
+
   const formMode = mode ?? (typeof initialValues?.id === "number" ? "edit" : "create")
   const isEditing = formMode === "edit"
   const testSourceId = typeof initialValues?.id === "number" ? initialValues.id : null
-  const modalChrome = buildWatchlistsModalChrome(isConstrained, 500)
+  const modalChrome = buildWatchlistsModalChrome(isConstrained, 520)
   const diagnosticsLines = buildDiagnosticsLines(testResult?.diagnostics, t)
+  const samplePreviewItems = Array.isArray(testResult?.items) ? testResult.items.slice(0, 5) : []
 
   useLayoutEffect(() => {
     if (open) {
@@ -207,18 +234,25 @@ export const SourceFormModal: React.FC<SourceFormModalProps> = ({
   useEffect(() => {
     if (open) {
       if (initialValues) {
+        setSelectedSourceType(initialValues.source_type)
+        const normalizedGroupIds = Array.isArray(initialValues.group_ids)
+          ? initialValues.group_ids.map(Number).filter(Number.isFinite)
+          : []
         form.setFieldsValue({
           name: initialValues.name,
           url: initialValues.url,
           source_type: initialValues.source_type,
           tags: initialValues.tags || [],
+          group_ids: normalizedGroupIds,
           ...sourceSettingsToFormValues(initialValues.settings)
         })
       } else {
+        setSelectedSourceType("rss")
         form.resetFields()
         form.setFieldsValue({
           source_type: "rss",
           tags: [],
+          group_ids: [],
           ...sourceSettingsToFormValues(null)
         })
       }
@@ -235,11 +269,18 @@ export const SourceFormModal: React.FC<SourceFormModalProps> = ({
       const hasInitialSettings =
         Boolean(initialValues?.settings) &&
         Object.keys(initialValues?.settings || {}).length > 0
+      const normalizedGroupIds = Array.isArray(values.group_ids)
+        ? values.group_ids.map(Number).filter(Number.isFinite)
+        : undefined
+      const shouldIncludeGroupIds =
+        normalizedGroupIds !== undefined &&
+        (normalizedGroupIds.length > 0 || Array.isArray(initialValues?.group_ids))
       const payload = {
         name: String(values.name || ""),
         url: String(values.url || ""),
         source_type: values.source_type as SourceType,
         tags: Array.isArray(values.tags) ? values.tags : [],
+        ...(shouldIncludeGroupIds ? { group_ids: normalizedGroupIds } : {}),
         ...(settingsPayload || hasInitialSettings ? { settings: settingsPayload || null } : {})
       }
       setSubmitting(true)
@@ -299,8 +340,8 @@ export const SourceFormModal: React.FC<SourceFormModalProps> = ({
         message.success(
           t(
             "watchlists:sources.form.testSourceSuccess",
-            "Test succeeded: found {{count}} preview item{{plural}}.",
-            { count: previewCount, plural: previewCount === 1 ? "" : "s" }
+            "Test succeeded: found {{count}} preview items.",
+            { count: previewCount }
           )
         )
       } else {
@@ -442,16 +483,47 @@ export const SourceFormModal: React.FC<SourceFormModalProps> = ({
               variant={Number(testResult.total || 0) > 0 ? "success" : "warning"}
               title={t("watchlists:sources.form.testSourceSummary", "Test Summary")}
             >
-              {t(
-                "watchlists:sources.form.testSourceSummaryDescription",
-                "{{total}} preview item{{plural}}, {{ingestable}} ingestable, {{filtered}} filtered.",
-                {
-                  total: Number(testResult.total || 0),
-                  ingestable: Number(testResult.ingestable || 0),
-                  filtered: Number(testResult.filtered || 0),
-                  plural: Number(testResult.total || 0) === 1 ? "" : "s"
-                }
-              )}
+              <div className="space-y-2">
+                <div>
+                  {t(
+                    "watchlists:sources.form.testSourceSummaryDescription",
+                    "{{count}} preview items, {{ingestable}} to collect, {{filtered}} left out by filters.",
+                    {
+                      count: Number(testResult.total || 0),
+                      ingestable: Number(testResult.ingestable || 0),
+                      filtered: Number(testResult.filtered || 0)
+                    }
+                  )}
+                </div>
+                {samplePreviewItems.length > 0 && (
+                  <ul
+                    className="m-0 list-disc space-y-1 pl-4 text-xs"
+                    data-testid="source-test-sample-items"
+                  >
+                    {samplePreviewItems.map((item, idx) => {
+                      const itemUrl = safeExternalUrl(item.url)
+                      const label = item.title?.trim() || item.url?.trim() || `Item #${idx + 1}`
+                      return (
+                        <li key={`${item.url || "item"}-${idx}`} className="break-words">
+                          {itemUrl ? (
+                            <a
+                              href={itemUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 underline hover:opacity-80"
+                            >
+                              <span>{label}</span>
+                              <ExternalLink className="h-3 w-3 shrink-0" aria-hidden />
+                            </a>
+                          ) : (
+                            <span>{label}</span>
+                          )}
+                        </li>
+                      )
+                    })}
+                  </ul>
+                )}
+              </div>
             </Alert>
           )}
           {diagnosticsLines.length > 0 && (
@@ -503,6 +575,7 @@ export const SourceFormModal: React.FC<SourceFormModalProps> = ({
           ]}
         >
           <Select
+            onChange={(value) => setSelectedSourceType(value as SourceType)}
             options={[
               {
                 label: t("watchlists:sources.types.rss", "RSS Feed"),
@@ -523,7 +596,20 @@ export const SourceFormModal: React.FC<SourceFormModalProps> = ({
           />
         </Form.Item>
 
-        <details className="mb-4 rounded-md border border-border p-3">
+        <Form.Item
+          name="skip_article_fetch"
+          label="Use feed summary only (skip full article fetch)"
+          valuePropName="checked"
+          extra="Keep RSS/Atom entry summaries without downloading each linked article page."
+        >
+          <Switch data-testid="source-form-skip-article-fetch" />
+        </Form.Item>
+
+        <details
+          className="mb-4 rounded-md border border-border p-3"
+          open={selectedSourceType === "site"}
+          data-testid="source-form-advanced-rules"
+        >
           <summary className="cursor-pointer text-sm font-medium">
             {t("watchlists:sources.form.advancedRules", "Advanced fetch and extraction rules")}
           </summary>
@@ -659,6 +745,24 @@ export const SourceFormModal: React.FC<SourceFormModalProps> = ({
             </Form.Item>
           </div>
         </details>
+
+        <Form.Item
+          name="group_ids"
+          label={t("watchlists:groups.title", "Groups")}
+          extra="Assign this feed to one or more groups."
+        >
+          <Select
+            mode="multiple"
+            allowClear
+            placeholder={t("watchlists:sources.importGroupPlaceholder", "None")}
+            optionFilterProp="label"
+            options={availableGroups.map((group) => ({
+              label: group.name,
+              value: group.id
+            }))}
+            data-testid="source-form-groups-select"
+          />
+        </Form.Item>
 
         <Form.Item
           name="tags"

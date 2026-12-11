@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -7,13 +8,13 @@ import pytest
 from fastapi import HTTPException
 
 from tldw_Server_API.app.api.v1.endpoints.media import navigation as navigation_endpoint
-from tldw_Server_API.app.core.Media import navigation as navigation_mod
 from tldw_Server_API.app.api.v1.schemas.media_navigation_schemas import (
     MediaNavigationContentQueryParams,
     MediaNavigationNode,
     MediaNavigationQueryParams,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+from tldw_Server_API.app.core.Media import navigation as navigation_mod
 
 
 class _DatabaseErrorDb:
@@ -76,7 +77,8 @@ class _PdfStorageBackend:
         return 128
 
     async def retrieve(self, storage_path: str):
-        return object()
+        self.handle = BytesIO(b"a test PDF")
+        return self.handle
 
 
 class _LargePdfStorageBackend:
@@ -183,8 +185,9 @@ async def test_get_media_navigation_content_sanitizes_db_fetch_log(monkeypatch) 
 async def test_get_media_navigation_sanitizes_invalid_cached_payload_log(monkeypatch) -> None:
     fake_logger = MagicMock()
     monkeypatch.setattr(navigation_endpoint, "logger", fake_logger)
-    monkeypatch.setattr(navigation_endpoint, "get_cached_response", lambda _cache_key: ("etag", {}))
-    monkeypatch.setattr(navigation_endpoint, "cache_response", lambda *_args, **_kwargs: "etag")
+    monkeypatch.setattr(navigation_endpoint, "_navigation_cache", lambda *_args: navigation_endpoint._NavigationCache(7, "cachetest", "scope"))
+    monkeypatch.setattr(navigation_endpoint._cache, "get_cached_response", lambda _cache_key: ("etag", {}))
+    monkeypatch.setattr(navigation_endpoint._cache, "cache_response", lambda *_args, **_kwargs: "etag")
 
     async def _empty_source_nodes(**_kwargs):
         return [], []
@@ -206,8 +209,9 @@ async def test_get_media_navigation_sanitizes_invalid_cached_payload_log(monkeyp
 async def test_get_media_navigation_content_sanitizes_invalid_cached_payload_log(monkeypatch) -> None:
     fake_logger = MagicMock()
     monkeypatch.setattr(navigation_endpoint, "logger", fake_logger)
-    monkeypatch.setattr(navigation_endpoint, "get_cached_response", lambda _cache_key: ("etag", {}))
-    monkeypatch.setattr(navigation_endpoint, "cache_response", lambda *_args, **_kwargs: "etag")
+    monkeypatch.setattr(navigation_endpoint, "_navigation_cache", lambda *_args: navigation_endpoint._NavigationCache(7, "cachetest", "scope"))
+    monkeypatch.setattr(navigation_endpoint._cache, "get_cached_response", lambda _cache_key: ("etag", {}))
+    monkeypatch.setattr(navigation_endpoint._cache, "cache_response", lambda *_args, **_kwargs: "etag")
 
     async def _source_nodes(**_kwargs):
         return [
@@ -258,7 +262,7 @@ def test_extract_transcript_segment_nodes_sanitizes_query_failure_log(monkeypatc
     def _raise_transcript_error(db, media_id: int):
         raise DatabaseError("transcript navigation source exploded")
 
-    monkeypatch.setattr(navigation_mod, "get_media_transcripts", _raise_transcript_error)
+    monkeypatch.setattr(navigation_mod, "get_latest_transcript_row", _raise_transcript_error)
 
     result = navigation_mod._extract_transcript_segment_nodes(7, object(), {"type": "video"})
 
@@ -408,7 +412,7 @@ async def test_extract_pdf_outline_nodes_sanitizes_large_file_skip_log(monkeypat
     fake_logger = MagicMock()
     monkeypatch.setattr(navigation_mod, "logger", fake_logger)
     monkeypatch.setattr(navigation_mod, "_check_pymupdf_available", lambda: True)
-    monkeypatch.setattr(navigation_mod, "get_storage_backend", lambda: _LargePdfStorageBackend())
+    monkeypatch.setattr(navigation_mod._Storage, "get_storage_backend", lambda: _LargePdfStorageBackend())
 
     result = await navigation_mod._extract_pdf_outline_nodes(
         media_id=7,
@@ -425,7 +429,7 @@ async def test_extract_pdf_outline_nodes_sanitizes_storage_failure_log(monkeypat
     fake_logger = MagicMock()
     monkeypatch.setattr(navigation_mod, "logger", fake_logger)
     monkeypatch.setattr(navigation_mod, "_check_pymupdf_available", lambda: True)
-    monkeypatch.setattr(navigation_mod, "get_storage_backend", lambda: _PdfStorageErrorBackend())
+    monkeypatch.setattr(navigation_mod._Storage, "get_storage_backend", lambda: _PdfStorageErrorBackend())
 
     result = await navigation_mod._extract_pdf_outline_nodes(
         media_id=7,
@@ -442,7 +446,8 @@ async def test_extract_pdf_outline_nodes_sanitizes_extraction_failure_log(monkey
     fake_logger = MagicMock()
     monkeypatch.setattr(navigation_mod, "logger", fake_logger)
     monkeypatch.setattr(navigation_mod, "_check_pymupdf_available", lambda: True)
-    monkeypatch.setattr(navigation_mod, "get_storage_backend", lambda: _PdfStorageBackend())
+    storage = _PdfStorageBackend()
+    monkeypatch.setattr("tldw_Server_API.app.core.Storage.get_storage_backend", lambda: storage)
 
     def _raise_pdf_outline_error(_pdf_file):
         raise RuntimeError("navigation pdf parser exploded")
@@ -456,4 +461,5 @@ async def test_extract_pdf_outline_nodes_sanitizes_extraction_failure_log(monkey
     )
 
     assert result == []
+    assert storage.handle.closed  # nosec B101 - the fallback must release the retrieved PDF.
     fake_logger.warning.assert_called_once_with("Navigation source pdf_outline extraction failed")

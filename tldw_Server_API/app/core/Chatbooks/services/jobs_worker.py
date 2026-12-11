@@ -14,8 +14,9 @@ Payload fields:
 - action: "export" | "import" (legacy; job_type preferred)
 - chatbooks_job_id: str (required)
 - name, description, author, tags, categories
-- selection_mode: "full_account" | "allowlist"
-- content_selections: null for full_account, or {content_type: [ids]} for allowlist
+- selection_mode: "full_account" (export), "all" (import), or "allowlist"
+- content_selections: null for all items, or {content_type: [ids]} for allowlist.
+  Older import jobs used an unmarked empty object for all manifest items.
 - include_media, media_quality, include_embeddings, include_generated_content, format_version
 - file_token (preferred) or file_path (legacy), source_format, selected_openwebui_user_id,
   conflict_resolution, prefix_imported, import_media, import_embeddings
@@ -44,6 +45,7 @@ from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
     ExportStatus,
     ImportStatus,
     coerce_chatbook_export_version,
+    queued_import_content_selections,
 )
 from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService, record_failed_import_result
 from tldw_Server_API.app.core.Chatbooks.openwebui_hydration_jobs import (
@@ -362,7 +364,7 @@ async def _handle_import(service: ChatbookService, payload: dict[str, Any], job_
             return {"skipped": True, "status": existing.status.value}
         raise ChatbooksJobError("import job already claimed", retryable=True, backoff_seconds=5)
 
-    raw_content_selections = payload.get("content_selections")
+    raw_content_selections = queued_import_content_selections(payload)
     selections = None if raw_content_selections is None else _map_content_selections(raw_content_selections)
     conflict_resolution = _parse_conflict_resolution(payload.get("conflict_resolution", "skip"))
     source_format = str(payload.get("source_format") or "chatbook").strip().lower()

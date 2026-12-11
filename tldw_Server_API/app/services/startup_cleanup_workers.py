@@ -31,6 +31,7 @@ _STARTUP_GUARD_EXCEPTIONS = (
     ValueError,
 )
 _TRUTHY_VALUES = {"true", "1", "yes", "y", "on"}
+_EPHEMERAL_OWNER_PAGE_SIZE = 32
 
 
 @dataclass
@@ -76,6 +77,14 @@ def provide_cleanup_worker_specs(
             enabled=_storage_cleanup_worker_enabled,
             factory=lambda _context, stop_event: _run_storage_cleanup_service(stop_event),
         ),
+        WorkerSpec(
+            name="notes_trash_purge_task",
+            task_name="notes_trash_purge_task",
+            category="cleanup",
+            phase=ShutdownPhase.BACKGROUND_WORKER_SHUTDOWN,
+            enabled=_notes_trash_purge_worker_enabled,
+            factory=lambda _context, stop_event: _run_notes_trash_purge_loop(stop_event),
+        ),
     )
 
 
@@ -91,6 +100,19 @@ def _chatbooks_cleanup_worker_enabled(_context: WorkerLifecycleContext) -> bool:
 def _storage_cleanup_worker_enabled(context: WorkerLifecycleContext) -> bool:
     storage_cleanup_default = "false" if context.test_mode else "true"
     return os.getenv("STORAGE_CLEANUP_ENABLED", storage_cleanup_default).lower() in _TRUTHY_VALUES
+
+
+def _notes_trash_purge_worker_enabled(context: WorkerLifecycleContext) -> bool:
+    """Notes Trash retention (decision 28 of #3101): on by default, off under tests like storage cleanup."""
+    from tldw_Server_API.app.core.config_sections.notes import load_notes_trash_purge_config
+
+    return load_notes_trash_purge_config().job_enabled(default=not context.test_mode)
+
+
+async def _run_notes_trash_purge_loop(stop_event: Any) -> None:
+    from tldw_Server_API.app.services import notes_trash_purge_service
+
+    return await notes_trash_purge_service.run_notes_trash_purge_loop(stop_event)
 
 
 async def _run_storage_cleanup_service(stop_event: Any) -> None:
@@ -162,7 +184,6 @@ async def _start_ephemeral_cleanup_worker(
 ) -> Any | None:
     """Start the ephemeral collections cleanup loop when enabled."""
     try:
-        single_uid, db_path, interval_sec = _resolve_ephemeral_cleanup_config(app_settings)
         enabled = _settings_truthy(app_settings.get("EPHEMERAL_CLEANUP_ENABLED", True))
 
         if enabled:
@@ -173,9 +194,6 @@ async def _start_ephemeral_cleanup_worker(
                     task_name="ephemeral_cleanup_task",
                     coroutine_factory=lambda stop_event: _run_ephemeral_cleanup_loop(
                         app_settings,
-                        single_uid=single_uid,
-                        db_path=db_path,
-                        interval_sec=interval_sec,
                         stop_event=stop_event,
                     ),
                     category="cleanup",
@@ -183,12 +201,7 @@ async def _start_ephemeral_cleanup_worker(
                 )
                 return task
             return asyncio.create_task(
-                _run_ephemeral_cleanup_loop(
-                    app_settings,
-                    single_uid=single_uid,
-                    db_path=db_path,
-                    interval_sec=interval_sec,
-                ),
+                _run_ephemeral_cleanup_loop(app_settings),
                 name="ephemeral_cleanup_task",
             )
         logger.info("Ephemeral cleanup worker disabled by settings")
@@ -210,38 +223,77 @@ async def _run_ephemeral_cleanup_loop(
     if _stop_requested(stop_event):
         return
 
-    if single_uid is None or db_path is None or interval_sec is None:
-        single_uid, db_path, interval_sec = _resolve_ephemeral_cleanup_config(app_settings)
-    user_id = str(single_uid)
+    from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
+    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+
+    multi_user = (app_settings.get("AUTH_MODE") or get_settings().AUTH_MODE) == "multi_user"
+    if not multi_user and single_uid is None:
+        single_uid = int(app_settings.get("SINGLE_USER_FIXED_ID") or get_settings().SINGLE_USER_FIXED_ID)
+    if interval_sec is None:
+        interval_sec = max(1, int(app_settings.get("EPHEMERAL_CLEANUP_INTERVAL_SEC", 1800)))
+    after_id = None
     logger.info(f"Starting ephemeral collections cleanup worker (every {interval_sec}s)")
-    db = _create_evaluations_db(db_path)
-    adapter = _create_vector_store_adapter(app_settings, user_id)
-    await _maybe_await(getattr(adapter, "initialize", lambda: None)())
     while not _stop_requested(stop_event):
         sleep_for = interval_sec
         try:
             enabled_dyn = _settings_truthy(app_settings.get("EPHEMERAL_CLEANUP_ENABLED", True))
-            interval_dyn = int(app_settings.get("EPHEMERAL_CLEANUP_INTERVAL_SEC", interval_sec))
-            sleep_for = interval_dyn if enabled_dyn else interval_sec
             if enabled_dyn:
-                expired = db.list_expired_ephemeral_collections()
-                if expired:
-                    deleted = 0
-                    for collection_name in expired:
-                        if _stop_requested(stop_event):
-                            logger.info("Ephemeral cleanup: stop requested; exiting delete batch early")
-                            break
-                        try:
-                            await _maybe_await(adapter.delete_collection(collection_name))
-                            db.mark_ephemeral_deleted(collection_name)
-                            deleted += 1
-                        except _STARTUP_GUARD_EXCEPTIONS as exc:
-                            logger.warning(f"Ephemeral cleanup: failed to delete {collection_name}: {exc}")
-                    if deleted:
-                        logger.info(f"Ephemeral cleanup: deleted {deleted}/{len(expired)} expired collections")
-        except _STARTUP_GUARD_EXCEPTIONS as exc:
-            logger.warning(f"Ephemeral cleanup loop error: {exc}")
+                sleep_for = max(1, int(app_settings.get("EPHEMERAL_CLEANUP_INTERVAL_SEC", interval_sec)))
+                if multi_user:
+                    users = await AuthnzUsersRepo.from_pool()
+                    rows = await users.list_owner_ids_page(after_id=after_id, limit=_EPHEMERAL_OWNER_PAGE_SIZE)
+                    owners = [row["id"] for row in rows]
+                else:
+                    owners = [single_uid]
+                shared_db = await asyncio.to_thread(_get_shared_evaluations_db) if owners else None
+                for owner in owners:
+                    if _stop_requested(stop_event):
+                        return
+                    try:
+                        await _clean_expired_for_owner(
+                            app_settings, owner, shared_db, None if multi_user else db_path, stop_event,
+                            allow_legacy_single_user=not multi_user,
+                        )
+                    except Exception as exc:  # noqa: BLE001 - one unavailable owner must not stop the page
+                        logger.warning("Evaluation cleanup failed for owner {} ({})", owner, type(exc).__name__)
+                after_id = owners[-1] if len(owners) == _EPHEMERAL_OWNER_PAGE_SIZE else None
+        except Exception as exc:  # noqa: BLE001 - retry AuthNZ and shared database outages on the next tick
+            logger.warning("Evaluation cleanup could not process the owner page ({})", type(exc).__name__)
         await _sleep_or_stop(stop_event, sleep_for)
+
+
+async def _clean_expired_for_owner(
+    settings: Mapping[str, Any], owner: int, db: Any, db_path: str | None, stop_event: Any,
+    *, allow_legacy_single_user: bool,
+) -> None:
+    """Reconcile one registry with the same owner's vector adapter."""
+    from tldw_Server_API.app.core.Evaluations.ephemeral_cleanup import delete_ephemeral_collection
+
+    if db is None:
+        if db_path is None:
+            path = _get_evaluations_db_path(owner, allow_legacy_single_user=allow_legacy_single_user)
+            if not path.is_file():
+                return
+            db_path = str(path)
+        db = await asyncio.to_thread(_create_evaluations_db, db_path)
+    user_id = str(owner)
+    expired = await asyncio.to_thread(db.list_expired_ephemeral_collections, user_id=user_id)
+    if not expired:
+        return
+    adapter = _create_vector_store_adapter(settings, user_id)
+    try:
+        await _maybe_await(adapter.initialize())
+        for name in expired:
+            if _stop_requested(stop_event):
+                break
+            try:
+                await delete_ephemeral_collection(db, adapter, name, user_id=user_id)
+            except Exception as exc:  # noqa: BLE001 - retry this entry while continuing other collections
+                logger.warning("Evaluation collection cleanup failed for owner {} ({})", owner, type(exc).__name__)
+    finally:
+        close = getattr(adapter, "close", None)
+        if close is not None:
+            await _maybe_await(close())
 
 
 async def _start_chatbooks_cleanup_worker(
@@ -388,12 +440,17 @@ def _settings_truthy(value: Any) -> bool:
     return bool(value)
 
 
-def _resolve_ephemeral_cleanup_config(app_settings: Mapping[str, Any]) -> tuple[int, str, int]:
-    """Resolve and validate the ephemeral cleanup user, DB path, and interval."""
-    single_uid = int(app_settings.get("SINGLE_USER_FIXED_ID", "1"))
-    db_path = str(_get_evaluations_db_path(single_uid))
-    interval_sec = int(app_settings.get("EPHEMERAL_CLEANUP_INTERVAL_SEC", 1800))
-    return single_uid, db_path, interval_sec
+def _get_shared_evaluations_db() -> Any:
+    """Open the shared PostgreSQL registry when configured, including accounts without local files."""
+    from tldw_Server_API.app.core.DB_Management.DB_Manager import (
+        create_evaluations_database,
+        get_content_backend_instance,
+    )
+
+    backend = get_content_backend_instance()
+    if backend is None:
+        return None
+    return create_evaluations_database(db_path=":memory:", backend=backend)
 
 
 def _create_evaluations_db(db_path: str) -> Any:
@@ -404,10 +461,10 @@ def _create_evaluations_db(db_path: str) -> Any:
     return _create_evals_db(db_path=db_path)
 
 
-def _get_evaluations_db_path(user_id: int) -> Any:
+def _get_evaluations_db_path(user_id: int, *, allow_legacy_single_user: bool = False) -> Any:
     from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths as _DBP
 
-    return _DBP.get_evaluations_db_path(user_id)
+    return _DBP.resolve_evaluations_db_path(user_id, allow_legacy_single_user=allow_legacy_single_user)
 
 
 def _create_vector_store_adapter(app_settings: Mapping[str, Any], user_id: str) -> Any:

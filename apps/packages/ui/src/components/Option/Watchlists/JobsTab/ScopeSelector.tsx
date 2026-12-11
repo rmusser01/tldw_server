@@ -1,13 +1,14 @@
-import React, { useEffect, useState } from "react"
+import React, { useState } from "react"
 import { Select, Tabs, Tag } from "antd"
 import { Folder, Rss, Tags } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import {
   fetchWatchlistGroups,
-  fetchWatchlistSources,
   fetchWatchlistTags
 } from "@/services/watchlists"
-import type { JobScope, WatchlistGroup, WatchlistSource, WatchlistTag } from "@/types/watchlists"
+import type { JobScope } from "@/types/watchlists"
+import { useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
+import { useScopeSources } from "./useScopeSources"
 
 interface ScopeSelectorProps {
   value: JobScope
@@ -16,8 +17,7 @@ interface ScopeSelectorProps {
 }
 
 type ScopeMode = "sources" | "groups" | "tags"
-const SCOPE_SELECTOR_PAGE_SIZE = 200
-const SCOPE_SELECTOR_SOURCE_LIMIT = 500
+const CATALOG_PARAMS = { page: 1, size: 200 }
 
 export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
   value,
@@ -26,77 +26,24 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
 }) => {
   const { t } = useTranslation(["watchlists"])
 
-  const [sources, setSources] = useState<WatchlistSource[]>([])
-  const [groups, setGroups] = useState<WatchlistGroup[]>([])
-  const [tags, setTags] = useState<WatchlistTag[]>([])
-  const [loading, setLoading] = useState(false)
+  const { sources, loading: sourcesLoading } = useScopeSources(watchlistId)
+  const groupsQuery = useWatchlistsQuery("groups", CATALOG_PARAMS, ({ signal }) => fetchWatchlistGroups(CATALOG_PARAMS, signal))
+  const tagsQuery = useWatchlistsQuery("tags", CATALOG_PARAMS, ({ signal }) => fetchWatchlistTags(CATALOG_PARAMS, signal))
 
-  // Determine active mode based on current value
-  const getActiveMode = (): ScopeMode => {
+  // Initialize active mode once from initial value; do not yank tabs when user edits selections
+  const getInitialMode = (): ScopeMode => {
     if (value.sources?.length) return "sources"
     if (value.groups?.length) return "groups"
     if (value.tags?.length) return "tags"
     return "sources"
   }
 
-  const [activeMode, setActiveMode] = useState<ScopeMode>(getActiveMode)
+  const [activeMode, setActiveMode] = useState<ScopeMode>(getInitialMode)
 
-  // Load data on mount
-  useEffect(() => {
-    let active = true
-
-    const fetchSourceOptions = async (): Promise<WatchlistSource[]> => {
-      const allSources: WatchlistSource[] = []
-      let page = 1
-
-      while (allSources.length < SCOPE_SELECTOR_SOURCE_LIMIT) {
-        const result = await fetchWatchlistSources({
-          watchlist_id: watchlistId ?? undefined,
-          page,
-          size: SCOPE_SELECTOR_PAGE_SIZE
-        })
-        const batch = Array.isArray(result.items) ? result.items : []
-        allSources.push(...batch)
-        const total = typeof result.total === "number" ? result.total : undefined
-
-        if (batch.length < SCOPE_SELECTOR_PAGE_SIZE) break
-        if (total != null && allSources.length >= total) break
-        page += 1
-      }
-
-      return allSources.slice(0, SCOPE_SELECTOR_SOURCE_LIMIT)
-    }
-
-    const loadData = async () => {
-      setLoading(true)
-      try {
-        const [sourcesRes, groupsRes, tagsRes] = await Promise.all([
-          fetchSourceOptions(),
-          fetchWatchlistGroups({ page: 1, size: 200 }),
-          fetchWatchlistTags({ page: 1, size: 200 })
-        ])
-        if (!active) return
-        setSources(sourcesRes)
-        setGroups(groupsRes.items || [])
-        setTags(tagsRes.items || [])
-      } catch (err) {
-        if (!active) return
-        console.error("Failed to load scope data:", err)
-      } finally {
-        if (active) setLoading(false)
-      }
-    }
-    loadData()
-
-    return () => {
-      active = false
-    }
-  }, [watchlistId])
-
-  // Sync active tab when value changes
-  useEffect(() => {
-    setActiveMode(getActiveMode())
-  }, [value])
+  const selectedSourceCount = value.sources?.length ?? 0
+  const selectedGroupCount = value.groups?.length ?? 0
+  const selectedTagCount = value.tags?.length ?? 0
+  const inactiveSourcesCount = sources.filter((s) => !s.active).length
 
   // Handle mode change
   const handleModeChange = (mode: string) => {
@@ -131,42 +78,65 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
     {
       key: "sources",
       label: (
-        <span className="flex items-center gap-1.5">
+        <span className="flex items-center gap-1.5" data-testid="scope-tab-sources">
           <Rss className="h-3.5 w-3.5" />
-          {t("watchlists:jobs.scope.sources", "Feeds")}
+          <span>{t("watchlists:jobs.scope.sources", "Feeds")}</span>
+          {selectedSourceCount > 0 && (
+            <span
+              className="rounded-full bg-primary/15 px-1.5 text-[11px] font-medium text-primary tabular-nums"
+              data-testid="scope-count-sources"
+            >
+              ({selectedSourceCount})
+            </span>
+          )}
         </span>
       ),
       children: (
-        <Select
-          mode="multiple"
-          placeholder={t("watchlists:jobs.scope.selectSources", "Select feeds to include")}
-          value={value.sources || []}
-          onChange={handleSourcesChange}
-          loading={loading}
-          className="w-full"
-          optionFilterProp="label"
-          options={sources.map((s) => ({
-            label: s.name,
-            value: s.id,
-            disabled: !s.active
-          }))}
-          tagRender={(props) => {
-            const source = sources.find((s) => s.id === props.value)
-            return (
-              <Tag closable={props.closable} onClose={props.onClose} className="mr-1">
-                {source?.name || props.value}
-              </Tag>
-            )
-          }}
-        />
+        <div className="space-y-1.5">
+          <Select
+            mode="multiple"
+            placeholder={t("watchlists:jobs.scope.selectSources", "Select feeds to include")}
+            value={value.sources || []}
+            onChange={handleSourcesChange}
+            loading={sourcesLoading}
+            className="w-full"
+            optionFilterProp="label"
+            options={sources.map((s) => ({
+              label: s.active ? s.name : `${s.name} (inactive)`,
+              value: s.id,
+              disabled: !s.active
+            }))}
+            tagRender={(props) => {
+              const source = sources.find((s) => s.id === props.value)
+              return (
+                <Tag closable={props.closable} onClose={props.onClose} className="mr-1">
+                  {source?.name || props.value}
+                </Tag>
+              )
+            }}
+          />
+          {inactiveSourcesCount > 0 && (
+            <div className="text-xs text-text-muted" data-testid="scope-inactive-feeds-hint">
+              Inactive or paused feeds are disabled. Enable them in Feeds to include them here.
+            </div>
+          )}
+        </div>
       )
     },
     {
       key: "groups",
       label: (
-        <span className="flex items-center gap-1.5">
+        <span className="flex items-center gap-1.5" data-testid="scope-tab-groups">
           <Folder className="h-3.5 w-3.5" />
-          {t("watchlists:jobs.scope.groups", "Groups")}
+          <span>{t("watchlists:jobs.scope.groups", "Groups")}</span>
+          {selectedGroupCount > 0 && (
+            <span
+              className="rounded-full bg-primary/15 px-1.5 text-[11px] font-medium text-primary tabular-nums"
+              data-testid="scope-count-groups"
+            >
+              ({selectedGroupCount})
+            </span>
+          )}
         </span>
       ),
       children: (
@@ -175,15 +145,15 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
           placeholder={t("watchlists:jobs.scope.selectGroups", "Select groups to include")}
           value={value.groups || []}
           onChange={handleGroupsChange}
-          loading={loading}
+          loading={groupsQuery.isFetching}
           className="w-full"
           optionFilterProp="label"
-          options={groups.map((g) => ({
+          options={(groupsQuery.data?.items ?? []).map((g) => ({
             label: g.name,
             value: g.id
           }))}
           tagRender={(props) => {
-            const group = groups.find((g) => g.id === props.value)
+            const group = groupsQuery.data?.items.find((g) => g.id === props.value)
             return (
               <Tag closable={props.closable} onClose={props.onClose} className="mr-1">
                 {group?.name || props.value}
@@ -196,9 +166,17 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
     {
       key: "tags",
       label: (
-        <span className="flex items-center gap-1.5">
+        <span className="flex items-center gap-1.5" data-testid="scope-tab-tags">
           <Tags className="h-3.5 w-3.5" />
-          {t("watchlists:jobs.scope.tags", "Tags")}
+          <span>{t("watchlists:jobs.scope.tags", "Tags")}</span>
+          {selectedTagCount > 0 && (
+            <span
+              className="rounded-full bg-primary/15 px-1.5 text-[11px] font-medium text-primary tabular-nums"
+              data-testid="scope-count-tags"
+            >
+              ({selectedTagCount})
+            </span>
+          )}
         </span>
       ),
       children: (
@@ -207,10 +185,10 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
           placeholder={t("watchlists:jobs.scope.selectTags", "Select tags to include")}
           value={value.tags || []}
           onChange={handleTagsChange}
-          loading={loading}
+          loading={tagsQuery.isFetching}
           className="w-full"
           optionFilterProp="label"
-          options={tags.map((t) => ({
+          options={(tagsQuery.data?.items ?? []).map((t) => ({
             label: t.name,
             value: t.name
           }))}

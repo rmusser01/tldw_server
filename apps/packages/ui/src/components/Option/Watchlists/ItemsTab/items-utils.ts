@@ -18,12 +18,18 @@ export const ITEM_PAGE_SIZE = 25
 export const ITEM_PAGE_SIZE_OPTIONS = [20, 25, 50, 100] as const
 export const ITEMS_PAGE_SIZE_STORAGE_KEY = "watchlists:items:page-size"
 export const ITEMS_SORT_MODE_STORAGE_KEY = "watchlists:items:sort-mode"
+export const ITEMS_GROUP_STORIES_STORAGE_KEY = "watchlists:items:group-stories"
 export const ITEMS_VIEW_PRESETS_STORAGE_KEY = "watchlists:items:view-presets"
 export const DEFAULT_ITEMS_SORT_MODE = "newest"
 
-export type ItemsSortMode = "newest" | "oldest" | "unreadFirst" | "reviewedFirst"
+export type ItemsSortMode =
+  | "newest"
+  | "oldest"
+  | "unreadFirst"
+  | "reviewedFirst"
+  | "alertSeverity"
 
-export const READER_SORT_MODES = ["newest", "oldest", "unreadFirst"] as const
+export const READER_SORT_MODES = ["newest", "oldest", "unreadFirst", "alertSeverity"] as const
 export type ReaderSortMode = (typeof READER_SORT_MODES)[number]
 
 export const SYSTEM_ITEMS_VIEW_PRESET_IDS = {
@@ -61,10 +67,10 @@ export const buildDefaultItemsViewPresets = (
     id: SYSTEM_ITEMS_VIEW_PRESET_IDS.highPriority,
     name: labels?.[SYSTEM_ITEMS_VIEW_PRESET_IDS.highPriority] || "High-priority",
     sourceId: null,
-    smartFilter: "todayUnread",
-    statusFilter: "ingested",
-    sortMode: "unreadFirst",
-    searchQuery: "urgent"
+    smartFilter: "alertMatches",
+    statusFilter: "all",
+    sortMode: "alertSeverity",
+    searchQuery: ""
   },
   {
     id: SYSTEM_ITEMS_VIEW_PRESET_IDS.needsReview,
@@ -82,7 +88,8 @@ export const normalizeItemsSortMode = (value: unknown): ItemsSortMode => {
     value === "newest" ||
     value === "oldest" ||
     value === "unreadFirst" ||
-    value === "reviewedFirst"
+    value === "reviewedFirst" ||
+    value === "alertSeverity"
   ) {
     return value
   }
@@ -91,9 +98,26 @@ export const normalizeItemsSortMode = (value: unknown): ItemsSortMode => {
 
 export const toServerItemSortMode = (value: unknown): ScrapedItemSortMode => {
   const normalized = normalizeItemsSortMode(value)
-  if (normalized === "oldest") return "created_asc"
+  if (normalized === "oldest") return "published_asc"
   if (normalized === "unreadFirst") return "unread_first"
-  return "created_desc"
+  if (normalized === "alertSeverity") return "alert_severity_desc"
+  return "published_desc"
+}
+
+export const isNoiseItemStatus = (status: unknown): boolean =>
+  status === "filtered" || status === "duplicate"
+
+export const filterReadableItems = <T extends { status: string }>(
+  items: T[],
+  statusFilter: string
+): T[] => {
+  if (statusFilter === "filtered" || statusFilter === "duplicate") {
+    return items.filter((item) => item.status === statusFilter)
+  }
+  if (statusFilter === "ingested" || statusFilter === "error") {
+    return items.filter((item) => item.status === statusFilter)
+  }
+  return items.filter((item) => !isNoiseItemStatus(item.status))
 }
 
 const uniquePresetsById = (
@@ -160,7 +184,8 @@ export const normalizeReaderSortMode = (value: unknown): ReaderSortMode => {
   if (
     normalized === "newest" ||
     normalized === "oldest" ||
-    normalized === "unreadFirst"
+    normalized === "unreadFirst" ||
+    normalized === "alertSeverity"
   ) {
     return normalized
   }
@@ -405,6 +430,14 @@ const toItemTimestamp = (item: ScrapedItem): number => {
   return parsed
 }
 
+const alertSeverityRank: Record<string, number> = {
+  critical: 5,
+  high: 4,
+  medium: 3,
+  low: 2,
+  info: 1
+}
+
 export const sortItemsForReader = (
   items: ScrapedItem[],
   sortMode: ReaderSortMode
@@ -416,6 +449,12 @@ export const sortItemsForReader = (
 
     if (normalizedMode === "unreadFirst" && left.reviewed !== right.reviewed) {
       return left.reviewed ? 1 : -1
+    }
+
+    if (normalizedMode === "alertSeverity") {
+      const leftRank = alertSeverityRank[left.alert_summary?.highest_severity || ""] ?? 0
+      const rightRank = alertSeverityRank[right.alert_summary?.highest_severity || ""] ?? 0
+      if (leftRank !== rightRank) return rightRank - leftRank
     }
 
     if (normalizedMode === "oldest") {
@@ -495,4 +534,58 @@ export const extractImageUrl = (value: string | null | undefined): string | null
   }
 
   return null
+}
+
+export interface ArrangedStories<T> {
+  items: T[]
+  /** How many feeds report the story that starts at this update. */
+  feedsByFirstItem: Map<number, number>
+  /** All items belonging to the story that starts at this update. */
+  storyByFirstItem: Map<number, T[]>
+  /** Maps any secondary story member id to its lead item id. */
+  leadByMemberId: Map<number, number>
+  storyItemIds: Set<number>
+}
+
+/** Puts each story's updates together, where its first update stood. */
+export const arrangeByStory = <T extends { id: number; source_id: number }>(
+  items: T[],
+  stories: number[][]
+): ArrangedStories<T> => {
+  const byId = new Map(items.map((item) => [item.id, item]))
+  const members = new Map<number, T[]>()
+  const storyItemIds = new Set<number>()
+  const feedsByFirstItem = new Map<number, number>()
+  const leadByMemberId = new Map<number, number>()
+
+  stories.forEach((ids) => {
+    const story = ids.map((id) => byId.get(id)).filter((item): item is T => item !== undefined)
+    if (story.length < 2) return
+    const leadId = story[0].id
+    members.set(leadId, story)
+    feedsByFirstItem.set(leadId, new Set(story.map((item) => item.source_id)).size)
+    story.forEach((item, index) => {
+      storyItemIds.add(item.id)
+      if (index > 0) {
+        leadByMemberId.set(item.id, leadId)
+      }
+    })
+  })
+
+  if (members.size === 0) {
+    return {
+      items,
+      feedsByFirstItem,
+      storyByFirstItem: members,
+      leadByMemberId,
+      storyItemIds
+    }
+  }
+  return {
+    items: items.flatMap((item) => members.get(item.id) ?? (storyItemIds.has(item.id) ? [] : [item])),
+    feedsByFirstItem,
+    storyByFirstItem: members,
+    leadByMemberId,
+    storyItemIds
+  }
 }

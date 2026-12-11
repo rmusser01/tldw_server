@@ -273,12 +273,12 @@ def _setup_media_too_large(monkeypatch, fake_notes, fake_media):
 
 
 def _setup_rag_too_large(monkeypatch, fake_notes, fake_media):
-    async def stub_rag_pipeline(*args, **kwargs):
+    async def stub_rag_pipeline(rcfg):
         doc = SimpleNamespace(content="x" * 50, metadata={"title": "Doc"})
         return SimpleNamespace(documents=[doc], generated_answer=None)
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.unified_rag_pipeline",
+        "tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.run_rag_pipeline",
         stub_rag_pipeline,
     )
 
@@ -1081,6 +1081,29 @@ def test_slides_styles_list_supports_pagination(slides_client):
     }
     assert payload["has_more"] is False
     assert payload["next_offset"] is None
+
+
+def test_visual_only_event_is_searchable_without_changing_authored_body(slides_client):
+    response = slides_client.post(
+        "/api/v1/slides/presentations",
+        json={
+            "title": "Release",
+            "slides": [
+                {
+                    "order": 0,
+                    "layout": "content",
+                    "content": "Editor's note",
+                    "metadata": {"visual_blocks": [{"type": "timeline", "items": [{"title": "Equinox"}]}]},
+                }
+            ],
+        },
+    )
+    assert response.status_code == 201, response.text
+    created = response.json()
+    assert created["slides"][0]["content"] == "Editor's note"
+    search = slides_client.get("/api/v1/slides/presentations/search", params={"q": "Equinox"})
+    assert search.status_code == 200, search.text
+    assert [p["id"] for p in search.json()["presentations"]] == [created["id"]]
 
 
 def test_slides_presentations_list_and_search_include_pagination_metadata(slides_client):
@@ -2130,13 +2153,13 @@ def test_slides_generate_from_prompt_uses_stubbed_llm(slides_client, monkeypatch
 def test_slides_generate_from_rag_explicit_sources(slides_client, monkeypatch):
     sources_seen = {}
 
-    async def stub_rag_pipeline(*args, **kwargs):
-        sources_seen["sources"] = kwargs.get("sources")
+    async def stub_rag_pipeline(rcfg):
+        sources_seen.update(rcfg.as_kwargs())
         doc = SimpleNamespace(content="Doc content", metadata={"title": "Doc"})
         return SimpleNamespace(documents=[doc], generated_answer=None)
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.unified_rag_pipeline",
+        "tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.run_rag_pipeline",
         stub_rag_pipeline,
     )
     monkeypatch.setattr(
@@ -2154,6 +2177,21 @@ def test_slides_generate_from_rag_explicit_sources(slides_client, monkeypatch):
     )
     assert resp.status_code == 200
     assert sources_seen["sources"] == ["media_db", "notes", "chats"]
+    assert sources_seen["user_id"] == "1"
+
+
+def test_slides_generate_from_rag_empty_owner_corpus(slides_client, monkeypatch):
+    async def empty_retrieval(config):
+        assert config.scope.user_id == "1"
+        return SimpleNamespace(documents=[], generated_answer=None)
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.run_rag_pipeline",
+        empty_retrieval,
+    )
+    response = slides_client.post("/api/v1/slides/generate/from-rag", json={"query": "Missing reference"})
+    assert response.status_code == 404
+    assert response.json()["detail"] == "rag_no_results"
 
 
 def test_slides_generate_from_chat_uses_stubbed_llm(slides_client_with_sources, monkeypatch):

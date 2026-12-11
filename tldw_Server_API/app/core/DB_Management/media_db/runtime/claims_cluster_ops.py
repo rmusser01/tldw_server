@@ -12,6 +12,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import 
     MEDIA_NONCRITICAL_EXCEPTIONS,
 )
 from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
+from tldw_Server_API.app.core.Utils.claims_pagination import claim_page_bounds
 
 _MEDIA_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = MEDIA_NONCRITICAL_EXCEPTIONS
 
@@ -26,14 +27,9 @@ def list_claim_clusters(
     min_size: int | None = None,
     limit: int = 100,
     offset: int = 0,
+    include_lookahead: bool = False,
 ) -> list[dict[str, Any]]:
-    try:
-        limit = int(limit)
-        offset = int(offset)
-    except (TypeError, ValueError):
-        limit, offset = 100, 0
-    limit = max(1, min(1000, limit))
-    offset = max(0, offset)
+    limit, offset = claim_page_bounds(limit, offset, include_lookahead=include_lookahead)
 
     conditions: list[str] = ["c.user_id = ?"]
     params: list[Any] = [str(user_id)]
@@ -62,7 +58,7 @@ def list_claim_clusters(
         "FROM claim_cluster_membership GROUP BY cluster_id) m "
         "ON m.cluster_id = c.id "
         f"WHERE {' AND '.join(conditions)} "
-        "ORDER BY c.updated_at DESC LIMIT ? OFFSET ?"
+        "ORDER BY c.updated_at DESC, c.id DESC LIMIT ? OFFSET ?"
     )
     params.extend([limit, offset])
     rows = self.execute_query(sql, tuple(params)).fetchall()
@@ -180,14 +176,9 @@ def list_claim_cluster_members(
     *,
     limit: int = 100,
     offset: int = 0,
+    include_lookahead: bool = False,
 ) -> list[dict[str, Any]]:
-    try:
-        limit = int(limit)
-        offset = int(offset)
-    except (TypeError, ValueError):
-        limit, offset = 100, 0
-    limit = max(1, min(1000, limit))
-    offset = max(0, offset)
+    limit, offset = claim_page_bounds(limit, offset, include_lookahead=include_lookahead)
     conditions: list[str] = ["cm.cluster_id = ?", "c.media_id = m.id"]
     params: list[Any] = [int(cluster_id)]
 
@@ -240,12 +231,30 @@ def list_claim_cluster_members(
         "JOIN Claims c ON c.id = cm.claim_id "
         "JOIN Media m ON c.media_id = m.id "
         f"WHERE {' AND '.join(conditions)} "
-        "ORDER BY cm.cluster_joined_at DESC "
+        "ORDER BY cm.cluster_joined_at DESC, cm.claim_id DESC "
         "LIMIT ? OFFSET ?"
     )
     params.extend([limit, offset])
     rows = self.execute_query(sql, tuple(params)).fetchall()
     return [dict(row) for row in rows]
+
+
+def list_claim_cluster_ids_for_media(self, media_ids: list[int]) -> dict[int, set[int]]:
+    """Return the claim clusters each media item's claims belong to."""
+    ids = sorted({int(media_id) for media_id in media_ids})
+    if not ids:
+        return {}
+    placeholders = ",".join("?" * len(ids))
+    rows = self.execute_query(
+        "SELECT DISTINCT c.media_id, cm.cluster_id "  # nosec B608
+        "FROM claim_cluster_membership cm JOIN Claims c ON c.id = cm.claim_id "
+        f"WHERE c.media_id IN ({placeholders})",
+        tuple(ids),
+    ).fetchall()
+    clusters: dict[int, set[int]] = {}
+    for row in rows:
+        clusters.setdefault(int(row["media_id"]), set()).add(int(row["cluster_id"]))
+    return clusters
 
 
 def create_claim_cluster(

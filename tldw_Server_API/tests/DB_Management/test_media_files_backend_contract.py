@@ -1,5 +1,8 @@
 """MediaFiles must preserve its contract on SQLite and official PostgreSQL."""
 
+import asyncio
+from hashlib import sha256
+from threading import Barrier
 from types import SimpleNamespace
 
 import pytest
@@ -52,7 +55,7 @@ async def test_rich_detail_without_original_preserves_content(media_db, monkeypa
     assert detail["content"]["text"] == "Public synthetic source one."
     assert detail["has_original_file"] is False
     assert detail["original_file_url"] is None
-    monkeypatch.setattr(item_endpoint, "is_test_mode", lambda: False)
+    monkeypatch.setattr("tldw_Server_API.app.core.testing.is_test_mode", lambda: False)
     response = Response()
     payload = await item_endpoint.get_media_item(
         request=Request({"type": "http", "method": "GET", "path": f"/api/v1/media/{media_id}", "headers": []}),
@@ -169,3 +172,36 @@ def test_lookup_inside_a_transaction_reads_its_uncommitted_row(media_db):
             assert repo.get_for_media(media_id)["uuid"] == pending_uuid
             raise RuntimeError("rollback requested")
     assert repo.get_for_media(media_id) is None
+
+
+@pytest.mark.parametrize("media_db", ["sqlite-file", "postgresql"], indirect=True)
+@pytest.mark.asyncio
+async def test_two_publishers_retire_only_older_originals(media_db, tmp_path):
+    """Concurrent connections to the same media converge on one physical original."""
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.persistence import cleanup_superseded_original_files
+    from tldw_Server_API.app.core.Storage.filesystem_storage import FileSystemStorage
+
+    media_id = add_media(media_db)
+    store = FileSystemStorage(tmp_path / "blobs")
+    paths = {k: await store.store("1", media_id, k, k.encode()) for k in ("old", "left", "right", "thumbnail")}
+    media_db.insert_media_file(media_id, "original", paths["old"])
+    media_db.insert_media_file(media_id, "thumbnail", paths["thumbnail"])
+    ready = Barrier(2)
+
+    def publish(name):
+        ready.wait(timeout=10)
+        media_db.insert_media_file(
+            media_id, "original", paths[name], original_filename=name, file_size=len(name),
+            checksum=sha256(name.encode()).hexdigest(), replace_original=True,
+        )
+
+    await asyncio.gather(*(asyncio.to_thread(publish, name) for name in ("left", "right")))
+    originals = [r for r in media_db.get_media_files(media_id, include_deleted=True) if r["file_type"] == "original"]
+    assert [bool(r["deleted"]) for r in originals] == [True, True, False]  # nosec B101
+    current = media_db.get_media_file(media_id)
+    assert current["id"] == originals[-1]["id"]  # nosec B101
+    assert await cleanup_superseded_original_files(media_db, store, media_id) == []  # nosec B101
+    present = {p for p in paths.values() if await store.exists(p)}
+    assert present == {current["storage_path"], paths["thumbnail"]}  # nosec B101
+    body = (await store.retrieve(current["storage_path"])).read()
+    assert (len(body), sha256(body).hexdigest()) == (current["file_size"], current["checksum"])  # nosec B101

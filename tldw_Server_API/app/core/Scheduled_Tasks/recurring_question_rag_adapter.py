@@ -95,6 +95,13 @@ async def execute_recurring_question_rag(
     except RecurringQuestionRAGError:
         raise
     except Exception as exc:
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
+
+        if is_embeddings_refusal(exc):
+            # An admin denial or a bad embeddings configuration fails the run with the code; a store outage retries.
+            detail = exc.detail if isinstance(exc.detail, dict) else {}
+            code = str(detail.get("error_code") or "provider_request_invalid")
+            raise RecurringQuestionRAGError(code, retryable=code == "credential_store_unavailable") from exc
         raise RecurringQuestionRAGError(
             "rag_unavailable",
             retryable=True,
@@ -210,9 +217,9 @@ def safe_rag_request_snapshot(
 
 
 async def _default_rag_executor(request: UnifiedRAGRequest) -> UnifiedRAGResponse:
-    from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import unified_rag_pipeline
+    from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import RagRunConfig, run_rag_pipeline
 
-    return await unified_rag_pipeline(**request.model_dump())
+    return await run_rag_pipeline(RagRunConfig.from_kwargs(**request.model_dump()))
 
 
 def _sources_from_scope(scope: dict[str, Any]) -> list[str]:

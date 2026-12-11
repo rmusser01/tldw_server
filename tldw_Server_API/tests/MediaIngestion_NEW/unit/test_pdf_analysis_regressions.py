@@ -13,7 +13,7 @@ from _pytest.monkeypatch import MonkeyPatch
         ("docling", "ready", ["docling"]),
         ("docling", "no_torch", ["pymupdf4llm"]),
         ("docling", "fails", ["docling", "pymupdf4llm"]),
-        ("docling", "missing", []),
+        ("docling", "missing", ["pymupdf4llm"]),
         ("unsupported", "unused", ["pymupdf4llm"]),
     ],
 )
@@ -45,7 +45,7 @@ def test_pdf_parser_selection_preserves_fallback_and_page_metadata(
     monkeypatch.setattr(
         pdf.importlib.util, "find_spec",
         lambda name: (None if docling_mode == "missing" else object())
-        if name == "docling.document_converter" else real_find_spec(name),
+        if name == "docling" else real_find_spec(name),
     )
     monkeypatch.setattr(pdf, "_is_usable_torch_module_for_docling", lambda: docling_mode != "no_torch")
     monkeypatch.setattr(pdf, "pymupdf4llm_parse_pdf", lambda *args, **kwargs: extract("pymupdf4llm", *args, **kwargs))
@@ -56,14 +56,10 @@ def test_pdf_parser_selection_preserves_fallback_and_page_metadata(
 
     assert calls == expected_calls
     assert result["metadata"]["page_count"] == 1
-    if not expected_calls:
-        assert result["parser_used"] == "docling"
-        assert any("Docling parser selected, but library is not installed" in warning for warning in result["warnings"])
-    else:
-        assert result["parser_used"] == expected_calls[-1]
-        assert result["content"] == ("Docling extracted." if expected_calls[-1] == "docling" else "Native extracted.")
-        assert bool(result["metadata"].get("page_map")) is (expected_calls[-1] != "docling")
-        assert bool(result["warnings"]) is (parser == "unsupported")
+    assert result["parser_used"] == expected_calls[-1]
+    assert result["content"] == ("Docling extracted." if expected_calls[-1] == "docling" else "Native extracted.")
+    assert bool(result["metadata"].get("page_map")) is (expected_calls[-1] != "docling")
+    assert bool(result["warnings"]) is (parser == "unsupported")
 
 
 @pytest.mark.asyncio
@@ -109,3 +105,80 @@ async def test_pdf_analysis_empty_chunk_responses_do_not_crash(
     assert out.get("status") in ("Success", "Warning"), out
     assert out.get("analysis") is None
     assert out["chunks"][0]["metadata"]["analysis"] is None
+
+
+@pytest.mark.asyncio
+async def test_pdf_cancellation_skips_pending_ocr_pages(monkeypatch, tmp_path):
+    from threading import Event
+
+    import pymupdf
+
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF import PDF_Processing_Lib as pdf
+
+    source = tmp_path / "scans.pdf"
+    with pymupdf.open() as doc:
+        for _ in range(3):
+            doc.new_page(width=72, height=72)
+        doc.save(source)
+
+    cancelled = Event()
+    calls = []
+
+    class OCR:
+        def ocr_image(self, *_args):
+            calls.append("ocr")
+            cancelled.set()
+            return "Scanned text"
+
+    monkeypatch.setattr(pdf, "pymupdf4llm_parse_pdf", lambda _, **kwargs: "")
+    monkeypatch.setattr(pdf, "_get_ocr_backend", lambda _: OCR())
+    monkeypatch.setenv("OCR_PAGE_CONCURRENCY", "1")
+
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.job_progress import pdf_job_progress
+
+    with pdf_job_progress(cancelled.is_set):
+        result = await pdf.process_pdf_task(
+            file_bytes=source.read_bytes(),
+            filename=source.name,
+            enable_ocr=True,
+            ocr_mode="always",
+            ocr_dpi=72,
+        )
+
+    assert result["status"] == "Cancelled"
+    assert calls == ["ocr"]
+
+
+@pytest.mark.asyncio
+async def test_pdf_cancellation_stops_before_next_vlm_page(monkeypatch, tmp_path):
+    from threading import Event
+    from types import SimpleNamespace
+
+    import pymupdf
+
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF import PDF_Processing_Lib as pdf
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.job_progress import pdf_job_progress
+
+    source = tmp_path / "figures.pdf"
+    with pymupdf.open() as document:
+        for _ in range(3):
+            document.new_page(width=72, height=72)
+        document.save(source)
+
+    cancelled = Event()
+    visited = []
+
+    def process_image(_image, *, context):
+        visited.append(context["page"])
+        cancelled.set()
+        return SimpleNamespace(detections=[])
+
+    monkeypatch.setattr(pdf, "pymupdf4llm_parse_pdf", lambda _, **kwargs: "Figure descriptions")
+    monkeypatch.setattr(pdf, "_get_vlm_backend", lambda _: SimpleNamespace(process_image=process_image))
+    with pdf_job_progress(cancelled.is_set):
+        result = await pdf.process_pdf_task(
+            file_bytes=source.read_bytes(), filename=source.name, enable_vlm=True,
+        )
+
+    assert visited == [1]
+    assert result["status"] == "Cancelled"

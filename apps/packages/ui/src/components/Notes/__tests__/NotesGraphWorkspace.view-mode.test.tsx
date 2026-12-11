@@ -115,7 +115,8 @@ const graph: NotesGraphResponse = {
   active_note_count: 8,
   all_notes_note_cap: 7,
   all_notes_eligible: false,
-  suggestions_authorized: true
+  suggestions_authorized: true,
+  manual_link_authorized: false
 }
 
 const baseWorkspaceState = () => ({
@@ -389,10 +390,22 @@ describe("NotesGraphWorkspace first-class view mode", () => {
       onCreateNote
     })
 
-    expect(screen.getByTestId("notes-editor-empty-state")).toBeInTheDocument()
+    const empty = screen.getByTestId("notes-editor-empty-state")
+    expect(empty).toHaveAttribute("data-ds-component", "EmptyState")
+    expect(
+      within(empty).getByRole("heading", { name: "Select or create a note" })
+    ).toBeInTheDocument()
+    expect(
+      within(empty).getByText(
+        "Choose a note from the list to start editing, or create a new one."
+      )
+    ).toBeInTheDocument()
+    expect(
+      within(empty).getByText("Tip: Type [[ in a note to link to another note.")
+    ).toBeInTheDocument()
     expect(screen.queryByTestId("notes-graph-canvas")).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole("button", { name: "Create note" }))
-    expect(onCreateNote).toHaveBeenCalled()
+    fireEvent.click(within(empty).getByRole("button", { name: "Create note" }))
+    expect(onCreateNote).toHaveBeenCalledTimes(1)
   })
 
   it("uses the server-reported non-default All notes cap and concise disabled reason", () => {
@@ -983,7 +996,7 @@ describe("NotesGraphWorkspace first-class view mode", () => {
     }
   )
 
-  it("remounts repeated relationship failure announcements and restores focus", async () => {
+  it("adds repeated relationship failure announcements to the shared region and restores focus", async () => {
     const accept = vi.fn().mockRejectedValue(new Error("conflict"))
     mockUseNotesGraphSuggestions.mockReturnValue({
       provisionalBySuggestionId: {
@@ -1037,9 +1050,8 @@ describe("NotesGraphWorkspace first-class view mode", () => {
 
     await waitFor(() => expect(accept).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(acceptButton).toHaveFocus())
-    const liveRegion = document.querySelector('[aria-live="polite"]')
-    const firstAnnouncement = liveRegion?.firstElementChild
-    expect(firstAnnouncement).not.toBeNull()
+    const liveRegion = screen.getByTestId("live-announcer-polite")
+    expect(liveRegion.children).toHaveLength(1)
     expect(document.querySelectorAll('[aria-live="polite"]')).toHaveLength(1)
     expect(liveRegion).toHaveTextContent(
       "option:notesSearch.graphSuggestionDecisionFailed"
@@ -1047,8 +1059,9 @@ describe("NotesGraphWorkspace first-class view mode", () => {
 
     fireEvent.click(acceptButton)
     await waitFor(() => expect(accept).toHaveBeenCalledTimes(2))
-    await waitFor(() =>
-      expect(liveRegion?.firstElementChild).not.toBe(firstAnnouncement)
+    await waitFor(() => expect(liveRegion.children).toHaveLength(2))
+    expect(liveRegion.lastElementChild).toHaveTextContent(
+      "option:notesSearch.graphSuggestionDecisionFailed"
     )
     await waitFor(() => expect(acceptButton).toHaveFocus())
     expect(document.querySelectorAll('[aria-live="polite"]')).toHaveLength(1)

@@ -1,6 +1,6 @@
 # Flashcards Study Guide
 
-_Last updated: 2026-05-26_
+_Last updated: 2026-12-02_
 
 This guide explains the Flashcards flow in `Study`, `Manage`, `Create & Import`, `Templates`, and `Scheduler`, including extension selected-text capture, scheduling basics, queue states, cloze syntax, and import/export formats.
 
@@ -14,6 +14,8 @@ How to add images:
 - The uploaded image is stored as a managed flashcard asset.
 - The text field keeps a lightweight markdown reference instead of raw image bytes.
 - Previews and read views resolve that reference through an authenticated image fetch.
+
+A managed image belongs to one card. You can use it in several fields on that card. To move it to another card, remove every reference from the first card and save before adding the image reference to the second.
 
 Why the 8 KB field limit did not increase:
 
@@ -29,6 +31,20 @@ Why the 8 KB field limit did not increase:
 4. Reveal the answer, then rate recall (`Again`, `Hard`, `Good`, `Easy`).
 5. Use `Manage` when you want to inspect queue state on expanded cards or document rows while cleaning up a deck.
 6. Repeat daily. The scheduler adjusts next due dates from your ratings.
+
+If two clients rate the same card, both accepted reviews appear in history and the scheduler applies them in order. Finishing a study session includes reviews already committed and freezes its counts and last activity time. A later submission for that completed session is rejected.
+
+Card edits, scheduling resets and deletes that supply an outdated version report a conflict. Reload the card before retrying so that its current text, tags and schedule are available.
+
+## Create a Study Pack from Media
+
+1. In Flashcards, open **Import / Export** and select **Create cards**. Then choose **Create study pack** in the **Study packs** card.
+2. Open **Search media library** to see recent items. Type a search term to look across the library, then select an item to add it. Repeat for each source.
+3. Enter a title and select **Create study pack**. Flashcards opens the review deck after the generated cards pass citation checks. If the citations cannot be verified, the job reports a failure and saves no deck.
+
+Use **Add a source by ID** when you already have a media, note, or message ID.
+
+To browse cards by chapter, select the deck on the **Study** tab and choose **Browse cards**. Pick **All cards** or a chapter from **Card set**. The number beside each set is its current card count.
 
 ## Extension Selected-Text Capture
 
@@ -58,7 +74,7 @@ Important behavior:
 
 ## Study Assistant Conflict Recovery
 
-The flashcard study assistant and quiz remediation assistant now recover cleanly if the same thread changes in another tab or client.
+The flashcard study assistant and quiz remediation assistant show the latest eight messages in conversation order. Each question and its generated reply are saved together. If saving fails, the thread keeps its previous messages and you can retry.
 
 What happens on a thread version conflict:
 
@@ -70,6 +86,14 @@ Retry labels:
 
 - Text questions use `Retry my message`.
 - Voice transcript fact-checks use `Retry transcript review`.
+
+## Review Session History
+
+Simultaneous first reviews in the same deck, all-decks or tag-filtered queue share one active session. A completed session stays in history. After 30 minutes of inactivity, the next review starts a new session.
+
+When upgrading older storage, the server combines reviews that were split across duplicate active sessions. The most recently active receipt holds the combined history and counts. Previously completed and abandoned sessions keep their own histories.
+
+For PostgreSQL installations with separate migration and runtime roles, drain old review writers, run the normal ChaCha schema initialization as the owner of the flashcard, review and session tables, then start the updated writers. Runtime roles can verify the installed index with read-only catalog access.
 
 ## Quiz Remediation Conversion State
 
@@ -285,16 +309,23 @@ Current limits:
 - The generation run is capped at 25 regions.
 - Existing occlusion cards do not reopen in the authoring surface yet; edit the resulting flashcards directly instead.
 
+### Downloading a large deck
+
+`GET /api/v1/flashcards/export` downloads every matching card as CSV, JSON, or APKG. The download uses a single snapshot, so edits made during an export appear in the next download. Deck, workspace, tag, and search filters apply to every row.
+
+The `flashcards.export` MCP tool returns CSV, TSV, or APKG as base64. Its default limit is 786,432 bytes for the complete JSON result, including base64 padding and response fields. Use the HTTP download when the tool reports that the result is too large. Operators who configure a different gateway result budget can set the flashcards module’s `max_export_result_bytes` to match.
+
 ### APKG Export
 
-APKG export is available from `Create & Import` and preserves scheduling metadata for Anki import.
+APKG export is available from `Create & Import`. New, learning, relearning, review and suspended cards retain their queue across transfers. Review dates use Anki’s day precision. Learning cards can retain a due time to the second. Import copies the primary card’s schedule for each note and preserves its interval, review count and lapses. It does not create review history.
 
 Image-backed cards:
 
 - Managed flashcard image references are converted into packaged Anki media on export.
-- APKG import rewrites packaged media back into managed flashcard asset references.
+- APKG import rewrites packaged media into managed flashcard asset references. When several cards use the same image, each card gets its own asset, and the importer reads the packaged image once.
 - `Notes` are included in `tldw` APKG round-trips even though that is not part of Anki's default basic/cloze field set.
-- Large media-heavy APKG imports or exports can be rejected if they exceed the configured total media cap.
+- The total media cap includes every mapped attachment in the archive. Import reads image contents only for references in accepted notes and applies the individual image size limit to each one.
+- The uploaded package can be up to 512 MiB, or twice the configured total media limit if that is larger. The expanded collection database can be up to 128 MiB.
 
 ## Troubleshooting
 

@@ -1,7 +1,7 @@
 import React from "react"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom"
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { useUpdateDeckMutation } from "../hooks/useFlashcardQueries"
 import { FlashcardsManager } from "../FlashcardsManager"
@@ -18,6 +18,8 @@ vi.mock("@/services/background-proxy", () => ({ bgRequest: (...args: unknown[]) 
 vi.mock("@/services/prompt-studio", () => ({ getLlmProviders: async () => ({ providers: ["local"] }) }))
 vi.mock("@/hooks/useAntdMessage", () => ({ useAntdMessage: () => mocks.messages }))
 vi.mock("../hooks", async (original) => ({
+  useDeleteDeckMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+
   ...await original<typeof import("../hooks")>(),
   useImportLimitsQuery: () => ({ data: null })
 }))
@@ -35,7 +37,11 @@ vi.mock("../tabs", async () => ({
   TemplatesTab: () => null,
   ImportExportTab: (await import("../tabs/ImportExportTab")).ImportExportTab
 }))
-vi.mock("../components", () => ({ KeyboardShortcutsModal: () => null }))
+vi.mock("../components", () => ({
+  DeckShareModal: () => null,
+  StudyPacksLibraryPanel: () => null,
+  SourceReviewPlansPanel: () => null,
+ KeyboardShortcutsModal: () => null }))
 vi.mock("../components/StudyPackCreateDrawer", () => ({ StudyPackCreateDrawer: () => null }))
 vi.mock("../tabs/ImportExport/StudyPackPanel", () => ({ StudyPackPanel: () => null }))
 vi.mock("../tabs/ImportExport/ImportPanel", () => ({ ImportPanel: () => null }))
@@ -44,7 +50,18 @@ vi.mock("../tabs/ImageOcclusionPanel", () => ({ ImageOcclusionPanel: () => null 
 vi.mock("@/hooks/useUndoNotification", () => ({ useUndoNotification: () => ({ showUndoNotification: vi.fn() }) }))
 vi.mock("@/hooks/useServerOnline", () => ({ useServerOnline: () => true }))
 vi.mock("@/hooks/useServerCapabilities", () => ({ useServerCapabilities: () => ({ capabilities: { hasFlashcards: true }, loading: false }) }))
-vi.mock("wxt/browser", () => ({ browser: { runtime: {}, tabs: {} } }))
+vi.mock("wxt/browser", () => ({
+  browser: {
+    runtime: {},
+    tabs: {},
+    storage: {
+      onChanged: {
+        addListener: vi.fn(),
+        removeListener: vi.fn()
+      }
+    }
+  }
+}))
 vi.mock("react-i18next", () => ({ useTranslation: () => ({
   t: (key: string, options?: string | Record<string, unknown>) => typeof options === "string" ? options : String(options?.defaultValue || key).replace(/\{\{(\w+)\}\}/g, (_match, name: string) => String(options?.[name] ?? ""))
 }) }))
@@ -62,14 +79,20 @@ const clients: QueryClient[] = []
 const Navigation = () => {
   const navigate = useNavigate()
   const update = useUpdateDeckMutation()
-  return <><button onClick={() => update.mutate({ deckId: 7, update: { name: "Old Alice update", expected_version: 1 } })}>Legacy update</button><button onClick={() => navigate("/settings")}>Settings</button><button onClick={() => navigate(-1)}>Back</button></>
+  return <><button onClick={() => update.mutate({ deckId: 7, update: { name: "Old Alice update", expected_version: 1 } })}>Legacy update</button><button onClick={() => navigate("/settings")}>Settings</button><button onClick={() => navigate(-1)}>Back</button>
+    <button onClick={() => navigate("/flashcards?tab=review&deck_id=15")}>Open new Study link</button></>
 }
-const mount = () => {
+const QuizLocation = () => {
+  const location = useLocation()
+  return <output data-testid="quiz-location">{location.pathname}{location.search}</output>
+}
+const mount = (initialEntry = "/flashcards?tab=create") => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   clients.push(client)
-  render(<QueryClientProvider client={client}><MemoryRouter initialEntries={["/flashcards?tab=importExport"]}><Navigation /><Routes>
+  render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[initialEntry]}><Navigation /><Routes>
     <Route path="/settings" element={<div>Settings page</div>} />
     <Route path="/flashcards" element={<FlashcardsManager />} />
+    <Route path="/quiz" element={<QuizLocation />} />
   </Routes></MemoryRouter></QueryClientProvider>)
   return client
 }
@@ -86,7 +109,10 @@ const selectDeck = async (id: string, name = "Alice private deck") => {
   await waitFor(() => expect(screen.getByTestId(id)).toHaveTextContent(name))
 }
 
-describe("Transfer deck authority with the actual QueryClient and selectors", () => {
+const refreshReviewCatalogue = (client: QueryClient) =>
+  act(async () => { await client.invalidateQueries({ queryKey: ["flashcards:decks"] }) })
+
+describe("Flashcards deck authority with the actual QueryClient", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     window.localStorage.clear()
@@ -94,12 +120,117 @@ describe("Transfer deck authority with the actual QueryClient and selectors", ()
     mocks.decks = [{ id: 7, name: "Alice private deck" }]
     mocks.resolveUser.mockImplementation(async () => ({ id: mocks.user, is_active: true }))
     mocks.request.mockImplementation(async ({ path, method }: { path: string; method?: string }) => {
-      if (path.split("?")[0] === "/api/v1/flashcards/decks" && (!method || method === "GET")) return mocks.decks
+      if (path.split("?")[0] === "/api/v1/flashcards/decks" && (!method || method === "GET")) {
+        const params = new URL(path, "http://localhost").searchParams
+        const offset = Number(params.get("offset") ?? 0)
+        return mocks.decks.slice(offset, offset + Number(params.get("limit") ?? 100))
+      }
       if (path.split("?")[0] === "/api/v1/flashcards") return { items: [], total: 0 }
       return {}
     })
   })
   afterEach(() => { clients.splice(0).forEach(client => client.clear()) })
+
+  it("removes a confirmed missing review deck and keeps the quiz, attempt and workspace handoff", async () => {
+    const survivor = { id: 12, name: "Remaining deck" }
+    mocks.decks.push(survivor)
+    const client = mount("/flashcards?tab=review&deck_id=7&quiz_id=21&attempt_id=88&include_workspace_items=1")
+    const firstKey = ["flashcards:decks", { include_workspace_items: true }]
+    await waitFor(() => expect(client.getQueryData(firstKey)).toHaveLength(2))
+    expect(screen.getByTestId("review-deck")).toHaveTextContent("7")
+
+    mocks.decks = [survivor]
+    await refreshReviewCatalogue(client)
+    await waitFor(() => expect(screen.getByTestId("review-deck")).toHaveTextContent("all"))
+    fireEvent.click(screen.getByTestId("flashcards-to-quiz-cta"))
+    expect(await screen.findByTestId("quiz-location")).toHaveTextContent(
+      /^\/quiz\?tab=take&source=flashcards&start_quiz_id=21&highlight_quiz_id=21&source_attempt_id=88&include_workspace_items=1$/
+    )
+  })
+
+  it("keeps an unresolved deep link through loading and failure, then lets a surviving deck replace it", async () => {
+    let reject!: (error: Error) => void
+    const original = mocks.request.getMockImplementation()!
+    mocks.request.mockImplementation(input => input.path.startsWith("/api/v1/flashcards/decks")
+      ? new Promise((_resolve, rejectRequest) => { reject = rejectRequest }) : original(input))
+    const client = mount("/flashcards?tab=review&deck_id=7")
+    await waitFor(() => expect(reject).toBeTypeOf("function"))
+    expect(screen.getByTestId("review-deck")).toHaveTextContent("7")
+    await act(async () => { reject(new Error("Catalogue temporarily unavailable")) })
+    await waitFor(() => expect(client.getQueryState(["flashcards:decks", { include_workspace_items: true }])?.status).toBe("error"))
+    expect(screen.getByTestId("flashcards-to-quiz-cta")).toBeEnabled()
+    expect(screen.getByTestId("review-deck")).toHaveTextContent("7")
+
+    mocks.decks = [{ id: 12, name: "Remaining deck" }]
+    mocks.request.mockImplementation(original)
+    await refreshReviewCatalogue(client)
+    await waitFor(() => expect(screen.getByTestId("flashcards-to-quiz-cta")).toBeDisabled())
+    fireEvent.click(screen.getByRole("button", { name: "Select live deck" }))
+    fireEvent.click(screen.getByTestId("flashcards-to-quiz-cta"))
+    expect(await screen.findByTestId("quiz-location")).toHaveTextContent(/^\/quiz\?tab=take&source=flashcards&deck_id=12(&include_workspace_items=1)?(&deck_name=Remaining\+deck)?$/)
+  })
+
+  it("checks beyond the first 100 decks before retiring a deep link from a full page", async () => {
+    mocks.decks = Array.from({ length: 101 }, (_, i) => ({ id: i + 1, name: `Study deck ${i + 1}` }))
+    const client = mount("/flashcards?tab=review&deck_id=101&include_workspace_items=1")
+    const tailReads = () => mocks.request.mock.calls.filter(([input]) => {
+      const url = new URL(input.path, "http://localhost")
+      return url.pathname === "/api/v1/flashcards/decks" &&
+        url.searchParams.get("offset") === "100" && url.searchParams.get("include_workspace_items") === "true"
+    })
+    await waitFor(() => expect(tailReads()).toHaveLength(1))
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+    expect(screen.getByTestId("review-deck")).toHaveTextContent("101")
+    expect(screen.getByTestId("flashcards-to-quiz-cta")).toBeEnabled()
+
+    mocks.decks.pop()
+    await refreshReviewCatalogue(client)
+    await waitFor(() => expect(screen.getByTestId("review-deck")).toHaveTextContent("all"))
+    expect(tailReads()).toHaveLength(2)
+    expect(screen.getByTestId("flashcards-to-quiz-cta")).toBeDisabled()
+  })
+
+  it("keeps the Study deck cleared when the user explicitly chooses all decks", async () => {
+    const client = mount("/flashcards?tab=review&deck_id=7")
+    await waitFor(() => expect(client.getQueryData(["flashcards:decks", { include_workspace_items: true }])).toHaveLength(1))
+    fireEvent.click(screen.getByRole("button", { name: "Clear live deck" }))
+    expect(screen.getByTestId("review-deck")).toHaveTextContent("all")
+    expect(screen.getByTestId("flashcards-to-quiz-cta")).toBeDisabled()
+  })
+
+  it("verifies a different incoming Study link against a new catalogue", async () => {
+    const client = mount("/flashcards?tab=review&deck_id=7")
+    const firstKey = ["flashcards:decks", { include_workspace_items: true }]
+    await waitFor(() => expect(client.getQueryData(firstKey)).toHaveLength(1))
+    mocks.decks = [...mocks.decks, { id: 15, name: "Newly available deck" }]
+    fireEvent.click(screen.getByRole("button", { name: "Open new Study link" }))
+    await waitFor(() => expect(client.getQueryData(firstKey)).toHaveLength(2))
+    expect(screen.getByTestId("review-deck")).toHaveTextContent("15")
+    fireEvent.click(screen.getByTestId("flashcards-to-quiz-cta"))
+    expect(await screen.findByTestId("quiz-location")).toHaveTextContent(/^\/quiz\?tab=take&source=flashcards&deck_id=15(&include_workspace_items=1)?(&deck_name=Newly\+available\+deck)?$/)
+  })
+
+  it("retires a pending later page when the user chooses a visible deck", async () => {
+    mocks.decks = Array.from({ length: 100 }, (_, i) => ({ id: i + 1, name: `Study deck ${i + 1}` }))
+    const original = mocks.request.getMockImplementation()!
+    let resolve!: (decks: unknown[]) => void
+    let signal: AbortSignal | undefined
+    mocks.request.mockImplementation(input => {
+      if (new URL(input.path, "http://localhost").searchParams.get("offset") === "100") {
+        signal = input.abortSignal
+        return new Promise(finish => { resolve = finish })
+      }
+      return original(input)
+    })
+    mount("/flashcards?tab=review&deck_id=101")
+    await waitFor(() => expect(resolve).toBeTypeOf("function"))
+    fireEvent.click(screen.getByRole("button", { name: "Select live deck" }))
+    await waitFor(() => expect(signal?.aborted).toBe(true))
+    await act(async () => { resolve([]) })
+    expect(screen.getByTestId("review-deck")).toHaveTextContent("12")
+    fireEvent.click(screen.getByTestId("flashcards-to-quiz-cta"))
+    expect(await screen.findByTestId("quiz-location")).toHaveTextContent(/^\/quiz\?tab=take&source=flashcards&deck_id=12(&include_workspace_items=1)?(&deck_name=Study\+deck\+12)?$/)
+  })
 
   it("does not restore Alice's deck label after Settings logout, Bob login and Back", async () => {
     mount()

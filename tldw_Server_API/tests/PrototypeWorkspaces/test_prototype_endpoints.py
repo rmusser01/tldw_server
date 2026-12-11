@@ -12,6 +12,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 
 pytestmark = pytest.mark.integration
@@ -424,6 +425,17 @@ class TestPrototypeWorkspaceEndpoints:
         assert body["prototype_workspace_id"] == workspace["id"]
         assert body["job_type"] == "branch_session_bootstrap"
         assert body["prototype_session_id"].startswith("pss_")
+
+    def test_collaborator_session_token_of_a_blocked_owner_is_refused(self, client, test_services, monkeypatch):
+        workspace, _ = _seed_workspace(test_services, title="Blocked owner prototype")
+        access_context = _seed_external_access(test_services, prototype_workspace_id=workspace["id"])
+        body = {"session_token": access_context.session_token, "request_nonce": "req_blocked_owner_1"}
+        monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset({1}))
+        refused = client.post("/api/v1/prototype-sessions", json=body)
+        assert refused.status_code == 403
+        _assert_prototype_error(refused, category="inactive_session", frontend_state="session_inactive", retryable=False)
+        monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset())
+        assert client.post("/api/v1/prototype-sessions", json={**body, "request_nonce": "req_blocked_owner_2"}).status_code == 202
 
     def test_revoked_collaborator_session_token_returns_403(
         self,

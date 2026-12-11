@@ -1,6 +1,6 @@
 /**
  * PageHelpModal Component
- * Unified help modal with tabs for Tutorials and Keyboard Shortcuts
+ * Unified help modal with tutorials, keyboard shortcuts, and a glossary.
  * Triggered by pressing the ? key
  */
 
@@ -8,10 +8,12 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from "react"
 import { createPortal } from "react-dom"
 import { useTranslation } from "react-i18next"
 import i18n from "i18next"
+import commonEn from "@/assets/locale/en/common.json"
 import tutorialsEn from "@/assets/locale/en/tutorials.json"
 import { useLocation } from "react-router-dom"
 import {
   X,
+  BookOpen,
   Keyboard,
   GraduationCap,
   Check,
@@ -50,7 +52,7 @@ interface ShortcutGroup {
   }[]
 }
 
-type TabKey = "tutorials" | "shortcuts"
+type TabKey = "tutorials" | "shortcuts" | "glossary"
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Sub-Components
@@ -197,7 +199,7 @@ const ShortcutsList: React.FC<ShortcutsListProps> = ({ groups }) => {
                 className="flex items-center justify-between rounded-lg px-2 py-1.5 hover:bg-surface2"
               >
                 <span className="text-sm text-text">{shortcut.label}</span>
-                <kbd className="ml-4 flex items-center gap-1 rounded border border-border bg-surface2 px-2 py-0.5 text-xs font-medium text-text-muted">
+                <kbd className="ml-4 flex shrink-0 whitespace-nowrap items-center gap-1 rounded border border-border bg-surface2 px-2 py-0.5 text-xs font-medium text-text-muted">
                   {shortcut.keys}
                 </kbd>
               </div>
@@ -206,6 +208,29 @@ const ShortcutsList: React.FC<ShortcutsListProps> = ({ groups }) => {
         </div>
       ))}
     </div>
+  )
+}
+
+const glossaryTerms = Object.entries(commonEn.help.glossaryTerms)
+
+function GlossaryList({ compareEnabled }: { compareEnabled: boolean }) {
+  const { t } = useTranslation("common")
+
+  return (
+    <dl className="divide-y divide-border">
+      {glossaryTerms
+        .filter(([term]) => term !== "compareModels" || compareEnabled)
+        .map(([term, copy]) => (
+          <div key={term} className="py-3 first:pt-0 last:pb-0">
+            <dt className="text-sm font-semibold text-text">
+              {t(`help.glossaryTerms.${term}.label`, copy.label)}
+            </dt>
+            <dd className="mt-1 text-sm leading-relaxed text-text-muted">
+              {t(`help.glossaryTerms.${term}.definition`, copy.definition)}
+            </dd>
+          </div>
+        ))}
+    </dl>
   )
 }
 
@@ -238,6 +263,7 @@ export function PageHelpModal({
 
   const modalRef = useRef<HTMLDivElement | null>(null)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
 
   const { t } = useTranslation(["common", "tutorials"])
   const location = useLocation()
@@ -267,6 +293,10 @@ export function PageHelpModal({
   useEffect(() => {
     if (isOpen) closeButtonRef.current?.focus()
   }, [isOpen])
+
+  useEffect(() => {
+    if (contentRef.current) contentRef.current.scrollTop = 0
+  }, [activeTab])
 
   const modKey = isMac ? "⌘" : "Ctrl"
 
@@ -540,6 +570,12 @@ export function PageHelpModal({
   if (typeof document === "undefined") return null
 
   const tutorialCount = availableTutorials.length
+  const glossaryLabel = t("common:help.glossary", commonEn.help.glossary)
+  const sections = [
+    { id: "tutorials", label: t("common:help.tutorials", "Tutorials"), Icon: GraduationCap },
+    { id: "shortcuts", label: t("common:help.shortcuts", "Shortcuts"), Icon: Keyboard },
+    { id: "glossary", label: glossaryLabel, Icon: BookOpen }
+  ] as const
 
   const modalContent = (
     <>
@@ -579,46 +615,43 @@ export function PageHelpModal({
 
         {/* Tabs */}
         <div className="flex border-b border-border">
-          <button
-            onClick={() => setActiveTab("tutorials")}
-            className={`flex-1 flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium transition-colors ${
-              activeTab === "tutorials"
-                ? "border-b-2 border-primary text-primary"
-                : "text-text-muted hover:text-text"
-            }`}>
-            <GraduationCap className="size-4" />
-            {t("common:help.tutorials", "Tutorials")}
-            {tutorialCount > 0 && (
-              <span
-                className={`ml-1 flex size-5 items-center justify-center rounded-full text-xs font-medium ${
-                  activeTab === "tutorials"
-                    ? "bg-primary text-primary-foreground"
-                    : "bg-surface2 text-text-muted"
+          {sections.map(({ id, label, Icon }) => {
+            const isActive = activeTab === id
+            return (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={isActive}
+                onClick={() => setActiveTab(id)}
+                className={`flex min-h-11 min-w-0 flex-auto items-center justify-center gap-1.5 border-b-2 px-1.5 py-2 text-center text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus sm:flex-1 sm:gap-2 sm:px-4 ${
+                  isActive ? "border-primary text-primary" : "border-transparent text-text-muted hover:text-text"
                 }`}>
-                {tutorialCount}
-              </span>
-            )}
-          </button>
-          <button
-            onClick={() => setActiveTab("shortcuts")}
-            className={`flex-1 flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium transition-colors ${
-              activeTab === "shortcuts"
-                ? "border-b-2 border-primary text-primary"
-                : "text-text-muted hover:text-text"
-            }`}>
-            <Keyboard className="size-4" />
-            {t("common:help.shortcuts", "Shortcuts")}
-          </button>
+                <Icon className="hidden size-4 shrink-0 sm:block" aria-hidden="true" />
+                <span className="min-w-0 break-words">{label}</span>
+                {id === "tutorials" && tutorialCount > 0 && (
+                  <span
+                    className={`flex size-5 shrink-0 items-center justify-center rounded-full text-xs font-medium ${
+                      isActive ? "bg-primary text-primary-foreground" : "bg-surface2 text-text-muted"
+                    }`}>
+                    {tutorialCount}
+                  </span>
+                )}
+              </button>
+            )
+          })}
         </div>
 
         {/* Content: a focusable, labelled region so keyboard users can
             scroll a list that has no focusable items of its own (AX-18). */}
         <div
+          ref={contentRef}
           role="region"
           aria-label={
             activeTab === "tutorials"
               ? t("common:help.tutorialList", "Tutorial list")
-              : t("common:help.shortcutList", "Shortcut list")
+              : activeTab === "shortcuts"
+                ? t("common:help.shortcutList", "Shortcut list")
+                : glossaryLabel
           }
           tabIndex={0}
           className="flex-1 overflow-y-auto p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus">
@@ -628,32 +661,36 @@ export function PageHelpModal({
               completedTutorials={completedTutorials}
               onStart={handleStartTutorial}
             />
-          ) : (
+          ) : activeTab === "shortcuts" ? (
             <ShortcutsList groups={shortcutGroups} />
+          ) : (
+            <GlossaryList compareEnabled={compareEnabled} />
           )}
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between border-t border-border px-4 py-2.5">
-          <p className="text-xs text-text-subtle">
-            {activeTab === "tutorials"
-              ? t(
-                  "common:help.tutorialsHint",
-                  "Complete tutorials to learn the interface"
-                )
-              : t(
-                  "common:shortcuts.customizeHint",
-                  "Shortcuts can be customized in Settings"
-                )}
-          </p>
-          <div className="flex items-center gap-1 text-xs text-text-subtle">
-            <Command className="size-3" />
-            <span>K</span>
-            <span className="ml-1">
-              {t("common:shortcuts.forCommands", "for commands")}
-            </span>
+        {activeTab !== "glossary" && (
+          <div className="flex items-center justify-between border-t border-border px-4 py-2.5">
+            <p className="text-xs text-text-subtle">
+              {activeTab === "tutorials"
+                ? t(
+                    "common:help.tutorialsHint",
+                    "Complete tutorials to learn the interface"
+                  )
+                : t(
+                    "common:shortcuts.customizeHint",
+                    "Shortcuts can be customized in Settings"
+                  )}
+            </p>
+            <div className="flex items-center gap-1 text-xs text-text-subtle">
+              <Command className="size-3" />
+              <span>K</span>
+              <span className="ml-1">
+                {t("common:shortcuts.forCommands", "for commands")}
+              </span>
+            </div>
           </div>
-        </div>
+        )}
       </div>
     </>
   )

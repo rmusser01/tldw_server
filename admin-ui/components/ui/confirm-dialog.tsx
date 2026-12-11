@@ -10,6 +10,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
+import { useConfirmationFocus } from './use-confirmation-focus';
 import type { ButtonProps } from '@/components/ui/button';
 import { AlertTriangle, Trash2, RefreshCw, UserMinus, Key } from 'lucide-react';
 
@@ -44,18 +45,20 @@ interface ConfirmProviderProps {
 }
 
 export function ConfirmProvider({ children }: ConfirmProviderProps) {
+  const { capture, restore } = useConfirmationFocus();
   const [isOpen, setIsOpen] = useState(false);
   const [options, setOptions] = useState<ConfirmOptions | null>(null);
   const [resolveRef, setResolveRef] = useState<((value: boolean) => void) | null>(null);
 
   const confirm = useCallback((opts: ConfirmOptions): Promise<boolean> => {
+    capture();
     setOptions(opts);
     setIsOpen(true);
 
     return new Promise<boolean>((resolve) => {
       setResolveRef(() => resolve);
     });
-  }, []);
+  }, [capture]);
 
   const handleConfirm = () => {
     setIsOpen(false);
@@ -103,7 +106,7 @@ export function ConfirmProvider({ children }: ConfirmProviderProps) {
       {children}
 
       <Dialog open={isOpen} onOpenChange={(open) => !open && handleCancel()}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="sm:max-w-md" onCloseAutoFocus={restore}>
           <DialogHeader>
             <div className="flex items-center gap-3">
               {getIcon()}

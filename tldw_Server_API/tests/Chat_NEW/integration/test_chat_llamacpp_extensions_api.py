@@ -51,7 +51,7 @@ def test_chat_completions_resolves_saved_grammar_into_llamacpp_payload(
         return _fake_chat_response(content="Grammar resolved.")
 
     test_client.app.dependency_overrides[get_chacha_db_for_user] = override_get_db
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _fake_provider_call)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', _fake_provider_call)
 
     try:
         response = test_client.post(

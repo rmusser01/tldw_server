@@ -1,3 +1,4 @@
+import type { ChatDropResult } from "@/components/Chat/composer/hooks/useComposerAttachments";
 import { useCasualComposerDisclosure } from "./hooks/useCasualComposerDisclosure";
 import { useModelSelectorOpenRequests } from "./hooks/useModelSelectorOpenRequests";
 import { useModelSettingsOverlayState } from "@/hooks/useModelSettingsOverlayState"
@@ -81,6 +82,7 @@ import {
 } from "@/hooks/playground";
 // TldwButton moved to extracted sub-components
 import { useAntdNotification } from "@/hooks/useAntdNotification";
+import { startSavedChat } from "@/hooks/chat/start-saved-chat";
 import { useAudioSourceCatalog } from "@/hooks/useAudioSourceCatalog";
 import { usePlaygroundSessionStore } from "@/store/playground-session";
 import { useHomeMilestoneScope } from "@/hooks/useHomeMilestoneScope";
@@ -88,6 +90,7 @@ import { useMilestoneStore } from "@/store/milestones";
 import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConfig";
 import { usePromptLocalAuthority } from "@/hooks/usePromptLocalAuthority";
 import { useChatMoodBadgePreference } from "@/hooks/useChatMoodBadgePreference";
+import { AgentZone3Dock } from "./AgentZone3Dock";
 import {
   resolveStickyComposerTextareaMaxHeight,
   type ComposerDockLayoutMetrics,
@@ -103,7 +106,7 @@ import { useServerCapabilities } from "@/hooks/useServerCapabilities";
 import { useTldwAudioStatus } from "@/hooks/useTldwAudioStatus";
 import { useVoiceChatMessages } from "@/hooks/useVoiceChatMessages";
 import { useVoiceChatSettings } from "@/hooks/useVoiceChatSettings";
-import { useVoiceChatStream } from "@/hooks/useVoiceChatStream";
+import { useBoundVoiceChatStream } from "@/hooks/useBoundVoiceChatStream";
 // useQueuedRequests moved to usePlaygroundQueueManagement
 import type { ChatDocuments } from "@/models/ChatTypes";
 import { clearSetting, getSetting } from "@/services/settings/registry";
@@ -142,9 +145,9 @@ import {
   shouldProbeVoiceConversationAudioHealth,
 } from "@/services/tldw/voice-conversation";
 import {
-  buildWatchlistChatHint,
-  normalizeWatchlistChatHandoffPayload,
-} from "@/services/tldw/watchlist-chat-handoff";
+  WatchlistChatHandoffBanner,
+  useWatchlistChatHandoff,
+} from "./WatchlistChatHandoffBanner";
 import { saveActorSettingsForChat } from "@/services/actor-settings";
 import {
   shouldEnableOptionalResource,
@@ -156,7 +159,7 @@ import {
   useStoreChatModelSettings,
 } from "@/store/model";
 import { useStoreMessageOption } from "@/store/option";
-import { useUiModeStore } from "@/store/ui-mode";
+import { useChatDeveloperTools } from "@/hooks/useChatDeveloperTools";
 import { createDefaultActorSettings } from "@/types/actor";
 import type { Character } from "@/types/character";
 import { DEFAULT_CHAT_SETTINGS } from "@/types/chat-settings";
@@ -232,16 +235,19 @@ import { isFreshChatSelectionPending } from "~/hooks/chat/fresh-chat-selection";
 import { useMessageOption } from "~/hooks/useMessageOption";
 import { useTabMentions } from "~/hooks/useTabMentions";
 import { composerMentionsAvailable } from "./composer-shortcut-hint";
+import { sendablePins } from "@/utils/note-pins";
 import { isAwaitingFirstConnectionCheck, notifySendNeedsConnection } from "./composer-connection";
 import { hasSendableDraft } from "./composer-draft-content";
 import { useWebUI } from "~/store/webui";
 
 import { AttachedResearchContextChip } from "./AttachedResearchContextChip";
 import { AttachmentsSummary } from "./AttachmentsSummary";
+import { usePlaygroundStagedImages } from "./hooks/usePlaygroundStagedImages";
 import { ChatModelSelectorDropdown } from "./ChatModelSelectorDropdown";
 // ContextFootprintPanel moved to PlaygroundContextWindowModal
 import { CompareToggle } from "./CompareToggle";
 import { ComposerTextarea } from "./ComposerTextarea";
+import { applySetComposerMessageEvent, type SetComposerMessageEventDetail } from "./composer-draft-events";
 import { ComposerToolbar } from "./ComposerToolbar";
 import { DocumentProcessingChoices } from "./DocumentProcessingChoices";
 import { MentionsDropdown } from "./MentionsDropdown";
@@ -252,6 +258,7 @@ import {
   usePlaygroundChatErrorBanner,
 } from "./PlaygroundChatErrorBanner";
 import { PlaygroundKnowledgeSection } from "./PlaygroundKnowledgeSection";
+import { SHORT_VIEWPORT_COMPOSER_ROW, SHORT_VIEWPORT_INPUT, SHORT_VIEWPORT_TOOLBAR_SLOT } from "./composer-short-viewport";
 import { PlaygroundMcpControl } from "./PlaygroundMcpControl";
 import { PlaygroundModelCatalogControls } from "./PlaygroundModelCatalogControls";
 import { PlaygroundModeLauncher } from "./PlaygroundModeLauncher";
@@ -324,6 +331,7 @@ export type ApplyCharacterRoute = (characterId: string, isCurrent: () => boolean
 
 type Props = {
   droppedFiles: File[];
+  onDroppedFilesProcessed?: (result: ChatDropResult | null) => void;
   onCharacterRouteApplyReady?: (apply: ApplyCharacterRoute | null) => void;
   attachedResearchContext?: AttachedResearchContext | null;
   attachedResearchContextBaseline?: AttachedResearchContext | null;
@@ -527,6 +535,7 @@ const useIsomorphicLayoutEffect =
 
 export const PlaygroundForm = ({
   droppedFiles,
+  onDroppedFilesProcessed,
   onCharacterRouteApplyReady,
   attachedResearchContext = null,
   attachedResearchContextBaseline = null,
@@ -882,12 +891,15 @@ export const PlaygroundForm = ({
     setVoiceChatTriggerInput((prev) => (prev === next ? prev : next));
   }, [voiceChatTriggerPhrases]);
 
-  const connectionState = useConnectionState();
-  const { phase, isConnected } = connectionState;
-  const connectionUxState = React.useMemo(
-    () => deriveConnectionUxState(connectionState),
-    [connectionState],
-  );
+  // Derive inside the selector: isChecking and lastCheckedAt change on every
+  // health poll, so select what the form reads, not the raw fields.
+  const { phase, isConnected, connectionUxState, connectionPending } =
+    useConnectionState((s) => ({
+      phase: s.phase,
+      isConnected: s.isConnected,
+      connectionUxState: deriveConnectionUxState(s),
+      connectionPending: isAwaitingFirstConnectionCheck(s),
+    }));
   const setOptionalPanelVisible = useChatSurfaceCoordinatorStore(
     (state) => state.setPanelVisible,
   );
@@ -901,7 +913,6 @@ export const PlaygroundForm = ({
     shouldEnableOptionalResource(state, "audio-health"),
   );
   const isConnectionReady = isConnected && phase === ConnectionPhase.CONNECTED;
-  const connectionPending = isAwaitingFirstConnectionCheck(connectionState);
   const needsConnectionSetup = ["unconfigured", "configuring_url", "configuring_auth"].includes(connectionUxState);
   const { capabilities, loading: capsLoading } = useServerCapabilities();
   const {
@@ -1065,32 +1076,13 @@ export const PlaygroundForm = ({
       ? t(voiceConversationAvailability.message, fallback)
       : fallback;
   }, [t, voiceConversationAvailability.message]);
-  const voiceChat = useVoiceChatStream({
+  const voiceChat = useBoundVoiceChatStream({
     active: voiceChatEnabled && voiceChatAvailable,
-    onTranscript: (text) => {
-      voiceChatMessages.beginTurn(text);
-    },
-    onAssistantDelta: (delta) => {
-      voiceChatMessages.appendAssistantDelta(delta);
-    },
-    onAssistantMessage: (text) => {
-      void voiceChatMessages.finalizeAssistant(text);
-    },
-    onError: (msg) => {
-      const runtimeError = normalizeVoiceConversationRuntimeError(msg);
-      notificationApi.error({
-        message: t("playground:voiceChat.errorTitle", "Voice chat error"),
-        description: runtimeError.message,
-      });
-      void voiceChatMessages.failTurn(runtimeError.reason);
-      setVoiceChatEnabled(false);
-    },
-    onWarning: (msg) => {
-      notificationApi.warning({
-        message: t("playground:voiceChat.warningTitle", "Voice chat warning"),
-        description: msg,
-      });
-    },
+    voiceChatMessages,
+    systemPrompt: systemPrompt ?? null,
+    onErrorToast: (description) => notificationApi.error({ message: t("playground:voiceChat.errorTitle", "Voice chat error"), description }),
+    onWarningToast: (description) => notificationApi.warning({ message: t("playground:voiceChat.warningTitle", "Voice chat warning"), description }),
+    onDisableVoiceChat: () => setVoiceChatEnabled(false),
   });
   const [documentGeneratorOpen, setDocumentGeneratorOpen] =
     React.useState(false);
@@ -1196,8 +1188,8 @@ export const PlaygroundForm = ({
     false,
   );
   // showServerPersistenceHint and serverSaveInFlightRef moved to usePlaygroundPersistence
-  const uiMode = useUiModeStore((state) => state.mode);
-  const isProMode = uiMode === "pro";
+  const [developerToolsEnabled] = useChatDeveloperTools();
+  const isProMode = developerToolsEnabled;
 
   React.useEffect(() => {
     if (typeof window === "undefined") return;
@@ -2603,9 +2595,7 @@ export const PlaygroundForm = ({
       viewportHeightPx,
       keyboardInsetPx: mobileComposerViewport.keyboardInsetPx,
       isMobileViewport,
-      defaultMaxHeightPx: isProMode
-        ? PRO_COMPOSER_MAX_HEIGHT_PX
-        : CASUAL_COMPOSER_MAX_HEIGHT_PX,
+      defaultMaxHeightPx: CASUAL_COMPOSER_MAX_HEIGHT_PX,
     });
   }, [
     isMobileViewport,
@@ -3553,23 +3543,18 @@ export const PlaygroundForm = ({
     return () => window.removeEventListener("tldw:focus-composer", handler);
   }, [textAreaFocus]);
 
-  // Allow other components (e.g., empty state) to set the composer message
+  // Allow other components (e.g., empty state, Rewind, Quote) to populate the composer
   React.useEffect(() => {
-    const handler = (event: CustomEvent<{ message: string }>) => {
-      if (event.detail?.message) {
-        form.setFieldValue("message", event.detail.message);
-      }
-    };
-    window.addEventListener(
-      "tldw:set-composer-message",
-      handler as EventListener,
-    );
-    return () =>
-      window.removeEventListener(
-        "tldw:set-composer-message",
-        handler as EventListener,
-      );
-  }, [form]);
+    const handler = (event: CustomEvent<SetComposerMessageEventDetail>) =>
+      applySetComposerMessageEvent(event.detail, {
+        getCurrentMessage: () => String(form.values.message || ""),
+        setMessage: (v) => form.setFieldValue("message", v),
+        setImage: (v) => form.setFieldValue("image", v),
+        clearSelectedDocuments, addDocument, focusComposer: textAreaFocus,
+      });
+    window.addEventListener("tldw:set-composer-message", handler as EventListener);
+    return () => window.removeEventListener("tldw:set-composer-message", handler as EventListener);
+  }, [addDocument, clearSelectedDocuments, form, textAreaFocus]);
 
   React.useEffect(() => {
     const handleToggleCompareMode = () => {
@@ -3640,6 +3625,13 @@ export const PlaygroundForm = ({
         setChatMode("normal");
         setRagMediaIds(null);
       }
+      if (payload.personaId) {
+        void setSelectedAssistant({
+          kind: "persona",
+          id: payload.personaId,
+          name: payload.personaName || payload.personaId
+        });
+      }
       if (!message) return;
       setMessageValue(message, { collapseLarge: true, forceCollapse: true });
       textAreaFocus();
@@ -3704,27 +3696,18 @@ export const PlaygroundForm = ({
     cleanMediaHandoffRoute();
   };
 
-  const applyDiscussWatchlistPayload = React.useCallback(
-    (rawPayload: unknown, options?: { clearAfterUse?: boolean }) => {
-      const payload = normalizeWatchlistChatHandoffPayload(rawPayload);
-      if (!payload) {
-        if (options?.clearAfterUse) {
-          void clearSetting(DISCUSS_WATCHLIST_PROMPT_SETTING);
-        }
-        return;
-      }
-      if (options?.clearAfterUse) {
-        void clearSetting(DISCUSS_WATCHLIST_PROMPT_SETTING);
-      }
-      setChatMode("normal");
-      setRagMediaIds(null);
-      const hint = buildWatchlistChatHint(payload);
-      if (!hint) return;
-      setMessageValue(hint, { collapseLarge: true, forceCollapse: true });
-      textAreaFocus();
-    },
-    [setChatMode, setMessageValue, setRagMediaIds, textAreaFocus],
-  );
+  const {
+    watchlistHandoffContext,
+    dismissWatchlistHandoff,
+    applyDiscussWatchlistPayload,
+  } = useWatchlistChatHandoff({
+    currentMessage: String(form.values.message || ""),
+    setChatMode,
+    setRagMediaIds,
+    setFileRetrievalEnabled,
+    setMessageValue,
+    textAreaFocus,
+  });
 
   // Seed composer when a watchlist item requests discussion
   React.useEffect(() => {
@@ -3732,7 +3715,7 @@ export const PlaygroundForm = ({
     void (async () => {
       const payload = await getSetting(DISCUSS_WATCHLIST_PROMPT_SETTING);
       if (cancelled || !payload) return;
-      applyDiscussWatchlistPayload(payload, { clearAfterUse: true });
+      applyDiscussWatchlistPayload(payload);
     })();
     return () => {
       cancelled = true;
@@ -3754,13 +3737,6 @@ export const PlaygroundForm = ({
     textAreaFocus();
   }, [textAreaFocus]);
 
-  React.useEffect(() => {
-    // Apply global default when the preference changes, but do not override per-chat toggles.
-    if (defaultInternetSearchOn) {
-      setWebSearch(true);
-    }
-  }, [defaultInternetSearchOn, setWebSearch]);
-
   const notifyImageAttachmentDisabled = React.useCallback(() => {
     notificationApi.warning({
       message: t(
@@ -3769,15 +3745,23 @@ export const PlaygroundForm = ({
       ),
       description: t(
         "playground:attachments.imageDisabledBody",
-        "Disable Knowledge Search to attach images.",
+        "Images can't be attached while answers come from Search & Context. Type /search to turn that off.",
       ),
     });
   }, [notificationApi, t]);
+
+  const {
+    stagedImages,
+    handleAddStagedImage,
+    handleRemoveStagedImageById,
+    clearStagedImages,
+  } = usePlaygroundStagedImages(form.values.image, form.setFieldValue);
 
   const attachments = usePlaygroundAttachments({
     chatMode,
     captureImageOwnership: () => captureDraftOwnership().isImageCurrent,
     setFieldValue: form.setFieldValue,
+    onAddImage: handleAddStagedImage,
     handleFileUpload,
     notifyImageAttachmentDisabled,
     notifyImageReadError: () => notificationApi.error({
@@ -3795,13 +3779,19 @@ export const PlaygroundForm = ({
   } = attachments;
 
   // Process dropped files
-  useDroppedFiles(droppedFiles);
+  const dropPending = useDroppedFiles(droppedFiles, {
+    hasImage: () => Boolean(form.getValues().image),
+    captureOwner: () => captureDraftOwnership().isOwnerCurrent,
+    onComplete: onDroppedFilesProcessed,
+  });
 
   const handlePaste = React.useCallback(
     async (e: React.ClipboardEvent) => {
       if (e.clipboardData.files.length > 0) {
         try {
-          await onInputChange(e.clipboardData.files[0]);
+          for (const pastedFile of Array.from(e.clipboardData.files)) {
+            await onInputChange(pastedFile);
+          }
         } catch (error) {
           console.error("Failed to handle pasted file:", error);
         }
@@ -4115,8 +4105,7 @@ export const PlaygroundForm = ({
     !temporaryChat &&
     Boolean(serverChatId) &&
     followUpResearchDraftQuery.length > 0;
-  const showFollowUpResearchButton =
-    Boolean(attachedResearchContext) && canLaunchFollowUpResearch;
+  const showFollowUpResearchButton = canLaunchFollowUpResearch;
 
   const openFollowUpResearchModal = React.useCallback(() => {
     if (!canLaunchFollowUpResearch) return;
@@ -4271,23 +4260,21 @@ export const PlaygroundForm = ({
     closeComposerPopoversExcept("model");
     setOpenModelSettings(true);
   }, [closeComposerPopoversExcept, setOpenModelSettings]);
+  // `/new` takes the header's New chat path (CC-11).
+  const startNewChat = React.useCallback(() => void startSavedChat({ clearChat, setTemporaryChat, setSelectedCharacter }), [clearChat, setSelectedCharacter, setTemporaryChat]);
   const {
     showSlashMenu,
     slashActiveIndex,
     setSlashActiveIndex,
     filteredSlashCommands,
     resolveSubmissionIntent,
+    confirmOrRejectUnknownSlash,
     activeImageCommand,
     handleSlashCommandSelect: slashHandleSelect,
+    runStandaloneCommand,
   } = useSlashCommands({
-    chatMode,
-    setChatMode,
-    webSearch,
-    setWebSearch,
-    handleImageUpload,
-    imageBackendDefaultTrimmed,
-    imageBackendLabel,
-    currentMessage: form.values.message,
+    chatMode, setChatMode, webSearch, setWebSearch, handleImageUpload, imageBackendDefaultTrimmed, imageBackendLabel,
+    currentMessage: form.values.message, onNewChat: startNewChat, clearSourceDraft: composerInput.clearDraft,
   });
 
   const handleSlashCommandSelect = React.useCallback(
@@ -4346,6 +4333,7 @@ export const PlaygroundForm = ({
   );
 
   const { submitForm, submitFormRef, isPreparingDocuments } = usePlaygroundSubmit({
+    dropPending,
     historySelection,
     captureCompletionGuard,
     form,
@@ -4371,6 +4359,8 @@ export const PlaygroundForm = ({
     ragPinnedResults,
     selectedDocuments,
     uploadedFiles,
+    stagedImageUrls: stagedImages.map((img) => img.dataUrl),
+    clearStagedImages,
     currentContextSnapshot,
     conversationTokenCount,
     characterContextTokenEstimate,
@@ -4395,6 +4385,8 @@ export const PlaygroundForm = ({
     setLastSubmittedContext,
     estimateTokensForText: estimateTokensForText as any,
     resolveSubmissionIntent,
+    confirmOrRejectUnknownSlash,
+    runStandaloneCommand,
     queueSubmission,
     getSubmitDisabledReason,
     validateSelectedChatModelsAvailability,
@@ -4873,7 +4865,7 @@ export const PlaygroundForm = ({
 
   // State for collapsible advanced section in tools popover
   const [advancedToolsExpanded, setAdvancedToolsExpanded] =
-    React.useState(isProMode);
+    React.useState(false);
 
   const imageGen = usePlaygroundImageGen({
     imageBackendDefaultTrimmed: imageBackendDefaultTrimmed,
@@ -5108,7 +5100,7 @@ export const PlaygroundForm = ({
     navigate("/settings");
   }, [navigate]);
 
-  const composerDraftSendable = hasSendableDraft({ message: form.values.message, image: form.values.image, attachmentCount: selectedDocuments.length + uploadedFiles.length, hasImportedContext: Boolean(importedSidepanelContext), pinnedResultCount: fileRetrievalEnabled ? 0 : ragPinnedResults.length });
+  const composerDraftSendable = hasSendableDraft({ message: form.values.message, image: form.values.image, attachmentCount: selectedDocuments.length + uploadedFiles.length, hasImportedContext: Boolean(importedSidepanelContext), pinnedResultCount: sendablePins(ragPinnedResults, { fileRetrievalEnabled }).length });
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (!isFirefoxTarget) {
       if (e.key === "Process" || e.key === "229") return;
@@ -5607,16 +5599,6 @@ export const PlaygroundForm = ({
       onToggleCompare={toggleCompareMode}
       selectedCharacterName={selectedCharacter?.name || null}
       onOpenActorSettings={() => setOpenActorSettings(true)}
-      contextToolsOpen={contextToolsOpen}
-      onToggleKnowledgePanel={toggleKnowledgePanel}
-      voiceChatEnabled={voiceChatEnabled}
-      voiceChatAvailable={voiceChatAvailable}
-      voiceChatUnavailableReason={voiceChatUnavailableReason}
-      isSending={isSending}
-      onVoiceChatToggle={handleVoiceChatToggle}
-      webSearch={webSearch}
-      hasWebSearch={!!capabilities?.hasWebSearch}
-      onToggleWebSearch={handleToggleWebSearch}
       onModeAnnouncement={setModeAnnouncement}
       t={t}
     />
@@ -6000,12 +5982,9 @@ export const PlaygroundForm = ({
       onToolsPopoverChange={handleToolsPopoverChange}
       isProMode={isProMode}
       onOpenImageGenerate={openImageGenerateModal}
-      onOpenKnowledgePanel={openKnowledgePanel}
       useOCR={useOCR}
       onUseOCRChange={setUseOCR}
       hasWebSearch={!!capabilities?.hasWebSearch}
-      webSearch={webSearch}
-      onWebSearchChange={setWebSearch}
       simpleInternetSearch={simpleInternetSearch}
       onSimpleInternetSearchChange={setSimpleInternetSearch}
       defaultInternetSearchOn={defaultInternetSearchOn}
@@ -6038,7 +6017,6 @@ export const PlaygroundForm = ({
   const attachmentButton = (
     <PlaygroundAttachmentButton
       isProMode={isProMode}
-      isMobileViewport={isMobileViewport}
       chatMode={chatMode}
       onImageUpload={handleImageUpload}
       onDocumentUpload={handleDocumentUpload}
@@ -6067,7 +6045,7 @@ export const PlaygroundForm = ({
       onStopListening={stopListening}
       onSubmitForm={handleComposerSend}
       characterChatSendBlocker={characterChatSendBlocker}
-      submitDisabledReason={personaSubmitDisabledReason ?? modelCatalogSubmitDisabledReason}
+      submitDisabledReason={dropPending ? t("playground:drop.preparing", "Preparing dropped files…") : personaSubmitDisabledReason ?? modelCatalogSubmitDisabledReason}
       hasDraftContent={composerDraftSendable}
       connectionPending={connectionPending}
       sendMenuOpen={sendMenuOpen}
@@ -6243,7 +6221,7 @@ export const PlaygroundForm = ({
           className="mb-3 max-w-[64rem]" />
         <div
           data-checkwidemode={effectiveWideMode}
-          data-ui-mode={uiMode}
+          data-developer-tools={developerToolsEnabled ? "true" : "false"}
           className={`relative z-10 flex w-full ${
             effectiveWideMode ? "max-w-none" : "max-w-[64rem]"
           } flex-col items-center justify-center gap-2 text-base`}
@@ -6317,6 +6295,11 @@ export const PlaygroundForm = ({
               <QuickPromptInsertionReview form={form} ready={draftReady} destinationKey={handoffDestinationKey}
                 captureGuard={captureHandoffGuard} textareaRef={textareaRef}
                 setMessageValue={(value) => restoreMessageValue(value, { wasExpanded: true })} />
+              <WatchlistChatHandoffBanner
+                context={watchlistHandoffContext}
+                onReturn={(returnPath) => navigate(returnPath)}
+                onDismiss={dismissWatchlistHandoff}
+              />
               {mediaHandoffConflict ? (
                 <div role="status" aria-label={t("mediaHandoff.conflictLabel", "Media handoff conflict")} className="mb-2 rounded-md border border-border bg-surface2 px-3 py-2 text-xs text-text">
                   <p>{t("mediaHandoff.conflict", "Your composer already has a draft. Insert the media source, replace your draft, or cancel the import.")}</p>
@@ -6496,7 +6479,7 @@ export const PlaygroundForm = ({
                         onClick={insertHandoffDraft}
                         disabled={sidepanelImportPending}
                         aria-busy={sidepanelImportPending || undefined}
-                        className="min-h-11 rounded border border-border bg-surface px-3 py-1 text-xs text-text hover:bg-surface3 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                        className="min-h-11 rounded border border-border bg-surface px-3 py-1 text-xs text-text hover:bg-elevated focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                       >
                         {t(
                           sidepanelContextOnlyCopy ? "playground:sidepanelHandoff.addPageReferences" : "playground:sidepanelHandoff.insert",
@@ -6508,7 +6491,7 @@ export const PlaygroundForm = ({
                         onClick={replaceWithHandoffDraft}
                         disabled={sidepanelImportPending}
                         aria-busy={sidepanelImportPending || undefined}
-                        className="min-h-11 rounded border border-border bg-surface px-3 py-1 text-xs text-text hover:bg-surface3 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                        className="min-h-11 rounded border border-border bg-surface px-3 py-1 text-xs text-text hover:bg-elevated focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                       >
                         {t(
                           "playground:sidepanelHandoff.replace",
@@ -6524,7 +6507,7 @@ export const PlaygroundForm = ({
                       <button
                         type="button"
                         onClick={cancelHandoffImport}
-                        className="min-h-11 rounded border border-border bg-surface px-3 py-1 text-xs text-text hover:bg-surface3 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                        className="min-h-11 rounded border border-border bg-surface px-3 py-1 text-xs text-text hover:bg-elevated focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                       >
                         {sidepanelHandoffConflict.handoff.hasText === false ? t("playground:sidepanelHandoff.dismissCopy", "Dismiss copy") : t("playground:sidepanelHandoff.cancel", "Cancel import")}
                       </button>
@@ -6546,9 +6529,12 @@ export const PlaygroundForm = ({
                 <AttachmentsSummary
                   image={form.values.image}
                   imageFilename={form.values.imageFilename}
+                  images={stagedImages}
                   documents={selectedDocuments}
                   files={uploadedFiles}
-                  onRemoveImage={() => form.setFieldValue("image", "")}
+                  onRemoveImage={clearStagedImages}
+                  onRemoveImageById={handleRemoveStagedImageById}
+                  onClearImages={clearStagedImages}
                   onRemoveDocument={removeDocument}
                   onClearDocuments={clearSelectedDocuments}
                   onRemoveFile={removeUploadedFile}
@@ -6584,7 +6570,7 @@ export const PlaygroundForm = ({
                       className="sr-only"
                       ref={inputRef}
                       accept="image/*"
-                      multiple={false}
+                      multiple
                       tabIndex={-1}
                       aria-hidden="true"
                       aria-label={
@@ -6602,7 +6588,7 @@ export const PlaygroundForm = ({
                       className="sr-only"
                       ref={fileInputRef}
                       accept=".pdf,.docx,.txt,.csv,.md,.markdown,text/markdown"
-                      multiple={false}
+                      multiple
                       tabIndex={-1}
                       aria-hidden="true"
                       aria-label={
@@ -6617,6 +6603,7 @@ export const PlaygroundForm = ({
                     <div
                       className="flex w-full min-w-0 flex-col"
                     >
+                      <AgentZone3Dock />
                       <PlaygroundChatErrorBanner
                         error={chatErrorBanner}
                         diagnosticsLabel={
@@ -6655,10 +6642,15 @@ export const PlaygroundForm = ({
                             onClick={openFollowUpResearchModal}
                             disabled={followUpResearchPending}
                           >
-                            {t(
-                              "playground:actions.followUpResearch",
-                              "Follow-up Research",
-                            )}
+                            {attachedResearchContext
+                              ? t(
+                                  "playground:actions.followUpResearch",
+                                  "Follow-up Research",
+                                )
+                              : t(
+                                  "playground:actions.launchResearch",
+                                  "Launch Research",
+                                )}
                           </Button>
                         </div>
                       ) : null}
@@ -6714,7 +6706,7 @@ export const PlaygroundForm = ({
                                     onClick={() =>
                                       onRestorePinnedResearchContext?.()
                                     }
-                                    className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-surface3"
+                                    className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
                                   >
                                     {t(
                                       "playground:actions.usePinnedResearchNow",
@@ -6726,7 +6718,7 @@ export const PlaygroundForm = ({
                                     onClick={() =>
                                       onUnpinAttachedResearchContext?.()
                                     }
-                                    className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-surface3"
+                                    className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
                                   >
                                     {t(
                                       "playground:actions.unpinResearchContext",
@@ -6737,7 +6729,7 @@ export const PlaygroundForm = ({
                                     to={
                                       attachedResearchContextPinned.research_url
                                     }
-                                    className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-surface3"
+                                    className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
                                   >
                                     {t(
                                       "playground:actions.openInResearch",
@@ -6755,7 +6747,7 @@ export const PlaygroundForm = ({
                                             attachedResearchContextPinned.query,
                                         })
                                       }
-                                      className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-surface3"
+                                      className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
                                     >
                                       {t(
                                         "playground:actions.followUp",
@@ -6792,7 +6784,7 @@ export const PlaygroundForm = ({
                                           );
                                           setPendingAttachmentFollowUp(null);
                                         }}
-                                        className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text hover:bg-surface3"
+                                        className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
                                       >
                                         {t(
                                           "playground:actions.prepareFollowUp",
@@ -6804,7 +6796,7 @@ export const PlaygroundForm = ({
                                         onClick={() =>
                                           setPendingAttachmentFollowUp(null)
                                         }
-                                        className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text hover:bg-surface3"
+                                        className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
                                       >
                                         {t("common:cancel", "Cancel")}
                                       </button>
@@ -6848,7 +6840,7 @@ export const PlaygroundForm = ({
                                               entry,
                                             )
                                           }
-                                          className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text hover:bg-surface3"
+                                          className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
                                         >
                                           {t(
                                             "playground:actions.usePinnedResearchNow",
@@ -6862,7 +6854,7 @@ export const PlaygroundForm = ({
                                               entry,
                                             )
                                           }
-                                          className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text hover:bg-surface3"
+                                          className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
                                         >
                                           {t(
                                             "playground:actions.pinResearchContext",
@@ -6878,7 +6870,7 @@ export const PlaygroundForm = ({
                                                 query: entry.query,
                                               })
                                             }
-                                            className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text hover:bg-surface3"
+                                            className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
                                           >
                                             {t(
                                               "playground:actions.followUp",
@@ -6918,7 +6910,7 @@ export const PlaygroundForm = ({
                                                 null,
                                               );
                                             }}
-                                            className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-surface3"
+                                            className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
                                           >
                                             {t(
                                               "playground:actions.prepareFollowUp",
@@ -6930,7 +6922,7 @@ export const PlaygroundForm = ({
                                             onClick={() =>
                                               setPendingAttachmentFollowUp(null)
                                             }
-                                            className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-surface3"
+                                            className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
                                           >
                                             {t("common:cancel", "Cancel")}
                                           </button>
@@ -6971,11 +6963,9 @@ export const PlaygroundForm = ({
                           setFileRetrievalEnabled(enabled);
                         }}
                         wrapComposerProfile={wrapComposerProfile}
-                        t={t}
                       />
                       {(() => {
-                        const replyTargetNode =
-                          isProMode && replyTarget ? (
+                        const replyTargetNode = replyTarget ? (
                             <div className="mb-2 flex items-center justify-between gap-2 rounded-md border border-border bg-surface2 px-3 py-2 text-xs text-text">
                               <div className="flex min-w-0 items-center gap-2">
                                 <CornerUpLeft className="h-3.5 w-3.5 text-text-subtle" />
@@ -7004,7 +6994,7 @@ export const PlaygroundForm = ({
                           ) : null;
 
                         const composerTextareaNode = (
-                          <div className="relative min-w-0">
+                          <div className={`relative min-w-0 ${SHORT_VIEWPORT_INPUT}`}>
                             {replyTargetNode}
                                 {wrapComposerProfile(
                                   "composer-textarea",
@@ -7030,19 +7020,13 @@ export const PlaygroundForm = ({
                                     isMobile={isMobileViewport}
                                     isConnectionReady={isConnectionReady}
                                     isCollapsed={isMessageCollapsed}
-                                    compactWhenInactive={
-                                      shouldCompactComposerTextarea
-                                    }
-                                    formInputProps={form.getInputProps(
-                                      "message",
-                                    )}
+                                    compactWhenInactive={shouldCompactComposerTextarea}
+                                    formInputProps={form.getInputProps("message")}
                                     showSlashMenu={showSlashMenu}
                                     slashCommands={filteredSlashCommands}
                                     slashActiveIndex={slashActiveIndex}
                                     onSlashSelect={handleSlashCommandSelect}
-                                    onSlashActiveIndexChange={
-                                      setSlashActiveIndex
-                                    }
+                                    onSlashActiveIndexChange={setSlashActiveIndex}
                                     slashEmptyLabel={t(
                                       "common:commandPalette.noResults",
                                       "No results found",
@@ -7055,6 +7039,7 @@ export const PlaygroundForm = ({
                                     onMentionRefetch={handleMentionRefetch}
                                     onMentionsOpen={handleMentionsOpen}
                                     draftSaved={draftSaved}
+                                    onSetMessage={setMessageValue}
                                   />,
                                 )}
                           </div>
@@ -7268,14 +7253,14 @@ export const PlaygroundForm = ({
                         );
 
                         const composerToolbarNode = (
-                          <div className="w-full">
+                          <div className={`w-full ${SHORT_VIEWPORT_TOOLBAR_SLOT}`}>
                             {wrapComposerProfile(
                               "composer-toolbar",
                               <ComposerToolbar
                                 isProMode={isProMode}
                                 isMobile={isMobileViewport}
                                 isConnectionReady={isConnectionReady}
-                                mentionsAvailable={composerMentionsAvailable(tabMentionsEnabled)}
+                                mentionsAvailable={composerMentionsAvailable(tabMentionsEnabled, undefined, Boolean(capabilities?.hasNotes))}
                                 isSending={isSending}
                                 optionsExpanded={composerOptionsExpanded}
                                 optionsLoading={composerOptionsLoading}
@@ -7437,7 +7422,7 @@ export const PlaygroundForm = ({
                                   uploadedFiles.length >
                                 0,
                               onClick: () => toggleKnowledgePanel(),
-                              "aria-label": "Open knowledge panel",
+                              "aria-label": "Open Search & Context",
                             },
                             {
                               id: "web",
@@ -7531,8 +7516,10 @@ export const PlaygroundForm = ({
 
                         return (
                           <>
-                            {composerTextareaNode}
-                            {composerToolbarSlot}
+                            <div data-composer-row className={`flex w-full min-w-0 flex-col ${SHORT_VIEWPORT_COMPOSER_ROW}`}>
+                              {composerTextareaNode}
+                              {composerToolbarSlot}
+                            </div>
                             {composerInlineMessagesNode}
                             {composerNoticesNode}
                           </>
@@ -7635,7 +7622,11 @@ export const PlaygroundForm = ({
           open={followUpResearchModalOpen}
           onCancel={closeFollowUpResearchModal}
           destroyOnHidden
-          title={t("playground:actions.followUpResearch", "Follow-up Research")}
+          title={
+            attachedResearchContext
+              ? t("playground:actions.followUpResearch", "Follow-up Research")
+              : t("playground:actions.launchResearch", "Launch Research")
+          }
           footer={
             <div className="flex flex-wrap justify-end gap-2">
               <Button

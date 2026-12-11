@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import React from "react"
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { fireEvent, screen, waitFor, within } from "@testing-library/react"
+import { render } from "../../shared/__tests__/render-with-watchlists-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { RunsTab } from "../RunsTab"
 import { RunDetailDrawer } from "../RunDetailDrawer"
@@ -139,6 +140,9 @@ vi.mock("antd", () => {
       </div>
     ) : null,
     Dropdown: ({ children }: any) => <>{children}</>,
+    Popconfirm: ({ onConfirm, children }: any) => (
+      <span onClick={() => onConfirm?.()}>{children}</span>
+    ),
     Empty: ({ description }: any) => <div>{description}</div>,
     Progress: () => <div />,
     Select,
@@ -216,19 +220,13 @@ const buildRun = (overrides: Record<string, unknown> = {}) => ({
 
 const baseState = (overrides: Record<string, unknown> = {}) => ({
   activeTab: "runs",
-  runs: [buildRun()],
-  runsLoading: false,
-  runsTotal: 1,
   runsPage: 1,
   runsPageSize: 20,
   runsJobFilter: null,
   runsStatusFilter: null,
-  pollingActive: false,
   runDetailOpen: false,
   selectedRunId: null,
   selectedWatchlistId: 42,
-  setRuns: vi.fn(),
-  setRunsLoading: vi.fn(),
   setRunsPage: vi.fn(),
   setRunsPageSize: vi.fn(),
   setRunsJobFilter: vi.fn(),
@@ -239,8 +237,6 @@ const baseState = (overrides: Record<string, unknown> = {}) => ({
   setPollingActive: vi.fn(),
   openRunDetail: vi.fn(),
   closeRunDetail: vi.fn(),
-  updateRunInList: vi.fn(),
-  addRun: vi.fn(),
   openJobForm: vi.fn(),
   ...overrides
 })
@@ -268,7 +264,7 @@ describe("RunsTab constrained management", () => {
 
     expect(await screen.findByTestId("watchlists-runs-constrained-list")).toBeInTheDocument()
     expect(screen.queryByRole("table", { name: "Activity runs table" })).not.toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Show advanced filters" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Show advanced columns" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: /Export CSV/ })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Export options" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Refresh" })).toBeInTheDocument()
@@ -276,8 +272,8 @@ describe("RunsTab constrained management", () => {
     expect(screen.getByTestId("runs-csv-export-button")).toHaveTextContent("Export CSV")
     expect(screen.getByTestId("runs-csv-export-button")).not.toHaveTextContent("Standard CSV")
 
-    const card = screen.getByTestId("watchlists-run-card-55")
-    expect(within(card).getByText("Ransomware monitor")).toBeInTheDocument()
+    const card = await screen.findByTestId("watchlists-run-card-55")
+    expect(await within(card).findByText("Ransomware monitor")).toBeInTheDocument()
     expect(within(card).getByText("Running")).toBeInTheDocument()
     expect(within(card).getByText("Found")).toBeInTheDocument()
     expect(within(card).getByText("12")).toBeInTheDocument()
@@ -373,7 +369,7 @@ describe("RunDetailDrawer constrained management", () => {
     expect(within(card).getByText("Advisory update")).toBeInTheDocument()
     expect(within(card).getByText("Exploit activity observed.")).toBeInTheDocument()
     expect(within(card).getByText("Vendor feed")).toBeInTheDocument()
-    expect(within(card).getByText("Included in briefing")).toBeInTheDocument()
+    expect(within(card).getByText("Collected")).toBeInTheDocument()
     expect(within(card).getByRole("button", { name: "Toggle reviewed for Advisory update" })).toBeInTheDocument()
     expect(within(card).getByRole("link", { name: "Open source" })).toHaveAttribute(
       "href",

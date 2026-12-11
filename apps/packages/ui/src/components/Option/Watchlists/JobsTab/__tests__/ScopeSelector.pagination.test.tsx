@@ -1,5 +1,7 @@
+import React from "react"
 import { describe, expect, it, vi, beforeEach } from "vitest"
-import { render, waitFor } from "@testing-library/react"
+import { fireEvent, screen, waitFor } from "@testing-library/react"
+import { render } from "../../shared/__tests__/render-with-watchlists-query"
 import { ScopeSelector } from "../ScopeSelector"
 
 const servicesMock = vi.hoisted(() => ({
@@ -26,9 +28,42 @@ vi.mock("react-i18next", () => ({
 }))
 
 vi.mock("antd", () => ({
-  Select: () => <div data-testid="select" />,
-  Tabs: ({ items }: { items?: Array<{ key: string; children?: unknown }> }) => (
-    <div>{items?.find((item) => item.key === "sources")?.children as any}</div>
+  Select: ({ placeholder, value = [], onChange, options = [] }: any) => (
+    <div>
+      <select
+        aria-label={placeholder}
+        data-testid="select"
+        value={Array.isArray(value) ? (value[0] ?? "") : ""}
+        onChange={(e) => {
+          const val = e.currentTarget.value
+          onChange?.(val ? [Number.isNaN(Number(val)) ? val : Number(val)] : [])
+        }}
+      >
+        <option value="" />
+        {options.map((opt: any) => (
+          <option key={String(opt.value)} value={String(opt.value)} disabled={Boolean(opt.disabled)}>
+            {String(opt.label)}
+          </option>
+        ))}
+      </select>
+    </div>
+  ),
+  Tabs: ({ activeKey, onChange, items }: any) => (
+    <div data-testid="scope-tabs" data-active-key={activeKey}>
+      <div>
+        {items?.map((item: any) => (
+          <button
+            key={item.key}
+            type="button"
+            data-testid={`tab-btn-${item.key}`}
+            onClick={() => onChange?.(item.key)}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+      <div>{items?.find((item: any) => item.key === activeKey)?.children}</div>
+    </div>
   ),
   Tag: ({ children }: { children: unknown }) => <span>{children as any}</span>
 }))
@@ -77,10 +112,63 @@ describe("ScopeSelector source pagination", () => {
     expect(servicesMock.fetchWatchlistSources).toHaveBeenNthCalledWith(1, {
       page: 1,
       size: 200
-    })
+    }, expect.any(AbortSignal))
     expect(servicesMock.fetchWatchlistSources).toHaveBeenNthCalledWith(2, {
       page: 2,
       size: 200
+    }, expect.any(AbortSignal))
+  })
+
+  it("shares a scope catalog request between selectors for the same watchlist", async () => {
+    servicesMock.fetchWatchlistSources.mockResolvedValue({ items: makeSources(1), total: 1 })
+
+    render(<>
+      <ScopeSelector value={{}} onChange={vi.fn()} watchlistId={4} />
+      <ScopeSelector value={{}} onChange={vi.fn()} watchlistId={4} />
+    </>)
+
+    await waitFor(() => expect(servicesMock.fetchWatchlistSources).toHaveBeenCalledTimes(1))
+    expect(servicesMock.fetchWatchlistSources).toHaveBeenCalledWith(
+      { watchlist_id: 4, page: 1, size: 200 },
+      expect.any(AbortSignal)
+    )
+  })
+
+  it("keeps active tab when editing selections, shows selection counts, and explains inactive feeds", async () => {
+    servicesMock.fetchWatchlistSources.mockResolvedValue({
+      items: [
+        ...makeSources(1, 1),
+        { ...makeSources(1, 2)[0], active: false, name: "Paused Feed" }
+      ],
+      total: 2
     })
+    servicesMock.fetchWatchlistGroups.mockResolvedValue({
+      items: [{ id: 10, name: "Security" }],
+      total: 1
+    })
+
+    const Harness = () => {
+      const [scope, setScope] = React.useState<{ sources?: number[]; groups?: number[]; tags?: string[] }>({
+        sources: [1]
+      })
+      return <ScopeSelector value={scope} onChange={setScope} />
+    }
+
+    render(<Harness />)
+
+    expect(await screen.findByTestId("scope-inactive-feeds-hint")).toHaveTextContent(
+      /Inactive or paused feeds are disabled/
+    )
+    expect(screen.getByTestId("scope-count-sources")).toHaveTextContent("(1)")
+
+    // Switch to Groups tab and select a group — active tab MUST remain "groups", never snap back to "sources"
+    fireEvent.click(screen.getByTestId("tab-btn-groups"))
+    expect(screen.getByTestId("scope-tabs")).toHaveAttribute("data-active-key", "groups")
+
+    const groupSelect = screen.getByLabelText("Select groups to include")
+    fireEvent.change(groupSelect, { target: { value: "10" } })
+
+    expect(screen.getByTestId("scope-tabs")).toHaveAttribute("data-active-key", "groups")
+    expect(screen.getByTestId("scope-count-groups")).toHaveTextContent("(1)")
   })
 })

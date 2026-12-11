@@ -10,7 +10,7 @@
 
 **Spec:** `Docs/Design/POLITICAL_PDF_SEMANTIC_ACCEPTANCE_2026_11_17.md`
 
-**Tracking:** TASK-15505.12 (repairs and qualification), TASK-15505.6 (review and human acceptance). ADR required: no new ADR; proposed ADR-096 and ADR-003/007/015/025/065 govern existing boundaries.
+**Tracking:** TASK-15505.12 (repairs and qualification), TASK-15505.6 (review and human acceptance). ADR required: no new ADR; proposed ADR-152 and ADR-003/007/015/025/065 govern existing boundaries.
 
 ## Global constraints
 

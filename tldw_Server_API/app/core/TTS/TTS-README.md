@@ -133,6 +133,15 @@ providers:
 
 EchoTTS provides local voice cloning with a required reference clip and optional text chunking for long inputs.
 
+Echo accepts two inference limits in request `extra_params`. Each applies to each text chunk, including streamed speech.
+
+| Parameter | Units | Range | Default |
+| --- | --- | --- | --- |
+| `sequence_length` | Output latent frames per text chunk (640 frames is about 30 seconds at 44.1 kHz) | 1–640 | 640 |
+| `num_steps` | Euler diffusion steps per synthesis pass or streaming block | 1–80 | 40 |
+
+Values outside these ranges raise a validation error before inference. The frame ceiling follows the model's training window. The step ceiling follows the upstream interface. [Echo sampler](https://github.com/jordandare/echo-tts/blob/2ed95fce62d33bf7b56f835fd9ec0f0b6fb9155e/inference.py#L291-L314) · [Echo step settings](https://github.com/jordandare/echo-tts/blob/2ed95fce62d33bf7b56f835fd9ec0f0b6fb9155e/gradio_app.py#L626-L634)
+
 - **Chunking controls** live under `extra_params` in requests (or `providers.echo_tts.extra_params` in config):
   - `chunk_text` (bool, default auto): enable/disable chunking.
   - `chunk_max_chars` / `chunk_max_bytes`: per-chunk limits (clamped to 768 chars / 767 bytes).
@@ -221,6 +230,11 @@ KittenTTS is a local English-only ONNX provider that uses static preset voices a
 - Supported formats: `wav`, `mp3`, `pcm`
 - Required local deps: `onnxruntime`, `phonemizer-fork`, `espeakng_loader`, `huggingface_hub`
 - Security model: downloads are pinned to immutable Hugging Face commit hashes through `model_revision`
+
+The production API image installs the `TTS_kitten_tts` extra and prepares a
+writable model cache at `/app/cache/kitten_tts`. If `TLDW_CONFIG_FILE` points
+to a custom `config.txt`, add the provider entry below to
+`tts_providers_config.yaml` alongside that file and restart the server.
 
 Configuration example:
 
@@ -633,6 +647,7 @@ The registry automatically aliases common, generic keys from your YAML to the pr
 - VibeVoice
   - Generic: `device`, `sample_rate`, `variant`, `model_path`, `model_dir`, `cache_dir`, `voices_dir`, `background_music`, `enable_singing`, `use_quantization`, `auto_cleanup`, `auto_download`, `enable_sage`, `attention_type`, `cfg_scale`, `diffusion_steps`, `temperature`, `top_p`, `top_k`, `stream_chunk_size`, `stream_buffer_size`
   - Aliased to the corresponding `vibevoice_*` fields
+  - Buffered and streamed requests apply the same sampling controls. Each generation sets the effective `diffusion_steps` (5–100, default 20) on its model before synthesis. An explicit `seed` of zero is reproducible.
 
 Notes
 - Environment variables still work and may override YAML (e.g., `OPENAI_API_KEY`, `ELEVENLABS_API_KEY`).

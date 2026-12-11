@@ -19,9 +19,11 @@ from tldw_Server_API.app.core.Chat.chat_target_resolution import ResolvedChatTar
 from tldw_Server_API.app.core.DB_Management.media_db import api as media_db_api
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.exceptions import (
+    LLMPolicyRefusal,
     SharedWorkspaceChatContextTooLarge,
     SharedWorkspaceChatServiceError,
     SharedWorkspaceGenerationFailed,
+    SharedWorkspaceGenerationRefused,
     SharedWorkspaceNoProviderConfigured,
     SharedWorkspaceNoRelevantEvidence,
     SharedWorkspaceRetrievalUnavailable,
@@ -449,6 +451,9 @@ _REVIEWED_ABSENT_PIPELINE_KWARGS = frozenset(
         "claims_budget_tokens",
         "claims_budget_strict",
         "faithfulness_llm",
+        # #4103 runtime fields only run_rag_pipeline callers set; the shared call has no kwargs
+        "evaluation_fixed_base",
+        "evaluation_corpus_index",
     }
 )
 
@@ -687,7 +692,7 @@ class SharedWorkspaceChatService:
             or not isinstance(share_scope_id, int)
             or isinstance(share_scope_id, bool)
             or share_scope_id <= 0
-            or share_scope_type not in {"team", "org"}
+            or share_scope_type not in {"team", "org", "token"}
         ):
             raise SharedWorkspaceNoProviderConfigured()
 
@@ -732,6 +737,7 @@ class SharedWorkspaceChatService:
                     streaming=False,
                     temperature=0,
                     max_tokens=prompt_budget.max_output_tokens,
+                    llm_surface="sharing.workspace_chat",
                     user_identifier=str(recipient_user_id),
                 )
             answer, labels = _parse_grounded_response(response, budgeted)
@@ -744,6 +750,8 @@ class SharedWorkspaceChatService:
             )
         except SharedWorkspaceGenerationFailed:
             raise
+        except LLMPolicyRefusal:
+            raise SharedWorkspaceGenerationRefused() from None
         except Exception:  # noqa: BLE001 - adapter details are private at this boundary.
             raise SharedWorkspaceGenerationFailed() from None
         finally:
@@ -773,7 +781,7 @@ class SharedWorkspaceChatService:
 
     def _load_source_rows(self) -> list[dict[str, Any]]:
         try:
-            rows = self.owner_chacha_db.list_workspace_sources(self.workspace_id)
+            rows = self.owner_chacha_db.workspace_store.list_workspace_sources(self.workspace_id)
         except Exception:  # noqa: BLE001 - owner storage failures must not disclose details.
             raise _SharedWorkspaceDataUnavailable() from None
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):

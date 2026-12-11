@@ -25,6 +25,7 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import tempfile
 import zipfile
 from dataclasses import dataclass
@@ -32,11 +33,12 @@ from datetime import datetime, timedelta, timezone
 from graphlib import TopologicalSorter
 from pathlib import Path, PurePosixPath
 from collections.abc import Callable
-from typing import Any
+from typing import Any, TextIO
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import aiofiles
 import aiofiles.os
+import yaml
 from loguru import logger
 
 from tldw_Server_API.app.core.config import ACTUAL_PROJECT_ROOT, load_comprehensive_config, settings as core_settings
@@ -50,6 +52,7 @@ from ..DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
 )
+from ..DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from ..DB_Management.db_path_utils import DatabasePaths
 from ..DB_Management.chacha.chatbook_job_store import fail_stale_import_job, save_import_job
 from ..Notes.organization_capture import active_coordinator, capture_note_upsert, stable_note_id
@@ -82,6 +85,7 @@ from .chatbook_models import (
     ImportStatus,
     ImportStatusData,
     coerce_chatbook_export_version,
+    evaluation_continuation_cursors,
 )
 from .chatbook_account_inventory import ACCOUNT_DATA_INVENTORY
 from .chatbook_format_v1_1 import (
@@ -289,6 +293,20 @@ def _build_import_result(
         logger.debug("Import failed: No items were successfully imported or skipped")
         return False, "No items were imported", sync_result
 
+
+
+def _read_note_markdown(stream: TextIO) -> tuple[str | None, str]:
+    """Read a fenced YAML header and preserve the note's own Markdown and line endings."""
+    if stream.readline().rstrip(" \t\r\n") == "---":
+        header = []
+        for line in stream:
+            if line.rstrip(" \t\r\n") == "---":
+                # The exporter writes one blank line after the closing fence.
+                newline = line[len(line.rstrip("\r\n")):]
+                return "".join(header), stream.read().removeprefix(newline)
+            header.append(line)
+    stream.seek(0)
+    return None, stream.read()
 
 
 class ChatbookService:
@@ -2349,6 +2367,13 @@ class ChatbookService:
         work_dir: Path | None = None
         output_path: Path | None = None
         try:
+            pages = evaluation_continuation_cursors(continuations)
+            if not pages:
+                return False, "No continuation tokens provided", None
+            evals_db = self._get_evaluations_db()
+            if evals_db is None:
+                raise ExportError("Evaluations database unavailable for continuation")
+
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             work_dir = await self._new_work_dir("continue", timestamp)
 
@@ -2372,9 +2397,6 @@ class ChatbookService:
                 metadata={"continues_export_id": export_id},
             )
             manifest.binary_limits = self._get_binary_limits_bytes()
-            content = ChatbookContent()
-
-            evals_db = self._get_evaluations_db()
 
             raw_max_rows = os.getenv("CHATBOOKS_EVAL_EXPORT_MAX_ROWS", "200")
             try:
@@ -2385,61 +2407,51 @@ class ChatbookService:
             eval_dir = work_dir / "content" / "evaluations"
             eval_dir.mkdir(parents=True, exist_ok=True)
 
-            for token in continuations:
-                eval_id = token.get("evaluation_id")
-                after = token.get("continuation_token")
-                if not eval_id or not after:
-                    logger.debug(f"Skipping invalid continuation token: {token}")
-                    continue
-                if evals_db is None:
-                    self._note_todo("Continuation requires EvaluationsDatabase; skipping.")
-                    continue
+            for page_number, (eval_id, after) in enumerate(pages.items(), start=1):
+                runs, has_more = evals_db.list_runs(
+                    eval_id=eval_id, limit=max_rows,
+                    after=after, return_has_more=True
+                )
+                runs_payload = [self._normalize_evaluation_run(run) for run in runs]
 
-                try:
-                    runs, has_more = evals_db.list_runs(
-                        eval_id=str(eval_id), limit=max_rows,
-                        after=str(after), return_has_more=True
-                    )
-                    runs_payload = [self._normalize_evaluation_run(run) for run in runs]
+                eval_data: dict[str, Any] = {
+                    "evaluation_id": eval_id,
+                    "continued_from": after,
+                    "runs": runs_payload,
+                }
 
-                    eval_data: dict[str, Any] = {
-                        "evaluation_id": str(eval_id),
-                        "continued_from": str(after),
-                        "runs": runs_payload,
-                    }
+                if has_more:
+                    eval_data["truncated"] = True
+                    eval_data["max_rows"] = max_rows
+                    truncation = manifest.truncation.setdefault("evaluations", {})
+                    truncation["truncated"] = True
+                    truncation["max_rows"] = max_rows
+                    truncation["exported_count"] = truncation.get("exported_count", 0) + len(runs_payload)
+                    if runs_payload:
+                        last_run_id = runs_payload[-1].get("id")
+                        if last_run_id:
+                            new_continuations = truncation.setdefault("continuations", [])
+                            new_continuations.append({
+                                "evaluation_id": eval_id,
+                                "run_id": str(last_run_id),
+                                "continuation_token": str(last_run_id)
+                            })
 
-                    if has_more:
-                        eval_data["truncated"] = True
-                        eval_data["max_rows"] = max_rows
-                        truncation = manifest.truncation.setdefault("evaluations", {})
-                        truncation["truncated"] = True
-                        truncation["max_rows"] = max_rows
-                        truncation["exported_count"] = truncation.get("exported_count", 0) + len(runs_payload)
-                        if runs_payload:
-                            last_run_id = runs_payload[-1].get("id")
-                            if last_run_id:
-                                new_continuations = truncation.setdefault("continuations", [])
-                                new_continuations.append({
-                                    "evaluation_id": str(eval_id),
-                                    "run_id": str(last_run_id),
-                                    "continuation_token": str(last_run_id)
-                                })
+                safe_eval_id = self._safe_path_component(eval_id, fallback="evaluation")
+                eval_file = eval_dir / f"evaluation_{safe_eval_id}_cont.json"
+                if eval_file.exists():
+                    # Distinct IDs may sanitize to the same filename on this filesystem.
+                    eval_file = eval_dir / f"evaluation_{page_number}.json"
+                with eval_file.open("x", encoding="utf-8") as ef:
+                    json.dump(eval_data, ef, indent=2, ensure_ascii=False)
+                manifest.content_items.append(ContentItem(
+                    id=eval_id,
+                    type=ContentType.EVALUATION,
+                    title=f"Evaluation {eval_id} (continuation)",
+                    file_path=f"content/evaluations/{eval_file.name}"
+                ))
 
-                    safe_eval_id = self._safe_path_component(eval_id, fallback="evaluation")
-                    eval_file = eval_dir / f"evaluation_{safe_eval_id}_cont.json"
-                    with open(eval_file, "w", encoding="utf-8") as ef:
-                        json.dump(eval_data, ef, indent=2, ensure_ascii=False)
-                    content.evaluations[str(eval_id)] = eval_data
-                    manifest.content_items.append(ContentItem(
-                        id=str(eval_id),
-                        type=ContentType.EVALUATION,
-                        title=f"Evaluation {eval_id} (continuation)",
-                        file_path=f"content/evaluations/{eval_file.name}"
-                    ))
-                except _CHATBOOK_NONCRITICAL_EXCEPTIONS as exc:
-                    logger.debug(f"Failed to continue evaluation {eval_id}: {exc}")
-
-            manifest.total_evaluations = len(content.evaluations)
+            manifest.total_evaluations = len(manifest.content_items)
 
             # Write manifest
             manifest_path = work_dir / "manifest.json"
@@ -2457,7 +2469,7 @@ class ChatbookService:
 
             return True, "Continuation chatbook created successfully", str(output_path)
 
-        except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
+        except (*_CHATBOOK_NONCRITICAL_EXCEPTIONS, sqlite3.Error, BackendDatabaseError) as e:
             logger.error(f"Error creating continuation chatbook: {e}")
             if output_path and output_path.exists():
                 try:
@@ -3166,6 +3178,7 @@ class ChatbookService:
                     "file_token": file_token,
                     "source_format": source_format_value,
                     "selected_openwebui_user_id": selected_openwebui_user_id,
+                    "selection_mode": "all" if content_selections is None else "allowlist",
                     "content_selections": (
                         None
                         if content_selections is None
@@ -3686,11 +3699,7 @@ class ChatbookService:
             profile = profile_payload.get("profile") or {}
             if not isinstance(profile, dict):
                 raise ValidationError("Account profile payload is invalid")
-            email = profile.get("identity.email")
-            destination_email = str(destination_user.get("email") or "").strip().casefold()
-            restored_email = str(email or "").strip().casefold()
-            if email is not None and restored_email != destination_email:
-                updates.append(("identity.email", email))
+            # The sign-in address is never restored from an archive; changing it needs the account password (TASK-15640).
         if settings_payload:
             overrides = settings_payload.get("overrides") or {}
             if not isinstance(overrides, dict):
@@ -4485,7 +4494,7 @@ class ChatbookService:
         """Lock, validate, and CAS one OpenWebUI settings mutation."""
         try:
             with self.db.transaction() as conn:
-                resume_state = self.db.get_roleplay_resume_state(
+                resume_state = self.db.conversation_resume_store.get_roleplay_resume_state(
                     conversation_id,
                     conn=conn,
                     lock_for_update=True,
@@ -6208,6 +6217,62 @@ class ChatbookService:
 
     # Helper methods for collecting content
 
+    @staticmethod
+    def _compute_conversation_content_hash(
+        title: str,
+        messages: list[dict[str, Any]],
+    ) -> str:
+        """Compute deterministic SHA-256 over canonical title, messages, attachments, tool calls, and metadata."""
+        from tldw_Server_API.app.core.Chat.retained_thinking import strip_run_bound_continuation
+
+        normalized_msgs: list[Any] = []
+        for m in (messages or []):
+            attachments_sig: list[Any] = []
+            for att in (m.get("attachments") or []):
+                if isinstance(att, dict):
+                    attachments_sig.append(
+                        [
+                            str(att.get("type") or ""),
+                            str(att.get("mime_type") or ""),
+                            str(att.get("sha256") or att.get("content_hash") or att.get("size_bytes") or att.get("file_path") or ""),
+                        ]
+                    )
+            for img in (m.get("images") or []):
+                if isinstance(img, dict):
+                    raw = img.get("image_data") or img.get("data")
+                    if isinstance(raw, memoryview):
+                        raw = raw.tobytes()
+                    digest = hashlib.sha256(raw).hexdigest() if isinstance(raw, (bytes, bytearray)) else str(raw or "")
+                    attachments_sig.append(
+                        ["image", str(img.get("image_mime_type") or img.get("mime") or ""), digest]
+                    )
+                elif isinstance(img, str) and img:
+                    attachments_sig.append(["image", "", hashlib.sha256(img.encode("utf-8")).hexdigest()])
+            if m.get("image_data"):
+                raw = m["image_data"]
+                if isinstance(raw, memoryview):
+                    raw = raw.tobytes()
+                digest = hashlib.sha256(raw).hexdigest() if isinstance(raw, (bytes, bytearray)) else str(raw)
+                attachments_sig.append(["image", str(m.get("image_mime_type") or ""), digest])
+
+            raw_extra = m.get("extra_metadata") if isinstance(m.get("extra_metadata"), dict) else {}
+            cleaned_extra, _ = strip_run_bound_continuation(raw_extra)
+            tool_calls = m.get("tool_calls") if isinstance(m.get("tool_calls"), list) else []
+            normalized_msgs.append(
+                [
+                    str(m.get("id") or ""),
+                    str(m.get("parent_message_id") or ""),
+                    str(m.get("role") or m.get("sender") or ""),
+                    str(m.get("content") if m.get("content") is not None else m.get("message", "")),
+                    attachments_sig,
+                    tool_calls,
+                    cleaned_extra,
+                ]
+            )
+        canonical = [title or "", normalized_msgs]
+        encoded = json.dumps(canonical, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
     def _collect_conversations(
         self,
         conversation_ids: list[str],
@@ -6215,7 +6280,9 @@ class ChatbookService:
         manifest: ChatbookManifest,
         content: ChatbookContent
     ):
-        """Collect conversations for export."""
+        """Collect conversations for export with full graph lineage, settings, and declared fidelity (C13)."""
+        from tldw_Server_API.app.core.Chat.retained_thinking import strip_run_bound_continuation
+
         conv_dir = work_dir / "content" / "conversations"
         conv_dir.mkdir(parents=True, exist_ok=True)
         binary_limits = manifest.binary_limits or {}
@@ -6243,6 +6310,8 @@ class ChatbookService:
 
                 attachments_dir: Path | None = None
                 conversation_messages: list[dict[str, Any]] = []
+                stripped_continuation_count = 0
+                lossy_fields: list[str] = []
                 for msg in (messages or []):
                     message_payload: dict[str, Any] = {
                         "id": msg['id'],
@@ -6253,6 +6322,23 @@ class ChatbookService:
                         "attachments": [],
                         "citations": []
                     }
+
+                    # Preserve structured tool_calls and sanitized extra_metadata (stripping run-bound continuation)
+                    try:
+                        if hasattr(self.db, "get_message_metadata"):
+                            meta_row = self.db.get_message_metadata(msg['id'])
+                            if isinstance(meta_row, dict):
+                                if meta_row.get("tool_calls"):
+                                    message_payload["tool_calls"] = meta_row["tool_calls"]
+                                raw_extra = meta_row.get("extra") or meta_row.get("extra_metadata")
+                                if isinstance(raw_extra, dict) and raw_extra:
+                                    cleaned_extra, stripped = strip_run_bound_continuation(raw_extra)
+                                    if stripped:
+                                        stripped_continuation_count += 1
+                                    if cleaned_extra:
+                                        message_payload["extra_metadata"] = cleaned_extra
+                    except _CHATBOOK_NONCRITICAL_EXCEPTIONS as meta_err:
+                        logger.debug(f"Failed to extract message metadata for {msg['id']}: {meta_err}")
 
                     # Persist primary image (messages.image_data) as an attachment if present
                     primary_bytes = msg.get("image_data")
@@ -6376,11 +6462,57 @@ class ChatbookService:
 
                     conversation_messages.append(message_payload)
 
+                conv_settings = None
+                try:
+                    if hasattr(self.db, "get_conversation_settings"):
+                        settings_row = self.db.get_conversation_settings(conv_id)
+                        if isinstance(settings_row, dict):
+                            conv_settings = settings_row.get("settings") if "settings" in settings_row else settings_row
+                except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
+                    conv_settings = None
+
+                native_bundle = None
+                raw_bundle = conv.get("native_bundle_json")
+                if isinstance(raw_bundle, str) and raw_bundle.strip():
+                    try:
+                        native_bundle = json.loads(raw_bundle)
+                    except (TypeError, ValueError):
+                        lossy_fields.append("native_bundle_json")
+
+                if truncated:
+                    lossy_fields.append("messages_truncated")
+
+                conv_title = conv.get('title', 'Untitled')
                 conv_data = {
                     "id": conv['id'],
-                    "name": conv.get('title', 'Untitled'),
+                    "name": conv_title,
                     "created_at": conv['created_at'].isoformat() if hasattr(conv['created_at'], 'isoformat') else conv['created_at'],
                     "character_id": conv.get('character_id'),
+                    "neutral_chat": conv.get('character_id') is None,
+                    "root_id": conv.get("root_id"),
+                    "parent_conversation_id": conv.get("parent_conversation_id"),
+                    "forked_from_message_id": conv.get("forked_from_message_id"),
+                    "settings": conv_settings,
+                    "native_bundle": native_bundle,
+                    "content_hash": self._compute_conversation_content_hash(conv_title, conversation_messages),
+                    "fidelity_manifest": {
+                        "export_kind": "full_graph_backup_v1",
+                        "included_domains": [
+                            "messages",
+                            "parent_graph",
+                            "fork_lineage",
+                            "settings",
+                            "tool_calls",
+                            "extra_metadata",
+                            "citations",
+                            "image_attachments",
+                            "behavior_snapshot",
+                        ],
+                        "stripped_domains": (
+                            ["provider_continuation_v1"] if stripped_continuation_count > 0 else []
+                        ),
+                        "lossy_fields": lossy_fields,
+                    },
                     "attachments_path": f"content/conversations/{attachments_dir.name}" if attachments_dir else None,
                     "messages": conversation_messages
                 }
@@ -6415,21 +6547,6 @@ class ChatbookService:
         notes_dir = work_dir / "content" / "notes"
         notes_dir.mkdir(parents=True, exist_ok=True)
         template_settings = self._resolve_template_settings(manifest)
-
-        def _yaml_scalar(value: Any) -> str:
-            """Render a safe YAML scalar for frontmatter."""
-            text = "" if value is None else str(value)
-            needs_quote = False
-            if text.strip() != text:
-                needs_quote = True
-            if any(ch in text for ch in ['\n', '\r', ':', '#', '{', '}', '[', ']', ',', '&', '*', '!', '|', '>', '%', '@', '`']):
-                needs_quote = True
-            if text.startswith(("-", "?", " ")):
-                needs_quote = True
-            if needs_quote:
-                escaped = text.replace("\\", "\\\\").replace('"', '\\"')
-                return f"\"{escaped}\""
-            return text
 
         for note_id in note_ids:
             try:
@@ -6467,11 +6584,12 @@ class ChatbookService:
                     # Write frontmatter
                     f.write("---\n")
                     f.write(f"id: {note['id']}\n")
-                    f.write(f"title: {_yaml_scalar(note_data['title'])}\n")
                     f.write(f"created_at: {note_data['created_at']}\n")
+                    strings = {"title": "" if note_data["title"] is None else str(note_data["title"])}
                     for field in ("conversation_id", "message_id"):
                         if note_data[field] is not None:
-                            f.write(f"{field}: {_yaml_scalar(note_data[field])}\n")
+                            strings[field] = str(note_data[field])
+                    yaml.safe_dump(strings, f, sort_keys=False)
                     f.write("---\n\n")
                     f.write(str(note_data['content']))
 
@@ -6499,6 +6617,7 @@ class ChatbookService:
         """Collect character cards for export."""
         chars_dir = work_dir / "content" / "characters"
         chars_dir.mkdir(parents=True, exist_ok=True)
+        member_limit, _ = self._get_archive_limits()
 
         for char_id in character_ids:
             try:
@@ -6512,14 +6631,17 @@ class ChatbookService:
                 if image is not None:
                     if not isinstance(image, (bytes, bytearray, memoryview)):
                         raise ExportError("Unsupported character image representation")
+                    if 4 * ((memoryview(image).nbytes + 2) // 3) > member_limit:
+                        raise ExportError("Encoded character portrait exceeds the archive file size limit")
                     char["image"] = base64.b64encode(bytes(image)).decode("ascii")
                     char["image_encoding"] = "base64"
-                serialized = json.dumps(char, indent=2, ensure_ascii=False)
+                serialized = json.dumps(char, indent=2, ensure_ascii=False).encode("utf-8")
+                if len(serialized) > member_limit:
+                    raise ExportError("Character record exceeds the archive file size limit")
 
                 # Write character file
                 char_file = chars_dir / f"character_{char_id}.json"
-                with open(char_file, 'w', encoding='utf-8') as f:
-                    f.write(serialized)
+                char_file.write_bytes(serialized)
 
                 # Add to content
                 content.characters[char_id] = char
@@ -6752,6 +6874,275 @@ class ChatbookService:
 
     # Helper methods for importing content
 
+    def _resolve_conversation_import_conflict(
+        self,
+        *,
+        conv_name: str,
+        canonical_id: str,
+        incoming_hash: str,
+        use_canonical_id_conflict: bool,
+        conflict_resolution: ConflictResolution,
+        status: ImportJob,
+    ) -> tuple[str, str | None, str]:
+        """Resolve canonical-ID divergence and title conflicts before creating/updating a conversation.
+
+        Returns ``(disposition, overwrite_target_id, resolved_conv_name)`` where
+        ``disposition`` is ``"proceed"`` or ``"skip"``.
+        """
+        existing_by_id = None
+        if canonical_id and use_canonical_id_conflict:
+            try:
+                candidate = self.db.get_conversation_by_id(canonical_id)
+                if isinstance(candidate, dict):
+                    existing_by_id = candidate
+            except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
+                existing_by_id = None
+
+        if existing_by_id is not None:
+            existing_msgs, _, _ = self._get_conversation_messages_paged(canonical_id)
+            enriched_existing_msgs: list[dict[str, Any]] = []
+            for em in (existing_msgs or []):
+                item = dict(em)
+                mid = item.get("id")
+                if mid and hasattr(self.db, "get_message_metadata"):
+                    try:
+                        meta = self.db.get_message_metadata(mid) or {}
+                    except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
+                        meta = {}
+                    if meta.get("tool_calls"):
+                        item["tool_calls"] = meta["tool_calls"]
+                    if meta.get("extra"):
+                        item["extra_metadata"] = meta["extra"]
+                enriched_existing_msgs.append(item)
+            existing_hash = self._compute_conversation_content_hash(
+                existing_by_id.get("title") or "", enriched_existing_msgs
+            )
+            if existing_hash != incoming_hash:
+                if conflict_resolution == ConflictResolution.SKIP:
+                    status.skipped_items += 1
+                    status.warnings.append(
+                        f"Divergent content detected for canonical conversation ID {canonical_id}; skipped."
+                    )
+                    return "skip", None, conv_name
+                if conflict_resolution == ConflictResolution.RENAME:
+                    conv_name = self._generate_unique_name(conv_name, "conversation")
+                    status.warnings.append(
+                        f"Divergent content detected for canonical conversation ID {canonical_id}; imported as duplicate branch '{conv_name}'."
+                    )
+                    return "proceed", None, conv_name
+                status.warnings.append(
+                    f"Divergent content detected for canonical conversation ID {canonical_id}; overwriting existing conversation per overwrite policy."
+                )
+                return "proceed", canonical_id, conv_name
+            if conflict_resolution == ConflictResolution.SKIP:
+                status.skipped_items += 1
+                return "skip", None, conv_name
+            if conflict_resolution == ConflictResolution.RENAME:
+                conv_name = self._generate_unique_name(conv_name, "conversation")
+                return "proceed", None, conv_name
+            return "proceed", canonical_id, conv_name
+
+        existing = self._get_conversation_by_name(conv_name)
+        if existing and conflict_resolution == ConflictResolution.SKIP:
+            status.skipped_items += 1
+            return "skip", None, conv_name
+        if existing and conflict_resolution == ConflictResolution.RENAME:
+            conv_name = self._generate_unique_name(conv_name, "conversation")
+        return "proceed", None, conv_name
+
+    def _load_message_image_attachments(
+        self,
+        *,
+        attachments: list[Any],
+        base_path: Path,
+        max_img_bytes: int,
+        status: ImportJob,
+    ) -> tuple[tuple[bytes, str] | None, list[dict[str, Any]]]:
+        """Validate and read image attachments for one imported chat message."""
+        images_payload: list[dict[str, Any]] = []
+        primary_payload: tuple[bytes, str] | None = None
+        for attachment in attachments:
+            if not isinstance(attachment, dict):
+                continue
+            if str(attachment.get("type", "")).lower() != "image":
+                continue
+            rel_path = attachment.get("file_path")
+            if not rel_path:
+                continue
+            try:
+                attachment_rel = Path(rel_path)
+            except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
+                continue
+            candidate_path = (base_path / attachment_rel).resolve()
+            try:
+                candidate_path.relative_to(base_path)
+            except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
+                status.warnings.append(f"Skipped attachment outside extract dir: {rel_path}")
+                continue
+            try:
+                size_bytes = candidate_path.stat().st_size
+            except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
+                size_bytes = None
+            if size_bytes is not None and size_bytes > max_img_bytes:
+                status.warnings.append(
+                    f"Skipped attachment {rel_path}: exceeds MAX_MESSAGE_IMAGE_BYTES ({max_img_bytes} bytes)"
+                )
+                continue
+            try:
+                image_bytes = candidate_path.read_bytes()
+            except _CHATBOOK_NONCRITICAL_EXCEPTIONS as read_exc:
+                status.warnings.append(f"Failed to read attachment {rel_path}: {read_exc}")
+                continue
+            if len(image_bytes) > max_img_bytes:
+                status.warnings.append(
+                    f"Skipped attachment {rel_path}: exceeds MAX_MESSAGE_IMAGE_BYTES ({max_img_bytes} bytes)"
+                )
+                continue
+            mime_type = attachment.get("mime_type") or "application/octet-stream"
+            if (attachment.get("primary") or attachment.get("is_primary")) and primary_payload is None:
+                primary_payload = (image_bytes, mime_type)
+            else:
+                images_payload.append({"image_data": image_bytes, "image_mime_type": mime_type})
+        return primary_payload, images_payload
+
+    def _reconcile_imported_fork_lineage(
+        self,
+        *,
+        pending_lineage: list[dict[str, str | None]],
+        local_conv_map: dict[str, str],
+        local_msg_map: dict[tuple[str, str], str],
+        status: ImportJob,
+    ) -> None:
+        """Resolve imported fork-tree root/parent/fork-message links across arbitrary archive order."""
+        if not pending_lineage:
+            return
+        try:
+            with self.db.transaction() as tx_conn:
+                for item in pending_lineage:
+                    cid = item["new_conv_id"]
+                    raw_parent = item["raw_parent_id"]
+                    raw_root = item["raw_root_id"]
+                    raw_fork_msg = item["raw_fork_msg"]
+                    resolved_parent = None
+                    if raw_parent:
+                        resolved_parent = local_conv_map.get(raw_parent)
+                        if not resolved_parent and self.db.get_conversation_by_id(raw_parent):
+                            resolved_parent = raw_parent
+                    resolved_root = None
+                    if raw_root:
+                        resolved_root = local_conv_map.get(raw_root)
+                        if not resolved_root and self.db.get_conversation_by_id(raw_root):
+                            resolved_root = raw_root
+                    if not resolved_root and resolved_parent:
+                        parent_row = self.db.get_conversation_by_id(resolved_parent)
+                        resolved_root = (parent_row or {}).get("root_id") or resolved_parent
+                    if not resolved_root:
+                        resolved_root = cid
+                    resolved_fork_msg = (
+                        local_msg_map.get((raw_parent, raw_fork_msg))
+                        if (raw_parent and raw_fork_msg)
+                        else None
+                    )
+                    tx_conn.execute(
+                        "UPDATE conversations SET root_id = ?, parent_conversation_id = ?, "
+                        "forked_from_message_id = ? WHERE id = ? AND client_id = ?",
+                        (resolved_root, resolved_parent, resolved_fork_msg, cid, self.db.client_id),
+                    )
+        except _CHATBOOK_NONCRITICAL_EXCEPTIONS as lin_err:
+            status.warnings.append(f"Fork lineage reconciliation partially skipped: {lin_err}")
+
+    def _import_conversation_messages_in_tx(
+        self,
+        *,
+        tx_conn: Any,
+        new_conv_id: str,
+        messages: list[Any],
+        ordered_indexes: tuple[int, ...],
+        base_path: Path,
+        max_img_bytes: int,
+        status: ImportJob,
+        strip_run_bound_continuation: Any,
+    ) -> dict[str, str]:
+        """Insert ordered conversation messages, attachments, metadata, and RAG context inside ``tx_conn``."""
+        imported_messages: dict[str, str] = {}
+        for index in ordered_indexes:
+            msg = messages[index]
+            parent_id = None
+            if msg.get("parent_message_id") is not None:
+                parent_id = imported_messages.get(str(msg["parent_message_id"]))
+                if parent_id is None:
+                    status.warnings.append("Message parent was not imported; left unlinked.")
+            raw_role = msg.get('role') or msg.get('sender') or msg.get('author') or msg.get('from')
+            raw_content = msg.get('content')
+            if raw_content is None:
+                raw_content = msg.get('message')
+            if raw_content is None:
+                raw_content = msg.get('text')
+            msg_dict: dict[str, Any] = {
+                'conversation_id': new_conv_id,
+                'parent_message_id': parent_id,
+                'sender': raw_role or 'user',
+                'content': raw_content if raw_content is not None else '',
+                'timestamp': msg.get('timestamp') or msg.get('created_at'),
+            }
+            primary_payload, images_payload = self._load_message_image_attachments(
+                attachments=msg.get('attachments') or [],
+                base_path=base_path,
+                max_img_bytes=max_img_bytes,
+                status=status,
+            )
+            if primary_payload:
+                msg_dict['image_data'] = primary_payload[0]
+                msg_dict['image_mime_type'] = primary_payload[1]
+            if images_payload:
+                msg_dict['images'] = images_payload
+
+            new_message_id = self.db.add_message(msg_dict, conn=tx_conn)
+            if not new_message_id:
+                raise ValidationError("Message could not be imported")
+            restored_extra: dict[str, Any] = {}
+            if isinstance(msg.get("extra_metadata"), dict):
+                cleaned_extra, _ = strip_run_bound_continuation(msg["extra_metadata"])
+                restored_extra.update(cleaned_extra)
+            restored_tools = msg.get("tool_calls") if isinstance(msg.get("tool_calls"), list) else None
+            if (restored_tools or restored_extra) and hasattr(self.db, "add_message_metadata"):
+                try:
+                    self.db.add_message_metadata(
+                        new_message_id,
+                        tool_calls=restored_tools,
+                        extra=restored_extra or None,
+                        conn=tx_conn,
+                    )
+                except _CHATBOOK_NONCRITICAL_EXCEPTIONS as meta_imp_err:
+                    status.warnings.append(
+                        f"Message metadata partially omitted during import: {meta_imp_err}"
+                    )
+            rag_context = {
+                key: msg[field]
+                for field, key in (
+                    ("citations", "retrieved_documents"),
+                    ("formal_citations", "citations"),
+                    ("rag_settings", "settings_snapshot"),
+                    ("rag_generated_answer", "generated_answer"),
+                    ("rag_search_query", "search_query"),
+                )
+                if msg.get(field)
+            }
+            if rag_context:
+                merged_rag_context = (
+                    dict(restored_extra.get("rag_context"))
+                    if isinstance(restored_extra.get("rag_context"), dict)
+                    else {}
+                )
+                merged_rag_context.update(rag_context)
+                if not self.db.message_store.set_message_rag_context(
+                    new_message_id, merged_rag_context, conn=tx_conn
+                ):
+                    raise ValidationError("Message RAG context could not be imported")
+            if msg.get("id") is not None:
+                imported_messages[str(msg["id"])] = new_message_id
+        return imported_messages
+
     def _import_conversations(
         self,
         extract_dir: Path,
@@ -6764,23 +7155,30 @@ class ChatbookService:
         character_id_map: dict[str, int] | None = None,
         conversation_id_map: dict[str, str] | None = None,
         message_id_map: dict[tuple[str, str], str] | None = None,
+        lossy_import_policy: str | None = None,
     ):
-        """Import conversations from chatbook."""
+        """Import conversations from chatbook with declared-fidelity and fork-lineage handling."""
+        from tldw_Server_API.app.core.Chat.retained_thinking import strip_run_bound_continuation
+
         max_img_bytes = self._get_max_message_image_bytes()
         if manifest_path_index is None:
             manifest_path_index = self._build_manifest_import_path_index(manifest)
+        local_conv_map: dict[str, str] = conversation_id_map if conversation_id_map is not None else {}
+        local_msg_map: dict[tuple[str, str], str] = message_id_map if message_id_map is not None else {}
+        pending_lineage: list[dict[str, str | None]] = []
+        manifest_version = getattr(manifest, "version", None)
+        use_canonical_id_conflict = manifest_version in (
+            ChatbookVersion.V1_1,
+            ChatbookVersion.V2,
+            ChatbookVersion.V1_1.value,
+            ChatbookVersion.V2.value,
+        )
 
         for conv_id in conversation_ids:
             status.processed_items += 1
-
             try:
-                # Load conversation file
                 conv_file, conv_path = self._resolve_manifest_import_file(
-                    extract_dir,
-                    manifest,
-                    ContentType.CONVERSATION,
-                    conv_id,
-                    manifest_path_index,
+                    extract_dir, manifest, ContentType.CONVERSATION, conv_id, manifest_path_index,
                 )
                 if conv_file is None:
                     status.failed_items += 1
@@ -6794,7 +7192,34 @@ class ChatbookService:
                 with open(conv_file, encoding='utf-8') as f:
                     conv_data = json.load(f)
 
-                # Check for existing conversation
+                # Enforce ADR-138 Rule 4 declared lossy import policy (warn_and_skip | warn_lossy_import | reject_import)
+                fidelity = conv_data.get("fidelity_manifest")
+                if isinstance(fidelity, dict):
+                    declared_lossy = fidelity.get("lossy_fields") or []
+                    if declared_lossy:
+                        lossy_list = ", ".join(map(str, declared_lossy))
+                        effective_policy = str(
+                            lossy_import_policy
+                            or fidelity.get("lossy_policy")
+                            or fidelity.get("import_policy")
+                            or "warn_lossy_import"
+                        ).strip().lower()
+                        if effective_policy == "reject_import":
+                            status.failed_items += 1
+                            status.warnings.append(
+                                f"Conversation {conv_id} rejected due to declared lossy fields ({lossy_list})."
+                            )
+                            continue
+                        if effective_policy == "warn_and_skip":
+                            status.skipped_items += 1
+                            status.warnings.append(
+                                f"Conversation {conv_id} skipped due to declared lossy fields ({lossy_list})."
+                            )
+                            continue
+                        status.warnings.append(
+                            f"Conversation {conv_id} declares lossy fields: {lossy_list}."
+                        )
+
                 conv_name = (
                     conv_data.get('name')
                     or conv_data.get('title')
@@ -6804,25 +7229,56 @@ class ChatbookService:
                 if prefix_imported:
                     conv_name = f"[Imported] {conv_name}"
 
-                existing = self._get_conversation_by_name(conv_name)
-                if existing and conflict_resolution == ConflictResolution.SKIP:
-                    status.skipped_items += 1
-                    continue
-                elif existing and conflict_resolution == ConflictResolution.RENAME:
-                    conv_name = self._generate_unique_name(conv_name, "conversation")
-
-                resolved_char_id, warn = self._resolve_import_character_id(
-                    conv_data.get('character_id'),
-                    character_id_map=character_id_map,
-                )
-                if warn:
-                    status.warnings.append(warn)
-                if resolved_char_id is None:
-                    status.failed_items += 1
-                    status.warnings.append(f"Conversation {conv_id} skipped due to missing character_id.")
-                    continue
-
                 messages = conv_data.get("messages", [])
+                incoming_hash = conv_data.get("content_hash") or self._compute_conversation_content_hash(
+                    conv_name, messages
+                )
+                canonical_id = str(conv_data.get("id") or conv_id or "").strip()
+                disposition, overwrite_target_id, conv_name = self._resolve_conversation_import_conflict(
+                    conv_name=conv_name,
+                    canonical_id=canonical_id,
+                    incoming_hash=incoming_hash,
+                    use_canonical_id_conflict=use_canonical_id_conflict,
+                    conflict_resolution=conflict_resolution,
+                    status=status,
+                )
+                if disposition == "skip":
+                    continue
+
+                # Neutral fallback is restricted to explicit neutral_chat or v1.1+ character_id=None;
+                # v1 archives without neutral_chat still resolve default character via _resolve_import_character_id,
+                # and an explicit non-None unresolvable character_id fails cleanly.
+                raw_char_id = conv_data.get('character_id')
+                is_explicit_neutral = (
+                    conv_data.get("neutral_chat") is True
+                    or (
+                        use_canonical_id_conflict
+                        and "character_id" in conv_data
+                        and raw_char_id is None
+                    )
+                )
+                if is_explicit_neutral:
+                    resolved_char_id = None
+                else:
+                    resolved_char_id, warn = self._resolve_import_character_id(
+                        raw_char_id,
+                        character_id_map=character_id_map,
+                    )
+                    if warn:
+                        status.warnings.append(warn)
+                    if resolved_char_id is None:
+                        if raw_char_id is None:
+                            resolved_char_id = None
+                            status.warnings.append(
+                                f"Conversation {conv_id} imported as neutral conversation (no character card available)."
+                            )
+                        else:
+                            status.failed_items += 1
+                            status.warnings.append(
+                                f"Conversation {conv_id} references unavailable character_id {raw_char_id!r}; import failed."
+                            )
+                            continue
+
                 source_indexes: dict[str, int] = {}
                 for index, msg in enumerate(messages):
                     if msg.get("id") is not None:
@@ -6830,7 +7286,6 @@ class ChatbookService:
                         if source_id in source_indexes:
                             raise ValidationError("Duplicate message ID in conversation")
                         source_indexes[source_id] = index
-                # Parent-first order also handles archives whose timestamps put children first.
                 ordered_indexes = tuple(TopologicalSorter({
                     index: (source_indexes[str(msg["parent_message_id"])],)
                     if msg.get("parent_message_id") is not None and str(msg["parent_message_id"]) in source_indexes
@@ -6838,123 +7293,110 @@ class ChatbookService:
                     for index, msg in enumerate(messages)
                 }).static_order())
                 imported_messages: dict[str, str] = {}
-                # Create conversation + messages atomically
-                with self.db.transaction():
-                    conv_dict = {
-                        'title': conv_name,
-                        'created_at': conv_data.get('created_at') or conv_data.get('created') or conv_data.get('timestamp'),
-                        'character_id': resolved_char_id
-                    }
-                    new_conv_id = self.db.add_conversation(conv_dict)
+
+                with self.db.transaction() as tx_conn:
+                    if overwrite_target_id:
+                        now_iso = self.db._get_current_utc_timestamp_iso()
+                        tx_conn.execute(
+                            "UPDATE conversations SET title = ?, deleted = 0, version = COALESCE(version, 1) + 1, "
+                            "last_modified = ? WHERE id = ? AND client_id = ?",
+                            (conv_name, now_iso, overwrite_target_id, self.db.client_id),
+                        )
+                        tx_conn.execute(
+                            "UPDATE messages SET deleted = 1, version = COALESCE(version, 1) + 1, "
+                            "last_modified = ? WHERE conversation_id = ? AND client_id = ?",
+                            (now_iso, overwrite_target_id, self.db.client_id),
+                        )
+                        new_conv_id = overwrite_target_id
+                    else:
+                        conv_dict: dict[str, Any] = {
+                            'title': conv_name,
+                            'created_at': conv_data.get('created_at') or conv_data.get('created') or conv_data.get('timestamp'),
+                            'character_id': resolved_char_id,
+                        }
+                        raw_parent_conv = conv_data.get("parent_conversation_id")
+                        if raw_parent_conv:
+                            if str(raw_parent_conv) in local_conv_map:
+                                conv_dict['parent_conversation_id'] = local_conv_map[str(raw_parent_conv)]
+                            elif self.db.get_conversation_by_id(str(raw_parent_conv)):
+                                conv_dict['parent_conversation_id'] = str(raw_parent_conv)
+                        raw_root_conv = conv_data.get("root_id")
+                        if raw_root_conv:
+                            if str(raw_root_conv) in local_conv_map:
+                                conv_dict['root_id'] = local_conv_map[str(raw_root_conv)]
+                            elif self.db.get_conversation_by_id(str(raw_root_conv)):
+                                conv_dict['root_id'] = str(raw_root_conv)
+                        raw_fork_msg = conv_data.get("forked_from_message_id")
+                        if raw_fork_msg and raw_parent_conv:
+                            mapped_fork_msg = local_msg_map.get((str(raw_parent_conv), str(raw_fork_msg)))
+                            if mapped_fork_msg:
+                                conv_dict['forked_from_message_id'] = mapped_fork_msg
+                        new_conv_id = self.db.add_conversation(conv_dict, conn=tx_conn)
 
                     if new_conv_id:
-                        # Import messages
-                        base_path = extract_dir.resolve()
-                        for index in ordered_indexes:
-                            msg = messages[index]
-                            parent_id = None
-                            if msg.get("parent_message_id") is not None:
-                                parent_id = imported_messages.get(str(msg["parent_message_id"]))
-                                if parent_id is None:
-                                    status.warnings.append("Message parent was not imported; left unlinked.")
-                            raw_role = msg.get('role') or msg.get('sender') or msg.get('author') or msg.get('from')
-                            raw_content = msg.get('content')
-                            if raw_content is None:
-                                raw_content = msg.get('message')
-                            if raw_content is None:
-                                raw_content = msg.get('text')
-                            msg_dict = {
-                                'conversation_id': new_conv_id,
-                                'parent_message_id': parent_id,
-                                'sender': raw_role or 'user',
-                                'content': raw_content if raw_content is not None else '',
-                                'timestamp': msg.get('timestamp') or msg.get('created_at')
-                            }
-
-                            attachments = msg.get('attachments') or []
-                            images_payload: list[dict[str, Any]] = []
-                            primary_payload: tuple[bytes, str] | None = None
-                            for attachment in attachments:
-                                if not isinstance(attachment, dict):
-                                    continue
-                                if str(attachment.get("type", "")).lower() != "image":
-                                    continue
-                                rel_path = attachment.get("file_path")
-                                if not rel_path:
-                                    continue
-                                try:
-                                    attachment_rel = Path(rel_path)
-                                except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
-                                    continue
-                                candidate_path = (base_path / attachment_rel).resolve()
-                                try:
-                                    candidate_path.relative_to(base_path)
-                                except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
-                                    status.warnings.append(f"Skipped attachment outside extract dir: {rel_path}")
-                                    continue
-                                try:
-                                    size_bytes = candidate_path.stat().st_size
-                                except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
-                                    size_bytes = None
-                                if size_bytes is not None and size_bytes > max_img_bytes:
-                                    status.warnings.append(
-                                        f"Skipped attachment {rel_path}: exceeds MAX_MESSAGE_IMAGE_BYTES ({max_img_bytes} bytes)"
-                                    )
-                                    continue
-                                try:
-                                    image_bytes = candidate_path.read_bytes()
-                                except _CHATBOOK_NONCRITICAL_EXCEPTIONS as read_exc:
-                                    status.warnings.append(f"Failed to read attachment {rel_path}: {read_exc}")
-                                    continue
-                                if len(image_bytes) > max_img_bytes:
-                                    status.warnings.append(
-                                        f"Skipped attachment {rel_path}: exceeds MAX_MESSAGE_IMAGE_BYTES ({max_img_bytes} bytes)"
-                                    )
-                                    continue
-                                mime_type = attachment.get("mime_type") or "application/octet-stream"
-                                if attachment.get("primary") or attachment.get("is_primary"):
-                                    if primary_payload is None:
-                                        primary_payload = (image_bytes, mime_type)
-                                    else:
-                                        images_payload.append({
-                                            "image_data": image_bytes,
-                                            "image_mime_type": mime_type
-                                        })
-                                else:
-                                    images_payload.append({
-                                        "image_data": image_bytes,
-                                        "image_mime_type": mime_type
-                                    })
-                            if primary_payload:
-                                msg_dict['image_data'] = primary_payload[0]
-                                msg_dict['image_mime_type'] = primary_payload[1]
-                            if images_payload:
-                                msg_dict['images'] = images_payload
-
-                            new_message_id = self.db.add_message(msg_dict)
-                            if not new_message_id:
-                                raise ValidationError("Message could not be imported")
-                            if msg.get("id") is not None:
-                                imported_messages[str(msg["id"])] = new_message_id
-
-                        status.successful_items += 1
+                        imported_settings = conv_data.get("settings")
+                        if isinstance(imported_settings, dict) and imported_settings and hasattr(self.db, "upsert_conversation_settings"):
+                            try:
+                                self.db.upsert_conversation_settings(new_conv_id, imported_settings, conn=tx_conn)
+                            except _CHATBOOK_NONCRITICAL_EXCEPTIONS as set_err:
+                                status.warnings.append(f"Conversation {conv_id} settings partially omitted: {set_err}")
+                        imported_bundle = conv_data.get("native_bundle")
+                        if isinstance(imported_bundle, dict) and imported_bundle:
+                            try:
+                                tx_conn.execute(
+                                    "UPDATE conversations SET native_bundle_json = ? WHERE id = ? AND client_id = ?",
+                                    (
+                                        json.dumps(imported_bundle, sort_keys=True, separators=(",", ":")),
+                                        new_conv_id,
+                                        self.db.client_id,
+                                    ),
+                                )
+                            except _CHATBOOK_NONCRITICAL_EXCEPTIONS as bun_err:
+                                status.warnings.append(f"Conversation {conv_id} behavior snapshot omitted: {bun_err}")
+                        imported_messages = self._import_conversation_messages_in_tx(
+                            tx_conn=tx_conn,
+                            new_conv_id=new_conv_id,
+                            messages=messages,
+                            ordered_indexes=ordered_indexes,
+                            base_path=extract_dir.resolve(),
+                            max_img_bytes=max_img_bytes,
+                            status=status,
+                            strip_run_bound_continuation=strip_run_bound_continuation,
+                        )
                     else:
-                        # If add failed, it might be a duplicate not caught by search
-                        # Count as skipped if we're in skip mode
                         if conflict_resolution == ConflictResolution.SKIP:
                             status.skipped_items += 1
                         else:
                             status.failed_items += 1
 
                 if new_conv_id:
-                    if conversation_id_map is not None:
-                        conversation_id_map[str(conv_id)] = new_conv_id
-                    if message_id_map is not None:
-                        message_id_map.update({(str(conv_id), key): value for key, value in imported_messages.items()})
+                    status.successful_items += 1
+                    local_conv_map[str(conv_id)] = new_conv_id
+                    if canonical_id and canonical_id != str(conv_id):
+                        local_conv_map[canonical_id] = new_conv_id
+                    local_msg_map.update({(str(conv_id), key): value for key, value in imported_messages.items()})
+                    if canonical_id and canonical_id != str(conv_id):
+                        local_msg_map.update({(canonical_id, key): value for key, value in imported_messages.items()})
+                    if conv_data.get("root_id") or conv_data.get("parent_conversation_id") or conv_data.get("forked_from_message_id"):
+                        pending_lineage.append(
+                            {
+                                "new_conv_id": new_conv_id,
+                                "raw_root_id": str(conv_data["root_id"]) if conv_data.get("root_id") else None,
+                                "raw_parent_id": str(conv_data["parent_conversation_id"]) if conv_data.get("parent_conversation_id") else None,
+                                "raw_fork_msg": str(conv_data["forked_from_message_id"]) if conv_data.get("forked_from_message_id") else None,
+                            }
+                        )
 
             except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
                 status.failed_items += 1
                 status.warnings.append(f"Error importing conversation {conv_id}: {str(e)}")
+
+        self._reconcile_imported_fork_lineage(
+            pending_lineage=pending_lineage,
+            local_conv_map=local_conv_map,
+            local_msg_map=local_msg_map,
+            status=status,
+        )
 
     def _import_notes(
         self,
@@ -7019,33 +7461,26 @@ class ChatbookService:
                     status.warnings.append(f"Note file not found: {note_path}")
                     continue
 
-                # Parse markdown with frontmatter
-                with open(note_file, encoding='utf-8', newline='') as f:
-                    content = f.read()
-
-                # Extract frontmatter
-                note_content = content
+                with open(note_file, encoding="utf-8", newline="") as f:
+                    frontmatter, note_content = _read_note_markdown(f)
                 note_title = f"Imported Note {note_id}"
                 parsed = {}
-
-                if content.startswith('---'):
-                    parts = content.split('---', 2)
-                    if len(parts) >= 3:
-                        # Parse frontmatter for title
-                        frontmatter = parts[1].strip()
-                        try:
-                            import yaml  # type: ignore
-                            parsed = yaml.safe_load(frontmatter) if frontmatter else {}
-                            if isinstance(parsed, dict) and parsed.get('title') is not None:
-                                note_title = str(parsed.get('title'))
-                            else:
-                                note_title = _extract_title_frontmatter(frontmatter, note_title)
-                        except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
-                            note_title = _extract_title_frontmatter(frontmatter, note_title)
-                        body = parts[2]
-                        newline = "\r\n" if body.startswith("\r\n") else "\n"
-                        separator = newline * 2 if body.startswith(newline * 2) else newline
-                        note_content = body.removeprefix(separator)
+                if frontmatter:
+                    try:
+                        header = yaml.compose(frontmatter, Loader=yaml.SafeLoader)
+                    except yaml.YAMLError:
+                        header = None
+                    if isinstance(header, yaml.MappingNode):
+                        # Titles and link IDs are text, even when an older exporter left them unquoted.
+                        parsed = {
+                            key.value: value.value for key, value in header.value
+                            if isinstance(key, yaml.ScalarNode) and isinstance(value, yaml.ScalarNode)
+                            and (key.value == "title" or value.tag != "tag:yaml.org,2002:null")
+                        }
+                    if "title" in parsed:
+                        note_title = parsed["title"] or note_title
+                    else:
+                        note_title = _extract_title_frontmatter(frontmatter, note_title)
 
                 note_title = self._render_chatbook_text(
                     note_title,
@@ -7071,8 +7506,8 @@ class ChatbookService:
                 elif existing and conflict_resolution == ConflictResolution.RENAME:
                     note_title = self._generate_unique_name(note_title, "note")
 
-                source_conversation = parsed.get("conversation_id") if isinstance(parsed, dict) else None
-                source_message = parsed.get("message_id") if isinstance(parsed, dict) else None
+                source_conversation = parsed.get("conversation_id")
+                source_message = parsed.get("message_id")
                 conversation_id = self._resolve_import_conversation_id(source_conversation, conversation_id_map, status)
                 message_id = None
                 if source_message is not None:

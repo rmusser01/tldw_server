@@ -8,8 +8,10 @@ import socket
 import sqlite3
 import ssl
 import time
+from collections.abc import Callable
 from contextlib import contextmanager, suppress
 from datetime import date, datetime, timedelta, timezone
+from threading import Lock
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException, status
@@ -22,6 +24,7 @@ from tldw_Server_API.app.core.AuthNZ.permissions import (
     CLAIMS_ADMIN,
     CLAIMS_REVIEW,
 )
+from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS, PLATFORM_ADMIN_ROLES
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
@@ -34,6 +37,7 @@ from tldw_Server_API.app.core.claims_analytics_export_contract import (
     is_valid_persisted_claims_analytics_export_pagination,
 )
 from tldw_Server_API.app.core.claims_cluster_rebuild_contract import ClusterRebuildSettings, canonical_cluster_settings
+from tldw_Server_API.app.core.Utils.claims_pagination import claim_page_bounds
 from tldw_Server_API.app.core.Claims_Extraction import claims_analytics_exports, claims_jobs
 from tldw_Server_API.app.core.Claims_Extraction.alignment import align_claim_span
 from tldw_Server_API.app.core.Claims_Extraction.claims_alert_delivery import (
@@ -47,7 +51,8 @@ from tldw_Server_API.app.core.Claims_Extraction.claims_alert_delivery import (
     normalize_claims_alert_channels as _normalize_channels,
 )
 from tldw_Server_API.app.core.Claims_Extraction.claims_clustering import rebuild_claim_clusters_embeddings
-from tldw_Server_API.app.core.Claims_Extraction.claims_embeddings import claim_embedding_id
+from tldw_Server_API.app.core.Claims_Extraction import claim_vector_reconciliation
+from tldw_Server_API.app.core.Claims_Extraction.claims_delivery_receipts import claim_destination
 from tldw_Server_API.app.core.Claims_Extraction.claims_notifications import (
     dispatch_claim_review_notifications,
     record_watchlist_cluster_notifications,
@@ -58,7 +63,7 @@ from tldw_Server_API.app.core.Claims_Extraction.monitoring import (
     record_claims_alert_email_delivery,
     record_claims_review_metrics,
 )
-from tldw_Server_API.app.core.Claims_Extraction.output_parser import coerce_llm_response_text
+from tldw_Server_API.app.core.Claims_Extraction.provider_adapter import claims_chat_call
 from tldw_Server_API.app.core.Claims_Extraction.runtime_config import (
     resolve_claims_alignment_config,
     resolve_claims_context_window_chars,
@@ -66,19 +71,25 @@ from tldw_Server_API.app.core.Claims_Extraction.runtime_config import (
     resolve_claims_llm_config,
     resolve_claims_prompt_validation_config,
 )
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.db_path_utils import get_user_media_db_path
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+from tldw_Server_API.app.core.DB_Management.media_db.verification_counts import verification_ratios
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
-from tldw_Server_API.app.core.exceptions import EgressPolicyError, LLMQuotaExceededError, RetryExhaustedError
-from tldw_Server_API.app.core.Jobs.worker_utils import jobs_manager_from_env
+from tldw_Server_API.app.core.exceptions import (
+    EgressPolicyError,
+    LLMPolicyRefusal,
+    LLMQuotaExceededError,
+    RetryExhaustedError,
+)
 from tldw_Server_API.app.core.Jobs.resource_contracts import ResourceAdmission, ResourceAdmissionRequest, ResourceScope
 from tldw_Server_API.app.core.Jobs.resource_policy import resource_requirement_for
+from tldw_Server_API.app.core.Jobs.worker_utils import jobs_manager_from_env
+from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
 from tldw_Server_API.app.core.Setup import setup_manager
-from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_ROLES
-from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
@@ -117,6 +128,7 @@ _CLAIMS_NONCRITICAL_EXCEPTIONS = (
 ) + _CLAIMS_PG_EXCEPTIONS
 
 _CLAIMS_REBUILD_ALL_IDEMPOTENCY_SCOPE_WINDOW_SEC = 300
+_CLAIMS_SETTINGS_LOCK = Lock()
 
 _ROLE_HIERARCHY = {
     "owner": 4,
@@ -402,6 +414,10 @@ def _normalize_review_rule(row: dict[str, Any]) -> dict[str, Any]:
 
 def _normalize_notification_row(row: dict[str, Any]) -> dict[str, Any]:
     normalized = dict(row)
+    for field in ("created_at", "delivered_at"):
+        timestamp = normalized.get(field)
+        if isinstance(timestamp, datetime):
+            normalized[field] = timestamp.isoformat()
     raw = normalized.get("payload_json")
     try:
         normalized["payload"] = json.loads(raw) if raw else {}
@@ -579,12 +595,6 @@ def _fva_claims_analyze_call(
 ) -> str:
     """ClaimsEngine-compatible sync analyze fn used by FVA service paths."""
     del recursive_summarization, chunked_summarization, chunk_options
-    try:
-        from tldw_Server_API.app.core.Chat.chat_service import perform_chat_api_call
-    except _CLAIMS_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning(f"FVA analyze call unavailable: {exc}")
-        return ""
-
     provider = str(api_endpoint or "").strip()
     model = str(model_override or "").strip() or None
     if not provider:
@@ -599,29 +609,18 @@ def _fva_claims_analyze_call(
     if not user_prompt.strip():
         return ""
 
-    call_kwargs: dict[str, Any] = {
-        "api_endpoint": provider,
-        "api_key": api_key,
-        "messages_payload": [{"role": "user", "content": user_prompt}],
-        "system_message": system_message,
-        "model": model,
-        "temp": temperature,
-        "streaming": bool(streaming),
-        "max_tokens": int(kwargs.get("max_tokens", 2000) or 2000),
-    }
-    if response_format is not None:
-        call_kwargs["response_format"] = response_format
-
+    topp = None
     with suppress(_CLAIMS_NONCRITICAL_EXCEPTIONS):
-        topp = kwargs.get("topp")
-        if topp is not None:
-            call_kwargs["topp"] = float(topp)
-
+        if kwargs.get("topp") is not None:
+            topp = float(kwargs["topp"])
     try:
-        response = perform_chat_api_call(**call_kwargs)
-        return coerce_llm_response_text(response)
-    except LLMQuotaExceededError:
-        raise  # the user's limit: not an empty reply for the verifier to score without the LLM
+        return claims_chat_call(
+            provider=provider, model=model, content=user_prompt, system_message=system_message,
+            api_key=api_key, temp=temperature, streaming=bool(streaming), response_format=response_format,
+            max_tokens=kwargs.get("max_tokens", 2000), topp=topp, surface="claims.extraction",
+        )
+    except (LLMQuotaExceededError, LLMPolicyRefusal):
+        raise  # the user's limit or a moderation refusal: not an empty reply for the verifier to score without the LLM
     except _CLAIMS_NONCRITICAL_EXCEPTIONS as exc:
         logger.warning(f"FVA analyze function failed: {exc}")
         return ""
@@ -878,32 +877,6 @@ def _enqueue_claims_alert_delivery_jobs(
     return enqueued
 
 
-async def _send_claims_alert_email_digest(
-    *,
-    recipients: list[str],
-    subject: str,
-    html_body: str,
-    text_body: str,
-    email_service: Any | None = None,
-) -> bool:
-    if not recipients:
-        return False
-    service = email_service or _get_email_service()
-    deliveries: list[bool] = []
-    for addr in recipients:
-        try:
-            ok = await service.send_email(
-                to_email=addr,
-                subject=subject,
-                html_body=html_body,
-                text_body=text_body,
-            )
-            deliveries.append(bool(ok))
-        except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-            deliveries.append(False)
-    return any(deliveries)
-
-
 def _format_alert_digest_entry(event: dict[str, Any], alert_name: str) -> tuple[str, str]:
     payload = event.get("payload") or {}
     created_at = event.get("created_at") or "unknown"
@@ -976,8 +949,8 @@ async def send_claims_alert_email_digest_for_scheduler(
 
     normalized_events = [_normalize_monitoring_event_row(row) for row in raw_events]
     grouped: dict[tuple[str, ...], list[dict[str, Any]]] = {}
-    group_alert_names: dict[tuple[str, ...], dict[int, str]] = {}
-    undelivered_ids: list[int] = []
+    alert_names: dict[int, str] = {}
+    completed_ids: list[int] = []
 
     for event in normalized_events:
         payload = event.get("payload") or {}
@@ -1004,149 +977,63 @@ async def send_claims_alert_email_digest_for_scheduler(
 
         key = tuple(sorted({str(r) for r in recipients if r}))
         grouped.setdefault(key, []).append(event)
-        names = group_alert_names.setdefault(key, {})
-        if alert_id is not None:
-            try:
-                names[int(alert_id)] = config_row.get("name") if config_row else alert_name
-            except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-                names[int(alert_id)] = alert_name
-        else:
-            names[-1] = alert_name
+        alert_names[event["id"]] = str((config_row or {}).get("name") or alert_name)
 
     sent_groups = 0
     for recipients, events in grouped.items():
-        if not events:
-            continue
-        lines: list[str] = []
-        html_lines: list[str] = []
-        name_map = group_alert_names.get(recipients, {})
-        for event in events:
-            payload = event.get("payload") or {}
-            alert_id = payload.get("alert_id")
-            if alert_id is not None and int(alert_id) in name_map:
-                alert_name = str(name_map[int(alert_id)])
-            else:
-                alert_name = str(payload.get("alert_name") or "Claims alert")
-            text_line, html_line = _format_alert_digest_entry(event, alert_name)
-            lines.append(text_line)
-            html_lines.append(html_line)
-
-        subject = f"Claims alert digest ({len(events)} events)"
-        text_body = "Claims alert digest:\n" + "\n".join(lines)
-        html_body = (
-            "<h2>Claims alert digest</h2>"
-            f"<p>{len(events)} events.</p>"
-            "<ul>"
-            + "".join(html_lines)
-            + "</ul>"
-        )
-        start_ts = time.time()
-        ok = await _send_claims_alert_email_digest(
-            recipients=list(recipients),
-            subject=subject,
-            html_body=html_body,
-            text_body=text_body,
-            email_service=email_service,
-        )
-        duration = time.time() - start_ts
-        if ok:
+        ids = [int(event["id"]) for event in events]
+        complete = set(ids)
+        for recipient in recipients:
+            with claim_destination(
+                db, source="alert", owner=str(target_user_id), ids=ids, channel="email", address=recipient,
+            ) as attempt:
+                if attempt.pending:
+                    entries = [
+                        _format_alert_digest_entry(event, alert_names[event["id"]])
+                        for event in events if event["id"] in attempt.pending
+                    ]
+                    lines, html_lines = zip(*entries)
+                    count = len(entries)
+                    start_ts = time.monotonic()
+                    try:
+                        service = email_service or _get_email_service()
+                        attempt.accepted = bool(await service.send_email(
+                            to_email=recipient,
+                            subject=f"Claims alert digest ({count} events)",
+                            text_body="Claims alert digest:\n" + "\n".join(lines),
+                            html_body=f"<h2>Claims alert digest</h2><p>{count} events.</p><ul>"
+                                      + "".join(html_lines) + "</ul>",
+                        ))
+                    except _CLAIMS_NONCRITICAL_EXCEPTIONS:
+                        attempt.accepted = False
+                    record_claims_alert_email_delivery(
+                        status="success" if attempt.accepted else "failure",
+                        latency_s=time.monotonic() - start_ts,
+                    )
+            complete.intersection_update(attempt.delivered)
+        if complete:
+            completed_ids.extend(sorted(complete))
             sent_groups += 1
-            for event in events:
-                try:
-                    undelivered_ids.append(int(event.get("id")))
-                except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-                    continue
-            record_claims_alert_email_delivery(status="success", latency_s=duration)
-        else:
-            record_claims_alert_email_delivery(status="failure", latency_s=duration)
 
-    if undelivered_ids:
-        db.mark_claims_monitoring_events_delivered(undelivered_ids)
-
-    return {
-        "sent": sent_groups,
-        "events": len(undelivered_ids),
-        "skipped": None if sent_groups else "no_recipients",
-    }
+    if not grouped:
+        return {"sent": 0, "events": 0, "skipped": "no_recipients"}
+    if not completed_ids:
+        return {"sent": 0, "events": 0, "skipped": "delivery_pending"}
+    marked = db.mark_claims_monitoring_events_delivered(completed_ids)
+    return {"sent": sent_groups, "events": marked, "skipped": None}
 
 
-def _refresh_claim_embedding(
-    *,
-    claim_id: int,
-    media_id: int,
-    chunk_index: int,
-    old_text: str,
-    new_text: str,
-    user_id: str,
-) -> None:
-    """Best-effort re-embed updated claim text into the claims collection."""
-    if not bool(settings.get("CLAIMS_EMBED", False)):
-        return
-    if not new_text or new_text == old_text:
-        return
-    try:
-        from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import (
-            ChromaDBManager,
-            create_embeddings_batch,
-        )
-    except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-        return
-    embedding_config = dict(settings.get("EMBEDDING_CONFIG") or {})
-    user_db_base_dir = settings.get("USER_DB_BASE_DIR")
-    if not user_db_base_dir:
-        return
-    try:
-        user_embedding_config = {
-            "USER_DB_BASE_DIR": user_db_base_dir,
-            "embedding_config": embedding_config,
-        }
-        manager = ChromaDBManager(user_id=str(user_id), user_embedding_config=user_embedding_config)
-    except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-        return
-    collection_name = f"claims_for_{user_id}"
-    try:
-        collection = manager.get_or_create_collection(collection_name)
-    except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-        return
+async def _commit_claim_update(write: Callable[..., Any], claim_id: int, *, reconcile: bool, **fields: Any) -> Any:
+    """Retain the request's DB handle until the offloaded source transaction finishes."""
+    if reconcile:
+        fields["reconcile_vectors"] = True
+    return await await_owned_worker(asyncio.to_thread(write, claim_id, **fields))
 
-    old_id = claim_embedding_id(media_id, chunk_index, old_text)
-    new_id = claim_embedding_id(media_id, chunk_index, new_text)
-    try:
-        collection.delete(ids=[old_id])
-    except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-        with suppress(_CLAIMS_NONCRITICAL_EXCEPTIONS):
-            collection.delete(where={"media_id": str(media_id), "claim_text": str(old_text)})
 
-    model_id = (
-        settings.get("CLAIMS_EMBED_MODEL_ID")
-        or embedding_config.get("default_model_id")
-        or embedding_config.get("embedding_model")
-    )
-    try:
-        embeddings = create_embeddings_batch(
-            texts=[new_text],
-            user_app_config=user_embedding_config,
-            model_id_override=model_id,
-        )
-    except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-        return
-
-    metadata = {
-        "source": "claim",
-        "media_id": str(media_id),
-        "chunk_index": int(chunk_index),
-        "claim_text": str(new_text),
-        "claim_id": str(claim_id),
-    }
-    try:
-        collection.upsert(
-            documents=[new_text],
-            embeddings=embeddings,
-            ids=[new_id],
-            metadatas=[metadata],
-        )
-    except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-        return
+async def _deliver_claim_vector(db: MediaDatabase, row: dict[str, Any]) -> None:
+    owner = _resolve_claim_owner_user_id(row, None)
+    path = str(db.db_path_str) if db.backend_type == BackendType.SQLITE else None
+    await asyncio.to_thread(claim_vector_reconciliation.deliver, owner, str(row["uuid"]), path)
 
 
 def _claims_settings_snapshot() -> dict[str, Any]:
@@ -1291,14 +1178,22 @@ def _ensure_claims_review(principal: AuthPrincipal) -> None:
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized")
 
 
+def _notification_recipients(principal: AuthPrincipal) -> tuple[str | None, set[str]] | None:
+    """Return allowed recipients, or None when a platform admin can read the entire workspace."""
+    if _principal_has_platform_admin_claims(principal):
+        return None
+    user_id = str(principal.user_id) if principal.user_id is not None else None
+    return user_id, {role for role in (principal.roles or []) if role}
+
+
 def _filter_notifications_for_principal(
     principal: AuthPrincipal,
     rows: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    if _principal_has_platform_admin_claims(principal):
+    recipients = _notification_recipients(principal)
+    if recipients is None:
         return rows
-    allowed_roles = {str(r) for r in (principal.roles or [])}
-    allowed_user = str(principal.user_id) if principal.user_id is not None else ""
+    allowed_user, allowed_roles = recipients
     filtered: list[dict[str, Any]] = []
     for row in rows:
         target_user_id = row.get("target_user_id")
@@ -1792,38 +1687,14 @@ def _build_claims_analytics(db: MediaDatabase, owner_user_id: str | None, window
     }
 
 
-def _compute_unsupported_ratios(window_sec: int, baseline_sec: int) -> dict[str, float | None]:
-    try:
-        from tldw_Server_API.app.core.Metrics.metrics_manager import get_metrics_registry
-    except _CLAIMS_NONCRITICAL_EXCEPTIONS:
+def _compute_unsupported_ratios(
+    db: MediaDatabase, owner: str | None, window_sec: int, baseline_sec: int
+) -> dict[str, float | None]:
+    if not is_routable_claims_owner_id_text(owner):
         return {"window_ratio": None, "baseline_ratio": None}
+    with scoped_context(user_id=int(owner), is_admin=False):
+        return verification_ratios(db, owner, window_sec, baseline_sec, end=int(time.time()))
 
-    reg = get_metrics_registry()
-    now = time.time()
-
-    def _sum_since(metric_name: str, since_ts: float) -> float:
-        values = reg.values.get(metric_name) or []
-        total = 0.0
-        for sample in values:
-            try:
-                if float(sample.timestamp) >= since_ts:
-                    total += float(sample.value)
-            except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-                continue
-        return total
-
-    window_since = now - max(1, int(window_sec))
-    baseline_since = now - max(1, int(baseline_sec))
-
-    total_window = _sum_since("rag_total_claims_checked_total", window_since)
-    unsupported_window = _sum_since("rag_unsupported_claims_total", window_since)
-    total_baseline = _sum_since("rag_total_claims_checked_total", baseline_since)
-    unsupported_baseline = _sum_since("rag_unsupported_claims_total", baseline_since)
-
-    window_ratio = unsupported_window / total_window if total_window > 0 else None
-    baseline_ratio = unsupported_baseline / total_baseline if total_baseline > 0 else None
-
-    return {"window_ratio": window_ratio, "baseline_ratio": baseline_ratio}
 
 @contextmanager
 def _claims_user_override_db(user_id: int):
@@ -1888,8 +1759,7 @@ def list_all_claims(
         admin_required=True,
         owner_filter=True,
     ) as (target_db, owner_filter):
-        normalized_limit = max(1, int(limit))
-        normalized_offset = max(0, int(offset))
+        normalized_limit, normalized_offset = claim_page_bounds(limit, offset)
         claims = target_db.list_claims(
             media_id=media_id,
             owner_user_id=owner_filter,
@@ -1897,8 +1767,9 @@ def list_all_claims(
             reviewer_id=reviewer_id,
             review_group=review_group,
             claim_cluster_id=claim_cluster_id,
-            limit=normalized_limit + 1 if envelope else limit,
-            offset=normalized_offset if envelope else offset,
+            limit=normalized_limit,
+            offset=normalized_offset,
+            include_lookahead=envelope,
             include_deleted=include_deleted,
         )
         normalized = [_normalize_claim_row(dict(row)) for row in claims]
@@ -2036,38 +1907,21 @@ def list_claim_notifications(
         owner_filter=False,
     ) as (target_db, _owner_filter):
         target_user = str(user_id) if user_id is not None else str(current_user.id)
-        if not _principal_has_platform_admin_claims(principal) and target_user_id is not None and str(target_user_id) != str(principal.user_id):
+        recipients = _notification_recipients(principal)
+        if recipients is not None and target_user_id is not None and str(target_user_id) != str(principal.user_id):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized")
-        normalized_limit = max(1, int(limit))
-        normalized_offset = max(0, int(offset))
-        filtered: list[dict[str, Any]] = []
-        skipped_visible = 0
-        db_offset = 0
-        batch_size = min(1000, max(50, normalized_limit * 2, normalized_limit + 1))
-        while len(filtered) < normalized_limit:
-            rows = target_db.list_claim_notifications(
-                user_id=target_user,
-                kind=kind,
-                target_user_id=str(target_user_id) if target_user_id is not None else None,
-                target_review_group=str(target_review_group) if target_review_group else None,
-                resource_type=str(resource_type) if resource_type else None,
-                resource_id=str(resource_id) if resource_id else None,
-                delivered=delivered,
-                limit=batch_size,
-                offset=db_offset,
-            )
-            if not rows:
-                break
-            for row in _filter_notifications_for_principal(principal, rows):
-                if skipped_visible < normalized_offset:
-                    skipped_visible += 1
-                    continue
-                filtered.append(row)
-                if len(filtered) >= normalized_limit:
-                    break
-            db_offset += len(rows)
-            if len(rows) < batch_size:
-                break
+        filtered = target_db.list_claim_notifications(
+            user_id=target_user,
+            kind=kind,
+            target_user_id=target_user_id,
+            target_review_group=target_review_group,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            delivered=delivered,
+            visible_to=recipients,
+            limit=limit,
+            offset=offset,
+        )
         return [_normalize_notification_row(row) for row in filtered]
 
 
@@ -2122,36 +1976,21 @@ def claim_notifications_digest(
         owner_filter=False,
     ) as (target_db, _owner_filter):
         target_user = str(user_id) if user_id is not None else str(current_user.id)
-        normalized_limit = max(1, int(limit))
+        normalized_limit = max(1, min(2000, int(limit)))
         normalized_offset = max(0, int(offset))
-        filtered: list[dict[str, Any]] = []
-        skipped_visible = 0
-        db_offset = 0
-        batch_size = min(1000, max(50, normalized_limit * 2, normalized_limit + 1))
-        while len(filtered) <= normalized_limit:
-            rows = target_db.list_claim_notifications(
-                user_id=target_user,
-                kind=kind,
-                target_user_id=str(target_user_id) if target_user_id is not None else None,
-                target_review_group=str(target_review_group) if target_review_group else None,
-                resource_type=str(resource_type) if resource_type else None,
-                resource_id=str(resource_id) if resource_id else None,
-                delivered=delivered,
-                limit=batch_size,
-                offset=db_offset,
-            )
-            if not rows:
-                break
-            for row in _filter_notifications_for_principal(principal, rows):
-                if skipped_visible < normalized_offset:
-                    skipped_visible += 1
-                    continue
-                filtered.append(row)
-                if len(filtered) > normalized_limit:
-                    break
-            db_offset += len(rows)
-            if len(rows) < batch_size:
-                break
+        filtered = target_db.list_claim_notifications(
+            user_id=target_user,
+            kind=kind,
+            target_user_id=target_user_id,
+            target_review_group=target_review_group,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            delivered=delivered,
+            visible_to=_notification_recipients(principal),
+            limit=normalized_limit,
+            offset=normalized_offset,
+            digest_page=True,
+        )
         has_more = len(filtered) > normalized_limit
         counts_by_kind: dict[str, int] = {}
         counts_by_target_user: dict[str, int] = {}
@@ -2191,7 +2030,8 @@ def claim_notifications_digest(
 
 def get_claims_settings(principal: AuthPrincipal) -> dict[str, Any]:
     _ensure_claims_admin(principal)
-    return _claims_settings_snapshot()
+    with _CLAIMS_SETTINGS_LOCK:
+        return _claims_settings_snapshot()
 
 
 def list_claims_extractors(principal: AuthPrincipal) -> dict[str, Any]:
@@ -2286,16 +2126,15 @@ def update_claims_settings(
     if not updates:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No updates provided")
 
-    for key, value in updates.items():
-        settings[key] = value
-
-    if payload.get("persist"):
-        try:
-            setup_manager.update_config({"Claims": updates})
-        except _CLAIMS_NONCRITICAL_EXCEPTIONS as exc:
-            raise HTTPException(status_code=500, detail="Failed to update claims settings") from exc
-
-    return _claims_settings_snapshot()
+    # Keep publication and the response in the same order as the config writes.
+    with _CLAIMS_SETTINGS_LOCK:
+        if payload.get("persist"):
+            try:
+                setup_manager.update_config({"Claims": updates})
+            except _CLAIMS_NONCRITICAL_EXCEPTIONS as exc:
+                raise HTTPException(status_code=500, detail="Failed to update claims settings") from exc
+        settings.update(updates)
+        return _claims_settings_snapshot()
 
 
 def _normalize_monitoring_config_row(row: dict[str, Any]) -> dict[str, Any]:
@@ -2529,6 +2368,11 @@ def evaluate_claims_alerts(
         if not _principal_has_platform_admin_claims(principal):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized")
         target_user_id = str(int(user_id))
+        if target_user_id != str(current_user.id) and db.backend_type == BackendType.SQLITE:
+            with _claims_user_override_db(int(user_id)) as (owner_db, _):
+                return _evaluate_claims_alerts_for_user(
+                    target_user_id=target_user_id, db=owner_db, window_sec=window_sec, baseline_sec=baseline_sec,
+                )
     return _evaluate_claims_alerts_for_user(
         target_user_id=target_user_id,
         db=db,
@@ -2562,7 +2406,7 @@ def _evaluate_claims_alerts_for_user(
     monitoring_enabled = bool(settings.get("CLAIMS_MONITORING_ENABLED", False))
     with suppress(_CLAIMS_NONCRITICAL_EXCEPTIONS):
         db.migrate_legacy_claims_monitoring_alerts(target_user_id)
-    ratios = _compute_unsupported_ratios(window_sec, baseline_sec)
+    ratios = _compute_unsupported_ratios(db, target_user_id, window_sec, baseline_sec)
     configs = db.list_claims_monitoring_alerts(target_user_id)
     config_defaults = db.get_claims_monitoring_settings(target_user_id) or {}
     if config_defaults and not bool(config_defaults.get("enabled", True)):
@@ -2749,8 +2593,7 @@ def get_review_queue(
             if reviewer_id is None and review_group is None:
                 reviewer_id = int(principal.user_id or 0)
 
-        normalized_limit = max(1, int(limit))
-        normalized_offset = max(0, int(offset))
+        normalized_limit, normalized_offset = claim_page_bounds(limit, offset)
         rows = target_db.list_review_queue(
             status=status_filter,
             reviewer_id=reviewer_id,
@@ -2758,8 +2601,9 @@ def get_review_queue(
             media_id=media_id,
             extractor=extractor,
             owner_user_id=owner_filter,
-            limit=normalized_limit + 1 if envelope else limit,
-            offset=normalized_offset if envelope else offset,
+            limit=normalized_limit,
+            offset=normalized_offset,
+            include_lookahead=envelope,
             include_deleted=include_deleted,
         )
         normalized = [_normalize_claim_row(dict(r)) for r in rows]
@@ -2841,7 +2685,9 @@ async def review_claim(
                 corrected_text=corrected_text,
             )
 
-        updated = target_db.update_claim_review(
+        reconcile = corrected_text is not None and bool(settings.get("CLAIMS_EMBED", False))
+        updated = await _commit_claim_update(
+            target_db.update_claim_review,
             int(claim_id),
             review_status=new_status,
             reviewer_id=reviewer_id,
@@ -2849,6 +2695,7 @@ async def review_claim(
             review_notes=payload.get("notes"),
             review_reason_code=payload.get("reason_code"),
             corrected_text=corrected_text,
+            reconcile=reconcile,
             span_start=span_start,
             span_end=span_end,
             expected_version=int(payload.get("review_version")),
@@ -2885,16 +2732,8 @@ async def review_claim(
                 db_path=str(target_db.db_path_str),
                 owner_user_id=owner_user_id,
             )
-        if corrected_text is not None:
-            target_user_id = str(user_id) if user_id is not None else str(current_user.id)
-            _refresh_claim_embedding(
-                claim_id=int(claim_id),
-                media_id=int(claim_row.get("media_id") or 0),
-                chunk_index=int(claim_row.get("chunk_index") or 0),
-                old_text=str(claim_row.get("claim_text") or ""),
-                new_text=str(corrected_text),
-                user_id=target_user_id,
-            )
+        if reconcile:
+            await _deliver_claim_vector(target_db, updated)
         if owner_user_id:
             try:
                 notif_payload = {
@@ -3172,7 +3011,7 @@ def claims_dashboard_analytics(
     _ensure_claims_admin(principal)
     owner_user_id = str(principal.user_id) if principal.user_id is not None else None
     payload = _build_claims_analytics(db, owner_user_id, window_days=window_days)
-    ratios = _compute_unsupported_ratios(window_sec, baseline_sec)
+    ratios = _compute_unsupported_ratios(db, owner_user_id, window_sec, baseline_sec)
     payload["unsupported_ratios"] = {
         "window_sec": int(window_sec),
         "baseline_sec": int(baseline_sec),
@@ -4027,28 +3866,28 @@ def list_claim_clusters(
         if not _principal_has_platform_admin_claims(principal):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized")
         target_user_id = str(int(user_id))
-    normalized_limit = max(1, int(limit))
-    normalized_offset = max(0, int(offset))
+    normalized_limit, normalized_offset = claim_page_bounds(limit, offset)
     clusters = db.list_claim_clusters(
         target_user_id,
-        limit=normalized_limit + 1 if envelope else limit,
-        offset=normalized_offset if envelope else offset,
+        limit=normalized_limit,
+        offset=normalized_offset,
+        include_lookahead=envelope,
         updated_since=updated_since,
         keyword=keyword,
         min_size=min_size,
         watchlisted=watchlisted,
     )
-    counts = _load_watchlist_cluster_counts(target_user_id, [int(c.get("id")) for c in clusters if c.get("id")])
+    items = clusters[:normalized_limit] if envelope else clusters
+    counts = _load_watchlist_cluster_counts(target_user_id, [int(c["id"]) for c in items if c.get("id")])
     if counts:
-        for cluster in clusters:
+        for cluster in items:
             try:
                 cluster_id = int(cluster.get("id"))
             except _CLAIMS_NONCRITICAL_EXCEPTIONS:
                 continue
             cluster["watchlist_count"] = int(counts.get(cluster_id, 0))
     if not envelope:
-        return clusters
-    items = clusters[:normalized_limit]
+        return items
     pagination = build_offset_pagination_meta(
         limit=normalized_limit,
         offset=normalized_offset,
@@ -4359,12 +4198,12 @@ def list_claim_cluster_members(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cluster not found")
     if not _principal_has_platform_admin_claims(principal) and str(cluster.get("user_id")) != str(current_user.id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized")
-    normalized_limit = max(1, int(limit))
-    normalized_offset = max(0, int(offset))
+    normalized_limit, normalized_offset = claim_page_bounds(limit, offset)
     rows = db.list_claim_cluster_members(
         int(cluster_id),
-        limit=normalized_limit + 1 if envelope else limit,
-        offset=normalized_offset if envelope else offset,
+        limit=normalized_limit,
+        offset=normalized_offset,
+        include_lookahead=envelope,
     )
     normalized = [_normalize_claim_row(dict(r)) for r in rows]
     if not envelope:
@@ -4469,12 +4308,12 @@ def claim_cluster_evidence(
     if not _principal_has_platform_admin_claims(principal) and str(cluster.get("user_id")) != str(current_user.id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized")
 
-    normalized_limit = max(1, int(limit))
-    normalized_offset = max(0, int(offset))
+    normalized_limit, normalized_offset = claim_page_bounds(limit, offset)
     members = db.list_claim_cluster_members(
         int(cluster_id),
-        limit=normalized_limit + 1 if envelope else limit,
-        offset=normalized_offset if envelope else offset,
+        limit=normalized_limit,
+        offset=normalized_offset,
+        include_lookahead=envelope,
     )
     visible_members = members[:normalized_limit] if envelope else members
     buckets = {"supported": [], "refuted": [], "nei": []}
@@ -4615,7 +4454,11 @@ async def update_claim_item(
 
         await _ensure_claim_edit_access(principal=principal, claim_row=claim_row)
 
-        updated = target_db.update_claim(
+        reconcile = bool(settings.get("CLAIMS_EMBED", False)) and (
+            payload.get("claim_text") is not None or payload.get("deleted") is not None
+        )
+        updated = await _commit_claim_update(
+            target_db.update_claim,
             int(claim_id),
             claim_text=payload.get("claim_text"),
             span_start=payload.get("span_start"),
@@ -4624,22 +4467,12 @@ async def update_claim_item(
             extractor=payload.get("extractor"),
             extractor_version=payload.get("extractor_version"),
             deleted=payload.get("deleted"),
+            reconcile=reconcile,
         )
         if not updated:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Claim not found")
-        if payload.get("claim_text") is not None:
-            old_text = str(claim_row.get("claim_text") or "")
-            new_text = str(payload.get("claim_text"))
-            if new_text != old_text:
-                target_user_id = str(user_id) if user_id is not None else str(current_user.id)
-                _refresh_claim_embedding(
-                    claim_id=int(claim_id),
-                    media_id=int(claim_row.get("media_id") or 0),
-                    chunk_index=int(claim_row.get("chunk_index") or 0),
-                    old_text=old_text,
-                    new_text=new_text,
-                    user_id=target_user_id,
-                )
+        if reconcile:
+            await _deliver_claim_vector(target_db, updated)
         return _normalize_claim_row(dict(updated))
 
 

@@ -2035,8 +2035,6 @@ async function generateFlashcards(
     ? generated.claim_verification
     : null
 
-  const decks = await listDecks({ signal: options.abortSignal }, { requestScope: options.requestScope, signal: options.abortSignal })
-  let deckId: number | undefined
   const workspaceOwnershipId =
     shouldAttachWorkspaceOwnership(options.workspaceId, options.studyMaterialsPolicy)
       ? await ensureWorkspaceRecordForOwnership({
@@ -2050,6 +2048,17 @@ async function generateFlashcards(
     workspaceOwnershipId ?? undefined,
     options.studyMaterialsPolicy
   )
+  const decks = await listDecks(
+    {
+      signal: options.abortSignal,
+      include_workspace_items: true,
+      ...(useWorkspaceOwnership && workspaceOwnershipId
+        ? { workspace_id: workspaceOwnershipId }
+        : {})
+    },
+    { requestScope: options.requestScope, signal: options.abortSignal }
+  )
+  let deckId: number | undefined
 
   if (
     options.preferredDeckId &&
@@ -3122,11 +3131,15 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
     }
   }, [])
 
-  // Load flashcard decks on mount
+  // Load flashcard decks on mount (ADR-144: include workspace decks)
   const loadFlashcardDecks = React.useCallback(async (signal?: AbortSignal) => {
     setLoadingDecks(true)
     try {
-      const decks = await listDecks({ signal })
+      const decks = await listDecks({
+        signal,
+        include_workspace_items: true,
+        ...(workspaceId ? { workspace_id: workspaceId } : {})
+      })
       const normalizedDecks = decks.map((deck) => ({
         id: deck.id,
         name: deck.name || `Deck ${deck.id}`
@@ -3139,7 +3152,7 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
     } finally {
       setLoadingDecks(false)
     }
-  }, [])
+  }, [workspaceId])
 
   useEffect(() => {
     const controller = new AbortController()

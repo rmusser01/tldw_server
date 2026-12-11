@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   Checkbox,
   Button,
+  Drawer,
   Empty,
   Input,
   Modal,
@@ -11,20 +12,29 @@ import {
   Segmented,
   Space,
   Spin,
-  Tag,
   Tooltip,
   message
 } from "antd"
+import type { InputRef } from "antd"
 import DOMPurify from "dompurify"
 import {
   AlertTriangle,
   Bell,
+  Bookmark,
+  BookMarked,
   CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
   ExternalLink,
-  HelpCircle,
+  FolderOpen,
+  Keyboard,
   MessageSquare,
   RefreshCw,
   Rss,
+  SlidersHorizontal,
+  Star,
   Sun
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
@@ -34,22 +44,28 @@ import {
   createWatchlistItemView,
   createWatchlistOutput,
   deleteWatchlistItemView,
+  checkWatchlistSourcesNow,
   fetchScrapedItemSmartCounts,
+  fetchItemStories,
   fetchScrapedItems,
+  fetchWatchlistGroups,
   fetchWatchlistItemViews,
   fetchWatchlistRuns,
   fetchWatchlistSources,
+  saveWatchlistItemToReadingList,
   updateWatchlistItemView,
   updateScrapedItem
 } from "@/services/watchlists"
 import type { FetchItemsParams } from "@/services/watchlists"
+import { Badge, type BadgeVariant } from "@/components/ui/primitives"
+import { useInvalidateWatchlists, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import { useWatchlistsStore } from "@/store/watchlists"
 import type {
   ScrapedItem,
   ScrapedItemAlertSummary,
   ScrapedItemBatchScope,
-  ScrapedItemBatchUpdateResponse,
   WatchlistContentAlertSeverity,
+  WatchlistGroup,
   WatchlistItemSavedView,
   WatchlistItemSavedViewFilters,
   WatchlistRun,
@@ -58,12 +74,14 @@ import type {
 import { formatRelativeTime } from "@/utils/dateFormatters"
 import { openExternalUrl } from "@/utils/safe-external-url"
 import {
+  ITEMS_GROUP_STORIES_STORAGE_KEY,
+  arrangeByStory,
   buildServerItemViewCreatePayload,
   buildDefaultItemsViewPresets,
   DEFAULT_ITEMS_SORT_MODE,
   extractImageUrl,
+  filterReadableItems,
   filterSourcesForReader,
-  getMigratableItemsViewPresets,
   getInitialSourceRenderCount,
   getNextSourceRenderCount,
   ITEM_PAGE_SIZE_OPTIONS,
@@ -80,7 +98,6 @@ import {
   type PersistedItemsViewPreset,
   type ReaderSortMode,
   resolveSelectedItemId,
-  shouldReloadItemsAfterReviewMutation,
   shouldExpandSourceRenderWindow,
   SOURCE_LIST_INITIAL_RENDER_COUNT,
   SOURCE_LOAD_MAX_ITEMS,
@@ -89,24 +106,27 @@ import {
   stripHtmlToText,
   toServerItemSortMode
 } from "./items-utils"
+import { getSourceStatusVisual } from "../SourcesTab/sourceStatus"
+import { isDialogOpen } from "../shared/useWatchlistsKeyboardShortcuts"
 import {
   getFocusableActiveElement,
   restoreFocusToElement
 } from "../shared/focus-management"
+import { keepPreviousData } from "@tanstack/react-query"
 import { useNavigate } from "react-router-dom"
-import { setSetting } from "@/services/settings"
-import { DISCUSS_WATCHLIST_PROMPT_SETTING } from "@/services/settings/ui-settings"
 import {
   type WatchlistChatHandoffPayload,
   type WatchlistChatArticle,
+  dispatchWatchlistChatHandoff,
   getWatchlistChatTotalChars,
+  stripHtmlForChatContext,
   WATCHLIST_CHAT_CONTENT_WARN_THRESHOLD
 } from "@/services/tldw/watchlist-chat-handoff"
 import { isEditableTarget } from "@/utils/editable-target"
 
 const { Search } = Input
 
-type ReaderStatusFilter = "all" | "ingested" | "filtered"
+type ReaderStatusFilter = "all" | "ingested" | "error" | "filtered" | "duplicate"
 type SmartFeedFilter = "all" | "today" | "todayUnread" | "unread" | "reviewed" | "queued" | "alertMatches"
 type BatchReviewScope = "selected" | "page" | "allFiltered"
 type BatchReviewPhase = "running" | "complete" | "partial" | "failed"
@@ -117,12 +137,23 @@ type ItemsViewPreset = Omit<PersistedItemsViewPreset, "smartFilter" | "statusFil
   serverId?: number
 }
 const SHORTCUTS_HINT_DISMISSED_STORAGE_KEY = "watchlists:items:shortcuts-hint-dismissed"
-const SMART_COUNTS_CACHE_TTL_MS = 15_000
-
-interface SmartCountsCacheEntry {
-  counts: Record<SmartFeedFilter, number>
-  cachedAt: number
+const BULK_CONFIRM_THRESHOLD = 50
+const UNDO_TOAST_TIMEOUT_MS = 8000
+const EMPTY_SOURCES: WatchlistSource[] = []
+const EMPTY_GROUPS: WatchlistGroup[] = []
+const EMPTY_RUNS: WatchlistRun[] = []
+const EMPTY_ITEMS: ScrapedItem[] = []
+const EMPTY_STORIES: number[][] = []
+const EMPTY_SMART_COUNTS: Record<SmartFeedFilter, number> = {
+  all: 0,
+  today: 0,
+  todayUnread: 0,
+  unread: 0,
+  reviewed: 0,
+  queued: 0,
+  alertMatches: 0
 }
+const ITEMS_POLL_INTERVAL_MS = 30_000
 
 interface BatchReviewProgress {
   scope: BatchReviewScope
@@ -152,6 +183,7 @@ interface AllFilteredBatchParams {
 
 const normalizeSmartFilter = (value: string): SmartFeedFilter => {
   if (value === "today_unread") return "todayUnread"
+  if (value === "alerted") return "alertMatches"
   if (
     value === "today" ||
     value === "todayUnread" ||
@@ -166,13 +198,21 @@ const normalizeSmartFilter = (value: string): SmartFeedFilter => {
 }
 
 const normalizeStatusFilter = (value: string): ReaderStatusFilter => {
-  if (value === "ingested" || value === "filtered") return value
+  if (
+    value === "ingested" ||
+    value === "error" ||
+    value === "filtered" ||
+    value === "duplicate"
+  ) {
+    return value
+  }
   return "all"
 }
 
 const toReaderSortModeFromServer = (value: string | null | undefined): ReaderSortMode => {
   if (value === "created_asc" || value === "published_asc") return "oldest"
   if (value === "unread_first") return "unreadFirst"
+  if (value === "alert_severity_desc") return "alertSeverity"
   return DEFAULT_ITEMS_SORT_MODE
 }
 
@@ -223,12 +263,44 @@ const severityRank: Record<WatchlistContentAlertSeverity, number> = {
   critical: 4
 }
 
-const severityTagColor: Record<WatchlistContentAlertSeverity, string> = {
-  info: "blue",
-  low: "default",
-  medium: "gold",
-  high: "orange",
-  critical: "red"
+const severityBadgeVariant = (
+  severity: WatchlistContentAlertSeverity | null | undefined
+): BadgeVariant => {
+  if (severity === "critical" || severity === "high") return "danger"
+  if (severity === "medium") return "warning"
+  if (severity === "low") return "info"
+  return "secondary"
+}
+
+const getItemStatusBadge = (
+  status: string,
+  t: TFunction
+): { label: string; variant: BadgeVariant } | null => {
+  if (status === "error") {
+    return {
+      label: t("watchlists:items.filters.error", "Summary only"),
+      variant: "warning"
+    }
+  }
+  if (status === "filtered") {
+    return {
+      label: t("watchlists:items.filters.filtered", "Filtered out"),
+      variant: "secondary"
+    }
+  }
+  if (status === "duplicate") {
+    return {
+      label: t("watchlists:items.filters.duplicate", "Duplicate"),
+      variant: "secondary"
+    }
+  }
+  if (status === "ignored") {
+    return {
+      label: t("watchlists:items.filters.ignored", "Ignored"),
+      variant: "secondary"
+    }
+  }
+  return null
 }
 
 const formatSeverityLabel = (
@@ -311,6 +383,11 @@ const isShortcutBlockedTarget = (target: EventTarget | null): boolean =>
   isEditableTarget(target) ||
   (target instanceof Element && target.closest(".ant-select-dropdown") !== null)
 
+/** The pipeline marks an item "error" when only the feed's own summary could be kept. */
+const isSummaryOnly = (item: ScrapedItem): boolean => String(item.status) === "error"
+
+const itemRowId = (itemId: number): string => `watchlists-item-row-${itemId}`
+
 const useSafeNavigate = () => {
   try {
     return useNavigate()
@@ -322,7 +399,9 @@ const useSafeNavigate = () => {
 export const ItemsTab: React.FC = () => {
   const navigate = useSafeNavigate()
   const { t } = useTranslation(["watchlists", "common"])
+  const [modal, modalContextHolder] = Modal.useModal()
   const setActiveTab = useWatchlistsStore((s) => s.setActiveTab)
+  const setAlertsFilter = useWatchlistsStore((s) => s.setAlertsFilter)
   const openSourceForm = useWatchlistsStore((s) => s.openSourceForm)
   const openJobForm = useWatchlistsStore((s) => s.openJobForm)
   const openRunDetail = useWatchlistsStore((s) => s.openRunDetail)
@@ -341,23 +420,22 @@ export const ItemsTab: React.FC = () => {
   const setStoreItemsSearch = useWatchlistsStore((s) => s.setItemsSearchQuery)
   const selectedWatchlistId = useWatchlistsStore((s) => s.selectedWatchlistId)
 
-  const [sources, setSources] = useState<WatchlistSource[]>([])
-  const [sourcesLoading, setSourcesLoading] = useState(false)
-  const [sourcesLoaded, setSourcesLoaded] = useState(false)
-  // No watchlist feeds exist at all (confirmed by a successful load): there
-  // is nothing to triage, so the saved-views / bulk-action machinery hides
-  // behind the create-first-watchlist empty state (#2899 I5).
-  const trulyEmptyWatchlists =
-    sourcesLoaded && !sourcesLoading && sources.length === 0
-  const [sourcesCappedAtLimit, setSourcesCappedAtLimit] = useState(false)
+  const invalidateWatchlists = useInvalidateWatchlists()
+  const [selectedGroupId, setSelectedGroupId] = useState<number | null>(null)
+  const [pipelineFiltersOpen, setPipelineFiltersOpen] = useState(false)
+  const [collapsedStories, setCollapsedStories] = useState<Record<number, boolean>>({})
+  const [mobileReaderOpen, setMobileReaderOpen] = useState(false)
+  const [savingToReadingListId, setSavingToReadingListId] = useState<number | null>(null)
+  const [savedToReadingListIds, setSavedToReadingListIds] = useState<number[]>([])
+  const [undoBatch, setUndoBatch] = useState<{
+    itemIds: number[]
+    previousReviewed: boolean
+    messageText: string
+  } | null>(null)
+  const [undoingBatch, setUndoingBatch] = useState(false)
   const [sourceSearch, setSourceSearch] = useState("")
-  const [runs, setRuns] = useState<WatchlistRun[]>([])
-  const [runsLoading, setRunsLoading] = useState(false)
   const [queueRunFilter, setQueueRunFilter] = useState<number | null>(selectedRunId)
   const [visibleSourceCount, setVisibleSourceCount] = useState(SOURCE_LIST_INITIAL_RENDER_COUNT)
-  const [items, setItems] = useState<ScrapedItem[]>([])
-  const [itemsLoading, setItemsLoading] = useState(false)
-  const [itemsTotal, setItemsTotal] = useState(0)
   const [selectedItemId, setSelectedItemId] = useState<number | null>(null)
   const [itemsPage, setItemsPage] = useState(1)
   const [itemsPageSize, setItemsPageSize] = useState<number>(() =>
@@ -370,6 +448,9 @@ export const ItemsTab: React.FC = () => {
       typeof window !== "undefined" ? window.localStorage : undefined
     )
   )
+  const [groupStories, setGroupStories] = useState(
+    () => typeof window !== "undefined" && window.localStorage.getItem(ITEMS_GROUP_STORIES_STORAGE_KEY) === "1"
+  )
   const [updatingItemId, setUpdatingItemId] = useState<number | null>(null)
   const [queueGenerating, setQueueGenerating] = useState(false)
   const [selectedItemIds, setSelectedItemIds] = useState<number[]>([])
@@ -377,6 +458,9 @@ export const ItemsTab: React.FC = () => {
   const [batchReviewProgress, setBatchReviewProgress] = useState<BatchReviewProgress | null>(null)
   const [collectingAllFiltered, setCollectingAllFiltered] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [filtersOpen, setFiltersOpen] = useState(false)
+  const [toolsOpen, setToolsOpen] = useState(false)
+  const [retryingSource, setRetryingSource] = useState(false)
   const [shortcutsHintVisible, setShortcutsHintVisible] = useState<boolean>(() => {
     if (typeof window === "undefined") return true
     try {
@@ -407,49 +491,212 @@ export const ItemsTab: React.FC = () => {
       }),
     [t]
   )
-  const [viewPresets, setViewPresets] = useState<ItemsViewPreset[]>(() =>
-    provisionItemsViewPresets(
-      loadPersistedItemsViewPresets(
-        typeof window !== "undefined" ? window.localStorage : undefined
-      ),
-      defaultViewPresets
-    ).map((preset) => ({
-      ...preset,
-      smartFilter: normalizeSmartFilter(preset.smartFilter),
-      statusFilter: normalizeStatusFilter(preset.statusFilter),
-      sortMode: normalizeReaderSortMode(preset.sortMode)
-    }))
+  const [localViewPresets, setLocalViewPresets] = useState(() =>
+    loadPersistedItemsViewPresets(
+      typeof window !== "undefined" ? window.localStorage : undefined
+    )
   )
-  const [viewPresetsLoading, setViewPresetsLoading] = useState(false)
-  const [legacyViewPresets, setLegacyViewPresets] = useState<ItemsViewPreset[]>([])
+  const [importedLocalViewIds, setImportedLocalViewIds] = useState<Record<number, string[]>>({})
   const [importingLocalViews, setImportingLocalViews] = useState(false)
   const [activePresetId, setActivePresetId] = useState<string | null>(null)
   const [saveViewModalOpen, setSaveViewModalOpen] = useState(false)
   const [newViewName, setNewViewName] = useState("")
-  const [smartCounts, setSmartCounts] = useState<Record<SmartFeedFilter, number>>({
-    all: 0,
-    today: 0,
-    todayUnread: 0,
-    unread: 0,
-    reviewed: 0,
-    queued: 0,
-    alertMatches: 0
+  const searchQuery = itemsSearch.trim()
+  const [effectiveSearchQuery, setEffectiveSearchQuery] = useState(searchQuery)
+
+  useEffect(() => {
+    const timeout = setTimeout(() => {
+      setEffectiveSearchQuery(searchQuery)
+    }, 180)
+    return () => clearTimeout(timeout)
+  }, [searchQuery])
+
+  const buildBaseFilterParams = useCallback(
+    (
+      overrides: Partial<FetchItemsParams> = {},
+      queryOverride: string = effectiveSearchQuery
+    ): FetchItemsParams => {
+      const params: FetchItemsParams = {
+        watchlist_id: selectedWatchlistId ?? undefined,
+        source_id: selectedSourceId ?? undefined,
+        status: statusFilter === "all" ? undefined : statusFilter,
+        sort: toServerItemSortMode(sortMode),
+        include_alert_summary: true,
+        q: queryOverride || undefined,
+        ...overrides
+      }
+
+      if (smartFilter === "today") {
+        params.since = startOfTodayIso()
+      } else if (smartFilter === "todayUnread") {
+        params.since = startOfTodayIso()
+        params.reviewed = false
+      } else if (smartFilter === "unread") {
+        params.reviewed = false
+      } else if (smartFilter === "reviewed") {
+        params.reviewed = true
+      } else if (smartFilter === "queued") {
+        params.queued_for_briefing = true
+        params.run_id = queueRunFilter ?? undefined
+      } else if (smartFilter === "alertMatches") {
+        params.has_alert = true
+      }
+
+      return params
+    },
+    [effectiveSearchQuery, queueRunFilter, selectedSourceId, selectedWatchlistId, smartFilter, sortMode, statusFilter]
+  )
+
+  const sourceParams = {
+    watchlist_id: selectedWatchlistId ?? undefined,
+    size: SOURCE_LOAD_PAGE_SIZE,
+    maxItems: SOURCE_LOAD_MAX_ITEMS
+  }
+  const sourcesQuery = useWatchlistsQuery("sources", sourceParams, async ({ signal }) => {
+    const loaded: WatchlistSource[] = []
+    let total = 0
+    let page = 1
+    while (loaded.length < SOURCE_LOAD_MAX_ITEMS) {
+      const response = await fetchWatchlistSources({
+        watchlist_id: sourceParams.watchlist_id,
+        page,
+        size: sourceParams.size
+      }, signal)
+      signal.throwIfAborted()
+      const batch = Array.isArray(response.items) ? response.items : []
+      if (page === 1) total = Number(response.total || batch.length)
+      loaded.push(...batch)
+      if (batch.length < SOURCE_LOAD_PAGE_SIZE || loaded.length >= (response.total || 0)) break
+      page += 1
+    }
+    return { items: loaded.slice(0, SOURCE_LOAD_MAX_ITEMS), total }
   })
+  const sources = sourcesQuery.data?.items ?? EMPTY_SOURCES
+  const sourcesLoading = sourcesQuery.isLoading
+  // A successful empty catalog means that the first-feed setup replaces triage controls.
+  const trulyEmptyWatchlists = sourcesQuery.data !== undefined && sources.length === 0
+  const sourcesCappedAtLimit = (sourcesQuery.data?.total ?? 0) > SOURCE_LOAD_MAX_ITEMS
+
+  const groupsQuery = useWatchlistsQuery("groups", { page: 1, size: 200 }, ({ signal }) =>
+    typeof fetchWatchlistGroups === "function"
+      ? fetchWatchlistGroups({ page: 1, size: 200 }, signal)
+      : Promise.resolve({ items: EMPTY_GROUPS, total: 0, page: 1, size: 200, has_more: false })
+  )
+  const groups = Array.isArray(groupsQuery.data?.items) ? groupsQuery.data.items : EMPTY_GROUPS
+
+  const runsParams = { watchlist_id: selectedWatchlistId ?? undefined, page: 1, size: 200 }
+  const runsQuery = useWatchlistsQuery("runs", runsParams, ({ signal }) => fetchWatchlistRuns(runsParams, signal))
+  const runs = Array.isArray(runsQuery.data?.items) ? runsQuery.data.items : EMPTY_RUNS
+  const runsLoading = runsQuery.isFetching
+
+  const itemParams = buildBaseFilterParams({ page: itemsPage, size: itemsPageSize })
+  const itemsQuery = useWatchlistsQuery("items", itemParams, ({ signal }) => fetchScrapedItems(itemParams, signal), {
+    refetchInterval: ITEMS_POLL_INTERVAL_MS
+  })
+  const rawItems = Array.isArray(itemsQuery.data?.items) ? itemsQuery.data.items : EMPTY_ITEMS
+  const groupSourceIds = useMemo(() => {
+    if (selectedGroupId == null) return null
+    return new Set(
+      sources
+        .filter((source) => Array.isArray(source.group_ids) && source.group_ids.includes(selectedGroupId))
+        .map((source) => source.id)
+    )
+  }, [selectedGroupId, sources])
+  const items = useMemo(() => {
+    const readable = filterReadableItems(rawItems, statusFilter)
+    if (groupSourceIds && selectedSourceId == null) {
+      return readable.filter((item) => groupSourceIds.has(item.source_id))
+    }
+    return readable
+  }, [groupSourceIds, rawItems, selectedSourceId, statusFilter])
+  const itemsLoading = itemsQuery.isLoading
+  const itemsTotal =
+    groupSourceIds && selectedSourceId == null
+      ? items.length
+      : itemsQuery.data?.total || items.length
+
+  const countParams = {
+    watchlist_id: selectedWatchlistId ?? undefined,
+    source_id: selectedSourceId ?? undefined,
+    status: statusFilter === "all" ? undefined : statusFilter,
+    q: effectiveSearchQuery || undefined,
+    queue_run_id: queueRunFilter ?? undefined
+  }
+  const smartCountsQuery = useWatchlistsQuery("items-counts", countParams, async ({ signal }) => {
+    const [counts, alertCounts] = await Promise.all([
+      fetchScrapedItemSmartCounts(countParams, signal),
+      fetchScrapedItemSmartCounts({ ...countParams, has_alert: true }, signal)
+    ])
+    return {
+      all: Number(counts.all || 0),
+      today: Number(counts.today || 0),
+      todayUnread: Number(counts.today_unread || 0),
+      unread: Number(counts.unread || 0),
+      reviewed: Number(counts.reviewed || 0),
+      queued: Number(counts.queued || 0),
+      alertMatches: Number(alertCounts.all || 0)
+    }
+  }, { refetchInterval: ITEMS_POLL_INTERVAL_MS })
+  // Backend /items/smart-counts already excludes filtered and repeated duplicate rows from unread/todayUnread.
+  const smartCounts = smartCountsQuery.data ?? EMPTY_SMART_COUNTS
+  const { refetch: reloadSources } = sourcesQuery
+  const { refetch: reloadItems } = itemsQuery
+  const { isStale: smartCountsStale, refetch: reloadSmartCounts } = smartCountsQuery
+
+  const savedViewsQuery = useWatchlistsQuery(
+    "saved-views",
+    { watchlist_id: selectedWatchlistId },
+    ({ signal }) => fetchWatchlistItemViews(selectedWatchlistId!, signal),
+    { enabled: selectedWatchlistId != null }
+  )
+  const viewPresetsLoading = savedViewsQuery.isFetching
+  const normalizeViewPresets = useCallback(
+    (presets: PersistedItemsViewPreset[]): ItemsViewPreset[] =>
+      provisionItemsViewPresets(presets, defaultViewPresets).map((preset) => ({
+        ...preset,
+        smartFilter: normalizeSmartFilter(preset.smartFilter),
+        statusFilter: normalizeStatusFilter(preset.statusFilter),
+        sortMode: normalizeReaderSortMode(preset.sortMode)
+      })),
+    [defaultViewPresets]
+  )
+  const viewPresets = useMemo(() => {
+    if (Array.isArray(savedViewsQuery.data?.items)) {
+      return normalizeViewPresets(savedViewsQuery.data.items.map(toItemsViewPresetFromServer))
+    }
+    return normalizeViewPresets(selectedWatchlistId == null || savedViewsQuery.isError ? localViewPresets : [])
+  }, [localViewPresets, normalizeViewPresets, savedViewsQuery.data, savedViewsQuery.isError, selectedWatchlistId])
+  const legacyViewPresets = localViewPresets.filter((preset) =>
+    selectedWatchlistId != null &&
+    !isSystemItemsViewPresetId(preset.id) &&
+    !importedLocalViewIds[selectedWatchlistId]?.includes(preset.id)
+  )
 
   const sourceNameById = useMemo(
     () => new Map<number, string>(sources.map((source) => [source.id, source.name])),
     [sources]
   )
 
+  const groupNameById = useMemo(
+    () => new Map<number, string>(groups.map((group) => [group.id, group.name])),
+    [groups]
+  )
+
   const selectedSourceName = useMemo(() => {
-    if (selectedSourceId === null) {
-      return t("watchlists:items.allFeeds", "All Feeds")
+    if (selectedSourceId !== null) {
+      return (
+        sourceNameById.get(selectedSourceId) ||
+        t("watchlists:items.unknownSource", "Unknown source")
+      )
     }
-    return (
-      sourceNameById.get(selectedSourceId) ||
-      t("watchlists:items.unknownSource", "Unknown source")
-    )
-  }, [selectedSourceId, sourceNameById, t])
+    if (selectedGroupId !== null) {
+      return (
+        groupNameById.get(selectedGroupId) ||
+        t("watchlists:items.allFeeds", "All Feeds")
+      )
+    }
+    return t("watchlists:items.allFeeds", "All Feeds")
+  }, [groupNameById, selectedGroupId, selectedSourceId, sourceNameById, t])
 
   const queueRunOptions = useMemo(
     () =>
@@ -462,9 +709,16 @@ export const ItemsTab: React.FC = () => {
     [runs, t]
   )
 
+  const groupScopedSources = useMemo(() => {
+    if (selectedGroupId == null) return sources
+    return sources.filter(
+      (source) => Array.isArray(source.group_ids) && source.group_ids.includes(selectedGroupId)
+    )
+  }, [selectedGroupId, sources])
+
   const filteredSources = useMemo(
-    () => filterSourcesForReader(sources, sourceSearch),
-    [sources, sourceSearch]
+    () => filterSourcesForReader(groupScopedSources, sourceSearch),
+    [groupScopedSources, sourceSearch]
   )
   const orderedSources = useMemo(
     () => orderSourcesForReader(filteredSources, selectedSourceId),
@@ -476,7 +730,25 @@ export const ItemsTab: React.FC = () => {
   )
   const hasCollapsedSources = visibleSources.length < orderedSources.length
 
-  const sortedItems = items
+  const storyItemIdsParam = items.map((item) => item.id)
+  const storiesQuery = useWatchlistsQuery(
+    "item-stories",
+    storyItemIdsParam,
+    ({ signal }) => fetchItemStories(storyItemIdsParam, signal),
+    // Keep the old grouping while the page changes, so the list does not jump.
+    { enabled: groupStories && storyItemIdsParam.length > 1, placeholderData: keepPreviousData }
+  )
+  const stories = groupStories ? storiesQuery.data : undefined
+  const arranged = useMemo(() => arrangeByStory(items, stories ?? EMPTY_STORIES), [items, stories])
+  const sortedItems = arranged.items
+  const displayedItems = useMemo(() => {
+    if (!groupStories) return sortedItems
+    return sortedItems.filter((item) => {
+      const leadId = arranged.leadByMemberId.get(item.id)
+      if (leadId == null) return true
+      return !collapsedStories[leadId]
+    })
+  }, [arranged.leadByMemberId, collapsedStories, groupStories, sortedItems])
 
   const selectedItem = useMemo(
     () => sortedItems.find((item) => item.id === selectedItemId) || null,
@@ -517,19 +789,9 @@ export const ItemsTab: React.FC = () => {
     return map
   }, [items])
 
-  const currentUnreadCount = useMemo(
-    () => smartCounts.unread,
-    [smartCounts.unread]
-  )
-  const requiresReviewedRefresh = shouldReloadItemsAfterReviewMutation(smartFilter)
-
-  const searchQuery = itemsSearch.trim()
-  const [effectiveSearchQuery, setEffectiveSearchQuery] = useState(searchQuery)
-  const sourcesRequestTokenRef = useRef(0)
-  const itemsRequestTokenRef = useRef(0)
-  const smartCountsRequestTokenRef = useRef(0)
-  const smartCountsCacheRef = useRef<Record<string, SmartCountsCacheEntry>>({})
+  const currentUnreadCount = smartCounts.unread
   const sourceListRef = useRef<HTMLDivElement | null>(null)
+  const searchInputRef = useRef<InputRef | null>(null)
   const shortcutsTriggerRef = useRef<HTMLElement | null>(null)
   const shortcutsHelpButtonRef = useRef<HTMLButtonElement | null>(null)
   const saveViewTriggerRef = useRef<HTMLElement | null>(null)
@@ -538,13 +800,6 @@ export const ItemsTab: React.FC = () => {
   const hasItemsAnnouncementBaselineRef = useRef(false)
   const previousSelectedItemIdRef = useRef<number | null>(null)
   const skippedInitialAutoSelectionRef = useRef(false)
-
-  useEffect(() => {
-    const timeout = setTimeout(() => {
-      setEffectiveSearchQuery(searchQuery)
-    }, 180)
-    return () => clearTimeout(timeout)
-  }, [searchQuery])
 
   useEffect(() => {
     const currentSelectedId = selectedItem?.id ?? null
@@ -595,106 +850,6 @@ export const ItemsTab: React.FC = () => {
     previousSelectedItemIdRef.current = currentSelectedId
   }, [selectedItem, sourceNameById, t])
 
-  const buildBaseFilterParams = useCallback(
-    (
-      overrides: Partial<FetchItemsParams> = {},
-      queryOverride: string = effectiveSearchQuery
-    ): FetchItemsParams => {
-      const params: FetchItemsParams = {
-        watchlist_id: selectedWatchlistId ?? undefined,
-        source_id: selectedSourceId ?? undefined,
-        status: statusFilter === "all" ? undefined : statusFilter,
-        sort: toServerItemSortMode(sortMode),
-        include_alert_summary: true,
-        q: queryOverride || undefined,
-        ...overrides
-      }
-
-      if (smartFilter === "today") {
-        params.since = startOfTodayIso()
-      } else if (smartFilter === "todayUnread") {
-        params.since = startOfTodayIso()
-        params.reviewed = false
-      } else if (smartFilter === "unread") {
-        params.reviewed = false
-      } else if (smartFilter === "reviewed") {
-        params.reviewed = true
-      } else if (smartFilter === "queued") {
-        params.queued_for_briefing = true
-        params.run_id = queueRunFilter ?? undefined
-      } else if (smartFilter === "alertMatches") {
-        params.has_alert = true
-      }
-
-      return params
-    },
-    [effectiveSearchQuery, queueRunFilter, selectedSourceId, selectedWatchlistId, smartFilter, sortMode, statusFilter]
-  )
-
-  const loadSources = useCallback(async () => {
-    const requestToken = sourcesRequestTokenRef.current + 1
-    sourcesRequestTokenRef.current = requestToken
-    setSourcesLoading(true)
-    try {
-      const loaded: WatchlistSource[] = []
-      let sourceTotal = 0
-      let page = 1
-
-      while (loaded.length < SOURCE_LOAD_MAX_ITEMS) {
-        const response = await fetchWatchlistSources({
-          watchlist_id: selectedWatchlistId ?? undefined,
-          page,
-          size: SOURCE_LOAD_PAGE_SIZE
-        })
-        if (requestToken !== sourcesRequestTokenRef.current) return
-        const batch = Array.isArray(response.items) ? response.items : []
-        if (page === 1) {
-          sourceTotal = Number(response.total || batch.length)
-        }
-        loaded.push(...batch)
-        if (
-          batch.length < SOURCE_LOAD_PAGE_SIZE ||
-          loaded.length >= (response.total || 0)
-        ) {
-          break
-        }
-        page += 1
-      }
-
-      if (requestToken !== sourcesRequestTokenRef.current) return
-      const capped = loaded.slice(0, SOURCE_LOAD_MAX_ITEMS)
-      setSources(capped)
-      setSourcesLoaded(true)
-      const normalizedTotal = sourceTotal > 0 ? sourceTotal : capped.length
-      setSourcesCappedAtLimit(normalizedTotal > SOURCE_LOAD_MAX_ITEMS)
-    } catch (error) {
-      if (requestToken !== sourcesRequestTokenRef.current) return
-      console.error("Failed to load watchlist sources:", error)
-      message.error(t("watchlists:items.sourcesError", "Failed to load sources"))
-      setSourcesCappedAtLimit(false)
-    } finally {
-      if (requestToken !== sourcesRequestTokenRef.current) return
-      setSourcesLoading(false)
-    }
-  }, [selectedWatchlistId, t])
-
-  const loadRuns = useCallback(async () => {
-    setRunsLoading(true)
-    try {
-      const response = await fetchWatchlistRuns({
-        watchlist_id: selectedWatchlistId ?? undefined,
-        page: 1,
-        size: 200
-      })
-      setRuns(Array.isArray(response.items) ? response.items : [])
-    } catch (error) {
-      console.error("Failed to load watchlist runs:", error)
-      setRuns([])
-    } finally {
-      setRunsLoading(false)
-    }
-  }, [selectedWatchlistId])
-
   const expandVisibleSourcesIfNeeded = useCallback(() => {
     const listElement = sourceListRef.current
     if (!listElement) return
@@ -713,133 +868,41 @@ export const ItemsTab: React.FC = () => {
     )
   }, [hasCollapsedSources, orderedSources.length])
 
-  const loadItems = useCallback(async ({ silent = false }: { silent?: boolean } = {}) => {
-    const requestToken = itemsRequestTokenRef.current + 1
-    itemsRequestTokenRef.current = requestToken
-    if (!silent) setItemsLoading(true)
-    try {
-      const response = await fetchScrapedItems(
-        buildBaseFilterParams({
-          page: itemsPage,
-          size: itemsPageSize
-        })
-      )
-      if (requestToken !== itemsRequestTokenRef.current) return
-      const nextItems = Array.isArray(response.items) ? response.items : []
-      setItems(nextItems)
-      setItemsTotal(response.total || nextItems.length)
-      setSelectedItemId((prev) => resolveSelectedItemId(prev, nextItems))
-    } catch (error) {
-      if (requestToken !== itemsRequestTokenRef.current) return
-      console.error("Failed to load watchlist items:", error)
-      if (!silent) {
-        message.error(t("watchlists:items.fetchError", "Failed to load updates"))
-        setItems([])
-        setItemsTotal(0)
-        setSelectedItemId(null)
-      }
-    } finally {
-      if (requestToken !== itemsRequestTokenRef.current) return
-      if (!silent) setItemsLoading(false)
-    }
-  }, [buildBaseFilterParams, itemsPage, itemsPageSize, t])
-
-  const loadSmartCounts = useCallback(async () => {
-    const requestToken = smartCountsRequestTokenRef.current + 1
-    smartCountsRequestTokenRef.current = requestToken
-    const cacheKey = [
-      selectedWatchlistId ?? "all-watchlists",
-      selectedSourceId ?? "all",
-      statusFilter,
-      queueRunFilter ?? "all-runs",
-      effectiveSearchQuery.trim().toLowerCase()
-    ].join("|")
-    const cached = smartCountsCacheRef.current[cacheKey]
-    if (cached && Date.now() - cached.cachedAt < SMART_COUNTS_CACHE_TTL_MS) {
-      setSmartCounts(cached.counts)
-      return
-    }
-    try {
-      const base = {
-        watchlist_id: selectedWatchlistId ?? undefined,
-        source_id: selectedSourceId ?? undefined,
-        status: statusFilter === "all" ? undefined : statusFilter,
-        q: effectiveSearchQuery || undefined,
-        queue_run_id: queueRunFilter ?? undefined
-      }
-      const [counts, alertCounts] = await Promise.all([
-        fetchScrapedItemSmartCounts(base),
-        fetchScrapedItemSmartCounts({
-          ...base,
-          has_alert: true
-        })
-      ])
-
-      if (requestToken !== smartCountsRequestTokenRef.current) return
-      const nextCounts = {
-        all: Number(counts.all || 0),
-        today: Number(counts.today || 0),
-        todayUnread: Number(counts.today_unread || 0),
-        unread: Number(counts.unread || 0),
-        reviewed: Number(counts.reviewed || 0),
-        queued: Number(counts.queued || 0),
-        alertMatches: Number(alertCounts.all || 0)
-      }
-      setSmartCounts(nextCounts)
-      smartCountsCacheRef.current[cacheKey] = {
-        counts: nextCounts,
-        cachedAt: Date.now()
-      }
-    } catch (error) {
-      if (requestToken !== smartCountsRequestTokenRef.current) return
-      console.error("Failed to load smart feed counts:", error)
-    }
-  }, [effectiveSearchQuery, queueRunFilter, selectedSourceId, selectedWatchlistId, statusFilter])
-
-  const invalidateSmartCountsCache = useCallback(() => {
-    smartCountsCacheRef.current = {}
-  }, [])
-
   const refreshItemsView = useCallback(() => {
-    void loadSources()
-    void loadItems()
-    void loadSmartCounts()
-  }, [loadItems, loadSmartCounts, loadSources])
+    void reloadSources()
+    void reloadItems().then(({ data, isError }) => {
+      if (isError && data) message.error(t("watchlists:items.fetchError", "Failed to load updates"))
+    })
+    if (smartCountsStale) void reloadSmartCounts()
+  }, [reloadItems, reloadSmartCounts, reloadSources, smartCountsStale, t])
 
   useEffect(() => {
-    void loadSources()
-  }, [loadSources])
+    if (!sourcesQuery.error) return
+    console.error("Failed to load watchlist sources:", sourcesQuery.error)
+    message.error(t("watchlists:items.sourcesError", "Failed to load sources"))
+  }, [sourcesQuery.error, t])
 
   useEffect(() => {
-    void loadRuns()
-  }, [loadRuns])
-
-  useEffect(() => {
-    void loadItems()
-  }, [loadItems])
-
-  // Auto-refresh items every 30 seconds to pick up new content from runs
-  useEffect(() => {
-    let pollInFlight = false
-    const interval = setInterval(() => {
-      if (pollInFlight || document.visibilityState !== "visible") return
-      pollInFlight = true
-      void Promise.all([
-        loadItems({ silent: true }),
-        loadSmartCounts()
-      ]).finally(() => {
-        pollInFlight = false
-      })
-    }, 30_000)
-    return () => {
-      clearInterval(interval)
-      pollInFlight = false
+    if (!itemsQuery.error) return
+    console.error("Failed to load watchlist items:", itemsQuery.error)
+    if (!itemsQuery.data) {
+      message.error(t("watchlists:items.fetchError", "Failed to load updates"))
     }
-  }, [loadItems, loadSmartCounts])
+  }, [itemsQuery.data, itemsQuery.error, t])
 
   useEffect(() => {
-    void loadSmartCounts()
-  }, [loadSmartCounts])
+    if (runsQuery.error) console.error("Failed to load watchlist runs:", runsQuery.error)
+  }, [runsQuery.error])
+
+  useEffect(() => {
+    if (smartCountsQuery.error) console.error("Failed to load smart feed counts:", smartCountsQuery.error)
+  }, [smartCountsQuery.error])
+
+  useEffect(() => {
+    if (!savedViewsQuery.error) return
+    console.error("Failed to load watchlist item saved views:", savedViewsQuery.error)
+    message.error(t("watchlists:items.savedViews.loadError", "Failed to load saved views."))
+  }, [savedViewsQuery.error, t])
 
   useEffect(() => {
     setVisibleSourceCount((currentCount) => {
@@ -868,9 +931,9 @@ export const ItemsTab: React.FC = () => {
     if (selectedWatchlistId != null) return
     persistItemsViewPresets(
       typeof window !== "undefined" ? window.localStorage : undefined,
-      viewPresets
+      localViewPresets
     )
-  }, [selectedWatchlistId, viewPresets])
+  }, [localViewPresets, selectedWatchlistId])
 
   useEffect(() => {
     persistItemsSortMode(
@@ -925,12 +988,13 @@ export const ItemsTab: React.FC = () => {
   }, [sortedItems])
 
   useEffect(() => {
+    if (itemsLoading) return
     setSelectedItemId((prev) => resolveSelectedItemId(prev, sortedItems))
-  }, [sortedItems])
+  }, [itemsLoading, sortedItems])
 
   useEffect(() => {
     setSelectedItemIds((prev) => (prev.length === 0 ? prev : []))
-  }, [selectedSourceId, smartFilter, statusFilter, searchQuery, itemsPage])
+  }, [selectedWatchlistId, selectedSourceId, smartFilter, statusFilter, searchQuery, itemsPage])
 
   useEffect(() => {
     if (selectedRunId && queueRunFilter == null) {
@@ -960,6 +1024,25 @@ export const ItemsTab: React.FC = () => {
     setActivePresetId((prev) => (prev === nextId ? prev : nextId))
   }, [searchQuery, selectedSourceId, smartFilter, sortMode, statusFilter, viewPresets])
 
+  useEffect(() => {
+    setSelectedGroupId(null)
+    setUndoBatch(null)
+  }, [selectedWatchlistId])
+
+  useEffect(() => {
+    if (!undoBatch) return
+    const timer = setTimeout(() => {
+      setUndoBatch(null)
+    }, UNDO_TOAST_TIMEOUT_MS)
+    return () => clearTimeout(timer)
+  }, [undoBatch])
+
+  const handleGroupSelect = (groupId: number | null) => {
+    setSelectedGroupId(groupId)
+    setStoreSelectedSourceId(null)
+    setItemsPage(1)
+  }
+
   const handleSourceSelect = (sourceId: number | null) => {
     setStoreSelectedSourceId(sourceId)
     setItemsPage(1)
@@ -980,41 +1063,69 @@ export const ItemsTab: React.FC = () => {
     setItemsPage(1)
   }
 
+  const handleSaveToReadingList = useCallback(
+    async (item: ScrapedItem) => {
+      if (!item.url || savingToReadingListId === item.id) return
+      setSavingToReadingListId(item.id)
+      try {
+        await saveWatchlistItemToReadingList(item)
+        setSavedToReadingListIds((prev) =>
+          prev.includes(item.id) ? prev : [...prev, item.id]
+        )
+        message.success(
+          <span>
+            {t("watchlists:items.savedToReadingList", "Saved to Reading List.")}{" "}
+            <a
+              href="/collections"
+              onClick={(event) => {
+                if (navigate) {
+                  event.preventDefault()
+                  navigate("/collections")
+                }
+              }}
+              className="font-medium underline"
+            >
+              {t("watchlists:items.openCollections", "Open Collections")}
+            </a>
+          </span>
+        )
+      } catch (error) {
+        console.error("Failed to save watchlist item to reading list:", error)
+        message.error(
+          t("watchlists:items.saveToReadingListError", "Failed to save to Reading List.")
+        )
+      } finally {
+        setSavingToReadingListId(null)
+      }
+    },
+    [navigate, savingToReadingListId, t]
+  )
+
   const handleToggleReviewed = useCallback(async (item: ScrapedItem) => {
     setUpdatingItemId(item.id)
     try {
       const updated = await updateScrapedItem(item.id, { reviewed: !item.reviewed })
-      setItems((prev) =>
-        prev.map((entry) => (entry.id === updated.id ? updated : entry))
-      )
       message.success(
         updated.reviewed
           ? t("watchlists:items.markedReviewed", "Marked as reviewed")
           : t("watchlists:items.markedUnreviewed", "Marked as unreviewed")
       )
-      if (requiresReviewedRefresh) {
-        void loadItems()
-      }
-      invalidateSmartCountsCache()
-      void loadSmartCounts()
+      void invalidateWatchlists("items", "items-counts", "overview")
     } catch (error) {
       console.error("Failed to update watchlist item:", error)
       message.error(t("watchlists:items.updateError", "Failed to update item"))
     } finally {
       setUpdatingItemId(null)
     }
-  }, [invalidateSmartCountsCache, loadItems, loadSmartCounts, requiresReviewedRefresh, t])
+  }, [invalidateWatchlists, t])
 
   const handleToggleBriefingQueue = useCallback(async (item: ScrapedItem) => {
     const isQueued = Boolean(item.queued_for_briefing)
     setUpdatingItemId(item.id)
     try {
-      const updated = await updateScrapedItem(item.id, {
+      await updateScrapedItem(item.id, {
         queued_for_briefing: !isQueued
       })
-      setItems((prev) =>
-        prev.map((entry) => (entry.id === updated.id ? updated : entry))
-      )
       message.success(
         !isQueued
           ? t(
@@ -1026,11 +1137,7 @@ export const ItemsTab: React.FC = () => {
               "Removed from the briefing queue."
             )
       )
-      if (smartFilter === "queued") {
-        await loadItems()
-      }
-      invalidateSmartCountsCache()
-      await loadSmartCounts()
+      void invalidateWatchlists("items", "items-counts", "overview")
     } catch (error) {
       console.error("Failed to update watchlist item briefing queue:", error)
       message.error(
@@ -1042,7 +1149,7 @@ export const ItemsTab: React.FC = () => {
     } finally {
       setUpdatingItemId(null)
     }
-  }, [loadItems, loadSmartCounts, smartFilter, t])
+  }, [invalidateWatchlists, t])
 
   const handleGenerateReportFromQueue = useCallback(async () => {
     const runId = queueRunFilter
@@ -1094,14 +1201,13 @@ export const ItemsTab: React.FC = () => {
       message.success(
         t(
           "watchlists:items.queue.generated",
-          "Created report from {{count}} queued item{{plural}}.",
-          {
-            count: queuedItems.length,
-            plural: queuedItems.length === 1 ? "" : "s"
-          }
+          "Created report from {{count}} queued items.",
+          { count: queuedItems.length }
         )
       )
 
+      await invalidateWatchlists("outputs")
+      void invalidateWatchlists("runs", "overview")
       setOutputsRunFilter(runId)
       const jobId = queuedItems[0]?.job_id
       if (typeof jobId === "number") {
@@ -1119,7 +1225,7 @@ export const ItemsTab: React.FC = () => {
     } finally {
       setQueueGenerating(false)
     }
-  }, [queueRunFilter, setActiveTab, setOutputsJobFilter, setOutputsRunFilter, t])
+  }, [invalidateWatchlists, queueRunFilter, setActiveTab, setOutputsJobFilter, setOutputsRunFilter, t])
 
   const pageItemIds = useMemo(() => sortedItems.map((item) => item.id), [sortedItems])
 
@@ -1137,6 +1243,20 @@ export const ItemsTab: React.FC = () => {
     () =>
       sortedItems
         .filter((item) => selectedItemIdSet.has(item.id) && !item.reviewed)
+        .map((item) => item.id),
+    [selectedItemIdSet, sortedItems]
+  )
+  const selectedReviewedItemIds = useMemo(
+    () =>
+      sortedItems
+        .filter((item) => selectedItemIdSet.has(item.id) && item.reviewed)
+        .map((item) => item.id),
+    [selectedItemIdSet, sortedItems]
+  )
+  const selectedUnqueuedItemIds = useMemo(
+    () =>
+      sortedItems
+        .filter((item) => selectedItemIdSet.has(item.id) && !item.queued_for_briefing)
         .map((item) => item.id),
     [selectedItemIdSet, sortedItems]
   )
@@ -1172,9 +1292,7 @@ export const ItemsTab: React.FC = () => {
   const getBatchScopeLabel = useCallback(
     (scope: BatchReviewScope, count: number) => {
       if (scope === "selected") {
-        return t("watchlists:items.batch.scope.selected", "selected item{{plural}}", {
-          plural: count === 1 ? "" : "s"
-        })
+        return t("watchlists:items.batch.scope.selected", "selected updates", { count })
       }
       if (scope === "page") {
         return t("watchlists:items.batch.scope.page", "updates on this page")
@@ -1192,17 +1310,6 @@ export const ItemsTab: React.FC = () => {
       })),
     [viewPresets]
   )
-  const normalizeViewPresets = useCallback(
-    (presets: PersistedItemsViewPreset[]): ItemsViewPreset[] =>
-      provisionItemsViewPresets(presets, defaultViewPresets).map((preset) => ({
-        ...preset,
-        smartFilter: normalizeSmartFilter(preset.smartFilter),
-        statusFilter: normalizeStatusFilter(preset.statusFilter),
-        sortMode: normalizeReaderSortMode(preset.sortMode)
-      })),
-    [defaultViewPresets]
-  )
-
   const buildCurrentServerViewPayload = useCallback(
     (name: string) =>
       buildServerItemViewCreatePayload(
@@ -1217,53 +1324,6 @@ export const ItemsTab: React.FC = () => {
       ),
     [searchQuery, selectedSourceId, smartFilter, sortMode, statusFilter]
   )
-
-  useEffect(() => {
-    let cancelled = false
-
-    const loadServerSavedViews = async () => {
-      const storage = typeof window !== "undefined" ? window.localStorage : undefined
-      const migratable = getMigratableItemsViewPresets(storage).map((preset) => ({
-        ...preset,
-        smartFilter: normalizeSmartFilter(preset.smartFilter),
-        statusFilter: normalizeStatusFilter(preset.statusFilter),
-        sortMode: normalizeReaderSortMode(preset.sortMode)
-      }))
-
-      if (selectedWatchlistId == null) {
-        setLegacyViewPresets([])
-        setViewPresets(
-          normalizeViewPresets(loadPersistedItemsViewPresets(storage))
-        )
-        return
-      }
-
-      setViewPresetsLoading(true)
-      try {
-        const result = await fetchWatchlistItemViews(selectedWatchlistId)
-        if (cancelled) return
-        const serverPresets = (Array.isArray(result.items) ? result.items : [])
-          .map(toItemsViewPresetFromServer)
-        setLegacyViewPresets(migratable)
-        setViewPresets(normalizeViewPresets(serverPresets))
-      } catch (error) {
-        if (cancelled) return
-        console.error("Failed to load watchlist item saved views:", error)
-        setLegacyViewPresets(migratable)
-        setViewPresets(normalizeViewPresets(loadPersistedItemsViewPresets(storage)))
-        message.error(
-          t("watchlists:items.savedViews.loadError", "Failed to load saved views.")
-        )
-      } finally {
-        if (!cancelled) setViewPresetsLoading(false)
-      }
-    }
-
-    void loadServerSavedViews()
-    return () => {
-      cancelled = true
-    }
-  }, [normalizeViewPresets, selectedWatchlistId, t])
 
   const activePresetIsSystem = useMemo(
     () => isSystemItemsViewPresetId(activePresetId),
@@ -1323,30 +1383,12 @@ export const ItemsTab: React.FC = () => {
     return Number(response.total || 0)
   }, [])
 
-  const applyBatchReviewResult = useCallback((
-    result: ScrapedItemBatchUpdateResponse,
-    fallbackIds: number[]
-  ) => {
-    const changedIds = Array.isArray(result.changed_ids)
-      ? result.changed_ids
-      : fallbackIds
-    if (changedIds.length === 0) return
-    const changedIdSet = new Set(changedIds)
-    setItems((prev) =>
-      prev.map((item) =>
-        changedIdSet.has(item.id)
-          ? { ...item, reviewed: true }
-          : item
-      )
-    )
-    setSelectedItemIds((prev) => prev.filter((id) => !changedIdSet.has(id)))
-  }, [])
-
   const markItemsReviewed = useCallback(async (
     itemIds: number[] | null,
     scope: BatchReviewScope,
     estimatedCount?: number,
-    batchScopeParams?: ScrapedItemBatchScope | null
+    batchScopeParams?: ScrapedItemBatchScope | null,
+    targetReviewed: boolean = true
   ): Promise<void> => {
     if (selectedWatchlistId == null) {
       message.error(t("watchlists:items.batch.watchlistRequired", "Select a Watchlist first."))
@@ -1388,16 +1430,20 @@ export const ItemsTab: React.FC = () => {
           ? {
               watchlist_id: selectedWatchlistId,
               item_ids: uniqueIds,
-              reviewed: true
+              reviewed: targetReviewed
             }
           : {
               watchlist_id: selectedWatchlistId,
               scope: resolvedBatchScope ?? undefined,
-              reviewed: true
+              reviewed: targetReviewed
             }
       )
 
-      applyBatchReviewResult(result, uniqueIds)
+      const changedIdsList = Array.isArray(result.changed_ids) ? result.changed_ids : uniqueIds
+      const changedIds = new Set(changedIdsList)
+      if (changedIds.size > 0) {
+        setSelectedItemIds((prev) => prev.filter((id) => !changedIds.has(id)))
+      }
 
       const cappedOrIncomplete = result.capped === true || result.exhausted === false
       const finalPhase: BatchReviewPhase =
@@ -1431,12 +1477,23 @@ export const ItemsTab: React.FC = () => {
 
       if (changed > 0 && failed === 0 && !cappedOrIncomplete) {
         const scopeLabel = getBatchScopeLabel(scope, changed)
-        message.success(
-          t("watchlists:items.batch.completedScoped", "Marked {{count}} {{scope}} as reviewed.", {
-            count: changed,
-            scope: scopeLabel
+        const successText = targetReviewed
+          ? t("watchlists:items.batch.completedScoped", "Marked {{count}} {{scope}} as reviewed.", {
+              count: changed,
+              scope: scopeLabel
+            })
+          : t("watchlists:items.batch.completedUnreadScoped", "Marked {{count}} {{scope}} as unread.", {
+              count: changed,
+              scope: scopeLabel
+            })
+        if (changedIdsList.length > 0 && changed < BULK_CONFIRM_THRESHOLD) {
+          setUndoBatch({
+            itemIds: changedIdsList,
+            previousReviewed: !targetReviewed,
+            messageText: successText
           })
-        )
+        }
+        message.success(successText)
       } else if (changed > 0 && cappedOrIncomplete) {
         const scopeLabel = getBatchScopeLabel(scope, changed)
         message.warning(
@@ -1471,13 +1528,7 @@ export const ItemsTab: React.FC = () => {
         )
       }
 
-      if (requiresReviewedRefresh) {
-        invalidateSmartCountsCache()
-        await Promise.all([loadItems(), loadSmartCounts()])
-      } else {
-        invalidateSmartCountsCache()
-        await loadSmartCounts()
-      }
+      void invalidateWatchlists("items", "items-counts", "overview")
     } catch (error) {
       console.error("Failed to apply batch reviewed update:", error)
       const scopeLabel = getBatchScopeLabel(scope, totalEstimate)
@@ -1499,42 +1550,59 @@ export const ItemsTab: React.FC = () => {
       setBatchReviewScope(null)
     }
   }, [
-    applyBatchReviewResult,
     buildAllFilteredBatchParams,
     getBatchScopeLabel,
-    invalidateSmartCountsCache,
-    loadItems,
-    loadSmartCounts,
-    requiresReviewedRefresh,
+    invalidateWatchlists,
     selectedWatchlistId,
     t
   ])
+
+  const handleUndoBatch = useCallback(async () => {
+    if (!undoBatch || selectedWatchlistId == null || undoingBatch) return
+    setUndoingBatch(true)
+    try {
+      await batchUpdateScrapedItems({
+        watchlist_id: selectedWatchlistId,
+        item_ids: undoBatch.itemIds,
+        reviewed: undoBatch.previousReviewed
+      })
+      setUndoBatch(null)
+      void invalidateWatchlists("items", "items-counts", "overview")
+      message.success(t("watchlists:items.batch.undone", "Action undone."))
+    } catch (error) {
+      console.error("Failed to undo batch update:", error)
+      message.error(t("watchlists:items.batch.undoError", "Failed to undo batch update."))
+    } finally {
+      setUndoingBatch(false)
+    }
+  }, [invalidateWatchlists, selectedWatchlistId, t, undoBatch, undoingBatch])
 
   const openBatchConfirm = useCallback((
     scope: BatchReviewScope,
     itemIds: number[] | null,
     count: number,
     title: string,
-    batchScopeParams?: ScrapedItemBatchScope | null
+    batchScopeParams?: ScrapedItemBatchScope | null,
+    targetReviewed: boolean = true
   ) => {
     if (count === 0) return
+    if (count < BULK_CONFIRM_THRESHOLD) {
+      void markItemsReviewed(itemIds, scope, count, batchScopeParams, targetReviewed)
+      return
+    }
     const scopeLabel = getBatchScopeLabel(scope, count)
-    Modal.confirm({
+    modal.confirm({
       title,
       content: t(
         "watchlists:items.batch.confirmDescriptionScoped",
-        "Scope: {{scope}}. This will mark {{count}} update{{plural}} as reviewed.",
-        {
-          scope: scopeLabel,
-          count,
-          plural: count === 1 ? "" : "s"
-        }
+        "Scope: {{scope}}. This will mark {{count}} updates as read.",
+        { scope: scopeLabel, count }
       ),
       okText: t("watchlists:items.markReviewed", "Mark as reviewed"),
       cancelText: t("common:cancel", "Cancel"),
-      onOk: () => markItemsReviewed(itemIds, scope, count, batchScopeParams)
+      onOk: () => markItemsReviewed(itemIds, scope, count, batchScopeParams, targetReviewed)
     })
-  }, [getBatchScopeLabel, markItemsReviewed, t])
+  }, [getBatchScopeLabel, markItemsReviewed, modal, t])
 
   const handleMarkSelectedReviewed = useCallback(() => {
     if (selectedUnreviewedItemIds.length === 0) {
@@ -1551,6 +1619,58 @@ export const ItemsTab: React.FC = () => {
       t("watchlists:items.batch.confirmSelectedTitle", "Mark selected updates as reviewed?")
     )
   }, [openBatchConfirm, selectedUnreviewedItemIds, t])
+
+  const handleMarkSelectedUnread = useCallback(() => {
+    if (selectedReviewedItemIds.length === 0) {
+      message.info(
+        t("watchlists:items.batch.noSelectedUnread", "Select one or more read items to mark unread.")
+      )
+      return
+    }
+
+    openBatchConfirm(
+      "selected",
+      selectedReviewedItemIds,
+      selectedReviewedItemIds.length,
+      t("watchlists:items.batch.confirmSelectedUnreadTitle", "Mark selected updates as unread?"),
+      null,
+      false
+    )
+  }, [openBatchConfirm, selectedReviewedItemIds, t])
+
+  const handleQueueSelectedForBriefing = useCallback(async () => {
+    if (selectedWatchlistId == null || selectedUnqueuedItemIds.length === 0) {
+      return
+    }
+    setBatchReviewScope("selected")
+    try {
+      await batchUpdateScrapedItems({
+        watchlist_id: selectedWatchlistId,
+        item_ids: selectedUnqueuedItemIds,
+        queued_for_briefing: true
+      })
+      setSelectedItemIds((prev) => prev.filter((id) => !selectedUnqueuedItemIds.includes(id)))
+      void invalidateWatchlists("items", "items-counts", "overview")
+      message.success(
+        t("watchlists:items.batch.queuedSelected", "Queued {{count}} selected updates for briefing.", {
+          count: selectedUnqueuedItemIds.length
+        })
+      )
+    } catch (error) {
+      console.error("Failed to queue selected items:", error)
+      message.error(
+        t("watchlists:items.briefingIncludeError", "Failed to include item in briefing.")
+      )
+    } finally {
+      setBatchReviewScope(null)
+    }
+  }, [invalidateWatchlists, selectedUnqueuedItemIds, selectedWatchlistId, t])
+
+  const handleMarkStoryRead = useCallback((storyItems: ScrapedItem[]) => {
+    const unreadIds = storyItems.filter((entry) => !entry.reviewed).map((entry) => entry.id)
+    if (unreadIds.length === 0) return
+    void markItemsReviewed(unreadIds, "selected", unreadIds.length, null, true)
+  }, [markItemsReviewed])
 
   const handleMarkPageReviewed = useCallback(() => {
     if (pageUnreviewedItemIds.length === 0) {
@@ -1714,15 +1834,8 @@ export const ItemsTab: React.FC = () => {
             preset.serverId,
             payload
           )
-          const nextPreset = toItemsViewPresetFromServer(updated)
-          setViewPresets((prev) =>
-            normalizeViewPresets(
-              prev.map((candidate) =>
-                candidate.id === activePresetId ? nextPreset : candidate
-              )
-            )
-          )
-          setActivePresetId(nextPreset.id)
+          await invalidateWatchlists("saved-views")
+          setActivePresetId(toItemsViewPresetFromServer(updated).id)
           message.success(t("watchlists:items.savedViews.updated", "Saved view updated."))
         } catch (error) {
           console.error("Failed to update item saved view:", error)
@@ -1733,20 +1846,11 @@ export const ItemsTab: React.FC = () => {
         return
       }
 
-      setViewPresets((prev) =>
-        normalizeViewPresets(
-          prev.map((candidate) =>
-            candidate.id === activePresetId
-              ? {
-                  ...candidate,
-                  sourceId: selectedSourceId,
-                  smartFilter,
-                  statusFilter,
-                  sortMode,
-                  searchQuery
-                }
-              : candidate
-          )
+      setLocalViewPresets((prev) =>
+        prev.map((candidate) =>
+          candidate.id === activePresetId
+            ? { ...candidate, sourceId: selectedSourceId, smartFilter, statusFilter, sortMode, searchQuery }
+            : candidate
         )
       )
       message.success(t("watchlists:items.savedViews.updated", "Saved view updated."))
@@ -1761,7 +1865,7 @@ export const ItemsTab: React.FC = () => {
   }, [
     activePresetId,
     buildCurrentServerViewPayload,
-    normalizeViewPresets,
+    invalidateWatchlists,
     searchQuery,
     selectedSourceId,
     selectedWatchlistId,
@@ -1809,7 +1913,7 @@ export const ItemsTab: React.FC = () => {
           buildCurrentServerViewPayload(trimmedName)
         )
         const createdPreset = toItemsViewPresetFromServer(created)
-        setViewPresets((prev) => normalizeViewPresets([createdPreset, ...prev]))
+        await invalidateWatchlists("saved-views")
         setActivePresetId(createdPreset.id)
         setSaveViewModalOpen(false)
         setNewViewName("")
@@ -1832,15 +1936,15 @@ export const ItemsTab: React.FC = () => {
       sortMode,
       searchQuery
     }
-    setViewPresets((prev) => normalizeViewPresets([newPreset, ...prev]))
+    setLocalViewPresets((prev) => [newPreset, ...prev])
     setActivePresetId(newPreset.id)
     setSaveViewModalOpen(false)
     setNewViewName("")
     message.success(t("watchlists:items.savedViews.created", "Saved view created."))
   }, [
     buildCurrentServerViewPayload,
+    invalidateWatchlists,
     newViewName,
-    normalizeViewPresets,
     searchQuery,
     selectedSourceId,
     selectedWatchlistId,
@@ -1855,7 +1959,7 @@ export const ItemsTab: React.FC = () => {
     if (isSystemItemsViewPresetId(activePresetId)) return
     const preset = viewPresets.find((candidate) => candidate.id === activePresetId)
     if (!preset) return
-    Modal.confirm({
+    modal.confirm({
       title: t("watchlists:items.savedViews.deleteTitle", "Delete saved view?"),
       content: t(
         "watchlists:items.savedViews.deleteDescription",
@@ -1868,17 +1972,15 @@ export const ItemsTab: React.FC = () => {
       onOk: async () => {
         if (selectedWatchlistId != null && typeof preset.serverId === "number") {
           await deleteWatchlistItemView(selectedWatchlistId, preset.serverId)
+          await invalidateWatchlists("saved-views")
+        } else {
+          setLocalViewPresets((prev) => prev.filter((candidate) => candidate.id !== activePresetId))
         }
-        setViewPresets((prev) =>
-          normalizeViewPresets(
-            prev.filter((candidate) => candidate.id !== activePresetId)
-          )
-        )
         setActivePresetId((prev) => (prev === activePresetId ? null : prev))
         message.success(t("watchlists:items.savedViews.deleted", "Saved view deleted."))
       }
     })
-  }, [activePresetId, normalizeViewPresets, selectedWatchlistId, t, viewPresets])
+  }, [activePresetId, invalidateWatchlists, modal, selectedWatchlistId, t, viewPresets])
 
   const importLegacySavedViews = useCallback(async () => {
     if (selectedWatchlistId == null || legacyViewPresets.length === 0) return
@@ -1892,25 +1994,19 @@ export const ItemsTab: React.FC = () => {
           )
         )
       )
-      const createdViews = results
-        .filter((result): result is PromiseFulfilledResult<Awaited<ReturnType<typeof createWatchlistItemView>>> =>
-          result.status === "fulfilled"
-        )
-        .map((result) => result.value)
-      const failedCount = results.length - createdViews.length
-      const importedPresets = createdViews.map(toItemsViewPresetFromServer)
-      setViewPresets((prev) => normalizeViewPresets([...importedPresets, ...prev]))
-      const importedIds = new Set(
-        legacyViewPresets
-          .filter((_, index) => results[index]?.status === "fulfilled")
-          .map((preset) => preset.id)
-      )
-      setLegacyViewPresets((prev) => prev.filter((preset) => !importedIds.has(preset.id)))
-      if (importedPresets.length > 0) {
+      const importedIds = legacyViewPresets
+        .filter((_, index) => results[index]?.status === "fulfilled")
+        .map((preset) => preset.id)
+      const failedCount = results.length - importedIds.length
+      if (importedIds.length > 0) {
+        setImportedLocalViewIds((prev) => ({
+          ...prev,
+          [selectedWatchlistId]: [...(prev[selectedWatchlistId] ?? []), ...importedIds]
+        }))
+        await invalidateWatchlists("saved-views")
         message.success(
-          t("watchlists:items.savedViews.imported", "Imported {{count}} saved view{{plural}}.", {
-            count: importedPresets.length,
-            plural: importedPresets.length === 1 ? "" : "s"
+          t("watchlists:items.savedViews.imported", "Imported {{count}} saved views.", {
+            count: importedIds.length
           })
         )
       }
@@ -1918,10 +2014,9 @@ export const ItemsTab: React.FC = () => {
         message.warning(
           t(
             "watchlists:items.savedViews.importPartialError",
-            "{{count}} saved view{{plural}} could not be imported and can be retried.",
+            "{{count}} saved views could not be imported and can be retried.",
             {
-              count: failedCount,
-              plural: failedCount === 1 ? "" : "s"
+              count: failedCount
             }
           )
         )
@@ -1934,90 +2029,116 @@ export const ItemsTab: React.FC = () => {
     } finally {
       setImportingLocalViews(false)
     }
-  }, [legacyViewPresets, normalizeViewPresets, selectedWatchlistId, t])
+  }, [invalidateWatchlists, legacyViewPresets, selectedWatchlistId, t])
+
+  const readerPaneRef = useRef<HTMLElement | null>(null)
+  const scrollRowIntoView = useCallback((itemId: number) => {
+    // Wait for the row to render as selected before measuring it.
+    requestAnimationFrame(() => {
+      document.getElementById(itemRowId(itemId))?.scrollIntoView?.({ block: "nearest" })
+    })
+  }, [])
+
+  const openItem = useCallback((itemId: number) => {
+    setSelectedItemId(itemId)
+    // Below lg (1024px), open the article in a clean slide-over drawer.
+    if (window.matchMedia?.("(max-width: 1023px)").matches) {
+      setMobileReaderOpen(true)
+    }
+  }, [])
+
+  const retrySelectedSource = useCallback(async (sourceId: number) => {
+    setRetryingSource(true)
+    try {
+      await checkWatchlistSourcesNow([sourceId])
+      message.success(t("watchlists:items.summaryOnly.retried", "Feed checked. New text appears if it could be read."))
+      refreshItemsView()
+    } catch (err) {
+      console.error("Failed to check watchlist feed again:", err)
+      message.error(t("watchlists:items.summaryOnly.retryError", "Could not check this feed. Try again later."))
+    } finally {
+      setRetryingSource(false)
+    }
+  }, [refreshItemsView, t])
 
   const moveSelectionBy = useCallback((offset: number) => {
-    if (sortedItems.length === 0) return
-    const currentIndex = sortedItems.findIndex((item) => item.id === selectedItemId)
+    if (displayedItems.length === 0) return
+    const currentIndex = displayedItems.findIndex((item) => item.id === selectedItemId)
     const baseIndex =
-      currentIndex === -1 ? (offset >= 0 ? 0 : sortedItems.length - 1) : currentIndex
-    const nextIndex = Math.max(0, Math.min(sortedItems.length - 1, baseIndex + offset))
-    setSelectedItemId(sortedItems[nextIndex]?.id ?? null)
-  }, [selectedItemId, sortedItems])
+      currentIndex === -1 ? (offset >= 0 ? 0 : displayedItems.length - 1) : currentIndex
+    const nextIndex = Math.max(0, Math.min(displayedItems.length - 1, baseIndex + offset))
+    const nextId = displayedItems[nextIndex]?.id ?? null
+    setSelectedItemId(nextId)
+    if (nextId != null) scrollRowIntoView(nextId)
+  }, [displayedItems, scrollRowIntoView, selectedItemId])
 
   const openSelectedItemOriginal = useCallback(() => {
     if (!selectedItem?.url) return
     openExternalUrl(selectedItem.url, "_blank", "noopener,noreferrer")
   }, [selectedItem])
 
-  const navigateHome = useCallback(() => {
-    if (navigate) {
-      navigate("/")
-      return
-    }
-
-    if (typeof window !== "undefined") {
-      window.location.hash = "#/"
-    }
-  }, [navigate])
+  const dispatchChatWithSizeGuard = useCallback(
+    (articles: WatchlistChatArticle[]) => {
+      if (articles.length === 0) return
+      const payload: WatchlistChatHandoffPayload = {
+        articles,
+        returnPath: "/watchlists?tab=updates"
+      }
+      const totalChars = getWatchlistChatTotalChars(payload)
+      if (totalChars > WATCHLIST_CHAT_CONTENT_WARN_THRESHOLD) {
+        modal.confirm({
+          title: t("watchlists:items.chatSizeWarningTitle", "Large content warning"),
+          content: t(
+            "watchlists:items.chatSizeWarningContent",
+            "Selected updates contain {{chars}} characters of content. This may use significant tokens. Continue with full content?",
+            { chars: totalChars.toLocaleString() }
+          ),
+          okText: t("watchlists:items.chatSizeWarningOk", "Use full content"),
+          cancelText: t("watchlists:items.chatSizeWarningCancel", "Cancel"),
+          onOk: () => {
+            void dispatchWatchlistChatHandoff(payload, navigate)
+          }
+        })
+        return
+      }
+      void dispatchWatchlistChatHandoff(payload, navigate)
+    },
+    [modal, navigate, t]
+  )
 
   const handleChatAboutItem = useCallback(
     (item: ScrapedItem) => {
+      const rawContent = item.content || item.summary || ""
+      const cleanContent = rawContent ? stripHtmlForChatContext(rawContent) : undefined
       const article: WatchlistChatArticle = {
         title: item.title || undefined,
         url: item.url || undefined,
-        content: item.content || item.summary || undefined,
+        content: cleanContent || undefined,
         sourceType: "item",
         mediaId: item.media_id ?? undefined
       }
-      const payload: WatchlistChatHandoffPayload = { articles: [article] }
-      void setSetting(DISCUSS_WATCHLIST_PROMPT_SETTING, payload)
-      window.dispatchEvent(
-        new CustomEvent("tldw:discuss-watchlist", { detail: payload })
-      )
-      navigateHome()
+      if (!article.title && !article.content) return
+      dispatchChatWithSizeGuard([article])
     },
-    [navigateHome]
+    [dispatchChatWithSizeGuard]
   )
 
   const handleChatAboutSelected = useCallback(() => {
     const selected = items.filter((item) => selectedItemIdSet.has(item.id))
     if (selected.length === 0) return
-    const articles: WatchlistChatArticle[] = selected.map((item) => ({
-      title: item.title || undefined,
-      url: item.url || undefined,
-      content: item.content || item.summary || undefined,
-      sourceType: "item" as const,
-      mediaId: item.media_id ?? undefined
-    }))
-    const payload: WatchlistChatHandoffPayload = { articles }
-    const totalChars = getWatchlistChatTotalChars(payload)
-    if (totalChars > WATCHLIST_CHAT_CONTENT_WARN_THRESHOLD) {
-      Modal.confirm({
-        title: t("watchlists:items.chatSizeWarningTitle", "Large content warning"),
-        content: t(
-          "watchlists:items.chatSizeWarningContent",
-          "Selected updates contain {{chars}} characters of content. This may use significant tokens. Continue with full content?",
-          { chars: totalChars.toLocaleString() }
-        ),
-        okText: t("watchlists:items.chatSizeWarningOk", "Use full content"),
-        cancelText: t("watchlists:items.chatSizeWarningCancel", "Cancel"),
-        onOk: () => {
-          void setSetting(DISCUSS_WATCHLIST_PROMPT_SETTING, payload)
-          window.dispatchEvent(
-            new CustomEvent("tldw:discuss-watchlist", { detail: payload })
-          )
-          navigateHome()
-        }
-      })
-      return
-    }
-    void setSetting(DISCUSS_WATCHLIST_PROMPT_SETTING, payload)
-    window.dispatchEvent(
-      new CustomEvent("tldw:discuss-watchlist", { detail: payload })
-    )
-    navigateHome()
-  }, [items, navigateHome, selectedItemIdSet, t])
+    const articles: WatchlistChatArticle[] = selected.map((item) => {
+      const rawContent = item.content || item.summary || ""
+      const cleanContent = rawContent ? stripHtmlForChatContext(rawContent) : undefined
+      return {
+        title: item.title || undefined,
+        url: item.url || undefined,
+        content: cleanContent || undefined,
+        sourceType: "item" as const,
+        mediaId: item.media_id ?? undefined
+      }
+    })
+    dispatchChatWithSizeGuard(articles)
+  }, [dispatchChatWithSizeGuard, items, selectedItemIdSet])
 
   const openSelectedItemMonitor = useCallback(() => {
     if (!selectedItem) return
@@ -2047,8 +2168,11 @@ export const ItemsTab: React.FC = () => {
   }, [selectedItem, setActiveTab, setOutputsJobFilter, setOutputsRunFilter])
 
   const openAlertsTab = useCallback(() => {
+    if (selectedItem) {
+      setAlertsFilter?.({ itemId: selectedItem.id })
+    }
     setActiveTab("alerts")
-  }, [setActiveTab])
+  }, [selectedItem, setActiveTab, setAlertsFilter])
 
   const openQuickCreateFlow = useCallback(() => {
     setActiveTab("sources")
@@ -2065,10 +2189,45 @@ export const ItemsTab: React.FC = () => {
         )
       },
       {
-        keys: "space",
+        keys: "m",
         description: t(
           "watchlists:items.shortcuts.toggleReviewed",
-          "Toggle reviewed state for the selected update."
+          "Toggle read / unread state for the selected update."
+        )
+      },
+      {
+        keys: "s",
+        description: t(
+          "watchlists:items.shortcuts.toggleQueue",
+          "Star or toggle briefing queue for the selected update."
+        )
+      },
+      {
+        keys: "c",
+        description: t(
+          "watchlists:items.shortcuts.chat",
+          "Open Chat about the selected update."
+        )
+      },
+      {
+        keys: "/",
+        description: t(
+          "watchlists:items.shortcuts.focusSearch",
+          "Focus the updates search box."
+        )
+      },
+      {
+        keys: "x",
+        description: t(
+          "watchlists:items.shortcuts.toggleSelect",
+          "Toggle checkbox selection for the selected update."
+        )
+      },
+      {
+        keys: "Shift + A",
+        description: t(
+          "watchlists:items.shortcuts.markPageRead",
+          "Mark all visible updates on this page as read."
         )
       },
       {
@@ -2091,13 +2250,6 @@ export const ItemsTab: React.FC = () => {
           "watchlists:items.shortcuts.newFlow",
           "Start a new feed flow by opening Add Source."
         )
-      },
-      {
-        keys: "?",
-        description: t(
-          "watchlists:items.shortcuts.help",
-          "Open this shortcuts help panel."
-        )
       }
     ],
     [t]
@@ -2108,10 +2260,22 @@ export const ItemsTab: React.FC = () => {
     if (event.metaKey || event.ctrlKey || event.altKey) return
     if (isShortcutBlockedTarget(event.target)) return
     if (shortcutsOpen && event.key !== "Escape") return
+    if (!shortcutsOpen && isDialogOpen()) return
 
     if (shortcutsOpen && event.key === "Escape") {
       event.preventDefault()
       closeShortcuts()
+      return
+    }
+
+    // Do NOT intercept Space (natural reader scrolling) or ? (Watchlists Help modal).
+    if (event.key === " " || event.key === "?") return
+
+    if (event.shiftKey) {
+      if (event.key.toLowerCase() === "a") {
+        event.preventDefault()
+        handleMarkPageReviewed()
+      }
       return
     }
 
@@ -2129,10 +2293,39 @@ export const ItemsTab: React.FC = () => {
       return
     }
 
-    if (event.key === " ") {
+    if (normalizedKey === "m") {
       if (!selectedItem || updatingItemId !== null || batchReviewScope !== null) return
       event.preventDefault()
       void handleToggleReviewed(selectedItem)
+      return
+    }
+
+    if (normalizedKey === "s") {
+      if (!selectedItem || updatingItemId !== null || batchReviewScope !== null) return
+      event.preventDefault()
+      void handleToggleBriefingQueue(selectedItem)
+      return
+    }
+
+    if (normalizedKey === "c") {
+      if (!selectedItem || (!selectedItem.content && !selectedItem.summary && !selectedItem.title)) {
+        return
+      }
+      event.preventDefault()
+      handleChatAboutItem(selectedItem)
+      return
+    }
+
+    if (event.key === "/") {
+      event.preventDefault()
+      searchInputRef.current?.focus?.()
+      return
+    }
+
+    if (normalizedKey === "x") {
+      if (!selectedItem) return
+      event.preventDefault()
+      handleToggleItemSelected(selectedItem.id, !selectedItemIdSet.has(selectedItem.id))
       return
     }
 
@@ -2152,37 +2345,36 @@ export const ItemsTab: React.FC = () => {
     if (normalizedKey === "n") {
       event.preventDefault()
       openQuickCreateFlow()
-      return
-    }
-
-    const isQuestionMark = event.key === "?" || (event.key === "/" && event.shiftKey)
-    if (isQuestionMark) {
-      event.preventDefault()
-      openShortcuts("keyboard")
     }
   }, [
     batchReviewScope,
+    closeShortcuts,
+    handleChatAboutItem,
+    handleMarkPageReviewed,
+    handleToggleBriefingQueue,
+    handleToggleItemSelected,
     handleToggleReviewed,
     moveSelectionBy,
-    openShortcuts,
     openQuickCreateFlow,
     openSelectedItemOriginal,
     refreshItemsView,
     selectedItem,
-    closeShortcuts,
+    selectedItemIdSet,
     shortcutsOpen,
     updatingItemId
   ])
 
   useEffect(() => {
-    document.addEventListener("keydown", handleShortcutKeyDown)
-    return () => document.removeEventListener("keydown", handleShortcutKeyDown)
+    // Capture, so the reader claims its own keys before page-level shortcuts,
+    // while leaving Space and ? untouched for scrolling and Watchlists Help.
+    document.addEventListener("keydown", handleShortcutKeyDown, true)
+    return () => document.removeEventListener("keydown", handleShortcutKeyDown, true)
   }, [handleShortcutKeyDown])
 
   const smartFeedRows: Array<{ key: SmartFeedFilter; label: string; count: number; icon: React.ReactNode }> = [
     {
       key: "todayUnread",
-      label: t("watchlists:items.unreadToday", "Unread today"),
+      label: t("watchlists:items.unreadToday", "New today"),
       count: smartCounts.todayUnread,
       icon: <Sun className="h-4 w-4" />
     },
@@ -2194,7 +2386,7 @@ export const ItemsTab: React.FC = () => {
     },
     {
       key: "today",
-      label: t("watchlists:items.today", "Today"),
+      label: t("watchlists:items.today", "Collected today"),
       count: smartCounts.today,
       icon: <Rss className="h-4 w-4" />
     },
@@ -2214,7 +2406,7 @@ export const ItemsTab: React.FC = () => {
       key: "queued",
       label: t("watchlists:items.queuedForBriefing", "Queued for briefing"),
       count: smartCounts.queued,
-      icon: <HelpCircle className="h-4 w-4" />
+      icon: <Bookmark className="h-4 w-4" />
     },
     {
       key: "all",
@@ -2224,8 +2416,295 @@ export const ItemsTab: React.FC = () => {
     }
   ]
 
+  const selectedItemIndex = useMemo(
+    () => (selectedItem ? displayedItems.findIndex((entry) => entry.id === selectedItem.id) : -1),
+    [displayedItems, selectedItem]
+  )
+  const canMovePrev = selectedItemIndex > 0
+  const canMoveNext =
+    selectedItemIndex >= 0 && selectedItemIndex < displayedItems.length - 1
+
+  const renderArticleContent = (articleItem: ScrapedItem, inDrawer = false) => {
+    const statusBadge = getItemStatusBadge(articleItem.status, t)
+    const isSavedToReadingList = savedToReadingListIds.includes(articleItem.id)
+    const isStarred = Boolean(articleItem.queued_for_briefing)
+
+    return (
+      <article
+        className="mx-auto max-w-[68ch] space-y-5"
+        data-testid="watchlists-item-reader"
+      >
+        <header className="space-y-3 border-b border-border pb-4">
+          {!inDrawer && (
+            <div className="lg:hidden">
+              <Button
+                size="small"
+                onClick={() =>
+                  document.getElementById(itemRowId(articleItem.id))?.scrollIntoView?.({
+                    block: "nearest"
+                  })
+                }
+              >
+                {t("watchlists:items.backToList", "Back to list")}
+              </Button>
+            </div>
+          )}
+          <h3 className="text-2xl font-semibold leading-tight text-text">
+            {articleItem.title || t("watchlists:items.untitled", "Untitled item")}
+          </h3>
+          <div className="flex flex-wrap items-center gap-2 text-sm text-text-muted">
+            <span className="font-medium text-text">
+              {sourceNameById.get(articleItem.source_id) ||
+                t("watchlists:items.unknownSource", "Unknown source")}
+            </span>
+            {getDomain(articleItem.url) && <span>{getDomain(articleItem.url)}</span>}
+            <span>{formatReaderDate(articleItem.published_at || articleItem.created_at)}</span>
+            <Badge variant={articleItem.reviewed ? "secondary" : "primary"} size="sm">
+              {articleItem.reviewed
+                ? t("watchlists:items.reviewed", "Reviewed")
+                : t("watchlists:items.rowStatusUnread", "Unread")}
+            </Badge>
+            {statusBadge && (
+              <Badge
+                variant={statusBadge.variant}
+                size="sm"
+                data-testid="watchlists-item-status-badge"
+              >
+                {statusBadge.label}
+              </Badge>
+            )}
+            {isStarred && (
+              <Badge variant="info" size="sm">
+                {t("watchlists:items.queuedTag", "Queued")}
+              </Badge>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Tooltip
+              title={
+                isStarred
+                  ? t("watchlists:items.unstarItem", "Remove star / briefing queue (s)")
+                  : t("watchlists:items.starItem", "Star / queue for briefing (s)")
+              }
+            >
+              <Button
+                size="small"
+                icon={
+                  <Star
+                    className={`h-3.5 w-3.5 ${isStarred ? "fill-current text-warn" : ""}`}
+                    aria-hidden="true"
+                  />
+                }
+                loading={updatingItemId === articleItem.id}
+                onClick={() => void handleToggleBriefingQueue(articleItem)}
+                aria-pressed={isStarred}
+                data-testid="watchlists-item-star"
+              >
+                {isStarred
+                  ? t("watchlists:items.starred", "Starred")
+                  : t("watchlists:items.star", "Star")}
+              </Button>
+            </Tooltip>
+            <Tooltip title={t("watchlists:items.saveToReadingListHint", "Save to Reading List")}>
+              <Button
+                size="small"
+                icon={<BookMarked className="h-3.5 w-3.5" aria-hidden="true" />}
+                loading={savingToReadingListId === articleItem.id}
+                disabled={!articleItem.url}
+                onClick={() => void handleSaveToReadingList(articleItem)}
+                data-testid="watchlists-item-save-reading-list"
+              >
+                {isSavedToReadingList
+                  ? t("watchlists:items.savedToReadingListButton", "Saved")
+                  : t("watchlists:items.saveToReadingList", "Save to Reading List")}
+              </Button>
+            </Tooltip>
+            <Button
+              size="small"
+              loading={updatingItemId === articleItem.id}
+              onClick={() => void handleToggleBriefingQueue(articleItem)}
+              data-testid="watchlists-item-include-briefing"
+            >
+              {isStarred
+                ? t(
+                    "watchlists:items.removeFromBriefingQueue",
+                    "Remove from briefing queue"
+                  )
+                : t(
+                    "watchlists:items.includeInNextBriefing",
+                    "Include in next briefing"
+                  )}
+            </Button>
+            {articleItem.url && (
+              <Tooltip title={articleItem.url}>
+                <Button
+                  size="small"
+                  icon={<ExternalLink className="h-3.5 w-3.5" />}
+                  onClick={openSelectedItemOriginal}
+                >
+                  {t("watchlists:items.openOriginal", "Open Original")}
+                </Button>
+              </Tooltip>
+            )}
+            <Tooltip title={t("watchlists:items.chatAbout", "Chat about this article (c)")}>
+              <Button
+                size="small"
+                icon={<MessageSquare className="h-3.5 w-3.5" />}
+                onClick={() => handleChatAboutItem(articleItem)}
+                disabled={!articleItem.content && !articleItem.summary && !articleItem.title}
+                data-testid="watchlists-item-chat-about"
+              >
+                {t("watchlists:items.chatAboutButton", "Chat")}
+              </Button>
+            </Tooltip>
+            <Button
+              size="small"
+              loading={updatingItemId === articleItem.id}
+              onClick={() => void handleToggleReviewed(articleItem)}
+            >
+              {articleItem.reviewed
+                ? t("watchlists:items.markUnreviewed", "Mark as unreviewed")
+                : t("watchlists:items.markReviewed", "Mark as reviewed")}
+            </Button>
+          </div>
+        </header>
+
+        {isSummaryOnly(articleItem) && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface-hover px-3 py-2 text-sm text-text">
+            <span>
+              {t(
+                "watchlists:items.summaryOnly.explain",
+                "The full article could not be read, so this is the feed's summary. The site may block automated reading."
+              )}
+            </span>
+            <Button
+              size="small"
+              loading={retryingSource}
+              onClick={() => void retrySelectedSource(articleItem.source_id)}
+            >
+              {t("watchlists:items.summaryOnly.retry", "Check {{feed}} again", {
+                feed:
+                  sourceNameById.get(articleItem.source_id) ||
+                  t("watchlists:items.unknownSource", "Unknown source")
+              })}
+            </Button>
+          </div>
+        )}
+
+        {hasAlertSummary(articleItem.alert_summary) && (
+          <div
+            className="rounded-lg border border-warn/30 bg-warn/10 px-3 py-3 text-sm text-text"
+            data-testid="watchlists-item-alert-summary-panel"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 text-warn" />
+                <span className="font-semibold">
+                  {formatAlertSummaryLabel(articleItem.alert_summary)}
+                </span>
+                <Badge
+                  variant={severityBadgeVariant(getHighestSeverity(articleItem.alert_summary))}
+                  size="sm"
+                >
+                  {t("watchlists:items.alertSummary.total", "{{count}} matches", {
+                    count: articleItem.alert_summary?.total || 0
+                  })}
+                </Badge>
+              </div>
+              <Button
+                size="small"
+                onClick={openAlertsTab}
+                data-testid="watchlists-item-open-alerts"
+              >
+                {t("watchlists:items.alertSummary.openAlerts", "Open Alerts")}
+              </Button>
+            </div>
+            {articleItem.alert_summary?.latest_matched_text && (
+              <p className="mt-2 text-text-muted">
+                {articleItem.alert_summary.latest_matched_text}
+              </p>
+            )}
+          </div>
+        )}
+
+        {selectedItemPreviewImage && !selectedItemBodyHtml.includes("<img") && (
+          <img
+            src={selectedItemPreviewImage}
+            alt={articleItem.title || "article image"}
+            className="max-h-[420px] w-full rounded-xl object-cover"
+          />
+        )}
+
+        {selectedItemRawBody ? (
+          selectedItemBodyIsHtml ? (
+            <div
+              className="space-y-4 text-[15px] leading-7 text-text [&_a]:text-primary [&_a]:underline [&_h1]:text-3xl [&_h1]:font-semibold [&_h2]:text-2xl [&_h2]:font-semibold [&_img]:my-4 [&_img]:max-h-[460px] [&_img]:w-full [&_img]:rounded-lg [&_img]:object-cover [&_p]:my-3"
+              dangerouslySetInnerHTML={{ __html: selectedItemBodyHtml }}
+            />
+          ) : (
+            <div className="whitespace-pre-wrap text-[15px] leading-7 text-text">
+              {selectedItemRawBody}
+            </div>
+          )
+        ) : (
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description={t("watchlists:items.noSummary", "No summary available")}
+          />
+        )}
+
+        {!articleItem.url && (
+          <Badge variant="secondary">
+            {t(
+              "watchlists:items.noUrlHint",
+              "This item does not include an original URL."
+            )}
+          </Badge>
+        )}
+
+        <footer className="border-t border-border pt-3">
+          <details
+            className="rounded-lg border border-border bg-surface/60 px-3 py-2 text-xs text-text-muted"
+            data-testid="watchlists-item-operator-meta"
+          >
+            <summary className="cursor-pointer select-none font-medium text-text-muted hover:text-text">
+              {t("watchlists:items.operatorLinks", "Monitor, run & report links")}
+            </summary>
+            <div className="mt-2 flex flex-wrap items-center gap-1">
+              <Button
+                size="small"
+                type="text"
+                onClick={openSelectedItemMonitor}
+                data-testid="watchlists-item-jump-monitor"
+              >
+                {t("watchlists:items.openMonitor", "Open Monitor")}
+              </Button>
+              <Button
+                size="small"
+                type="text"
+                onClick={openSelectedItemRun}
+                data-testid="watchlists-item-jump-run"
+              >
+                {t("watchlists:items.openRunActivity", "Open Run")}
+              </Button>
+              <Button
+                size="small"
+                type="text"
+                onClick={openSelectedItemOutputs}
+                data-testid="watchlists-item-jump-outputs"
+              >
+                {t("watchlists:items.openRunOutputs", "View Reports")}
+              </Button>
+            </div>
+          </details>
+        </footer>
+      </article>
+    )
+  }
+
   return (
     <div className="space-y-3" data-testid="watchlists-items-tab">
+      {modalContextHolder}
       <div
         role="status"
         aria-live="polite"
@@ -2236,83 +2715,26 @@ export const ItemsTab: React.FC = () => {
         {itemsLiveAnnouncement}
       </div>
 
-      <div className="flex items-center justify-between gap-3">
-        <p className="text-sm text-text-muted">
-          {t(
-            "watchlists:items.description",
-            "Review collected updates, alert matches, and briefing candidates across your watchlists."
-          )}
-        </p>
-        <Space>
-          {!shortcutsHintVisible && (
-            <Button
-              size="small"
-              onClick={() => setShortcutsHintVisible(true)}
-              data-testid="watchlists-items-shortcuts-hint-restore"
-            >
-              {t("watchlists:items.shortcuts.restoreHint", "Show shortcut hints")}
-            </Button>
-          )}
-          <Tooltip title={t("watchlists:items.shortcuts.helpHint", "Keyboard shortcuts (?)")}>
-            <Button
-              ref={shortcutsHelpButtonRef}
-              icon={<HelpCircle className="h-4 w-4" />}
-              onClick={() => openShortcuts("button")}
-              data-testid="watchlists-items-shortcuts-help"
-            >
-              {t("watchlists:items.shortcuts.button", "Shortcuts")}
-            </Button>
-          </Tooltip>
-          <Button
-            icon={<RefreshCw className="h-4 w-4" />}
-            onClick={refreshItemsView}
-            loading={sourcesLoading || itemsLoading}
-          >
-            {t("common:refresh", "Refresh")}
-          </Button>
-        </Space>
-      </div>
-
-      {shortcutsHintVisible && (
-        <div
-          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface/70 px-3 py-2"
-          data-testid="watchlists-items-shortcuts-hint-strip"
-        >
-          <p className="text-sm text-text-muted">
-            {t(
-              "watchlists:items.shortcuts.hintStrip",
-              "Shortcuts: j/k navigate, space toggles reviewed, o opens original update, ? shows help."
-            )}
-          </p>
-          <Space size="small">
-            <Button
-              size="small"
-              type="link"
-              onClick={() => openShortcuts("button")}
-              data-testid="watchlists-items-shortcuts-hint-open"
-            >
-              {t("watchlists:items.shortcuts.openPanel", "View all")}
-            </Button>
-            <Button
-              size="small"
-              onClick={() => setShortcutsHintVisible(false)}
-              data-testid="watchlists-items-shortcuts-hint-dismiss"
-            >
-              {t("watchlists:items.shortcuts.dismissHint", "Dismiss")}
-            </Button>
-          </Space>
-        </div>
-      )}
-
       <div
         className="overflow-hidden rounded-2xl border border-border bg-surface"
         data-testid="watchlists-items-layout">
-        <div className="grid min-h-[720px] grid-cols-1 xl:grid-cols-[280px_minmax(420px,34vw)_minmax(0,1fr)] 2xl:grid-cols-[300px_minmax(500px,36vw)_minmax(0,1fr)]">
+        <div className="grid grid-cols-1 lg:h-[calc(100dvh-7rem)] lg:min-h-[560px] lg:grid-cols-[minmax(340px,40%)_minmax(0,1fr)] lg:grid-rows-[auto_minmax(0,1fr)] xl:grid-cols-[240px_minmax(360px,34%)_minmax(0,1fr)] xl:grid-rows-1">
           <aside
-            className="border-b border-border bg-surface/70 p-4 xl:border-b-0 xl:border-r"
+            className="min-h-0 border-b border-border bg-surface/70 p-3 lg:col-span-2 xl:col-span-1 xl:overflow-y-auto xl:border-b-0 xl:border-r"
             aria-label={t("watchlists:items.feedFiltersRegionAria", "Feed filters")}
             data-testid="watchlists-items-left-pane">
-            <div className="space-y-4">
+            {/* antd sets display on buttons, so the wrapper does the hiding. */}
+            <div className="xl:hidden">
+              <Button
+                block
+                aria-expanded={filtersOpen}
+                onClick={() => setFiltersOpen((open) => !open)}
+                data-testid="watchlists-items-filters-toggle"
+              >
+                {t("watchlists:items.filtersToggle", "Feeds and filters: {{feed}}", { feed: selectedSourceName })}
+              </Button>
+            </div>
+            <div className={`space-y-4 ${filtersOpen ? "mt-3" : "hidden"} xl:mt-0 xl:block`}>
               <div>
                 <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-text-subtle">
                   {t("watchlists:items.smartFeeds", "Smart Feeds")}
@@ -2324,7 +2746,7 @@ export const ItemsTab: React.FC = () => {
                       <button
                         key={row.key}
                         type="button"
-                      className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-sm transition ${
+                        className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-sm transition ${
                           isActive
                             ? "bg-primary/15 text-text"
                             : "text-text-muted hover:bg-surface-hover hover:text-text"
@@ -2344,6 +2766,110 @@ export const ItemsTab: React.FC = () => {
                   })}
                 </div>
               </div>
+
+              {/* Saved Views moved into the left navigation rail */}
+              <div data-testid="watchlists-items-saved-views-rail">
+                <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-text-subtle">
+                  {t("watchlists:items.savedViews.label", "Saved views")}
+                </p>
+                <div className="space-y-2">
+                  <Select
+                    size="small"
+                    allowClear
+                    aria-label={t("watchlists:items.savedViews.label", "Saved views")}
+                    value={activePresetId ?? undefined}
+                    placeholder={t("watchlists:items.savedViews.placeholder", "Select a saved view")}
+                    options={viewPresetOptions}
+                    loading={viewPresetsLoading}
+                    onChange={(presetId) => {
+                      if (!presetId) {
+                        setActivePresetId(null)
+                        return
+                      }
+                      applyViewPreset(presetId)
+                    }}
+                    className="w-full"
+                    data-testid="watchlists-items-view-presets-select"
+                  />
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      size="small"
+                      onClick={saveCurrentView}
+                      data-testid="watchlists-items-view-save"
+                    >
+                      {activePresetId && !activePresetIsSystem
+                        ? t("watchlists:items.savedViews.update", "Update view")
+                        : t("watchlists:items.savedViews.save", "Save view")}
+                    </Button>
+                    <Button
+                      size="small"
+                      danger
+                      disabled={!activePresetId || activePresetIsSystem}
+                      onClick={deleteActiveView}
+                      data-testid="watchlists-items-view-delete"
+                    >
+                      {t("watchlists:items.savedViews.delete", "Delete view")}
+                    </Button>
+                  </div>
+                  {selectedWatchlistId != null && legacyViewPresets.length > 0 && (
+                    <Button
+                      size="small"
+                      block
+                      onClick={() => void importLegacySavedViews()}
+                      loading={importingLocalViews}
+                      data-testid="watchlists-items-import-local-views"
+                    >
+                      {t("watchlists:items.savedViews.importLocal", "Import local views")}
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              {/* Feed Groups filtering in left rail */}
+              {groups.length > 0 && (
+                <div data-testid="watchlists-items-groups-rail">
+                  <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-text-subtle">
+                    {t("watchlists:items.groups", "Groups")}
+                  </p>
+                  <div className="space-y-1">
+                    <button
+                      type="button"
+                      data-testid="watchlists-items-group-row-all"
+                      className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-sm transition ${
+                        selectedGroupId === null
+                          ? "bg-primary/15 text-text"
+                          : "text-text-muted hover:bg-surface-hover hover:text-text"
+                      }`}
+                      onClick={() => handleGroupSelect(null)}
+                    >
+                      <span className="flex items-center gap-2 truncate">
+                        <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">
+                          {t("watchlists:items.allGroups", "All groups")}
+                        </span>
+                      </span>
+                    </button>
+                    {groups.map((group) => {
+                      const active = selectedGroupId === group.id
+                      return (
+                        <button
+                          key={group.id}
+                          type="button"
+                          data-testid={`watchlists-items-group-row-${group.id}`}
+                          className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-sm transition ${
+                            active
+                              ? "bg-primary/15 text-text"
+                              : "text-text-muted hover:bg-surface-hover hover:text-text"
+                          }`}
+                          onClick={() => handleGroupSelect(group.id)}
+                        >
+                          <span className="truncate">{group.name}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
 
               <div>
                 <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-text-subtle">
@@ -2392,6 +2918,7 @@ export const ItemsTab: React.FC = () => {
                   ) : (
                     visibleSources.map((source) => {
                       const selected = selectedSourceId === source.id
+                      const sourceVisual = getSourceStatusVisual(source.status, source.active, t)
                       return (
                         <button
                           key={source.id}
@@ -2405,7 +2932,12 @@ export const ItemsTab: React.FC = () => {
                           onClick={() => handleSourceSelect(source.id)}
                         >
                           <div className="truncate font-medium">{source.name}</div>
-                          <div className="truncate text-xs text-text-subtle">{source.url}</div>
+                          <div className="flex items-center gap-2 text-xs text-text-subtle">
+                            <span className="truncate">{getDomain(source.url) || source.url}</span>
+                            {sourceVisual.color === "red" && (
+                              <span className="shrink-0 text-danger">{sourceVisual.label}</span>
+                            )}
+                          </div>
                         </button>
                       )
                     })
@@ -2428,7 +2960,7 @@ export const ItemsTab: React.FC = () => {
                 )}
                 {sourcesCappedAtLimit && (
                   <p
-                    className="mt-1 text-xs text-amber-700"
+                    className="mt-1 text-xs text-warn"
                     data-testid="watchlists-items-source-cap-hint"
                   >
                     {t(
@@ -2443,52 +2975,136 @@ export const ItemsTab: React.FC = () => {
           </aside>
 
           <section
-            className="border-b border-border p-4 xl:border-b-0 xl:border-r"
+            className="flex min-h-0 flex-col border-b border-border p-3 lg:border-b-0 lg:border-r"
             aria-label={t("watchlists:items.articleListRegionAria", "Updates list and triage controls")}
             data-testid="watchlists-items-list-pane">
-            <div className="mb-3 space-y-2">
-              <div className="flex items-end justify-between gap-2">
-                <div>
-                  <h3 className="text-xl font-semibold text-text">{selectedSourceName}</h3>
-                  <p className="text-sm text-text-muted">
+            <div className="mb-2 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-baseline gap-2">
+                  <h3 className="truncate text-lg font-semibold text-text">{selectedSourceName}</h3>
+                  <span className="shrink-0 text-sm text-text-muted">
                     {t("watchlists:items.unreadCount", "{{count}} unread", {
                       count: currentUnreadCount
                     })}
-                  </p>
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center">
+                  <Tooltip title={t("watchlists:items.shortcuts.readerHelpHint", "Reader keyboard shortcuts")}>
+                    <Button
+                      ref={shortcutsHelpButtonRef}
+                      type="text"
+                      icon={<Keyboard className="h-4 w-4" aria-hidden />}
+                      aria-label={t("watchlists:items.shortcuts.button", "Shortcuts")}
+                      onClick={() => openShortcuts("button")}
+                      data-testid="watchlists-items-shortcuts-help"
+                    />
+                  </Tooltip>
+                  <Tooltip title={t("common:refresh", "Refresh")}>
+                    <Button
+                      type="text"
+                      icon={<RefreshCw className="h-4 w-4" aria-hidden />}
+                      aria-label={t("common:refresh", "Refresh")}
+                      onClick={refreshItemsView}
+                      loading={sourcesQuery.isFetching || itemsQuery.isFetching}
+                    />
+                  </Tooltip>
                 </div>
               </div>
 
-              <Search
-                placeholder={t("watchlists:items.searchPlaceholder", "Search updates...")}
-                value={itemsSearch}
-                onChange={(event) => {
-                  setStoreItemsSearch(event.target.value)
-                  setItemsPage(1)
-                }}
-                allowClear
-              />
+              <div className="flex items-center gap-2">
+                <Search
+                  ref={searchInputRef}
+                  placeholder={t("watchlists:items.searchPlaceholder", "Search updates...")}
+                  value={itemsSearch}
+                  onChange={(event) => {
+                    setStoreItemsSearch(event.target.value)
+                    setItemsPage(1)
+                  }}
+                  allowClear
+                />
+                <Select<ReaderSortMode>
+                  size="small"
+                  value={sortMode}
+                  options={[
+                    {
+                      label: t("watchlists:items.sort.newest", "Newest first"),
+                      value: "newest"
+                    },
+                    {
+                      label: t("watchlists:items.sort.unreadFirst", "Unread first"),
+                      value: "unreadFirst"
+                    },
+                    {
+                      label: t("watchlists:items.sort.alertSeverity", "Alert severity"),
+                      value: "alertSeverity"
+                    },
+                    {
+                      label: t("watchlists:items.sort.oldest", "Oldest first"),
+                      value: "oldest"
+                    }
+                  ]}
+                  onChange={(nextSortMode) => handleSortModeChange(nextSortMode)}
+                  className="min-w-[150px]"
+                  aria-label={t("watchlists:items.sort.label", "Sort")}
+                  data-testid="watchlists-items-sort-select"
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <Checkbox
+                    checked={groupStories}
+                    onChange={(event) => {
+                      setGroupStories(event.target.checked)
+                      window.localStorage.setItem(ITEMS_GROUP_STORIES_STORAGE_KEY, event.target.checked ? "1" : "0")
+                    }}
+                  >
+                    {t("watchlists:items.stories.group", "Group by story")}
+                  </Checkbox>
+                  {groupStories && storiesQuery.isError ? (
+                    <span className="text-xs text-text-muted" role="status">
+                      {t("watchlists:items.stories.error", "Stories could not be grouped. Showing every update.")}
+                    </span>
+                  ) : groupStories && stories && arranged.feedsByFirstItem.size === 0 ? (
+                    <span className="text-xs text-text-muted" role="status">
+                      {t("watchlists:items.stories.none", "No story on this page is in more than one feed.")}
+                    </span>
+                  ) : null}
+                </div>
+                <Button
+                  size="small"
+                  type="text"
+                  icon={<SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />}
+                  aria-expanded={pipelineFiltersOpen || statusFilter !== "all"}
+                  onClick={() => setPipelineFiltersOpen((open) => !open)}
+                  data-testid="watchlists-items-pipeline-filters-toggle"
+                >
+                  {t("watchlists:items.showPipelineFilters", "Show pipeline filters")}
+                </Button>
+              </div>
 
-              <Segmented<ReaderStatusFilter>
-                block
-                value={statusFilter}
-                onChange={(value) => handleStatusChange(value)}
-                options={[
-                  { label: t("watchlists:items.filters.all", "All"), value: "all" },
-                  {
-                    label: t("watchlists:items.filters.ingested", "Ingested"),
-                    value: "ingested"
-                  },
-                  {
-                    label: t("watchlists:items.filters.filtered", "Filtered"),
-                    value: "filtered"
-                  }
-                ]}
-              />
+              {(pipelineFiltersOpen || statusFilter !== "all") && (
+                <Segmented<ReaderStatusFilter>
+                  block
+                  size="small"
+                  aria-label={t("watchlists:items.filters.label", "Collected text")}
+                  value={statusFilter}
+                  onChange={(value) => handleStatusChange(value)}
+                  data-testid="watchlists-items-pipeline-filters"
+                  options={[
+                    { label: t("watchlists:items.filters.all", "All"), value: "all" },
+                    { label: t("watchlists:items.filters.ingested", "Full text"), value: "ingested" },
+                    { label: t("watchlists:items.filters.summary", "Summary"), value: "error" },
+                    { label: t("watchlists:items.filters.filtered", "Filtered out"), value: "filtered" },
+                    { label: t("watchlists:items.filters.duplicates", "Duplicates"), value: "duplicate" }
+                  ]}
+                />
+              )}
 
               {smartFilter === "queued" && (
                 <div className="flex flex-wrap items-center gap-2">
                   <Select<number>
                     data-testid="watchlists-items-queue-run-filter"
+                    aria-label={t("watchlists:items.queue.runPlaceholder", "Select run")}
                     placeholder={t("watchlists:items.queue.runPlaceholder", "Select run")}
                     value={queueRunFilter ?? undefined}
                     onChange={(value) =>
@@ -2512,101 +3128,57 @@ export const ItemsTab: React.FC = () => {
                 </div>
               )}
 
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold uppercase tracking-wide text-text-subtle">
-                  {t("watchlists:items.sort.label", "Sort")}
-                </span>
-                <Select<ReaderSortMode>
-                  size="small"
-                  value={sortMode}
-                  options={[
-                    {
-                      label: t("watchlists:items.sort.newest", "Newest first"),
-                      value: "newest"
-                    },
-                    {
-                      label: t("watchlists:items.sort.unreadFirst", "Unread first"),
-                      value: "unreadFirst"
-                    },
-                    {
-                      label: t("watchlists:items.sort.oldest", "Oldest first"),
-                      value: "oldest"
-                    }
-                  ]}
-                  onChange={(nextSortMode) => handleSortModeChange(nextSortMode)}
-                  className="min-w-[170px]"
-                  data-testid="watchlists-items-sort-select"
-                />
-              </div>
+              {undoBatch && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="flex items-center justify-between gap-2 rounded-lg border border-primary/30 bg-primary/10 px-3 py-1.5 text-xs text-text"
+                  data-testid="watchlists-items-undo-bar"
+                >
+                  <span>{undoBatch.messageText}</span>
+                  <div className="flex items-center gap-1">
+                    <Button
+                      size="small"
+                      type="link"
+                      className="!text-primaryStrong dark:!text-primary"
+                      loading={undoingBatch}
+                      onClick={() => void handleUndoBatch()}
+                      data-testid="watchlists-items-undo-button"
+                    >
+                      {t("common:undo", "Undo")}
+                    </Button>
+                    <Button
+                      size="small"
+                      type="text"
+                      onClick={() => setUndoBatch(null)}
+                    >
+                      {t("common:dismiss", "Dismiss")}
+                    </Button>
+                  </div>
+                </div>
+              )}
 
               {/* Hide the triage machinery only when there is genuinely
                   nothing to triage: no feeds AND no (historical) items -
                   deleting all sources does not delete collected items. */}
               {!(trulyEmptyWatchlists && !itemsLoading && items.length === 0) ? (
-              <>
-              <div className="rounded-lg border border-border bg-surface/70 p-2.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-xs font-semibold uppercase tracking-wide text-text-subtle">
-                    {t("watchlists:items.savedViews.label", "Saved views")}
-                  </span>
-                  <Select
-                    size="small"
-                    allowClear
-                    value={activePresetId ?? undefined}
-                    placeholder={t("watchlists:items.savedViews.placeholder", "Select a saved view")}
-                    options={viewPresetOptions}
-                    loading={viewPresetsLoading}
-                    onChange={(presetId) => {
-                      if (!presetId) {
-                        setActivePresetId(null)
-                        return
-                      }
-                      applyViewPreset(presetId)
-                    }}
-                    className="min-w-[220px]"
-                    data-testid="watchlists-items-view-presets-select"
-                  />
-                  <Button
-                    size="small"
-                    onClick={saveCurrentView}
-                    data-testid="watchlists-items-view-save"
-                  >
-                    {activePresetId && !activePresetIsSystem
-                      ? t("watchlists:items.savedViews.update", "Update view")
-                      : t("watchlists:items.savedViews.save", "Save view")}
-                  </Button>
-                  <Button
-                    size="small"
-                    danger
-                    disabled={!activePresetId || activePresetIsSystem}
-                    onClick={deleteActiveView}
-                    data-testid="watchlists-items-view-delete"
-                  >
-                    {t("watchlists:items.savedViews.delete", "Delete view")}
-                  </Button>
-                  {selectedWatchlistId != null && legacyViewPresets.length > 0 && (
-                    <Button
-                      size="small"
-                      onClick={() => void importLegacySavedViews()}
-                      loading={importingLocalViews}
-                      data-testid="watchlists-items-import-local-views"
-                    >
-                      {t(
-                        "watchlists:items.savedViews.importLocal",
-                        "Import local views"
-                      )}
-                    </Button>
-                  )}
-                </div>
-                <p className="mt-2 text-xs text-text-subtle">
-                  {t(
-                    "watchlists:items.savedViews.defaultsHint",
-                    "Default triage views are pinned. Save changes as a custom view."
-                  )}
-                </p>
-              </div>
+              <details
+                className="rounded-lg border border-border bg-surface/70"
+                open={toolsOpen || selectedItemIds.length > 0 || batchReviewProgress != null || collectingAllFiltered}
+                data-testid="watchlists-items-tools"
+              >
+              <summary
+                className="flex cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 text-sm text-text-muted"
+                onClick={(event) => {
+                  // Open state also follows the selection, so it is controlled here.
+                  event.preventDefault()
+                  setToolsOpen((open) => !open)
+                }}
+              >
+                <span>{t("watchlists:items.bulkToolsToggle", "Bulk actions")}</span>
+              </summary>
 
-              <div className="rounded-lg border border-border bg-surface/70 p-2.5">
+              <div className="border-t border-border p-2.5">
                 <div className="flex flex-wrap items-center gap-2">
                   <Checkbox
                     checked={allPageItemsSelected}
@@ -2636,6 +3208,24 @@ export const ItemsTab: React.FC = () => {
                     data-testid="watchlists-items-mark-selected"
                   >
                     {t("watchlists:items.batch.markSelected", "Mark selected as reviewed")}
+                  </Button>
+
+                  <Button
+                    size="small"
+                    onClick={handleMarkSelectedUnread}
+                    disabled={selectedReviewedItemIds.length === 0 || batchReviewScope !== null || collectingAllFiltered}
+                    data-testid="watchlists-items-mark-selected-unread"
+                  >
+                    {t("watchlists:items.batch.markSelectedUnread", "Mark selected unread")}
+                  </Button>
+
+                  <Button
+                    size="small"
+                    onClick={() => void handleQueueSelectedForBriefing()}
+                    disabled={selectedUnqueuedItemIds.length === 0 || batchReviewScope !== null || collectingAllFiltered}
+                    data-testid="watchlists-items-queue-selected"
+                  >
+                    {t("watchlists:items.batch.queueSelected", "Queue for briefing")}
                   </Button>
 
                   <Button
@@ -2756,12 +3346,12 @@ export const ItemsTab: React.FC = () => {
                 </p>
 
               </div>
-              </>
+              </details>
               ) : null}
             </div>
 
             <div
-              className="max-h-[560px] space-y-2 overflow-y-auto pr-1"
+              className="min-h-0 flex-1 space-y-1 pr-1 lg:overflow-y-auto"
               role="region"
               aria-label={t("watchlists:items.articleListAria", "Updates list")}
               data-testid="watchlists-items-list">
@@ -2769,7 +3359,7 @@ export const ItemsTab: React.FC = () => {
                 <div className="flex items-center justify-center py-12">
                   <Spin />
                 </div>
-              ) : items.length === 0 ? (
+              ) : displayedItems.length === 0 ? (
                 <Empty
                   image={Empty.PRESENTED_IMAGE_SIMPLE}
                   description={
@@ -2788,7 +3378,7 @@ export const ItemsTab: React.FC = () => {
                   ) : null}
                 </Empty>
               ) : (
-                sortedItems.map((item) => {
+                displayedItems.map((item) => {
                   const selected = item.id === selectedItemId
                   const rowTitle = item.title || t("watchlists:items.untitled", "Untitled item")
                   const sourceLabel =
@@ -2817,12 +3407,66 @@ export const ItemsTab: React.FC = () => {
                     }
                   )
                   const rowDescriptionId = `watchlists-item-row-description-${item.id}`
+                  const storyFeeds = arranged.feedsByFirstItem.get(item.id)
+                  const storyMembers = arranged.storyByFirstItem.get(item.id)
+                  const isStoryCollapsed = Boolean(collapsedStories[item.id])
+                  const storyUnreadCount = storyMembers
+                    ? storyMembers.filter((member) => !member.reviewed).length
+                    : 0
 
                   return (
+                    <React.Fragment key={item.id}>
+                    {storyFeeds !== undefined && storyMembers && (
+                      <div
+                        className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface-hover/60 px-2.5 py-1.5 text-xs"
+                        data-testid={`watchlists-story-header-${item.id}`}
+                      >
+                        <button
+                          type="button"
+                          className="inline-flex items-center gap-1.5 font-semibold text-text-muted hover:text-text"
+                          aria-expanded={!isStoryCollapsed}
+                          onClick={() =>
+                            setCollapsedStories((prev) => ({
+                              ...prev,
+                              [item.id]: !prev[item.id]
+                            }))
+                          }
+                          data-testid={`watchlists-story-toggle-${item.id}`}
+                        >
+                          {isStoryCollapsed ? (
+                            <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                          ) : (
+                            <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                          <span>
+                            {t("watchlists:items.stories.heading", "Same story in {{count}} feeds", {
+                              count: storyFeeds
+                            })}
+                          </span>
+                          <Badge variant="secondary" size="sm">
+                            {t("watchlists:items.stories.articleCount", "{{count}} articles", {
+                              count: storyMembers.length
+                            })}
+                          </Badge>
+                        </button>
+                        {storyUnreadCount > 0 && (
+                          <Button
+                            size="small"
+                            type="link"
+                            onClick={() => handleMarkStoryRead(storyMembers)}
+                            data-testid={`watchlists-story-mark-read-${item.id}`}
+                          >
+                            {t("watchlists:items.stories.markStoryRead", "Mark story read")}
+                          </Button>
+                        )}
+                      </div>
+                    )}
                     <div
-                      key={item.id}
+                      id={itemRowId(item.id)}
                       data-testid={`watchlists-item-row-${item.id}`}
                       className={`flex w-full items-start gap-3 rounded-xl border px-3 py-3 text-left transition ${
+                        arranged.storyItemIds.has(item.id) ? "border-s-2 border-s-border ps-4 " : ""
+                      }${
                         selected
                           ? "border-primary bg-primary/15"
                           : "border-transparent hover:border-border hover:bg-surface-hover"
@@ -2849,7 +3493,7 @@ export const ItemsTab: React.FC = () => {
                         aria-describedby={rowDescriptionId}
                         aria-pressed={selected}
                         className="flex min-w-0 flex-1 items-start gap-3 rounded-lg text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                        onClick={() => setSelectedItemId(item.id)}
+                        onClick={() => openItem(item.id)}
                       >
                         <div className="mt-1 shrink-0" aria-hidden="true">
                           {item.reviewed ? (
@@ -2908,12 +3552,9 @@ export const ItemsTab: React.FC = () => {
                             className="flex flex-wrap items-center gap-1.5 text-xs text-text-subtle"
                             data-testid={`watchlists-item-row-alert-summary-${item.id}`}
                           >
-                            <Tag
-                              color={alertSeverity ? severityTagColor[alertSeverity] : "default"}
-                              className="m-0"
-                            >
+                            <Badge variant={severityBadgeVariant(alertSeverity)} size="sm">
                               {formatAlertSummaryLabel(alertSummary)}
-                            </Tag>
+                            </Badge>
                             {alertSummary?.latest_matched_text && (
                               <span className="line-clamp-1">
                                 {alertSummary.latest_matched_text}
@@ -2927,6 +3568,7 @@ export const ItemsTab: React.FC = () => {
                       </div>
                       </button>
                     </div>
+                    </React.Fragment>
                   )
                 })
               )}
@@ -2939,6 +3581,7 @@ export const ItemsTab: React.FC = () => {
                 </span>
                 <Select
                   size="small"
+                  aria-label={t("watchlists:items.pageSizeLabel", "Items per page")}
                   value={itemsPageSize}
                   options={pageSizeOptions}
                   onChange={(nextPageSize) => {
@@ -2957,14 +3600,15 @@ export const ItemsTab: React.FC = () => {
                 showSizeChanger={false}
                 size="small"
                 showTotal={(total) =>
-                  t("watchlists:items.totalItems", "{{total}} items", { total })
+                  t("watchlists:items.totalItems", "{{total}} items", { total, count: total })
                 }
               />
             </div>
           </section>
 
           <section
-            className="min-h-[720px] p-5"
+            ref={readerPaneRef}
+            className="hidden min-h-0 min-w-0 scroll-mt-4 p-5 lg:block lg:overflow-y-auto"
             aria-label={t("watchlists:items.readerRegionAria", "Update reader")}
             data-testid="watchlists-items-reader-pane"
           >
@@ -2981,210 +3625,98 @@ export const ItemsTab: React.FC = () => {
                   )}
                 />
               </div>
-            ) : (
-              <article className="space-y-5" data-testid="watchlists-item-reader">
-                <header className="space-y-3 border-b border-border pb-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <p className="text-3xl font-semibold leading-tight text-text">
-                        {selectedItem.title ||
-                          t("watchlists:items.untitled", "Untitled item")}
-                      </p>
-                      <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-text-muted">
-                        <Tag>
-                          {sourceNameById.get(selectedItem.source_id) ||
-                            t("watchlists:items.unknownSource", "Unknown source")}
-                        </Tag>
-                        <Tag color={selectedItem.status === "ingested" ? "green" : "orange"}>
-                          {selectedItem.status}
-                        </Tag>
-                        {Boolean(selectedItem.queued_for_briefing) && (
-                          <Tag color="purple">
-                            {t("watchlists:items.queuedTag", "Queued")}
-                          </Tag>
-                        )}
-                        {!selectedItem.reviewed && (
-                          <Tag color="blue">{t("watchlists:items.unread", "All Unread")}</Tag>
-                        )}
-                        {selectedItem.reviewed && (
-                          <Tag color="default">
-                            {t("watchlists:items.reviewed", "Reviewed")}
-                          </Tag>
-                        )}
-                      </div>
-                      <p className="mt-1 text-xs font-semibold uppercase tracking-wide text-text-subtle">
-                        {formatReaderDate(selectedItem.published_at || selectedItem.created_at)}
-                      </p>
-                      {getDomain(selectedItem.url) && (
-                        <p className="mt-1 text-sm text-text-muted">
-                          {getDomain(selectedItem.url)}
-                        </p>
-                      )}
-                    </div>
-
-                    <Space wrap>
-                      <Button
-                        size="small"
-                        onClick={openSelectedItemMonitor}
-                        data-testid="watchlists-item-jump-monitor"
-                      >
-                        {t("watchlists:items.openMonitor", "Open Monitor")}
-                      </Button>
-                      <Button
-                        size="small"
-                        onClick={openSelectedItemRun}
-                        data-testid="watchlists-item-jump-run"
-                      >
-                        {t("watchlists:items.openRunActivity", "Open Run")}
-                      </Button>
-                      <Button
-                        size="small"
-                        onClick={openSelectedItemOutputs}
-                        data-testid="watchlists-item-jump-outputs"
-                      >
-                        {t("watchlists:items.openRunOutputs", "View Reports")}
-                      </Button>
-                      <Button
-                        size="small"
-                        loading={updatingItemId === selectedItem.id}
-                        onClick={() => void handleToggleBriefingQueue(selectedItem)}
-                        data-testid="watchlists-item-include-briefing"
-                      >
-                        {Boolean(selectedItem.queued_for_briefing)
-                          ? t(
-                              "watchlists:items.removeFromBriefingQueue",
-                              "Remove from briefing queue"
-                            )
-                          : t(
-                              "watchlists:items.includeInNextBriefing",
-                              "Include in next briefing"
-                            )}
-                      </Button>
-                      {selectedItem.url && (
-                        <Tooltip title={selectedItem.url}>
-                          <Button
-                            size="small"
-                            icon={<ExternalLink className="h-3.5 w-3.5" />}
-                            onClick={openSelectedItemOriginal}
-                          >
-                            {t("watchlists:items.openOriginal", "Open Original")}
-                          </Button>
-                        </Tooltip>
-                      )}
-                      <Tooltip title={t("watchlists:items.chatAbout", "Chat about this article")}>
-                        <Button
-                          size="small"
-                          icon={<MessageSquare className="h-3.5 w-3.5" />}
-                          onClick={() => handleChatAboutItem(selectedItem)}
-                          disabled={!selectedItem.content && !selectedItem.summary && !selectedItem.title}
-                          data-testid="watchlists-item-chat-about"
-                        >
-                          {t("watchlists:items.chatAboutButton", "Chat")}
-                        </Button>
-                      </Tooltip>
-                      <Button
-                        size="small"
-                        loading={updatingItemId === selectedItem.id}
-                        onClick={() => void handleToggleReviewed(selectedItem)}
-                      >
-                        {selectedItem.reviewed
-                          ? t(
-                              "watchlists:items.markUnreviewed",
-                              "Mark as unreviewed"
-                            )
-                          : t("watchlists:items.markReviewed", "Mark as reviewed")}
-                      </Button>
-                    </Space>
-                  </div>
-                </header>
-
-                {hasAlertSummary(selectedItem.alert_summary) && (
-                  <div
-                    className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-3 text-sm text-text"
-                    data-testid="watchlists-item-alert-summary-panel"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <AlertTriangle className="h-4 w-4 text-amber-700" />
-                        <span className="font-semibold">
-                          {formatAlertSummaryLabel(selectedItem.alert_summary)}
-                        </span>
-                        <Tag
-                          color={
-                            getHighestSeverity(selectedItem.alert_summary)
-                              ? severityTagColor[getHighestSeverity(selectedItem.alert_summary)!]
-                              : "default"
-                          }
-                          className="m-0"
-                        >
-                          {t(
-                            "watchlists:items.alertSummary.total",
-                            "{{count}} {{label}}",
-                            {
-                              count: selectedItem.alert_summary?.total || 0,
-                              label: selectedItem.alert_summary?.total === 1 ? "match" : "matches"
-                            }
-                          )}
-                        </Tag>
-                      </div>
-                      <Button
-                        size="small"
-                        onClick={openAlertsTab}
-                        data-testid="watchlists-item-open-alerts"
-                      >
-                        {t("watchlists:items.alertSummary.openAlerts", "Open Alerts")}
-                      </Button>
-                    </div>
-                    {selectedItem.alert_summary?.latest_matched_text && (
-                      <p className="mt-2 text-text-muted">
-                        {selectedItem.alert_summary.latest_matched_text}
-                      </p>
-                    )}
-                  </div>
-                )}
-
-                {selectedItemPreviewImage && !selectedItemBodyHtml.includes("<img") && (
-                  <img
-                    src={selectedItemPreviewImage}
-                    alt={selectedItem.title || "article image"}
-                    className="max-h-[420px] w-full rounded-xl object-cover"
-                  />
-                )}
-
-                {selectedItemRawBody ? (
-                  selectedItemBodyIsHtml ? (
-                    <div
-                      className="space-y-4 text-[15px] leading-7 text-text [&_a]:text-primary [&_a]:underline [&_h1]:text-3xl [&_h1]:font-semibold [&_h2]:text-2xl [&_h2]:font-semibold [&_img]:my-4 [&_img]:max-h-[460px] [&_img]:w-full [&_img]:rounded-lg [&_img]:object-cover [&_p]:my-3"
-                      dangerouslySetInnerHTML={{ __html: selectedItemBodyHtml }}
-                    />
-                  ) : (
-                    <div className="whitespace-pre-wrap text-[15px] leading-7 text-text">
-                      {selectedItemRawBody}
-                    </div>
-                  )
-                ) : (
-                  <Empty
-                    image={Empty.PRESENTED_IMAGE_SIMPLE}
-                    description={t(
-                      "watchlists:items.noSummary",
-                      "No summary available"
-                    )}
-                  />
-                )}
-
-                {!selectedItem.url && (
-                  <Tag>
-                    {t(
-                      "watchlists:items.noUrlHint",
-                      "This item does not include an original URL."
-                    )}
-                  </Tag>
-                )}
-              </article>
+            ) : mobileReaderOpen ? null : (
+              renderArticleContent(selectedItem, false)
             )}
           </section>
         </div>
       </div>
+
+      {/* Mobile / Narrow-viewport Slide-Over Article Drawer (< 1024px) */}
+      <Drawer
+        open={mobileReaderOpen && Boolean(selectedItem)}
+        onClose={() => setMobileReaderOpen(false)}
+        size="100%"
+        placement="right"
+        destroyOnHidden
+        data-testid="watchlists-items-mobile-reader-drawer"
+        title={
+          <div className="flex items-center justify-between gap-2">
+            <Button
+              size="small"
+              onClick={() => setMobileReaderOpen(false)}
+              data-testid="watchlists-items-mobile-reader-close"
+            >
+              {t("watchlists:items.backToList", "Back to list")}
+            </Button>
+            <div className="flex items-center gap-1">
+              <Button
+                size="small"
+                icon={<ChevronLeft className="h-4 w-4" />}
+                disabled={!canMovePrev}
+                onClick={() => moveSelectionBy(-1)}
+                aria-label={t("watchlists:items.previousUpdate", "Previous update")}
+                data-testid="watchlists-items-mobile-reader-prev"
+              >
+                {t("common:previous", "Prev")}
+              </Button>
+              <Button
+                size="small"
+                icon={<ChevronRight className="h-4 w-4" />}
+                disabled={!canMoveNext}
+                onClick={() => moveSelectionBy(1)}
+                aria-label={t("watchlists:items.nextUpdate", "Next update")}
+                data-testid="watchlists-items-mobile-reader-next"
+              >
+                {t("common:next", "Next")}
+              </Button>
+            </div>
+          </div>
+        }
+      >
+        {selectedItem && renderArticleContent(selectedItem, true)}
+      </Drawer>
+
+      {shortcutsHintVisible && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface/70 px-3 py-2"
+          data-testid="watchlists-items-shortcuts-hint-strip"
+        >
+          <p className="text-sm text-text-muted">
+            {t(
+              "watchlists:items.shortcuts.readerHintStrip",
+              "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original."
+            )}
+          </p>
+          <Space size="small">
+            <Button
+              size="small"
+              type="link"
+              className="!text-primaryStrong dark:!text-primary"
+              onClick={() => openShortcuts("button")}
+              data-testid="watchlists-items-shortcuts-hint-open"
+            >
+              {t("watchlists:items.shortcuts.openPanel", "View all")}
+            </Button>
+            <Button
+              size="small"
+              onClick={() => setShortcutsHintVisible(false)}
+              data-testid="watchlists-items-shortcuts-hint-dismiss"
+            >
+              {t("watchlists:items.shortcuts.dismissHint", "Dismiss")}
+            </Button>
+          </Space>
+        </div>
+      )}
+      {!shortcutsHintVisible && (
+            <Button
+              size="small"
+              onClick={() => setShortcutsHintVisible(true)}
+              data-testid="watchlists-items-shortcuts-hint-restore"
+            >
+              {t("watchlists:items.shortcuts.restoreHint", "Show shortcut hints")}
+            </Button>
+          )}
 
       <Modal
         title={t("watchlists:items.savedViews.saveTitle", "Save current view")}

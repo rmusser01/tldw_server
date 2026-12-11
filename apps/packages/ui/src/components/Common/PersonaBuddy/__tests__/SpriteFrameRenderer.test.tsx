@@ -1,5 +1,5 @@
 import React from "react"
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { SpriteFrameRenderer } from "../SpriteFrameRenderer"
@@ -407,6 +407,47 @@ describe("SpriteFrameRenderer", () => {
     expect(setTimeoutSpy).not.toHaveBeenCalled()
   })
 
+  it("resolves nested fallback states in declared order and breaks a fallback cycle", async () => {
+    render(<SpriteFrameRenderer manifest={baseManifest({
+      states: { idle: { animation_id: "idle" }, tool_running: { animation_id: "run" } },
+      animations: {
+        idle: { frames: [{ asset_id: "idle-1" }] },
+        run: { frames: [{ asset_id: "idle-2" }] }
+      },
+      fallbacks: { speaking: ["thinking", "idle"], thinking: ["speaking", "tool_running"] }
+    })} assets={assets} requestedState="speaking" generation={1} reducedMotion fallbackLabel="Buddy" />)
+    expect(await screen.findByTestId("persona-visual-frame")).toHaveAttribute("src", "blob:idle-2")
+  })
+
+  it("selects the declared preview frame when reduced motion is enabled during another frame", async () => {
+    vi.useFakeTimers()
+    const releaseAnimated = vi.fn()
+    const animatedAssets = { ...assets, "idle-2": buildAsset("idle-2", { mime_type: "image/gif" }) }
+    let finishStatic!: (handle: { url: string; mimeType: string; release: () => void }) => void
+    assetLoader.acquire
+      .mockResolvedValueOnce({ url: "blob:declared", mimeType: "image/png", release: vi.fn() })
+      .mockResolvedValueOnce({ url: "blob:animated", mimeType: "image/gif", release: releaseAnimated })
+      .mockImplementationOnce(() => new Promise((resolve) => { finishStatic = resolve }))
+    const manifest = baseManifest({
+      animations: { idle: {
+        preview_frame: 0, preview_asset_id: "idle-2",
+        frames: [{ asset_id: "idle-1", duration_ms: 20 }, { asset_id: "idle-2", duration_ms: 20 }]
+      } }
+    })
+    const view = render(<SpriteFrameRenderer manifest={manifest} assets={animatedAssets} requestedState="idle"
+      generation={1} fallbackLabel="Buddy" />)
+    await act(async () => {})
+    await act(async () => vi.advanceTimersByTime(20))
+    expect(currentFrame()).toHaveAttribute("src", "blob:animated")
+    view.rerender(<SpriteFrameRenderer manifest={manifest} assets={animatedAssets} requestedState="idle"
+      generation={2} reducedMotion fallbackLabel="Buddy" />)
+    expect(screen.queryByTestId("persona-visual-frame")).not.toBeInTheDocument()
+    await act(async () => finishStatic({ url: "blob:static", mimeType: "image/png", release: vi.fn() }))
+    expect(currentFrame()).toHaveAttribute("src", "blob:static")
+    expect(releaseAnimated).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it("rejects an animated static fallback under reduced motion", async () => {
     const onFailure = vi.fn()
     render(
@@ -579,7 +620,7 @@ it("freezes frame playback in Static mode and resumes in Dynamic mode", () => {
     expect.stringContaining("idle-2.png")
   )
 })
-it("fits an atlas region without shrinking its crop coordinates", () => {
+it("clips the atlas to its selected region when fitting it into a card", () => {
   const manifest = baseManifest({
     animations: {
       idle: {
@@ -601,7 +642,16 @@ it("fits an atlas region without shrinking its crop coordinates", () => {
       fitSize={112}
     />
   )
-  expect(currentFrame()).toHaveAttribute("viewBox", "32 0 32 64")
-  expect(currentFrame()).toHaveAttribute("width", "112")
-  expect(currentFrame().querySelector("image")).toHaveAttribute("width", "64")
+  const frame = currentFrame()
+  const clip = frame.querySelector("clipPath")
+  const crop = clip?.querySelector("rect")
+  const artwork = frame.querySelector("image")
+  expect(frame).toHaveAttribute("viewBox", "32 0 32 64")
+  expect(frame).toHaveAttribute("width", "112")
+  expect(crop).toHaveAttribute("x", "32")
+  expect(crop).toHaveAttribute("y", "0")
+  expect(crop).toHaveAttribute("width", "32")
+  expect(crop).toHaveAttribute("height", "64")
+  expect(artwork).toHaveAttribute("width", "64")
+  expect(artwork).toHaveAttribute("clip-path", `url(#${clip?.id})`)
 })

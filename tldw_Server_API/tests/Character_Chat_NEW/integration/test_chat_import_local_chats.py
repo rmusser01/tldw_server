@@ -43,6 +43,7 @@ from tldw_Server_API.app.api.v1.endpoints import chat as chat_api
 from tldw_Server_API.app.core.Character_Chat.character_rate_limiter import CharacterRateLimiter
 from tldw_Server_API.app.core.Chat.history_selection import resolve_history_selection
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
@@ -159,6 +160,10 @@ def _client(
     sync_service: Any = None,
     limiter: CharacterRateLimiter | None = None,
 ) -> TestClient:
+    if db.backend_type == BackendType.POSTGRESQL and str(user_id) != db.client_id:
+        # Production binds the request's store to the request user, and on PostgreSQL the message
+        # store locks chats to that instance owner.
+        db = CharactersRAGDB(db.db_path_str, client_id=str(user_id), backend=db.backend)
     app = FastAPI()
     # As in main.py: each request owns its PostgreSQL checkout and returns it when the response ends.
     app.add_middleware(ChaChaOperationMiddleware)
@@ -1251,7 +1256,7 @@ def test_fork_source_must_be_a_message_of_the_parent(client: TestClient, db: Cha
 
 
 def test_workspace_import_preserves_citations_dates_and_continuable_parent_graph(client, db):
-    db.upsert_workspace("destination-workspace", "Imported research")
+    db.workspace_store.upsert_workspace("destination-workspace", "Imported research")
     body = _workspace_import()
     imported = client.post(PATH, json=body)
     assert imported.status_code == 201, imported.text
@@ -1283,8 +1288,8 @@ def test_workspace_import_preserves_citations_dates_and_continuable_parent_graph
 
 @pytest.mark.parametrize("mutation", ["workspace", "global", "citation"])
 def test_workspace_import_retry_is_bound_to_scope_and_citations(client, db, mutation):
-    db.upsert_workspace("destination-workspace", "Imported research")
-    db.upsert_workspace("other-workspace", "Another project")
+    db.workspace_store.upsert_workspace("destination-workspace", "Imported research")
+    db.workspace_store.upsert_workspace("other-workspace", "Another project")
     body = _workspace_import()
     assert client.post(PATH, json=body).status_code == 201
     if mutation == "workspace":
@@ -1299,7 +1304,7 @@ def test_workspace_import_retry_is_bound_to_scope_and_citations(client, db, muta
 
 
 def test_workspace_import_preserves_historical_claim_checks_and_binds_replay(client, db):
-    db.upsert_workspace("destination-workspace", "Imported research")
+    db.workspace_store.upsert_workspace("destination-workspace", "Imported research")
     body = _workspace_import()
     extra = body["messages"][1]["metadata_extra"]
     extra["claim_verification"] = {
@@ -1326,10 +1331,10 @@ def test_workspace_import_refuses_unavailable_or_foreign_workspace(client, db, u
         owner = db.client_id
         if unavailable == "foreign":
             db.client_id = "2"
-        db.upsert_workspace("destination-workspace", "Private project")
+        db.workspace_store.upsert_workspace("destination-workspace", "Private project")
         db.client_id = owner
         if unavailable == "deleted":
-            db.delete_workspace("destination-workspace", expected_version=1)
+            db.workspace_store.delete_workspace("destination-workspace", expected_version=1)
     response = client.post(PATH, json=_workspace_import())
     assert response.status_code == 404, response.text
     assert _counts(db) == dict.fromkeys(TABLES, 0)
@@ -1337,7 +1342,7 @@ def test_workspace_import_refuses_unavailable_or_foreign_workspace(client, db, u
 
 
 def test_workspace_import_rechecks_workspace_inside_transaction(client, db, monkeypatch):
-    db.upsert_workspace("destination-workspace", "Imported research")
+    db.workspace_store.upsert_workspace("destination-workspace", "Imported research")
     original = db.chat_imports.import_conversation
     def delete_before_write(*args, **kwargs):
         # A competing request needs its own checkout, not this request's PostgreSQL read transaction.
@@ -1351,23 +1356,23 @@ def test_workspace_import_rechecks_workspace_inside_transaction(client, db, monk
 
 
 def test_workspace_import_replay_refuses_deleted_workspace(client, db):
-    db.upsert_workspace("destination-workspace", "Imported research")
+    db.workspace_store.upsert_workspace("destination-workspace", "Imported research")
     body = _workspace_import()
     assert client.post(PATH, json=body).status_code == 201
-    db.delete_workspace("destination-workspace", expected_version=1)
+    db.workspace_store.delete_workspace("destination-workspace", expected_version=1)
     response = client.post(PATH, json=body)
     assert response.status_code == 404, response.text
 
 
 @pytest.mark.parametrize("replay", [False, True])
 def test_workspace_import_refuses_closed_chat_admission_before_replay(client, db, replay):
-    db.upsert_workspace("destination-workspace", "Imported research")
+    db.workspace_store.upsert_workspace("destination-workspace", "Imported research")
     body = _workspace_import()
     if replay:
         assert client.post(PATH, json=body).status_code == 201
     before = _counts(db)
-    db._begin_native_workspace_delete("destination-workspace", expected_version=1, hard=False)
-    assert db.get_workspace("destination-workspace")["native_chat_admission_closed"]
+    db.workspace_store._begin_native_workspace_delete("destination-workspace", expected_version=1, hard=False)
+    assert db.workspace_store.get_workspace("destination-workspace")["native_chat_admission_closed"]
     response = client.post(PATH, json=body)
     assert response.status_code == 404, response.text
     assert _counts(db) == before
@@ -1375,7 +1380,7 @@ def test_workspace_import_refuses_closed_chat_admission_before_replay(client, db
 
 @pytest.mark.parametrize("mutation", ["unknown", "bool_media", "url", "role", "global", "duplicate_channel", "missing_scope", "blank_workspace"])
 def test_workspace_import_rejects_unsupported_metadata_or_scope_atomically(client, db, mutation):
-    db.upsert_workspace("destination-workspace", "Imported research")
+    db.workspace_store.upsert_workspace("destination-workspace", "Imported research")
     body = _workspace_import()
     message = body["messages"][1]
     extra = message["metadata_extra"]
@@ -1401,7 +1406,7 @@ def test_workspace_import_rejects_unsupported_metadata_or_scope_atomically(clien
 
 
 def test_workspace_import_message_collision_rolls_back_chat_and_references(client, db):
-    db.upsert_workspace("destination-workspace", "Imported research")
+    db.workspace_store.upsert_workspace("destination-workspace", "Imported research")
     existing = db.add_conversation({"title": "Existing"})
     db.add_message({"id": "pa_a1", "conversation_id": existing, "sender": "assistant", "content": "Existing reply"})
     before = _counts(db)

@@ -1736,6 +1736,56 @@ def test_bulk_import_uses_one_group_per_note_and_isolates_invalid_items(
     assert [item.domain for item in first_group][0] == "notes.note"
 
 
+@pytest.mark.parametrize("wrapper", [None, "notes", "data", "items", "results"])
+@pytest.mark.parametrize("mixed", [True, False], ids=["mixed", "all-invalid"])
+def test_json_import_counts_every_source_row(
+    client: TestClient, chacha_db: CharactersRAGDB, wrapper: str | None, mixed: bool,
+) -> None:
+    """Report invalid entries by source position, including rows around a valid note."""
+    rows = [None, {"title": "Imported", "content": "Saved"} if mixed else 9, ["invalid"]]
+    content = rows if wrapper is None else {wrapper: rows}
+    response = client.post(
+        "/api/v1/notes/import",
+        json={"items": [{"format": "json", "content": json.dumps(content)}]},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    expected_errors = [1, 3] if mixed else [1, 2, 3]
+    for counts in (body, body["files"][0]):
+        assert counts["detected_notes"] == 3
+        assert counts["failed_count"] == len(expected_errors)
+        assert counts["created_count"] == int(mixed)
+    assert [error.partition(":")[0] for error in body["files"][0]["errors"]] == [
+        f"Row {position}" for position in expected_errors
+    ]
+    assert chacha_db.count_notes() == int(mixed)
+
+
+@pytest.mark.parametrize("tagged_first", [True, False])
+def test_ready_sync_imports_tagged_and_plain_files_in_either_order(
+    client: TestClient, chacha_db: CharactersRAGDB, sync_service: SyncV2Service, tagged_first: bool,
+) -> None:
+    """A ready dataset captures both files and replays the same import exactly once."""
+    tagged = {"title": "Tagged", "keywords": ["topic"]}
+    plain = {"title": "Plain"}
+    items = [
+        {"format": "json", "content": json.dumps(note)}
+        for note in ([tagged, plain] if tagged_first else [plain, tagged])
+    ]
+    dataset_id = sync_service.profile(user_id="user-1").active_dataset_id
+    for _ in range(2):
+        response = client.post(
+            "/api/v1/notes/import", headers={"Idempotency-Key": "two-file-import"}, json={"items": items},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["created_count"] == 2
+        assert chacha_db.count_notes() == 2
+        envelopes = sync_service.store.list_envelopes_after(dataset_id, 0)
+        assert sorted(e.domain for e in envelopes) == [
+            "notes.keyword", "notes.keyword_link", "notes.note", "notes.note",
+        ]
+
+
 def test_literal_import_create_uses_one_compound_note_keyword_group(
     client: TestClient,
     chacha_db: CharactersRAGDB,
@@ -2727,7 +2777,7 @@ def test_inline_manual_folder_intent_survives_final_source_removal(
     folder = chacha_db.get_note_folder_by_path("Sources/Shared")
     assert folder is not None
     chacha_db.sync_note_folders(note_id, [])
-    chacha_db.sync_note_source_folders(note_id, 41, [folder["path"]])
+    chacha_db.workspace_store.sync_note_source_folders(note_id, 41, [folder["path"]])
 
     saved = client.patch(
         f"/api/v1/notes/{note_id}",
@@ -2747,7 +2797,7 @@ def test_inline_manual_folder_intent_survives_final_source_removal(
         ).fetchone()[0]
     assert manual_count == 1
 
-    chacha_db.sync_note_source_folders(note_id, 41, [])
+    chacha_db.workspace_store.sync_note_source_folders(note_id, 41, [])
 
     assert [row["path"] for row in chacha_db.get_note_folders_for_note(note_id)] == [
         "Sources",
@@ -2995,7 +3045,7 @@ def test_merge_sync_rejects_dormant_flashcard_dependency_before_append(
     sync_service: SyncV2Service,
 ) -> None:
     source, target = _setup_sync_merge(chacha_db, sync_service, suffix="flashcard")
-    card_uuid = chacha_db.add_flashcard({"front": "Front", "back": "Back"})
+    card_uuid = chacha_db.flashcard_store.add_flashcard({"front": "Front", "back": "Back"})
     with chacha_db.transaction() as conn:
         card = conn.execute(
             "SELECT id FROM flashcards WHERE uuid = ?", (card_uuid,)

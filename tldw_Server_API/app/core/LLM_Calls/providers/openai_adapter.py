@@ -163,27 +163,31 @@ class OpenAIAdapter(ChatProvider):
 
     def _build_openai_payload(self, request: dict[str, Any]) -> dict[str, Any]:
         payload = build_openai_chat_payload(request)
-        # gpt-5 models use max_completion_tokens and reject top_p
+        from tldw_Server_API.app.core.LLM_Calls.commercial_model_defaults import is_bundled_model_endpoint
+
         model = payload.get("model")
+        bundled = model == "gpt-6-luna" and is_bundled_model_endpoint(self.name, model, self._resolve_base_url(request))
         if isinstance(model, str) and model.lower().startswith("gpt-5"):
             if "max_tokens" in payload and "max_completion_tokens" not in payload:
                 payload["max_completion_tokens"] = payload.pop("max_tokens")
             else:
                 payload.pop("max_tokens", None)
             payload.pop("top_p", None)
+        if bundled and "reasoning_effort" not in (request.get("extra_body") or {}):
+            payload["reasoning_effort"] = request.get("reasoning_effort") or "none"
         return payload
 
     def _finalize_openai_payload(self, payload: dict[str, Any], request: dict[str, Any]) -> dict[str, Any]:
-        """Apply GPT-6 compatibility after extensions without changing reasoning effort."""
+        """Apply token and sampling compatibility after the extra body is merged."""
         payload = merge_extra_body(payload, request)
         model = payload.get("model")
-        if isinstance(model, str) and model.lower().startswith(("gpt-6-", "gpt-6.")):
-            if "max_tokens" in payload:
-                payload.setdefault("max_completion_tokens", payload.pop("max_tokens"))
-            # GPT-6 defaults to reasoning; only an explicit opt-out permits sampling.
-            if payload.get("reasoning_effort") != "none":
-                for key in ("temperature", "top_p", "top_logprobs", "logprobs"):
-                    payload.pop(key, None)
+        if not isinstance(model, str) or not model.lower().startswith(("gpt-6-", "gpt-6.")):
+            return payload
+        if "max_tokens" in payload:
+            payload.setdefault("max_completion_tokens", payload.pop("max_tokens"))
+        if payload.get("reasoning_effort") != "none":
+            for key in ("temperature", "top_p", "top_logprobs", "logprobs"):
+                payload.pop(key, None)
         return payload
 
     def _openai_base_url(self) -> str:

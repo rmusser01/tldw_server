@@ -287,7 +287,7 @@ async def _load_selected_sections(
 ) -> tuple[dict[int, Any], list[dict[str, Any]], str]:
     """Validate source selections and fingerprint their exact navigation ranges."""
     workspace_id = payload["workspace_id"]
-    sources = {row["id"]: row for row in workspace_db.list_workspace_sources(workspace_id)}
+    sources = {row["id"]: row for row in workspace_db.workspace_store.list_workspace_sources(workspace_id)}
     selected = payload["source_ids"]
     if any(source_id not in sources for source_id in selected):
         raise ResearchWorkspaceOutputJobError("workspace_sources_not_found", status_code=404, retryable=False)
@@ -838,7 +838,7 @@ async def process_section_summary(
         _update_output_job_progress(job_manager, job_id, progress, last_progress, message)
 
     snapshots, sections, fingerprint = await _load_selected_sections(payload, workspace_db, media_db, settings)
-    artifact = workspace_db.get_workspace_artifact(workspace_id, artifact_id)
+    artifact = workspace_db.workspace_store.get_workspace_artifact(workspace_id, artifact_id)
     metadata = copy.deepcopy((artifact or {}).get("version_metadata") or {})
     client = metadata.setdefault("workspaceClient", {"schemaVersion": 1})
     data = client.setdefault("data", {})

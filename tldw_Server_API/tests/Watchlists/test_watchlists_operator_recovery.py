@@ -99,7 +99,7 @@ async def test_retry_run_audio_reuses_job_audio_config_without_rerunning_ingesti
         )
     )
     rerun_job = AsyncMock()
-    monkeypatch.setattr(watchlists, "run_watchlist_job", rerun_job)
+    monkeypatch.setattr("tldw_Server_API.app.core.Watchlists.pipeline.run_watchlist_job", rerun_job)
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Watchlists.audio_briefing_workflow.trigger_audio_briefing",
         trigger,
@@ -166,10 +166,14 @@ async def test_retry_run_audio_marks_output_audio_stale(monkeypatch):
         error_msg=None,
     )
     job = SimpleNamespace(id=7, output_prefs_json=json.dumps({"generate_audio": True}))
-    db = MagicMock()
+    db = MagicMock(user_id=945)
     db.get_run.return_value = run
     db.get_job.return_value = job
-    db.update_run.return_value = run
+    def update_run(run_id, *, stats_json, connection):
+        run.stats_json = stats_json
+        return run
+
+    db.update_run.side_effect = update_run
 
     output_row = SimpleNamespace(
         id=55,
@@ -191,7 +195,8 @@ async def test_retry_run_audio_marks_output_audio_stale(monkeypatch):
             }
         ),
     )
-    collections_db = MagicMock()
+    collections_db = MagicMock(user_id=945)
+    collections_db.get_output_artifact.return_value = output_row
     collections_db.list_output_artifacts.return_value = ([output_row], 1)
     collections_db.update_output_artifact_metadata.return_value = output_row
 

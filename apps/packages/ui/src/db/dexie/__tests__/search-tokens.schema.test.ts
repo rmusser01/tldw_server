@@ -1,4 +1,4 @@
-import Dexie from "dexie"
+import Dexie, { type Version } from "dexie"
 import { describe, expect, it, vi } from "vitest"
 import { createMemoryDexie } from "@/components/Option/Playground/__tests__/harness/memory-dexie"
 
@@ -16,7 +16,7 @@ import { tokenizeSearchText } from "../search-tokenizer"
 import { PageAssistDexieDB } from "../schema"
 
 type VersionRecord = {
-  stores?: Record<string, string>
+  stores?: Parameters<Version["stores"]>[0]
   upgrade?: unknown
 }
 
@@ -29,26 +29,18 @@ const constructCapturing = () => {
     versionNumber: number
   ) {
     versionCalls.push(versionNumber)
-    const instance = original.call(this, versionNumber) as Dexie.Version & {
-      stores(stores: Record<string, string>): unknown
-      upgrade(handler: unknown): unknown
-    }
+    const instance: Version = original.call(this, versionNumber)
     const record = (records[versionNumber] ??= {})
-    // The wrapper must stay in the chain so both stores() and upgrade() are
-    // captured when the constructor chains them.
-    const wrapper = {
-      stores(payload: Record<string, string>) {
-        record.stores = payload
-        instance.stores(payload)
-        return wrapper
-      },
-      upgrade(handler: unknown) {
-        record.upgrade = handler
-        instance.upgrade(handler as never)
-        return wrapper
-      }
-    }
-    return wrapper as unknown as Dexie.Version
+    const { stores, upgrade } = instance
+    vi.spyOn(instance, "stores").mockImplementation((payload) => {
+      record.stores = payload
+      return stores.call(instance, payload)
+    })
+    vi.spyOn(instance, "upgrade").mockImplementation((handler) => {
+      record.upgrade = handler
+      return upgrade.call(instance, handler)
+    })
+    return instance
   })
   try {
     new PageAssistDexieDB()
@@ -82,9 +74,16 @@ describe("schema version 17 (fresh install declaration)", () => {
 })
 
 describe("schema version 18 (fresh install declaration, WP-26/WP-27)", () => {
-  it("declares version 18 as the newest version", () => {
-    const { versionCalls } = constructCapturing()
-    expect(Math.max(...versionCalls)).toBe(18)
+  it("declares version 18 and additive newer versions", () => {
+    const { versionCalls, records } = constructCapturing()
+    expect(versionCalls).toContain(18)
+    expect(Math.max(...versionCalls)).toBe(20)
+    // Verify v20 Sync v2 tables include scopeKey for cross-account isolation
+    const version20 = records[20]
+    expect(version20?.stores?.syncConsentState).toContain("scopeKey")
+    expect(version20?.stores?.syncOutbox).toContain("scopeKey")
+    expect(version20?.stores?.syncConflicts).toContain("scopeKey")
+    expect(version20?.stores?.syncAttachmentManifests).toContain("scopeKey")
   })
 
   it("extends only messages and chatHistories with additive compound indexes and no upgrade rewrite", () => {

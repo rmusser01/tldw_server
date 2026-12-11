@@ -5,6 +5,7 @@ import i18n from "i18next"
 import { getMessageEditFeedback } from "@/utils/message-edit-feedback"
 
 import { captureChatDraftLoad } from "@/hooks/chat/chat-draft-transition"
+import { announceNativeBranch, countBranchMessages, nativeBranchTitle, openNativeChat } from "./fork-lineage"
 import { excludeLocalRagDiagnostics, getLocalRagDiagnosticUser } from "@/utils/local-rag-diagnostic"
 import type { UploadedFile } from "@/db/dexie/types"
 import { commitLocalFork, prepareLocalFork } from "@/db/dexie/branch"
@@ -762,28 +763,136 @@ export const createBranchMessage =
         return forkOperationResult(operation)
       claim = await claimForkOperation(operation)
       if (!claim) return forkOperationResult(operation)
-      const prepared = native
-        ? await prepareNativeFork(native, request, { validate_lease: current })
-        : await prepareLocalFork(request, { validate_lease: current })
-      if (!current()) throw new Error("stale_selection")
-      // Dispatch has begun: a later view change only suppresses application of the actual owner result.
-      const result = native
-        ? await commitNativeFork(
-            prepared as Awaited<ReturnType<typeof prepareNativeFork>>,
-            async (childId) => {
-              candidateChild = childId;
-              notifyServerMutation();
-              await recordForkCandidate(claim!, childId);
-            }
-          )
-        : await commitLocalFork(prepared as Awaited<ReturnType<typeof prepareLocalFork>>);
+      const atomicCapture = native ? request.atomic_native_capture : undefined
+      let branchTitle: string | null = null
+      let prepared:
+        | Awaited<ReturnType<typeof prepareNativeFork>>
+        | Awaited<ReturnType<typeof prepareLocalFork>>
+        | null = null
+      let result: ForkResultV1
+      if (native && atomicCapture) {
+        if (!current()) throw new Error("stale_selection")
+        const {
+          buildSignedNativeForkRequest,
+          executeAtomicNativeFork,
+          resolveAtomicNativeFork
+        } = await import("@/services/native-fork-client")
+        branchTitle = nativeBranchTitle(
+          options.chatTitle,
+          atomicCapture.input.selection.messages.length
+        )
+        const signedRequest = await buildSignedNativeForkRequest(
+          atomicCapture,
+          {
+            childTitle:
+              branchTitle || options.chatTitle || "Forked conversation",
+            operationId: request.operation_id
+          }
+        )
+        let atomicOutcome: Awaited<ReturnType<typeof executeAtomicNativeFork>>
+        try {
+          atomicOutcome = await executeAtomicNativeFork(signedRequest)
+        } catch (execError) {
+          const status =
+            typeof (execError as { status?: number })?.status === "number"
+              ? (execError as { status: number }).status
+              : undefined
+          // Recover ambiguous transport/5xx outcomes via /resolve before failing.
+          if (status !== undefined && status >= 400 && status < 500) {
+            throw execError
+          }
+          try {
+            atomicOutcome = await resolveAtomicNativeFork(signedRequest)
+          } catch {
+            throw execError
+          }
+        }
+        if (
+          atomicOutcome.state === "preparing" ||
+          atomicOutcome.state === "pending"
+        ) {
+          try {
+            atomicOutcome = await resolveAtomicNativeFork(signedRequest)
+          } catch {
+            // Preserve unknown in-progress state when resolve fails.
+          }
+        }
+        const resolvedChildId =
+          atomicOutcome.receipt?.child_id ??
+          atomicOutcome.child_conversation_id ??
+          null
+        if (atomicOutcome.state === "committed" && resolvedChildId) {
+          candidateChild = resolvedChildId
+          notifyServerMutation()
+          await recordForkCandidate(claim!, resolvedChildId)
+          result = {
+            state: "committed",
+            operation_id: binding.operation_id,
+            owner_key: binding.owner_key,
+            child_id: resolvedChildId,
+            message_map: atomicOutcome.receipt?.message_map ?? {}
+          }
+        } else if (atomicOutcome.state === "gone") {
+          result = {
+            ...binding,
+            state: "rejected",
+            code: "child_deleted"
+          }
+        } else if (
+          atomicOutcome.state === "preparing" ||
+          atomicOutcome.state === "pending"
+        ) {
+          result = {
+            ...binding,
+            state: "unknown",
+            code: "native_fork_in_progress",
+            ...(resolvedChildId ? { candidate_child_id: resolvedChildId } : {})
+          }
+        } else {
+          result = {
+            ...binding,
+            state: "rejected",
+            code: "native_fork_not_committed"
+          }
+        }
+      } else {
+        prepared = native
+          ? await prepareNativeFork(native, request, { validate_lease: current })
+          : await prepareLocalFork(request, { validate_lease: current })
+        if (!current()) throw new Error("stale_selection")
+        // CM-12: the branch is named after its parent chat and the message it starts from.
+        branchTitle = native
+          ? nativeBranchTitle(
+              options.chatTitle,
+              countBranchMessages(
+                (prepared as Awaited<ReturnType<typeof prepareNativeFork>>)
+                  .rows ?? []
+              )
+            )
+          : null
+        // Dispatch has begun: a later view change only suppresses application of the actual owner result.
+        result = native
+          ? await commitNativeFork(
+              prepared as Awaited<ReturnType<typeof prepareNativeFork>>,
+              async (childId) => {
+                candidateChild = childId;
+                notifyServerMutation();
+                await recordForkCandidate(claim!, childId);
+              },
+              { title: branchTitle }
+            )
+          : await commitLocalFork(
+              prepared as Awaited<ReturnType<typeof prepareLocalFork>>
+            )
+      }
       observed = result;
       if (
         native &&
         candidateChild &&
         result.operation_id === binding.operation_id &&
         result.owner_key === binding.owner_key &&
-        ((result.state === 'legacy_completed' && result.child_id === candidateChild) ||
+        ((result.state === 'committed' && result.child_id === candidateChild) ||
+          (result.state === 'legacy_completed' && result.child_id === candidateChild) ||
           (result.state === 'partial' && result.candidate_child_id === candidateChild))
       )
         notifyServerMutation();
@@ -793,10 +902,40 @@ export const createBranchMessage =
         return result;
       const controller = options.historySelection;
       if (!controller) return result;
+      if (native) {
+        const parent = { chatId: native.conversation_id, ownerKey: result.owner_key, scope: native.scope }
+        let opened = false
+        await openNativeChat(controller, { ...parent, chatId: result.child_id }, acceptDraft, options, (childId) => {
+          opened = true
+          options.onOpened?.(childId)
+        })
+        if (opened)
+          announceNativeBranch(options.notification, {
+            branchTitle,
+            parentTitle: options.chatTitle,
+            // Only from the branch it announced: elsewhere the notice no longer applies.
+            backToParent: () => {
+              const live = controller.getCurrent()
+              if (live.owner?.kind !== "native" || live.owner.conversation_id !== result.child_id) {
+                options.notification.info({
+                  message: i18n.t("playground:historySelection.backToParentStale", "That branch is no longer open"),
+                  description: i18n.t("playground:historySelection.backToParentStaleDetail",
+                    "Open the original chat from the chat list.")
+                })
+                return
+              }
+              void openNativeChat(controller, parent, captureChatDraftLoad("switch"), options).catch(() =>
+                options.notification.error({
+                  message: i18n.t("playground:historySelection.backToParentFailed", "Couldn't open the original chat"),
+                  description: i18n.t("playground:historySelection.backToParentFailedDetail",
+                    "Open it from the chat list instead.")
+                }))
+            }
+          })
+        return result
+      }
       await controller.loadConversation(
-        native
-          ? { serverChatId: result.child_id, scope: native.scope, isCurrent: acceptDraft.isCurrent }
-          : { historyId: result.child_id, isCurrent: acceptDraft.isCurrent },
+        { historyId: result.child_id, isCurrent: acceptDraft.isCurrent },
         undefined,
         (receipt) => {
           const live = controller.getCurrent()
@@ -804,37 +943,12 @@ export const createBranchMessage =
             live.status !== "ready" ||
             live.owner !== receipt.owner ||
             live.view !== receipt.view ||
-            receipt.owner.kind !== (native ? "native" : "local") ||
+            receipt.owner.kind !== "local" ||
             receipt.owner.conversation_id !== result.child_id ||
             receipt.view.conversation_id !== result.child_id ||
             receipt.view.owner_key !== result.owner_key
           )
             return
-          if (native) {
-            if (
-              receipt.owner.kind !== "native" ||
-              !receipt.owner.validate_lease()
-            )
-              return
-            const expected = native.scope ?? { type: "global" }
-            const actual = receipt.owner.scope ?? { type: "global" }
-            if (
-              actual.type !== expected.type ||
-              (actual.type === "workspace" &&
-                expected.type === "workspace" &&
-                actual.workspaceId !== expected.workspaceId)
-            )
-              return
-            if (!acceptDraft(receipt)) return
-            options.setHistoryId(null)
-            options.setContext?.([])
-            options.setSelectedSystemPrompt?.("")
-            options.setSystemPrompt?.("")
-            options.setServerChatMetaLoaded?.(false)
-            options.setServerChatId?.(result.child_id)
-            options.onOpened?.(result.child_id)
-            return
-          }
           const local = prepared as Awaited<ReturnType<typeof prepareLocalFork>>
           if (!acceptDraft(receipt)) return
           options.setHistory(formatToChatHistory(local.messages))

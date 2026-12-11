@@ -31,6 +31,7 @@ DeckVisibility = Literal["private", "team", "org", "public"]
 DeckShareRole = Literal["owner", "editor", "viewer"]
 FlashcardTemplateModelType = Literal["basic", "basic_reverse", "cloze"]
 FlashcardTemplateFieldTarget = Literal["front_template", "back_template", "notes_template", "extra_template"]
+FlashcardStateAction = Literal["suspend", "unsuspend", "bury", "unbury"]
 
 
 def _default_offset_pagination_aliases(response):
@@ -104,6 +105,49 @@ class FsrsSchedulerSettings(BaseModel):
     target_retention: float = Field(0.9, gt=0, lt=1)
     maximum_interval_days: int = Field(36500, ge=1)
     enable_fuzz: bool = False
+    leech_threshold: int = Field(8, ge=1)
+
+
+class FlashcardFsrsState(BaseModel):
+    stability: float
+    difficulty: float
+    retrievability: float
+    last_reviewed_at: Optional[str] = None
+    fsrs_version: Optional[str] = None
+
+
+def _extract_fsrs_state(data: Any) -> Any:
+    """Populate fsrs_state & scalar FSRS fields from scheduler_state_json when present."""
+    if not isinstance(data, dict):
+        return data
+    raw = data.get("scheduler_state_json")
+    parsed: dict[str, Any] | None = None
+    if isinstance(raw, dict):
+        parsed = raw
+    elif isinstance(raw, str) and raw.strip():
+        try:
+            loaded = json.loads(raw)
+            if isinstance(loaded, dict):
+                parsed = loaded
+        except Exception:
+            parsed = None
+    if parsed and all(
+        isinstance(parsed.get(k), (int, float))
+        for k in ("stability", "difficulty", "retrievability")
+    ):
+        raw_fsrs_version = parsed.get("fsrs_version")
+        fsrs_payload = {
+            "stability": float(parsed["stability"]),
+            "difficulty": float(parsed["difficulty"]),
+            "retrievability": float(parsed["retrievability"]),
+            "last_reviewed_at": parsed.get("last_reviewed_at"),
+            "fsrs_version": str(raw_fsrs_version) if raw_fsrs_version is not None else None,
+        }
+        data.setdefault("fsrs_state", fsrs_payload)
+        data.setdefault("stability", fsrs_payload["stability"])
+        data.setdefault("difficulty", fsrs_payload["difficulty"])
+        data.setdefault("retrievability", fsrs_payload["retrievability"])
+    return data
 
 
 class DeckSchedulerSettingsEnvelope(BaseModel):
@@ -370,6 +414,10 @@ class Flashcard(BaseModel):
     reverse: bool
     scheduler_type: Optional[DeckSchedulerType] = None
     next_intervals: Optional[FlashcardReviewIntervalPreviews] = None
+    fsrs_state: Optional[FlashcardFsrsState] = None
+    stability: Optional[float] = None
+    difficulty: Optional[float] = None
+    retrievability: Optional[float] = None
 
     @field_validator("created_at", "last_modified", "due_at", "last_reviewed_at", mode="before")
     @classmethod
@@ -381,6 +429,7 @@ class Flashcard(BaseModel):
     def _populate_tags(cls, data):
         if not isinstance(data, dict):
             return data
+        data = _extract_fsrs_state(data)
         if data.get("tags") is not None:
             return data
         tags_json = data.get("tags_json")
@@ -410,6 +459,18 @@ class FlashcardListResponse(BaseModel):
     def _default_pagination_aliases(self):
         return _default_offset_pagination_aliases(self)
 
+
+class StudyPackChapterSet(BaseModel):
+    id: str
+    title: str
+    source_id: str
+    source_title: str
+    card_count: int
+
+
+class StudyPackDeckCardsResponse(FlashcardListResponse):
+    chapters: list[StudyPackChapterSet]
+    all_cards_count: int
 
 class FlashcardBulkCreateResponse(BaseModel):
     items: list[Flashcard]
@@ -448,12 +509,40 @@ class FlashcardReviewResponse(BaseModel):
     suspended_reason: Optional[Literal["manual", "leech"]] = None
     next_intervals: FlashcardReviewIntervalPreviews
     review_session_id: int | None = None
+    fsrs_state: Optional[FlashcardFsrsState] = None
+    stability: Optional[float] = None
+    difficulty: Optional[float] = None
+    retrievability: Optional[float] = None
+
+    @model_validator(mode="before")
+    def _populate_fsrs_state(cls, data: Any) -> Any:
+        return _extract_fsrs_state(data)
 
     @field_validator("due_at", "last_reviewed_at", "last_modified", mode="before")
     @classmethod
     def _serialize_timestamps(cls, value: Any) -> Any:
         """Keep database datetimes compatible with the public string contract."""
         return value.isoformat() if isinstance(value, datetime) else value
+
+
+class FlashcardUndoReviewResponse(Flashcard):
+    """Restored flashcard returned after atomically undoing its last review (ADR-144)."""
+
+    undone_review_id: int
+    review_session_id: Optional[int] = None
+
+
+class FlashcardStateActionRequest(BaseModel):
+    """Manual queue-state action (suspend, unsuspend, bury, unbury)."""
+
+    action: FlashcardStateAction
+    expected_version: Optional[int] = Field(None, ge=1)
+
+
+class FlashcardRestoreRequest(BaseModel):
+    """Optional optimistic-locking version check when restoring a trashed card."""
+
+    expected_version: Optional[int] = Field(None, ge=1)
 
 
 class FlashcardReviewSessionSummary(BaseModel):
@@ -514,6 +603,8 @@ class FlashcardDeckProgress(BaseModel):
     learning: int
     due: int
     mature: int
+    suspended: int = 0
+    leeches: int = 0
 
 
 class FlashcardAnalyticsSummaryResponse(BaseModel):

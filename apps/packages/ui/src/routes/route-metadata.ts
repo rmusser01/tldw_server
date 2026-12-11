@@ -331,7 +331,7 @@ export const ROUTE_METADATA = [
     availability: ["web", "extension_options", "extension_sidepanel"],
     nav: "secondary",
     requiresBackend: true,
-    rationale: "Companion route shared by WebUI and sidepanel."
+    rationale: "Companion Memory & Goals spoke (goals, reflections, knowledge cards, and explicit activity)."
   }),
   defineRoute({
     path: "/agents",
@@ -362,13 +362,14 @@ export const ROUTE_METADATA = [
   }),
   defineRoute({
     path: "/chat-workspace",
+    canonicalPath: "/chat",
     label: "Chat Workspace",
     group: "workspace",
-    surface: "advanced_self_hosted",
+    surface: "redirect",
     availability: webAndExtension,
-    nav: "secondary",
+    nav: "hidden",
     requiresBackend: true,
-    rationale: "Workspace-focused chat route with runtime and approvals."
+    rationale: "Consolidated into unified /chat workspace-bound workbench (ADR-151 / Horizon 3)."
   }),
   defineRoute({
     path: "/knowledge",
@@ -551,12 +552,12 @@ export const ROUTE_METADATA = [
   }),
   defineRoute({
     path: "/media-multi",
-    label: "Media Multi Select",
+    label: "Compare & Batch Review",
     group: "media_library",
     surface: "advanced_self_hosted",
     availability: webAndExtension,
     requiresBackend: true,
-    rationale: "Bulk media selection and review route."
+    rationale: "Compatibility redirect to /media?view=compare for multi-item comparison and batch review."
   }),
   defineRoute({
     path: "/review",
@@ -582,17 +583,17 @@ export const ROUTE_METADATA = [
     group: "media_library",
     surface: "advanced_self_hosted",
     requiresBackend: true,
-    rationale: "Item workspace route for library objects."
+    rationale: "Compatibility redirect folded into Reading List (/reading)."
   }),
   defineRoute({
     path: "/collections",
-    label: "Collections",
+    label: "Reading List",
     group: "media_library",
     surface: "default_self_hosted",
     availability: webAndExtension,
     nav: "secondary",
     requiresBackend: true,
-    rationale: "Collection organization route."
+    rationale: "Reading list, highlights, templates, and digest workspace."
   }),
   defineRoute({
     path: "/reading",
@@ -722,6 +723,25 @@ export const ROUTE_METADATA = [
     nav: "secondary",
     requiresBackend: false,
     rationale: "Model provider configuration route in the settings area."
+  }),
+  defineRoute({
+    path: "/settings/provider-keys",
+    label: "Provider Keys",
+    group: "settings",
+    surface: "advanced_self_hosted",
+    smoke: "manual",
+    requiresBackend: true,
+    rationale: "Managing user provider keys requires server-side key encryption."
+  }),
+  defineRoute({
+    path: "/settings/sessions",
+    label: "Active Sessions",
+    group: "account",
+    surface: "advanced_self_hosted",
+    smoke: "manual",
+    requiresAuth: true,
+    requiresBackend: true,
+    rationale: "Session listing and revocation require a signed-in account with server sessions."
   }),
   defineRoute({
     path: "/settings/health",
@@ -1092,8 +1112,8 @@ export const ROUTE_METADATA = [
   }),
   defineRoute({
     path: "/content-review",
-    label: "Content Review",
-    group: "safety",
+    label: "Ingest Drafts",
+    group: "media_library",
     surface: "advanced_self_hosted",
     smoke: "manual",
     requiresBackend: true,
@@ -1155,6 +1175,24 @@ export const ROUTE_METADATA = [
     smoke: "manual",
     requiresBackend: true,
     rationale: "Visual novel asset route discovered outside the original smoke inventory."
+  }),
+  defineRoute({
+    path: "/vn-scripts",
+    label: "Visual Novel Scripts",
+    group: "specialized",
+    surface: "labs_beta",
+    smoke: "manual",
+    requiresBackend: true,
+    rationale: "The script workbench loads the Visual Novel script catalog and saved versions."
+  }),
+  defineRoute({
+    path: "/vn-play/sessions/:sessionId/generations",
+    label: "Visual Novel Generation History",
+    group: "specialized",
+    surface: "labs_beta",
+    smoke: "manual",
+    requiresBackend: true,
+    rationale: "The history inspector needs a saved Visual Novel session owned by the viewer."
   }),
   defineRoute({
     path: "/vn-play",
@@ -1239,6 +1277,14 @@ export const ROUTE_METADATA = [
     availability: sidepanel,
     smoke: "exclude",
     rationale: "Sidepanel QA route for error boundary testing."
+  }),
+  defineRoute({
+    path: "/__debug__/authz.spec",
+    label: "Authorization Test Redirect",
+    group: "start",
+    surface: "internal_qa_debug",
+    smoke: "exclude",
+    rationale: "This browser test fixture redirects to the home page."
   }),
   defineRoute({
     path: "/__debug__/sidepanel-chat",
@@ -1450,12 +1496,16 @@ export const ROUTE_METADATA = [
   }),
   defineRoute({
     path: "/settings/prompt-studio",
+    canonicalPath: "/prompts",
     label: "Prompt Studio Settings",
     group: "settings",
-    surface: "default_self_hosted",
+    surface: "legacy_alias",
+    redirectsTo: "/prompts?tab=studio&settings=1",
+    commandPalette: "alias_only",
+    nav: "hidden",
     requiresH1: false,
-    h1ExceptionReason: "Pre-governance page pending heading audit.",
-    rationale: "Prompt studio settings route."
+    h1ExceptionReason: "Legacy alias redirecting to in-context Studio Settings drawer (ADR-147).",
+    rationale: "Retired standalone prompt studio settings route redirecting to /prompts?tab=studio&settings=1."
   }),
   defineRoute({
     path: "/settings/mcp-hub",
@@ -1506,12 +1556,14 @@ export const ROUTE_METADATA = [
   }),
   defineRoute({
     path: "/chat/agent",
+    canonicalPath: "/chat",
     label: "Agent Chat",
     group: "chat",
-    surface: "advanced_self_hosted",
+    surface: "redirect",
+    nav: "hidden",
     requiresH1: false,
-    h1ExceptionReason: "Pre-governance page pending heading audit.",
-    rationale: "Agent-driven chat surface route."
+    h1ExceptionReason: "Redirect route consolidated into /chat?mode=agent (ADR-151 / Horizon 3).",
+    rationale: "Consolidated WebUI agent chat route redirecting to /chat?mode=agent."
   }),
   defineRoute({
     path: "/moderation",
@@ -1590,8 +1642,7 @@ export const ROUTE_METADATA = [
     label: "Magic Link",
     group: "account",
     surface: "default_self_hosted",
-    requiresH1: false,
-    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    requiresH1: true,
     rationale: "Magic-link sign-in landing route."
   }),
   defineRoute({
@@ -1599,8 +1650,7 @@ export const ROUTE_METADATA = [
     label: "Reset Password",
     group: "account",
     surface: "default_self_hosted",
-    requiresH1: false,
-    h1ExceptionReason: "Pre-governance page pending heading audit.",
+    requiresH1: true,
     rationale: "Password reset flow route."
   }),
   defineRoute({
@@ -1638,6 +1688,15 @@ export const ROUTE_METADATA = [
     requiresH1: false,
     h1ExceptionReason: "Pre-governance page pending heading audit.",
     rationale: "Source creation route."
+  }),
+  defineRoute({
+    path: "/media-collections/:collectionId",
+    label: "Media Collection",
+    group: "media_library",
+    surface: "default_self_hosted",
+    smoke: "manual",
+    requiresBackend: true,
+    rationale: "The collection view needs a saved collection accessible to the viewer."
   }),
   defineRoute({
     path: "/sources/:sourceId",

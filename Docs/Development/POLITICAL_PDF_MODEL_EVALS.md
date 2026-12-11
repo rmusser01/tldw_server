@@ -2,7 +2,7 @@
 
 Use `Helper_Scripts/Evals/run_political_pdf_eval.py` to compare models against the same PDF, frozen questions and saved retrieval evidence. It calls the existing Media, RAG, Chat and Workspace Jobs APIs; the report is generated offline. It reuses ingestion and never marks an output as human-approved.
 
-Tracked by TASK-15505.11 and TASK-15505.18. Strict verification follows [ADR-096](../ADR/096-research-citation-bound-claims-verification.md) and the [strict Claims design](../Design/POLITICAL_PDF_STRICT_CLAIMS_2026_11_16.md). See the [design](../Design/POLITICAL_PDF_MODEL_EVALS_2026_11_15.md) for scope and architecture.
+Tracked by TASK-15505.11 and TASK-15505.18. Strict verification follows [ADR-152](../ADR/152-research-citation-bound-claims-verification.md) and the [strict Claims design](../Design/POLITICAL_PDF_STRICT_CLAIMS_2026_11_16.md). See the [design](../Design/POLITICAL_PDF_MODEL_EVALS_2026_11_15.md) for scope and architecture.
 
 ## Prepare a local configuration
 
@@ -227,7 +227,7 @@ CLI QA uses the production extraction prompt; the UI uses its chat pipeline. Pas
 
 ## Calibrate Claims against human labels
 
-Use the same fixed claims and cited passages for each verifier candidate. The existing API resolves citations against the enrolled source. The offline calibration command prepares reviewer sheets and compares returned labels with saved Claims receipts. [ADR-015](../ADR/015-evaluations-existing-evaluator-integration.md) · [Proposed ADR-096](../ADR/096-research-citation-bound-claims-verification.md)
+Use the same fixed claims and cited passages for each verifier candidate. The existing API resolves citations against the enrolled source. The offline calibration command prepares reviewer sheets and compares returned labels with saved Claims receipts. [ADR-015](../ADR/015-evaluations-existing-evaluator-integration.md) · [Proposed ADR-152](../ADR/152-research-citation-bound-claims-verification.md)
 
 1. Put each PDF in one split. Use `tuning` for seen cases and keep separate documents in `held_out` for a check after tuning is finished. Build one sample fixture per PDF with `schema_version: 1`, `source_sha256`, and a `cases` array. Each case has `id`, `text` with exactly one cited claim, and `evidence` with each cited `id` and exact `quote`. Optional fields on each passage are paired canonical `start_char` and `end_char`, a physical `page`, and the exact `attribution_context` recorded for the passage. Use an exact unique quote when you omit offsets. A nonempty attribution context on a verifier receipt must match the frozen text to be scored.
 2. Create a corpus JSON file with `schema_version: 1` and a `documents` array. Each document specifies `id`, `title`, `split`, `source_pdf` and `fixture`. Resolve relative paths from the corpus file. Prepare the sheets once to freeze the inputs.

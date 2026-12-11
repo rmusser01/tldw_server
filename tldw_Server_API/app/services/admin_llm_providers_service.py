@@ -64,6 +64,8 @@ from tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets import 
     loads_envelope,
 )
 
+_OVERRIDE_STORAGE_UNAVAILABLE = "Provider credential storage is temporarily unavailable"
+
 
 async def _refresh_overrides_or_503(*, force: bool = False) -> None:
     """Refresh admin-visible overrides or surface a sanitized availability error."""
@@ -79,7 +81,7 @@ async def _refresh_overrides_or_503(*, force: bool = False) -> None:
     if refresh_failed:
         raise HTTPException(
             status_code=503,
-            detail="Provider credential storage is temporarily unavailable",
+            detail=_OVERRIDE_STORAGE_UNAVAILABLE,
         ) from None
 
 
@@ -126,6 +128,7 @@ def build_override_response(override: Any) -> LLMProviderOverrideResponse:
         provider=override.provider,
         is_enabled=override.is_enabled,
         allowed_models=override.allowed_models,
+        denied_models=override.denied_models,
         config=override.config or None,
         credential_fields=override.credential_fields or None,
         has_api_key=bool(override.api_key or override.api_key_hint),
@@ -180,7 +183,13 @@ async def list_overrides(
         else None
     )
     await _refresh_overrides_or_503()
-    overrides = get_llm_provider_overrides_snapshot()
+    try:
+        overrides = get_llm_provider_overrides_snapshot()
+    except ByokResolutionError:
+        # Concurrent invalidation can make a refreshed snapshot unavailable.
+        overrides = None
+    if overrides is None:
+        raise HTTPException(status_code=503, detail=_OVERRIDE_STORAGE_UNAVAILABLE)
 
     items: list[LLMProviderOverrideResponse] = []
     for name in sorted(overrides.keys()):
@@ -209,6 +218,7 @@ async def upsert_override(
     if (
         payload.is_enabled is None
         and payload.allowed_models is None
+        and payload.denied_models is None
         and payload.config is None
         and payload.api_key is None
         and payload.credential_fields is None
@@ -268,6 +278,10 @@ async def upsert_override(
             patch_fields["allowed_models"] = (
                 json.dumps(normalized_models) if normalized_models else None
             )
+
+        if payload.denied_models is not None:
+            denied = normalize_allowed_models(payload.denied_models)
+            patch_fields["denied_models"] = json.dumps(denied) if denied else None
 
         if payload.config is not None:
             if not isinstance(payload.config, dict):

@@ -74,6 +74,14 @@ class TestRetrievalConfig:
         assert cfg.tags_filter == ["tag-a"]
 
 
+_SCOPED_MODEL_CONFIG = {
+    "huggingface:sentence-transformers/all-MiniLM-L6-v2": {
+        "provider": "huggingface",
+        "model_name_or_path": "sentence-transformers/all-MiniLM-L6-v2",
+    }
+}
+
+
 @pytest.mark.unit
 class TestMediaDBRetriever:
     @pytest.mark.parametrize("query", [
@@ -543,12 +551,13 @@ class TestMediaDBRetriever:
         def fake_factory(_settings_dict: dict, _user_id: str):
             return fake_vector_store
 
-        def fake_create_embeddings_batch(texts, user_app_config, model_id_override=None):
+        async def fake_create_embeddings_batch(texts, provider, model_id=None, *args, **kwargs):
+            # The embeddings runtime, which the Media DB vector search calls with the scoped model.
             create_calls.append(
                 {
                     "texts": list(texts),
-                    "user_app_config": user_app_config,
-                    "model_id_override": model_id_override,
+                    "provider": provider,
+                    "model_id_override": model_id,
                 }
             )
             return [[0.12, 0.34, 0.56]]
@@ -564,11 +573,12 @@ class TestMediaDBRetriever:
         )
         monkeypatch.setattr(
             "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.get_embedding_config",
-            lambda: {"embedding_config": {"default_model_id": None, "models": {}}},
+            # The scoped model must be a configured one, or the search embeds nothing.
+            lambda: {"embedding_config": {"default_model_id": None, "models": _SCOPED_MODEL_CONFIG}},
             raising=True,
         )
         monkeypatch.setattr(
-            "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.create_embeddings_batch",
+            "tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_batch_async",
             fake_create_embeddings_batch,
             raising=True,
         )
@@ -661,12 +671,13 @@ class TestMediaDBRetriever:
         def fake_factory(_settings_dict: dict, _user_id: str):
             return fake_vector_store
 
-        def fake_create_embeddings_batch(texts, user_app_config, model_id_override=None):
+        async def fake_create_embeddings_batch(texts, provider, model_id=None, *args, **kwargs):
+            # The embeddings runtime, which the Media DB vector search calls with the scoped model.
             create_calls.append(
                 {
                     "texts": list(texts),
-                    "user_app_config": user_app_config,
-                    "model_id_override": model_id_override,
+                    "provider": provider,
+                    "model_id_override": model_id,
                 }
             )
             return [[0.45, 0.67, 0.89]]
@@ -682,11 +693,12 @@ class TestMediaDBRetriever:
         )
         monkeypatch.setattr(
             "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.get_embedding_config",
-            lambda: {"embedding_config": {"default_model_id": None, "models": {}}},
+            # The scoped model must be a configured one, or the search embeds nothing.
+            lambda: {"embedding_config": {"default_model_id": None, "models": _SCOPED_MODEL_CONFIG}},
             raising=True,
         )
         monkeypatch.setattr(
-            "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.create_embeddings_batch",
+            "tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_batch_async",
             fake_create_embeddings_batch,
             raising=True,
         )
@@ -1690,3 +1702,33 @@ class TestCrossSourceFusion:
         assert sum(1 for d in docs if d.id.startswith("n")) >= 4
         scores = [d.score for d in docs]
         assert scores == sorted(scores, reverse=True)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_evaluation_corpus_retrieval_uses_the_effective_top_k_and_alpha() -> None:
+    """The corpus index gets the run's mutated knobs (state), not the request's (rcfg)."""
+    from tldw_Server_API.app.core.RAG.rag_service.pipeline.retrieval import run_retrieval
+    from tldw_Server_API.app.core.RAG.rag_service.pipeline.run_config import RagRunConfig
+    from tldw_Server_API.app.core.RAG.rag_service.pipeline.run_state import PipelineState
+
+    class Recorder:
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+
+        async def aretrieve(self, **kwargs):
+            self.calls.append(kwargs)
+            return []
+
+    recorder = Recorder()
+    rcfg = RagRunConfig.from_kwargs(query="q", top_k=10, hybrid_alpha=0.7, evaluation_corpus_index=recorder)
+    state = PipelineState(rcfg)
+    state.top_k = 3
+    state.hybrid_alpha = 0.2
+    state.retrieval_query = "q"
+    state.result = SimpleNamespace(documents=None)
+
+    await run_retrieval(rcfg, state)
+
+    assert recorder.calls == [{"owner": None, "query": "q", "mode": "hybrid", "limit": 3, "alpha": 0.2}]
+    assert state.base_retrieval_executed is True

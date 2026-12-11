@@ -15,9 +15,9 @@ const loadConfig = async (mode: string, internalOrigin: string) => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe('quickstart public health routing', () => {
-  it('preserves the bounded128MiB upload budget plus multipart framing', async () => {
+  it('preserves the bounded 128 MiB upload budget plus multipart framing', async () => {
     const config = await loadConfig('quickstart', 'http://app:8000');
-    expect(config.experimental.proxyClientMaxBodySize).toBe('129mb');
+    expect(config.experimental.proxyClientMaxBodySize).toBe(129 * 1024 * 1024);
   });
   it.each(['http://app:8000', 'http://app:8000/'])(
     'forwards readiness to the public backend endpoint for %s',
@@ -39,11 +39,17 @@ describe('quickstart public health routing', () => {
     }
   );
 
+  it('allows the complete Buddy multipart body through the quickstart proxy', async () => {
+    const config = await loadConfig('quickstart', 'http://app:8000');
+    expect(config.experimental.proxyClientMaxBodySize).toBeGreaterThanOrEqual(69 * 1024 * 1024);
+  });
+
   it.each(['', 'http://app:8000'])(
     'does not proxy advanced mode (internal origin: %s)',
     async (origin) => {
       const config = await loadConfig('advanced', origin);
       expect(await config.rewrites()).toEqual([]);
+      expect(config.experimental.proxyClientMaxBodySize).toBeUndefined();
     }
   );
 

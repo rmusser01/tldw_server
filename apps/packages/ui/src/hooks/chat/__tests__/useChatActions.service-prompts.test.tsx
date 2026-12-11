@@ -356,9 +356,9 @@ const createHookOptions = ({
   abortController: null,
   setAbortController: vi.fn(),
   messages: [],
-  setMessages: vi.fn(() => events.push("setMessages")),
+  setMessages: vi.fn<Parameters<typeof useRawChatActions>[0]["setMessages"]>(() => { events.push("setMessages"); }),
   history: [],
-  setHistory: vi.fn(() => events.push("setHistory")),
+  setHistory: vi.fn<Parameters<typeof useRawChatActions>[0]["setHistory"]>(() => { events.push("setHistory"); }),
   historyId,
   setHistoryId: vi.fn((id: string | null) => useStoreMessageOption.getState().setHistoryId(id)),
   temporaryChat: false,
@@ -613,7 +613,7 @@ describe("useChatActions Compare service prompt snapshot", () => {
       const view = mount();
       const original = { ...createDefaultActorSettings(), isEnabled: true, notes: "SAVED FRESH COMPARE SCENE" };
       const source = captureCurrentActorSceneTarget(view.controller)!;
-      expect(await service.saveActorSettingsForChat({ target: source, expectedRecord: null, settings: original })).toBe(true);
+      expect(await service.saveActorSettingsForChat({ historyId: null, serverChatId: null, target: source, expectedRecord: null, settings: original })).toBe(true);
       normalChatModeMock.mockResolvedValue({ status: "submitted" });
       let result: unknown;
       await act(async () => { result = await view.result.current.onSubmit({ message: "Compare with the saved fresh scene", image: "" }); });
@@ -786,6 +786,7 @@ describe("useChatActions Compare service prompt snapshot", () => {
       const view = mount();
       const load = view.loadConversation.getMockImplementation()!;
       view.loadConversation.mockImplementationOnce((target, bookmark, accepted) => load(target, bookmark, receipt => {
+        if (receipt.owner.kind !== "local") throw new Error("Expected a local Compare history");
         const saved = saveMessageMock.mock.calls[0][0];
         const node = { id: saved.id, revision: "retained-question-revision", parent_id: null, role: "user", settled: true };
         const capture = { status: "captured" as const, purpose: "send" as const, view: receipt.view,
@@ -1769,6 +1770,40 @@ describe("useChatActions Compare service prompt snapshot", () => {
     },
   );
 
+  it.each(["gpt-4o", "openrouter:anthropic/claude-3.5-sonnet"])(
+    "keeps the selected comparison thread and attachments when replying to %s",
+    async (modelId) => {
+      const image = "data:image/png;base64,AA==";
+      const clusterId = "cluster-1";
+      const shared = {
+        id: "question", name: "You", isBot: false, clusterId,
+        messageType: "compare:user", message: "Shared prompt", images: [image], sources: [],
+      };
+      const selected = {
+        id: "selected", name: "Assistant", isBot: true, clusterId,
+        messageType: "compare:reply", modelId, message: "Selected answer", sources: [],
+      };
+      const sibling = { ...selected, id: "sibling", modelId: "another-model", message: "Sibling answer" };
+      const uploadedFiles = [{ id: "upload-1", filename: "notes.txt", content: "Notes" }];
+      const options = { ...createHookOptions({ webSearch: false }), messages: [shared, selected, sibling], uploadedFiles };
+      const { result } = renderHook(() => useChatActions(options as unknown as Parameters<typeof useChatActions>[0]));
+
+      await act(async () => {
+        await result.current.sendPerModelReply({ clusterId, modelId, message: "Follow up" });
+      });
+
+      expect(normalChatModeMock).toHaveBeenCalledTimes(1);
+      expect(normalChatModeMock.mock.calls[0][6]).toMatchObject({
+        selectedModel: modelId, modelIdOverride: modelId, clusterId,
+        userParentMessageId: selected.id, uploadedFiles,
+        historyForModel: [
+          { role: "user", content: shared.message, image },
+          { role: "assistant", content: selected.message },
+        ],
+      });
+    },
+  );
+
   it("treats Stop during per-model prompt preflight as cancellation without an error notification", async () => {
     loadServicePromptSnapshotMock.mockImplementationOnce(
       async (_ids: unknown, { signal }: { signal: AbortSignal }) => {
@@ -2228,6 +2263,7 @@ describe("useChatActions owned continuation prompt publication", () => {
       name: "Assistant",
       isBot: true,
       message: "Existing answer.",
+      sources: [],
     },
   ];
   const originalHistory: ChatHistory = [
@@ -2251,6 +2287,7 @@ describe("useChatActions owned continuation prompt publication", () => {
       name: "Assistant",
       isBot: true,
       message: "Replacement source answer.",
+      sources: [],
     },
   ];
   const replacementHistory: ChatHistory = [

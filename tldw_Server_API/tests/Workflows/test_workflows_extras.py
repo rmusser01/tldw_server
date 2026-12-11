@@ -466,7 +466,7 @@ def test_ws_service_principal_owns_no_run(client_with_wf, monkeypatch):
     async def service_principal(websocket, **_kwargs):
         return AuthPrincipal(kind="service", subject="service:engine")
 
-    monkeypatch.setattr(wf_mod, "resolve_ws_principal", service_principal)
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.websocket_principal.resolve_ws_principal", service_principal)
     with pytest.raises(WebSocketDisconnect) as rejection:
         with client_with_wf.websocket_connect("/api/v1/workflows/ws?run_id=service-run"):
             pytest.fail("A service principal was treated as the run owner")
@@ -594,7 +594,7 @@ async def test_ws_peer_disconnect_finishes_without_asgi_exception(client_with_wf
         definition_version=1,
         definition_snapshot={"name": "peer-disconnect", "version": 1, "steps": []},
     )
-    monkeypatch.setattr(wf_mod, "resolve_ws_principal", _owner_principal)
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.websocket_principal.resolve_ws_principal", _owner_principal)
 
     async def receive():
         return {"type": "websocket.connect"}
@@ -631,7 +631,8 @@ async def test_ws_peer_disconnect_finishes_without_asgi_exception(client_with_wf
 
 
 @pytest.mark.asyncio
-async def test_ws_history_burst_allows_other_loop_work(client_with_wf, monkeypatch):
+@pytest.mark.parametrize("clock_resolution", [0.0001, 0.015625])
+async def test_ws_history_burst_allows_other_loop_work(client_with_wf, monkeypatch, clock_resolution):
     """A writable transport must not let a whole history page monopolize the loop."""
     db = app.dependency_overrides[wf_mod._get_db]()
     run_id = uuid4().hex
@@ -646,8 +647,20 @@ async def test_ws_history_burst_allows_other_loop_work(client_with_wf, monkeypat
     )
     for index in range(500):
         db.append_event("default", run_id, "history", {"index": index})
-    monkeypatch.setattr(wf_mod, "resolve_ws_principal", _owner_principal)
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.websocket_principal.resolve_ws_principal", _owner_principal)
     event_sequences, probe_counts = [], []
+    loop = asyncio.get_running_loop()
+    clock = types.SimpleNamespace(now=0.0)
+    budget = wf_mod._workflow_history_budget()
+    # Control only the work clock; keep real event-loop scheduling and the shared budget.
+    monkeypatch.setattr(
+        budget,
+        "_loop",
+        types.SimpleNamespace(
+            time=lambda: int(clock.now / clock_resolution) * clock_resolution,
+            call_later=loop.call_later,
+        ),
+    )
 
     async def receive():
         return {"type": "websocket.connect"}
@@ -658,6 +671,7 @@ async def test_ws_history_burst_allows_other_loop_work(client_with_wf, monkeypat
             frame = json.loads(message["text"])
             if "event_seq" in frame:
                 event_sequences.append(frame["event_seq"])
+                clock.now += 0.0004
                 if len(event_sequences) == 1:
                     asyncio.get_running_loop().call_soon(lambda: probe_counts.append(len(event_sequences)))
                 if len(event_sequences) == 500:

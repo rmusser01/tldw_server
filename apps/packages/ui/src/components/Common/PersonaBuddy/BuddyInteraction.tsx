@@ -289,7 +289,7 @@ export const BuddyInteraction = ({
           seenResults.current = new Set([...seenResults.current].slice(-250))
       } catch (e) {
         const message =
-          e instanceof Error ? e.message : "Buddy interaction unavailable"
+          e instanceof Error ? e.message : "Avatar interaction unavailable"
         schedule?.settle(buddyFailureSignature(message))
         if (active) {
           setLoadError(message)
@@ -445,6 +445,10 @@ export const BuddyInteraction = ({
       if (mounted.current) setSending(false)
     }
   }
+  const mainChatThinking = useStoreMessageOption((state) =>
+    Boolean(state.streaming || state.isProcessing)
+  )
+  const isListening = Boolean(dictation.isServerDictating)
   const pending = turns.filter(
     (turn) => turn.status === "queued" || turn.status === "running"
   )
@@ -454,15 +458,25 @@ export const BuddyInteraction = ({
         ? "error"
         : isSpeaking
           ? "speaking"
-          : pending.length
-            ? "thinking"
-            : "idle"
+          : isListening
+            ? "listening"
+            : pending.length || mainChatThinking
+              ? "thinking"
+              : "idle"
     )
-  }, [error, loadError, isSpeaking, pending.length, onVisualStateChange])
+  }, [
+    error,
+    loadError,
+    isSpeaking,
+    isListening,
+    pending.length,
+    mainChatThinking,
+    onVisualStateChange
+  ])
   return (
     <section
       className="space-y-3 text-sm text-text"
-      aria-label={label("interaction", "Buddy conversation")}
+      aria-label={label("interaction", "Avatar conversation")}
     >
       {error ? (
         <p role="alert" className="text-danger">

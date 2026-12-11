@@ -1,17 +1,19 @@
 /* @vitest-environment jsdom */
 import type { ReactNode } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, cleanup, within } from '@testing-library/react';
+import { render, screen, waitFor, cleanup, within, act, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import UsersPage from '../page';
 import { api } from '@/lib/api-client';
 import { formatAxeViolations, getCriticalAndSeriousAxeViolations } from '@/test-utils/axe';
 import { getScopedItem } from '@/lib/scoped-storage';
 
+const orgScope = vi.hoisted(() => ({ selectedOrg: null as { id: number; name: string } | null, loading: false }));
 const confirmMock = vi.hoisted(() => vi.fn());
 const privilegedActionMock = vi.hoisted(() => vi.fn());
 const toastSuccessMock = vi.hoisted(() => vi.fn());
 const toastErrorMock = vi.hoisted(() => vi.fn());
+const toastInfoMock = vi.hoisted(() => vi.fn());
 
 const permissionUser = vi.hoisted(() => ({
   id: 1,
@@ -65,6 +67,7 @@ vi.mock('@/components/ui/toast', () => ({
   useToast: () => ({
     success: toastSuccessMock,
     error: toastErrorMock,
+    info: toastInfoMock,
   }),
 }));
 
@@ -79,34 +82,23 @@ vi.mock('next/navigation', () => ({
 }));
 
 vi.mock('@/components/OrgContextSwitcher', () => ({
-  useOrgContext: () => ({ selectedOrg: null }),
+  useOrgContext: () => orgScope,
   OrgContextSwitcher: () => <div data-testid="org-switcher" />,
 }));
 
 vi.mock('@/lib/use-url-state', async () => {
   const React = await import('react');
   return {
-    useUrlState: (_key: string, options?: { defaultValue?: unknown }) => {
-      const [value, setValue] = React.useState(options?.defaultValue);
-      return [value, setValue];
-    },
-    useUrlPagination: () => {
-      const [page, setPage] = React.useState(1);
-      const [pageSize, setPageSize] = React.useState(25);
-      return {
-        page,
-        pageSize,
-        setPage,
-        setPageSize,
-        resetPagination: () => setPage(1),
-      };
+    useUrlMultiState: (defaults: Record<string, string | number>) => {
+      const [values, setValues] = React.useState(defaults);
+      return [values, (updates: Partial<typeof defaults>) => setValues((old) => ({ ...old, ...updates }))];
     },
   };
 });
 
 vi.mock('@/lib/api-client', () => ({
   api: {
-    getUsers: vi.fn(),
+    getUsersPage: vi.fn(),
     getOrganizations: vi.fn(),
     getOrgInvites: vi.fn(),
     getUserMfaStatusBulk: vi.fn(),
@@ -114,6 +106,7 @@ vi.mock('@/lib/api-client', () => ({
     updateUser: vi.fn(),
     createUser: vi.fn(),
     resetUserPassword: vi.fn(),
+    securityUnlockUser: vi.fn(),
     setUserMfaRequirement: vi.fn(),
     getUserMfaStatus: vi.fn(),
     inviteUser: vi.fn(),
@@ -142,6 +135,9 @@ const makeUser = (overrides: Partial<Record<string, unknown>> = {}) => ({
 });
 
 beforeEach(() => {
+  document.cookie = 'admin_session=12345678-0000-4000-8000-000000000001; path=/';
+  orgScope.selectedOrg = null;
+  orgScope.loading = false;
   confirmMock.mockResolvedValue(true);
   privilegedActionMock.mockResolvedValue({
     reason: 'Customer requested this change',
@@ -149,14 +145,23 @@ beforeEach(() => {
   });
   toastSuccessMock.mockClear();
   toastErrorMock.mockClear();
+  toastInfoMock.mockClear();
 
-  apiMock.getUsers.mockResolvedValue([
+  const defaultUsers = [
     makeUser({ id: 1, username: 'Alice', email: 'alice@example.com', role: 'admin', is_active: true, is_verified: true, mfa_enabled: true }),
     makeUser({ id: 2, uuid: 'user-2', username: 'Bob', email: 'bob@example.com', role: 'user', is_active: false, is_verified: true, mfa_enabled: false }),
     makeUser({ id: 3, uuid: 'user-3', username: 'Carol', email: 'carol@example.com', role: 'service', is_active: true, is_verified: false, mfa_enabled: true }),
-  ]);
+  ];
+  apiMock.getUsersPage.mockImplementation(async (params = {}) => {
+    const matches = defaultUsers.filter((row) =>
+      (!params.search || row.username.toLowerCase().includes(params.search.toLowerCase()))
+      && (!params.is_active || String(row.is_active) === params.is_active)
+      && (!params.is_verified || String(row.is_verified) === params.is_verified)
+      && (!params.mfa_enabled || String(row.mfa_enabled) === params.mfa_enabled));
+    return { items: matches, total: matches.length, page: 1, limit: 20, pages: 1 };
+  });
   apiMock.getOrganizations.mockResolvedValue([
-    { id: 11, name: 'Core Org' },
+    { id: 11, name: 'Core Org', slug: 'core', owner_user_id: 1, created_at: '2026-01-01', updated_at: '2026-01-01' },
   ]);
   apiMock.getOrgInvites.mockResolvedValue({
     items: [
@@ -208,6 +213,7 @@ beforeEach(() => {
   apiMock.updateUser.mockResolvedValue({});
   apiMock.createUser.mockResolvedValue({});
   apiMock.resetUserPassword.mockResolvedValue({});
+  apiMock.securityUnlockUser.mockResolvedValue({ unlocked: true });
   apiMock.setUserMfaRequirement.mockResolvedValue({});
   apiMock.getUserMfaStatus.mockResolvedValue({ enabled: false });
   apiMock.getInvitations.mockResolvedValue({
@@ -252,6 +258,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  document.cookie = 'admin_auth_mode=; max-age=0; path=/';
   vi.resetAllMocks();
 });
 
@@ -305,20 +312,61 @@ describe('UsersPage', () => {
     expect(screen.queryAllByText('Dormant')).toHaveLength(0);
   });
 
+  it('marks only valid logins strictly older than 90 days as dormant', async () => {
+    const now = Date.UTC(2026, 11, 10);
+    const day = 86_400_000;
+    const rows = [
+      ['Never used', undefined], ['Invalid date', 'invalid'], ['Recent', new Date(now - day).toISOString()],
+      ['Threshold', new Date(now - 90 * day).toISOString()], ['Old', new Date(now - 90 * day - 1).toISOString()],
+    ].map(([username, last_login], i) => makeUser({ id: i + 1, username, last_login }));
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    apiMock.getUsersPage.mockResolvedValue({ items: rows, total: 5, page: 1, limit: 20, pages: 1 });
+    try {
+      render(<UsersPage />);
+      const row = async (name: string) => within((await screen.findByRole('checkbox', { name: `Select user ${name}` })).closest('tr')!);
+      expect((await row('Never used')).getByText('Never')).toBeInTheDocument();
+      expect((await row('Invalid date')).getByText('Unknown')).toBeInTheDocument();
+      expect((await row('Old')).getByText('Dormant')).toBeInTheDocument();
+      expect(screen.getAllByText('Dormant')).toHaveLength(1);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('loads the first and final windows of a 205-user directory from the server', async () => {
+    const user = userEvent.setup();
+    const rows = Array.from({ length: 205 }, (_, i) => makeUser({ id: i + 1, username: `Member ${i + 1}` }));
+    apiMock.getUsersPage.mockImplementation(async (params = {}) => {
+      const page = Number(params.page);
+      const limit = Number(params.limit);
+      if (limit < 1 || limit > 100) throw new Error('Invalid page size');
+      return { items: rows.slice((page - 1) * limit, page * limit), total: 205, limit, page, pages: 11 };
+    });
+    render(<UsersPage />);
+    expect(await screen.findByText('Showing 1-20 of 205')).toBeInTheDocument();
+    expect(screen.getAllByRole('checkbox', { name: /^select user member/i })).toHaveLength(20);
+    await user.click(screen.getByRole('button', { name: 'Go to last page' }));
+    expect(await screen.findByText('Member 205')).toBeInTheDocument();
+    expect(screen.getByText('Showing 201-205 of 205')).toBeInTheDocument();
+    expect(screen.getAllByRole('checkbox', { name: /^select user member/i })).toHaveLength(5);
+    expect(apiMock.getUsersPage).toHaveBeenLastCalledWith(expect.objectContaining({ page: '11', limit: '20' }));
+  });
+
   it('sends combined search and filter params to user API', async () => {
     const user = userEvent.setup();
     render(<UsersPage />);
 
     await screen.findByText('Bob');
-    await user.type(screen.getByLabelText(/search users by username, email, or role/i), 'bob');
+    await user.type(screen.getByLabelText(/search users by username or email/i), 'bob');
     await user.selectOptions(screen.getByLabelText(/filter by user status/i), 'inactive');
     await user.selectOptions(screen.getByLabelText(/filter by verification state/i), 'verified');
     await user.selectOptions(screen.getByLabelText(/filter by mfa status/i), 'disabled');
 
     await waitFor(() => {
-      expect(apiMock.getUsers).toHaveBeenLastCalledWith(
+      expect(apiMock.getUsersPage).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          limit: '200',
+          limit: '20',
+          page: '1',
           search: 'bob',
           is_active: 'false',
           is_verified: 'true',
@@ -333,7 +381,7 @@ describe('UsersPage', () => {
     render(<UsersPage />);
 
     await screen.findByText('Bob');
-    await user.type(screen.getByLabelText(/search users by username, email, or role/i), 'bob');
+    await user.type(screen.getByLabelText(/search users by username or email/i), 'bob');
     await user.selectOptions(screen.getByLabelText(/filter by user status/i), 'inactive');
     await user.selectOptions(screen.getByLabelText(/filter by verification state/i), 'verified');
     await user.selectOptions(screen.getByLabelText(/filter by mfa status/i), 'disabled');
@@ -343,6 +391,71 @@ describe('UsersPage', () => {
       expect(screen.queryByRole('checkbox', { name: /select user alice/i })).not.toBeInTheDocument();
       expect(screen.queryByRole('checkbox', { name: /select user carol/i })).not.toBeInTheDocument();
     });
+  });
+
+  it.each(['jwt', 'single_user'])('retains each failed target and retries only that user in %s mode', async (mode) => {
+    document.cookie = `admin_auth_mode=${mode}; path=/`;
+    const rows = ['Adele', 'Bea', 'Cora', 'Dina', 'Ester'].map((username, i) => makeUser({ username, role: 'user', id: i + 2 }));
+    apiMock.getUsersPage.mockImplementation(async () => ({ items: [...rows], total: 5, page: 1, limit: 20, pages: 1 }));
+    let denied = true;
+    apiMock.updateUser.mockImplementation(async (id, data) => {
+      if (id === '6' && denied) throw new Error('Role change denied');
+      const row = rows.find((item) => item.id === Number(id))!;
+      row.role = String(data.role);
+      return {};
+    });
+    render(<UsersPage />);
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Select all visible users' }));
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Bulk role selection' }), 'admin');
+    const assign = screen.getByRole('button', { name: 'Assign Role' });
+    fireEvent.click(assign);
+    fireEvent.click(assign);
+    expect(await screen.findByText(/Ester.*Role change denied/)).toBeInTheDocument();
+    expect(apiMock.updateUser).toHaveBeenCalledTimes(5);
+    expect(apiMock.updateUser).toHaveBeenCalledWith('6', {
+      role: 'admin', reason: 'Customer requested this change', ...(mode === 'jwt' ? { admin_password: 'AdminPass123!' } : {}),
+    });
+    expect(privilegedActionMock).toHaveBeenCalledWith(expect.objectContaining({ requirePassword: mode === 'jwt' }));
+    expect(await screen.findByText('1 selected')).toBeInTheDocument();
+    for (const subject of rows.slice(0, 4)) {
+      const check = screen.getByRole('checkbox', { name: `Select user ${subject.username}` });
+      expect((check as HTMLInputElement).checked).toBe(false);
+      expect(within(check.closest('tr')!).getByText('admin')).toBeInTheDocument();
+    }
+    expect((screen.getByRole('checkbox', { name: 'Select user Ester' }) as HTMLInputElement).checked).toBe(true);
+    denied = false;
+    await userEvent.click(screen.getByRole('button', { name: 'Assign Role' }));
+    expect(apiMock.updateUser.mock.calls.map(([id]) => id)).toEqual(['2','3','4','5','6','6']);
+    await waitFor(() => expect(screen.queryByText(/Role change denied/)).toBeNull());
+  });
+
+  it('drops an outstanding confirmation after the organization changes', async () => {
+    let finish!: (value: { reason: string; adminPassword: string }) => void;
+    privilegedActionMock.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    orgScope.loading = true;
+    const tree = render(<UsersPage />);
+    expect(screen.queryByRole('button', { name: 'Save view' })).toBeNull();
+    expect(apiMock.getUsersPage).not.toHaveBeenCalled();
+    orgScope.selectedOrg = { id: 12, name: 'First' };
+    orgScope.loading = false;
+    tree.rerender(<UsersPage />);
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Select user Bob' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Activate' }));
+    orgScope.selectedOrg = { id: 13, name: 'Second' };
+    tree.rerender(<UsersPage />);
+    await act(async () => finish({ reason: 'Confirmed change', adminPassword: 'Password1!' }));
+    expect(apiMock.updateUser).not.toHaveBeenCalled();
+    expect(((await screen.findByRole('checkbox', { name: 'Select user Bob' })) as HTMLInputElement).checked).toBe(false);
+  });
+
+  it('preserves the selection and performs no write after a cancelled bulk action', async () => {
+    privilegedActionMock.mockResolvedValue(null);
+    render(<UsersPage />);
+    const checkbox = await screen.findByRole('checkbox', { name: 'Select user Bob' });
+    await userEvent.click(checkbox);
+    await userEvent.click(screen.getByRole('button', { name: 'Activate' }));
+    expect(apiMock.updateUser).not.toHaveBeenCalled();
+    expect((checkbox as HTMLInputElement).checked).toBe(true);
   });
 
   it('supports bulk role assignment from the selected role dropdown', async () => {
@@ -399,7 +512,7 @@ describe('UsersPage', () => {
       });
     });
     await waitFor(() => {
-      expect(apiMock.getUsers).toHaveBeenCalledTimes(2);
+      expect(apiMock.getUsersPage).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -407,7 +520,7 @@ describe('UsersPage', () => {
     const user = userEvent.setup();
     render(<UsersPage />);
 
-    const searchInput = screen.getByLabelText(/search users by username, email, or role/i) as HTMLInputElement;
+    const searchInput = screen.getByLabelText(/search users by username or email/i) as HTMLInputElement;
 
     await screen.findByText('Bob');
     await user.type(searchInput, 'bob');
@@ -603,6 +716,128 @@ describe('UsersPage', () => {
 
     await waitFor(() => {
       expect(apiMock.resendInvitation).toHaveBeenCalledWith('inv-click');
+    });
+  });
+
+  describe('a locked account (TASK-15699)', () => {
+    const withDana = () =>
+      apiMock.getUsersPage.mockResolvedValue({total: 2, page: 1, limit: 20, pages: 1, items: [
+        makeUser({ id: 2, uuid: 'user-2', username: 'Bob', email: 'bob@example.com', role: 'user' }),
+        makeUser({
+          id: 4, uuid: 'user-4', username: 'Dana', email: 'dana@example.com', role: 'user',
+          security_locked_at: '2026-11-28T10:00:00Z',
+        }),
+      ]});
+    const rowOf = async (name: string) => (await screen.findByText(name)).closest('tr') as HTMLElement;
+
+    it.each([
+      { name: 'Bob', button: 'Activate user', active: true },
+      { name: 'Carol', button: 'Deactivate user', active: false },
+    ])('guards $button through confirmation and enables retry after a failure', async ({ name, button, active }) => {
+      let fail!: (cause: Error) => void;
+      apiMock.updateUser.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+      render(<UsersPage />);
+      const toggle = within(await rowOf(name)).getByRole('button', { name: button });
+
+      act(() => {
+        fireEvent.click(toggle);
+        fireEvent.click(toggle);
+      });
+      await waitFor(() => expect(apiMock.updateUser).toHaveBeenCalledTimes(1));
+      expect(privilegedActionMock).toHaveBeenCalledTimes(1);
+      expect(toggle).toBeDisabled();
+      expect(apiMock.updateUser).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ is_active: active }));
+      await act(async () => fail(new Error('Update unavailable')));
+      expect(toggle).not.toBeDisabled();
+    });
+
+    it('shows Locked and Unlock only on a locked account', async () => {
+      withDana();
+      render(<UsersPage />);
+
+      const dana = within(await rowOf('Dana'));
+      expect(dana.getByText('Locked')).toBeInTheDocument();
+      expect(dana.getByLabelText('Unlock account')).toBeInTheDocument();
+      const bob = within(await rowOf('Bob'));
+      expect(bob.queryByText('Locked')).toBeNull();
+      expect(bob.queryByLabelText('Unlock account')).toBeNull();
+    });
+
+    it('unlocks a locked account through the privileged-action dialog', async () => {
+      const user = userEvent.setup();
+      withDana();
+      render(<UsersPage />);
+
+      await user.click(within(await rowOf('Dana')).getByLabelText('Unlock account'));
+
+      await waitFor(() => expect(toastSuccessMock).toHaveBeenCalledWith('Account unlocked', 'Dana is no longer locked.'));
+      expect(privilegedActionMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'Unlock Account',
+          confirmText: 'Unlock',
+          message: expect.stringMatching(/may have been compromised.*existing password can be used again/i),
+        }),
+      );
+      expect(apiMock.securityUnlockUser).toHaveBeenCalledWith('4', {
+        reason: 'Customer requested this change',
+        admin_password: 'AdminPass123!',
+      });
+      await waitFor(() => expect(apiMock.getUsersPage).toHaveBeenCalledTimes(2));
+    });
+
+    it('sends a single unlock while the row action is pending', async () => {
+      withDana();
+      let finish!: (value: { unlocked: boolean }) => void;
+      apiMock.securityUnlockUser.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      render(<UsersPage />);
+      const unlock = within(await rowOf('Dana')).getByRole('button', { name: 'Unlock account' });
+
+      act(() => {
+        fireEvent.click(unlock);
+        fireEvent.click(unlock);
+      });
+      await waitFor(() => expect(apiMock.securityUnlockUser).toHaveBeenCalledTimes(1));
+      expect(unlock).toBeDisabled();
+      expect(privilegedActionMock).toHaveBeenCalledTimes(1);
+      await act(async () => finish({ unlocked: true }));
+    });
+
+    it('says the account was not locked when the server answers unlocked: false', async () => {
+      const user = userEvent.setup();
+      withDana();
+      apiMock.securityUnlockUser.mockResolvedValue({ unlocked: false });
+      render(<UsersPage />);
+
+      await user.click(within(await rowOf('Dana')).getByLabelText('Unlock account'));
+
+      await waitFor(() => expect(toastInfoMock).toHaveBeenCalledWith('Not locked', 'This account was not locked.'));
+      expect(toastSuccessMock).not.toHaveBeenCalled();
+      await waitFor(() => expect(apiMock.getUsersPage).toHaveBeenCalledTimes(2));
+    });
+
+    it('shows the refusal and keeps the list when the unlock fails', async () => {
+      const user = userEvent.setup();
+      withDana();
+      apiMock.securityUnlockUser.mockRejectedValue(new Error('Reauthentication failed'));
+      render(<UsersPage />);
+
+      await user.click(within(await rowOf('Dana')).getByLabelText('Unlock account'));
+
+      await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith('Unlock failed', 'Reauthentication failed'));
+      expect(apiMock.getUsersPage).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends nothing when the dialog is cancelled', async () => {
+      const user = userEvent.setup();
+      withDana();
+      privilegedActionMock.mockResolvedValueOnce(null);
+      render(<UsersPage />);
+
+      await user.click(within(await rowOf('Dana')).getByLabelText('Unlock account'));
+
+      await waitFor(() => expect(privilegedActionMock).toHaveBeenCalledTimes(1));
+      expect(apiMock.securityUnlockUser).not.toHaveBeenCalled();
+      expect(apiMock.getUsersPage).toHaveBeenCalledTimes(1);
     });
   });
 });

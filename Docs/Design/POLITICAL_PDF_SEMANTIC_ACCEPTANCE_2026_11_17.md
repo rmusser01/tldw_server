@@ -56,6 +56,6 @@ Reuse the existing seven-task participant script. Record actual task success, ti
 
 ## ADR check and safety boundaries
 
-ADR required: no new ADR. Proposed ADR-096 already separates cited policy evidence, attribution context, automated findings and reviewer authority. ADR-003/007/015/025/065 govern Jobs, workspace artifacts, evaluation, provider calls and provenance. These repairs reuse those owners without a new endpoint, store, credential scope or dependency. Reassess if implementation requires broader source authority.
+ADR required: no new ADR. Proposed ADR-152 already separates cited policy evidence, attribution context, automated findings and reviewer authority. ADR-003/007/015/025/065 govern Jobs, workspace artifacts, evaluation, provider calls and provenance. These repairs reuse those owners without a new endpoint, store, credential scope or dependency. Reassess if implementation requires broader source authority.
 
 Keep the PR draft. Preserve the requester's PR text and human-written Change summary requirement. Commit tested changes with Backlog updates, run scoped Bandit, update the existing managed PR block, and follow normal CI to terminal without bypassing gates or merging.

@@ -44,8 +44,8 @@ def _extract_pdf_outline(pdf_data: bytes | BinaryIO) -> tuple[list[OutlineEntry]
 
     entries: list[OutlineEntry] = []
 
+    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     try:
-        doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
         total_pages = doc.page_count
 
         # get_toc returns list of [level, title, page_number, ...]
@@ -66,7 +66,6 @@ def _extract_pdf_outline(pdf_data: bytes | BinaryIO) -> tuple[list[OutlineEntry]
                     if title_stripped:
                         entries.append(OutlineEntry(level=level, title=title_stripped, page=page))
 
-        doc.close()
         logger.debug(
             "Extracted {} outline entries from PDF with {} pages",
             len(entries),
@@ -74,6 +73,5 @@ def _extract_pdf_outline(pdf_data: bytes | BinaryIO) -> tuple[list[OutlineEntry]
         )
         return entries, total_pages
 
-    except Exception:  # noqa: BLE001 - preserve optional source fallback on parser/backend failures
-        logger.error("Error extracting PDF outline")
-        return [], 0
+    finally:
+        doc.close()

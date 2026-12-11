@@ -11,6 +11,7 @@ The Evaluations module provides a unified, API- and CLI-driven system for model 
   - Persona dialogue-tree robustness recipe for defensive persona/character red-team suites
   - Datasets and runs: CRUD, pagination, idempotent create/run, run cancellation, history
   - Embeddings A/B testing: create/run tests, status/results, significance, reranker toggles
+  - Embeddings recipe launch accepts `top_k` from 1 to 1000 (default 10) and requires at least one candidate. Supply `provider` and `model`, or a `provider:model` string in `model`. Colons after the provider belong to the model name. Guided dataset validation can run before candidate selection.
   - Webhooks: registration, status, test helpers; delivery metrics
   - Rate limits and admin tools: per-user guards; idempotency key cleanup
 
@@ -40,8 +41,12 @@ The Evaluations module provides a unified, API- and CLI-driven system for model 
 - Architecture & Flow
   - Unified router aggregates CRUD, run management, evaluator-specific routes, webhooks, rate limits, admin ops
   - Service layer: `unified_evaluation_service.py` orchestrates evaluators, DB adapters, and async work
+  - Execution ownership: [ADR-135](../../../../Docs/ADR/135-evaluations-execution-ownership.md) covers in-process core API runs and Jobs-backed recipe execution. Evaluations owns the recipe run record and report.
   - Evaluation types map to dedicated evaluators (e.g., `rag_evaluator.py`, `response_quality_evaluator.py`, `ocr_evaluator.py`)
   - Persona dialogue-tree robustness runs through `recipes/persona_dialogue_tree_robustness.py` and `PersonaRobustnessEval`. It is defensive only: it tests persona drift, prompt injection, unsafe tool plans, privacy/redaction, and grounded refusal behavior.
+    - Version 2 caps `targets × sum(1 + candidate count for each scenario)` at 4,096 work units by default. Set `EVALUATIONS_PERSONA_DIALOGUE_MAX_WORK` to a positive integer to adjust the limit. Validation and launch check raw submitted or stored row counts before filtering and expansion. The worker also checks pending runs.
+    - Each target ID and each case ID must be unique after normalization. Percent and colon in case IDs are escaped when building trace artifact IDs.
+    - To score candidate selection, give every candidate a unique string `candidate_id` or `id` and set the row’s `expected_candidate_id`. Each case records its selected ID and match status, including missed labels when all candidates were pruned. The report aggregates matches across targets and scenarios. Rows with only `expected`, `expected_behavior` or `reference` use manual review. A single dataset must use one labeling mode.
   - Recipe execution must use Evaluations run records and the existing Jobs worker path. Persona modules may expose thin convenience wrappers later, but must not create a parallel eval/run/status system.
 
 - Key Components
@@ -73,7 +78,7 @@ The Evaluations module provides a unified, API- and CLI-driven system for model 
 
 - Concurrency & Performance
   - Async evaluators; background tasks for long-running processes (A/B runs)
-  - User-visible persona dialogue-tree recipe runs should use Jobs for status, cancellation, retries, and run history rather than ad-hoc background tasks
+  - Queued recipe runs use Jobs for execution and retry scheduling. Read recipe status and reports through the Evaluations API; core run cancellation applies to core runs.
   - Batch endpoint parallel mode honors strict fail-fast when `continue_on_error=false` (cancel remaining work and stop scheduling new items)
   - Connection pooling and circuit breakers; streaming where supported
 
@@ -178,6 +183,12 @@ The unified evaluation API supports multiple evaluation modes beyond benchmarks.
 - label_choice: Multi-class single-label selection where the model must return one label from an allowed set. Structured JSON output is supported by setting `eval_spec.structured_output=true` (returns `{ "label": "..." }`).
 - nli_factcheck: Factual claims checking using NLI-style labels (e.g., SUPPORTED, REFUTED, NEI). Also supports structured JSON output with the same mechanism.
 
+#### Fixed-context RAG answer-quality datasets
+
+The `rag_answer_quality` recipe validates and runs each row with the first nonblank prompt in `query`, `input`, `question`, then `prompt`. For fixed-context runs, the first sample field with usable evidence wins, in the order `retrieved_contexts`, `inline_contexts`, `contexts`, `source_contexts`, `context`. The worker uses `run_config.inline_contexts` when the sample supplies no evidence.
+
+Each context field accepts a string, an object with `text`, `content`, or `body`, or a list of these. An object may identify its source with `source` or `origin`.
+
 #### OCR (Text Extraction Quality)
 
 Evaluate OCR effectiveness for designated documents by comparing OCR-extracted text to ground-truth.
@@ -205,10 +216,10 @@ Notes:
 
 #### SimpleQA Verified (Local Dataset)
 
-Support added for a curated SimpleQA Verified dataset stored in the repo at `Helper_Scripts/Evals/SimpleQA_verified/`.
+The curated SimpleQA Verified set ships in the repo as `Helper_Scripts/Evals/simpleqa-verified.zip` (one CSV with `problem`, `answer` and `topic` columns).
 
 - Registry key: `simpleqa_verified`
-- Loader auto-detects `.jsonl` or `.json` within that directory (prefers files with `verified` in the name)
+- The loader reads the CSV out of the zip; its `problem` column reaches the evaluator as `question`
 - Usage via CLI or programmatic APIs that reference benchmarks:
 
 ```bash
@@ -218,11 +229,12 @@ tldw-evals benchmark run simpleqa_verified --limit 100
 Or via the registry programmatically:
 
 ```python
+from tldw_Server_API.app.core.Evaluations.benchmark_loaders import load_benchmark_dataset
 from tldw_Server_API.app.core.Evaluations.benchmark_registry import get_registry
 
 reg = get_registry()
 evaluator = reg.create_evaluator("simpleqa_verified")
-data = reg.load_dataset("simpleqa_verified", limit=100)
+data = load_benchmark_dataset("simpleqa_verified", limit=100)
 # ... run evaluation using your model and evaluator
 ```
 
@@ -339,9 +351,12 @@ name: my_knowledge_test
 description: Personal knowledge benchmark
 evaluation_type: qa_evaluation
 dataset_source: ./data/my_questions.json
+dataset_format: json
 evaluation_params:
   scoring_method: llm_judge
 ```
+
+Run the saved file with `tldw-evals benchmark run --config-file my_benchmark.yaml`.
 
 #### Method 3: Direct JSON
 ```json
@@ -382,6 +397,7 @@ for result in results:
 ### Programmatic Usage
 
 ```python
+from benchmark_loaders import load_benchmark_dataset
 from benchmark_registry import get_registry
 from evaluation_manager import EvaluationManager
 
@@ -392,8 +408,8 @@ registry = get_registry()
 benchmarks = registry.list_benchmarks()
 print(f"Available: {benchmarks}")
 
-# Load dataset
-dataset = registry.load_dataset("simple_bench", limit=10)
+# Load dataset (rows come back in the benchmark's own fields)
+dataset = load_benchmark_dataset("simple_bench", limit=10)
 
 # Create evaluator
 evaluator = registry.create_evaluator("simple_bench")

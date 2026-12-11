@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import time
 from collections.abc import Awaitable
-from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Callable
+from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING, Annotated, Any, Callable
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
@@ -17,9 +18,11 @@ from tldw_Server_API.app.api.v1.utils.pagination import (
 from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     EmailDeliveryItem,
     EmailDeliveryListResponse,
+    FeatureFlagDeleteRequest,
     FeatureFlagItem,
     FeatureFlagsResponse,
     FeatureFlagUpsertRequest,
+    HostedBillingCapabilities,
     IncidentCreateRequest,
     IncidentEventCreateRequest,
     IncidentItem,
@@ -33,24 +36,18 @@ from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     MaintenanceRotationRunListResponse,
     MaintenanceState,
     MaintenanceUpdateRequest,
-    WebhookCreateRequest,
-    WebhookCreateResponse,
-    WebhookDeliveryItem,
-    WebhookDeliveryListResponse,
-    WebhookItem,
-    WebhookListResponse,
-    WebhookUpdateRequest,
 )
 from tldw_Server_API.app.api.v1.schemas.auth_schemas import MessageResponse
+from tldw_Server_API.app.core.Admin_Webhooks.domain import (
+    WebhookError,
+    normalize_request_id,
+)
 from tldw_Server_API.app.core.AuthNZ import compliance_stats
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.rbac_repo import AuthnzRbacRepo
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
-from tldw_Server_API.app.core.Chat.chat_service import (
-    invalidate_model_alias_caches,
-)
-from tldw_Server_API.app.core.Usage.pricing_catalog import reset_pricing_catalog
+from tldw_Server_API.app.services.compliance_reports import send_compliance_report
 from tldw_Server_API.app.services.admin_maintenance_rotation_service import (
     AdminMaintenanceRotationService,
 )
@@ -64,9 +61,6 @@ from tldw_Server_API.app.services.admin_system_ops_service import (
     create_report_schedule as svc_create_report_schedule,
 )
 from tldw_Server_API.app.services.admin_system_ops_service import (
-    create_webhook as svc_create_webhook,
-)
-from tldw_Server_API.app.services.admin_system_ops_service import (
     delete_feature_flag as svc_delete_feature_flag,
 )
 from tldw_Server_API.app.services.admin_system_ops_service import (
@@ -76,52 +70,10 @@ from tldw_Server_API.app.services.admin_system_ops_service import (
     delete_report_schedule as svc_delete_report_schedule,
 )
 from tldw_Server_API.app.services.admin_system_ops_service import (
-    delete_webhook as svc_delete_webhook,
-)
-from tldw_Server_API.app.services.admin_system_ops_service import (
-    get_digest_preference as svc_get_digest_preference,
-)
-from tldw_Server_API.app.services.admin_system_ops_service import (
-    get_incident as svc_get_incident,
-)
-from tldw_Server_API.app.services.admin_system_ops_service import (
-    get_maintenance_state as svc_get_maintenance_state,
-)
-from tldw_Server_API.app.services.admin_system_ops_service import (
-    get_uptime_stats as svc_get_uptime_stats,
-)
-from tldw_Server_API.app.services.admin_system_ops_service import (
-    list_email_deliveries as svc_list_email_deliveries,
-)
-from tldw_Server_API.app.services.admin_system_ops_service import (
-    list_feature_flags as svc_list_feature_flags,
-)
-from tldw_Server_API.app.services.admin_system_ops_service import (
-    list_incidents as svc_list_incidents,
-)
-from tldw_Server_API.app.services.admin_system_ops_service import (
-    list_report_schedules as svc_list_report_schedules,
-)
-from tldw_Server_API.app.services.admin_system_ops_service import (
-    list_webhook_deliveries as svc_list_webhook_deliveries,
-)
-from tldw_Server_API.app.services.admin_system_ops_service import (
-    list_webhooks as svc_list_webhooks,
-)
-from tldw_Server_API.app.services.admin_system_ops_service import (
-    mark_report_schedule_sent as svc_mark_report_schedule_sent,
-)
-from tldw_Server_API.app.services.admin_system_ops_service import (
     notify_incident_stakeholders as svc_notify_incident_stakeholders,
 )
 from tldw_Server_API.app.services.admin_system_ops_service import (
     record_health_snapshot as svc_record_health_snapshot,
-)
-from tldw_Server_API.app.services.admin_system_ops_service import (
-    send_test_webhook as svc_send_test_webhook,
-)
-from tldw_Server_API.app.services.admin_system_ops_service import (
-    set_digest_preference as svc_set_digest_preference,
 )
 from tldw_Server_API.app.services.admin_system_ops_service import (
     update_incident as svc_update_incident,
@@ -133,12 +85,13 @@ from tldw_Server_API.app.services.admin_system_ops_service import (
     update_report_schedule as svc_update_report_schedule,
 )
 from tldw_Server_API.app.services.admin_system_ops_service import (
-    update_webhook as svc_update_webhook,
-)
-from tldw_Server_API.app.services.admin_system_ops_service import (
     upsert_feature_flag as svc_upsert_feature_flag,
 )
 from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_ROLES
+import tldw_Server_API.app.core.AuthNZ.database as _database
+import tldw_Server_API.app.core.Chat.chat_service as _chat_service
+import tldw_Server_API.app.core.Usage.pricing_catalog as _pricing_catalog
+import tldw_Server_API.app.services.admin_system_ops_service as _admin_system_ops_service
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.AuthNZ.repos.maintenance_rotation_runs_repo import (
@@ -146,7 +99,6 @@ if TYPE_CHECKING:
     )
 
 router = APIRouter()
-legacy_webhooks_router = APIRouter()
 
 # Same set as the platform admin roles, kept under a local name because that is how
 # this module reads. Imported so adding a platform admin role reaches incident
@@ -269,7 +221,7 @@ async def get_maintenance_mode(
     principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> MaintenanceState:
     del principal
-    state = await asyncio.to_thread(svc_get_maintenance_state)
+    state = await asyncio.to_thread(_admin_system_ops_service.get_maintenance_state)
     return MaintenanceState(**state)
 
 
@@ -296,7 +248,7 @@ async def update_maintenance_mode(
         resource_type="maintenance",
         resource_id="maintenance_mode",
         action="maintenance.update",
-        metadata={"enabled": payload.enabled},
+        metadata={"enabled": payload.enabled, **({"reason": payload.reason} if payload.reason else {})},
     )
     return MaintenanceState(**state)
 
@@ -456,7 +408,7 @@ async def list_feature_flags(
         return FeatureFlagsResponse(items=[], total=0)
     try:
         items = await asyncio.to_thread(
-            svc_list_feature_flags,
+            _admin_system_ops_service.list_feature_flags,
             scope=scope,
             org_id=org_id if org_ids is None else None,
             user_id=user_id,
@@ -532,6 +484,7 @@ async def delete_feature_flag(
     org_id: int | None = Query(None),
     user_id: int | None = Query(None),
     principal: AuthPrincipal = Depends(get_auth_principal),
+    payload: FeatureFlagDeleteRequest | None = None,
 ) -> MessageResponse:
     _require_platform_admin(principal)
     try:
@@ -552,7 +505,8 @@ async def delete_feature_flag(
             resource_type="feature_flag",
             resource_id=flag_key,
             action="feature_flag.delete",
-            metadata={"scope": scope, "org_id": org_id, "user_id": user_id},
+            metadata={"scope": scope, "org_id": org_id, "user_id": user_id,
+                      **({"reason": payload.reason} if payload else {})},
         )
     return MessageResponse(message="feature_flag_deleted")
 
@@ -568,7 +522,7 @@ async def list_incidents(
 ) -> IncidentListResponse:
     del principal
     items, total = await asyncio.to_thread(
-        svc_list_incidents,
+        _admin_system_ops_service.list_incidents,
         status=status,
         severity=severity,
         tag=tag,
@@ -598,14 +552,19 @@ async def create_incident(
     _require_platform_admin(principal)
     actor = principal.email or principal.username or (str(principal.user_id) if principal.user_id is not None else None)
     try:
-        incident = svc_create_incident(
+        incident = await svc_create_incident(
             title=payload.title,
             status=payload.status,
             severity=payload.severity,
             summary=payload.summary,
             tags=payload.tags,
             actor=actor,
+            source_request_id=normalize_request_id(
+                getattr(request.state, "request_id", None)
+            ),
         )
+    except WebhookError as exc:
+        raise HTTPException(status_code=exc.http_status, detail=exc.code.value) from exc
     except ValueError as exc:
         detail = str(exc)
         if detail in {"invalid_title", "invalid_status", "invalid_severity"}:
@@ -631,7 +590,7 @@ async def get_incident_sla_metrics(
     """Compute SLA metrics across all incidents."""
     _require_platform_admin(principal)
     incidents, _ = await asyncio.to_thread(
-        svc_list_incidents,
+        _admin_system_ops_service.list_incidents,
         status=None,
         severity=None,
         tag=None,
@@ -714,7 +673,7 @@ async def update_incident(
             else:
                 assignee_fields = await _resolve_incident_assignee(int(assignee_user_id))
 
-        incident = svc_update_incident(
+        incident = await svc_update_incident(
             incident_id=incident_id,
             title=payload.title,
             status=payload.status,
@@ -725,7 +684,12 @@ async def update_incident(
             **workflow_fields,
             update_message=payload.update_message,
             actor=actor,
+            source_request_id=normalize_request_id(
+                getattr(request.state, "request_id", None)
+            ),
         )
+    except WebhookError as exc:
+        raise HTTPException(status_code=exc.http_status, detail=exc.code.value) from exc
     except ValueError as exc:
         detail = str(exc)
         if detail == "not_found":
@@ -758,11 +722,16 @@ async def add_incident_event(
     _require_platform_admin(principal)
     actor = principal.email or principal.username or (str(principal.user_id) if principal.user_id is not None else None)
     try:
-        incident = svc_add_incident_event(
+        incident = await svc_add_incident_event(
             incident_id=incident_id,
             message=payload.message,
             actor=actor,
+            source_request_id=normalize_request_id(
+                getattr(request.state, "request_id", None)
+            ),
         )
+    except WebhookError as exc:
+        raise HTTPException(status_code=exc.http_status, detail=exc.code.value) from exc
     except ValueError as exc:
         detail = str(exc)
         if detail == "invalid_message":
@@ -815,6 +784,15 @@ async def notify_incident_stakeholders(
     incident_id: str,
     payload: IncidentNotifyRequest,
     request: Request,
+    idempotency_key: Annotated[
+        str,
+        Header(
+            alias="Idempotency-Key",
+            min_length=16,
+            max_length=255,
+            pattern=r"^[A-Za-z0-9._:-]{16,255}$",
+        ),
+    ],
     principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> IncidentNotifyResponse:
     """Send email notifications to stakeholders about an incident."""
@@ -823,12 +801,19 @@ async def notify_incident_stakeholders(
     if not payload.recipients:
         raise HTTPException(status_code=400, detail="recipients_required")
     try:
-        result = svc_notify_incident_stakeholders(
+        result = await svc_notify_incident_stakeholders(
             incident_id=incident_id,
-            recipients=payload.recipients,
+            recipients=[str(recipient) for recipient in payload.recipients],
             message=payload.message,
             actor=actor,
+            actor_id=principal.principal_id,
+            idempotency_key=idempotency_key,
+            source_request_id=normalize_request_id(
+                getattr(request.state, "request_id", None)
+            ),
         )
+    except WebhookError as exc:
+        raise HTTPException(status_code=exc.http_status, detail=exc.code.value) from exc
     except ValueError as exc:
         detail = str(exc)
         if detail == "not_found":
@@ -842,256 +827,50 @@ async def notify_incident_stakeholders(
         resource_type="incident",
         resource_id=incident_id,
         action="incident.notify",
-        metadata={"recipient_count": len(payload.recipients)},
+        metadata={
+            "recipient_count": len(payload.recipients),
+            "command_id": result["command_id"],
+            "replayed": result["replayed"],
+            "unknown_count": sum(
+                item["status"] == "unknown" for item in result["notifications"]
+            ),
+        },
     )
     return IncidentNotifyResponse(**result)
-
-
-@legacy_webhooks_router.post(
-    "/incidents/{incident_id}/notify-webhooks",
-    response_model=IncidentNotifyResponse,
-)
-async def notify_incident_webhooks(
-    incident_id: str,
-    request: Request,
-    principal: AuthPrincipal = Depends(get_auth_principal),
-) -> IncidentNotifyResponse:
-    """Send a notification about an incident to configured webhook channels.
-
-    Dispatches an ``incident.notify`` event to all active admin webhooks
-    with the incident's severity, title, status, and affected services.
-    """
-    _require_platform_admin(principal)
-
-    # Fetch the incident
-    incident = svc_get_incident(incident_id=incident_id)
-    if incident is None:
-        raise HTTPException(status_code=404, detail="incident_not_found")
-
-    from tldw_Server_API.app.services.admin_webhooks_service import get_admin_webhooks_service
-
-    svc = get_admin_webhooks_service()
-    wh_payload = {
-        "incident_id": incident.get("id"),
-        "title": incident.get("title"),
-        "severity": incident.get("severity"),
-        "status": incident.get("status"),
-        "summary": incident.get("summary"),
-        "tags": incident.get("tags", []),
-        "notified_by": principal.email or principal.username or str(principal.user_id),
-    }
-    delivered = await svc.dispatch_event("incident.notify", wh_payload)
-
-    await _emit_admin_audit_event(
-        request,
-        principal,
-        event_type="ops.incident",
-        category="system",
-        resource_type="incident",
-        resource_id=incident_id,
-        action="incident.notify",
-        metadata={"delivered_to": delivered},
-    )
-
-    return IncidentNotifyResponse(
-        notified=True,
-        incident_id=incident_id,
-        webhooks_delivered=delivered,
-    )
-
-
-# ---------------------------------------------------------------------------------------------------------------------
-# Webhooks
-# ---------------------------------------------------------------------------------------------------------------------
-
-
-@legacy_webhooks_router.get("/webhooks", response_model=WebhookListResponse)
-async def list_webhooks(
-    principal: AuthPrincipal = Depends(get_auth_principal),
-) -> WebhookListResponse:
-    """List all configured webhooks (secrets redacted)."""
-    _require_platform_admin(principal)
-    items = svc_list_webhooks()
-    limit = len(items)
-    return WebhookListResponse(
-        items=[WebhookItem(**item) for item in items],
-        total=len(items),
-        pagination=build_offset_pagination_meta(
-            total=len(items),
-            limit=limit,
-            offset=0,
-            count=len(items),
-        ),
-    )
-
-
-@legacy_webhooks_router.post("/webhooks", response_model=WebhookCreateResponse)
-async def create_webhook(
-    payload: WebhookCreateRequest,
-    request: Request,
-    principal: AuthPrincipal = Depends(get_auth_principal),
-) -> WebhookCreateResponse:
-    """Create a new webhook. The secret is returned once in this response."""
-    _require_platform_admin(principal)
-    try:
-        webhook = svc_create_webhook(
-            url=payload.url,
-            events=payload.events,
-            enabled=payload.enabled,
-        )
-    except ValueError as exc:
-        detail = str(exc)
-        if detail in {"invalid_url", "invalid_events"}:
-            raise HTTPException(status_code=400, detail=detail) from exc
-        raise HTTPException(status_code=400, detail="invalid_webhook") from exc
-    await _emit_admin_audit_event(
-        request,
-        principal,
-        event_type="config.changed",
-        category="system",
-        resource_type="webhook",
-        resource_id=webhook.get("id"),
-        action="webhook.create",
-        metadata={
-            "event_count": len(webhook.get("events") or []),
-            "enabled": bool(webhook.get("enabled")),
-        },
-    )
-    return WebhookCreateResponse(**webhook)
-
-
-@legacy_webhooks_router.patch("/webhooks/{webhook_id}", response_model=WebhookItem)
-async def update_webhook(
-    webhook_id: str,
-    payload: WebhookUpdateRequest,
-    request: Request,
-    principal: AuthPrincipal = Depends(get_auth_principal),
-) -> WebhookItem:
-    """Update a webhook. Secret is never returned after creation."""
-    _require_platform_admin(principal)
-    try:
-        webhook = svc_update_webhook(
-            webhook_id=webhook_id,
-            url=payload.url,
-            events=payload.events,
-            enabled=payload.enabled,
-        )
-    except ValueError as exc:
-        detail = str(exc)
-        if detail == "not_found":
-            raise HTTPException(status_code=404, detail="webhook_not_found") from exc
-        if detail in {"invalid_url", "invalid_events"}:
-            raise HTTPException(status_code=400, detail=detail) from exc
-        raise HTTPException(status_code=400, detail="invalid_webhook") from exc
-    await _emit_admin_audit_event(
-        request,
-        principal,
-        event_type="config.changed",
-        category="system",
-        resource_type="webhook",
-        resource_id=webhook_id,
-        action="webhook.update",
-        metadata={
-            "event_count": len(webhook.get("events") or []),
-            "enabled": bool(webhook.get("enabled")),
-        },
-    )
-    return WebhookItem(**webhook)
-
-
-@legacy_webhooks_router.delete("/webhooks/{webhook_id}", response_model=MessageResponse)
-async def delete_webhook(
-    webhook_id: str,
-    request: Request,
-    principal: AuthPrincipal = Depends(get_auth_principal),
-) -> MessageResponse:
-    """Delete a webhook."""
-    _require_platform_admin(principal)
-    try:
-        svc_delete_webhook(webhook_id=webhook_id)
-    except ValueError as exc:
-        detail = str(exc)
-        if detail == "not_found":
-            raise HTTPException(status_code=404, detail="webhook_not_found") from exc
-        raise HTTPException(status_code=400, detail="invalid_webhook") from exc
-    await _emit_admin_audit_event(
-        request,
-        principal,
-        event_type="config.changed",
-        category="system",
-        resource_type="webhook",
-        resource_id=webhook_id,
-        action="webhook.delete",
-        metadata={},
-    )
-    return MessageResponse(message="webhook_deleted")
-
-
-@legacy_webhooks_router.get(
-    "/webhooks/{webhook_id}/deliveries",
-    response_model=WebhookDeliveryListResponse,
-)
-async def list_webhook_deliveries(
-    webhook_id: str,
-    limit: int = Query(default=50, ge=1, le=1000),
-    offset: int = Query(default=0, ge=0),
-    principal: AuthPrincipal = Depends(get_auth_principal),
-) -> WebhookDeliveryListResponse:
-    """List delivery history for a webhook, newest first."""
-    _require_platform_admin(principal)
-    items, total = svc_list_webhook_deliveries(
-        webhook_id=webhook_id,
-        limit=limit,
-        offset=offset,
-    )
-    return WebhookDeliveryListResponse(
-        items=[WebhookDeliveryItem(**item) for item in items],
-        total=total,
-        limit=limit,
-        offset=offset,
-        pagination=build_offset_pagination_meta(
-            total=total,
-            limit=limit,
-            offset=offset,
-            count=len(items),
-        ),
-    )
-
-
-@legacy_webhooks_router.post(
-    "/webhooks/{webhook_id}/test",
-    response_model=WebhookDeliveryItem,
-)
-async def test_webhook(
-    webhook_id: str,
-    request: Request,
-    principal: AuthPrincipal = Depends(get_auth_principal),
-) -> WebhookDeliveryItem:
-    """Send a test payload to a webhook and record the delivery result."""
-    _require_platform_admin(principal)
-    try:
-        delivery = await asyncio.to_thread(svc_send_test_webhook, webhook_id=webhook_id)
-    except ValueError as exc:
-        detail = str(exc)
-        if detail == "not_found":
-            raise HTTPException(status_code=404, detail="webhook_not_found") from exc
-        raise HTTPException(status_code=400, detail="test_delivery_failed") from exc
-    await _emit_admin_audit_event(
-        request,
-        principal,
-        event_type="config.changed",
-        category="system",
-        resource_type="webhook",
-        resource_id=webhook_id,
-        action="webhook.test",
-        metadata={"success": delivery.get("success"), "status_code": delivery.get("status_code")},
-    )
-    return WebhookDeliveryItem(**delivery)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Billing Analytics
 # ---------------------------------------------------------------------------------------------------------------------
+
+
+@router.get("/billing/capabilities")
+async def get_hosted_billing_capabilities(
+    request: Request,
+    principal: AuthPrincipal = Depends(get_auth_principal),
+) -> HostedBillingCapabilities:
+    """Describe enabled, mounted hosted billing methods for this deployment."""
+    _require_platform_admin(principal)
+    from tldw_Server_API.app.core.Billing.runtime_flags import is_billing_enabled
+    from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
+
+    if not is_billing_enabled():
+        return HostedBillingCapabilities()
+    prefix = "/api/v1/billing/"
+    methods = {
+        (re.sub(r"\{[^}]+\}", "{}", route.path.removeprefix(prefix)), method)
+        for route in iter_served_routes(request.app.routes) if route.path.startswith(prefix)
+        for method in route.methods
+    }
+    return HostedBillingCapabilities(
+        plans_read=("plans", "GET") in methods,
+        plans_create=("plans", "POST") in methods,
+        plans_update=("plans/{}", "PUT") in methods,
+        plans_delete=("plans/{}", "DELETE") in methods,
+        features_read=("feature-registry", "GET") in methods,
+        features_update=("feature-registry", "PUT") in methods,
+        checkout=("onboarding", "POST") in methods,
+    )
 
 
 @router.get("/billing/analytics")
@@ -1101,14 +880,17 @@ async def get_billing_analytics(
     """Revenue and subscription analytics.
 
     Computes MRR, subscriber counts by status, plan distribution,
-    and trial conversion rate from the billing database.  Returns
-    zeroed metrics when billing is disabled or no subscriptions exist.
+    and trial conversion rate from the billing database. A successful read of
+    an empty ledger returns zero metrics. Unavailable data returns HTTP 503.
     """
     _require_platform_admin(principal)
 
     from tldw_Server_API.app.core.Billing.runtime_flags import is_billing_enabled
 
-    # Default empty response for when billing is disabled or no data exists.
+    if not is_billing_enabled():
+        raise HTTPException(status_code=503, detail="Billing analytics unavailable on this server.")
+
+    # The ledger can be measured as empty only after a successful read.
     empty_response: dict = {
         "mrr_cents": 0,
         "subscriber_count": 0,
@@ -1120,13 +902,10 @@ async def get_billing_analytics(
         "trial_conversion_rate_pct": 0.0,
     }
 
-    if not is_billing_enabled():
-        return empty_response
-
     try:
         from tldw_Server_API.app.core.AuthNZ.repos.billing_repo import AuthnzBillingRepo
 
-        pool = await get_db_pool()
+        pool = await _database.get_db_pool()
         repo = AuthnzBillingRepo(db_pool=pool)
 
         subscriptions = await repo.list_all_subscriptions()
@@ -1207,7 +986,7 @@ async def get_billing_analytics(
 
     except Exception:
         logger.warning("billing/analytics: failed to compute metrics")
-        return empty_response
+        raise HTTPException(status_code=503, detail="Billing analytics unavailable.") from None
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1269,7 +1048,7 @@ async def reload_llm_pricing_catalog() -> dict:
     without restarting the server.
     """
     try:
-        reset_pricing_catalog()
+        _pricing_catalog.reset_pricing_catalog()
         return {"status": "ok"}
     except _OPS_NONCRITICAL_EXCEPTIONS as e:
         logger.error("Failed to reload pricing catalog")
@@ -1290,7 +1069,7 @@ async def reload_chat_model_alias_caches() -> dict:
     without restarting the server.
     """
     try:
-        invalidate_model_alias_caches()
+        _chat_service.invalidate_model_alias_caches()
         return {"status": "ok"}
     except _OPS_NONCRITICAL_EXCEPTIONS as e:
         logger.error("Failed to reload chat model alias caches")
@@ -1314,44 +1093,7 @@ async def get_compliance_posture(
     """
     _require_platform_admin(principal)
 
-    pool = await get_db_pool()
-
-    # --- MFA adoption ----------------------------------------------------------
-    mfa_enabled = 0
-    total_users = 0
-    try:
-        total_users, mfa_enabled = await compliance_stats.mfa_adoption(pool)
-    except Exception:
-        logger.warning("compliance/posture: MFA query failed")
-
-    # --- API key rotation compliance (keys older than 180 days need rotation) --
-    keys_compliant = 0
-    keys_total = 0
-    keys_needing_rotation = 0
-    rotation_threshold_days = 180
-    try:
-        keys_total, keys_compliant = await compliance_stats.api_key_rotation(pool, rotation_threshold_days)
-        keys_needing_rotation = keys_total - keys_compliant
-    except Exception:
-        logger.warning("compliance/posture: API key rotation query failed")
-
-    mfa_pct = round((mfa_enabled / total_users * 100), 1) if total_users > 0 else 0.0
-    key_rotation_pct = round((keys_compliant / keys_total * 100), 1) if keys_total > 0 else 0.0
-
-    # Simple weighted overall score: MFA 40%, key rotation 40%, 20% baseline for audit logging
-    overall = round(mfa_pct * 0.4 + key_rotation_pct * 0.4 + 20, 1)
-
-    return {
-        "overall_score": min(overall, 100.0),
-        "mfa_adoption_pct": mfa_pct,
-        "mfa_enabled_count": mfa_enabled,
-        "total_users": total_users,
-        "key_rotation_compliance_pct": key_rotation_pct,
-        "keys_needing_rotation": keys_needing_rotation,
-        "keys_total": keys_total,
-        "rotation_threshold_days": rotation_threshold_days,
-        "audit_logging_enabled": True,
-    }
+    return await compliance_stats.read_posture()
 
 
 # ---------------------------------------------------------------------------
@@ -1380,7 +1122,7 @@ async def _check_dep(
         }
     except asyncio.TimeoutError:
         return {"name": name, "status": "down", "latency_ms": 5000.0, "error": "Timeout", "metadata": {}}
-    except _OPS_NONCRITICAL_EXCEPTIONS:
+    except (ImportError, *_OPS_NONCRITICAL_EXCEPTIONS):
         latency = round((time.monotonic() - start) * 1000, 1)
         return {
             "name": name,
@@ -1393,7 +1135,7 @@ async def _check_dep(
 
 async def _check_authnz_database() -> dict[str, Any]:
     """Check AuthNZ database pool connectivity."""
-    pool = await get_db_pool()
+    pool = await _database.get_db_pool()
     health = await pool.health_check()
     return {
         "status": health.get("status", "unhealthy"),
@@ -1432,16 +1174,12 @@ async def _check_workflows_engine() -> dict[str, Any]:
 
 async def _check_embeddings_service() -> dict[str, Any]:
     """Check embedding service availability."""
+    # The same signal as GET /embeddings/health: the in-process engine imported.
     try:
-        from tldw_Server_API.app.core.Embeddings.async_embeddings import get_embedding_service
+        from tldw_Server_API.app.core.Embeddings import engine_execution
 
-        svc = await get_embedding_service()
-        provider_status = await svc.get_provider_status()
-        healthy = sum(1 for v in provider_status.values() if v.get("status") == "healthy")
-        total = len(provider_status)
-        overall = "healthy" if healthy == total else ("degraded" if healthy > 0 else "unhealthy")
-        return {"status": overall, "providers_healthy": healthy, "providers_total": total}
-    except _OPS_NONCRITICAL_EXCEPTIONS:
+        return {"status": "healthy" if engine_execution.EMBEDDINGS_AVAILABLE else "degraded"}
+    except (ImportError, *_OPS_NONCRITICAL_EXCEPTIONS):
         return {"status": "degraded", "error": "Embeddings service health check failed"}
 
 
@@ -1502,7 +1240,7 @@ async def get_dependency_uptime(
     """
     _require_platform_admin(principal)
     try:
-        stats = await asyncio.to_thread(svc_get_uptime_stats, name, days)
+        stats = await asyncio.to_thread(_admin_system_ops_service.get_uptime_stats, name, days)
     except _OPS_NONCRITICAL_EXCEPTIONS as exc:
         _raise_internal_admin_error("Failed to get dependency uptime", exc)
     return stats
@@ -1523,7 +1261,7 @@ async def list_email_deliveries(
     """List email delivery log entries with optional status filter and pagination."""
     _require_platform_admin(principal)
     try:
-        items, total = await asyncio.to_thread(svc_list_email_deliveries, limit=limit, offset=offset, status=status)
+        items, total = await asyncio.to_thread(_admin_system_ops_service.list_email_deliveries, limit=limit, offset=offset, status=status)
     except _OPS_NONCRITICAL_EXCEPTIONS as exc:
         _raise_internal_admin_error("Failed to list email deliveries", exc)
     pagination = build_offset_pagination_meta(
@@ -1553,7 +1291,7 @@ async def get_report_schedules(
     """List all compliance report schedules."""
     _require_platform_admin(principal)
     try:
-        items = await asyncio.to_thread(svc_list_report_schedules)
+        items = await asyncio.to_thread(_admin_system_ops_service.list_report_schedules)
     except _OPS_NONCRITICAL_EXCEPTIONS as exc:
         _raise_internal_admin_error("Failed to list report schedules", exc)
     return {"items": items, "total": len(items)}
@@ -1639,131 +1377,22 @@ async def delete_report_schedule(
 async def send_report_now(
     schedule_id: str,
     principal: AuthPrincipal = Depends(get_auth_principal),
+    retry_failed: bool = False,
 ) -> dict[str, Any]:
-    """Generate and send a compliance report immediately for a schedule.
-
-    Reuses the compliance posture data and sends it via the email service
-    to the schedule's recipients.
-    """
+    """Send this report now, optionally retrying only its failed recipients."""
     _require_platform_admin(principal)
-
-    # Fetch the schedule
     try:
-        schedules = await asyncio.to_thread(svc_list_report_schedules)
+        return await send_compliance_report(schedule_id, retry_failed=retry_failed)
+    except ValueError as exc:
+        if str(exc) == "not_found":
+            raise HTTPException(status_code=404, detail="Schedule not found.") from exc
+        if str(exc) == "no_failed_recipients":
+            raise HTTPException(status_code=409, detail="No failed recipients to retry.") from exc
+        if str(exc) == "delivery_in_progress":
+            raise HTTPException(status_code=409, detail="A report delivery is in progress.") from exc
+        _raise_internal_admin_error("Failed to send report.", exc)
     except _OPS_NONCRITICAL_EXCEPTIONS as exc:
-        _raise_internal_admin_error("Failed to load report schedules.", exc)
-
-    schedule = next((s for s in schedules if s.get("id") == schedule_id), None)
-    if not schedule:
-        raise HTTPException(status_code=404, detail="Schedule not found.")
-
-    # Generate posture data (reuse the existing endpoint logic inline)
-    posture = await get_compliance_posture(principal=principal)
-
-    # Build report content
-    recipients = schedule.get("recipients", [])
-    report_format = schedule.get("format", "html")
-    if report_format == "json":
-        import json as _json
-
-        report_body = _json.dumps(posture, indent=2)
-    else:
-        report_body = _build_compliance_html_report(posture)
-
-    # Send via email service (best-effort)
-    sent_count = 0
-    errors: list[str] = []
-    try:
-        from tldw_Server_API.app.core.AuthNZ.email_service import get_email_service
-        from tldw_Server_API.app.services.admin_system_ops_service import (
-            record_email_delivery as svc_record_email_delivery,
-        )
-
-        email_service = get_email_service()
-        for recipient in recipients:
-            try:
-                ok = await email_service.send_email(
-                    to_email=recipient,
-                    subject="Compliance Report",
-                    html_body=report_body if report_format == "html" else "<pre>" + report_body + "</pre>",
-                    text_body=report_body if report_format != "html" else None,
-                    _template="compliance_report",
-                )
-                if ok:
-                    sent_count += 1
-                    svc_record_email_delivery(
-                        recipient=recipient,
-                        subject="Compliance Report",
-                        template="compliance_report",
-                        status="sent",
-                    )
-                else:
-                    errors.append(f"{recipient}: delivery returned false")
-                    svc_record_email_delivery(
-                        recipient=recipient,
-                        subject="Compliance Report",
-                        template="compliance_report",
-                        status="failed",
-                        error="delivery returned false",
-                    )
-            except Exception as send_exc:
-                errors.append(f"{recipient}: delivery failed")
-                svc_record_email_delivery(
-                    recipient=recipient,
-                    subject="Compliance Report",
-                    template="compliance_report",
-                    status="failed",
-                    error=_public_exception_label(send_exc),
-                )
-    except Exception as exc:
-        logger.warning(
-            "Compliance report send-now: email service unavailable: {}",
-            exc.__class__.__name__,
-        )
-        errors.append("email service: unavailable")
-
-    # Mark as sent
-    try:
-        await asyncio.to_thread(svc_mark_report_schedule_sent, schedule_id=schedule_id)
-    except _OPS_NONCRITICAL_EXCEPTIONS:
-        pass
-
-    return {
-        "sent_count": sent_count,
-        "total_recipients": len(recipients),
-        "errors": errors,
-    }
-
-
-def _build_compliance_html_report(posture: dict[str, Any]) -> str:
-    """Build a simple HTML compliance report from posture data."""
-    score = posture.get("overall_score", 0)
-    mfa_pct = posture.get("mfa_adoption_pct", 0)
-    mfa_count = posture.get("mfa_enabled_count", 0)
-    total_users = posture.get("total_users", 0)
-    key_pct = posture.get("key_rotation_compliance_pct", 0)
-    keys_needing = posture.get("keys_needing_rotation", 0)
-    keys_total = posture.get("keys_total", 0)
-    audit = posture.get("audit_logging_enabled", False)
-
-    return f"""<!DOCTYPE html>
-<html>
-<head><meta charset="utf-8"><title>Compliance Report</title></head>
-<body style="font-family:sans-serif;max-width:600px;margin:0 auto;padding:20px;">
-<h1 style="color:#333;">Compliance Report</h1>
-<p>Generated: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}</p>
-<table style="width:100%;border-collapse:collapse;">
-<tr><td style="padding:8px;border-bottom:1px solid #eee;font-weight:bold;">Overall Score</td>
-<td style="padding:8px;border-bottom:1px solid #eee;">{score:.0f}/100</td></tr>
-<tr><td style="padding:8px;border-bottom:1px solid #eee;font-weight:bold;">MFA Adoption</td>
-<td style="padding:8px;border-bottom:1px solid #eee;">{mfa_pct:.0f}% ({mfa_count}/{total_users} users)</td></tr>
-<tr><td style="padding:8px;border-bottom:1px solid #eee;font-weight:bold;">Key Rotation</td>
-<td style="padding:8px;border-bottom:1px solid #eee;">{key_pct:.0f}% ({keys_needing} of {keys_total} need rotation)</td></tr>
-<tr><td style="padding:8px;border-bottom:1px solid #eee;font-weight:bold;">Audit Logging</td>
-<td style="padding:8px;border-bottom:1px solid #eee;">{"Enabled" if audit else "Disabled"}</td></tr>
-</table>
-</body>
-</html>"""
+        _raise_internal_admin_error("Failed to send report.", exc)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1780,7 +1409,7 @@ async def get_digest_preference(
     if not user_id:
         raise HTTPException(status_code=401, detail="User identity required.")
     try:
-        pref = await asyncio.to_thread(svc_get_digest_preference, user_id=user_id)
+        pref = await asyncio.to_thread(_admin_system_ops_service.get_digest_preference, user_id=user_id)
     except _OPS_NONCRITICAL_EXCEPTIONS as exc:
         _raise_internal_admin_error("Failed to get digest preference", exc)
     if pref is None:
@@ -1802,7 +1431,7 @@ async def set_digest_preference(
     frequency = body.get("frequency", "off")
     try:
         pref = await asyncio.to_thread(
-            svc_set_digest_preference,
+            _admin_system_ops_service.set_digest_preference,
             user_id=user_id,
             email=email,
             frequency=frequency,

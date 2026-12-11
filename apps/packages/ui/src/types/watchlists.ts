@@ -8,9 +8,25 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 export type SourceType = "rss" | "site" | "forum"
-export type WatchlistDomain = "cti_osint" | "news" | "general"
+export type WatchlistDomain =
+  | "cti_osint"
+  | "news"
+  | "sports"
+  | "culture"
+  | "creator"
+  | "general"
 export type WatchlistStatus = "active" | "paused" | "archived"
 export type WatchlistPriority = "low" | "medium" | "high" | "critical"
+
+/** Counts for one Watchlist; present when the list was requested with include_summary. */
+export interface WatchlistSummary {
+  unread: number
+  feeds: number
+  feed_problems: number
+  monitors: number
+  failing_monitors: number
+  next_run_at: string | null
+}
 
 export interface WatchlistContainer {
   id: number
@@ -26,6 +42,7 @@ export interface WatchlistContainer {
   restore_expires_at?: string | null
   created_at: string
   updated_at?: string | null
+  summary?: WatchlistSummary | null
 }
 
 export interface WatchlistCreate {
@@ -59,6 +76,10 @@ export interface WatchlistSource {
   watchlist_ids?: number[]
   settings?: Record<string, unknown> | null
   last_scraped_at?: string | null
+  last_success_at?: string | null
+  consec_errors?: number
+  consec_not_modified?: number
+  defer_until?: string | null
   status?: string | null
   created_at: string
   updated_at?: string | null
@@ -128,6 +149,7 @@ export interface WatchlistFilter {
 
 export interface WatchlistFiltersPayload {
   filters: WatchlistFilter[]
+  require_include?: boolean | null
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -311,6 +333,7 @@ export interface WatchlistJob {
   per_host_delay_ms?: number | null
   retry_policy?: Record<string, unknown> | null
   output_prefs?: JobOutputPrefs | null
+  ingest_prefs?: Record<string, unknown> | null
   job_filters?: WatchlistFiltersPayload | null
   created_at: string
   updated_at?: string | null
@@ -330,6 +353,7 @@ export interface WatchlistJobCreate {
   per_host_delay_ms?: number
   retry_policy?: Record<string, unknown>
   output_prefs?: JobOutputPrefs
+  ingest_prefs?: Record<string, unknown> | null
   job_filters?: WatchlistFiltersPayload
   watchlist_id?: number
 }
@@ -345,6 +369,7 @@ export interface WatchlistJobUpdate {
   per_host_delay_ms?: number | null
   retry_policy?: Record<string, unknown> | null
   output_prefs?: JobOutputPrefs | null
+  ingest_prefs?: Record<string, unknown> | null
   job_filters?: WatchlistFiltersPayload | null
   watchlist_id?: number | null
 }
@@ -359,6 +384,7 @@ export type RunStatus =
   | "running"
   | "completed"
   | "succeeded"
+  | "partial"
   | "failed"
   | "cancelled"
 
@@ -582,8 +608,14 @@ export interface WatchlistRunDiagnostics {
 // Scraped Item Types
 // ─────────────────────────────────────────────────────────────────────────────
 
-export type ItemStatus = "ingested" | "filtered"
-export type ItemMutableStatus = ItemStatus | "ignored" | "reviewed"
+export type ItemStatus =
+  | "ingested"
+  | "filtered"
+  | "duplicate"
+  | "error"
+  | "ignored"
+  | "reviewed"
+export type ItemMutableStatus = "ingested" | "filtered" | "ignored" | "reviewed"
 export type ScrapedItemSortMode =
   | "created_desc"
   | "created_asc"
@@ -963,6 +995,18 @@ export interface WatchlistOutputCreate {
   allow_weak_evidence?: boolean
   template_name?: string
   template_version?: number
+  summarize?: boolean
+  summarize_prompt?: string
+  generate_mece?: boolean
+  mece_template_name?: string
+  generate_tts?: boolean
+  tts_template_name?: string
+  tts_model?: string
+  tts_voice?: string
+  tts_speed?: number
+  ingest_to_media_db?: boolean
+  grouping?: string | Record<string, unknown>
+  briefing_summary?: string | Record<string, unknown>
   generate_audio?: boolean
   target_audio_minutes?: number
   audio_model?: string
@@ -985,9 +1029,13 @@ export interface WatchlistOutputCreate {
   temporary?: boolean
   deliveries?: {
     email?: {
+      enabled?: boolean
       recipients?: string[]
-      format?: "auto" | "text" | "html"
       subject?: string
+      attach_file?: boolean
+      body_format?: "auto" | "html" | "text" | "markdown"
+      /** @deprecated Use body_format instead */
+      format?: "auto" | "text" | "html"
       sender?: string
       reply_to?: string
     }
@@ -1238,6 +1286,7 @@ export interface JobPreviewResult {
   total: number
   ingestable: number
   filtered: number
+  feed_title?: string | null
   diagnostics?: SourcePreviewDiagnostics | null
 }
 
@@ -1251,6 +1300,8 @@ export interface SourcePreviewDiagnostics {
   non_unique_warnings?: string[]
   fragile_selector_warnings?: string[]
   dedupe_preview_key?: string | null
+  /** Feeds the tested page advertises, when the URL is a page rather than a feed. */
+  suggested_feed_urls?: string[]
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1264,6 +1315,8 @@ export interface SourceSeenStats {
   latest_seen_at: string | null
   defer_until: string | null
   consec_not_modified: number | null
+  consec_errors?: number
+  last_success_at?: string | null
   recent_keys: string[]
 }
 
@@ -1274,11 +1327,93 @@ export interface SourceSeenResetResponse {
   cleared_backoff: boolean
 }
 
+export interface WatchlistDeleteResponse {
+  success?: boolean
+  deleted?: boolean
+  watchlist_id?: number
+  restore_window_seconds?: number
+  restore_expires_at?: string | null
+}
+
+export interface WebSubStatus {
+  id: number
+  source_id: number
+  hub_url: string
+  topic_url: string
+  state: string
+  lease_seconds?: number | null
+  verified_at?: string | null
+  expires_at?: string | null
+  last_push_at?: string | null
+  created_at?: string | null
+}
+
+export interface WebSubUnsubscribeResponse {
+  message: string
+  state: string
+}
+
+export interface WatchlistsOverviewApiSummary {
+  watchlist_id?: number | null
+  fetched_at?: string | null
+  sources?: {
+    total: number
+    healthy: number
+    degraded: number
+    inactive: number
+    unknown?: number
+    paused?: number
+  }
+  paused_sources?: WatchlistSource[]
+  jobs?: {
+    total: number
+    active: number
+    next_run_at?: string | null
+    next_active_job?: {
+      id: number
+      next_run_at?: string | null
+      timezone?: string | null
+    } | null
+    attention?: number
+    without_schedule?: number
+  }
+  items?: {
+    unread: number
+  }
+  alerts?: {
+    unread: number
+  }
+  runs?: {
+    total?: number
+    running: number
+    pending: number
+    failed: number
+    partial?: number
+    succeeded?: number
+    recent_failed?: number | Array<WatchlistRun & { job_name?: string }>
+    recent_partial?: number
+    recent_source_error_runs?: number
+    source_errors?: number
+    source_error_runs?: number
+    zero_item_source_errors?: number
+    recent_problem_runs?: Array<WatchlistRun & { job_name?: string }>
+  }
+  outputs?: {
+    total: number
+    expired: number
+    delivery_issues: number
+    audio_issues?: number
+    attention?: number
+  }
+  latest_briefing?: WatchlistBriefingProjection | null
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // UI State Types
 // ─────────────────────────────────────────────────────────────────────────────
 
 export type WatchlistTab =
+  | "all"
   | "overview"
   | "sources"
   | "jobs"
@@ -1288,3 +1423,66 @@ export type WatchlistTab =
   | "outputs"
   | "templates"
   | "settings"
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Curated Starter Lists Types
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type StarterListSchedulePreset = "none" | "hourly" | "daily" | "weekdays"
+
+export interface StarterListFeed {
+  name: string
+  url: string
+  source_type: "rss" | "site"
+  description: string
+  region?: string | null
+  language: string
+  tags: string[]
+  paywall_free: boolean
+  content_mode: "full" | "summary"
+  last_verified_at?: string | null
+  already_subscribed: boolean
+  already_in_watchlist: boolean
+}
+
+export interface StarterListPack {
+  id: string
+  name: string
+  description: string
+  domain: WatchlistDomain
+  default_objective: string
+  tags: string[]
+  recommended_schedule: StarterListSchedulePreset
+  icon: string
+  feed_count: number
+  subscribed_count: number
+  in_watchlist_count: number
+  feeds: StarterListFeed[]
+}
+
+export interface StarterListsResponse {
+  schema_version: number
+  packs: StarterListPack[]
+  total: number
+}
+
+export interface StarterListApplyRequest {
+  selected_urls?: string[] | null
+  target_watchlist_id?: number | null
+  watchlist_name?: string | null
+  objective?: string | null
+  priority?: WatchlistPriority | null
+  reuse_existing_watchlist_by_name?: boolean
+  create_monitor?: boolean
+  schedule_preset?: StarterListSchedulePreset | null
+  timezone?: string
+}
+
+export interface StarterListApplyResponse {
+  watchlist: WatchlistContainer
+  created_watchlist: boolean
+  sources_created: number
+  sources_existing: number
+  sources: WatchlistSource[]
+  monitor_job?: WatchlistJob | null
+}

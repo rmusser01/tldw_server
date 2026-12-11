@@ -95,8 +95,8 @@ async def test_pdf_section_content_reports_exact_or_unavailable(mock_user, mock_
     with (
         patch.object(navigation_mod, "_select_source_nodes", return_value=(nodes, ["pdf_outline"])),
         patch.object(navigation_mod, "_get_media_text", return_value=content),
-        patch.object(navigation_mod, "get_cached_response", return_value=None),
-        patch.object(navigation_mod, "cache_response", return_value="etag"),
+        patch.object(navigation_mod._cache, "get_cached_response", return_value=None),
+        patch.object(navigation_mod._cache, "cache_response", return_value="etag"),
     ):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.get("/api/v1/media/1/navigation/pdf_outline:2/content")
@@ -139,14 +139,10 @@ async def test_navigation_content_auto_preserves_intrinsic_source_and_offsets(mo
             "get_document_version",
             return_value={"content": content},
         ),
-        patch.object(
-            navigation_mod,
-            "get_cached_response",
+        patch.object(navigation_mod._cache, "get_cached_response",
             return_value=None,
         ),
-        patch.object(
-            navigation_mod,
-            "cache_response",
+        patch.object(navigation_mod._cache, "cache_response",
             return_value="etag",
         ),
     ):
@@ -187,14 +183,10 @@ async def test_navigation_content_html_request_with_alternates(mock_user, mock_d
             "get_document_version",
             return_value={"content": "Plain section content only"},
         ),
-        patch.object(
-            navigation_mod,
-            "get_cached_response",
+        patch.object(navigation_mod._cache, "get_cached_response",
             return_value=None,
         ),
-        patch.object(
-            navigation_mod,
-            "cache_response",
+        patch.object(navigation_mod._cache, "cache_response",
             return_value="etag",
         ),
     ):
@@ -231,9 +223,7 @@ async def test_navigation_content_returns_contract_404_for_unknown_node(mock_use
             "_select_source_nodes",
             return_value=(sample_nodes, ["pdf_outline", "document_structure_index"]),
         ),
-        patch.object(
-            navigation_mod,
-            "get_cached_response",
+        patch.object(navigation_mod._cache, "get_cached_response",
             return_value=None,
         ),
     ):
@@ -293,14 +283,10 @@ async def test_navigation_content_does_not_expand_unmapped_segment_to_full_trans
             "get_latest_transcription",
             return_value="Transcript fallback content",
         ),
-        patch.object(
-            navigation_mod,
-            "get_cached_response",
+        patch.object(navigation_mod._cache, "get_cached_response",
             return_value=None,
         ),
-        patch.object(
-            navigation_mod,
-            "cache_response",
+        patch.object(navigation_mod._cache, "cache_response",
             return_value="etag",
         ),
     ):

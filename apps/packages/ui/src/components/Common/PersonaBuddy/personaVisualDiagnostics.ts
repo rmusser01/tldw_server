@@ -1,10 +1,6 @@
-import type {
-  PersonaVisualAnimation,
-  PersonaVisualPack,
-  PersonaVisualStateId
-} from "@/types/persona-visuals"
+import type { PersonaVisualPack, PersonaVisualStateId } from "@/types/persona-visuals"
 
-import { getAssetsById, normalizeFrames } from "./personaVisualAssets"
+import { getAssetsById, normalizeFrames, resolveSpriteAnimationForState, videoManifestFor } from "./personaVisualAssets"
 import { getPersonaVisualRenderer } from "./personaVisualRenderers"
 import type { PersonaVisualRenderError } from "./personaVisualTypes"
 
@@ -42,11 +38,6 @@ export type PersonaVisualDiagnosticsInput = {
   includeNoActivePack?: boolean
 }
 
-type ResolvedAnimation = {
-  animation: PersonaVisualAnimation
-  animationId: string
-}
-
 const createDiagnostic = (
   code: PersonaVisualDiagnosticCode,
   severity: PersonaVisualDiagnosticSeverity,
@@ -79,26 +70,6 @@ export const getPersonaVisualDiagnosticToneClassName = (
   return "border-primary/30 bg-primary/10 text-primary"
 }
 
-const resolveAnimationForState = (
-  pack: PersonaVisualPack,
-  visualState: PersonaVisualStateId
-): ResolvedAnimation | null => {
-  const manifest = pack.manifest
-  const stateOrder = [
-    visualState,
-    ...(manifest.fallbacks?.[visualState] || []),
-    ...(visualState === "idle" ? [] : ["idle" as PersonaVisualStateId])
-  ]
-
-  for (const state of stateOrder) {
-    const animationId = manifest.states?.[state]?.animation_id
-    if (!animationId) continue
-    const animation = manifest.animations?.[animationId]
-    if (animation) return { animation, animationId }
-  }
-  return null
-}
-
 export const resolvePersonaVisualDiagnostics = ({
   pack = null,
   visualState = "idle",
@@ -125,7 +96,7 @@ export const resolvePersonaVisualDiagnostics = ({
             "no_active_pack",
             "info",
             "No active visual pack",
-            "This persona is using the text Buddy fallback until a visual pack is activated."
+            "This persona is using the text avatar fallback until a visual pack is activated."
           )
         ]
       : []
@@ -137,18 +108,21 @@ export const resolvePersonaVisualDiagnostics = ({
         "unsupported_renderer",
         "warning",
         "Visual renderer is not supported here",
-        `The Buddy runtime cannot render ${pack.renderer_type} packs yet.`
+        `The avatar runtime cannot render ${pack.renderer_type} packs yet.`
       )
     ]
   }
 
-  if (!pack.manifest) {
+  const spriteManifest = pack.renderer_type === "video_clips"
+    ? videoManifestFor(pack)?.fallback_manifest
+    : pack.manifest
+  if (!spriteManifest) {
     return [
       createDiagnostic(
         "missing_manifest",
         "error",
         "Visual pack manifest is missing",
-        "The active visual pack needs a manifest before Buddy can render it."
+        "The active visual pack needs a manifest before the avatar can render it."
       )
     ]
   }
@@ -165,7 +139,7 @@ export const resolvePersonaVisualDiagnostics = ({
     ]
   }
 
-  const resolved = resolveAnimationForState(pack, visualState)
+  const resolved = resolveSpriteAnimationForState(spriteManifest, visualState)
   const frames = normalizeFrames(resolved?.animation)
   if (!resolved || frames.length === 0 || renderError === "missing_animation") {
     return [
@@ -188,7 +162,7 @@ export const resolvePersonaVisualDiagnostics = ({
         "Visual asset is missing",
         assetId
           ? `The ${resolved.animationId} animation references missing asset ${assetId}.`
-          : `The ${resolved.animationId} animation references an asset Buddy cannot load.`
+          : `The ${resolved.animationId} animation references an asset the avatar cannot load.`
       )
     ]
   }
@@ -199,7 +173,7 @@ export const resolvePersonaVisualDiagnostics = ({
         "unsupported_region",
         "warning",
         "Visual frame region is unsupported",
-        "Buddy fell back because this frame uses an unsupported sprite region."
+        "The avatar fell back because this frame uses an unsupported sprite region."
       )
     ]
   }

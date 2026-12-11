@@ -191,6 +191,49 @@ class AuthnzUsageRepo:
         """
         return bool(getattr(self.db_pool, "pool", None))
 
+    async def list_personal_key_usage(
+        self, *, since: datetime, until: datetime, org_id: int | None, limit: int, offset: int,
+    ) -> dict[str, Any]:
+        """Page user/provider groups by recorded credential source within a UTC window."""
+        pg = self._is_postgres_backend()
+        start, end = _strip_tzinfo(since), _strip_tzinfo(until)
+        date_filter = "ts >= ? AND ts < ?" if pg else "datetime(ts) >= datetime(?) AND datetime(ts) < datetime(?)"
+        # Only the backend-specific date expression is interpolated, all input values are parameters.
+        sql = (
+            f"WITH scope_rows AS (SELECT user_id, lower(provider) AS provider, credential_source, "  # nosec B608
+            f"total_tokens, total_cost_usd FROM llm_usage_log WHERE {date_filter} "
+            """
+                    AND (CAST(? AS BIGINT) IS NULL OR billing_org_id = ?)
+            ), grouped AS (
+                SELECT user_id, provider, COUNT(*) AS requests, SUM(COALESCE(total_tokens, 0)) AS total_tokens,
+                    SUM(COALESCE(total_cost_usd, 0)) AS total_cost_usd
+                FROM scope_rows WHERE credential_source = 'user' AND user_id IS NOT NULL
+                    AND provider IS NOT NULL AND provider <> ''
+                GROUP BY user_id, provider
+            ), totals AS (
+                SELECT (SELECT COUNT(*) FROM grouped) AS total,
+                    (SELECT COUNT(*) FROM scope_rows WHERE COALESCE(credential_source, '') IN ('', 'unknown')
+                        OR (credential_source = 'user' AND (user_id IS NULL OR COALESCE(provider, '') = ''))
+                    ) AS unattributed_requests
+            ), page AS (
+                SELECT * FROM grouped ORDER BY total_cost_usd DESC, requests DESC, user_id, provider
+                LIMIT ? OFFSET ?
+            )
+            SELECT totals.total, totals.unattributed_requests, page.user_id, users.username,
+                page.provider, page.requests, page.total_tokens, page.total_cost_usd
+            FROM totals LEFT JOIN page ON 1=1 LEFT JOIN users ON users.id = page.user_id
+            ORDER BY page.total_cost_usd DESC, page.requests DESC, page.user_id, page.provider
+            """
+        )
+        rows = await self.db_pool.fetchall(
+            sql, start if pg else start.isoformat(), end if pg else end.isoformat(), org_id, org_id, limit, offset,
+        )
+        columns = ("user_id", "username", "provider", "requests", "total_tokens", "total_cost_usd")
+        return {
+            "items": [{key: row[key] for key in columns} for row in rows if row["user_id"] is not None],
+            "total": int(rows[0]["total"]), "unattributed_requests": int(rows[0]["unattributed_requests"]),
+        }
+
     async def read_provider_scope_usage(
         self,
         conn: Any,
@@ -644,25 +687,18 @@ class AuthnzUsageRepo:
                     key_id,
                 )
             else:
-                # SQLite path: normalize timestamps to a consistent naive UTC string
-                def _sqlite_fmt(value: datetime) -> str:
-                    dt = value.astimezone(timezone.utc).replace(tzinfo=None)
-                    return dt.strftime("%Y-%m-%d %H:%M:%S")
-
-                start_str = _sqlite_fmt(start_dt)
-                end_str = _sqlite_fmt(end_dt)
                 row = await self.db_pool.fetchone(
                     """
                     SELECT
                         COALESCE(SUM(total_tokens),0) AS tokens,
                         COALESCE(SUM(total_cost_usd),0.0) AS usd
                     FROM llm_usage_log
-                    WHERE datetime(ts) >= ?
-                      AND datetime(ts) < ?
+                    WHERE julianday(ts) >= julianday(?)
+                      AND julianday(ts) < julianday(?)
                       AND key_id = ?
                     """,
-                    start_str,
-                    end_str,
+                    start_dt.isoformat(),
+                    end_dt.isoformat(),
                     key_id,
                 )
 

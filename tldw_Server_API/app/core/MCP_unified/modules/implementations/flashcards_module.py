@@ -7,11 +7,22 @@ tracking, tags, and export.
 """
 
 import asyncio
+import base64
+import json
 import re
+from contextlib import closing
+from itertools import chain
+from tempfile import SpooledTemporaryFile
 from typing import Any
 
 from loguru import logger
+from mcp_unified.gateway.protocol_limits import GatewayLimits
 
+from tldw_Server_API.app.core.DB_Management.chacha.flashcard_export_formats import csv_chunks
+from tldw_Server_API.app.core.Flashcards import apkg_exporter
+
+from ....DB_Management.backends.base import BackendType
+from ....DB_Management.chacha.flashcard_cloze import validate_cloze_front
 from ....DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 from ....Utils.keyword_identity import dedupe_keywords
 from ..base import BaseModule, create_tool_definition
@@ -146,7 +157,7 @@ class FlashcardsModule(BaseModule):
             ),
             create_tool_definition(
                 name="flashcards.create",
-                description="Create a new flashcard.",
+                description="Create a flashcard. A workspace requires a deck in that workspace.",
                 parameters={
                     "properties": {
                         "deck_id": {"type": "integer", "description": "Target deck ID"},
@@ -159,7 +170,7 @@ class FlashcardsModule(BaseModule):
                             "enum": ["basic", "basic_reverse", "cloze"],
                             "default": "basic",
                         },
-                        "tags": {"type": "array", "items": {"type": "string"}},
+                        "tags": {"type": "array", "maxItems": 50, "items": {"type": "string", "minLength": 1, "maxLength": 64}},
                     },
                     "required": ["front", "back"],
                 },
@@ -167,7 +178,7 @@ class FlashcardsModule(BaseModule):
             ),
             create_tool_definition(
                 name="flashcards.create_bulk",
-                description="Bulk create flashcards.",
+                description="Create flashcards together. A workspace requires a deck for each card.",
                 parameters={
                     "properties": {
                         "cards": {
@@ -181,7 +192,7 @@ class FlashcardsModule(BaseModule):
                                     "notes": {"type": "string", "maxLength": 5000},
                                     "extra": {"type": "string", "maxLength": 5000},
                                     "model_type": {"type": "string", "enum": ["basic", "basic_reverse", "cloze"]},
-                                    "tags": {"type": "array", "items": {"type": "string"}},
+                                    "tags": {"type": "array", "maxItems": 50, "items": {"type": "string", "minLength": 1, "maxLength": 64}},
                                 },
                                 "required": ["front", "back"],
                             },
@@ -327,9 +338,11 @@ class FlashcardsModule(BaseModule):
                 raise ValueError("front must be 1..10000 chars")
             if not isinstance(back, str) or not (1 <= len(back) <= 10000):
                 raise ValueError("back must be 1..10000 chars")
+            if "tags" in arguments:
+                self._validate_tags(arguments["tags"])
             model_type = arguments.get("model_type", "basic")
             if model_type == "cloze":
-                self._validate_cloze_front(front)
+                validate_cloze_front("cloze", front)
         elif tool_name == "flashcards.create_bulk":
             cards = arguments.get("cards")
             if not isinstance(cards, list) or not (1 <= len(cards) <= 100):
@@ -343,8 +356,10 @@ class FlashcardsModule(BaseModule):
                     raise ValueError(f"card[{i}].front must be 1..10000 chars")
                 if not isinstance(back, str) or not (1 <= len(back) <= 10000):
                     raise ValueError(f"card[{i}].back must be 1..10000 chars")
+                if "tags" in card:
+                    self._validate_tags(card["tags"])
                 if card.get("model_type") == "cloze":
-                    self._validate_cloze_front(front)
+                    validate_cloze_front("cloze", front)
         elif tool_name == "flashcards.update":
             card_uuid = arguments.get("card_uuid")
             if not isinstance(card_uuid, str) or not card_uuid.strip():
@@ -359,7 +374,7 @@ class FlashcardsModule(BaseModule):
             if "model_type" in updates and updates["model_type"] == "cloze":
                 front = updates.get("front")
                 if front:
-                    self._validate_cloze_front(front)
+                    validate_cloze_front("cloze", front)
         elif tool_name == "flashcards.delete":
             card_uuid = arguments.get("card_uuid")
             if not isinstance(card_uuid, str) or not card_uuid.strip():
@@ -388,11 +403,6 @@ class FlashcardsModule(BaseModule):
             fmt = arguments.get("format", "csv")
             if fmt not in {"csv", "tsv", "apkg"}:
                 raise ValueError("format must be csv, tsv, or apkg")
-
-    def _validate_cloze_front(self, front: str) -> None:
-        """Validate cloze deletion format: must contain {{cN::...}} pattern."""
-        if not re.search(r'\{\{c\d+::', front):
-            raise ValueError("Cloze card front must contain {{cN::...}} pattern (e.g., {{c1::answer}})")
 
     def _validate_tags(self, tags: Any) -> None:
         if not isinstance(tags, list):
@@ -446,7 +456,12 @@ class FlashcardsModule(BaseModule):
         chacha_path = context.db_paths.get("chacha")
         if not chacha_path:
             raise ValueError("ChaChaNotes DB path not available in context")
-        return CharactersRAGDB(db_path=chacha_path, client_id=f"mcp_flashcards_{self.config.name}")
+        owner = str(getattr(context, "user_id", "") or "").strip()
+        db = CharactersRAGDB(db_path=chacha_path, client_id=owner or f"mcp_flashcards_{self.config.name}")
+        if not owner and db.backend_type == BackendType.POSTGRESQL:
+            db.close_all_connections()
+            raise ValueError("Flashcards require a user ID for shared storage")
+        return db
 
     def _workspace_id_from_context(self, context: Any | None) -> str | None:
         metadata = getattr(context, "metadata", None) or {}
@@ -482,18 +497,19 @@ class FlashcardsModule(BaseModule):
         db = self._open_db(context)
         try:
             workspace_id = self._workspace_id_from_context(context)
-            decks = db.list_decks(
+            decks, total = db.flashcard_store.list_decks_with_total(
                 limit=limit,
                 offset=offset,
                 include_deleted=include_deleted,
                 workspace_id=workspace_id,
                 include_workspace_items=True,
             )
+            page_end = offset + len(decks)
             return {
                 "decks": decks,
-                "total": len(decks),
-                "has_more": len(decks) >= limit,
-                "next_offset": offset + len(decks) if len(decks) >= limit else None,
+                "total": total,
+                "has_more": page_end < total,
+                "next_offset": page_end if page_end < total else None,
             }
         finally:
             try:
@@ -509,7 +525,7 @@ class FlashcardsModule(BaseModule):
         db = self._open_db(context)
         try:
             workspace_id = self._workspace_id_from_context(context)
-            deck = db.get_deck(deck_id)
+            deck = db.flashcard_store.get_deck(deck_id)
             self._assert_deck_workspace(deck, workspace_id)
             if not deck:
                 raise ValueError(f"Deck not found: {deck_id}")
@@ -527,12 +543,12 @@ class FlashcardsModule(BaseModule):
         db = self._open_db(context)
         try:
             workspace_id = self._workspace_id_from_context(context)
-            deck_id = db.add_deck(
+            deck_id = db.flashcard_store.add_deck(
                 name=args.get("name"),
                 description=args.get("description"),
                 workspace_id=workspace_id,
             )
-            deck = db.get_deck(deck_id)
+            deck = db.flashcard_store.get_deck(deck_id)
             return {"deck_id": deck_id, "success": True, "deck": deck}
         finally:
             try:
@@ -549,7 +565,7 @@ class FlashcardsModule(BaseModule):
         db = self._open_db(context)
         try:
             workspace_id = self._workspace_id_from_context(context)
-            cards = db.list_flashcards(
+            cards = db.flashcard_store.list_flashcards(
                 deck_id=args.get("deck_id"),
                 workspace_id=workspace_id,
                 include_workspace_items=True,
@@ -561,7 +577,7 @@ class FlashcardsModule(BaseModule):
                 offset=int(args.get("offset", 0)),
                 order_by=args.get("order_by", "due_at"),
             )
-            count = db.count_flashcards(
+            count = db.flashcard_store.count_flashcards(
                 deck_id=args.get("deck_id"),
                 workspace_id=workspace_id,
                 include_workspace_items=True,
@@ -593,7 +609,7 @@ class FlashcardsModule(BaseModule):
         db = self._open_db(context)
         try:
             workspace_id = self._workspace_id_from_context(context)
-            card = db.get_flashcard(card_uuid)
+            card = db.flashcard_store.get_flashcard(card_uuid)
             self._assert_card_workspace(card, workspace_id)
             if not card:
                 raise ValueError(f"Card not found: {card_uuid}")
@@ -607,33 +623,39 @@ class FlashcardsModule(BaseModule):
     async def _create_card(self, args: dict[str, Any], context: Any) -> dict[str, Any]:
         return await asyncio.to_thread(self._create_card_sync, context, args)
 
+    def _new_card_data(self, db: CharactersRAGDB, args: dict[str, Any], workspace_id: str | None) -> dict[str, Any]:
+        """Check the optional destination and prepare one card for the store."""
+        deck_id = args.get("deck_id")
+        if deck_id is None:
+            if workspace_id is not None:
+                raise ValueError("A workspace deck_id is required")
+        else:
+            deck = db.flashcard_store.get_deck(deck_id)
+            if not deck or deck.get("deleted"):
+                raise ValueError(f"Deck not found: {deck_id}")
+            self._assert_deck_workspace(deck, workspace_id)
+
+        model_type = args.get("model_type", "basic")
+        return {
+            "front": args["front"],
+            "back": args["back"],
+            "deck_id": deck_id,
+            "workspace_id": workspace_id,
+            "notes": args.get("notes"),
+            "extra": args.get("extra"),
+            "is_cloze": model_type == "cloze",
+            "model_type": model_type,
+            "reverse": model_type == "basic_reverse",
+            "tags": args.get("tags"),
+        }
+
     def _create_card_sync(self, context: Any, args: dict[str, Any]) -> dict[str, Any]:
         db = self._open_db(context)
         try:
             workspace_id = self._workspace_id_from_context(context)
-            model_type = args.get("model_type", "basic")
-            is_cloze = model_type == "cloze"
-            deck_id = args.get("deck_id")
-            deck = db.get_deck(deck_id)
-            if deck is None:
-                raise ValueError(f"Deck not found: {deck_id}")
-            self._assert_deck_workspace(deck, workspace_id)
-            card_data = {
-                "front": args.get("front"),
-                "back": args.get("back"),
-                "deck_id": deck_id,
-                "notes": args.get("notes"),
-                "extra": args.get("extra"),
-                "is_cloze": is_cloze,
-                "model_type": model_type,
-                "reverse": model_type == "basic_reverse",
-            }
-            tags = args.get("tags")
-            if tags:
-                import json
-                card_data["tags_json"] = json.dumps(tags)
-            card_uuid = db.add_flashcard(card_data)
-            card = db.get_flashcard(card_uuid)
+            card_data = self._new_card_data(db, args, workspace_id)
+            card_uuid = db.flashcard_store.add_flashcard(card_data)
+            card = db.flashcard_store.get_flashcard(card_uuid)
             return {"card_uuid": card_uuid, "success": True, "card": card}
         finally:
             try:
@@ -648,33 +670,8 @@ class FlashcardsModule(BaseModule):
         db = self._open_db(context)
         try:
             workspace_id = self._workspace_id_from_context(context)
-            cards_input = args.get("cards", [])
-            cards_data = []
-            for card_args in cards_input:
-                model_type = card_args.get("model_type", "basic")
-                is_cloze = model_type == "cloze"
-                deck_id = card_args.get("deck_id")
-                deck = db.get_deck(deck_id)
-                if deck is None:
-                    raise ValueError(f"Deck not found: {deck_id}")
-                self._assert_deck_workspace(deck, workspace_id)
-                card_data = {
-                    "front": card_args.get("front"),
-                    "back": card_args.get("back"),
-                    "deck_id": deck_id,
-                    "notes": card_args.get("notes"),
-                    "extra": card_args.get("extra"),
-                    "is_cloze": is_cloze,
-                    "model_type": model_type,
-                    "reverse": model_type == "basic_reverse",
-                }
-                tags = card_args.get("tags")
-                if tags:
-                    import json
-                    card_data["tags_json"] = json.dumps(tags)
-                cards_data.append(card_data)
-
-            card_uuids = db.add_flashcards_bulk(cards_data)
+            cards_data = [self._new_card_data(db, card, workspace_id) for card in args["cards"]]
+            card_uuids = db.flashcard_store.add_flashcards_bulk(cards_data)
             return {
                 "card_uuids": card_uuids,
                 "count": len(card_uuids),
@@ -698,11 +695,11 @@ class FlashcardsModule(BaseModule):
             tags = args.get("tags")
             workspace_id = self._workspace_id_from_context(context)
 
-            card = db.get_flashcard(card_uuid)
+            card = db.flashcard_store.get_flashcard(card_uuid)
             self._assert_card_workspace(card, workspace_id)
 
             if "deck_id" in updates and workspace_id is not None:
-                destination_deck = db.get_deck(updates["deck_id"])
+                destination_deck = db.flashcard_store.get_deck(updates["deck_id"])
                 if destination_deck is None:
                     raise ValueError(f"Deck not found: {updates['deck_id']}")
                 self._assert_deck_workspace(destination_deck, workspace_id)
@@ -713,7 +710,7 @@ class FlashcardsModule(BaseModule):
                 updates["is_cloze"] = model_type == "cloze"
                 updates["reverse"] = model_type == "basic_reverse"
 
-            success = db.update_flashcard(
+            success = db.flashcard_store.update_flashcard(
                 card_uuid=card_uuid,
                 updates=updates,
                 expected_version=expected_version,
@@ -740,9 +737,9 @@ class FlashcardsModule(BaseModule):
             expected_version = args.get("expected_version")
             workspace_id = self._workspace_id_from_context(context)
 
-            card = db.get_flashcard(card_uuid)
+            card = db.flashcard_store.get_flashcard(card_uuid)
             self._assert_card_workspace(card, workspace_id)
-            success = db.soft_delete_flashcard(card_uuid, expected_version)
+            success = db.flashcard_store.soft_delete_flashcard(card_uuid, expected_version)
             if not success:
                 raise ValueError(f"Card not found or version conflict: {card_uuid}")
             return {"card_uuid": card_uuid, "action": "soft_deleted", "success": True}
@@ -767,9 +764,9 @@ class FlashcardsModule(BaseModule):
             answer_time_ms = args.get("answer_time_ms")
             workspace_id = self._workspace_id_from_context(context)
 
-            card = db.get_flashcard(card_uuid)
+            card = db.flashcard_store.get_flashcard(card_uuid)
             self._assert_card_workspace(card, workspace_id)
-            result = db.review_flashcard(
+            result = db.flashcard_store.review_flashcard(
                 card_uuid=card_uuid,
                 rating=rating,
                 answer_time_ms=answer_time_ms,
@@ -793,10 +790,10 @@ class FlashcardsModule(BaseModule):
             tags = args.get("tags", [])
             workspace_id = self._workspace_id_from_context(context)
 
-            card = db.get_flashcard(card_uuid)
+            card = db.flashcard_store.get_flashcard(card_uuid)
             self._assert_card_workspace(card, workspace_id)
             norm_tags = dedupe_keywords(tags)[:50]
-            success = db.set_flashcard_tags(card_uuid, norm_tags)
+            success = db.flashcard_store.set_flashcard_tags(card_uuid, norm_tags)
             if not success:
                 raise ValueError(f"Card not found: {card_uuid}")
             return {"card_uuid": card_uuid, "tags": norm_tags, "success": True}
@@ -814,9 +811,9 @@ class FlashcardsModule(BaseModule):
         try:
             card_uuid = args.get("card_uuid")
             workspace_id = self._workspace_id_from_context(context)
-            card = db.get_flashcard(card_uuid)
+            card = db.flashcard_store.get_flashcard(card_uuid)
             self._assert_card_workspace(card, workspace_id)
-            keywords = db.get_keywords_for_flashcard(card_uuid)
+            keywords = db.flashcard_store.get_keywords_for_flashcard(card_uuid)
             tags = [str(kw["keyword"]) for kw in keywords if kw.get("keyword")]
             return {"card_uuid": card_uuid, "tags": tags}
         finally:
@@ -842,66 +839,46 @@ class FlashcardsModule(BaseModule):
             include_header = bool(args.get("include_header", True))
             extended_header = bool(args.get("extended_header", False))
 
-            if fmt == "apkg":
-                from ....Flashcards.apkg_exporter import export_apkg_from_rows
-                items = db.list_flashcards(
-                    deck_id=deck_id,
-                    workspace_id=workspace_id,
-                    include_workspace_items=True,
-                    tag=tag,
-                    q=q,
-                    due_status="all",
-                    include_deleted=False,
-                    limit=100000,
-                    offset=0,
-                )
-                if not items:
-                    return {
-                        "format": fmt,
-                        "success": False,
-                        "error": "No flashcards to export",
-                    }
-                try:
-                    apkg_bytes = export_apkg_from_rows(items, include_reverse=include_reverse)
-                except ValueError as exc:
-                    return {
-                        "format": fmt,
-                        "success": False,
-                        "error": str(exc),
-                    }
-                import base64
-                content_b64 = base64.b64encode(apkg_bytes).decode("utf-8")
-                return {
-                    "format": fmt,
-                    "mime_type": "application/apkg",
-                    "content_base64": content_b64,
-                    "size_bytes": len(apkg_bytes),
-                    "success": True,
-                }
+            mime_type = {"apkg": "application/apkg", "tsv": "text/tab-separated-values"}.get(fmt, "text/csv")
+            result = {"format": fmt, "mime_type": mime_type, "content_base64": "", "size_bytes": 0, "success": True}
+            default_limits = GatewayLimits()
+            limit = self.config.settings.get("max_export_result_bytes", default_limits.max_result_bytes)
+            # Use the gateway's validated application-result budget, including base64
+            # padding and the other JSON fields, before allocating an encoded payload.
+            GatewayLimits(max_result_bytes=limit, max_output_line_bytes=max(default_limits.max_output_line_bytes, limit))
+            too_large = {"format": fmt, "success": False, "error":
+                         f"Base64 export exceeds the {limit}-byte MCP result limit. Use the HTTP flashcard export."}
 
-            delimiter = "\t" if fmt == "tsv" else ","
-            csv_bytes = db.export_flashcards_csv(
-                deck_id=deck_id,
-                workspace_id=workspace_id,
-                include_workspace_items=True,
-                tag=tag,
-                q=q,
-                delimiter=delimiter,
-                include_header=include_header,
-                extended_header=extended_header,
-            )
+            def fits(size: int) -> bool:
+                result["size_bytes"] = size
+                metadata_size = len(json.dumps(result, separators=(",", ":")).encode())
+                return metadata_size + 4 * ((size + 2) // 3) <= limit
 
-            # Return as base64 for safe transport
-            import base64
-            content_b64 = base64.b64encode(csv_bytes).decode("utf-8")
-
-            return {
-                "format": fmt,
-                "mime_type": "text/tab-separated-values" if fmt == "tsv" else "text/csv",
-                "content_base64": content_b64,
-                "size_bytes": len(csv_bytes),
-                "success": True,
-            }
+            with closing(db.flashcard_store.iter_flashcard_export_pages(
+                deck_id=deck_id, workspace_id=workspace_id, include_workspace_items=True, tag=tag, q=q,
+            )) as pages, SpooledTemporaryFile(max_size=1024 * 1024) as output:
+                if fmt == "apkg":
+                    first = next(pages, None)
+                    if first is None:
+                        return {"format": fmt, "success": False, "error": "No flashcards to export"}
+                    try:
+                        rows = chain(first, chain.from_iterable(pages))
+                        apkg_exporter.write_apkg_from_rows(
+                            output, rows, include_reverse=include_reverse,
+                        )
+                    except ValueError as exc:
+                        return {"format": fmt, "success": False, "error": str(exc)}
+                else:
+                    delimiter = "\t" if fmt == "tsv" else ","
+                    for chunk in csv_chunks(pages, delimiter, include_header, extended_header):
+                        if not fits(output.tell() + len(chunk)):
+                            return too_large
+                        output.write(chunk)
+                if not fits(output.tell()):
+                    return too_large
+                output.seek(0)
+                result["content_base64"] = base64.b64encode(output.read(result["size_bytes"])).decode("ascii")
+                return result
         finally:
             try:
                 db.close_all_connections()

@@ -19,7 +19,7 @@ from httpx import ASGITransport, AsyncClient
 from starlette.requests import Request
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
-from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.billing_repo import AuthnzBillingRepo
@@ -73,12 +73,14 @@ CREATE TABLE IF NOT EXISTS billing_audit_log (
 """
 
 
-def _make_billing_db(tmp_path: Path) -> Path:
-    """Provision an AuthNZ SQLite DB plus the hosted billing tables."""
+def _make_billing_db(tmp_path: Path, *, hosted: bool = True) -> Path:
+    """Provision an AuthNZ SQLite DB with the requested billing profile."""
     import sqlite3
 
     db_path = tmp_path / "authnz_admin_billing.sqlite"
     ensure_authnz_tables(db_path)
+    if not hosted:
+        return db_path
     with sqlite3.connect(db_path) as conn:
         conn.executescript(_BILLING_TABLES_SQL)
         conn.execute(
@@ -148,14 +150,13 @@ async def _admin_principal_override(request: Request) -> AuthPrincipal:
 
 
 @pytest.fixture
-async def billing_api(tmp_path, monkeypatch):
+async def billing_api(tmp_path, monkeypatch, request):
     """Async HTTP client against the real app with the billing DB pool swapped in."""
     import sqlite3
 
-    from tldw_Server_API.app.api.v1.endpoints import billing as billing_endpoints
     from tldw_Server_API.app.services.app_lifecycle import reset_lifecycle_state
 
-    db_path = _make_billing_db(tmp_path)
+    db_path = _make_billing_db(tmp_path, hosted=getattr(request, "param", True))
     pool = await _make_pool(db_path)
 
     monkeypatch.setenv("AUTH_MODE", "single_user")
@@ -166,11 +167,12 @@ async def billing_api(tmp_path, monkeypatch):
     async def _fake_get_db_pool() -> DatabasePool:
         return pool
 
-    monkeypatch.setattr(billing_endpoints, "get_db_pool", _fake_get_db_pool)
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.get_db_pool", _fake_get_db_pool)
+    app.dependency_overrides[get_db_pool] = _fake_get_db_pool  # the router's billing-schema check
     app.dependency_overrides[get_auth_principal] = _admin_principal_override
     reset_lifecycle_state(app)
     try:
-        transport = ASGITransport(app=app)
+        transport = ASGITransport(app=app, raise_app_exceptions=False)
         async with AsyncClient(
             transport=transport,
             base_url="http://testserver",
@@ -179,6 +181,54 @@ async def billing_api(tmp_path, monkeypatch):
             yield client, sqlite3.connect(db_path)
     finally:
         app.dependency_overrides.clear()
+        await pool.close()
+
+
+@pytest.mark.parametrize("billing_api", [False], indirect=True, ids=["public-schema"])
+async def test_unprovisioned_billing_returns_not_available(billing_api) -> None:
+    """All three admin reads report the optional feature as unavailable on OSS."""
+    client, _conn = billing_api
+    for route in ("overview", "subscriptions", "events"):
+        response = await client.get(f"/api/v1/admin/billing/{route}")
+        assert response.status_code == 404, (route, response.text)
+        assert response.json() == {"detail": "Billing is not available on this server."}, route
+
+
+@pytest.mark.parametrize("billing_api", [False], indirect=True, ids=["public-schema"])
+async def test_unprovisioned_billing_checks_the_admin_role_first(billing_api) -> None:
+    client, _conn = billing_api
+    app.dependency_overrides[get_auth_principal] = lambda: AuthPrincipal(
+        kind="user", user_id=2, roles=["user"]
+    )
+    response = await client.get("/api/v1/admin/billing/overview")
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Access denied. Required role(s): admin"}
+
+
+async def test_partial_billing_schema_keeps_operational_errors_visible(billing_api) -> None:
+    """A damaged hosted subscription schema must not disable the valid event ledger."""
+    client, conn = billing_api
+    conn.execute("DROP TABLE subscription_plans")
+    conn.commit()
+    overview = await client.get("/api/v1/admin/billing/overview")
+    events = await client.get("/api/v1/admin/billing/events")
+    assert overview.status_code == 500
+    assert overview.json()["error"]["code"] == "internal_server_error"
+    assert events.status_code == 200
+    assert events.json() == {"items": [], "total": 0}
+
+
+@pytest.mark.integration
+async def test_postgres_recognizes_newly_provisioned_billing(pg_temp_db) -> None:
+    """The same pool detects hosted relations when provisioning follows startup."""
+    pool = DatabasePool(Settings(AUTH_MODE="multi_user", DATABASE_URL=pg_temp_db["dsn"]))
+    await pool.initialize()
+    try:
+        repo = AuthnzBillingRepo(pool)
+        assert not await repo.has_admin_billing_tables()
+        await pool.execute("CREATE TABLE billing_audit_log (id BIGINT PRIMARY KEY)")
+        assert await repo.has_admin_billing_tables()
+    finally:
         await pool.close()
 
 
@@ -286,6 +336,28 @@ async def test_subscriptions_paginates_with_truthful_total(billing_api) -> None:
     assert data["items"][1]["org_name"] == "Umbrella"
 
 
+async def test_subscriptions_pages_over_one_hundred_and_filters_by_plan_and_status(billing_api) -> None:
+    """Stable paging and filtered totals account for the full ledger and joined names."""
+    client, conn = billing_api
+    conn.execute("INSERT INTO subscription_plans (id, name, display_name) VALUES (20, 'enterprise', 'Enterprise')")
+    for org_id in range(1, 105):
+        if org_id > 5:
+            conn.execute("INSERT INTO organizations (id, name, slug) VALUES (?, ?, ?)",
+                         (org_id, f"Company {org_id}", f"company-{org_id}"))
+        _seed_subscription(conn, org_id=org_id, plan_id=20 if org_id < 4 else 10,
+                           status="trialing" if org_id == 1 else "active", created_at="2026-01-01")
+    conn.commit()
+    path = "/api/v1/admin/billing/subscriptions"
+    first = (await client.get(path, params={"limit": 100})).json()
+    last = (await client.get(path, params={"limit": 100, "offset": 100})).json()
+    assert first["total"] == last["total"] == 104
+    assert [row["org_id"] for row in first["items"] + last["items"]] == list(range(104, 0, -1))
+    assert first["items"][0]["org_name"] == "Company 104"
+    filtered = (await client.get(path, params={"plan_id": "20", "status": "active", "limit": 1})).json()
+    assert filtered["total"] == 2
+    assert [row["org_id"] for row in filtered["items"]] == [3]
+
+
 async def test_events_pages_billing_audit_log(billing_api) -> None:
     """GET /events pages the real billing audit log with a truthful total."""
     client, conn = billing_api
@@ -327,8 +399,8 @@ def test_legacy_public_billing_path_removed_and_admin_mount_present() -> None:
     """The old public /api/v1/billing mount stays gone; the admin mount serves the dashboard routes."""
     import importlib
 
-    from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
     from tldw_Server_API.app import main as app_main
+    from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
 
     app_main = importlib.reload(app_main)
 

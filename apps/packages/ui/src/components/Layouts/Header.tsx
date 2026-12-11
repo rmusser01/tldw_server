@@ -1,7 +1,8 @@
 import React from "react"
 import { useTranslation } from "react-i18next"
 import { useLocation, useNavigate } from "react-router-dom"
-import { Button, Input, InputNumber, Modal, Tooltip } from "antd"
+import { Button, Input, InputNumber, Modal, Tooltip, message } from "antd"
+import { useAnnounce } from "@/components/a11y/LiveAnnouncer"
 import { isMac } from "@/hooks/keyboard/useKeyboardShortcuts"
 import { useActiveChatTitle } from "@/hooks/useActiveChatTitle"
 import { useMessageOption } from "~/hooks/useMessageOption"
@@ -14,6 +15,7 @@ import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConf
 import { TtsClipsDrawer } from "@/components/Sidepanel/Chat/TtsClipsDrawer"
 import { useDarkMode } from "@/hooks/useDarkmode"
 import { useSelectedCharacter } from "@/hooks/useSelectedCharacter"
+import { startSavedChat as startNewSavedChat } from "@/hooks/chat/start-saved-chat"
 import type { Character } from "@/types/character"
 import { dispatchOpenAssistantSelect } from "@/utils/assistant-select-events"
 import { dispatchCharacterChatModeIntent } from "@/utils/character-chat-mode-intent"
@@ -32,7 +34,19 @@ import {
 import { getHeaderActionPolicy } from "./header-action-policy"
 import type { NotificationLifecycleState } from "@/services/notification-lifecycle"
 import { useServerChatSaveStatus } from "@/hooks/chat/useServerChatSaveStatus"
+import { useForkParentChat } from "@/hooks/chat/useForkParentChat"
+import { buildServerChatPath } from "@/hooks/chat/server-chat-route"
+import { exportServerChat } from "@/services/chat-transcript-export"
+import { runChatExport } from "@/components/Common/chat-export-action"
+import { resolveServicePromptScope } from "@/services/service-prompts"
+import { captureChatDraftSource } from "@/hooks/chat/chat-draft-transition"
+import type { FolderOperation } from "@/store/folder"
+import type { TranscriptFormat } from "@/utils/chat-transcript"
 import { resolveChatPersistenceKind } from "@/utils/chat-persistence-status"
+
+const FolderPickerModal = React.lazy(
+  () => import("@/components/Sidepanel/Chat/FolderPickerModal")
+)
 
 type Props = {
   onToggleSidebar?: () => void
@@ -59,6 +73,7 @@ export const Header: React.FC<Props> = ({
     "settings",
     "playground"
   ])
+  const announce = useAnnounce()
   const cmdKey = isMac ? "⌘" : "Ctrl+"
   const [headerShortcutsExpanded, setHeaderShortcutsExpanded] = useSetting(
     HEADER_SHORTCUTS_EXPANDED_SETTING
@@ -106,6 +121,40 @@ export const Header: React.FC<Props> = ({
     [location.pathname]
   )
   const isChatRoute = headerActionPolicy.showChatSessionActions
+  // CM-12: a branch leads back to the chat it came from. Opening it through
+  // the chat's address adds a history entry, so Back returns to the branch.
+  const forkParent = useForkParentChat(isChatRoute && !temporaryChat ? serverChatId : null)
+  // CS-09: the open saved chat can be exported (read from the server) and filed.
+  const savedChatId = isChatRoute && !temporaryChat ? serverChatId : null
+  const [folderPicker, setFolderPicker] = React.useState<{ chatId: string; operation: FolderOperation } | null>(null)
+  // The picker reads and edits folders for the account and chat it opened on.
+  const openFolderPicker = React.useCallback(async () => {
+    if (!savedChatId) return
+    const source = captureChatDraftSource()
+    try {
+      const requestScope = await resolveServicePromptScope()
+      if (source.isCurrent())
+        setFolderPicker({ chatId: savedChatId, operation: { requestScope, isCurrent: source.isCurrent } })
+    } catch (error) {
+      console.warn("[chat-header] Could not open the folder picker", error)
+      if (source.isCurrent())
+        message.error(t("sidepanel:multiSelect.organizationLoadError", "Unable to load folders and tags for this account."))
+    }
+  }, [savedChatId, t])
+  const exportOpenChat = React.useCallback(
+    async (format: TranscriptFormat) => {
+      if (!savedChatId) return
+      const source = captureChatDraftSource()
+      await runChatExport({
+        chatId: savedChatId,
+        t,
+        announce,
+        isCurrent: source.isCurrent,
+        run: () => exportServerChat(savedChatId, format, { title: activeTitle })
+      })
+    },
+    [activeTitle, announce, savedChatId, t]
+  )
 
   const isEditingTitle = titleReady && titleEdit?.owner === titleOwner
   const chatTitle = isEditingTitle ? titleEdit.value : activeTitle
@@ -154,9 +203,7 @@ export const Header: React.FC<Props> = ({
   )
 
   const startSavedChat = React.useCallback(() => {
-    if (clearChat() === false) return
-    setTemporaryChat(false)
-    void setSelectedCharacter(null)
+    startNewSavedChat({ clearChat, setTemporaryChat, setSelectedCharacter })
   }, [clearChat, setSelectedCharacter, setTemporaryChat])
 
   const startTemporaryChat = React.useCallback(() => {
@@ -400,6 +447,23 @@ export const Header: React.FC<Props> = ({
             ? startCharacterChat
             : undefined
         }
+        canSaveTemporaryChat={
+          headerActionPolicy.showChatSessionActions &&
+          Boolean(temporaryChat) &&
+          !serverChatId &&
+          (messages?.length ?? 0) > 0
+        }
+        onSaveTemporaryChat={
+          headerActionPolicy.showChatSessionActions
+            ? () => {
+                if (typeof window !== "undefined") {
+                  window.dispatchEvent(
+                    new CustomEvent("tldw:save-temporary-chat")
+                  )
+                }
+              }
+            : undefined
+        }
         activeCharacterName={
           effectiveAssistantState?.kind === "character"
             ? effectiveAssistantState.displayName
@@ -408,6 +472,10 @@ export const Header: React.FC<Props> = ({
         showChatTitle={headerActionPolicy.showChatTitle}
         showSessionModeBadge={headerActionPolicy.showSessionModeBadge}
         persistenceKind={persistenceKind}
+        parentChatTitle={forkParent?.title ?? null}
+        onOpenParentChat={forkParent ? () => navigate(buildServerChatPath(forkParent.id)) : undefined}
+        onExportChat={savedChatId ? (format) => void exportOpenChat(format) : undefined}
+        onEditFolders={savedChatId ? () => void openFolderPicker() : undefined}
         shortcutsExpanded={headerShortcutsExpanded}
         onToggleShortcuts={toggleHeaderShortcuts}
         commandKeyLabel={cmdKey}
@@ -448,6 +516,16 @@ export const Header: React.FC<Props> = ({
           open={ttsClipsOpen}
           onClose={() => setTtsClipsOpen(false)}
         />
+      ) : null}
+      {folderPicker?.operation.isCurrent() ? (
+        <React.Suspense fallback={null}>
+          <FolderPickerModal
+            open
+            conversationId={folderPicker.chatId}
+            operation={folderPicker.operation}
+            onClose={() => setFolderPicker(null)}
+          />
+        </React.Suspense>
       ) : null}
       <Modal
         open={shareModalOpen}

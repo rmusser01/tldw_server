@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { existsSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -15,6 +16,17 @@ export type ManagedBackendProcess = {
 const repoRoot = resolve(process.cwd(), '..');
 const lifecycleScript = resolve(repoRoot, 'tldw_Server_API/scripts/server_lifecycle.py');
 const tempRoot = realpathSync('/tmp');
+const fixtureByokEncryptionKey = randomBytes(32).toString('base64');
+const MANAGED_JWT_WEBHOOK_ENV = {
+  TLDW_ADMIN_WEBHOOKS_MODE: 'on',
+  TLDW_ADMIN_WEBHOOKS_ALLOW_HTTP_DEV: 'true',
+  TLDW_ADMIN_WEBHOOKS_E2E_LOOPBACK: 'true',
+  TLDW_ADMIN_WEBHOOK_KEYS_JSON:
+    '{"admin-e2e-primary":"d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3c="}',
+  TLDW_ADMIN_WEBHOOK_PRIMARY_KEY_ID: 'admin-e2e-primary',
+  TLDW_ADMIN_WEBHOOK_DELIVERY_HEARTBEAT_INTERVAL_SECONDS: '1',
+  TLDW_ADMIN_WEBHOOK_DELIVERY_HEARTBEAT_FRESHNESS_SECONDS: '10',
+};
 
 const getPythonCommand = (): string => {
   if (process.env.TLDW_ADMIN_E2E_PYTHON) {
@@ -65,6 +77,12 @@ export const buildBackendEnv = (
   TEST_MODE: 'true',
   DEFER_HEAVY_STARTUP: 'true',
   ENABLE_ADMIN_E2E_TEST_MODE: 'true',
+  BYOK_ENABLED: 'true',
+  BYOK_ENCRYPTION_KEY: fixtureByokEncryptionKey,
+  DEFAULT_MODEL_OPENAI: 'gpt-4o-mini',
+  DEFAULT_MODEL_ANTHROPIC: 'claude-3-haiku',
+  // Seeded principals sign in repeatedly; keep the per-user session cap out of the way.
+  MAX_SESSIONS_PER_USER: process.env.MAX_SESSIONS_PER_USER || '64',
   TLDW_ADMIN_E2E_SUPPORT_KEY:
     process.env.TLDW_ADMIN_E2E_SUPPORT_KEY || DEFAULT_ADMIN_E2E_SUPPORT_KEY,
   PYTEST_CURRENT_TEST: process.env.PYTEST_CURRENT_TEST || 'admin-ui-real-backend-e2e',
@@ -72,6 +90,7 @@ export const buildBackendEnv = (
   JWT_SECRET_KEY: process.env.JWT_SECRET_KEY || 'playwright-test-secret-1234567890',
   SINGLE_USER_API_KEY: process.env.SINGLE_USER_API_KEY || 'single-user-admin-key',
   SINGLE_USER_TEST_API_KEY: process.env.SINGLE_USER_TEST_API_KEY || 'single-user-admin-key',
+  ...(project.projectName === 'chromium-real-jwt' ? MANAGED_JWT_WEBHOOK_ENV : {}),
   DATABASE_URL:
     process.env.DATABASE_URL
     || `sqlite:////${tempRoot.replace(/^\/+/, '')}/${project.serverLabel}-authnz.db`,

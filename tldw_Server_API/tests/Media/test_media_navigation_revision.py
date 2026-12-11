@@ -6,7 +6,6 @@ from types import SimpleNamespace
 
 import pytest
 
-
 pytestmark = pytest.mark.unit
 
 
@@ -38,9 +37,11 @@ def versioned_media(tmp_path):
 @pytest.mark.parametrize("change", ["content_version", "metadata_revision"])
 async def test_navigation_tree_and_content_cache_follow_document_revision(monkeypatch, versioned_media, change):
     from fastapi import HTTPException
+
     from tldw_Server_API.app.api.v1.endpoints.media import navigation as endpoint
     from tldw_Server_API.app.api.v1.schemas.media_navigation_schemas import (
-        MediaNavigationContentQueryParams, MediaNavigationQueryParams,
+        MediaNavigationContentQueryParams,
+        MediaNavigationQueryParams,
     )
     from tldw_Server_API.app.core.DB_Management.media_db.api import get_document_version
     from tldw_Server_API.app.core.DB_Management.media_db.runtime.safe_metadata_write_ops import (
@@ -58,8 +59,9 @@ async def test_navigation_tree_and_content_cache_follow_document_revision(monkey
 
     cache = {}
     monkeypatch.setattr(endpoint, "_select_source_nodes", select_nodes)
-    monkeypatch.setattr(endpoint, "get_cached_response", cache.get)
-    monkeypatch.setattr(endpoint, "cache_response", lambda key, payload, **kwargs: cache.update({key: ("etag", payload)}))
+    monkeypatch.setattr(endpoint._cache, "get_cache_client", lambda: cache)
+    monkeypatch.setattr(endpoint._cache, "get_cached_response", cache.get)
+    monkeypatch.setattr(endpoint._cache, "cache_response", lambda key, payload, **kwargs: cache.update({key: ("etag", payload)}))
     user = SimpleNamespace(id=1)
     before = await endpoint.get_media_navigation(media_id, MediaNavigationQueryParams(), db, user)
     await endpoint.get_media_navigation_content(

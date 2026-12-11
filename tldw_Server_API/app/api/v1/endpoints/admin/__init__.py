@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections.abc import Mapping
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -12,20 +11,16 @@ from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequireRole
 from tldw_Server_API.app.core.Admin_Webhooks.config import (
-    AdminWebhookMode,
     AdminWebhookSettings,
-    WebhookRouteSelection,
 )
 from tldw_Server_API.app.core.AuthNZ.alerting import (
     get_security_alert_dispatcher as _core_get_security_alert_dispatcher,
 )
-from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DuplicateRoleError
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.rbac_repo import AuthnzRbacRepo
 from tldw_Server_API.app.core.DB_Management.Kanban_DB import InputError, KanbanDBError
 from tldw_Server_API.app.core.exceptions import ResourceNotFoundError
-from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.services import admin_profiles_service, admin_scope_service
 
 from . import admin_acp_agents as admin_acp_agents_endpoints
@@ -60,6 +55,8 @@ from . import admin_user as admin_user_endpoints
 from . import admin_webhooks as admin_webhooks_endpoints
 from . import context_integrity as context_integrity_endpoints
 from . import startup_warnings as startup_warnings_endpoints
+import tldw_Server_API.app.core.AuthNZ.database as _database
+import tldw_Server_API.app.core.testing as _testing
 
 _ADMIN_NONCRITICAL_EXCEPTIONS = (
     asyncio.TimeoutError,
@@ -89,7 +86,7 @@ _ADMIN_NONCRITICAL_EXCEPTIONS = (
 async def _is_postgres_backend() -> bool:
     """Return True when AuthNZ is backed by PostgreSQL."""
     try:
-        pool = await get_db_pool()
+        pool = await _database.get_db_pool()
     except _ADMIN_NONCRITICAL_EXCEPTIONS:
         logger.debug("Admin backend detection falling back to SQLite due to pool error")
         return False
@@ -112,28 +109,6 @@ _authnz_migration_lock = asyncio.Lock()
 #######################################################################################################################
 # Router Configuration
 
-_CANONICAL_WEBHOOKS_OFF_WARNING = (
-    "Canonical admin webhook mode is off; historical webhook CRUD, test, "
-    "delivery, and incident-notify routes are disabled. Explicitly select "
-    "temporary compatibility or migration before use."
-)
-
-
-def _mount_admin_webhook_routes(
-    parent: APIRouter,
-    environ: Mapping[str, str],
-) -> AdminWebhookSettings:
-    """Mount status plus exactly one validated webhook route family."""
-    settings = AdminWebhookSettings.from_environment(environ)
-    parent.include_router(admin_webhooks_endpoints.status_router)
-    if settings.route_selection is WebhookRouteSelection.LEGACY:
-        parent.include_router(admin_ops_endpoints.legacy_webhooks_router)
-    else:
-        parent.include_router(admin_webhooks_endpoints.canonical_router)
-        if settings.mode is AdminWebhookMode.OFF:
-            logger.warning(_CANONICAL_WEBHOOKS_OFF_WARNING)
-    return settings
-
 router = APIRouter(
     prefix="/admin",
     tags=["admin"],
@@ -153,7 +128,9 @@ router.include_router(admin_rbac_endpoints.router)
 router.include_router(admin_rate_limits_endpoints.router)
 router.include_router(admin_data_ops_endpoints.router)
 router.include_router(admin_ops_endpoints.router)
-_ADMIN_WEBHOOK_SETTINGS = _mount_admin_webhook_routes(router, os.environ)
+_ADMIN_WEBHOOK_SETTINGS = AdminWebhookSettings.from_environment(os.environ)
+router.include_router(admin_webhooks_endpoints.status_router)
+router.include_router(admin_webhooks_endpoints.canonical_router)
 router.include_router(admin_system_endpoints.router)
 router.include_router(admin_usage_endpoints.router)
 router.include_router(admin_router_analytics_endpoints.router)
@@ -186,7 +163,7 @@ async def _ensure_sqlite_authnz_ready_if_test_mode() -> None:
     """
     try:
         # Only act in obvious test contexts to avoid production overhead
-        is_test = is_test_mode() or os.getenv("PYTEST_CURRENT_TEST") is not None
+        is_test = _testing.is_test_mode() or os.getenv("PYTEST_CURRENT_TEST") is not None
         if not is_test:
             return
 

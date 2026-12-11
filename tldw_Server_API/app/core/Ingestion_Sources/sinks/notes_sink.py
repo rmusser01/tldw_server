@@ -322,7 +322,7 @@ def apply_notes_change(
                     note_id=note_id,
                     expected_version=expected_version,
                     source="notes-ingestion",
-                    key=_source_folder_request_key(
+                    key=change.get("source_receipt_id") or _source_folder_request_key(
                         "note-delete", note_id, expected_version
                     ),
                 )
@@ -360,7 +360,7 @@ def apply_notes_change(
                 note_id=note_id,
                 title=title,
                 content=body,
-                request_key=_source_folder_request_key(
+                request_key=change.get("source_receipt_id") or _source_folder_request_key(
                     "note",
                     source_id,
                     note_id,
@@ -383,8 +383,8 @@ def apply_notes_change(
                 source_id=int(source_id),
                 folder_paths=folder_paths,
             )
-        elif source_id is not None and hasattr(notes_db, "sync_note_source_folders"):
-            notes_db.sync_note_source_folders(note_id, int(source_id), folder_paths)
+        elif source_id is not None and hasattr(getattr(notes_db, "workspace_store", None), "sync_note_source_folders"):
+            notes_db.workspace_store.sync_note_source_folders(note_id, int(source_id), folder_paths)
         return {"action": "updated", "note_id": note_id, "sync_status": "sync_managed"}
 
     if coordinator is not None:
@@ -399,7 +399,7 @@ def apply_notes_change(
             note_id=note_id,
             title=title,
             content=body,
-            request_key=_source_folder_request_key(
+            request_key=change.get("source_receipt_id") or _source_folder_request_key(
                 "note",
                 source_id,
                 note_id,
@@ -416,6 +416,6 @@ def apply_notes_change(
             source_id=int(source_id),
             folder_paths=folder_paths,
         )
-    elif source_id is not None and hasattr(notes_db, "sync_note_source_folders"):
-        notes_db.sync_note_source_folders(note_id, int(source_id), folder_paths)
+    elif source_id is not None and hasattr(getattr(notes_db, "workspace_store", None), "sync_note_source_folders"):
+        notes_db.workspace_store.sync_note_source_folders(note_id, int(source_id), folder_paths)
     return {"action": "created", "note_id": note_id, "sync_status": "sync_managed"}

@@ -13,6 +13,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { useToast } from '@/components/ui/toast';
 import { PlanBadge } from '@/components/PlanBadge';
 import { api } from '@/lib/api-client';
+import { useHostedBillingCapabilities } from '@/lib/use-hosted-billing';
 import { isBillingEnabled } from '@/lib/billing';
 import type { Plan } from '@/types';
 import { Check } from 'lucide-react';
@@ -78,6 +79,8 @@ function StepIndicator({ currentStep }: { currentStep: number }) {
 function OnboardingPageContent() {
   const { success, error: showError } = useToast();
   const billingEnabled = isBillingEnabled();
+  const capabilities = useHostedBillingCapabilities(billingEnabled);
+  const [inventoryError, setInventoryError] = useState(false);
   const [currentStep, setCurrentStep] = useState(1);
   const [plans, setPlans] = useState<Plan[]>([]);
   const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null);
@@ -151,9 +154,12 @@ function OnboardingPageContent() {
   const fetchPlans = useCallback(async () => {
     setLoading(true);
     try {
+      setInventoryError(false);
       const data = await api.getPlans();
       setPlans(data);
     } catch {
+      setInventoryError(true);
+      setPlans([]);
       showError('Failed to load plans');
     } finally {
       setLoading(false);
@@ -161,10 +167,10 @@ function OnboardingPageContent() {
   }, [showError]);
 
   useEffect(() => {
-    if (billingEnabled) {
+    if (capabilities?.plans_read && capabilities.checkout) {
       fetchPlans();
     }
-  }, [billingEnabled, fetchPlans]);
+  }, [capabilities?.plans_read, capabilities?.checkout, fetchPlans]);
 
   if (!billingEnabled) {
     return (
@@ -174,6 +180,13 @@ function OnboardingPageContent() {
         </Alert>
       </div>
     );
+  }
+
+  if (capabilities === undefined) {
+    return <p role="status">Checking checkout availability…</p>;
+  }
+  if (!capabilities?.plans_read || !capabilities.checkout || inventoryError) {
+    return <Alert><AlertDescription>Hosted checkout unavailable.</AlertDescription></Alert>;
   }
 
   const handleNext = async () => {

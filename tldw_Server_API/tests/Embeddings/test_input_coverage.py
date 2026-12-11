@@ -91,7 +91,7 @@ def test_raw_hf_embedding_rejects_over_limit_before_inference(monkeypatch):
 async def test_media_callers_store_refined_exact_chunks_and_rebudget_fallback(monkeypatch, tmp_path, path, fallback):
     import json
 
-    from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as api
+    from tldw_Server_API.app.core.Embeddings import provider_runtime as api
     from tldw_Server_API.app.core.Embeddings import media_embeddings as media
     from tldw_Server_API.app.core.Embeddings.services import jobs_worker as worker
 
@@ -114,12 +114,15 @@ async def test_media_callers_store_refined_exact_chunks_and_rebudget_fallback(mo
             def __init__(self, **kwargs):
                 pass
 
-            def store_in_chroma(self, **kwargs):
+            def publish_media_vectors(self, media_id, generation, **kwargs):
                 captured["stored"] = kwargs
+
+            def close(self):
+                pass
 
         monkeypatch.setattr(media, "ChromaDBManager", Manager)
         result = await media.generate_embeddings_for_media(
-            1, {"content": source, "media_item": {}}, "unit/model", "huggingface", 1000, 200
+            1, {"content": source, "media_item": {}}, "unit/model", "huggingface", 1000, 200, media_generation=1
         )
         assert result["status"] == "success"
         saved = captured["stored"]
@@ -151,7 +154,7 @@ async def test_media_callers_store_refined_exact_chunks_and_rebudget_fallback(mo
 
 @pytest.mark.asyncio
 async def test_legacy_hf_embedding_checkpoint_is_recomputed_not_reused(monkeypatch, tmp_path):
-    from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as api
+    from tldw_Server_API.app.core.Embeddings import provider_runtime as api
     from tldw_Server_API.app.core.Embeddings.services import jobs_worker as worker
 
     monkeypatch.setattr(worker, "_artifact_dir", lambda *args: tmp_path)
@@ -207,7 +210,7 @@ async def test_storage_refuses_unverified_legacy_hf_embedding_checkpoint(monkeyp
 
 @pytest.mark.asyncio
 async def test_raw_api_length_error_is_actionable_before_breaker_or_provider(monkeypatch):
-    from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as api
+    from tldw_Server_API.app.core.Embeddings import provider_runtime as api
     from tldw_Server_API.app.core.Embeddings.request_types import EmbeddingInputError
     from tldw_Server_API.app.core.Infrastructure.circuit_breaker import registry
 
@@ -219,5 +222,6 @@ async def test_raw_api_length_error_is_actionable_before_breaker_or_provider(mon
         await api.create_embeddings_with_circuit_breaker(
             ["x" * 40], "huggingface", "unit/model", {"model_name_or_path": "unit/model"}
         )
-    response = api._embedding_domain_error_to_http(raised.value)
+    from tldw_Server_API.app.api.v1.utils.embeddings_requests import _embedding_domain_error_to_http
+    response = _embedding_domain_error_to_http(raised.value)
     assert response.status_code == 400 and raised.value.code == "input_too_long" and not raised.value.retryable

@@ -2,6 +2,8 @@ import asyncio
 
 import pytest
 
+import tldw_Server_API.app.core.Chat.request_queue as _request_queue
+import tldw_Server_API.app.core.Usage.usage_tracker as _usage_tracker
 from tldw_Server_API.app.core.Chat import chat_service
 
 
@@ -55,7 +57,7 @@ class DummyPolicy:
 
 
 class DummyModeration:
-    def get_effective_policy(self, _user_id):
+    def get_effective_policy(self, _user_id, surface=None):
         return DummyPolicy()
 
 
@@ -67,8 +69,8 @@ async def test_queue_estimate_uses_sanitized_request(monkeypatch):
     expected = chat_service.estimate_tokens_from_json(request_json)
 
     queue = DummyQueue()
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
-    monkeypatch.setattr(chat_service, "log_llm_usage", lambda *args, **kwargs: asyncio.sleep(0))
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", lambda *args, **kwargs: asyncio.sleep(0))
 
     async def _noop_save(*args, **kwargs):
         return None

@@ -23,6 +23,7 @@ import { serverChatMirrorOwnerKey } from "@/db/dexie/server-chat-mirror"
 import { removeLocalCopyOfServerChat } from "@/components/Sidepanel/Chat/tab-conversation-actions"
 import { useInRouterContext, useLocation } from "react-router-dom"
 import { parseKnowledgeScope } from "@/utils/knowledge-scope-handoff"
+import { smoothScrollBehavior } from "@/utils/reduced-motion"
 import { useStorage } from "@plasmohq/storage/hook"
 import type {
   KnowledgeQAState,
@@ -3986,7 +3987,7 @@ function OwnedKnowledgeQAProvider({
   const scrollToSource = useCallback((index: number) => {
     const element = document.getElementById(`source-card-${index}`)
     if (element) {
-      element.scrollIntoView({ behavior: "smooth", block: "center" })
+      element.scrollIntoView({ behavior: smoothScrollBehavior(), block: "center" })
       dispatch({ type: "SET_FOCUSED_SOURCE", payload: index })
     }
   }, [dispatch])
@@ -4010,7 +4011,7 @@ function OwnedKnowledgeQAProvider({
       (document.querySelector(selector) as HTMLElement | null)
 
     if (targetElement) {
-      targetElement.scrollIntoView({ behavior: "smooth", block: "center" })
+      targetElement.scrollIntoView({ behavior: smoothScrollBehavior(), block: "center" })
       if (typeof targetElement.focus === "function") {
         targetElement.focus()
       }

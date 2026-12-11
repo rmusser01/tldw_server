@@ -11,9 +11,11 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useToast } from '@/components/ui/toast';
 import { api } from '@/lib/api-client';
+import { UserPicker } from '@/components/users/UserPicker';
 import type {
   MaintenanceRotationRunCreateRequest,
   MaintenanceRotationRunItem,
+  User,
 } from '@/types';
 import { Settings, Trash2, FileText, Database, Key, RefreshCw } from 'lucide-react';
 import { logger } from '@/lib/logger';
@@ -60,6 +62,8 @@ export function MaintenanceSection({ refreshSignal }: MaintenanceSectionProps) {
   const [editMaxTitleLength, setEditMaxTitleLength] = useState('');
 
   const [ftsMaintRunning, setFtsMaintRunning] = useState(false);
+  const [ftsUser, setFtsUser] = useState<User | null>(null);
+  const targetUserId = ftsUser && Number.isSafeInteger(ftsUser.id) && ftsUser.id > 0 ? ftsUser.id : null;
 
   const [rotationSubmitting, setRotationSubmitting] = useState(false);
   const [rotationHistoryLoading, setRotationHistoryLoading] = useState(false);
@@ -258,18 +262,21 @@ export function MaintenanceSection({ refreshSignal }: MaintenanceSectionProps) {
   };
 
   const handleRunFtsMaintenance = async () => {
-    const confirmed = await confirm({
-      title: 'Run FTS Maintenance',
-      message: 'This will optimize the full-text search indexes. The operation may take a few minutes depending on data size.',
-      confirmText: 'Run Maintenance',
-      variant: 'warning',
-    });
-    if (!confirmed) return;
-
+    if (targetUserId === null || ftsMaintRunning) return;
+    setFtsMaintRunning(true);
     try {
-      setFtsMaintRunning(true);
-      await api.runKanbanFtsMaintenance();
-      success('Maintenance complete', 'FTS indexes have been optimized');
+      const confirmed = await confirm({
+        title: 'Optimize Kanban index',
+        message: `Optimize the Kanban full-text index for ${ftsUser?.username || ftsUser?.email} (user ID ${targetUserId})?`,
+        confirmText: 'Optimize index',
+        variant: 'warning',
+      });
+      if (!confirmed) return;
+      const result = await api.runKanbanFtsMaintenance(targetUserId);
+      if (result?.user_id !== targetUserId || result.action !== 'optimize' || result.status !== 'ok') {
+        throw new Error('The server did not confirm optimization for the selected user.');
+      }
+      success('Maintenance complete', `Optimized the Kanban index for user ID ${result.user_id}.`);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'FTS maintenance failed';
       showError('Maintenance failed', message);
@@ -438,12 +445,19 @@ export function MaintenanceSection({ refreshSignal }: MaintenanceSectionProps) {
                 <span className="font-medium">FTS Index Maintenance</span>
               </div>
               <p className="text-sm text-muted-foreground">
-                Optimize full-text search indexes for better performance.
+                Optimize the selected user’s Kanban full-text index.
               </p>
+              <UserPicker
+                label="Kanban user"
+                value={ftsUser}
+                onSelect={setFtsUser}
+                onClear={() => setFtsUser(null)}
+                disabled={ftsMaintRunning}
+              />
               <Button
                 variant="outline"
                 onClick={handleRunFtsMaintenance}
-                disabled={ftsMaintRunning}
+                disabled={ftsMaintRunning || targetUserId === null}
                 loading={ftsMaintRunning}
                 loadingText="Running..."
               >

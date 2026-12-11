@@ -11,12 +11,13 @@ from tldw_Server_API.app.core.Evaluations.eval_runner import EvaluationRunner
 async def test_rag_pipeline_ephemeral_ops_use_run_user_context(tmp_path, monkeypatch):
     runner = EvaluationRunner(str(tmp_path / "evals_stage2.db"), max_concurrent_evals=2, eval_timeout=10)
 
-    monkeypatch.setattr(runner.db, "update_run_progress", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(runner.db, "update_run_progress", lambda *_args, **_kwargs: True)
 
     build_user_ids: list[str] = []
     cleanup_user_ids: list[str] = []
     deleted_collections: list[str] = []
     pipeline_user_ids: list[str] = []
+    pipeline_collections: list[str] = []
 
     async def _fake_build_ephemeral_index(*, collection_name, samples, chunking_cfg, user_id):
         _ = (collection_name, samples, chunking_cfg)
@@ -41,9 +42,9 @@ async def test_rag_pipeline_ephemeral_ops_use_run_user_context(tmp_path, monkeyp
         _fake_create_from_settings_for_user,
     )
 
-    async def _fake_unified_rag_pipeline(*, query, **kwargs):
-        _ = query
-        pipeline_user_ids.append(str(kwargs.get("user_id")))
+    async def _fake_unified_rag_pipeline(rcfg):
+        pipeline_user_ids.append(str(rcfg.as_kwargs().get("user_id")))
+        pipeline_collections.append(rcfg.as_kwargs()["index_namespace"])
         return {
             "documents": [{"id": "doc_1", "content": "context"}],
             "generated_answer": "answer",
@@ -51,7 +52,7 @@ async def test_rag_pipeline_ephemeral_ops_use_run_user_context(tmp_path, monkeyp
         }
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Evaluations.eval_runner.unified_rag_pipeline",
+        "tldw_Server_API.app.core.Evaluations.eval_runner.run_rag_pipeline",
         _fake_unified_rag_pipeline,
     )
 
@@ -88,7 +89,11 @@ async def test_rag_pipeline_ephemeral_ops_use_run_user_context(tmp_path, monkeyp
     assert build_user_ids == ["tenant-42"]
     assert cleanup_user_ids == ["tenant-42"]
     assert pipeline_user_ids == ["tenant-42"]
-    assert deleted_collections == ["tenant_scope_cfg_001"]
+    assert deleted_collections == pipeline_collections == [results["by_config"][0]["collection_name"]]
+    with runner.db.get_connection() as conn:
+        row = conn.execute("SELECT deleted_at FROM ephemeral_collections WHERE collection_name = ?",
+                           (deleted_collections[0],)).fetchone()
+    assert row["deleted_at"] is not None
 
 
 def test_ocr_pdf_uses_consistent_endpoint_key_for_check_and_record(monkeypatch):
@@ -111,7 +116,7 @@ def test_ocr_pdf_uses_consistent_endpoint_key_for_check_and_record(monkeypatch):
         ):
             _ = (is_batch, tokens_requested, evaluations_requested)
             self.checked_endpoints.append(endpoint)
-            return True, {"retry_after": 0}
+            return True, {"retry_after": 0, "reservation_id": 37}
 
         async def record_actual_usage(
             self,
@@ -119,7 +124,9 @@ def test_ocr_pdf_uses_consistent_endpoint_key_for_check_and_record(monkeypatch):
             endpoint: str,
             _tokens_used: int,
             reserved_tokens: int = 0,
+            reservation_id: int | None = None,
         ):
+            assert reservation_id == 37  # nosec B101
             _ = reserved_tokens
             self.recorded_endpoints.append(endpoint)
 

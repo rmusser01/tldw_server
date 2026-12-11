@@ -523,7 +523,10 @@ export type NotesInputMode = 'markdown' | 'wysiwyg'
  * uncontrolled, so the toggle is back. Set to false to hide WYSIWYG again.
  */
 export const NOTES_WYSIWYG_INPUT_ENABLED = true
-export type NotesSortOption = 'modified_desc' | 'created_desc' | 'title_asc' | 'title_desc'
+/** Sorts for the plain list and Trash. */
+export type NotesBrowseSortOption = 'modified_desc' | 'created_desc' | 'title_asc' | 'title_desc'
+/** `relevance` ("Best match") applies only while a text search is active (NL-07). */
+export type NotesSortOption = NotesBrowseSortOption | 'relevance'
 export type KeywordPickerSortMode = 'frequency_desc' | 'alpha_asc' | 'alpha_desc'
 export type KeywordFrequencyTone = 'none' | 'low' | 'medium' | 'high'
 export type KeywordManagementItem = {
@@ -674,7 +677,7 @@ export const continueMarkdownList = (
 export const notesEditorMaxHeight = (
   viewportHeight: number,
   split: boolean
-): number => Math.max(280, Math.floor(viewportHeight * (split ? 0.42 : 0.62)))
+): number => Math.max(280, Math.floor(viewportHeight * (split ? 0.58 : 0.68)))
 
 /** Measure visual wrapping with the textarea's actual computed layout. */
 export const revealTextareaOffset = (
@@ -728,6 +731,7 @@ export const revealTextareaOffset = (
 
 export type OfflineDraftSyncState = 'queued' | 'syncing' | 'conflict' | 'error'
 export type OfflineDraftEntry = {
+  editorClosed?: true;
   pendingWrite?: {
     authorityId?: string;
     operation?: "restore";
@@ -785,6 +789,7 @@ export const normalizeOfflineDraftQueue = (rawValue: unknown): Record<string, Of
             ? 'error'
             : 'queued'
     normalized[normalizedKey] = {
+      ...(draft.editorClosed === true ? { editorClosed: true as const } : {}),
       ...(typeof draft.pendingWrite?.key === 'string' && draft.pendingWrite.body && typeof draft.pendingWrite.body === 'object' &&
         (typeof draft.pendingWrite.body.content === 'string' || (draft.pendingWrite.operation === 'restore' && draft.noteId != null &&
           Number.isSafeInteger(draft.pendingWrite.body.expected_provenance_version) && draft.pendingWrite.body.expected_provenance_version > 0 &&
@@ -1255,7 +1260,7 @@ export type ExportProgressState = {
   /** Matching notes the server reported, once the first page has arrived. */
   totalNotes?: number | null
 }
-export type NotesListViewMode = 'list' | 'timeline' | 'inbox' | 'moodboard' | 'graph'
+export type NotesListViewMode = 'list' | 'timeline' | 'inbox' | 'moodboard' | 'graph' | 'tasks'
 export const resolveNotesGraphFocusNoteId = <
   TRecent extends { id: string | number },
   TVisible extends { id: string | number; deleted?: boolean | null }
@@ -2078,8 +2083,9 @@ export const estimateDetectedNotesFromImportContent = (format: ImportFormat, con
 
 export const NOTE_SORT_API_PARAMS: Record<
   NotesSortOption,
-  { sortBy: 'last_modified' | 'created_at' | 'title'; sortOrder: 'asc' | 'desc' }
+  { sortBy: 'relevance' | 'last_modified' | 'created_at' | 'title'; sortOrder: 'asc' | 'desc' }
 > = {
+  relevance: { sortBy: 'relevance', sortOrder: 'desc' },
   modified_desc: { sortBy: 'last_modified', sortOrder: 'desc' },
   created_desc: { sortBy: 'created_at', sortOrder: 'desc' },
   title_asc: { sortBy: 'title', sortOrder: 'asc' },
@@ -2173,6 +2179,8 @@ export const toSortableTitle = (candidate: unknown): string =>
     .toLowerCase()
 
 export const sortNoteRows = (items: any[], sortOption: NotesSortOption): any[] => {
+  // Best match keeps the server's relevance order; there is nothing to sort by here.
+  if (sortOption === 'relevance') return items
   const next = [...items]
   next.sort((a, b) => {
     if (sortOption === 'title_asc' || sortOption === 'title_desc') {

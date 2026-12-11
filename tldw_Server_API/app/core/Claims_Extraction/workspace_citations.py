@@ -73,9 +73,9 @@ async def resolve_workspace_citations(
     workspace_id: str, locators: list[dict[str, Any]], *, workspace_db: Any, media_db: Any,
 ) -> dict[str, Any]:
     """Resolve every locator without exposing foreign sources or trusting supplied quotes."""
-    if not workspace_db.get_workspace(workspace_id):
+    if not workspace_db.workspace_store.get_workspace(workspace_id):
         raise LookupError("workspace_not_found")
-    sources = {str(row["id"]): row for row in workspace_db.list_workspace_sources(workspace_id)}
+    sources = {str(row["id"]): row for row in workspace_db.workspace_store.list_workspace_sources(workspace_id)}
     snapshots: dict[int, dict[str, Any] | None] = {}
     evidence = {}
     for locator in locators:

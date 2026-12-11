@@ -67,6 +67,12 @@ Notes:
 - Use `content` in the request body to supply inline text (offline/testing).
 - Non-HTML URLs (PDF, EPUB, etc.) are routed into the document ingestion pipeline.
 
+## Highlights
+
+`POST /api/v1/reading/items/{id}/highlight` accepts a required `quote` and an optional body `item_id`. A supplied ID must match the URL or the endpoint returns 422. An item outside the reader’s Reading List returns 404. An existing item with no captured text can still receive a quote.
+
+With `anchor_strategy: "exact_offset"`, supply a zero-based `start_offset`. The optional `end_offset` is exclusive. A span that disagrees with known text returns 422. The default `fuzzy_quote` strategy can relocate the quote. If the quote is absent from known text, the response reports `state: "stale"` with null offsets. Hard-deleting an item removes its highlights.
+
 ## List
 
 `GET /api/v1/reading/items`
@@ -105,6 +111,12 @@ Response (ReadingItemDetail) includes:
 
 `PATCH /api/v1/reading/items/{id}`
 
+A supplied `tags` array replaces the item’s tags. An empty array clears them, and omitting `tags` preserves the current set. The item fields, tag links and search update commit together. Item detail reads return fields and tags from the same committed version. A storage failure returns HTTP 500 and preserves the previous item.
+
+`POST /api/v1/items/bulk` and its `/api/v1/reading/items/bulk` alias also support `add_tags`, `remove_tags` and `replace_tags`. Each item gets its own result. A failed item leaves its previous tags intact, while successful items in the same request keep their edits.
+
+On the first Collections startup after this upgrade, a SQLite database with a search index rebuilds it from the stored items and tag links. This one-time repair also restores older missing or stale search entries. An interruption rolls back the repair, and the next startup retries it.
+
 Request:
 ```
 {
@@ -116,6 +128,17 @@ Request:
 ```
 
 Response: updated ReadingItem.
+
+## Editing annotations
+
+Both annotation endpoints accept partial edits. An omitted field keeps its stored value. An empty object returns the existing annotation.
+
+| Endpoint | Fields that accept `null` to clear | Fields that keep their value on `null` | Read back |
+| --- | --- | --- | --- |
+| `PATCH /api/v1/reading/highlights/{id}` | `note`, `color` | `state` | `GET /api/v1/reading/items/{item_id}/highlights` |
+| `PUT /api/v1/media/{media_id}/annotations/{annotation_id}` | `note` | `text`, `color` | `GET /api/v1/media/{media_id}/annotations` |
+
+For example, `{"note": null}` clears the note while preserving the highlight text and color. On the reading endpoint, a request that changes a stored value can create a companion activity event for an opted-in user. An empty or unchanged edit creates no event.
 
 ## Delete
 
@@ -209,12 +232,14 @@ Response (202 Accepted):
 ```
 
 Import normalization behavior:
-- URLs are canonicalized (tracking params removed where possible) before dedupe/upsert.
+- Imports compare canonical URLs. The scheme and host are case-insensitive. The path, query parameter names, and query values retain their case. Default ports, fragments, and known tracking parameters are removed.
 - Equivalent URLs in one import batch are merged with tag union and strongest status precedence (`read > archived > reading > saved`).
 - Missing titles are backfilled from URL path/domain.
 - If merged status is `read` and no timestamp is provided, `read_at` is set automatically.
 
 ## Reading Digests
+
+At startup and on each rescan, the scheduler restores enabled schedules across every owner's tenants. If a storage read fails, it keeps that owner's existing timers and retries on the next scan. The list endpoint shows schedules for the signed-in user and current tenant.
 
 ### Create schedule
 
@@ -320,6 +345,8 @@ Sample template snippet:
 
 ### List digest outputs
 
+Each archive and digest has its own output ID and file, including revisions created in the same second. Use the returned download URL for that revision. If an active output already has the requested title and format, the new output title includes a short suffix. Downloads by the original title continue to serve the first output.
+
 `GET /api/v1/reading/digests/outputs`
 
 Response:
@@ -344,6 +371,14 @@ Response:
 
 Notes:
 - Output metadata includes `suggestions_count`, `suggestions_item_ids`, and `suggestions_config` when enabled.
+
+### Purge outputs for the signed-in user
+
+Digest files use the shared Outputs API. `POST /api/v1/outputs/purge` applies to all outputs belonging to the signed-in user. An output is eligible when its retention deadline has passed or its soft deletion has reached `soft_deleted_grace_days` (default 30). Both boundaries are inclusive. Explicit UTC offsets are honored, and timestamps without an offset use UTC.
+
+For newly admitted outputs, set `include_retention` to `false` to purge only aged soft deletions. Set `delete_files` to `true` to remove the associated files as well. To enable automatic purging, set `OUTPUTS_PURGE_ENABLED=true`. The scheduler uses `OUTPUTS_PURGE_GRACE_DAYS` (default 30) and keeps files unless `OUTPUTS_PURGE_DELETE_FILES=true`.
+
+A purge rechecks each deadline before starting work. An accepted retention extension protects an output until its new deadline. An admitted cleanup disappears from normal output reads. Both manual and scheduled purges clear links from the affected owner’s live TTS history entries. If Media is unavailable, a later purge retries using the original file policy. An owner who has never stored history can purge without creating a Media database. The response counts rows removed and files actually unlinked during that call. A missing file already satisfies removal. A keep-files request preserves the same file generation for other outputs that share it. After a temporary failure to identify a file, its live retention can still be renewed. Historical paths outside the owner’s output directory stay protected.
 
 ## Import Jobs
 
@@ -427,7 +462,7 @@ Response:
   "output_id": 101,
   "title": "Example Article (archive 20251021_120000)",
   "format": "html",
-  "storage_path": "reading_archive_123_example_article_20251021_120000.html",
+  "storage_path": "reading_archive_123_example_article_20251021_120000_v07ct08x.html",
   "created_at": "2025-10-21T12:00:00+00:00",
   "retention_until": "2025-11-20T12:00:00+00:00",
   "download_url": "/api/v1/outputs/101/download"

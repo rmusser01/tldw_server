@@ -6,7 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { TldwConfig } from "@/services/tldw/TldwApiClient"
 import {
   REFRESH_ROTATION_KEY,
+  REFRESH_SESSION_INVALIDATION_PREFIX,
   invalidateRefreshSessionIfCurrent,
+  refreshSessionInvalidationKey,
   storeRefreshRotationIfCurrent
 } from "@/services/tldw/single-user-credential"
 import { COOKIE_SESSION_CONFIG_KEY } from "@/services/tldw/browser-networking"
@@ -17,7 +19,7 @@ import {
 } from "@web/components/notifications/NotificationLifecycleProvider"
 import api, { buildAuthHeaders } from "@web/lib/api"
 import { markNotificationsRead } from "@web/lib/api/notifications"
-import { clearRuntimeAuth, setRuntimeApiBearer, setRuntimeApiKey } from "@web/lib/authStorage"
+import { clearRuntimeAuth, getEffectiveStoredTldwConfig, setRuntimeApiBearer, setRuntimeApiKey } from "@web/lib/authStorage"
 import { AUTH_CREDENTIALS_CHANGED_EVENT } from "@web/lib/auth-events"
 
 vi.hoisted(() => {
@@ -298,6 +300,19 @@ describe("notification rotation through actual storage and WebUI transport", () 
     await invalidateRefreshSessionIfCurrent(persistent, { ...original, ...rotated })
     await expect(markNotificationsRead([1])).rejects.toMatchObject({ status: 401 })
     expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it.each(["canonical", "legacy"] as const)("honors a %s marker in the synchronous WebUI credentials", async (format) => {
+    await persistent.set("tldwConfig", { ...original, serverUrl: " https://API.EXAMPLE.TEST:443/ " })
+    expect(getEffectiveStoredTldwConfig()).toHaveProperty("accessToken", original.accessToken)
+
+    const key = format === "canonical" ? refreshSessionInvalidationKey(original)! :
+      // Digest persisted by the previous client for the saved URL spelling.
+      REFRESH_SESSION_INVALIDATION_PREFIX + "472ef0bf0095276ae13ff42a1a92d0b3eb85e351202457bd36aa8390e20900fe"
+    localStorage.setItem(key, "true")
+    window.dispatchEvent(new StorageEvent("storage", { key, newValue: "true" }))
+
+    expect(getEffectiveStoredTldwConfig()).not.toHaveProperty("accessToken")
   })
 
   it("preserves the active same-origin cookie session over stale manual configuration", async () => {

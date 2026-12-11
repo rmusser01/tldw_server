@@ -275,6 +275,29 @@ async def test_notes_only_preview_succeeds_with_unrelated_stores_missing(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_recorded_erasure_keeps_only_reviewed_subject_and_categories(tmp_path, fresh_services):
+    """The DSR recorded for manual review retains the submitted subject and selection."""
+    _setup_env(tmp_path)
+    await _reset_auth_state()
+    for name, count in [("earlier", 1), ("reviewed", 3)]:
+        user_id = await _seed_user(username=name, email=f"{name}@example.test")
+        _seed_subject_store_data(
+            tmp_path=tmp_path, user_id=user_id, media_count=0, note_count=count, message_count=0, audit_count=0,
+        )
+    selected = {"requester_identifier": "reviewed@example.test", "request_type": "erasure", "categories": ["notes"]}
+    with TestClient(app, headers={"X-API-KEY": os.environ["SINGLE_USER_API_KEY"]}) as client:
+        recorded = client.post("/api/v1/admin/data-subject-requests", json={**selected, "client_request_id": "fixture-reviewed"})
+        assert recorded.status_code == 200, recorded.text
+        listing = client.get("/api/v1/admin/data-subject-requests")
+        assert listing.status_code == 200, listing.text
+        item, = listing.json()["items"]
+    assert item["requester_identifier"] == "reviewed@example.test"
+    assert item["resolved_user_id"] == user_id
+    assert item["selected_categories"] == ["notes"]
+    assert {row["key"]: row["count"] for row in item["preview_summary"]} == {"notes": 3}
+
+
+@pytest.mark.asyncio
 async def test_create_records_request_and_reuses_client_request_id(monkeypatch, tmp_path, fresh_services):
     _setup_env(tmp_path)
     await _reset_auth_state()

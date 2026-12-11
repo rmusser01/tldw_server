@@ -11,6 +11,7 @@ import uuid
 
 from loguru import logger
 
+from tldw_Server_API.app.core.config_sections.redis import redis_url_env
 from tldw_Server_API.app.core.Infrastructure.redis_factory import create_sync_redis_client
 from tldw_Server_API.app.core.testing import is_truthy
 
@@ -533,29 +534,22 @@ class RunStreamHub:
     # -----------------
     # Stdin data piping
     # -----------------
-    def push_stdin(self, run_id: str, data: bytes) -> None:
+    def push_stdin(self, run_id: str, data: bytes, *, required: bool = False) -> None:
         """Queue raw stdin bytes for a run.
 
         The WebSocket handler should call consume_stdin() to enforce caps before
         calling push_stdin(); this method simply enqueues the (possibly truncated)
-        bytes for the runner-side pump to write to the process.
+        bytes for the runner-side pump to write to the process. RPC callers set
+        required to propagate a failed enqueue to every waiting request.
         """
         if not data:
             return
         with self._lock:
             try:
-                import queue as _queue
-                q = self._stdin_queues.get(run_id)
-                if q is None:
-                    q = _queue.Queue()
-                    self._stdin_queues[run_id] = q
-            except _SANDBOX_STREAMS_NONCRITICAL_EXCEPTIONS:
-                return
-            try:
-                q.put_nowait(bytes(data))
-            except _SANDBOX_STREAMS_NONCRITICAL_EXCEPTIONS:
-                # Best-effort; drop on overflow
-                pass
+                self.get_stdin_queue(run_id).put_nowait(bytes(data))
+            except _SANDBOX_STREAMS_NONCRITICAL_EXCEPTIONS as exc:
+                if required:
+                    raise ConnectionError("Sandbox stdin write failed") from exc
 
     def get_stdin_queue(self, run_id: str):
         """Return the thread-safe Queue for stdin bytes for a run (create if absent)."""
@@ -615,7 +609,7 @@ class RunStreamHub:
             if not is_truthy(toggle_env):
                 return
             # Resolve URL
-            url = os.getenv("SANDBOX_REDIS_URL") or os.getenv("REDIS_URL")
+            url = os.getenv("SANDBOX_REDIS_URL") or redis_url_env()
             if not url:
                 # Try host/port/db
                 try:

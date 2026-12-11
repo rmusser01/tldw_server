@@ -344,26 +344,52 @@ def test_workspace_residual_guard_includes_receipt_chat_with_changed_writer(
         monkeypatch.setattr(creation_db, "soft_delete_conversation", lambda *args: True)
     with pytest.raises(ConflictError, match="workspace_delete_incomplete"):
         if hard:
-            creation_db.hard_delete_workspace("ws")
+            creation_db.workspace_store.hard_delete_workspace("ws")
         else:
-            creation_db.delete_workspace("ws", expected_version=2)
-    workspace = creation_db.get_workspace("ws", include_deleted=True)
+            creation_db.workspace_store.delete_workspace("ws", expected_version=2)
+    workspace = creation_db.workspace_store.get_workspace("ws", include_deleted=True)
     assert not workspace["deleted"] and workspace["native_chat_admission_closed"]
     with creation_db.transaction():
         assert not creation_db.get_conversation_by_id(cid)["deleted"]
 
 
 def _resurrect(db: CharactersRAGDB, cid: str, writer: str, version: int, *, workspace: str = "ws") -> None:
-    """Invoke the public DB writers with an unchanged accepted assistant binding."""
+    """Invoke the public DB writers with an unchanged accepted assistant binding.
+
+    Sync writes as the store's owner, as the chat materializer does (``_projection_client_id``):
+    on PostgreSQL ``client_id`` is the owner, so another value would hand the chat to someone else.
+    """
     if writer == "restore":
         assert db.restore_conversation(cid, version)
     else:
         assert db.upsert_conversation_from_sync(
-            conversation_id=cid, title="Resurrected", sync_client_id="other-device",
+            conversation_id=cid, title="Resurrected", sync_client_id=str(db.client_id),
             object_revision=version + 1, object_hash="h", assistant_kind="persona",
             assistant_id="persona-a", persona_memory_mode="read_only",
             scope_type="workspace", workspace_id=workspace,
         )
+
+
+@pytest.mark.parametrize("writer", ["restore", "sync"])
+def test_receipt_resurrection_preserves_committed_conversation_owner(
+    creation_db: CharactersRAGDB, db_factory: Callable[[], CharactersRAGDB], writer: str,
+) -> None:
+    """Resurrection must not replace the owner's row identity with a Sync device."""
+    first = _start(creation_db)
+    cid = first.conversation["id"]
+    creation_db.soft_delete_conversation(cid, 1)
+    observer = db_factory()
+    _resurrect(creation_db, cid, writer, 2)
+    with observer.transaction():
+        row = observer.get_conversation_by_id(cid, include_deleted=True)
+        assert row is not None
+        assert (row["client_id"], bool(row["deleted"]), row["version"], row["scope_type"], row["workspace_id"]) == (
+            "user-1", False, 3, "workspace", "ws",
+        )
+    receipt = _receipt(observer)
+    assert (receipt["owner_user_id"], receipt["conversation_id"], receipt["invalidated_at"]) == ("user-1", cid, None)
+    replay = _start(observer)
+    assert replay.replayed and replay.conversation["id"] == cid
 
 
 @pytest.mark.parametrize("writer", ["restore", "sync"])
@@ -452,7 +478,7 @@ def test_receipt_sync_reentry_gates_destination_not_origin(creation_db: Characte
         object_revision=2, object_hash="h", assistant_kind="persona",
         assistant_id="persona-a", persona_memory_mode="read_only", scope_type="global",
     )
-    creation_db.upsert_workspace("destination", "Destination")
+    creation_db.workspace_store.upsert_workspace("destination", "Destination")
     with creation_db.transaction() as conn:
         conn.execute("UPDATE workspaces SET native_chat_admission_closed = ? WHERE id = ?", (True, "destination"))
     with pytest.raises(ConflictError, match="workspace"):

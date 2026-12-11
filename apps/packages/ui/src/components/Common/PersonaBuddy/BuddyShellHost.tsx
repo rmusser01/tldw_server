@@ -51,6 +51,8 @@ import {
   type PersonaVisualDiagnosticCode
 } from "./personaVisualDiagnostics"
 import { resolvePersonaVisualState } from "./personaVisualState"
+import { getAssetsById, resolveSpriteAnimationForState, videoManifestFor } from "./personaVisualAssets"
+import type { PersonaVisualVideoPresentation } from "./personaVisualTypes"
 import { resolveEffectiveAmbientMode } from "./personaCompanionPolicy"
 import { usePersonaCompanion } from "./usePersonaCompanion"
 
@@ -459,7 +461,7 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
           }
         } else {
           setGlobalPreferences(previous)
-          setAmbientPreferenceMessage("Buddy settings could not be saved.")
+          setAmbientPreferenceMessage("Avatar settings could not be saved.")
         }
       } finally {
         if (pendingGlobalPreferenceMutationRef.current === generation) {
@@ -509,7 +511,7 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
           }
         } else {
           setPersonaPreferenceResult({ personaId, preferences: previous })
-          setAmbientPreferenceMessage("Buddy settings could not be saved.")
+          setAmbientPreferenceMessage("Avatar settings could not be saved.")
         }
       }
     },
@@ -668,16 +670,23 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
       runtimeOverride.sessionId === renderContext.live_session_id)
       ? runtimeOverride
       : null
+  const videoManifest = videoManifestFor(visualPack)
+  const spriteManifest = videoManifest?.fallback_manifest ?? visualPack?.manifest
+  const availableStates = React.useMemo(
+    () => Array.from(new Set([
+      ...Object.keys(spriteManifest?.states ?? {}),
+      ...Object.keys(videoManifest?.states ?? {})
+    ])) as PersonaVisualStateId[],
+    [spriteManifest, videoManifest]
+  )
   const runtimeStateIds = React.useMemo(() => {
-    const states = visualPack?.manifest?.states
-    const stateCatalog = visualPack?.manifest?.state_catalog
     return Array.from(
       new Set([
-        ...Object.keys(states || {}),
-        ...Object.keys(stateCatalog || {})
+        ...availableStates,
+        ...Object.keys(spriteManifest?.state_catalog ?? {})
       ])
     ).filter(isPersonaVisualCustomStateIdText)
-  }, [visualPack])
+  }, [availableStates, spriteManifest])
   const visualState =
     renderContext.visual_state ??
     resolvePersonaVisualState({
@@ -690,13 +699,29 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
         renderContext.recovery_mode !== "none",
       runtimeOverride: applicableRuntimeOverride,
       runtimeStateIds,
-      authoredTriggers: visualPack?.manifest?.authored_triggers,
+      authoredTriggers: spriteManifest?.authored_triggers,
       mcpRuntimeReason: applicableRuntimeOverride?.reason
     })
-  const availableStates = React.useMemo(
-    () => Object.keys(visualPack?.manifest?.states ?? {}) as PersonaVisualStateId[],
-    [visualPack?.manifest?.states]
-  )
+  const videoTiming = React.useMemo(() => {
+    const mirrorSafeStates: PersonaVisualStateId[] = []
+    const videoDurations: Partial<Record<PersonaVisualStateId, number>> = {}
+    const videoRasterStates: PersonaVisualStateId[] = []
+    if (!videoManifest) return { mirrorSafeStates, videoDurations, videoRasterStates }
+    const assets = getAssetsById(visualPack)
+    for (const state of availableStates) {
+      const mapping = videoManifest.states[state]
+      if (!mapping) continue
+      const clip = videoManifest.animations[mapping.animation_id]
+      if (!clip) continue
+      if (clip.mirror_safe) mirrorSafeStates.push(state)
+      const asset = assets[clip.asset_id]
+      if (asset?.mime_type === "video/webm") {
+        videoDurations[state] = asset.duration_ms ?? 0
+        if (resolveSpriteAnimationForState(videoManifest.fallback_manifest, state, false)) videoRasterStates.push(state)
+      }
+    }
+    return { mirrorSafeStates, videoDurations, videoRasterStates }
+  }, [availableStates, videoManifest, visualPack])
   const companion = usePersonaCompanion({
     personaId: resolvedPersona.activePersonaId,
     packId: visualPack?.id ?? null,
@@ -711,7 +736,7 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
     reducedMotion,
     behavior: visualPack?.companion_behavior ?? null,
     availableStates,
-    mirrorSafeStates: [],
+    ...videoTiming,
     horizontalBounds: {
       min: 16 - position.x,
       max: Math.max(16 - position.x, viewport.width - position.x - 80)
@@ -720,7 +745,10 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
   const {
     snapshot: companionSnapshot,
     react: companionReact,
-    completeAction: completeCompanionAction
+    completeAction: completeCompanionAction,
+    videoActionPresented,
+    videoActionRetrying,
+    videoActionUsingFallback
   } = companion
   const dragInteractionIdentity = `${activePreferencePersonaId}:${visualPack?.id ?? ""}:${
     visualPack?.revision_number ?? visualPack?.version ?? ""
@@ -938,20 +966,37 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
     [visualRenderKey]
   )
   const rendererActionToken = companionSnapshot.actionToken
+  const rendererGeneration = companionSnapshot.generation
+  const handleVideoPresented = React.useCallback(
+    (presentation: PersonaVisualVideoPresentation) => {
+      if (rendererActionToken === null || companionGenerationRef.current !== rendererGeneration) return
+      videoActionPresented(rendererGeneration, rendererActionToken, presentation)
+    },
+    [rendererActionToken, rendererGeneration, videoActionPresented]
+  )
+  const handleVideoRetry = React.useCallback(() => {
+    if (rendererActionToken === null || companionGenerationRef.current !== rendererGeneration) return
+    videoActionRetrying(rendererGeneration, rendererActionToken)
+  }, [rendererActionToken, rendererGeneration, videoActionRetrying])
+  const handleVideoFallback = React.useCallback(() => {
+    if (rendererActionToken === null || companionGenerationRef.current !== rendererGeneration) return
+    videoActionUsingFallback(rendererGeneration, rendererActionToken)
+  }, [rendererActionToken, rendererGeneration, videoActionUsingFallback])
   const handleVisualFailure = React.useCallback(
     (error: PersonaVisualDiagnosticCode) => {
+      if (companionGenerationRef.current !== rendererGeneration) return
       handleVisualRenderError(error)
       if (rendererActionToken !== null) {
         completeCompanionAction(rendererActionToken, false)
       }
     },
-    [completeCompanionAction, handleVisualRenderError, rendererActionToken]
+    [completeCompanionAction, handleVisualRenderError, rendererActionToken, rendererGeneration]
   )
   const handleVisualComplete = React.useCallback(() => {
-    if (rendererActionToken !== null) {
+    if (rendererActionToken !== null && companionGenerationRef.current === rendererGeneration) {
       completeCompanionAction(rendererActionToken, true)
     }
-  }, [completeCompanionAction, rendererActionToken])
+  }, [completeCompanionAction, rendererActionToken, rendererGeneration])
   const visualDiagnostic: PersonaVisualDiagnostic | null = React.useMemo(
     () =>
       getPrimaryPersonaVisualDiagnostic({
@@ -1026,7 +1071,7 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
     ? buddySummary
     : {
         has_buddy: false,
-        persona_name: resolvedPersona.fallbackName || "Persona Buddy",
+        persona_name: resolvedPersona.fallbackName || "Persona",
         role_summary: null,
         visual: null
       }
@@ -1034,6 +1079,12 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
     x: position.x + companionSnapshot.transientOffsetX,
     y: position.y
   }
+  const requestedState = companionSnapshot.requestedState
+  const visualFacing = videoManifest && (
+    requestedState === "ambient.turn.left" ||
+    requestedState === "ambient.turn.right" ||
+    !videoTiming.mirrorSafeStates.includes(requestedState)
+  ) ? "right" : companionSnapshot.turnPresentationFacing ?? companionSnapshot.facing
 
   return createPortal(
     <BuddyShellDock
@@ -1044,15 +1095,20 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
       visualPack={visualPack}
       visualState={companionSnapshot.requestedState}
       visualGeneration={companionSnapshot.generation}
+      visualActionToken={companionSnapshot.actionToken}
+      visualRasterFallback={companionSnapshot.rasterFallback}
       companionPhase={companionSnapshot.phase}
       companionSuspension={companionSnapshot.suspension}
       companionTransientOffsetX={companionSnapshot.transientOffsetX}
       reducedMotion={reducedMotion}
-      visualFacing={companionSnapshot.facing}
+      visualFacing={visualFacing}
       nudgeActive={nudgeActive}
       visualDiagnostic={visualDiagnostic}
       liveControl={liveControlView}
       onVisualRenderError={handleVisualRenderError}
+      onVideoPresented={handleVideoPresented}
+      onVideoRetry={handleVideoRetry}
+      onVideoFallback={handleVideoFallback}
       onVisualFailure={handleVisualFailure}
       onVisualComplete={handleVisualComplete}
       position={dockPosition}

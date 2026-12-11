@@ -23,12 +23,18 @@ from tldw_Server_API.app.core.AuthNZ.ip_allowlist import (
     resolve_client_ip,
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-from tldw_Server_API.app.core.exceptions import InactiveUserError
+from tldw_Server_API.app.core.config_sections.auth import single_user_api_key_env
+from tldw_Server_API.app.core.exceptions import (
+    InactiveUserError,
+    RecipeLaunchConfigError,
+    RecipeScoringConfigError,
+)
 from tldw_Server_API.app.core.Evaluations.identity import (
     EvaluationIdentity,
     evaluations_identity_from_user,
 )
 from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
+from tldw_Server_API.app.core.exceptions import RecipeGenerationConfigError
 import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
 import tldw_Server_API.app.core.AuthNZ.jwt_service as _jwt_service
 import tldw_Server_API.app.core.AuthNZ.settings as _settings
@@ -50,6 +56,8 @@ def sanitize_error_message(error: Exception, context: str = "") -> str:
     """Return a safe error string while logging details."""
     with contextlib.suppress(Exception):
         logger.error("Error in {}: {}", context, type(error).__name__)
+    if isinstance(error, RecipeScoringConfigError):
+        return str(error)
     mapping = {
         "FileNotFoundError": "The requested resource was not found",
         "PermissionError": "Permission denied for this operation",
@@ -62,6 +70,10 @@ def sanitize_error_message(error: Exception, context: str = "") -> str:
         "NotFoundError": "The requested resource was not found",
         "ValidationError": "Validation failed for the provided data",
     }
+    if isinstance(error, RecipeGenerationConfigError):
+        return RecipeGenerationConfigError.message
+    if isinstance(error, RecipeLaunchConfigError):
+        return str(error)
     name = type(error).__name__
     if name in mapping:
         return mapping[name]
@@ -145,7 +157,7 @@ async def verify_api_key(
 
     if settings.AUTH_MODE == "single_user":
         expected_token = (
-            os.getenv("SINGLE_USER_API_KEY")
+            single_user_api_key_env()
             or getattr(settings, "SINGLE_USER_API_KEY", None)
             or os.getenv("API_BEARER")
             or getattr(settings, "API_BEARER", None)
@@ -321,6 +333,12 @@ async def check_evaluation_rate_limit(
 
 
 async def _apply_rate_limit_headers(limiter, user_id: str, response: Response, meta: Optional[dict[str, Any]] = None) -> None:
+    if meta:
+        source = meta.get("rate_limit_source")
+        if source in ("resource_governor", "legacy_local"):
+            response.headers["X-RateLimit-Source"] = source
+        if source == "legacy_local" and meta.get("fallback_reason") == "rg_decision_unavailable":
+            response.headers["X-RateLimit-Fallback-Reason"] = "rg_decision_unavailable"
     try:
         summary = await limiter.get_usage_summary(user_id)
         limits = summary.get("limits", {})

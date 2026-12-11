@@ -7,23 +7,22 @@ from contextlib import contextmanager
 import pytest
 
 from tldw_Server_API.app.core.DB_Management import ChaChaNotes_DB as chacha_db
-from tldw_Server_API.app.core.DB_Management import content_backend
 from tldw_Server_API.app.core.DB_Management import Collections_DB as collections_db
 from tldw_Server_API.app.core.DB_Management import Evaluations_DB as evaluations_db
 from tldw_Server_API.app.core.DB_Management import Watchlists_DB as watchlists_db
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
-from tldw_Server_API.app.core.DB_Management.backends.base import QueryResult
+from tldw_Server_API.app.core.DB_Management import content_backend
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, QueryResult
 from tldw_Server_API.app.core.DB_Management.media_db.runtime import (
     defaults as media_runtime_defaults,
 )
 from tldw_Server_API.app.core.RAG.rag_service import analytics_db
 
-
 _COLLECTIONS_AUTHORITY_SQL = (
     "SELECT CASE WHEN to_regclass('public.output_templates') IS NULL "
     "THEN has_schema_privilege(current_user,'public','CREATE') "
     "ELSE pg_has_role(current_user,(SELECT relowner FROM pg_class "
-    "WHERE oid=to_regclass('public.output_templates')),'USAGE') END AS can_migrate"
+    "WHERE oid=to_regclass('public.output_templates')),'USAGE') END AS can_migrate, "
+    "to_regclass('public.idx_audiobook_projects_pending_id') IS NOT NULL AS audiobook_revision"
 )
 
 
@@ -95,9 +94,11 @@ class _FakeBackend:
         return self.pool
 
     def execute(self, query: str, params=None, connection=None):
+        if "FROM pg_trigger" in query:
+            return QueryResult(rows=[{"ready": True}], rowcount=1)
         if query == _COLLECTIONS_AUTHORITY_SQL:
             self.authority_probes.append(query)
-            return QueryResult(rows=[{"can_migrate": True}], rowcount=1)
+            return QueryResult(rows=[{"can_migrate": True, "audiobook_revision": True}], rowcount=1)
         self.execute_calls.append((query, params, connection))
         if connection is not None:
             return QueryResult(rows=[{"backend": self.label}], rowcount=1)
@@ -288,6 +289,8 @@ def test_content_backend_cache_includes_password_and_sslmode(monkeypatch) -> Non
         return obj
 
     monkeypatch.delenv("TLDW_CONTENT_DB_BACKEND", raising=False)
+    monkeypatch.delenv("TLDW_CONTENT_PG_DSN", raising=False)
+    monkeypatch.delenv("POSTGRES_TEST_DSN", raising=False)
     monkeypatch.delenv("TLDW_CONTENT_PG_PASSWORD", raising=False)
     monkeypatch.delenv("TLDW_PG_PASSWORD", raising=False)
     monkeypatch.delenv("POSTGRES_TEST_PASSWORD", raising=False)
@@ -329,13 +332,8 @@ def test_collections_database_refreshes_shared_backend_after_cache_rotation(monk
     monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "postgresql")
     monkeypatch.setattr(collections_db, "load_comprehensive_config", lambda: _make_config("pw1", "prefer"))
     monkeypatch.setattr(collections_db, "get_content_backend", lambda _cfg: holder["backend"])
-    monkeypatch.setattr(collections_db.CollectionsDatabase, "ensure_schema", lambda self: None)
-    monkeypatch.setattr(collections_db, "ensure_tag_identity", lambda *_args: None)
-    monkeypatch.setattr(
-        collections_db.CollectionsDatabase,
-        "_seed_watchlists_output_templates",
-        lambda self: None,
-    )
+    monkeypatch.setattr(collections_db.CollectionsDatabase, "_migrate_postgres_schema", lambda self, backend: None)
+    monkeypatch.setattr(collections_db.CollectionsDatabase, "_initialize_owner_data", lambda self: None)
     monkeypatch.setattr(
         collections_db,
         "prepare_backend_statement",
@@ -366,7 +364,8 @@ def test_collections_database_keeps_existing_shared_backend_when_refresh_falls_b
         return sqlite_fallback, False
 
     monkeypatch.setattr(collections_db.CollectionsDatabase, "_resolve_backend", fake_resolve)
-    monkeypatch.setattr(collections_db.CollectionsDatabase, "_run_backend_bootstrap", lambda self: None)
+    monkeypatch.setattr(collections_db.CollectionsDatabase, "_migrate_postgres_schema", lambda self, backend: None)
+    monkeypatch.setattr(collections_db.CollectionsDatabase, "_initialize_owner_data", lambda self: None)
     monkeypatch.setattr(
         collections_db,
         "prepare_backend_statement",
@@ -397,7 +396,6 @@ def test_collections_database_keeps_previous_backend_when_rotated_bootstrap_fail
         "_resolve_backend",
         lambda self: (holder["backend"], True),
     )
-    monkeypatch.setattr(collections_db.CollectionsDatabase, "_run_backend_bootstrap", lambda self: None)
 
     def fail_bootstrap(self, backend) -> None:
         if backend is new_backend:
@@ -443,9 +441,11 @@ def test_collections_database_pins_backend_for_multi_query_read_operations(
 
     def make_execute(backend: _FakeBackend):
         def execute(query: str, params=None, connection=None) -> QueryResult:
+            if "FROM pg_trigger" in query:
+                return QueryResult(rows=[{"ready": True}], rowcount=1)
             if query == _COLLECTIONS_AUTHORITY_SQL:
                 backend.authority_probes.append(query)
-                return QueryResult(rows=[{"can_migrate": True}], rowcount=1)
+                return QueryResult(rows=[{"can_migrate": True, "audiobook_revision": True}], rowcount=1)
             backend.execute_calls.append((query, params, connection))
             if "COUNT(*) AS cnt FROM output_templates" in query:
                 if backend is old_backend:
@@ -466,7 +466,8 @@ def test_collections_database_pins_backend_for_multi_query_read_operations(
         "_resolve_backend",
         lambda self: (holder["backend"], True),
     )
-    monkeypatch.setattr(collections_db.CollectionsDatabase, "_run_backend_bootstrap", lambda self: None)
+    monkeypatch.setattr(collections_db.CollectionsDatabase, "_migrate_postgres_schema", lambda self, backend: None)
+    monkeypatch.setattr(collections_db.CollectionsDatabase, "_initialize_owner_data", lambda self: None)
 
     db = collections_db.CollectionsDatabase(user_id="1")
 
@@ -720,7 +721,9 @@ def test_analytics_database_initialization_uses_pinned_backend_during_refresh(
     _ = analytics_db.AnalyticsDatabase(db_path="analytics.db")
 
     assert len(old_backend.create_tables_calls) == 1
-    assert len(old_backend.execute_calls) == len(analytics_db.AnalyticsDatabase._INDEX_STATEMENTS)
+    statements = [query for query, _, _ in old_backend.execute_calls]
+    assert statements[0].startswith("SELECT pg_advisory_xact_lock")
+    assert tuple(statements[1:]) == analytics_db.AnalyticsDatabase._INDEX_STATEMENTS
     assert new_backend.create_tables_calls == []
     assert new_backend.execute_calls == []
 
@@ -738,13 +741,12 @@ def test_collections_database_reruns_bootstrap_when_shared_backend_target_change
     monkeypatch.setattr(collections_db, "get_content_backend", lambda _cfg: holder["backend"])
     monkeypatch.setattr(
         collections_db.CollectionsDatabase,
-        "ensure_schema",
-        lambda self: schema_calls.append(self._backend.label),
+        "_migrate_postgres_schema",
+        lambda self, backend: schema_calls.append(backend.label),
     )
-    monkeypatch.setattr(collections_db, "ensure_tag_identity", lambda *_args: None)
     monkeypatch.setattr(
         collections_db.CollectionsDatabase,
-        "_seed_watchlists_output_templates",
+        "_initialize_owner_data",
         lambda self: seed_calls.append(self._backend.label),
     )
     monkeypatch.setattr(
@@ -767,6 +769,8 @@ def test_collections_database_bootstrap_runs_once_per_shared_target_across_insta
 ) -> None:
     shared_backend = _FakeBackend(label="shared")
     bootstrap_calls: list[str] = []
+    owners: list[str] = []
+    monkeypatch.setattr(collections_db.CollectionsDatabase, "_initialize_owner_data", lambda self: owners.append(self.user_id))
 
     monkeypatch.setattr(collections_db.CollectionsDatabase, "_bootstrapped_backend_targets", set())
     monkeypatch.setattr(
@@ -776,14 +780,21 @@ def test_collections_database_bootstrap_runs_once_per_shared_target_across_insta
     )
     monkeypatch.setattr(
         collections_db.CollectionsDatabase,
-        "_run_backend_bootstrap",
-        lambda self: bootstrap_calls.append(self._backend_target_key(self._backend) or "<none>"),
+        "_migrate_postgres_schema",
+        lambda self, backend: bootstrap_calls.append(self._backend_target_key(backend) or "<none>"),
     )
 
-    _ = collections_db.CollectionsDatabase(user_id="1")
-    _ = collections_db.CollectionsDatabase(user_id="1")
+    db1 = collections_db.CollectionsDatabase(user_id="1")
+    db2 = collections_db.CollectionsDatabase(user_id="1")
+    db3 = collections_db.CollectionsDatabase(user_id="2")
 
-    assert bootstrap_calls == [collections_db.CollectionsDatabase._backend_target_key(shared_backend)]  # nosec B101 -- Pytest asserts the updated real contract.
+    target_key = collections_db.CollectionsDatabase._backend_target_key(shared_backend)
+    assert db1.backend is shared_backend  # nosec B101
+    assert db2.backend is shared_backend  # nosec B101
+    assert db3.backend is shared_backend  # nosec B101
+    assert target_key in collections_db.CollectionsDatabase._bootstrapped_backend_targets  # nosec B101
+    assert owners == ["1", "1", "2"]  # nosec B101
+    assert bootstrap_calls == [target_key]  # nosec B101 -- Pytest asserts the updated real contract.
 
 
 def test_evaluations_database_bootstrap_runs_once_per_shared_target_across_instances(
@@ -854,6 +865,7 @@ def test_watchlists_database_reruns_bootstrap_when_pg_host_changes_with_same_db_
         lambda self: schema_calls.append(self._backend_target_key(self._backend) or "<none>"),
     )
     monkeypatch.setattr(watchlists_db, "ensure_tag_identity", lambda *_args: None)
+    monkeypatch.setattr(watchlists_db.WatchlistsDatabase, "_normalize_stored_publish_dates", lambda self: None)
     monkeypatch.setattr(watchlists_db.WatchlistsDatabase, "_schema_init_keys", set())
 
     db = watchlists_db.WatchlistsDatabase(user_id="1")

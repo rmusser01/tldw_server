@@ -41,6 +41,20 @@ class StudyPackSummaryResponse(BaseModel):
         return value.isoformat() if isinstance(value, datetime) else value
 
 
+class StudyPackMediaSection(BaseModel):
+    index: int
+    title: str
+    character_count: int
+    generation_passes: int
+
+
+class StudyPackMediaSectionPreview(BaseModel):
+    revision: str
+    max_generation_passes: int
+    pass_chars: int
+    sections: list[StudyPackMediaSection]
+
+
 StudyPackJobApiStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
 
 
@@ -74,6 +88,19 @@ class StudyPackJobListResponse(BaseModel):
     jobs: list[StudyPackJobSummaryResponse] = Field(default_factory=list)
     total: int = Field(default=0, ge=0)
     pagination: OffsetPaginationMeta
+
+
+class StudyPackListResponse(BaseModel):
+    """Paginated list envelope for active study packs (ADR-144)."""
+
+    items: list[StudyPackSummaryResponse] = Field(default_factory=list)
+    count: int = Field(default=0, ge=0)
+    total: int = Field(default=0, ge=0)
+    pagination: OffsetPaginationMeta
+
+
+class StudyPackDeleteResponse(BaseModel):
+    deleted: bool
 
 
 class FlashcardCitationResponse(BaseModel):

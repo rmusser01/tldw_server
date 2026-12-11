@@ -22,20 +22,32 @@ export type FlashcardShortcutResult = {
 export function getFlashcardShortcutResult(
   key: string,
   showingAnswer: boolean,
-  ctrlOrMeta: boolean
+  ctrlOrMeta: boolean,
+  altKey = false,
+  canUndo = true
 ): FlashcardShortcutResult | null {
   // Ctrl/Cmd+Z for undo (platform standard)
-  if (ctrlOrMeta && key.toLowerCase() === "z") {
+  if (ctrlOrMeta && !altKey && key.toLowerCase() === "z") {
+    if (!canUndo) return null
     return {
       preventDefault: true,
       action: { type: "undo" }
     }
   }
 
+  // Never hijack browser/OS shortcuts with Ctrl, Cmd, or Alt
+  if (ctrlOrMeta || altKey) {
+    return null
+  }
+
   if (key === " ") {
+    if (showingAnswer) {
+      // Allow native Spacebar scrolling on long revealed answers
+      return null
+    }
     return {
       preventDefault: true,
-      action: showingAnswer ? undefined : { type: "flip" }
+      action: { type: "flip" }
     }
   }
 
@@ -99,7 +111,13 @@ export function useFlashcardShortcuts({
       }
 
       const ctrlOrMeta = e.ctrlKey || e.metaKey
-      const result = getFlashcardShortcutResult(e.key, showingAnswer, ctrlOrMeta)
+      const result = getFlashcardShortcutResult(
+        e.key,
+        showingAnswer,
+        ctrlOrMeta,
+        e.altKey,
+        Boolean(onUndo)
+      )
       if (!result) return
       if (result.preventDefault) {
         e.preventDefault()

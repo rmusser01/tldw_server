@@ -1,8 +1,10 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import React from "react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
+import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-toolbar-tokens";
+import { OPEN_PROMPT_SELECT_EVENT } from "../playground-cockpit-actions";
 import { ComposerToolbar } from "../ComposerToolbar";
 
 const assistantSelectMock = vi.hoisted(() => vi.fn());
@@ -88,7 +90,7 @@ const createProps = (
   mcpControl: <button type="button">MCP</button>,
   sendControl: <button type="button">Send</button>,
   attachmentButton: <button type="button">Attach</button>,
-  toolsButton: <button type="button">Tools</button>,
+  toolsButton: <button type="button">More tools</button>,
   voiceChatButton: null,
   modelUsageBadge: null,
   selectedSystemPrompt: undefined,
@@ -188,7 +190,7 @@ describe("calm composer", () => {
     (layout) => {
       render(<ToolbarHarness {...layout} />);
       for (const name of ["Model selector", "Attach", "Tools", "Send"]) {
-        expect(screen.getByRole("button", { name, exact: true })).toBeVisible();
+        expect(screen.getByRole("button", { name })).toBeVisible();
       }
       expect(
         screen.queryByRole("region", { name: "Composer tools" }),
@@ -202,13 +204,27 @@ describe("calm composer", () => {
     },
   );
 
+  it.each([false, true])(
+    "keeps More tools immediately before History with Tools closed (mobile: %s)",
+    async (isMobile) => {
+      render(<ToolbarHarness isMobile={isMobile} />);
+      const moreTools = screen.getByRole("button", { name: "More tools" });
+      expect(moreTools).toBeVisible();
+      moreTools.focus();
+      await userEvent.setup().tab();
+      expect(
+        screen.getByRole("button", { name: "Chat history: History on" }),
+      ).toHaveFocus();
+    },
+  );
+
   it("reveals the tool groups with one labelled disclosure", () => {
     render(
       <ToolbarHarness
         modeLauncherButton={<button type="button">Modes</button>}
       />,
     );
-    const toggle = screen.getByRole("button", { name: "Tools", exact: true });
+    const toggle = screen.getByRole("button", { name: "Tools" });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
@@ -246,7 +262,7 @@ describe("calm composer", () => {
     });
     expect(screen.queryByRole("region", { name: "Composer tools" })).toBeNull();
     expect(
-      screen.getByRole("button", { name: "Tools", exact: true }),
+      screen.getByRole("button", { name: "Tools" }),
     ).toHaveFocus();
   });
 
@@ -331,7 +347,7 @@ describe("calm composer", () => {
       />,
     );
     expect(screen.queryByRole("button", { name: "Improve prompt" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Tools", exact: true }));
+    fireEvent.click(screen.getByRole("button", { name: "Tools" }));
     expect(
       screen.getByRole("button", { name: "Improve prompt" }),
     ).toBeVisible();
@@ -349,6 +365,105 @@ describe("calm composer", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Stop dictation" }));
     expect(onDictationToggle).toHaveBeenCalledOnce();
+  });
+
+  // Decision [3]: toolbar controls use the size tokens (32px desktop, 44px touch).
+  it("sizes Tools, persistence and dictation with the text-control token", () => {
+    render(
+      <ToolbarHarness hasDictation speechAvailable isListening optionsExpanded />,
+    );
+    for (const control of [
+      screen.getByTestId("composer-options-toggle"),
+      screen.getByTestId("composer-persistence"),
+      screen.getByTestId("dictation-button"),
+      screen.getByTestId("knowledge-search-toggle"),
+    ]) {
+      for (const className of COMPOSER_TOOLBAR_TOKENS.textControl.split(" ")) {
+        expect(control).toHaveClass(className);
+      }
+      expect(control.className).not.toMatch(/(^|\s)(min-h-9|text-sm)(\s|$)/);
+    }
+  });
+
+  // AX-04 (#3124), decision [14]: in short viewports (max-height 500px, e.g.
+  // 400% zoom) the toolbar row collapses behind one "Composer options" button
+  // first; the input and Send stay. The layout is measured in
+  // e2e/smoke/composer-calm.spec.ts.
+  it("collapses the toolbar row in short viewports but keeps Send", () => {
+    const shortHidden = "[@media(max-height:500px)]:hidden";
+    render(<ToolbarHarness hasDictation speechAvailable isListening />);
+    const toggle = screen.getByTestId("composer-short-options-toggle");
+    expect(toggle).toHaveAccessibleName("Composer options");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle.className).toContain("[@media(max-height:500px)]:inline-flex");
+    const collapsed = [
+      screen.getByRole("button", { name: "Attach" }),
+      screen.getByTestId("composer-options-toggle"),
+      screen.getByTestId("composer-persistence"),
+      screen.getByRole("button", { name: "Model selector" }),
+      screen.getByTestId("dictation-button"),
+    ];
+    for (const control of collapsed) {
+      expect(control.closest(`[class*="${shortHidden}"]`)).not.toBeNull();
+    }
+    const send = screen.getByRole("button", { name: "Send" });
+    expect(send.closest(`[class*="${shortHidden}"]`)).toBeNull();
+
+    fireEvent.click(toggle);
+
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    for (const control of collapsed) {
+      expect(control.closest(`[class*="${shortHidden}"]`)).toBeNull();
+    }
+  });
+
+  // AX-04 review: a prompt or assistant picker opened from elsewhere reveals
+  // the collapsed row first, so it doesn't anchor to a hidden panel.
+  it("reveals the collapsed short-viewport row when a picker is opened by event", () => {
+    render(<ToolbarHarness />);
+    const toggle = screen.getByTestId("composer-short-options-toggle");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+    act(() => {
+      window.dispatchEvent(new Event(OPEN_PROMPT_SELECT_EVENT));
+    });
+
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("composer-options-panel").className).not.toContain(
+      "[@media(max-height:500px)]:hidden",
+    );
+  });
+
+  it("controls the whole toolbar it collapses", () => {
+    render(<ToolbarHarness />);
+    const toggle = screen.getByTestId("composer-short-options-toggle");
+    const controlled = document.getElementById(
+      toggle.getAttribute("aria-controls") ?? "",
+    );
+    expect(controlled).toBe(screen.getByTestId("composer-toolbar"));
+  });
+
+  it("flags hidden warnings and active context on Composer options", () => {
+    const { rerender } = render(<ToolbarHarness />);
+    const toggle = screen.getByTestId("composer-short-options-toggle");
+    expect(toggle).not.toHaveAttribute("data-attention");
+    expect(toggle).not.toHaveAttribute("aria-describedby");
+
+    rerender(
+      <ToolbarHarness
+        contextItems={[
+          { id: "model", label: "Model", value: "None", tone: "warning" },
+        ]}
+      />,
+    );
+    expect(toggle).toHaveAttribute("data-attention", "warning");
+    expect(toggle).toHaveAccessibleDescription(
+      "Some hidden options need attention.",
+    );
+
+    rerender(<ToolbarHarness selectedDocumentsCount={2} />);
+    expect(toggle).toHaveAttribute("data-attention", "active");
+    expect(toggle).toHaveAccessibleDescription("Some hidden options are in use.");
   });
 
   it("toggles the formatting guide inside Tools", () => {
@@ -448,12 +563,12 @@ describe("composer starter events", () => {
 describe("composer keyboard disclosure", () => {
   it("closes Tools when Escape is pressed on its opening trigger", () => {
     render(<ToolbarHarness />);
-    const toggle = screen.getByRole("button", { name: "Tools", exact: true });
+    const toggle = screen.getByRole("button", { name: "Tools" });
     fireEvent.click(toggle);
     toggle.focus();
     fireEvent.keyDown(toggle, { key: "Escape" });
     expect(
-      screen.getByRole("button", { name: "Tools", exact: true }),
+      screen.getByRole("button", { name: "Tools" }),
     ).toHaveAttribute("aria-expanded", "false");
   });
 });
@@ -590,24 +705,25 @@ describe("composer audio focus", () => {
     },
   );
 
-  it.each(["dictation", "voice"] as const)(
-    "returns focus to Tools when stopping %s with Tools closed",
-    (mode) => {
-      render(<AudioHarness mode={mode} />);
-      fireEvent.click(
-        screen.getByRole("button", {
-          name: mode === "dictation" ? "Start dictation" : "Start voice chat",
-        }),
-      );
-      fireEvent.click(screen.getByTestId("composer-options-toggle"));
-      const stop = screen.getByRole("button", {
-        name: mode === "dictation" ? "Stop dictation" : "Stop voice chat",
-      });
-      stop.focus();
-      fireEvent.click(stop);
-      expect(screen.getByTestId("composer-options-toggle")).toHaveFocus();
-    },
-  );
+  it("keeps focus on Start dictation when stopping dictation with Tools closed", () => {
+    render(<AudioHarness mode="dictation" />);
+    fireEvent.click(screen.getByRole("button", { name: "Start dictation" }));
+    fireEvent.click(screen.getByTestId("composer-options-toggle"));
+    const stop = screen.getByRole("button", { name: "Stop dictation" });
+    stop.focus();
+    fireEvent.click(stop);
+    expect(screen.getByRole("button", { name: "Start dictation" })).toHaveFocus();
+  });
+
+  it("returns focus to Tools when stopping voice with Tools closed", () => {
+    render(<AudioHarness mode="voice" />);
+    fireEvent.click(screen.getByRole("button", { name: "Start voice chat" }));
+    fireEvent.click(screen.getByTestId("composer-options-toggle"));
+    const stop = screen.getByRole("button", { name: "Stop voice chat" });
+    stop.focus();
+    fireEvent.click(stop);
+    expect(screen.getByTestId("composer-options-toggle")).toHaveFocus();
+  });
 });
 
 describe("history mode labels", () => {

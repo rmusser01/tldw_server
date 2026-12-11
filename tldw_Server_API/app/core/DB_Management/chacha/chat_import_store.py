@@ -108,7 +108,7 @@ class ChatImportStore:
 
     def require_owned_workspace(self, workspace_id: str, owner_client_id: str, *, conn: Any = None) -> None:
         """Require an available same-owner workspace, locking it during an import write."""
-        workspace = self._db.get_workspace(workspace_id, conn=conn, for_update=conn is not None)
+        workspace = self._db.workspace_store.get_workspace(workspace_id, conn=conn, for_update=conn is not None)
         if (not workspace or workspace.get("deleted") or workspace.get("native_chat_admission_closed")
                 or str(workspace.get("client_id") or "").strip() != str(owner_client_id).strip()):
             raise ChatImportError("workspace_not_found", 404, "Workspace not found")

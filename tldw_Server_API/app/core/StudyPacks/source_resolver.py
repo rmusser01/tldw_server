@@ -8,14 +8,15 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     get_latest_transcription,
     get_media_by_id,
     get_unvectorized_chunks_in_range,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 
 from .types import (
+    StudyPackSectionError,
     StudySourceBundle,
     StudySourceBundleItem,
     StudySourceSelection,
@@ -158,9 +159,12 @@ def _prepare_evidence(
 class StudySourceResolver:
     """Resolves supported workspace objects into stable study-pack evidence bundles."""
 
-    def __init__(self, *, db: Any | None = None, media_db: Any | None = None):
+    def __init__(
+        self, *, db: Any | None = None, media_db: Any | None = None, expand_whole_media: bool = False
+    ):
         self.db = db
         self.media_db = media_db
+        self.expand_whole_media = expand_whole_media
 
     def resolve(
         self,
@@ -256,8 +260,14 @@ class StudySourceResolver:
         label = selection.label or _clean_text(media.get("title")) or f"Media {media_id}"
         locator = dict(selection.locator)
         chunk_index = locator.get("chunk_index")
+        timestamp_value = locator.get("timestamp_seconds")
+        whole_media = chunk_index is None and timestamp_value is None and selection.excerpt_text is None
+        section_locator: dict[str, Any] = {key: locator[key] for key in ("section_indices", "section_revision") if key in locator}
+        if section_locator and not whole_media:
+            raise StudyPackSectionError("study_pack_sections_conflict")
         if chunk_index is not None:
             chunk_index = _parse_non_negative_int(chunk_index, "chunk_index")
+            expected_chunk_id = _clean_text(locator.get("chunk_id"))
             try:
                 chunks = get_unvectorized_chunks_in_range(
                     self.media_db,
@@ -266,6 +276,8 @@ class StudySourceResolver:
                     chunk_index,
                 )
             except DatabaseError as exc:
+                if expected_chunk_id:
+                    raise
                 logger.debug(
                     "Chunk lookup failed for study source media {} chunk {}: {}",
                     media_id,
@@ -273,6 +285,11 @@ class StudySourceResolver:
                     exc,
                 )
                 chunks = []
+            if expected_chunk_id:
+                chunks = [
+                    chunk for chunk in chunks
+                    if (_clean_text(chunk.get("uuid")) or str(chunk_index)) == expected_chunk_id
+                ]
             evidence_parts = [
                 _clean_text(chunk.get("chunk_text"))
                 for chunk in chunks
@@ -280,7 +297,7 @@ class StudySourceResolver:
             ]
             if evidence_parts:
                 chunk_id = _clean_text(chunks[0].get("uuid")) or str(chunk_index)
-                chunk_locator = _bounded_evidence_text(
+                evidence_text, chunk_locator = _bounded_evidence_text(
                     _pick_evidence_text(selection, "\n\n".join(evidence_parts)),
                     {
                         "media_id": media_id,
@@ -288,16 +305,16 @@ class StudySourceResolver:
                         "chunk_index": chunk_index,
                     },
                 )
-                evidence_text, normalized_locator = chunk_locator
                 return StudySourceBundleItem(
                     source_type="media",
                     source_id=str(media_id),
                     label=label,
                     evidence_text=evidence_text,
-                    locator=normalized_locator,
+                    locator=chunk_locator,
                 )
+            if expected_chunk_id:
+                raise ValueError(f"Media {media_id} selected chunk {chunk_index} is no longer available")
 
-        timestamp_value = locator.get("timestamp_seconds")
         transcript = _clean_text(get_latest_transcription(self.media_db, media_id))
         normalized_locator: dict[str, Any] = {"media_id": media_id}
         if timestamp_value is not None:
@@ -305,9 +322,16 @@ class StudySourceResolver:
                 timestamp_value,
                 "timestamp_seconds",
             )
-        evidence_text, normalized_locator = _prepare_evidence(selection, normalized_locator, transcript)
+        evidence_text = _pick_evidence_text(
+            selection, transcript, media.get("content") if timestamp_value is None else None
+        )
         if not evidence_text:
-            raise ValueError(f"Media {media_id} has no transcript evidence to resolve")
+            evidence_kind = "transcript" if timestamp_value is not None else "text"
+            raise ValueError(f"Media {media_id} has no {evidence_kind} evidence to resolve")
+        if self.expand_whole_media and whole_media:
+            normalized_locator.update(section_locator)
+        else:
+            evidence_text, normalized_locator = _bounded_evidence_text(evidence_text, normalized_locator)
 
         return StudySourceBundleItem(
             source_type="media",

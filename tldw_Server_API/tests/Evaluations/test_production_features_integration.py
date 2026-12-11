@@ -301,7 +301,7 @@ class TestWebhookManager:
     """Test webhook management and delivery."""
 
     @pytest.mark.asyncio
-    async def test_webhook_registration(self, webhook_manager):
+    async def test_webhook_registration(self, webhook_manager, offline_webhook_validation):
         """Test webhook registration."""
         user_id = "webhook_user"
         url = "https://example.com/webhook"
@@ -317,7 +317,7 @@ class TestWebhookManager:
         assert "secret" in result
 
     @pytest.mark.asyncio
-    async def test_webhook_unregistration(self, webhook_manager):
+    async def test_webhook_unregistration(self, webhook_manager, offline_webhook_validation):
         """Test webhook unregistration."""
         user_id = "webhook_user"
         url = "https://example.com/webhook"
@@ -730,7 +730,7 @@ class TestIntegration:
     """Integration tests combining all features."""
 
     @pytest.mark.asyncio
-    async def test_full_evaluation_flow_with_features(self, tmp_path):
+    async def test_full_evaluation_flow_with_features(self, tmp_path, offline_webhook_validation):
         """Test complete evaluation flow with all new features."""
         # Setup temporary environment
         db_path = tmp_path / "integration_test.db"

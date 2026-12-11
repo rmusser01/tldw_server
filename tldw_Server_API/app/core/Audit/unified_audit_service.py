@@ -36,7 +36,7 @@ import os
 import re
 import threading
 import time
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict, dataclass, field, is_dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -77,6 +77,15 @@ _AUDIT_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
 
 class AuditReadError(RuntimeError):
     """Raised when audit read/export queries fail and cannot be served safely."""
+
+
+@dataclass(frozen=True)
+class BufferedAuditExport:
+    """Serialized response and pagination metadata from the same read snapshot."""
+
+    content: str
+    row_limit: int
+    total_count: int
 
 
 class MandatoryAuditWriteError(RuntimeError):
@@ -390,6 +399,10 @@ class AuditEventType(Enum):
     AUTH_TOKEN_REFRESHED = "auth.token.refreshed"  # nosec B105
     AUTH_TOKEN_REVOKED = "auth.token.revoked"  # nosec B105
     AUTH_SESSION_EXPIRED = "auth.session.expired"
+    AUTH_SESSION_EVICTED = "auth.session.evicted"
+    AUTH_ACCOUNT_LOCKED = "auth.account.locked"
+    AUTH_ACCOUNT_UNLOCKED = "auth.account.unlocked"
+    AUTH_ACCOUNT_LOCK_EMAIL_SENT = "auth.account.lock_email_sent"
 
     # User Management
     USER_CREATED = "user.created"
@@ -1097,6 +1110,7 @@ class UnifiedAuditService:
         self.event_buffer: list[AuditEvent] = []
         self.buffer_lock = asyncio.Lock()
         self._flush_lock = asyncio.Lock()
+        self._accepting_events = True
 
         # Hash chain state for tamper-proofing
         self._last_chain_hash: str = ""
@@ -1112,10 +1126,8 @@ class UnifiedAuditService:
         self._pool_lock = asyncio.Lock()
         self._db_lock = asyncio.Lock()
 
-        # Ad-hoc flush tasks created for high-risk/buffer-full conditions
-        # Tracked so they can be awaited during graceful shutdown
-        self._flush_futures: set[asyncio.Task] = set()
-        self._flush_futures_lock = asyncio.Lock()  # Protects _flush_futures set
+        self._requested_flush_task: Optional[asyncio.Task] = None
+        self._flush_requested = False
 
         # Statistics
         self.stats = {
@@ -1134,7 +1146,16 @@ class UnifiedAuditService:
                 Set to False for one-off/ephemeral usage where the caller will
                 explicitly call `flush()` and `stop()`.
         """
-        self._owner_loop = asyncio.get_running_loop()
+        current_loop = asyncio.get_running_loop()
+        self._owner_loop = current_loop
+        worker = self._requested_flush_task
+        if worker is not None and (worker.done() or self._task_loop(worker) is not current_loop):
+            if not worker.done():
+                with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+                    worker.cancel()
+            self._requested_flush_task = None
+        if self._requested_flush_task is None:
+            self._flush_requested = False
         await self._init_database()
         self._last_chain_hash = await self._load_last_chain_hash()
         # With inline_io, avoid opening a persistent pooled connection to prevent
@@ -1147,6 +1168,7 @@ class UnifiedAuditService:
         # tight loops and starve the event loop.
         if start_background_tasks and not self._inline_io:
             await self.start_background_tasks()
+        self._accepting_events = True
 
     async def _load_last_chain_hash(self) -> str:
         """Resume the tamper-evident chain from the most recently inserted event."""
@@ -1173,9 +1195,10 @@ class UnifiedAuditService:
     @asynccontextmanager
     async def _immediate_write_transaction(self, db: aiosqlite.Connection) -> AsyncGenerator[None, None]:
         """Hold SQLite's writer lock from chain-head read through commit."""
-        await db.execute("BEGIN IMMEDIATE")
         committed = False
         try:
+            # aiosqlite may execute a queued BEGIN even if its awaiter is cancelled.
+            await db.execute("BEGIN IMMEDIATE")
             yield
             await db.commit()
             committed = True
@@ -1974,58 +1997,6 @@ class UnifiedAuditService:
         ev_id_str = str(ev_id) if ev_id is not None else None
         return ts, ev_id_str
 
-    async def _query_events_keyset(
-        self,
-        *,
-        start_time: Optional[datetime] = None,
-        end_time: Optional[datetime] = None,
-        event_types: Optional[list[AuditEventType]] = None,
-        categories: Optional[list[AuditEventCategory]] = None,
-        user_id: Optional[str] = None,
-        request_id: Optional[str] = None,
-        correlation_id: Optional[str] = None,
-        ip_address: Optional[str] = None,
-        session_id: Optional[str] = None,
-        endpoint: Optional[str] = None,
-        method: Optional[str] = None,
-        min_risk_score: Optional[int] = None,
-        allow_cross_tenant: bool = False,
-        limit: int = 100,
-        cursor_ts: Optional[str] = None,
-        cursor_event_id: Optional[str] = None,
-    ) -> list[dict[str, Any]]:
-        """Query audit events using keyset pagination for stable exports."""
-        base_query, params = self._build_events_query(
-            start_time=start_time,
-            end_time=end_time,
-            event_types=event_types,
-            categories=categories,
-            user_id=user_id,
-            request_id=request_id,
-            correlation_id=correlation_id,
-            ip_address=ip_address,
-            session_id=session_id,
-            endpoint=endpoint,
-            method=method,
-            min_risk_score=min_risk_score,
-            allow_cross_tenant=allow_cross_tenant,
-        )
-
-        if cursor_ts and cursor_event_id:
-            base_query += " AND (timestamp < ? OR (timestamp = ? AND event_id < ?))"
-            params.extend([cursor_ts, cursor_ts, cursor_event_id])
-
-        query = "SELECT * " + base_query + " ORDER BY timestamp DESC, event_id DESC LIMIT ?"
-        params.append(limit)
-
-        try:
-            async with self._read_db() as db, db.execute(query, params) as cursor:
-                rows = await cursor.fetchall()
-                return [dict(row) for row in rows]
-        except _AUDIT_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Failed to query audit events (keyset): {e}")
-            raise AuditReadError("Failed to query audit events (keyset)") from e
-
     async def _ensure_db_pool(self) -> aiosqlite.Connection:
         """Ensure a persistent aiosqlite connection is available."""
         # With inline_io, prefer ephemeral connections; callers of this method are
@@ -2077,6 +2048,48 @@ class UnifiedAuditService:
         if not self._replay_task:
             self._replay_task = asyncio.create_task(self._replay_fallback_loop())
 
+    @staticmethod
+    def _task_loop(task: asyncio.Task) -> Optional[asyncio.AbstractEventLoop]:
+        try:
+            return task.get_loop()
+        except _AUDIT_NONCRITICAL_EXCEPTIONS:
+            return None
+
+    async def _drain_requested_flush_task(
+        self,
+        current_loop: Optional[asyncio.AbstractEventLoop] = None,
+        *,
+        cancel: bool = False,
+    ) -> None:
+        """Await or cancel any pending threshold flush worker and clear its state."""
+        if current_loop is None:
+            current_loop = asyncio.get_running_loop()
+        while True:
+            worker = self._requested_flush_task
+            if worker is None:
+                self._flush_requested = False
+                return
+            same_loop = self._task_loop(worker) is current_loop
+            if not worker.done():
+                if cancel or not same_loop:
+                    with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+                        worker.cancel()
+                if same_loop:
+                    try:
+                        await asyncio.gather(worker, return_exceptions=True)
+                    except asyncio.CancelledError:
+                        if cancel:
+                            if self._requested_flush_task is worker:
+                                self._requested_flush_task = None
+                            if self._requested_flush_task is None:
+                                self._flush_requested = False
+                        raise
+            if self._requested_flush_task is worker:
+                self._requested_flush_task = None
+            if self._requested_flush_task is None:
+                self._flush_requested = False
+                return
+
     async def stop(self):
         """Stop background tasks and flush remaining events"""
         current_loop = asyncio.get_running_loop()
@@ -2094,11 +2107,6 @@ class UnifiedAuditService:
         # Enforce same-loop shutdown only when the owner loop is still alive.
         if self._owner_loop and (not owner_closed) and current_loop is not self._owner_loop:
             raise RuntimeError("UnifiedAuditService.stop must run on the owner event loop")
-        def _task_loop(task: asyncio.Task) -> Optional[asyncio.AbstractEventLoop]:
-            try:
-                return task.get_loop()
-            except _AUDIT_NONCRITICAL_EXCEPTIONS:
-                return None
 
         async def _cancel_and_await(task: Optional[asyncio.Task]) -> None:
             if task is None:
@@ -2106,7 +2114,7 @@ class UnifiedAuditService:
             with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
                 task.cancel()
 
-            task_loop = _task_loop(task)
+            task_loop = self._task_loop(task)
             if task_loop is None or task_loop is current_loop:
                 with suppress(asyncio.CancelledError):
                     await task
@@ -2119,27 +2127,7 @@ class UnifiedAuditService:
         await _cancel_and_await(self._replay_task)
         self._replay_task = None
 
-        # Await any outstanding ad-hoc flushes first to avoid contention
-        futures_snapshot: list[asyncio.Task] = []
-        try:
-            async with self._flush_futures_lock:
-                futures_snapshot = list(self._flush_futures)
-                self._flush_futures.clear()
-        except _AUDIT_NONCRITICAL_EXCEPTIONS:
-            futures_snapshot = list(self._flush_futures)
-            self._flush_futures.clear()
-
-        if futures_snapshot:
-            same_loop_futures: list[asyncio.Task] = []
-            for fut in futures_snapshot:
-                fut_loop = _task_loop(fut)
-                if fut_loop is None or fut_loop is current_loop:
-                    same_loop_futures.append(fut)
-                else:
-                    with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
-                        fut.cancel()
-            if same_loop_futures:
-                await asyncio.gather(*same_loop_futures, return_exceptions=True)
+        await self._drain_requested_flush_task(current_loop)
 
         # If the owner loop has been closed, a pooled aiosqlite connection created
         # on that loop may not be usable here. Close and recreate on the current loop
@@ -2153,11 +2141,18 @@ class UnifiedAuditService:
                 self._db_pool = None
 
         try:
-            # Final flush of any remaining buffered events
+            # Finish existing work before sealing admission. Producers may already
+            # have received receipts for events submitted while this write ran.
+            await self.flush(raise_on_failure=True)
+            async with self.buffer_lock:
+                self._accepting_events = False
+            # Drain any late threshold/high-risk worker spawned before sealing.
+            await self._drain_requested_flush_task(current_loop)
             await self.flush(raise_on_failure=True)
         except asyncio.CancelledError:
             raise
         except _AUDIT_NONCRITICAL_EXCEPTIONS as exc:
+            await self._drain_requested_flush_task(current_loop)
             async with self.buffer_lock:
                 remaining = list(self.event_buffer)
             fb_path: Optional[Path] = None
@@ -2183,6 +2178,7 @@ class UnifiedAuditService:
                 detail = f"{detail}; fallback spill failed: {spill_exc}"
             raise AuditShutdownError(detail) from exc
         finally:
+            await self._drain_requested_flush_task(current_loop, cancel=True)
             # Close connection pool deterministically even when shutdown fails.
             if self._db_pool:
                 with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
@@ -2375,6 +2371,8 @@ class UnifiedAuditService:
         # Add to buffer
         should_flush = False
         async with self.buffer_lock:
+            if not self._accepting_events:
+                raise AuditShutdownError("Audit service has stopped accepting events")
             self.event_buffer.append(event)
             self.stats["events_logged"] += 1
             should_flush = len(self.event_buffer) >= self.buffer_size or event.risk_score >= HIGH_RISK_SCORE
@@ -2384,8 +2382,9 @@ class UnifiedAuditService:
             if should_flush:
                 await self.flush()
         elif should_flush:
-            # Task is tracked via _flush_futures in _tracked_flush() for graceful shutdown
-            asyncio.create_task(self._tracked_flush())
+            self._flush_requested = True
+            if self._requested_flush_task is None or self._requested_flush_task.done():
+                self._requested_flush_task = asyncio.create_task(self._drain_requested_flushes())
 
         return event.event_id
 
@@ -2413,22 +2412,11 @@ class UnifiedAuditService:
             metadata={"username": username},
         )
 
-    async def _tracked_flush(self) -> None:
-        """Flush with proper tracking in _flush_futures for graceful shutdown.
-
-        This wrapper ensures the task is added to and removed from the tracking
-        set under the appropriate lock to avoid race conditions.
-        """
-        task = asyncio.current_task()
-        async with self._flush_futures_lock:
-            if task is not None:
-                self._flush_futures.add(task)
-        try:
+    async def _drain_requested_flushes(self) -> None:
+        """Service triggers that arrive before or during a flush using one worker."""
+        while self._flush_requested:
+            self._flush_requested = False
             await self.flush()
-        finally:
-            async with self._flush_futures_lock:
-                if task is not None:
-                    self._flush_futures.discard(task)
 
     async def _fetch_existing_event_ids(
         self,
@@ -2591,37 +2579,25 @@ class UnifiedAuditService:
                 except _AUDIT_NONCRITICAL_EXCEPTIONS:
                     raise
         except asyncio.CancelledError:
-            # Preserve buffered events when cancellation interrupts a flush.
             async with self.buffer_lock:
-                max_buffer = self.buffer_size * 2
-                combined = events + self.event_buffer
-                self.event_buffer = combined[:max_buffer]
+                self.event_buffer[:0] = events
             raise
         except _AUDIT_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Failed to flush audit events: {e}")
             self.stats["flush_failures"] += 1
 
-            # Re-add events to buffer (with limit to prevent memory issues)
             async with self.buffer_lock:
+                self.event_buffer[:0] = events
                 max_buffer = self.buffer_size * 2
-                combined = events + self.event_buffer
-                dropped = max(0, len(combined) - max_buffer)
-                if dropped > 0:
-                    # Persist dropped events to a fallback JSONL queue for durability
+                overflow = self.event_buffer[max_buffer:]
+                if overflow:
                     try:
-                        fb_path = self._fallback_queue_path()
-                        async with _fallback_queue_lock(fb_path):
-                            await asyncio.to_thread(
-                                self._append_events_to_fallback, fb_path, combined[max_buffer:]
-                            )
-                        logger.warning(
-                            f"Audit flush failure: {dropped} events persisted to fallback queue at {fb_path}"
-                        )
-                    except _AUDIT_NONCRITICAL_EXCEPTIONS as _fe:
-                        logger.error(f"Failed to write dropped audit events to fallback queue: {_fe}")
-                else:
-                    logger.warning("Audit flush failure: events re-buffered (no drop)")
-                self.event_buffer = combined[:max_buffer]
+                        fb_path = await self._spill_events_to_fallback(overflow)
+                    except _AUDIT_NONCRITICAL_EXCEPTIONS as spill_error:
+                        logger.error("Audit fallback unavailable; keeping overflow in memory: {}", spill_error)
+                    else:
+                        del self.event_buffer[max_buffer:]
+                        logger.warning("Persisted {} audit events to fallback queue at {}", len(overflow), fb_path)
             if raise_on_failure:
                 raise
             return False
@@ -2637,8 +2613,20 @@ class UnifiedAuditService:
 
     async def _spill_events_to_fallback(self, events: list[AuditEvent]) -> Path:
         fb_path = self._fallback_queue_path()
-        async with _fallback_queue_lock(fb_path):
-            await asyncio.to_thread(self._append_events_to_fallback, fb_path, events)
+
+        async def append_under_lock() -> None:
+            async with _fallback_queue_lock(fb_path):
+                await asyncio.to_thread(self._append_events_to_fallback, fb_path, events)
+
+        # Cancelling the awaiter cannot stop the file-writing thread. Keep the
+        # lock until the append finishes so a replay cannot consume a partial file.
+        writer = asyncio.create_task(append_under_lock())
+        try:
+            await asyncio.shield(writer)
+        except asyncio.CancelledError:
+            with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+                await asyncio.shield(writer)
+            raise
         return fb_path
 
     def _fallback_queue_path(self) -> Path:
@@ -3287,6 +3275,118 @@ class UnifiedAuditService:
             logger.error(f"Failed to count audit events: {e}")
             raise AuditReadError("Failed to count audit events") from e
 
+    @staticmethod
+    def _deserialize_export_row(row: dict[str, Any]) -> dict[str, Any]:
+        def _maybe_load_json(value: Any) -> Any:
+            if value is None or isinstance(value, (dict, list)):
+                return value
+            if isinstance(value, str):
+                try:
+                    return json.loads(value)
+                except _AUDIT_NONCRITICAL_EXCEPTIONS:
+                    return value
+            return value
+
+        out = dict(row)
+        out["metadata"] = _maybe_load_json(out.get("metadata"))
+        out["compliance_flags"] = _maybe_load_json(out.get("compliance_flags"))
+        return out
+
+    async def _write_json_export_file(
+        self,
+        *,
+        file_path: Union[str, Path],
+        fmt: str,
+        fetch_chunk: Callable[..., Awaitable[list[dict[str, Any]]]],
+        chunk_size: int,
+        max_rows: Optional[int],
+    ) -> int:
+        p = Path(file_path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        is_jsonl = fmt == "jsonl"
+        cursor_ts = None
+        cursor_event_id = None
+        written = 0
+        with p.open("w", encoding="utf-8") as f:
+            if not is_jsonl:
+                f.write("[")
+            first = True
+            while True:
+                rows = await fetch_chunk(
+                    limit=chunk_size,
+                    cursor_ts=cursor_ts,
+                    cursor_event_id=cursor_event_id,
+                )
+                if not rows:
+                    break
+                for r in rows:
+                    if max_rows is not None and written >= max_rows:
+                        break
+                    serialized = json.dumps(self._deserialize_export_row(r), ensure_ascii=False)
+                    if is_jsonl:
+                        f.write(serialized + "\n")
+                    else:
+                        if not first:
+                            f.write(",")
+                        f.write(serialized)
+                        first = False
+                    written += 1
+                cursor_ts, cursor_event_id = self._cursor_from_row(rows[-1])
+                if (
+                    len(rows) < chunk_size
+                    or cursor_ts is None
+                    or cursor_event_id is None
+                    or (max_rows is not None and written >= max_rows)
+                ):
+                    break
+            if not is_jsonl:
+                f.write("]")
+        return written
+
+    async def _export_buffered_events(
+        self,
+        *,
+        base_query: str,
+        params: list[Any],
+        fmt: str,
+        chunk_size: int,
+        row_limit: int,
+        include_total: bool,
+        csv_headers: list[str],
+    ) -> Union[str, BufferedAuditExport]:
+        # SQLite LIMIT accepts signed 64-bit integers.
+        sql_limit = min(row_limit + int(include_total), 2**63 - 1)
+        query = "SELECT * " + base_query + " ORDER BY timestamp DESC, event_id DESC LIMIT ?"
+        rows = []
+        try:
+            async with self._read_db() as db:
+                if include_total:
+                    await db.execute("BEGIN")
+                async with db.execute(query, [*params, sql_limit]) as cursor:
+                    while chunk := await cursor.fetchmany(chunk_size):
+                        rows.extend(dict(row) for row in chunk)
+                total = len(rows)
+                if total > row_limit:
+                    rows.pop()
+                    async with db.execute("SELECT COUNT(*) " + base_query, params) as cursor:
+                        total = (await cursor.fetchone())[0]
+        except _AUDIT_NONCRITICAL_EXCEPTIONS as exc:
+            raise AuditReadError("Failed to read buffered audit export") from exc
+
+        if fmt == "json":
+            content = json.dumps([self._deserialize_export_row(row) for row in rows], ensure_ascii=False)
+        elif fmt == "jsonl":
+            content = "\n".join(json.dumps(self._deserialize_export_row(row), ensure_ascii=False) for row in rows)
+        else:
+            buf = StringIO()
+            writer = csv.DictWriter(buf, fieldnames=csv_headers, extrasaction="ignore")
+            writer.writeheader()
+            writer.writerows(_neutralize_csv_row(row) for row in rows)
+            content = buf.getvalue()
+        if include_total:
+            return BufferedAuditExport(content=content, row_limit=row_limit, total_count=total)
+        return content
+
     async def export_events(
         self,
         *,
@@ -3308,7 +3408,8 @@ class UnifiedAuditService:
         stream: bool = False,
         max_rows: Optional[int] = None,
         allow_cross_tenant: bool = False,
-    ) -> Union[str, int, AsyncGenerator[str, None]]:
+        include_total: bool = False,
+    ) -> Union[str, int, AsyncGenerator[str, None], BufferedAuditExport]:
         """
         Export audit events to JSON or CSV for compliance/reporting.
 
@@ -3326,9 +3427,11 @@ class UnifiedAuditService:
             chunk_size: Batch size when scanning DB
             stream: When True and file_path is None, return an async generator that yields output incrementally
             max_rows: Hard cap on rows returned/written
+            include_total: Return BufferedAuditExport with the exact count for an in-memory export
 
         Returns:
-            If file_path is None: the exported content as a string
+            A buffered export returns text, or BufferedAuditExport when include_total is set.
+            Streaming without a file path returns an async generator.
             If file_path is provided: the number of rows written
         """
         self._touch()
@@ -3343,6 +3446,9 @@ class UnifiedAuditService:
         if fmt not in {"json", "csv", "jsonl"}:
             raise ValueError("format must be 'json', 'csv', or 'jsonl'")
 
+        if include_total and (stream or file_path is not None):
+            raise ValueError("include_total requires an in-memory export")
+
         # When not streaming, enforce a capped row limit to avoid unbounded memory usage.
         if not stream and max_rows is None:
             max_rows = self.non_stream_max_rows
@@ -3352,24 +3458,23 @@ class UnifiedAuditService:
 
         # Fixed CSV header schema for consistency across export paths
         CSV_HEADERS: list[str] = list(self._csv_headers)
+        _deserialize_row = self._deserialize_export_row
 
-        def _maybe_load_json(value: Any) -> Any:
-            if value is None:
-                return None
-            if isinstance(value, (dict, list)):
-                return value
-            if isinstance(value, str):
-                try:
-                    return json.loads(value)
-                except _AUDIT_NONCRITICAL_EXCEPTIONS:
-                    return value
-            return value
-
-        def _deserialize_row(row: dict[str, Any]) -> dict[str, Any]:
-            out = dict(row)
-            out["metadata"] = _maybe_load_json(out.get("metadata"))
-            out["compliance_flags"] = _maybe_load_json(out.get("compliance_flags"))
-            return out
+        base_query, params = self._build_events_query(
+            start_time=start_time,
+            end_time=end_time,
+            event_types=event_types,
+            categories=categories,
+            user_id=user_id,
+            request_id=request_id,
+            correlation_id=correlation_id,
+            ip_address=ip_address,
+            session_id=session_id,
+            endpoint=endpoint,
+            method=method,
+            min_risk_score=min_risk_score,
+            allow_cross_tenant=allow_cross_tenant,
+        )
 
         async def _fetch_chunk(
             *,
@@ -3377,24 +3482,21 @@ class UnifiedAuditService:
             cursor_ts: Optional[str],
             cursor_event_id: Optional[str],
         ) -> list[dict[str, Any]]:
-            return await self._query_events_keyset(
-                start_time=start_time,
-                end_time=end_time,
-                event_types=event_types,
-                categories=categories,
-                user_id=user_id,
-                request_id=request_id,
-                correlation_id=correlation_id,
-                ip_address=ip_address,
-                session_id=session_id,
-                endpoint=endpoint,
-                method=method,
-                min_risk_score=min_risk_score,
-                allow_cross_tenant=allow_cross_tenant,
-                limit=limit,
-                cursor_ts=cursor_ts,
-                cursor_event_id=cursor_event_id,
-            )
+            page_query, page_params = base_query, list(params)
+            if cursor_ts and cursor_event_id:
+                page_query += " AND (timestamp < ? OR (timestamp = ? AND event_id < ?))"
+                page_params.extend([cursor_ts, cursor_ts, cursor_event_id])
+
+            query = "SELECT * " + page_query + " ORDER BY timestamp DESC, event_id DESC LIMIT ?"
+            page_params.append(limit)
+
+            try:
+                async with self._read_db() as db, db.execute(query, page_params) as cursor:
+                    rows = await cursor.fetchall()
+                    return [dict(row) for row in rows]
+            except _AUDIT_NONCRITICAL_EXCEPTIONS as e:
+                logger.error(f"Failed to query audit events (keyset): {e}")
+                raise AuditReadError("Failed to query audit events (keyset)") from e
 
         # Streaming CSV export when writing to a file to reduce memory usage
         if fmt == "csv" and file_path is not None:
@@ -3514,145 +3616,29 @@ class UnifiedAuditService:
                     yield "]"
             return _json_streamer()
 
-        # JSON file-path export: stream directly to file to avoid prefetch
-        if fmt == "json" and file_path is not None:
-            p = Path(file_path)
-            p.parent.mkdir(parents=True, exist_ok=True)
-            cursor_ts = None
-            cursor_event_id = None
-            written = 0
-            with p.open("w", encoding="utf-8") as f:
-                f.write("[")
-                first = True
-                while True:
-                    rows = await _fetch_chunk(
-                        limit=chunk_size,
-                        cursor_ts=cursor_ts,
-                        cursor_event_id=cursor_event_id,
-                    )
-                    if not rows:
-                        break
-                    for r in rows:
-                        if max_rows is not None and written >= max_rows:
-                            break
-                        if not first:
-                            f.write(",")
-                        f.write(json.dumps(_deserialize_row(r), ensure_ascii=False))
-                        written += 1
-                        first = False
-                    cursor_ts, cursor_event_id = self._cursor_from_row(rows[-1])
-                    if (
-                        len(rows) < chunk_size
-                        or cursor_ts is None
-                        or cursor_event_id is None
-                        or (max_rows is not None and written >= max_rows)
-                    ):
-                        break
-                f.write("]")
-            return written
-
-        # JSONL file-path export: stream directly to file to avoid prefetch
-        if fmt == "jsonl" and file_path is not None:
-            p = Path(file_path)
-            p.parent.mkdir(parents=True, exist_ok=True)
-            cursor_ts = None
-            cursor_event_id = None
-            written = 0
-            with p.open("w", encoding="utf-8") as f:
-                while True:
-                    rows = await _fetch_chunk(
-                        limit=chunk_size,
-                        cursor_ts=cursor_ts,
-                        cursor_event_id=cursor_event_id,
-                    )
-                    if not rows:
-                        break
-                    for r in rows:
-                        if max_rows is not None and written >= max_rows:
-                            break
-                        f.write(json.dumps(_deserialize_row(r), ensure_ascii=False) + "\n")
-                        written += 1
-                    cursor_ts, cursor_event_id = self._cursor_from_row(rows[-1])
-                    if (
-                        len(rows) < chunk_size
-                        or cursor_ts is None
-                        or cursor_event_id is None
-                        or (max_rows is not None and written >= max_rows)
-                    ):
-                        break
-            return written
-
-        # Otherwise, gather rows in chunks to return content in-memory
-        all_rows: list[dict[str, Any]] = []
-        cursor_ts = None
-        cursor_event_id = None
-        written = 0
-        while True:
-            rows = await _fetch_chunk(
-                limit=chunk_size,
-                cursor_ts=cursor_ts,
-                cursor_event_id=cursor_event_id,
+        # JSON/JSONL file-path export: stream directly to file to avoid prefetch
+        if fmt in {"json", "jsonl"} and file_path is not None:
+            return await self._write_json_export_file(
+                file_path=file_path,
+                fmt=fmt,
+                fetch_chunk=_fetch_chunk,
+                chunk_size=chunk_size,
+                max_rows=max_rows,
             )
-            if not rows:
-                break
-            if max_rows is not None:
-                remaining = max_rows - written
-                if remaining <= 0:
-                    break
-                slice_rows = rows[:remaining]
-                all_rows.extend(slice_rows)
-                written += len(slice_rows)
-            else:
-                all_rows.extend(rows)
-                written += len(rows)
-            cursor_ts, cursor_event_id = self._cursor_from_row(rows[-1])
-            if len(rows) < chunk_size or cursor_ts is None or cursor_event_id is None:
-                break
 
-        if fmt == "json":
-            # If no file path, return JSON content as a single string
-            if file_path is None:
-                content = json.dumps(
-                    [_deserialize_row(r) for r in all_rows],
-                    ensure_ascii=False,
-                )
-                return content
-            # File-path handled earlier
-            return 0
-        elif fmt == "jsonl":
-            # JSON Lines: one JSON object per line
-            if file_path is None:
-                # Return content as newline-separated JSON objects
-                return "\n".join(
-                    json.dumps(_deserialize_row(r), ensure_ascii=False) for r in all_rows
-                )
-            p = Path(file_path)
-            p.parent.mkdir(parents=True, exist_ok=True)
-            rows_written = 0
-            with p.open("w", encoding="utf-8") as f:
-                # Write pre-fetched rows only (avoid duplicate continuation from same offset)
-                for r in all_rows:
-                    f.write(json.dumps(r, ensure_ascii=False) + "\n")
-                    rows_written += 1
-            return rows_written
-
-        # CSV export with fixed header schema
-        def _rows_to_csv(rows: list[dict[str, Any]]) -> str:
-            from io import StringIO
-            buf = StringIO()
-            writer = csv.DictWriter(buf, fieldnames=CSV_HEADERS, extrasaction="ignore")
-            writer.writeheader()
-            for r in rows:
-                writer.writerow(_neutralize_csv_row(r))
-            return buf.getvalue()
-
-        if file_path is None:
-            return _rows_to_csv(all_rows)
-
-        p = Path(file_path)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(_rows_to_csv(all_rows), encoding="utf-8")
-        return len(all_rows)
+        # The remaining path is buffered and always has a cap. Read one extra
+        # row only for callers requesting the total. A deferred read transaction
+        # pins the same SQLite snapshot for the optional count, even under WAL.
+        row_limit = max_rows if max_rows is not None else self.non_stream_max_rows
+        return await self._export_buffered_events(
+            base_query=base_query,
+            params=params,
+            fmt=fmt,
+            chunk_size=chunk_size,
+            row_limit=row_limit,
+            include_total=include_total,
+            csv_headers=CSV_HEADERS,
+        )
 
     def _determine_category(self, event_type: AuditEventType | str) -> AuditEventCategory:
         """Auto-determine category from event type."""

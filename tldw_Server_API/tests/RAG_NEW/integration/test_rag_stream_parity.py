@@ -10,6 +10,9 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import check_rate_limit
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
+    ProviderCredentialRuntime as _RealProviderCredentialRuntime,
+)
 from tldw_Server_API.app.core.RAG.rag_service.streaming_executor import (
     is_valid_rag_terminal_event,
     may_replay_non_stream,
@@ -44,8 +47,6 @@ def client_with_stream_overrides(
     monkeypatch: pytest.MonkeyPatch,
     auth_headers: dict[str, str],
 ) -> Iterator[TestClient]:
-    import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
-
     async def override_user():
         return User(id=1, username="tester", email=None, is_active=True)
 
@@ -54,7 +55,10 @@ def client_with_stream_overrides(
 
     fastapi_app.dependency_overrides[get_request_user] = override_user
     fastapi_app.dependency_overrides[check_rate_limit] = _noop
-    monkeypatch.setattr(rag_ep, "_build_credential_runtime", lambda *_args: None)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime",
+        lambda *_args, **_kwargs: None,
+    )
 
     try:
         from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user as _get_chacha_db
@@ -88,6 +92,7 @@ def test_rag_streaming_parity_generation_and_hybrid_sources(
 
 
     import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
+    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
     from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 
     captured = {"retrieve_kwargs": None, "generation_config": None}
@@ -118,7 +123,7 @@ def test_rag_streaming_parity_generation_and_hybrid_sources(
         context.metadata = {"streaming": True}
         return context
 
-    monkeypatch.setattr(rag_ep, "MultiDatabaseRetriever", StubRetriever)
+    monkeypatch.setattr(unified_pipeline, "MultiDatabaseRetriever", StubRetriever)
     monkeypatch.setattr(rag_ep, "generate_streaming_response", fake_generate_streaming_response)
 
     payload = {
@@ -163,6 +168,7 @@ def test_rag_streaming_generation_provider_override(
     client_with_stream_overrides: TestClient,
 ) -> None:
     import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
+    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
     from tldw_Server_API.tests.helpers.offline_network import block_live_network
 
     captured = {"generation_config": None}
@@ -194,7 +200,7 @@ def test_rag_streaming_generation_provider_override(
         context.metadata = {"streaming": True}
         return context
 
-    monkeypatch.setattr(rag_ep, "MultiDatabaseRetriever", StubRetriever)
+    monkeypatch.setattr(unified_pipeline, "MultiDatabaseRetriever", StubRetriever)
     monkeypatch.setattr(rag_ep, "generate_streaming_response", fake_generate_streaming_response)
 
     payload = {
@@ -356,8 +362,8 @@ def _stream_on_recorded_providers(
     monkeypatch: pytest.MonkeyPatch, client: TestClient, payload: dict[str, Any]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Stream one retrieved document through the real pipeline and generator; record each provider call."""
-    import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
     from tldw_Server_API.app.core.Chat import chat_service
+    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
     from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 
     calls: list[dict[str, Any]] = []
@@ -387,7 +393,7 @@ def _stream_on_recorded_providers(
 
         return chunks()
 
-    monkeypatch.setattr(rag_ep, "MultiDatabaseRetriever", OneDocumentRetriever)
+    monkeypatch.setattr(unified_pipeline, "MultiDatabaseRetriever", OneDocumentRetriever)
     monkeypatch.setattr(chat_service, "perform_chat_api_call_async", provider_call)
     request = {"sources": ["media_db"], "enable_generation": True, "enable_cache": False, "enable_query_classification": False, **payload}
     with client.stream("POST", "/api/v1/rag/search/stream", json=request) as resp:
@@ -752,6 +758,7 @@ def test_rag_streaming_profile_defaults_affect_generation_config(
     client_with_stream_overrides: TestClient,
 ) -> None:
     import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
+    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
 
     captured = {"generation_config": None}
 
@@ -782,7 +789,7 @@ def test_rag_streaming_profile_defaults_affect_generation_config(
         context.metadata = {"streaming": True}
         return context
 
-    monkeypatch.setattr(rag_ep, "MultiDatabaseRetriever", StubRetriever)
+    monkeypatch.setattr(unified_pipeline, "MultiDatabaseRetriever", StubRetriever)
     monkeypatch.setattr(rag_ep, "generate_streaming_response", fake_generate_streaming_response)
 
     payload = {
@@ -809,6 +816,7 @@ def test_rag_streaming_profile_fast_applies_instruction_prompt(
     client_with_stream_overrides: TestClient,
 ) -> None:
     import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
+    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
 
     captured = {"generation_config": None}
 
@@ -839,7 +847,7 @@ def test_rag_streaming_profile_fast_applies_instruction_prompt(
         context.metadata = {"streaming": True}
         return context
 
-    monkeypatch.setattr(rag_ep, "MultiDatabaseRetriever", StubRetriever)
+    monkeypatch.setattr(unified_pipeline, "MultiDatabaseRetriever", StubRetriever)
     monkeypatch.setattr(rag_ep, "generate_streaming_response", fake_generate_streaming_response)
 
     payload = {
@@ -871,21 +879,6 @@ def test_rag_streaming_agentic_path_uses_profile_resolved_defaults(
 
     captured: dict[str, Any] = {"agentic_kwargs": None}
 
-    class StubRetriever:
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            self.retrievers = {}
-
-        async def retrieve(self, query: str, **kwargs: Any) -> list[Document]:
-            return [
-                Document(
-                    id="doc-1",
-                    content="Context content",
-                    metadata={"title": "Doc"},
-                    source=DataSource.MEDIA_DB,
-                    score=0.9,
-                )
-            ]
-
     async def fake_agentic_rag_pipeline(**kwargs: Any) -> Any:
         captured["agentic_kwargs"] = kwargs
         return SimpleNamespace(
@@ -909,7 +902,6 @@ def test_rag_streaming_agentic_path_uses_profile_resolved_defaults(
         context.metadata = {"streaming": True}
         return context
 
-    monkeypatch.setattr(rag_ep, "MultiDatabaseRetriever", StubRetriever)
     monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.agentic_chunker.agentic_rag_pipeline", fake_agentic_rag_pipeline)
     monkeypatch.setattr(rag_ep, "generate_streaming_response", fake_generate_streaming_response)
 
@@ -1170,3 +1162,353 @@ def test_rag_search_stream_names_the_providers_of_the_resolved_request(
         assert_llm_quota_402(resp)
         assert marked == []
         assert asked == []
+
+
+def _install_cloud_claims_stream_harness(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    docs: list[Any],
+    answer_stream: Any,
+    chat_handler: Any,
+    settings_overrides: dict[str, Any],
+    on_resolve: Any = None,
+    on_mark_used: Any = None,
+    on_close: Any = None,
+    on_usage: Any = None,
+    disable_local_nli: bool = False,
+    final_overlay_grace: float | None = None,
+) -> Any:
+    """Wire a streaming RAG request to a real ProviderCredentialRuntime and instrumented provider."""
+    from tldw_Server_API.app.core import config
+    from tldw_Server_API.app.core.AuthNZ.byok_runtime import ByokResolutionStatus, ResolvedByokCredentials
+    from tldw_Server_API.app.core.Chat import chat_service
+    from tldw_Server_API.app.core.Claims_Extraction import claims_engine
+    from tldw_Server_API.app.core.LLM_Calls import usage_accounting
+    from tldw_Server_API.app.core.Provider_Credentials import provider_credential_runtime
+    from tldw_Server_API.app.core.RAG.rag_service import generation, stream_claims, unified_pipeline
+
+    async def retrieve(**kwargs: Any) -> Any:
+        return unified_pipeline.UnifiedSearchResult(documents=docs, query=kwargs["query"], metadata={})
+
+    async def resolver(provider: str, **kwargs: Any) -> ResolvedByokCredentials:
+        if on_resolve is not None:
+            on_resolve(provider, kwargs)
+        return ResolvedByokCredentials(
+            provider=provider,
+            api_key="test-claims-key",
+            app_config={},
+            credential_fields={},
+            source="user",
+            allowlisted=True,
+            status=ByokResolutionStatus.RESOLVED,
+            auth_source="api_key",
+        )
+
+    class Runtime(_RealProviderCredentialRuntime):
+        async def mark_used(self, handle: Any) -> None:
+            if on_mark_used is not None:
+                on_mark_used(handle)
+
+        async def close(self) -> None:
+            if on_close is not None:
+                on_close()
+            await super().close()
+
+    class Provider:
+        name = "openai"
+
+        def chat(self, request: dict[str, Any]) -> dict[str, Any]:
+            return chat_handler(**request)
+
+    usage_accounting.instrument_provider_class(Provider)
+    provider = Provider()
+    runtime = Runtime(user_id=1, team_ids=[], org_ids=[], trusted_base_url_override=False, resolver=resolver)
+
+    monkeypatch.setattr(provider_credential_runtime, "ProviderCredentialRuntime", lambda *_args, **_kwargs: runtime)
+    monkeypatch.setattr(unified_pipeline, "unified_rag_pipeline", retrieve)
+    monkeypatch.setattr(generation, "create_generator", lambda _: answer_stream)
+    monkeypatch.setattr(claims_engine, "should_throttle_claims_provider", lambda **_: (False, None))
+    if disable_local_nli:
+        monkeypatch.setattr(claims_engine, "_claims_local_nli_enabled", lambda: False)
+    if final_overlay_grace is not None:
+        monkeypatch.setattr(stream_claims, "FINAL_OVERLAY_GRACE", final_overlay_grace)
+    for name, value in settings_overrides.items():
+        monkeypatch.setitem(config.settings, name, value)
+    monkeypatch.setattr(chat_service, "perform_chat_api_call", lambda **kwargs: provider.chat(kwargs))
+    if on_usage is not None:
+        monkeypatch.setattr(usage_accounting, "_submit_record", on_usage)
+
+    def update_settings(updates: dict[str, Any]) -> None:
+        for key, val in updates.items():
+            monkeypatch.setitem(config.settings, key, val)
+
+    return update_settings
+
+
+def _install_local_claims_stream_harness(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    docs: list[Any],
+    pieces: list[str],
+) -> tuple[Any, Any]:
+    """Wire a streaming RAG request with an unavailable cloud runtime and a local NLI verifier."""
+    from unittest.mock import AsyncMock, Mock
+
+    from tldw_Server_API.app.core.Claims_Extraction import claims_engine
+    from tldw_Server_API.app.core.Provider_Credentials import provider_credential_runtime
+    from tldw_Server_API.app.core.RAG.rag_service import generation, unified_pipeline
+
+    runtime = Mock()
+    runtime.resolve = AsyncMock(side_effect=RuntimeError("claims cloud provider disabled"))
+    runtime.close = AsyncMock()
+    runtime.mark_used = AsyncMock()
+    local_nli = Mock(return_value=[[{"label": "entailment", "score": 0.99}]])
+
+    async def retrieve(**kwargs: Any) -> Any:
+        return unified_pipeline.UnifiedSearchResult(documents=docs, query=kwargs["query"])
+
+    class Answers:
+        async def generate_stream(self, *_args: Any, **_kwargs: Any) -> Any:
+            for piece in pieces:
+                yield piece
+
+    monkeypatch.setattr(provider_credential_runtime, "ProviderCredentialRuntime", lambda *_args, **_kwargs: runtime)
+    monkeypatch.setattr(unified_pipeline, "unified_rag_pipeline", retrieve)
+    monkeypatch.setattr(generation, "create_generator", lambda _: Answers())
+    monkeypatch.setattr(claims_engine.HybridClaimVerifier, "_get_nli", AsyncMock(return_value=local_nli))
+    return runtime, local_nli
+
+
+@pytest.mark.parametrize("judge", ["refuted", "malformed", "timeout", "disabled", "aps_budget", "reload"])
+def test_streamed_claims_use_scoped_provider_and_actual_judgment(
+    monkeypatch,
+    client_with_stream_overrides,
+    judge,
+):
+    from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
+    from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_user_id
+
+    statement = "The observations came from the northern hemisphere."
+    pieces = [statement + " ", "The same observation appeared in the report. " * 5, "終。"]
+    calls, usage, resolved, marked = [], [], [], []
+    docs = [Document(id="north", content=statement, source=DataSource.MEDIA_DB, score=0.99, metadata={})]
+
+    class Answers:
+        async def generate_stream(self, *_args, **_kwargs):
+            for piece in pieces:
+                yield piece
+
+    update_settings: Any = None
+
+    def chat(**kwargs):
+        calls.append((kwargs, current_llm_user_id()))
+        if len(calls) == 1:
+            if judge == "reload":
+                update_settings({"CLAIMS_LLM_PROVIDER": "anthropic", "CLAIMS_LLM_MODEL": "new-model"})
+            text = json.dumps({"claims": [{"text": statement}]})
+        elif judge == "timeout":
+            raise TimeoutError("private-upstream-diagnostic")
+        elif judge == "malformed":
+            text = '{"claims":[]}'
+        else:
+            text = json.dumps({"label": "refuted", "confidence": 0.99, "rationale": "Contrary observation"})
+        return {"choices": [{"message": {"content": text}}]}
+
+    update_settings = _install_cloud_claims_stream_harness(
+        monkeypatch,
+        docs=docs,
+        answer_stream=Answers(),
+        chat_handler=chat,
+        settings_overrides={
+            "CLAIMS_LLM_PROVIDER": "openai",
+            "CLAIMS_LLM_MODEL": "judge-model",
+            "CLAIMS_JOB_BUDGET_ENABLED": True,
+            "CLAIMS_JOB_MAX_TOKENS": 1 if judge == "aps_budget" else 10000,
+        },
+        on_resolve=lambda provider, kwargs: resolved.append((provider, kwargs["user_id"])),
+        on_mark_used=marked.append,
+        on_usage=lambda _provider, plan, _request, **_kwargs: usage.append((plan.user_id, plan.credential_source)),
+        disable_local_nli=True,
+    )
+    response = client_with_stream_overrides.post(
+        "/api/v1/rag/search/stream",
+        json={
+            "query": "Observations?",
+            "enable_generation": True,
+            "enable_claims": judge != "disabled",
+            "generation_provider": "anthropic",
+            "generation_model": "answer-model",
+            "claim_extractor": "aps" if judge == "aps_budget" else "claimify",
+            "claim_verifier": "llm",
+            "claims_max": 1,
+            "claims_conf_threshold": 0.95,
+        },
+    )
+    assert response.status_code == 200  # nosec B101 - pytest assertion
+    events = [json.loads(s) for s in response.text.splitlines()]
+    assert [e["text"] for e in events if e["type"] == "delta"] == pieces  # nosec B101 - pytest assertion
+    assert events[-1]["type"] == "complete"  # nosec B101 - pytest assertion
+    overlays = [e for e in events if e["type"] in {"claims_overlay", "final_claims"}]
+    if judge == "disabled":
+        assert not (calls or resolved or marked or overlays)  # nosec B101 - pytest assertion
+        return
+    if judge == "aps_budget":
+        assert not (resolved or calls or usage or marked)  # nosec B101 - pytest assertion
+        assert overlays[-1]["failure_code"] == "claims_budget_exhausted"  # nosec B101 - pytest assertion
+        assert overlays[-1]["summary"]["budget"]["exhausted"] is True  # nosec B101 - pytest assertion
+        return
+    assert resolved == [("openai", 1)]  # nosec B101 - pytest assertion
+    assert len(calls) == 2  # nosec B101 - pytest assertion
+    assert all(  # nosec B101 - pytest assertion
+        k["api_endpoint"] == "openai"
+        and k["model"] == "judge-model"
+        and k["api_key"] == "test-claims-key"
+        and k["credentials_resolved"]
+        and k["llm_surface"] == "rag.auxiliary"
+        and uid == 1
+        for k, uid in calls
+    )
+    assert all(k["_provider_call_credentials"] is marked[0] for k, _ in calls)  # nosec B101 - pytest assertion
+    assert usage == [(1, "user")] * (1 if judge == "timeout" else 2)  # nosec B101 - pytest assertion
+    assert [e["type"] for e in overlays][-2:] == ["claims_overlay", "final_claims"]  # nosec B101 - pytest assertion
+    result = overlays[-1]
+    assert result["summary"]["budget"]["used_tokens"] > 0  # nosec B101 - pytest assertion
+    assert result["claims"][0]["status"] == ("refuted" if judge in {"refuted", "reload"} else "unverified")  # nosec B101 - pytest assertion
+    if judge == "timeout":
+        assert result["failure_code"] == "claims_unavailable"  # nosec B101 - pytest assertion
+    assert result["claims"][0]["text"] == statement  # nosec B101 - pytest assertion
+    assert "verifications" not in result and "private-upstream-diagnostic" not in response.text  # nosec B101 - pytest assertion
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finish", ["eof", "disconnect", "late_failure"])
+async def test_slow_claims_worker_releases_credentials_after_the_last_answer_delta(monkeypatch, finish):
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+
+    from starlette.requests import Request
+
+    import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
+    from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import SYNC_ADAPTER_CALL_POOL
+    from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
+
+    loop = asyncio.get_running_loop()
+    judge_started = asyncio.Event()
+    release_judge = threading.Event()
+    lifecycle, usage = [], []
+    text = "The observatory is north of the river."
+    answer = [text + " " + "The report confirms the measurements. " * 6, "another delta"]
+    initial_capacity = SYNC_ADAPTER_CALL_POOL.active_count
+    docs = [Document(id="d1", content=text, metadata={}, source=DataSource.MEDIA_DB, score=0.99)]
+
+    class Answers:
+        async def generate_stream(self, *_args, **_kwargs):
+            try:
+                yield answer[0]
+                await asyncio.wait_for(judge_started.wait(), 5)
+                yield answer[1]
+            finally:
+                lifecycle.append("answer_closed")
+
+    def chat(**_request):
+        if "extract" not in lifecycle:
+            lifecycle.append("extract")
+            reply = {"claims": [{"text": text}]}
+        else:
+            lifecycle.append("judge")
+            loop.call_soon_threadsafe(judge_started.set)
+            if not release_judge.wait(8):
+                raise RuntimeError("test judge did not receive release")
+            lifecycle.append("judge_returned")
+            if finish == "late_failure":
+                raise RuntimeError("private late provider error")
+            reply = {"label": "refuted", "confidence": 0.99}
+        return {
+            "choices": [{"message": {"content": json.dumps(reply)}}],
+            "usage": {"prompt_tokens": 9, "completion_tokens": 6},
+        }
+
+    _install_cloud_claims_stream_harness(
+        monkeypatch,
+        docs=docs,
+        answer_stream=Answers(),
+        chat_handler=chat,
+        settings_overrides={"CLAIMS_LLM_PROVIDER": "openai", "CLAIMS_LLM_MODEL": "judge-model"},
+        on_mark_used=lambda _handle: lifecycle.append("marked"),
+        on_close=lambda: lifecycle.append("runtime_closed"),
+        on_usage=lambda _p, plan, _req, **kw: usage.append((plan.user_id, plan.credential_source, kw["completion_tokens"])),
+        final_overlay_grace=0.02,
+    )
+    request = Request({"type": "http", "method": "POST", "path": "/api/v1/rag/search/stream", "headers": []})
+    response = await rag_ep.unified_search_stream_endpoint(
+        request,
+        rag_ep.UnifiedRAGRequest(
+            query="Where?",
+            enable_generation=True,
+            enable_claims=True,
+            claim_extractor="claimify",
+            claim_verifier="llm",
+            claims_max=1,
+        ),
+        User(id=1, username="tester", is_active=True),
+        SimpleNamespace(db_path="media"),
+        SimpleNamespace(db_path="notes"),
+        None,
+        None,
+    )
+    lines = response.body_iterator
+    events = []
+    try:
+        while not events or (events[-1]["type"], events[-1].get("text")) != ("delta", answer[1]):
+            events.append(json.loads(await asyncio.wait_for(lines.__anext__(), 6)))
+        assert judge_started.is_set() and "judge_returned" not in lifecycle  # nosec B101 - pytest assertion
+        assert SYNC_ADAPTER_CALL_POOL.active_count > initial_capacity  # nosec B101 - pytest assertion
+        if finish != "disconnect":
+            while events[-1]["type"] != "complete":
+                events.append(json.loads(await asyncio.wait_for(lines.__anext__(), 1)))
+            assert events[-2]["type"] == "final_claims" and events[-2]["failure_code"] == "claims_timeout"  # nosec B101 - pytest assertion
+        cleanup = asyncio.create_task(lines.aclose())
+        await asyncio.sleep(0.05)
+        assert "answer_closed" in lifecycle and "runtime_closed" not in lifecycle and not cleanup.done()  # nosec B101 - pytest assertion
+    finally:
+        release_judge.set()
+        if "cleanup" in locals():
+            await asyncio.wait_for(cleanup, 3)
+        else:
+            await lines.aclose()
+    assert [event["text"] for event in events if event["type"] == "delta"] == answer  # nosec B101 - pytest assertion
+    assert lifecycle.count("judge") == lifecycle.count("extract") == lifecycle.count("marked") == 1  # nosec B101 - pytest assertion
+    assert lifecycle[-1] == "runtime_closed" and lifecycle.index("judge_returned") < lifecycle.index("marked")  # nosec B101 - pytest assertion
+    assert usage == [(1, "user", 6)] * (1 if finish == "late_failure" else 2)  # nosec B101 - pytest assertion
+    assert "private late provider error" not in json.dumps(events)  # nosec B101 - pytest assertion
+    assert SYNC_ADAPTER_CALL_POOL.active_count == initial_capacity  # nosec B101 - pytest assertion
+
+
+def test_stream_local_claims_ignore_unavailable_cloud_credentials(monkeypatch, client_with_stream_overrides):
+    from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
+
+    # Automatic extraction for this no-space language uses the real sentence heuristic.
+    claim = "天文台位于北部并持续观测星空。"
+    pieces = [(claim * 16) + ". ", "结束。"]
+    docs = [Document(id="d", content=claim, metadata={}, source=DataSource.MEDIA_DB, score=0.99)]
+    runtime, local_nli = _install_local_claims_stream_harness(monkeypatch, docs=docs, pieces=pieces)
+    response = client_with_stream_overrides.post(
+        "/api/v1/rag/search/stream",
+        json={
+            "query": "在哪里？",
+            "enable_generation": True,
+            "enable_claims": True,
+            "claim_extractor": "auto",
+            "claim_verifier": "nli",
+            "claims_max": 1,
+        },
+    )
+    events = [json.loads(line) for line in response.text.splitlines()]
+    assert [event["text"] for event in events if event["type"] == "delta"] == pieces  # nosec B101
+    assert [event["type"] for event in events[-3:]] == ["claims_overlay", "final_claims", "complete"]  # nosec B101
+    assert events[-2]["claims"][0]["status"] == "verified"  # nosec B101
+    local_nli.assert_called_once()
+    runtime.resolve.assert_not_awaited()
+    runtime.mark_used.assert_not_awaited()
+    runtime.close.assert_awaited_once()

@@ -6,12 +6,16 @@ from __future__ import annotations
 # Imports
 import configparser
 import contextlib
+import copy
 import json
 import os
 import platform
+import threading
 from collections.abc import Mapping, MutableMapping
+from dataclasses import asdict
 from functools import lru_cache
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Optional
 from urllib.parse import urlparse
 
@@ -23,6 +27,25 @@ from dotenv import load_dotenv
 from loguru import logger
 
 from tldw_Server_API.app.core.config_paths import resolve_config_file
+from tldw_Server_API.app.core.config_sections.auth import (
+    api_key_env,
+    load_auth_config,
+    resolve_jwt_secret_key,
+    resolve_single_user_api_key,
+    resolve_single_user_fixed_id,
+)
+from tldw_Server_API.app.core.config_sections.chat import load_chat_queued_execution
+from tldw_Server_API.app.core.config_sections.database import database_url_env
+from tldw_Server_API.app.core.config_sections.precedence import resolve
+from tldw_Server_API.app.core.config_sections.providers import local_provider_api_key
+from tldw_Server_API.app.core.config_sections.rag import (
+    contextual_defaults,
+    resolve_default_llm_model,
+    resolve_default_llm_provider,
+    resolve_rag_llm_settings,
+)
+from tldw_Server_API.app.core.config_sections.redis import resolve_redis_url
+from tldw_Server_API.app.core.config_sections.types import ConfigParserLike
 from tldw_Server_API.app.core.custom_openai_providers import (
     custom_openai_api_key_env_keys,
     custom_openai_config_option_names,
@@ -38,7 +61,6 @@ from tldw_Server_API.app.core.testing import (
     is_test_mode,
     is_truthy,
 )
-from tldw_Server_API.app.core.Utils.provider_identity import canonical_provider_name
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.config_sections import ConfigSections
@@ -104,13 +126,9 @@ def _first_nonempty_env(
     *,
     environment: Mapping[str, str] | None = None,
 ) -> str | None:
-    """Return the first non-empty environment value from ordered candidates."""
-    env = os.environ if environment is None else environment
-    for env_key in env_keys:
-        value = env.get(env_key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    return None
+    """Return the first non-empty environment value from ordered candidates, stripped."""
+    value = resolve(env_keys, env=environment).value
+    return None if value is None else value.strip()
 
 
 def _env_or_config_value(
@@ -122,11 +140,23 @@ def _env_or_config_value(
     fallback: Optional[str] = None,
     environment: Mapping[str, str] | None = None,
 ) -> Optional[str]:
-    """Resolve an env-first value with a single config option fallback."""
-    return _first_nonempty_env(
+    """Resolve an env-first value (stripped) with a single config option fallback, which wins even when blank."""
+    resolved = resolve(
         env_keys,
-        environment=environment,
-    ) or config_parser_object.get(section, key, fallback=fallback)
+        ((section, key),),
+        config_parser=config_parser_object,
+        env=environment,
+        default=fallback,
+        blank_config=True,
+    )
+    return str(resolved.value).strip() if resolved.source == "env" else resolved.value
+
+
+def _unquote_ini_token(value: str) -> str:
+    """Accept a matching pair of literal quotes around a legacy provider token."""
+    if len(value) >= 2 and value[0] in {"'", '"'} and value[-1] == value[0]:
+        return value[1:-1]
+    return value
 
 
 def _first_config_option_value(
@@ -137,15 +167,7 @@ def _first_config_option_value(
     fallback: Optional[str] = None,
 ) -> Optional[str]:
     """Return the first non-empty value from equivalent config option names."""
-    sentinel = object()
-    for key in keys:
-        value = config_parser_object.get(section, key, fallback=sentinel)
-        if value is sentinel or value is None:
-            continue
-        if isinstance(value, str) and not value.strip():
-            continue
-        return value
-    return fallback
+    return resolve((), [(section, key) for key in keys], config_parser=config_parser_object, default=fallback).value
 
 
 def _env_or_config_option_value(
@@ -157,16 +179,15 @@ def _env_or_config_option_value(
     fallback: Optional[str] = None,
     environment: Mapping[str, str] | None = None,
 ) -> Optional[str]:
-    """Resolve ordered env aliases before ordered config option aliases."""
-    return _first_nonempty_env(
+    """Resolve ordered env aliases (stripped) before ordered config option aliases."""
+    resolved = resolve(
         env_keys,
-        environment=environment,
-    ) or _first_config_option_value(
-        config_parser_object,
-        section,
-        keys,
-        fallback=fallback,
+        [(section, key) for key in keys],
+        config_parser=config_parser_object,
+        env=environment,
+        default=fallback,
     )
+    return str(resolved.value).strip() if resolved.source == "env" else resolved.value
 
 
 def _int_env_or_cfg(
@@ -197,6 +218,18 @@ _CONFIG_SOURCE_METADATA: dict[str, Any] = {
     "path": None,
     "loaded": False,
 }
+
+# Snapshot cache for load_and_log_configs(): the ~2000-line assembled dict is
+# rebuilt per call otherwise, which lands on every chat call and provider
+# fallback. The snapshot is shared (no deepcopy): a 2026-10 AST audit of every
+# app call site found no caller mutates the returned dict. Cleared by
+# refresh_config_cache(); an error build (None) is never cached so broken
+# configs keep retrying as before.
+_LOAD_AND_LOG_SNAPSHOT: Optional[dict[str, Any]] = None
+_LOAD_AND_LOG_SIGNATURE: Optional[tuple[Any, Any, tuple[tuple[str, str], ...]]] = None
+_LOAD_AND_LOG_GENERATION: int = 0
+_LOAD_AND_LOG_LOCK = threading.RLock()
+_THREAD_CONFIG_INVALIDATIONS = threading.local()
 
 # Guard logging during module import so Loguru does not enqueue records before
 # the import lock is released. Messages emitted before `_LOGGER_READY` flips to
@@ -414,6 +447,12 @@ def get_config_value(
     return parser.get(section, key, fallback=default)
 
 
+def chat_queued_execution_enabled(config_parser: ConfigParserLike | None = None) -> bool:
+    """Return whether chat expects a request queue, honoring the environment override."""
+    parser = _load_config_parser() if config_parser is None else config_parser
+    return load_chat_queued_execution(parser)
+
+
 ACTUAL_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 
 _INGESTION_SOURCE_ALLOWED_ROOT_SECTION = "Files"
@@ -482,7 +521,7 @@ def get_ingestion_source_allowed_roots(*, reload: bool = False) -> tuple[Path, .
     )
     raw_values: list[str] = _split_allowed_root_values(config_value)
     for env_name in _INGESTION_SOURCE_ALLOWED_ROOT_ENV_KEYS:
-        raw_values.extend(_split_allowed_root_values(os.getenv(env_name)))
+        raw_values.extend(_split_allowed_root_values(resolve((env_name,), blank_env=True).value))
 
     return _dedupe_normalized_allowed_roots(raw_values)
 
@@ -497,7 +536,7 @@ def get_workspace_project_root_allowed_roots(*, reload: bool = False) -> tuple[P
         )
     )
     for env_name in _WORKSPACE_PROJECT_ROOT_ALLOWED_ROOT_ENV_KEYS:
-        workspace_values.extend(_split_allowed_root_values(os.getenv(env_name)))
+        workspace_values.extend(_split_allowed_root_values(resolve((env_name,), blank_env=True).value))
 
     workspace_roots = _dedupe_normalized_allowed_roots(workspace_values)
     if workspace_roots:
@@ -512,7 +551,7 @@ def get_workspace_project_root_allowed_roots(*, reload: bool = False) -> tuple[P
         )
     )
     for env_name in _WORKSPACE_PROJECT_ROOT_ACP_FALLBACK_ENV_KEYS:
-        fallback_values.extend(_split_allowed_root_values(os.getenv(env_name)))
+        fallback_values.extend(_split_allowed_root_values(resolve((env_name,), blank_env=True).value))
 
     return _dedupe_normalized_allowed_roots(fallback_values)
 
@@ -731,7 +770,7 @@ DIARIZATION_CONFIG = {
     "onnx_model_path": "models/silero_vad/silero_vad_v6.onnx",
 
     # Segmentation settings
-    "segment_duration": 30.0,  # Maximum segment duration in seconds
+    "segment_duration": 2.0,  # Target embedding window in seconds
     "segment_overlap": 0.5,
     "min_segment_duration": 1.0,
     "max_segment_duration": 3.0,
@@ -924,6 +963,16 @@ openai_tts_mappings = {
 }
 
 
+class _RawConfigView:
+    """A parser whose ``get`` skips ``%`` interpolation, for ``resolve``."""
+
+    def __init__(self, parser: configparser.ConfigParser) -> None:
+        self._parser = parser
+
+    def get(self, section: str, option: str, *, fallback: Any = None) -> Any:
+        return self._parser.get(section, option, raw=True, fallback=fallback)
+
+
 # --- Helper Function (Optional but can keep dictionary creation clean) ---
 def _load_claims_review_metrics_settings(parser: configparser.ConfigParser | None) -> dict[str, Any]:
     """Load Claims production flags while leaving numeric bounds to consumers."""
@@ -946,10 +995,16 @@ def _load_claims_review_metrics_settings(parser: configparser.ConfigParser | Non
         "CLAIMS_CLUSTER_REBUILD_MAX_CLEANUP_REFERENCES": "50000",
     }
     resolved: dict[str, Any] = {}
+    raw_parser = _RawConfigView(parser) if parser else None  # numeric bounds may hold a literal "%"
     for key, default in defaults.items():
-        raw = os.getenv(key)
-        if raw is None:
-            raw = parser.get("ClaimsMonitoring", key, raw=True, fallback=default) if parser else default
+        raw = resolve(
+            (key,),
+            (("ClaimsMonitoring", key),),
+            config_parser=raw_parser,
+            default=default,
+            blank_env=True,
+            blank_config=True,
+        ).value
         resolved[key] = is_truthy(raw) if key.endswith("_ENABLED") else raw
     return resolved
 
@@ -973,21 +1028,20 @@ def load_settings():
     _load_env_files_early()
 
     # --- Application Mode ---
-    single_user_mode_str = os.getenv("APP_MODE", "single").lower()
-    single_user_mode = single_user_mode_str != "multi"
+    single_user_mode = load_auth_config(load_comprehensive_config()).mode == "single_user"
+    single_user_mode_str = "single" if single_user_mode else "multi"
 
     # --- Single-User Settings ---
     # Use a fixed ID for the single user's database path and cache key
     # Default to 1 for single-user mode (0 is typically reserved for system/admin)
-    single_user_fixed_id = int(os.getenv("SINGLE_USER_FIXED_ID", "1")) # Default to user ID 1
+    single_user_fixed_id = int(str(resolve_single_user_fixed_id(load_comprehensive_config()).value)) # Default to user ID 1
     # API Key for accessing the single-user instance
     # Check both SINGLE_USER_API_KEY (AuthNZ standard) and API_KEY (legacy) environment variables
-    single_user_api_key = os.getenv("SINGLE_USER_API_KEY") or os.getenv("API_KEY")
+    single_user_api_key = resolve_single_user_api_key(load_comprehensive_config()).value or api_key_env()  # D1(d)
 
     # --- Multi-User Settings (JWT) ---
-    jwt_secret_key = os.getenv("JWT_SECRET_KEY", "a_very_insecure_default_secret_key_for_dev_only")
+    jwt_secret_key = resolve_jwt_secret_key(load_comprehensive_config(), default="a_very_insecure_default_secret_key_for_dev_only").value  # D1(f)
     jwt_algorithm = "HS256"
-    access_token_expire_minutes = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "30"))
 
     # --- Redis Configuration ---
     # Initialize comprehensive_config early to avoid UnboundLocalError
@@ -1074,13 +1128,12 @@ def load_settings():
     except _CONFIG_NONCRITICAL_EXCEPTIONS:
         cache_ttl = 300
 
-    config_redis_url = _redis_section_get('redis_url')
-    redis_url_env = os.getenv("REDIS_URL")
-
-    if redis_url_env:
-        redis_url = redis_url_env
-    elif config_redis_url:
-        redis_url = config_redis_url
+    # The resolver reads the same `comprehensive_config` snapshot as the host/port options above.
+    resolved_redis = resolve_redis_url(SimpleNamespace(get=lambda _s, option, *, fallback=None: _redis_section_get(option, fallback)))
+    if resolved_redis.source == "env":
+        redis_url = resolved_redis.value
+    elif resolved_redis.source == "config":
+        redis_url = resolved_redis.value
         try:
             parsed = urlparse(redis_url)
             if parsed.hostname and not os.getenv("REDIS_HOST"):
@@ -1129,7 +1182,7 @@ def load_settings():
     # Main/central SQLite database: ACTUAL_PROJECT_ROOT/Databases/user_databases/<SINGLE_USER_FIXED_ID>/tldw.db
     default_main_db_path = (ACTUAL_PROJECT_ROOT / "Databases" / "user_databases" / f"{single_user_fixed_id}" / "tldw.db").resolve()
     default_database_url = f"sqlite:///{default_main_db_path}"
-    database_url = os.getenv("DATABASE_URL", default_database_url)
+    database_url = default_database_url if (env_url := database_url_env()) is None else env_url
 
     users_db_configured = os.getenv("USERS_DB_ENABLED", "false").lower() == "true"
     log_level = os.getenv("LOG_LEVEL", "INFO").upper()
@@ -1212,11 +1265,6 @@ def load_settings():
     )
 
     # Load comprehensive configurations (API keys, embedding settings, etc.)
-    # If SINGLE_USER_API_KEY wasn't present before, try reading again now that configs/.env may be loaded
-    if not single_user_api_key:
-        with contextlib.suppress(_CONFIG_NONCRITICAL_EXCEPTIONS):
-            single_user_api_key = os.getenv("SINGLE_USER_API_KEY") or os.getenv("API_KEY")
-
 
     content_backend_mode = os.getenv("TLDW_CONTENT_DB_BACKEND", "sqlite").strip().lower()
 
@@ -1516,7 +1564,6 @@ def load_settings():
         # Multi User / Auth
         "JWT_SECRET_KEY": jwt_secret_key,
         "JWT_ALGORITHM": jwt_algorithm,
-        "ACCESS_TOKEN_EXPIRE_MINUTES": access_token_expire_minutes,
         "DATABASE_URL": database_url,
         "USER_DB_BASE_DIR": user_data_base_dir, # Renamed for clarity (was user_db_base_dir)
         "USERS_DB_CONFIGURED": users_db_configured,
@@ -1613,6 +1660,10 @@ def load_settings():
         "SANDBOX_DEFAULT_EXEC_TIMEOUT_SEC": SANDBOX_DEFAULT_EXEC_TIMEOUT_SEC,
         "SANDBOX_CANCEL_GRACE_SECONDS": SANDBOX_CANCEL_GRACE_SECONDS,
         "SANDBOX_ENABLE_EXECUTION": SANDBOX_ENABLE_EXECUTION,
+
+        "NOTES_ATTACHMENT_MAX_BYTES": _env_or_config_value(
+            ("NOTES_ATTACHMENT_MAX_BYTES",), load_comprehensive_config(), "Notes", "attachment_max_bytes",
+        ),
 
         # Notes/Auto-Title configuration
         # Enable LLM-backed title generation and choose default strategy
@@ -1728,7 +1779,7 @@ def load_settings():
                         ),
                         "CLAIMS_EMBED_MODEL_ID": (
                             _env.get("CLAIMS_EMBED_MODEL_ID") if _env.get("CLAIMS_EMBED_MODEL_ID") is not None else (
-                                _cp.get('Claims', 'CLAIMS_EMBED_MODEL_ID', fallback='') if _cp else ''
+                                _unquote_ini_token(_cp.get('Claims', 'CLAIMS_EMBED_MODEL_ID', fallback='')) if _cp else ''
                             )
                         ),
                         "CLAIMS_CLUSTER_METHOD": (
@@ -1968,48 +2019,7 @@ def load_settings():
         ))(),
 
         # Contextual retrieval defaults (parent/siblings) - from env or config.txt [RAG] section
-        "RAG_CONTEXTUAL_DEFAULTS": (lambda: (
-            # Build contextual defaults from env first, then config.txt [RAG] section
-            (lambda _envs, _cfg: {
-                "include_parent_document": (
-                    (_envs.get("RAG_INCLUDE_PARENT_DOCUMENT").lower() == "true") if _envs.get("RAG_INCLUDE_PARENT_DOCUMENT") is not None else (
-                        str(_cfg.get('include_parent_document', 'false')).lower() == 'true'
-                    )
-                ),
-                "parent_max_tokens": (
-                    _int_env_or_cfg(
-                        _envs.get("RAG_PARENT_MAX_TOKENS"),
-                        _cfg.get("parent_max_tokens", "1200"),
-                        1200,
-                    )
-                ),
-                "include_sibling_chunks": (
-                    (_envs.get("RAG_INCLUDE_SIBLING_CHUNKS").lower() == "true") if _envs.get("RAG_INCLUDE_SIBLING_CHUNKS") is not None else (
-                        str(_cfg.get('include_sibling_chunks', 'false')).lower() == 'true'
-                    )
-                ),
-                "sibling_window": (
-                    _int_env_or_cfg(
-                        _envs.get("RAG_SIBLING_WINDOW"),
-                        _cfg.get("sibling_window", "1"),
-                        1,
-                    )
-                ),
-            })(
-                {
-                    "RAG_INCLUDE_PARENT_DOCUMENT": os.getenv("RAG_INCLUDE_PARENT_DOCUMENT"),
-                    "RAG_PARENT_MAX_TOKENS": os.getenv("RAG_PARENT_MAX_TOKENS"),
-                    "RAG_INCLUDE_SIBLING_CHUNKS": os.getenv("RAG_INCLUDE_SIBLING_CHUNKS"),
-                    "RAG_SIBLING_WINDOW": os.getenv("RAG_SIBLING_WINDOW"),
-                },
-                (lambda _cp: (
-                    (lambda d: d)(
-                        {k: (_cp.get('RAG', k, fallback=None) if _cp and hasattr(_cp, 'get') and _cp.has_section('RAG') else None)
-                         for k in ['include_parent_document', 'parent_max_tokens', 'include_sibling_chunks', 'sibling_window']}
-                    )
-                ))(load_comprehensive_config())
-            )
-        ))(),
+        "RAG_CONTEXTUAL_DEFAULTS": asdict(contextual_defaults(load_comprehensive_config())),
         "IMPLICIT_FEEDBACK_ENABLED": implicit_feedback_enabled(default=True),
 
         # RAG FlashRank reranker cache/model configuration
@@ -2113,16 +2123,8 @@ def load_settings():
         ))(os.getenv('RAG_HYDE_MODEL'), load_comprehensive_config()),
 
         # RAG default LLM (used for general lightweight tasks like query expansion/gap analysis)
-        "RAG_DEFAULT_LLM_PROVIDER": (lambda _env, _cp: (
-            _env if _env is not None else (
-                _cp.get('RAG', 'default_llm_provider', fallback=None) if _cp and hasattr(_cp, 'get') and _cp.has_section('RAG') else None
-            )
-        ))(os.getenv('RAG_DEFAULT_LLM_PROVIDER'), load_comprehensive_config()),
-        "RAG_DEFAULT_LLM_MODEL": (lambda _env, _cp: (
-            _env if _env is not None else (
-                _cp.get('RAG', 'default_llm_model', fallback=None) if _cp and hasattr(_cp, 'get') and _cp.has_section('RAG') else None
-            )
-        ))(os.getenv('RAG_DEFAULT_LLM_MODEL'), load_comprehensive_config()),
+        "RAG_DEFAULT_LLM_PROVIDER": resolve_default_llm_provider(load_comprehensive_config()).value,
+        "RAG_DEFAULT_LLM_MODEL": resolve_default_llm_model(load_comprehensive_config()).value,
 
         # RAG default FTS level ('media' or 'chunk')
         "RAG_DEFAULT_FTS_LEVEL": (lambda _env, _cp: (
@@ -2675,49 +2677,53 @@ def _as_bool(val: object, default: bool) -> bool:
     return default
 
 
+def _env_then_loaded_config(
+    env_key: str,
+    section: str,
+    option: str,
+    default: str,
+) -> str:
+    """Resolve one setting: a set env var (blank counts) wins, else config.txt (blank counts), else ``default``.
+
+    config.txt is loaded only when the environment does not decide, so a config that cannot be
+    loaded never hides a set env var. A config that cannot be loaded or read yields ``default``.
+    """
+    env = resolve((env_key,), blank_env=True)
+    if env.source == "env":
+        return str(env.value)
+    try:
+        cp = load_comprehensive_config()
+        return str(resolve((), ((section, option),), config_parser=cp, default=default, blank_config=True).value)
+    except _CONFIG_NONCRITICAL_EXCEPTIONS:
+        return default
+
+
 def rag_enable_structure_index(default: bool = True) -> bool:
-    v = os.getenv("RAG_ENABLE_STRUCTURE_INDEX")
-    if v is None:
-        try:
-            cp = load_comprehensive_config()
-            v = cp.get("RAG", "enable_structure_index", fallback=str(default)) if cp else str(default)
-        except _CONFIG_NONCRITICAL_EXCEPTIONS:
-            v = str(default)
-    return _as_bool(v, default)
+    return _as_bool(_env_then_loaded_config("RAG_ENABLE_STRUCTURE_INDEX", "RAG", "enable_structure_index", str(default)), default)
 
 
 def rag_strict_extractive(default: bool = False) -> bool:
-    v = os.getenv("RAG_STRICT_EXTRACTIVE")
-    if v is None:
-        try:
-            cp = load_comprehensive_config()
-            v = cp.get("RAG", "strict_extractive", fallback=str(default)) if cp else str(default)
-        except _CONFIG_NONCRITICAL_EXCEPTIONS:
-            v = str(default)
-    return _as_bool(v, default)
+    return _as_bool(_env_then_loaded_config("RAG_STRICT_EXTRACTIVE", "RAG", "strict_extractive", str(default)), default)
 
 
 def rag_require_hard_citations(default: bool = False) -> bool:
-    v = os.getenv("RAG_REQUIRE_HARD_CITATIONS")
-    if v is None:
-        try:
-            cp = load_comprehensive_config()
-            v = cp.get("RAG", "require_hard_citations", fallback=str(default)) if cp else str(default)
-        except _CONFIG_NONCRITICAL_EXCEPTIONS:
-            v = str(default)
-    return _as_bool(v, default)
+    return _as_bool(_env_then_loaded_config("RAG_REQUIRE_HARD_CITATIONS", "RAG", "require_hard_citations", str(default)), default)
 
 
 def rag_low_confidence_behavior(default: str = "continue") -> str:
-    v = os.getenv("RAG_LOW_CONFIDENCE_BEHAVIOR")
-    if v is None:
-        try:
-            cp = load_comprehensive_config()
-            v = cp.get("RAG", "low_confidence_behavior", fallback=default) if cp else default
-        except _CONFIG_NONCRITICAL_EXCEPTIONS:
-            v = default
+    v = _env_then_loaded_config("RAG_LOW_CONFIDENCE_BEHAVIOR", "RAG", "low_confidence_behavior", default)
     s = str(v).strip().lower()
     return s if s in ("continue", "ask", "decline") else default
+
+
+def _present_web_scraper_locations(cp: Any, option: str) -> list[tuple[str, str]]:
+    """``option`` under each web-scraper section name that exists in ``cp`` (all of them when it cannot say)."""
+    has_section = getattr(cp, "has_section", None)
+    return [
+        (section_name, option)
+        for section_name in ("Web-Scraper", "Web-Scraping")
+        if not callable(has_section) or has_section(section_name)
+    ]
 
 
 def web_outbound_policy_mode(
@@ -2731,25 +2737,17 @@ def web_outbound_policy_mode(
     ``default``; malformed values and configuration-load failures preserve an
     empty sentinel so browser admission can fail closed.
     """
-    env = os.environ if environment is None else environment
-    v = env.get("WEB_OUTBOUND_POLICY_MODE")
-    if v is None:
+    resolved = resolve(("WEB_OUTBOUND_POLICY_MODE",), env=environment, blank_env=True)
+    v = resolved.value
+    if resolved.source != "env":
         try:
             cp = load_comprehensive_config()
-            v = default
-            if cp:
-                has_section = getattr(cp, "has_section", None)
-                for section_name in ("Web-Scraper", "Web-Scraping"):
-                    if callable(has_section) and not has_section(section_name):
-                        continue
-                    candidate = cp.get(
-                        section_name,
-                        "web_outbound_policy_mode",
-                        fallback=None,
-                    )
-                    if candidate is not None and str(candidate).strip():
-                        v = candidate
-                        break
+            v = resolve(
+                (),
+                _present_web_scraper_locations(cp, "web_outbound_policy_mode"),
+                config_parser=cp,
+                default=default,
+            ).value
         except _CONFIG_NONCRITICAL_EXCEPTIONS:
             return ""
     s = str(v).strip().lower()
@@ -2762,53 +2760,33 @@ def web_browser_transport_mode(
     environment: Mapping[str, str] | None = None,
 ) -> str:
     """Resolve a transport mode, returning an empty invalid sentinel if malformed."""
-    env = os.environ if environment is None else environment
-    value = env.get("WEB_BROWSER_TRANSPORT_MODE")
-    if value is None:
+    resolved = resolve(("WEB_BROWSER_TRANSPORT_MODE",), env=environment, blank_env=True)
+    value = resolved.value
+    if resolved.source != "env":
         try:
             config = load_comprehensive_config()
-            if config:
-                has_section = getattr(config, "has_section", None)
-                for section_name in ("Web-Scraper", "Web-Scraping"):
-                    if callable(has_section) and not has_section(section_name):
-                        continue
-                    candidate = config.get(
-                        section_name,
-                        "web_browser_transport_mode",
-                        fallback=None,
-                    )
-                    if candidate is not None:
-                        value = candidate
-                        break
+            value = resolve(
+                (),
+                _present_web_scraper_locations(config, "web_browser_transport_mode"),
+                config_parser=config,
+                default=default,
+                blank_config=True,
+            ).value
         except _CONFIG_NONCRITICAL_EXCEPTIONS:
             return ""
-        if value is None:
-            value = default
     normalized = str(value).strip().lower()
     allowed = {"auto", "disabled", "url_guarded", "attested_proxy"}
     return normalized if normalized in allowed else ""
 
 
 def rag_agentic_cache_backend(default: str = "memory") -> str:
-    v = os.getenv("RAG_AGENTIC_CACHE_BACKEND")
-    if v is None:
-        try:
-            cp = load_comprehensive_config()
-            v = cp.get("RAG", "agentic_cache_backend", fallback=default) if cp else default
-        except _CONFIG_NONCRITICAL_EXCEPTIONS:
-            v = default
+    v = _env_then_loaded_config("RAG_AGENTIC_CACHE_BACKEND", "RAG", "agentic_cache_backend", default)
     s = str(v).strip().lower()
     return s if s in ("memory", "sqlite") else default
 
 
 def rag_agentic_cache_ttl_sec(default: int = 600) -> int:
-    v = os.getenv("RAG_AGENTIC_CACHE_TTL_SEC")
-    if v is None:
-        try:
-            cp = load_comprehensive_config()
-            v = cp.get("RAG", "agentic_cache_ttl_sec", fallback=str(default)) if cp else str(default)
-        except _CONFIG_NONCRITICAL_EXCEPTIONS:
-            v = str(default)
+    v = _env_then_loaded_config("RAG_AGENTIC_CACHE_TTL_SEC", "RAG", "agentic_cache_ttl_sec", str(default))
     try:
         return max(1, int(str(v)))
     except _CONFIG_NONCRITICAL_EXCEPTIONS:
@@ -2830,8 +2808,9 @@ def implicit_feedback_enabled(
     Returns:
         bool: True if implicit feedback should be collected
     """
-    v = os.getenv("IMPLICIT_FEEDBACK_ENABLED")
-    if v is None:
+    resolved = resolve(("IMPLICIT_FEEDBACK_ENABLED",), blank_env=True)
+    v = resolved.value
+    if resolved.source != "env":
         cp = config_parser
         if cp is None:
             try:
@@ -2843,7 +2822,13 @@ def implicit_feedback_enabled(
                 cp = None
         if cp is not None:
             try:
-                v = cp.get("RAG", "implicit_feedback_enabled", fallback=str(default))
+                v = resolve(
+                    (),
+                    (("RAG", "implicit_feedback_enabled"),),
+                    config_parser=cp,
+                    default=str(default),
+                    blank_config=True,
+                ).value
             except (configparser.Error, AttributeError, TypeError, ValueError) as exc:
                 _log_debug(
                     f"implicit_feedback_enabled: config read failed, falling back to default={default}: {exc}"
@@ -2873,8 +2858,9 @@ def rg_enabled(default: bool = True) -> bool:
       2) [ResourceGovernor] enabled in config.txt
       3) Provided default (True unless overridden by caller)
     """
-    v = os.getenv("RG_ENABLED")
-    if v is None:
+    resolved = resolve(("RG_ENABLED",), blank_env=True)
+    v = resolved.value
+    if resolved.source != "env":
         # In test environments, keep RG disabled unless explicitly enabled via
         # RG_ENABLED so unit/integration tests don't unexpectedly start
         # receiving 429s when importing the main app.
@@ -2894,7 +2880,9 @@ def rg_enabled(default: bool = True) -> bool:
             v = str(default)
         else:
             try:
-                v = cp.get("ResourceGovernor", "enabled", fallback=str(default)) if cp else str(default)
+                v = resolve(
+                    (), (("ResourceGovernor", "enabled"),), config_parser=cp, default=str(default), blank_config=True
+                ).value
             except (configparser.Error, KeyError, ValueError) as exc:
                 _log_debug(f"rg_enabled: config read failed, falling back to default={default}: {exc}")
                 v = str(default)
@@ -2915,18 +2903,17 @@ def usage_quotas_enabled() -> bool:
       4) False: quotas are off unless an operator turns them on
     """
     global _USAGE_QUOTAS_LEGACY_WARNED
-    v = os.getenv("USAGE_QUOTAS_ENABLED")
-    if v is None:
-        legacy = os.getenv("LIMIT_ENFORCEMENT_ENABLED")
-        if legacy is not None:
-            if not _USAGE_QUOTAS_LEGACY_WARNED:
-                _USAGE_QUOTAS_LEGACY_WARNED = True
-                logger.warning("LIMIT_ENFORCEMENT_ENABLED is deprecated; set USAGE_QUOTAS_ENABLED instead")
-            v = legacy
-    if v is None:
+    resolved = resolve(("USAGE_QUOTAS_ENABLED", "LIMIT_ENFORCEMENT_ENABLED"), blank_env=True)
+    v = resolved.value
+    if resolved.origin == "LIMIT_ENFORCEMENT_ENABLED" and not _USAGE_QUOTAS_LEGACY_WARNED:
+        _USAGE_QUOTAS_LEGACY_WARNED = True
+        logger.warning("LIMIT_ENFORCEMENT_ENABLED is deprecated; set USAGE_QUOTAS_ENABLED instead")
+    if resolved.source != "env":
         try:
             cp = load_comprehensive_config()
-            v = cp.get("Usage-Quotas", "enabled", fallback="false") if cp else "false"
+            v = resolve(
+                (), (("Usage-Quotas", "enabled"),), config_parser=cp, default="false", blank_config=True
+            ).value
         except (FileNotFoundError, configparser.Error, KeyError, ValueError) as exc:
             _log_debug(f"usage_quotas_enabled: config read failed, quotas stay off: {exc}")
             v = "false"
@@ -2959,18 +2946,19 @@ def get_llamacpp_handler_settings() -> dict[str, Any] | None:
     except _CONFIG_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001
         _log_warning(f"llama.cpp handler config unavailable (config load failed): {exc}")
         return None
-    section = cp["LlamaCpp"] if cp and cp.has_section("LlamaCpp") else None
+    section_parser = cp if cp and cp.has_section("LlamaCpp") else None
 
     def _get(opt: str, env_name: str):
-        v = os.getenv(env_name)
-        if v is not None:
-            return v
-        if section is not None:
-            try:
-                return section.get(opt, fallback=None)
-            except _CONFIG_NONCRITICAL_EXCEPTIONS:
-                return None
-        return None
+        try:
+            return resolve(
+                (env_name,),
+                (("LlamaCpp", opt),),
+                config_parser=section_parser,
+                blank_env=True,
+                blank_config=True,
+            ).value
+        except _CONFIG_NONCRITICAL_EXCEPTIONS:
+            return None
 
     enabled_raw = _get("enabled", "LLAMACPP_ENABLED")
     enabled = _as_bool(enabled_raw, False)
@@ -3063,7 +3051,7 @@ def _resolve_run_first_rollout_mode(
         candidate = str(raw_mode).strip().lower()
         return candidate if candidate in _RUN_FIRST_ROLLOUT_MODES else safe_default
 
-    env_mode = os.getenv(env_name)
+    env_mode = resolve((env_name,), blank_env=True).value
     if env_mode is not None:
         candidate = str(env_mode).strip().lower()
         return candidate if candidate in _RUN_FIRST_ROLLOUT_MODES else safe_default
@@ -3071,7 +3059,9 @@ def _resolve_run_first_rollout_mode(
     try:
         cp = load_comprehensive_config()
         if cp and cp.has_section(config_section):
-            candidate = cp.get(config_section, config_key, fallback="").strip().lower()
+            candidate = str(
+                resolve((), ((config_section, config_key),), config_parser=cp, default="", blank_config=True).value
+            ).strip().lower()
             if candidate in _RUN_FIRST_ROLLOUT_MODES:
                 return candidate
     except _CONFIG_NONCRITICAL_EXCEPTIONS as exc:
@@ -3093,7 +3083,7 @@ def _resolve_run_first_provider_allowlist(
     if raw_allowlist is not None:
         return _split_run_first_provider_allowlist(raw_allowlist)
 
-    env_allowlist = os.getenv(env_name)
+    env_allowlist = resolve((env_name,), blank_env=True).value
     if env_allowlist is not None:
         return _split_run_first_provider_allowlist(env_allowlist)
 
@@ -3101,7 +3091,7 @@ def _resolve_run_first_provider_allowlist(
         cp = load_comprehensive_config()
         if cp and cp.has_section(config_section):
             return _split_run_first_provider_allowlist(
-                cp.get(config_section, config_key, fallback="")
+                resolve((), ((config_section, config_key),), config_parser=cp, default="", blank_config=True).value
             )
     except _CONFIG_NONCRITICAL_EXCEPTIONS as exc:
         _log_warning(
@@ -3126,7 +3116,7 @@ def _resolve_run_first_presentation_variant(
         candidate = str(raw_variant).strip()
         return candidate or safe_default
 
-    env_variant = os.getenv(env_name)
+    env_variant = resolve((env_name,), blank_env=True).value
     if env_variant is not None:
         candidate = str(env_variant).strip()
         if candidate:
@@ -3135,7 +3125,9 @@ def _resolve_run_first_presentation_variant(
     try:
         cp = load_comprehensive_config()
         if cp and cp.has_section(config_section):
-            candidate = cp.get(config_section, config_key, fallback="").strip()
+            candidate = str(
+                resolve((), ((config_section, config_key),), config_parser=cp, default="", blank_config=True).value
+            ).strip()
             if candidate:
                 return candidate
     except _CONFIG_NONCRITICAL_EXCEPTIONS as exc:
@@ -3301,7 +3293,7 @@ def resolve_governance_rollout_mode(
         candidate = str(raw_mode).strip().lower()
         return candidate if candidate in _GOVERNANCE_ROLLOUT_MODES else safe_default
 
-    env_mode = os.getenv("GOVERNANCE_ROLLOUT_MODE")
+    env_mode = resolve(("GOVERNANCE_ROLLOUT_MODE",), blank_env=True).value
     if env_mode is not None:
         candidate = str(env_mode).strip().lower()
         return candidate if candidate in _GOVERNANCE_ROLLOUT_MODES else safe_default
@@ -3309,7 +3301,9 @@ def resolve_governance_rollout_mode(
     try:
         cp = load_comprehensive_config()
         if cp and cp.has_section("Governance"):
-            candidate = cp.get("Governance", "rollout_mode", fallback="").strip().lower()
+            candidate = str(
+                resolve((), (("Governance", "rollout_mode"),), config_parser=cp, default="", blank_config=True).value
+            ).strip().lower()
             if candidate in _GOVERNANCE_ROLLOUT_MODES:
                 return candidate
     except _CONFIG_NONCRITICAL_EXCEPTIONS as exc:
@@ -3322,59 +3316,31 @@ def resolve_governance_rollout_mode(
 
 
 def rg_policy_store(default: str = "file") -> str:
-    v = os.getenv("RG_POLICY_STORE")
-    if v is None:
-        try:
-            cp = load_comprehensive_config()
-            v = cp.get("ResourceGovernor", "policy_store", fallback=default) if cp else default
-        except _CONFIG_NONCRITICAL_EXCEPTIONS:
-            v = default
+    v = _env_then_loaded_config("RG_POLICY_STORE", "ResourceGovernor", "policy_store", default)
     s = str(v).strip().lower()
     return s if s in ("file", "db") else default
 
 
 def rg_policy_reload_enabled(default: bool = True) -> bool:
-    v = os.getenv("RG_POLICY_RELOAD_ENABLED")
-    if v is None:
-        try:
-            cp = load_comprehensive_config()
-            v = cp.get("ResourceGovernor", "policy_reload_enabled", fallback=str(default)) if cp else str(default)
-        except _CONFIG_NONCRITICAL_EXCEPTIONS:
-            v = str(default)
+    v = _env_then_loaded_config("RG_POLICY_RELOAD_ENABLED", "ResourceGovernor", "policy_reload_enabled", str(default))
     return _as_bool(v, default)
 
 
 def rg_policy_reload_interval_sec(default: int = 10) -> int:
-    v = os.getenv("RG_POLICY_RELOAD_INTERVAL_SEC")
-    if v is None:
-        try:
-            cp = load_comprehensive_config()
-            v = cp.get("ResourceGovernor", "policy_reload_interval_sec", fallback=str(default)) if cp else str(default)
-        except _CONFIG_NONCRITICAL_EXCEPTIONS:
-            v = str(default)
+    v = _env_then_loaded_config(
+        "RG_POLICY_RELOAD_INTERVAL_SEC", "ResourceGovernor", "policy_reload_interval_sec", str(default)
+    )
     return max(1, _as_int(v, default))
 
 
 def rg_backend(default: str = "memory") -> str:
-    v = os.getenv("RG_BACKEND")
-    if v is None:
-        try:
-            cp = load_comprehensive_config()
-            v = cp.get("ResourceGovernor", "backend", fallback=default) if cp else default
-        except _CONFIG_NONCRITICAL_EXCEPTIONS:
-            v = default
+    v = _env_then_loaded_config("RG_BACKEND", "ResourceGovernor", "backend", default)
     s = str(v).strip().lower()
     return s if s in ("memory", "redis") else default
 
 
 def rg_redis_fail_mode(default: str = "fallback_memory") -> str:
-    v = os.getenv("RG_REDIS_FAIL_MODE")
-    if v is None:
-        try:
-            cp = load_comprehensive_config()
-            v = cp.get("ResourceGovernor", "redis_fail_mode", fallback=default) if cp else default
-        except _CONFIG_NONCRITICAL_EXCEPTIONS:
-            v = default
+    v = _env_then_loaded_config("RG_REDIS_FAIL_MODE", "ResourceGovernor", "redis_fail_mode", default)
     s = str(v).strip().lower()
     return s if s in ("fail_closed", "fail_open", "fallback_memory") else default
 
@@ -3415,7 +3381,7 @@ def rg_policy_path_default() -> str:
 
 
 def rg_policy_path() -> str:
-    v = os.getenv("RG_POLICY_PATH")
+    v = resolve(("RG_POLICY_PATH",), blank_env=True).value
     if v:
         resolved = resolve_repo_relative_path(v)
         try:
@@ -3426,7 +3392,13 @@ def rg_policy_path() -> str:
         return resolved
     try:
         cp = load_comprehensive_config()
-        p = cp.get("ResourceGovernor", "policy_path", fallback=rg_policy_path_default()) if cp else rg_policy_path_default()
+        p = resolve(
+            (),
+            (("ResourceGovernor", "policy_path"),),
+            config_parser=cp,
+            default=rg_policy_path_default(),
+            blank_config=True,
+        ).value
         resolved = resolve_repo_relative_path(p)
         try:
             if not Path(resolved).exists():
@@ -3459,7 +3431,7 @@ def is_production_environment() -> bool:
 
 
 def _resolve_disable_cors_value_and_source() -> tuple[bool, str]:
-    env_value = os.getenv("DISABLE_CORS")
+    env_value = resolve(("DISABLE_CORS",), blank_env=True).value
     if env_value is not None:
         return env_value.strip().lower() in {"true", "1", "yes", "on"}, "env"
 
@@ -3476,7 +3448,7 @@ def _resolve_disable_cors_value_and_source() -> tuple[bool, str]:
 
 
 def _resolve_cors_allow_credentials_value_and_source() -> tuple[bool, str]:
-    env_value = os.getenv("CORS_ALLOW_CREDENTIALS")
+    env_value = resolve(("CORS_ALLOW_CREDENTIALS",), blank_env=True).value
     if env_value is not None:
         return is_truthy(env_value), "env"
 
@@ -3690,13 +3662,13 @@ def _route_toggle_policy() -> dict:
         allow_env_overrides = False
 
     if allow_env_overrides:
-        env_stable_only = os.getenv('ROUTES_STABLE_ONLY')
+        env_stable_only = resolve(("ROUTES_STABLE_ONLY",), blank_env=True).value
         if env_stable_only is not None:
             cfg_stable_only = is_truthy(env_stable_only)
 
-        cfg_disable |= _parse_list(os.getenv('ROUTES_DISABLE'))
-        cfg_enable |= _parse_list(os.getenv('ROUTES_ENABLE'))
-        default_experimental |= _parse_list(os.getenv('ROUTES_EXPERIMENTAL'))
+        cfg_disable |= _parse_list(resolve(("ROUTES_DISABLE",), blank_env=True).value)
+        cfg_enable |= _parse_list(resolve(("ROUTES_ENABLE",), blank_env=True).value)
+        default_experimental |= _parse_list(resolve(("ROUTES_EXPERIMENTAL",), blank_env=True).value)
     default_experimental |= cfg_experimental_extra
 
     return {
@@ -3785,6 +3757,7 @@ def route_enabled(route_key: str, *, default_stable: bool = True) -> bool:
     return bool(default_stable)
 
 
+
 def _load_media_upload_limits(config: configparser.ConfigParser) -> dict[str, int]:
     section = "Media-Processing"
     defaults = dict.fromkeys(("audio", "pdf", "video", "epub", "document"), MAX_STANDARD_MEDIA_UPLOAD_MIB)
@@ -3797,11 +3770,29 @@ def _load_media_upload_limits(config: configparser.ConfigParser) -> dict[str, in
     }
 
 
-def load_and_log_configs(
+def _load_qwen3_asr_settings(
+    get_str: Any,
+) -> dict[str, str]:
+    """Read raw Qwen3-ASR STT settings; backends coerce their own setting types."""
+    return {
+        key: value
+        for key in (
+            "qwen3_asr_enabled", "qwen3_asr_model_path", "qwen3_asr_model_revision",
+            "qwen3_asr_device", "qwen3_asr_dtype", "qwen3_asr_max_batch_size",
+            "qwen3_asr_max_new_tokens", "qwen3_asr_allow_download", "qwen3_asr_sample_rate",
+            "qwen3_asr_aligner_enabled", "qwen3_asr_aligner_path", "qwen3_asr_aligner_revision",
+            "qwen3_asr_backend", "qwen3_asr_vllm_gpu_memory_utilization",
+            "qwen3_asr_vllm_base_url", "qwen3_asr_vllm_model_id",
+        )
+        if (value := get_str("STT-Settings", key, None)) is not None
+    }
+
+
+def _build_and_log_configs(
     *,
     environment: Mapping[str, str] | None = None,
 ) -> dict[str, Any] | None:
-    """Load configuration, optionally using one immutable environment view."""
+    """Assemble the full logged configuration dict (uncached build)."""
     _log_debug("load_and_log_configs(): Loading and logging configurations...")
     try:
         env = os.environ if environment is None else environment
@@ -3862,12 +3853,12 @@ def load_and_log_configs(
 
         # LLM API Settings - streaming / temperature / top_p / min_p
         # Anthropic
-        anthropic_model = config_parser_object.get('API', 'anthropic_model', fallback='claude-sonnet-4.5')
+        anthropic_model = config_parser_object.get('API', 'anthropic_model', fallback='claude-sonnet-4-6')
         anthropic_streaming = config_parser_object.get('API', 'anthropic_streaming', fallback='False')
         anthropic_temperature = config_parser_object.get('API', 'anthropic_temperature', fallback='0.7')
         anthropic_top_p = config_parser_object.get('API', 'anthropic_top_p', fallback='0.95')
         anthropic_top_k = config_parser_object.get('API', 'anthropic_top_k', fallback='100')
-        anthropic_max_tokens = config_parser_object.get('API', 'anthropic_max_tokens', fallback='4096')
+        anthropic_max_tokens = config_parser_object.get('API', 'anthropic_max_tokens', fallback=None) or None
         anthropic_api_timeout = config_parser_object.get('API', 'anthropic_api_timeout', fallback='90')
         anthropic_api_retries = config_parser_object.get('API', 'anthropic_api_retry', fallback='3')
         anthropic_api_retry_delay = config_parser_object.get('API', 'anthropic_api_retry_delay', fallback='5')
@@ -3877,8 +3868,8 @@ def load_and_log_configs(
         cohere_temperature = config_parser_object.get('API', 'cohere_temperature', fallback='0.7')
         cohere_max_p = config_parser_object.get('API', 'cohere_max_p', fallback='0.95')
         cohere_top_k = config_parser_object.get('API', 'cohere_top_k', fallback='100')
-        cohere_model = config_parser_object.get('API', 'cohere_model', fallback='command-r-plus')
-        cohere_max_tokens = config_parser_object.get('API', 'cohere_max_tokens', fallback='4096')
+        cohere_model = config_parser_object.get('API', 'cohere_model', fallback='command-a-plus-05-2026')
+        cohere_max_tokens = config_parser_object.get('API', 'cohere_max_tokens', fallback=None) or None
         cohere_api_timeout = config_parser_object.get('API', 'cohere_api_timeout', fallback='90')
         cohere_api_retries = config_parser_object.get('API', 'cohere_api_retry', fallback='3')
         cohere_api_retry_delay = config_parser_object.get('API', 'cohere_api_retry_delay', fallback='5')
@@ -3888,18 +3879,18 @@ def load_and_log_configs(
         deepseek_temperature = config_parser_object.get('API', 'deepseek_temperature', fallback='0.7')
         deepseek_top_p = config_parser_object.get('API', 'deepseek_top_p', fallback='0.95')
         deepseek_min_p = config_parser_object.get('API', 'deepseek_min_p', fallback='0.05')
-        deepseek_model = config_parser_object.get('API', 'deepseek_model', fallback='deepseek-chat')
-        deepseek_max_tokens = config_parser_object.get('API', 'deepseek_max_tokens', fallback='4096')
+        deepseek_model = config_parser_object.get('API', 'deepseek_model', fallback='deepseek-flash')
+        deepseek_max_tokens = config_parser_object.get('API', 'deepseek_max_tokens', fallback=None) or None
         deepseek_api_timeout = config_parser_object.get('API', 'deepseek_api_timeout', fallback='90')
         deepseek_api_retries = config_parser_object.get('API', 'deepseek_api_retry', fallback='3')
         deepseek_api_retry_delay = config_parser_object.get('API', 'deepseek_api_retry_delay', fallback='5')
 
         # Qwen (DashScope-compatible)
-        qwen_model = config_parser_object.get('API', 'qwen_model', fallback='qwen-plus')
+        qwen_model = config_parser_object.get('API', 'qwen_model', fallback='qwen3.7-plus')
         qwen_streaming = config_parser_object.get('API', 'qwen_streaming', fallback='True')
         qwen_temperature = config_parser_object.get('API', 'qwen_temperature', fallback='0.7')
         qwen_top_p = config_parser_object.get('API', 'qwen_top_p', fallback='0.8')
-        qwen_max_tokens = config_parser_object.get('API', 'qwen_max_tokens', fallback='4096')
+        qwen_max_tokens = config_parser_object.get('API', 'qwen_max_tokens', fallback=None) or None
         qwen_api_timeout = config_parser_object.get('API', 'qwen_api_timeout', fallback='90')
         qwen_api_retries = config_parser_object.get('API', 'qwen_api_retry', fallback='3')
         qwen_api_retry_delay = config_parser_object.get('API', 'qwen_api_retry_delay', fallback='1')
@@ -3909,22 +3900,22 @@ def load_and_log_configs(
         )
 
         # Groq
-        groq_model = config_parser_object.get('API', 'groq_model', fallback='llama3-70b-8192')
+        groq_model = config_parser_object.get('API', 'groq_model', fallback='openai/gpt-oss-120b')
         groq_streaming = config_parser_object.get('API', 'groq_streaming', fallback='False')
         groq_temperature = config_parser_object.get('API', 'groq_temperature', fallback='0.7')
         groq_top_p = config_parser_object.get('API', 'groq_top_p', fallback='0.95')
-        groq_max_tokens = config_parser_object.get('API', 'groq_max_tokens', fallback='4096')
+        groq_max_tokens = config_parser_object.get('API', 'groq_max_tokens', fallback=None) or None
         groq_api_timeout = config_parser_object.get('API', 'groq_api_timeout', fallback='90')
         groq_api_retries = config_parser_object.get('API', 'groq_api_retry', fallback='3')
         groq_api_retry_delay = config_parser_object.get('API', 'groq_api_retry_delay', fallback='5')
 
         # Google
-        google_model = config_parser_object.get('API', 'google_model', fallback='gemini-2.5-flash')
+        google_model = config_parser_object.get('API', 'google_model', fallback='gemini-3.5-flash-lite')
         google_streaming = config_parser_object.get('API', 'google_streaming', fallback='False')
         google_temperature = config_parser_object.get('API', 'google_temperature', fallback='0.7')
         google_top_p = config_parser_object.get('API', 'google_top_p', fallback='0.95')
         google_min_p = config_parser_object.get('API', 'google_min_p', fallback='0.05')
-        google_max_tokens = config_parser_object.get('API', 'google_max_tokens', fallback='4096')
+        google_max_tokens = config_parser_object.get('API', 'google_max_tokens', fallback=None) or None
         google_api_timeout = config_parser_object.get('API', 'google_api_timeout', fallback='90')
         google_api_retries = config_parser_object.get('API', 'google_api_retry', fallback='3')
         google_api_retry_delay = config_parser_object.get('API', 'google_api_retry_delay', fallback='5')
@@ -3932,68 +3923,68 @@ def load_and_log_configs(
         # HuggingFace
         huggingface_use_router_url_format = config_parser_object.getboolean('API', 'huggingface_use_router_url_format', fallback=False)
         huggingface_router_base_url = config_parser_object.get('API', 'huggingface_router_base_url', fallback='https://router.huggingface.co/hf-inference')
-        huggingface_api_base_url = config_parser_object.get('API', 'huggingface_api_base_url', fallback='https://router.huggingface.co/hf-inference/models')
-        huggingface_api_chat_path = config_parser_object.get('API', 'huggingface_api_chat_path', fallback='v1/chat/completions')
-        huggingface_model = config_parser_object.get('API', 'huggingface_model', fallback='/Qwen/Qwen3-235B-A22B')
+        huggingface_api_base_url = config_parser_object.get('API', 'huggingface_api_base_url', fallback='https://router.huggingface.co/v1')
+        huggingface_api_chat_path = config_parser_object.get('API', 'huggingface_api_chat_path', fallback=None)
+        huggingface_model = config_parser_object.get('API', 'huggingface_model', fallback='Qwen/Qwen3.6-35B-A3B')
         huggingface_streaming = config_parser_object.get('API', 'huggingface_streaming', fallback='False')
         huggingface_temperature = config_parser_object.get('API', 'huggingface_temperature', fallback='0.7')
         huggingface_top_p = config_parser_object.get('API', 'huggingface_top_p', fallback='0.95')
         huggingface_min_p = config_parser_object.get('API', 'huggingface_min_p', fallback='0.05')
-        huggingface_max_tokens = config_parser_object.get('API', 'huggingface_max_tokens', fallback='4096')
+        huggingface_max_tokens = config_parser_object.get('API', 'huggingface_max_tokens', fallback=None) or None
         huggingface_api_timeout = config_parser_object.get('API', 'huggingface_api_timeout', fallback='90')
         huggingface_api_retries = config_parser_object.get('API', 'huggingface_api_retry', fallback='3')
         huggingface_api_retry_delay = config_parser_object.get('API', 'huggingface_api_retry_delay', fallback='5')
 
         # Mistral
-        mistral_model = config_parser_object.get('API', 'mistral_model', fallback='mistral-large-latest')
+        mistral_model = config_parser_object.get('API', 'mistral_model', fallback='mistral-small-2603')
         mistral_streaming = config_parser_object.get('API', 'mistral_streaming', fallback='False')
         mistral_temperature = config_parser_object.get('API', 'mistral_temperature', fallback='0.7')
         mistral_top_p = config_parser_object.get('API', 'mistral_top_p', fallback='0.95')
-        mistral_max_tokens = config_parser_object.get('API', 'mistral_max_tokens', fallback='4096')
+        mistral_max_tokens = config_parser_object.get('API', 'mistral_max_tokens', fallback=None) or None
         mistral_api_timeout = config_parser_object.get('API', 'mistral_api_timeout', fallback='90')
         mistral_api_retries = config_parser_object.get('API', 'mistral_api_retry', fallback='3')
         mistral_api_retry_delay = config_parser_object.get('API', 'mistral_api_retry_delay', fallback='5')
 
         # OpenAI
-        openai_model = config_parser_object.get('API', 'openai_model', fallback='gpt-4o')
+        openai_model = config_parser_object.get('API', 'openai_model', fallback='gpt-6-luna')
         openai_streaming = config_parser_object.get('API', 'openai_streaming', fallback='False')
         openai_temperature = config_parser_object.get('API', 'openai_temperature', fallback='0.7')
         openai_top_p = config_parser_object.get('API', 'openai_top_p', fallback='0.95')
-        openai_max_tokens = config_parser_object.get('API', 'openai_max_tokens', fallback='4096')
+        openai_max_tokens = config_parser_object.get('API', 'openai_max_tokens', fallback=None) or None
         openai_api_timeout = config_parser_object.get('API', 'openai_api_timeout', fallback='90')
         openai_api_retries = config_parser_object.get('API', 'openai_api_retry', fallback='3')
         openai_api_retry_delay = config_parser_object.get('API', 'openai_api_retry_delay', fallback='5')
 
         # OpenRouter
-        openrouter_model = config_parser_object.get('API', 'openrouter_model', fallback='z-ai/glm-4.6')
+        openrouter_model = config_parser_object.get('API', 'openrouter_model', fallback='google/gemini-3.1-flash-lite')
         openrouter_streaming = config_parser_object.get('API', 'openrouter_streaming', fallback='False')
         openrouter_temperature = config_parser_object.get('API', 'openrouter_temperature', fallback='0.7')
         openrouter_top_p = config_parser_object.get('API', 'openrouter_top_p', fallback='0.95')
         openrouter_min_p = config_parser_object.get('API', 'openrouter_min_p', fallback='0.05')
         openrouter_top_k = config_parser_object.get('API', 'openrouter_top_k', fallback='100')
-        openrouter_max_tokens = config_parser_object.get('API', 'openrouter_max_tokens', fallback='4096')
+        openrouter_max_tokens = config_parser_object.get('API', 'openrouter_max_tokens', fallback=None) or None
         openrouter_api_timeout = config_parser_object.get('API', 'openrouter_api_timeout', fallback='90')
         openrouter_api_retries = config_parser_object.get('API', 'openrouter_api_retry', fallback='3')
         openrouter_api_retry_delay = config_parser_object.get('API', 'openrouter_api_retry_delay', fallback='5')
 
         # Moonshot
-        moonshot_model = config_parser_object.get('API', 'moonshot_model', fallback='moonshot-v1-8k')
+        moonshot_model = config_parser_object.get('API', 'moonshot_model', fallback='kimi-k3.1-pro')
         moonshot_api_base_url = config_parser_object.get('API', 'moonshot_api_base_url', fallback='https://api.moonshot.cn/v1')
         moonshot_streaming = config_parser_object.get('API', 'moonshot_streaming', fallback='False')
         moonshot_temperature = config_parser_object.get('API', 'moonshot_temperature', fallback='0.7')
         moonshot_top_p = config_parser_object.get('API', 'moonshot_top_p', fallback='0.95')
-        moonshot_max_tokens = config_parser_object.get('API', 'moonshot_max_tokens', fallback='')
+        moonshot_max_tokens = config_parser_object.get('API', 'moonshot_max_tokens', fallback=None) or None
         moonshot_api_timeout = config_parser_object.get('API', 'moonshot_api_timeout', fallback='90')
         moonshot_api_retries = config_parser_object.get('API', 'moonshot_api_retry', fallback='3')
         moonshot_api_retry_delay = config_parser_object.get('API', 'moonshot_api_retry_delay', fallback='1')
 
         # Z.AI
-        zai_model = config_parser_object.get('API', 'zai_model', fallback='glm-4.5-flash')
+        zai_model = config_parser_object.get('API', 'zai_model', fallback='glm-5.3-flash')
         zai_api_base_url = config_parser_object.get('API', 'zai_api_base_url', fallback='https://api.z.ai/api/paas/v4')
         zai_streaming = config_parser_object.get('API', 'zai_streaming', fallback='False')
         zai_temperature = config_parser_object.get('API', 'zai_temperature', fallback='0.7')
         zai_top_p = config_parser_object.get('API', 'zai_top_p', fallback='0.95')
-        zai_max_tokens = config_parser_object.get('API', 'zai_max_tokens', fallback='4096')
+        zai_max_tokens = config_parser_object.get('API', 'zai_max_tokens', fallback=None) or None
         zai_api_timeout = config_parser_object.get('API', 'zai_api_timeout', fallback='90')
         zai_api_retries = config_parser_object.get('API', 'zai_api_retry', fallback='3')
         zai_api_retry_delay = config_parser_object.get('API', 'zai_api_retry_delay', fallback='1')
@@ -4002,11 +3993,11 @@ def load_and_log_configs(
         bedrock_api_key = env.get('BEDROCK_API_KEY') or env.get('AWS_BEARER_TOKEN_BEDROCK') or config_parser_object.get('API', 'bedrock_api_key', fallback=None)
         bedrock_region = env.get('BEDROCK_REGION') or config_parser_object.get('API', 'bedrock_region', fallback='us-west-2')
         bedrock_runtime_endpoint = env.get('BEDROCK_RUNTIME_ENDPOINT') or config_parser_object.get('API', 'bedrock_runtime_endpoint', fallback=None)
-        bedrock_model = env.get('BEDROCK_MODEL') or config_parser_object.get('API', 'bedrock_model', fallback=None)
+        bedrock_model = env.get('BEDROCK_MODEL') or config_parser_object.get('API', 'bedrock_model', fallback='openai.gpt-oss-20b-1:0')
         bedrock_streaming = config_parser_object.get('API', 'bedrock_streaming', fallback='False')
         bedrock_temperature = config_parser_object.get('API', 'bedrock_temperature', fallback='0.7')
         bedrock_top_p = config_parser_object.get('API', 'bedrock_top_p', fallback='')
-        bedrock_max_tokens = config_parser_object.get('API', 'bedrock_max_tokens', fallback='')
+        bedrock_max_tokens = config_parser_object.get('API', 'bedrock_max_tokens', fallback=None) or None
         bedrock_api_timeout = config_parser_object.get('API', 'bedrock_api_timeout', fallback='90')
         bedrock_api_retries = config_parser_object.get('API', 'bedrock_api_retry', fallback='3')
         bedrock_api_retry_delay = config_parser_object.get('API', 'bedrock_api_retry_delay', fallback='5')
@@ -4024,7 +4015,7 @@ def load_and_log_configs(
         # Local-Models
         kobold_api_ip = config_parser_object.get('Local-API', 'kobold_api_IP', fallback='http://127.0.0.1:5000/api/v1/generate')
         kobold_openai_api_IP = config_parser_object.get('Local-API', 'kobold_openai_api_IP', fallback='http://127.0.0.1:5001/v1/chat/completions')
-        kobold_api_key = config_parser_object.get('Local-API', 'kobold_api_key', fallback='')
+        kobold_api_key = local_provider_api_key(config_parser_object, 'kobold_api_key', env=env, fallback='')
         kobold_streaming = config_parser_object.get('Local-API', 'kobold_streaming', fallback='False')
         kobold_temperature = config_parser_object.get('Local-API', 'kobold_temperature', fallback='0.7')
         kobold_top_p = config_parser_object.get('Local-API', 'kobold_top_p', fallback='0.95')
@@ -4035,7 +4026,7 @@ def load_and_log_configs(
         kobold_api_retry_delay = config_parser_object.get('Local-API', 'kobold_api_retry_delay', fallback='5')
 
         llama_api_IP = config_parser_object.get('Local-API', 'llama_api_IP', fallback='http://127.0.0.1:8080/v1/chat/completions')
-        llama_api_key = config_parser_object.get('Local-API', 'llama_api_key', fallback='')
+        llama_api_key = local_provider_api_key(config_parser_object, 'llama_api_key', env=env, fallback='')
         llama_model = config_parser_object.get('Local-API', 'llama_model', fallback=None)
         llama_streaming = config_parser_object.get('Local-API', 'llama_streaming', fallback='False')
         llama_temperature = config_parser_object.get('Local-API', 'llama_temperature', fallback='0.7')
@@ -4048,7 +4039,7 @@ def load_and_log_configs(
         llama_api_retry_delay = config_parser_object.get('Local-API', 'llama_api_retry_delay', fallback='5')
 
         ooba_api_IP = config_parser_object.get('Local-API', 'ooba_api_IP', fallback='http://127.0.0.1:5000/v1/chat/completions')
-        ooba_api_key = config_parser_object.get('Local-API', 'ooba_api_key', fallback='')
+        ooba_api_key = local_provider_api_key(config_parser_object, 'ooba_api_key', env=env, fallback='')
         ooba_streaming = config_parser_object.get('Local-API', 'ooba_streaming', fallback='False')
         ooba_temperature = config_parser_object.get('Local-API', 'ooba_temperature', fallback='0.7')
         ooba_top_p = config_parser_object.get('Local-API', 'ooba_top_p', fallback='0.95')
@@ -4060,7 +4051,7 @@ def load_and_log_configs(
         ooba_api_retry_delay = config_parser_object.get('Local-API', 'ooba_api_retry_delay', fallback='5')
 
         tabby_api_IP = config_parser_object.get('Local-API', 'tabby_api_IP', fallback='http://127.0.0.1:5000/api/v1/generate')
-        tabby_api_key = config_parser_object.get('Local-API', 'tabby_api_key', fallback=None)
+        tabby_api_key = local_provider_api_key(config_parser_object, 'tabby_api_key', env=env, fallback=None)
         tabby_model = config_parser_object.get(
             'Local-API',
             'tabby_model',
@@ -4077,7 +4068,7 @@ def load_and_log_configs(
         tabby_api_retry_delay = config_parser_object.get('Local-API', 'tabby_api_retry_delay', fallback='5')
 
         vllm_api_url = config_parser_object.get('Local-API', 'vllm_api_IP', fallback='http://127.0.0.1:500/api/v1/chat/completions')
-        vllm_api_key = config_parser_object.get('Local-API', 'vllm_api_key', fallback=None)
+        vllm_api_key = local_provider_api_key(config_parser_object, 'vllm_api_key', env=env, fallback=None)
         vllm_model = config_parser_object.get('Local-API', 'vllm_model', fallback=None)
         vllm_streaming = config_parser_object.get('Local-API', 'vllm_streaming', fallback='False')
         vllm_temperature = config_parser_object.get('Local-API', 'vllm_temperature', fallback='0.7')
@@ -4090,7 +4081,7 @@ def load_and_log_configs(
         vllm_api_retry_delay = config_parser_object.get('Local-API', 'vllm_api_retry_delay', fallback='5')
 
         ollama_api_url = config_parser_object.get('Local-API', 'ollama_api_IP', fallback='http://127.0.0.1:11434/api/generate')
-        ollama_api_key = config_parser_object.get('Local-API', 'ollama_api_key', fallback=None)
+        ollama_api_key = local_provider_api_key(config_parser_object, 'ollama_api_key', env=env, fallback=None)
         ollama_model = config_parser_object.get('Local-API', 'ollama_model', fallback=None)
         ollama_streaming = config_parser_object.get('Local-API', 'ollama_streaming', fallback='False')
         ollama_temperature = config_parser_object.get('Local-API', 'ollama_temperature', fallback='0.7')
@@ -4101,7 +4092,7 @@ def load_and_log_configs(
         ollama_api_retry_delay = config_parser_object.get('Local-API', 'ollama_api_retry_delay', fallback='5')
 
         aphrodite_api_url = config_parser_object.get('Local-API', 'aphrodite_api_IP', fallback='http://127.0.0.1:8080/v1/chat/completions')
-        aphrodite_api_key = config_parser_object.get('Local-API', 'aphrodite_api_key', fallback='')
+        aphrodite_api_key = local_provider_api_key(config_parser_object, 'aphrodite_api_key', env=env, fallback='')
         aphrodite_model = config_parser_object.get('Local-API', 'aphrodite_model', fallback='')
         aphrodite_max_tokens = config_parser_object.get('Local-API', 'aphrodite_max_tokens', fallback='4096')
         aphrodite_streaming = config_parser_object.get('Local-API', 'aphrodite_streaming', fallback='False')
@@ -4376,24 +4367,6 @@ def load_and_log_configs(
         chat_dict_replacement_strategy = config_parser_object.get('Chat-Dictionaries', 'chat_dictionary_replacement_strategy', fallback='character_lore_first')
         chat_dict_max_tokens = config_parser_object.get('Chat-Dictionaries', 'chat_dictionary_max_tokens', fallback='1000')
         default_rag_prompt = config_parser_object.get('Chat-Dictionaries', 'default_rag_prompt', fallback='')
-        configured_rag_provider = (
-            config_parser_object.get('RAG', 'default_llm_provider', fallback=None)
-            if config_parser_object.has_section('RAG') else None
-        )
-        rag_default_llm_provider = env.get("RAG_DEFAULT_LLM_PROVIDER") or configured_rag_provider
-        rag_default_llm_model = env.get("RAG_DEFAULT_LLM_MODEL") or (
-            config_parser_object.get('RAG', 'default_llm_model', fallback=None)
-            if config_parser_object.has_section('RAG') else None
-        )
-        if (
-            env.get("RAG_DEFAULT_LLM_PROVIDER")
-            and not env.get("RAG_DEFAULT_LLM_MODEL")
-            and canonical_provider_name(str(configured_rag_provider or "").strip() or default_api)
-            != canonical_provider_name(rag_default_llm_provider)
-        ):
-            # Preserve model/provider provenance before environment merging loses it.
-            # Generation resolves the selected provider's own configured model.
-            rag_default_llm_model = None
 
         # Auto-Save Values
         save_character_chats = config_parser_object.get('Auto-Save', 'save_character_chats', fallback='False')
@@ -4576,6 +4549,8 @@ def load_and_log_configs(
             except _CONFIG_NONCRITICAL_EXCEPTIONS:
                 return None
 
+        qwen3_asr_settings = _load_qwen3_asr_settings(_get_str)
+
         # Parakeet MLX settings
         mlx_model_id = _get_str('STT-Settings', 'mlx_model_id', 'mlx-community/parakeet-tdt-0.6b-v3')
         mlx_cache_dir = _get_str('STT-Settings', 'mlx_cache_dir', '') or ''
@@ -4670,7 +4645,7 @@ def load_and_log_configs(
             diarization_config['nemo_multitalk_disable_cuda_graphs'] = _get_bool('Diarization', 'nemo_multitalk_disable_cuda_graphs', diarization_config.get('nemo_multitalk_disable_cuda_graphs', True))
 
             # Segmentation
-            diarization_config['segment_duration'] = _get_float('Diarization', 'segment_duration', diarization_config.get('segment_duration', 30.0))
+            diarization_config['segment_duration'] = _get_float('Diarization', 'segment_duration', diarization_config['segment_duration'])
             diarization_config['segment_overlap'] = _get_float('Diarization', 'segment_overlap', diarization_config.get('segment_overlap', 0.5))
             diarization_config['min_segment_duration'] = _get_float('Diarization', 'min_segment_duration', diarization_config.get('min_segment_duration', 1.0))
             diarization_config['max_segment_duration'] = _get_float('Diarization', 'max_segment_duration', diarization_config.get('max_segment_duration', 3.0))
@@ -4813,7 +4788,9 @@ def load_and_log_configs(
         google_ui_language = config_parser_object.get('Search-Engines', 'google_ui_language', fallback='en')
         google_limit_search_results_to_language = config_parser_object.get('Search-Engines', 'google_limit_search_results_to_language', fallback='')
         google_default_search_results = config_parser_object.get('Search-Engines', 'google_default_search_results', fallback='10')
-        google_safe_search = config_parser_object.get('Search-Engines', 'google_safe_search', fallback='active')
+        google_safe_search = _unquote_ini_token(
+            config_parser_object.get('Search-Engines', 'google_safe_search', fallback='active')
+        )
         google_enable_site_search = config_parser_object.get('Search-Engines', 'google_enable_site_search', fallback='0')
         google_site_search_include = config_parser_object.get('Search-Engines', 'google_site_search_include', fallback='')
         google_site_search_exclude = config_parser_object.get('Search-Engines', 'google_site_search_exclude', fallback='')
@@ -5030,6 +5007,66 @@ def load_and_log_configs(
                     fallback=custom_openai_api_retry_delay,
                 ),
             }
+
+        stt_settings_dict = {
+            **qwen3_asr_settings,
+            'default_stt_provider': default_stt_provider,
+            'default_transcriber': default_transcriber,
+            'default_batch_transcription_model': default_batch_transcription_model,
+            'default_streaming_transcription_model': default_streaming_transcription_model,
+            'nemo_model_variant': nemo_model_variant,
+            'nemo_device': nemo_device,
+            'nemo_cache_dir': nemo_cache_dir,
+            'nemo_chunk_duration': nemo_chunk_duration,
+            'nemo_overlap_duration': nemo_overlap_duration,
+            'streaming_fallback_to_whisper': streaming_fallback_to_whisper,
+            'parakeet_onnx_model_id': parakeet_onnx_model_id,
+            'parakeet_onnx_revision': parakeet_onnx_revision,
+            'mlx_model_id': mlx_model_id,
+            'mlx_cache_dir': mlx_cache_dir,
+            'mlx_chunk_duration': mlx_chunk_duration,
+            'mlx_overlap_duration': mlx_overlap_duration,
+            'buffered_chunk_duration': buffered_chunk_duration,
+            'buffered_total_buffer': buffered_total_buffer,
+            'buffered_merge_algo': buffered_merge_algo,
+            'mlx_decoding_mode': mlx_decoding_mode,
+            'mlx_beam_size': mlx_beam_size,
+            'mlx_length_penalty': mlx_length_penalty,
+            'mlx_patience': mlx_patience,
+            'mlx_duration_reward': mlx_duration_reward,
+            'mlx_sentence_max_words': mlx_sentence_max_words,
+            'mlx_sentence_silence_gap': mlx_sentence_silence_gap,
+            'mlx_sentence_max_duration': mlx_sentence_max_duration,
+            'mlx_stream_context_left': mlx_stream_context_left,
+            'mlx_stream_context_right': mlx_stream_context_right,
+            'mlx_stream_depth': mlx_stream_depth,
+            'mlx_stream_keep_original_attention': mlx_stream_keep_original_attention,
+            # VibeVoice-ASR settings
+            'vibevoice_enabled': vibevoice_enabled,
+            'vibevoice_model_id': vibevoice_model_id,
+            'vibevoice_device': vibevoice_device,
+            'vibevoice_dtype': vibevoice_dtype,
+            'vibevoice_cache_dir': vibevoice_cache_dir,
+            'vibevoice_allow_download': vibevoice_allow_download,
+            # Optional vLLM HTTP path for VibeVoice-ASR
+            'vibevoice_vllm_enabled': vibevoice_vllm_enabled,
+            'vibevoice_vllm_base_url': vibevoice_vllm_base_url,
+            'vibevoice_vllm_model_id': vibevoice_vllm_model_id,
+            'vibevoice_vllm_api_key': vibevoice_vllm_api_key,
+            'vibevoice_vllm_timeout_seconds': vibevoice_vllm_timeout_seconds,
+            # Custom vocabulary settings
+            'custom_vocab_terms_file': stt_custom_vocab_terms_file,
+            'custom_vocab_replacements_file': stt_custom_vocab_replacements_file,
+            'custom_vocab_initial_prompt_enable': stt_custom_vocab_initial_prompt_enable,
+            'custom_vocab_postprocess_enable': stt_custom_vocab_postprocess_enable,
+            'custom_vocab_prompt_template': stt_custom_vocab_prompt_template,
+            'custom_vocab_case_sensitive': stt_custom_vocab_case_sensitive,
+            'audio_cpp_enabled': audio_cpp_enabled,
+            'audio_cpp_base_url': audio_cpp_base_url,
+            'audio_cpp_default_model': audio_cpp_default_model,
+            'audio_cpp_timeout_seconds': audio_cpp_timeout_seconds,
+            **stt_vnext_items,
+        }
 
         return_dict = {
             'anthropic_api': {
@@ -5456,126 +5493,11 @@ def load_and_log_configs(
                 'save_rag_chats': save_rag_chats,
             },
             'default_api': default_api,
-            'RAG_DEFAULT_LLM_PROVIDER': rag_default_llm_provider,
-            'RAG_DEFAULT_LLM_MODEL': rag_default_llm_model,
+            **resolve_rag_llm_settings(config_parser_object, env, default_api),
             'local_api_timeout': local_api_timeout,
-            'STT_Settings': {
-                'default_stt_provider': default_stt_provider,
-                'default_transcriber': default_transcriber,
-                'default_batch_transcription_model': default_batch_transcription_model,
-                'default_streaming_transcription_model': default_streaming_transcription_model,
-                'nemo_model_variant': nemo_model_variant,
-                'nemo_device': nemo_device,
-                'nemo_cache_dir': nemo_cache_dir,
-                'nemo_chunk_duration': nemo_chunk_duration,
-                'nemo_overlap_duration': nemo_overlap_duration,
-                'streaming_fallback_to_whisper': streaming_fallback_to_whisper,
-                'parakeet_onnx_model_id': parakeet_onnx_model_id,
-                'parakeet_onnx_revision': parakeet_onnx_revision,
-                'mlx_model_id': mlx_model_id,
-                'mlx_cache_dir': mlx_cache_dir,
-                'mlx_chunk_duration': mlx_chunk_duration,
-                'mlx_overlap_duration': mlx_overlap_duration,
-                'buffered_chunk_duration': buffered_chunk_duration,
-                'buffered_total_buffer': buffered_total_buffer,
-                'buffered_merge_algo': buffered_merge_algo,
-                'mlx_decoding_mode': mlx_decoding_mode,
-                'mlx_beam_size': mlx_beam_size,
-                'mlx_length_penalty': mlx_length_penalty,
-                'mlx_patience': mlx_patience,
-                'mlx_duration_reward': mlx_duration_reward,
-                'mlx_sentence_max_words': mlx_sentence_max_words,
-                'mlx_sentence_silence_gap': mlx_sentence_silence_gap,
-                'mlx_sentence_max_duration': mlx_sentence_max_duration,
-                'mlx_stream_context_left': mlx_stream_context_left,
-                'mlx_stream_context_right': mlx_stream_context_right,
-                'mlx_stream_depth': mlx_stream_depth,
-                'mlx_stream_keep_original_attention': mlx_stream_keep_original_attention,
-                # VibeVoice-ASR settings
-                'vibevoice_enabled': vibevoice_enabled,
-                'vibevoice_model_id': vibevoice_model_id,
-                'vibevoice_device': vibevoice_device,
-                'vibevoice_dtype': vibevoice_dtype,
-                'vibevoice_cache_dir': vibevoice_cache_dir,
-                'vibevoice_allow_download': vibevoice_allow_download,
-                # Optional vLLM HTTP path for VibeVoice-ASR
-                'vibevoice_vllm_enabled': vibevoice_vllm_enabled,
-                'vibevoice_vllm_base_url': vibevoice_vllm_base_url,
-                'vibevoice_vllm_model_id': vibevoice_vllm_model_id,
-                'vibevoice_vllm_api_key': vibevoice_vllm_api_key,
-                'vibevoice_vllm_timeout_seconds': vibevoice_vllm_timeout_seconds,
-                # Custom vocabulary settings
-                'custom_vocab_terms_file': stt_custom_vocab_terms_file,
-                'custom_vocab_replacements_file': stt_custom_vocab_replacements_file,
-                'custom_vocab_initial_prompt_enable': stt_custom_vocab_initial_prompt_enable,
-                'custom_vocab_postprocess_enable': stt_custom_vocab_postprocess_enable,
-                'custom_vocab_prompt_template': stt_custom_vocab_prompt_template,
-                'custom_vocab_case_sensitive': stt_custom_vocab_case_sensitive,
-                'audio_cpp_enabled': audio_cpp_enabled,
-                'audio_cpp_base_url': audio_cpp_base_url,
-                'audio_cpp_default_model': audio_cpp_default_model,
-                'audio_cpp_timeout_seconds': audio_cpp_timeout_seconds,
-                **stt_vnext_items,
-            },
+            'STT_Settings': stt_settings_dict,
             # Also provide with hyphen for backward compatibility
-            'STT-Settings': {
-                'default_stt_provider': default_stt_provider,
-                'default_transcriber': default_transcriber,
-                'default_batch_transcription_model': default_batch_transcription_model,
-                'default_streaming_transcription_model': default_streaming_transcription_model,
-                'nemo_model_variant': nemo_model_variant,
-                'nemo_device': nemo_device,
-                'nemo_cache_dir': nemo_cache_dir,
-                'nemo_chunk_duration': nemo_chunk_duration,
-                'nemo_overlap_duration': nemo_overlap_duration,
-                'streaming_fallback_to_whisper': streaming_fallback_to_whisper,
-                'parakeet_onnx_model_id': parakeet_onnx_model_id,
-                'parakeet_onnx_revision': parakeet_onnx_revision,
-                'mlx_model_id': mlx_model_id,
-                'mlx_cache_dir': mlx_cache_dir,
-                'mlx_chunk_duration': mlx_chunk_duration,
-                'mlx_overlap_duration': mlx_overlap_duration,
-                'buffered_chunk_duration': buffered_chunk_duration,
-                'buffered_total_buffer': buffered_total_buffer,
-                'buffered_merge_algo': buffered_merge_algo,
-                'mlx_decoding_mode': mlx_decoding_mode,
-                'mlx_beam_size': mlx_beam_size,
-                'mlx_length_penalty': mlx_length_penalty,
-                'mlx_patience': mlx_patience,
-                'mlx_duration_reward': mlx_duration_reward,
-                'mlx_sentence_max_words': mlx_sentence_max_words,
-                'mlx_sentence_silence_gap': mlx_sentence_silence_gap,
-                'mlx_sentence_max_duration': mlx_sentence_max_duration,
-                'mlx_stream_context_left': mlx_stream_context_left,
-                'mlx_stream_context_right': mlx_stream_context_right,
-                'mlx_stream_depth': mlx_stream_depth,
-                'mlx_stream_keep_original_attention': mlx_stream_keep_original_attention,
-                # VibeVoice-ASR settings
-                'vibevoice_enabled': vibevoice_enabled,
-                'vibevoice_model_id': vibevoice_model_id,
-                'vibevoice_device': vibevoice_device,
-                'vibevoice_dtype': vibevoice_dtype,
-                'vibevoice_cache_dir': vibevoice_cache_dir,
-                'vibevoice_allow_download': vibevoice_allow_download,
-                # Optional vLLM HTTP path for VibeVoice-ASR
-                'vibevoice_vllm_enabled': vibevoice_vllm_enabled,
-                'vibevoice_vllm_base_url': vibevoice_vllm_base_url,
-                'vibevoice_vllm_model_id': vibevoice_vllm_model_id,
-                'vibevoice_vllm_api_key': vibevoice_vllm_api_key,
-                'vibevoice_vllm_timeout_seconds': vibevoice_vllm_timeout_seconds,
-                # Custom vocabulary settings
-                'custom_vocab_terms_file': stt_custom_vocab_terms_file,
-                'custom_vocab_replacements_file': stt_custom_vocab_replacements_file,
-                'custom_vocab_initial_prompt_enable': stt_custom_vocab_initial_prompt_enable,
-                'custom_vocab_postprocess_enable': stt_custom_vocab_postprocess_enable,
-                'custom_vocab_prompt_template': stt_custom_vocab_prompt_template,
-                'custom_vocab_case_sensitive': stt_custom_vocab_case_sensitive,
-                'audio_cpp_enabled': audio_cpp_enabled,
-                'audio_cpp_base_url': audio_cpp_base_url,
-                'audio_cpp_default_model': audio_cpp_default_model,
-                'audio_cpp_timeout_seconds': audio_cpp_timeout_seconds,
-                **stt_vnext_items,
-            },
+            'STT-Settings': dict(stt_settings_dict),
             'diarization': diarization_config,
             'tts_settings': {
                 'default_tts_provider': default_tts_provider,
@@ -5781,7 +5703,59 @@ def load_and_log_configs(
         return None
 
 
+def _current_load_and_log_signature() -> tuple[Any, Any, tuple[tuple[str, str], ...]]:
+    """Return a cache validation key covering builder, loader, and process env."""
+    return (
+        _build_and_log_configs,
+        load_comprehensive_config,
+        tuple(sorted(os.environ.items())),
+    )
+
+
+def load_and_log_configs(
+    *,
+    environment: Mapping[str, str] | None = None,
+) -> dict[str, Any] | None:
+    """Return the assembled configuration, cached as a shared snapshot.
+
+    The default (process-environment) view is built once and shared across
+    calls; the 2026-10 mutation audit found no caller writes into the returned
+    dict, so sharing is safe and avoids rebuilding the ~2000-line dict on every
+    chat call and provider fallback. ``refresh_config_cache()`` drops the
+    snapshot and bumps a generation counter so in-flight builds cannot
+    overwrite a newer invalidation. Snapshot validity is also keyed against
+    ``(_build_and_log_configs, load_comprehensive_config, os.environ)`` so
+    runtime or test env/loader changes never return stale data. Passing an
+    explicit ``environment`` view (BYOK snapshots) always builds fresh because
+    the snapshot is only valid for the process env. An error build (``None``)
+    is never cached, preserving retry-on-next-call behavior for broken configs.
+    """
+    global _LOAD_AND_LOG_SNAPSHOT, _LOAD_AND_LOG_SIGNATURE
+    if environment is not None:
+        return _build_and_log_configs(environment=environment)
+    sig = _current_load_and_log_signature()
+    with _LOAD_AND_LOG_LOCK:
+        if _LOAD_AND_LOG_SNAPSHOT is not None and sig == _LOAD_AND_LOG_SIGNATURE:
+            return _LOAD_AND_LOG_SNAPSHOT
+        start_generation = _LOAD_AND_LOG_GENERATION
+    built = _build_and_log_configs()
+    if built is None:
+        return None
+    post_sig = _current_load_and_log_signature()
+    with _LOAD_AND_LOG_LOCK:
+        if start_generation == _LOAD_AND_LOG_GENERATION:
+            _LOAD_AND_LOG_SNAPSHOT = built
+            _LOAD_AND_LOG_SIGNATURE = post_sig
+            return _LOAD_AND_LOG_SNAPSHOT
+    return built
+
+
 # --- Lazy Configuration Proxies ---
+
+def _other_threads_config_generation() -> int:
+    """Count invalidations outside this thread; a loader may itself refresh config."""
+    return _LOAD_AND_LOG_GENERATION - getattr(_THREAD_CONFIG_INVALIDATIONS, "count", 0)
+
 
 class _LazyMapping(MutableMapping[str, Any]):
     """MutableMapping proxy that materializes its data on first access."""
@@ -5792,65 +5766,75 @@ class _LazyMapping(MutableMapping[str, Any]):
         object.__setattr__(self, "_loader", loader)
         object.__setattr__(self, "_data", None)
 
-    def _ensure(self):
-        if object.__getattribute__(self, "_data") is None:
-            loader = object.__getattribute__(self, "_loader")
-            data = loader()
+    def _ensure(self) -> MutableMapping[str, Any]:
+        """Return the published mapping, including runtime overrides made by other readers."""
+        global default_api_endpoint
+        data = self._data
+        while data is None:
+            # Capture generation under the publication lock so a cold reader
+            # cannot observe a bumped generation before cache invalidation finishes.
+            with _LOAD_AND_LOG_LOCK:
+                published = self._data
+                if published is not None:
+                    return published
+                generation = _other_threads_config_generation()
+            # Load outside the publication lock: loaders can import other modules,
+            # read another proxy, or refresh the underlying configuration.
+            data = self._loader()
             if data is None:
                 data = {}
-            object.__setattr__(self, "_data", data)
+            with _LOAD_AND_LOG_LOCK:
+                published = self._data
+                if published is not None:
+                    return published
+                if generation == _other_threads_config_generation():
+                    if self is loaded_config_data:
+                        default_api_endpoint = data.get("default_api", "openai")
+                    object.__setattr__(self, "_data", data)
+                else:
+                    # A caller may mutate the returned mapping or its contents.
+                    # Retry instead of handing out an unpublished snapshot.
+                    data = None
+        return data
 
     def __getitem__(self, key):
-        self._ensure()
-        return object.__getattribute__(self, "_data")[key]
+        return self._ensure()[key]
 
     def __setitem__(self, key, value):
-        self._ensure()
-        object.__getattribute__(self, "_data")[key] = value
+        self._ensure()[key] = value
 
     def __delitem__(self, key):
-        self._ensure()
-        del object.__getattribute__(self, "_data")[key]
+        del self._ensure()[key]
 
     def __iter__(self):
-        self._ensure()
-        return iter(object.__getattribute__(self, "_data"))
+        return iter(self._ensure())
 
     def __len__(self):
-        self._ensure()
-        return len(object.__getattribute__(self, "_data"))
+        return len(self._ensure())
 
     def get(self, key, default=None):
-        self._ensure()
-        return object.__getattribute__(self, "_data").get(key, default)
+        return self._ensure().get(key, default)
 
     def keys(self):
-        self._ensure()
-        return object.__getattribute__(self, "_data").keys()
+        return self._ensure().keys()
 
     def values(self):
-        self._ensure()
-        return object.__getattribute__(self, "_data").values()
+        return self._ensure().values()
 
     def items(self):
-        self._ensure()
-        return object.__getattribute__(self, "_data").items()
+        return self._ensure().items()
 
     def pop(self, key, default=None):
-        self._ensure()
-        return object.__getattribute__(self, "_data").pop(key, default)
+        return self._ensure().pop(key, default)
 
     def update(self, *args, **kwargs):
-        self._ensure()
-        object.__getattribute__(self, "_data").update(*args, **kwargs)
+        self._ensure().update(*args, **kwargs)
 
     def clear(self):
-        self._ensure()
-        object.__getattribute__(self, "_data").clear()
+        self._ensure().clear()
 
     def __contains__(self, item):
-        self._ensure()
-        return item in object.__getattribute__(self, "_data")
+        return item in self._ensure()
 
 
 class LazySettings(_LazyMapping):
@@ -5859,8 +5843,7 @@ class LazySettings(_LazyMapping):
     def __getattr__(self, name):
         if name in {"_loader", "_data"}:
             return object.__getattribute__(self, name)
-        self._ensure()
-        data = object.__getattribute__(self, "_data")
+        data = self._ensure()
         if hasattr(data, name):
             return getattr(data, name)
         try:
@@ -5872,22 +5855,19 @@ class LazySettings(_LazyMapping):
         if name in {"_loader", "_data"}:
             object.__setattr__(self, name, value)
             return
-        self._ensure()
-        object.__getattribute__(self, "_data")[name] = value
+        self._ensure()[name] = value
 
     def __delattr__(self, name):
         if name in {"_loader", "_data"}:
             raise AttributeError("Cannot delete internal attribute")
-        self._ensure()
-        data = object.__getattribute__(self, "_data")
+        data = self._ensure()
         try:
             del data[name]
         except KeyError as exc:
             raise AttributeError(name) from exc
 
     def __dir__(self):
-        self._ensure()
-        data = object.__getattribute__(self, "_data")
+        data = self._ensure()
         return sorted(set(super().__dir__()) | set(data.keys()))
 
 
@@ -5906,11 +5886,7 @@ def _settings_loader():
 
 def _config_loader():
     data = load_and_log_configs()
-    if data is None:
-        data = {}
-    global default_api_endpoint
-    default_api_endpoint = data.get('default_api', 'openai')
-    return data
+    return {} if data is None else copy.deepcopy(data)
 
 
 settings = LazySettings(_settings_loader)
@@ -5983,24 +5959,37 @@ _LOGGER_READY = True
 _flush_startup_logs()
 
 
+def _invalidate_config_cache(*, clear_proxies: bool) -> None:
+    """Invalidate loader snapshots and, on an explicit clear, the mutable proxies."""
+    global default_api_endpoint
+    global _CONFIG_PARSER_CACHE, _LOAD_AND_LOG_SNAPSHOT, _LOAD_AND_LOG_SIGNATURE, _LOAD_AND_LOG_GENERATION
+    with _LOAD_AND_LOG_LOCK:
+        _CONFIG_PARSER_CACHE = None
+        _LOAD_AND_LOG_SNAPSHOT = None
+        _LOAD_AND_LOG_SIGNATURE = None
+        _LOAD_AND_LOG_GENERATION += 1
+        _THREAD_CONFIG_INVALIDATIONS.count = getattr(_THREAD_CONFIG_INVALIDATIONS, "count", 0) + 1
+        if clear_proxies:
+            default_api_endpoint = "openai"
+            object.__setattr__(settings, "_data", None)
+            object.__setattr__(loaded_config_data, "_data", None)
+        _CONFIG_SOURCE_METADATA.update({"path": None, "loaded": False})
+        if hasattr(load_comprehensive_config, "cache_clear"):
+            load_comprehensive_config.cache_clear()
+        _route_toggle_policy.cache_clear()
+        should_disable_cors.cache_clear()
+        should_allow_cors_credentials.cache_clear()
+
+
 def refresh_config_cache() -> None:
     """Refresh cached config.txt data (for tests or dynamic reloads)."""
-    global _CONFIG_PARSER_CACHE
-    _CONFIG_PARSER_CACHE = None
-    _CONFIG_SOURCE_METADATA.update({"path": None, "loaded": False})
-    load_comprehensive_config.cache_clear()
-    _route_toggle_policy.cache_clear()
-    should_disable_cors.cache_clear()
-    should_allow_cors_credentials.cache_clear()
+    _invalidate_config_cache(clear_proxies=False)
 
 
 def clear_config_cache() -> None:
     """Clear cached configuration loaders (for tests or dynamic reloads)."""
-    refresh_config_cache()
-    global default_api_endpoint
-    default_api_endpoint = "openai"
-    object.__setattr__(settings, "_data", None)
-    object.__setattr__(loaded_config_data, "_data", None)
+    _invalidate_config_cache(clear_proxies=True)
+
 # ---------------------------------------------------------------------------
 # Startup config validation
 # ---------------------------------------------------------------------------

@@ -1,4 +1,5 @@
 import { isPlaceholderApiKey } from "@/utils/api-key";
+import { connectionAuthoritiesMatch } from "@/services/chat-surface-scope";
 import { createSafeStorage } from "@/utils/safe-storage";
 import type { TldwConfig } from "@/services/tldw/TldwApiClient";
 import { isCookieSessionConfigInvalidated } from "@/services/tldw/runtime-auth-override";
@@ -6,7 +7,7 @@ import {
   applyRefreshRotation,
   MANUAL_SESSION_KEY,
   resolveManualSessionCredential,
-  refreshSessionInvalidationKey,
+  refreshSessionInvalidationReadKeys,
   REFRESH_ROTATION_KEY
 } from "@/services/tldw/single-user-credential";
 import {
@@ -14,6 +15,7 @@ import {
   isCookieSessionBrowserTransport,
   isExactOriginCookieSessionConfig
 } from "@/services/tldw/browser-networking";
+import { bindVerifiedPrincipalGeneration } from "@/services/tldw/verified-principal-reuse";
 import { AUTH_CREDENTIALS_CHANGED_EVENT } from "@web/lib/auth-events";
 
 let runtimeApiKey: string | null = null;
@@ -106,9 +108,13 @@ type StoredAuthSnapshot = {
 };
 
 let storedAuthSnapshot: StoredAuthSnapshot | null = null;
+// Advances every time the snapshot is dropped, so callers can tell whether
+// anything auth-related changed since they looked (decision 25, XP-16).
+let storedAuthGeneration = 0;
 
 const dropStoredAuthSnapshot = (): void => {
   storedAuthSnapshot = null;
+  storedAuthGeneration += 1;
 };
 
 /** Test seam for suites that re-seed storage out-of-band between assertions. */
@@ -143,10 +149,7 @@ const buildStoredAuthSnapshot = (): StoredAuthSnapshot => {
         // Invalid rotation records are ignored by the canonical projection.
       }
       const effective = { ...applyRefreshRotation(stored as TldwConfig, rotation) };
-      const invalidationKey = typeof effective.accessToken === "string" &&
-        typeof effective.refreshToken === "string"
-        ? refreshSessionInvalidationKey(effective) : null;
-      if (invalidationKey && readStoredLocalValue(invalidationKey) === "true") {
+      if (refreshSessionInvalidationReadKeys(effective).some(key => readStoredLocalValue(key) === "true")) {
         delete effective.accessToken;
         delete effective.refreshToken;
       }
@@ -188,7 +191,19 @@ const registerStoredAuthSnapshotInvalidation = (): void => {
   // Over-invalidate on purpose: any stored-key change drops the snapshot, so
   // no legacy-key write (access_token, apiKey, accessToken, session records)
   // can survive without a fresh read.
-  window.addEventListener("storage", dropStoredAuthSnapshot);
+  window.addEventListener("storage", (event) => {
+    dropStoredAuthSnapshot();
+    const key = event.key;
+    if (key !== "access_token" && key !== "accessToken" && key !== "apiKey") return;
+    if (currentStoredAuthSnapshot().effectiveConfig?.authMode) return;
+    // Older WebUI sessions have no tldwConfig change to announce in other tabs.
+    const authority = (value: string | null): Partial<TldwConfig> => key === "apiKey"
+      ? { authMode: "single-user", apiKey: normalizeValue(value) ?? undefined }
+      : { authMode: "multi-user", accessToken: normalizeBearerValue(value) ?? undefined };
+    if (!connectionAuthoritiesMatch(authority(event.oldValue), authority(event.newValue))) {
+      window.dispatchEvent(new CustomEvent("tldw:auth-principal-changed"));
+    }
+  });
   window.addEventListener("tldw:config-updated", dropStoredAuthSnapshot);
   window.addEventListener(AUTH_CREDENTIALS_CHANGED_EVENT, dropStoredAuthSnapshot);
   window.addEventListener("focus", dropStoredAuthSnapshot);
@@ -202,6 +217,18 @@ const currentStoredAuthSnapshot = (): StoredAuthSnapshot => {
   }
   return storedAuthSnapshot;
 };
+
+/**
+ * The stored-auth generation. It advances on every signal that drops the
+ * snapshot, which is what bounds a reused principal: a principal auth/me
+ * verified in one generation is handed out only in that generation.
+ */
+export const getStoredAuthGeneration = (): number => {
+  registerStoredAuthSnapshotInvalidation();
+  return storedAuthGeneration;
+};
+
+bindVerifiedPrincipalGeneration(getStoredAuthGeneration);
 
 /** Project the canonical rotation and rejection marker without rewriting storage. */
 export const getEffectiveStoredTldwConfig = (): StoredTldwConfig | null =>

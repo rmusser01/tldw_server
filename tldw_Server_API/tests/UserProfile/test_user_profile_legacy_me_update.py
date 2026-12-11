@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_db_transaction
 from tldw_Server_API.app.core.AuthNZ.profile_user_write_guard import _guard_sql
+from tldw_Server_API.app.core.AuthNZ.profile_version import UserWriteResult
 from tldw_Server_API.app.main import app
 
 _MISSING_OVERRIDE = object()
@@ -87,7 +88,7 @@ def test_users_me_update_returns_404_when_update_affects_no_rows(auth_headers, m
         return True
 
     monkeypatch.setattr(users_endpoints, "_resolve_user_context", _fake_resolve_user_context)
-    monkeypatch.setattr(users_endpoints, "is_postgres_backend", _is_postgres_backend)
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.is_postgres_backend", _is_postgres_backend)
     with _dependency_override_scope(
         {get_db_transaction: _fake_get_db_transaction}
     ):
@@ -158,7 +159,7 @@ def test_users_me_update_succeeds_when_row_is_updated(auth_headers, monkeypatch)
         return True
 
     monkeypatch.setattr(users_endpoints, "_resolve_user_context", _fake_resolve_user_context)
-    monkeypatch.setattr(users_endpoints, "is_postgres_backend", _is_postgres_backend)
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.is_postgres_backend", _is_postgres_backend)
     with _dependency_override_scope(
         {get_db_transaction: _fake_get_db_transaction}
     ):
@@ -176,9 +177,15 @@ def test_users_me_update_succeeds_when_row_is_updated(auth_headers, monkeypatch)
     assert payload.get("email") == "updated@example.com"
     assert fake_db.calls == [
         (
-            "UPDATE public.users SET email = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2",
+            "UPDATE public.users SET email = $1, previous_email = CASE WHEN previous_email IS NOT NULL"
+            " AND email_changed_at > CURRENT_TIMESTAMP - INTERVAL '7 days' THEN previous_email ELSE NULLIF(email, '') END,"
+            " email_changed_at = CASE WHEN previous_email IS NOT NULL"
+            " AND email_changed_at > CURRENT_TIMESTAMP - INTERVAL '7 days'"
+            " THEN email_changed_at ELSE CURRENT_TIMESTAMP END,"
+            " updated_at = CURRENT_TIMESTAMP WHERE id = $2 AND LOWER(email) <> LOWER($3)",
             "updated@example.com",
             1,
+            "updated@example.com",
         )
     ]
 
@@ -208,11 +215,12 @@ def test_users_me_update_delegates_email_write_to_db_management(
         backend: str,
         user_id: int,
         email: str,
-    ) -> None:
+    ) -> UserWriteResult:
         calls.append((connection, backend, user_id, email))
+        return UserWriteResult((user_id,), datetime(2026, 7, 26, tzinfo=timezone.utc))
 
     monkeypatch.setattr(users_endpoints, "_resolve_user_context", _fake_resolve_user_context)
-    monkeypatch.setattr(users_endpoints, "is_postgres_backend", _is_postgres_backend)
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.is_postgres_backend", _is_postgres_backend)
     monkeypatch.setattr(users_endpoints, "update_user_email", _update_user_email)
     with _dependency_override_scope(
         {get_db_transaction: _fake_get_db_transaction}

@@ -19,18 +19,10 @@ const mocks = vi.hoisted(() => ({
   messageError: vi.fn()
 }))
 
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({
-    t: (_key: string, defaultValue?: unknown, values?: Record<string, unknown>) => {
-      if (typeof defaultValue !== "string") return _key
-      if (!values) return defaultValue
-      return defaultValue.replace(/\{\{(\w+)\}\}/g, (_match, token) => {
-        const value = values[token]
-        return value == null ? "" : String(value)
-      })
-    }
-  })
-}))
+vi.mock("react-i18next", async () => {
+  const { watchlistsT } = await import("@/components/Option/Watchlists/shared/__tests__/watchlists-test-t")
+  return { useTranslation: () => ({ t: watchlistsT }) }
+})
 
 vi.mock("antd", () => {
   const FormComponent = ({ children }: any) => <form>{children}</form>
@@ -104,6 +96,14 @@ vi.mock("antd", () => {
         {children}
       </button>
     ),
+    Switch: ({ checked, onChange, ...rest }: any) => (
+      <input
+        type="checkbox"
+        checked={Boolean(checked)}
+        onChange={(e) => onChange?.(e.target.checked)}
+        {...rest}
+      />
+    ),
     Alert: ({ title, message, description, action }: any) => (
       <div>
         <span>{title ?? message}</span>
@@ -121,6 +121,7 @@ vi.mock("antd", () => {
 })
 
 vi.mock("@/services/watchlists", () => ({
+  fetchWatchlistGroups: vi.fn().mockResolvedValue({ items: [], total: 0 }),
   testWatchlistSource: (...args: unknown[]) => mocks.testWatchlistSource(...args),
   testWatchlistSourceDraft: (...args: unknown[]) => mocks.testWatchlistSourceDraft(...args)
 }))

@@ -377,6 +377,47 @@ async def test_a_failed_resolution_keeps_the_servers_key(monkeypatch) -> None:
     assert await usage_quota_deps.users_own_key_credentials(1, "openai") is None
 
 
+@pytest.mark.parametrize(
+    ("override_kwargs", "healthy", "reason"),
+    [
+        ({"denied_models": ["gpt-denied"]}, True, "model_denied"),
+        ({"is_enabled": False}, True, "provider_disabled"),
+        ({}, False, "credential_store_unavailable"),
+    ],
+    ids=["model-denied", "provider-disabled", "store-unavailable"],
+)
+async def test_an_admin_disabled_own_key_keeps_no_handle_and_its_limit(
+    monkeypatch, override_kwargs, healthy, reason
+) -> None:
+    """TASK-15577 / TASK-15581: refused at resolution, so no handle. The request keeps the server's key, where the call
+    is refused too (test_provider_adapter_runtime_boundary), and an over-limit user is refused at the boundary. One
+    warning names the provider and the reason, and no key."""
+    from loguru import logger
+
+    from tldw_Server_API.app.core.Provider_Credentials import provider_credential_runtime as runtime_module
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+        LLMProviderOverride,
+        set_llm_provider_overrides_cache_for_tests,
+    )
+    from tldw_Server_API.tests.helpers.llm_quota import refuse_llm_work, users_own_key
+
+    users_own_key(monkeypatch, "openai")
+    monkeypatch.setattr(runtime_module, "load_server_config_snapshot", lambda: {"openai_api": {"model": "gpt-denied"}})
+    set_llm_provider_overrides_cache_for_tests(
+        {"openai": LLMProviderOverride(provider="openai", **override_kwargs)}, healthy=healthy
+    )
+    warnings: list[str] = []
+    sink = logger.add(lambda message: warnings.append(message.record["message"]), level="WARNING")
+    try:
+        assert await usage_quota_deps.users_own_key_credentials(1, "openai") is None
+    finally:
+        logger.remove(sink)
+    assert warnings == [f"Own-key credential resolution for openai failed: {reason}"]
+    refuse_llm_work(monkeypatch)
+    with pytest.raises(LLMQuotaExceededError):
+        await usage_quota_deps.enforce_llm_quota_on_own_key(1, "openai")
+
+
 async def test_enforce_on_own_key_asks_once_and_admits_only_with_a_handle(monkeypatch) -> None:
     """Over the limit, the handle for the user's own key admits it unmarked; no handle is the 402 (TASK-15426)."""
     from tldw_Server_API.tests.helpers.llm_quota import refuse_llm_work, users_own_key
@@ -395,3 +436,99 @@ async def test_enforce_on_own_key_asks_once_and_admits_only_with_a_handle(monkey
         with pytest.raises(LLMQuotaExceededError):
             await usage_quota_deps.enforce_llm_quota_on_own_key(1, provider)
     assert asked == ["openai", "anthropic"]
+
+
+async def test_an_own_key_keeps_its_handle_for_a_model_off_the_allowlist(monkeypatch) -> None:
+    """TASK-15582: the own-key boundary resolves the user's key for a model the server's key does not offer."""
+    from tldw_Server_API.app.core.Provider_Credentials import provider_credential_runtime as runtime_module
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+        LLMProviderOverride,
+        set_llm_provider_overrides_cache_for_tests,
+    )
+    from tldw_Server_API.tests.helpers.llm_quota import users_own_key
+
+    users_own_key(monkeypatch, "openai")
+    monkeypatch.setattr(runtime_module, "load_server_config_snapshot", lambda: {"openai_api": {"model": "gpt-off-list"}})
+    set_llm_provider_overrides_cache_for_tests(
+        {"openai": LLMProviderOverride(provider="openai", allowed_models=["gpt-allowed"])}
+    )
+
+    handle = await usage_quota_deps.users_own_key_credentials(1, "openai")
+
+    assert getattr(handle, "credential_source", None) == "user"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("second_check_outcome", ["admits", "fails"])
+async def test_refused_router_call_preserves_402_without_rechecking_quota(
+    monkeypatch: pytest.MonkeyPatch,
+    second_check_outcome: str,
+) -> None:
+    """A router call refused with 402 raises 402 directly even if a later quota check would admit or fail."""
+    import json
+
+    from tldw_Server_API.app.core.LLM_Calls.routing.models import RouterRequest, RoutingPolicy
+    from tldw_Server_API.app.core.LLM_Calls.routing.runtime import select_llm_router_choice
+
+    original_exc = LLMQuotaExceededError(
+        category="llm_tokens_month",
+        current=1000,
+        limit=1000,
+        message="Monthly LLM token limit reached",
+        retry_after=120,
+    )
+
+    async def _refused_router_call(_router_model: object, _messages: list[dict[str, str]]) -> object:
+        raise original_exc
+
+    choice, router_debug = await select_llm_router_choice(
+        router_request=RouterRequest(model="auto", surface="chat", latest_user_turn="route me", scope="c1"),
+        policy=RoutingPolicy(
+            request_model="auto",
+            server_default_provider="openai",
+            boundary_mode="server_default_provider",
+            strategy="llm_router",
+        ),
+        candidates=[
+            {"provider": "openai", "model": "gpt-a"},
+            {"provider": "openai", "model": "gpt-b"},
+        ],
+        provider_listing={
+            "default_provider": "openai",
+            "providers": [
+                {
+                    "name": "openai",
+                    "default_model": "router-model",
+                    "is_configured": True,
+                    "models_info": [{"name": "router-model"}],
+                }
+            ],
+        },
+        execute_router_call=_refused_router_call,
+    )
+
+    assert choice is None
+    # The debug payload remains JSON-serializable for fallback/debug paths.
+    json.dumps(router_debug)
+    assert router_debug["error"] == "LLMQuotaExceededError"
+
+    recheck_calls = 0
+
+    async def _subsequent_enforce_llm_quota(*_args: object, **_kwargs: object) -> None:
+        nonlocal recheck_calls
+        recheck_calls += 1
+        if second_check_outcome == "fails":
+            raise RuntimeError("quota store temporarily unavailable")
+        return None
+
+    monkeypatch.setattr(usage_quota_deps, "enforce_llm_quota", _subsequent_enforce_llm_quota)
+
+    with pytest.raises(LLMQuotaExceededError) as exc_info:
+        await usage_quota_deps.enforce_llm_quota_if_the_router_was_refused(
+            7, {"candidate_count": 2, "llm_router": router_debug}
+        )
+
+    assert recheck_calls == 0
+    assert exc_info.value.status_code == 402
+    assert exc_info.value.detail == original_exc.detail
+    assert exc_info.value.headers == {"Retry-After": "120"}

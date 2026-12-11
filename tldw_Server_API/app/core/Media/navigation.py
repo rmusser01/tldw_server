@@ -11,12 +11,21 @@ from typing import Any, Protocol
 
 from loguru import logger
 
+import tldw_Server_API.app.core.Storage as _Storage
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     get_document_version,
+    get_latest_transcript_row,
     get_latest_transcription,
-    get_media_transcripts,
+    get_navigation_source_revision,
     list_chunk_metadata,
     list_document_structure_headings,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+from tldw_Server_API.app.core.DB_Management.media_db.section_paths import (
+    chunk_section_path,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.section_paths import (
+    normalize_section_path as _normalize_section_path,
 )
 from tldw_Server_API.app.core.Media.document_outline import (
     MAX_OUTLINE_FILE_SIZE,
@@ -29,7 +38,6 @@ from tldw_Server_API.app.core.Media.navigation_schemas import (
     MediaNavigationQueryParams,
 )
 from tldw_Server_API.app.core.Media.page_provenance import page_map_for_content, resolve_navigation_span
-from tldw_Server_API.app.core.Storage import get_storage_backend
 from tldw_Server_API.app.core.Storage.storage_interface import StorageError
 
 NAVIGATION_SOURCE_PRIORITY = (
@@ -321,28 +329,6 @@ def _to_float(value: Any) -> float | None:
         return None
 
 
-def _normalize_section_path(path_value: Any) -> list[str]:
-    if path_value is None:
-        return []
-    if isinstance(path_value, str):
-        raw = path_value.strip()
-        if not raw:
-            return []
-        if " > " in raw:
-            parts = [p.strip() for p in raw.split(" > ")]
-        elif ">" in raw:
-            parts = [p.strip() for p in raw.split(">")]
-        elif "/" in raw:
-            parts = [p.strip() for p in raw.split("/")]
-        else:
-            parts = [raw]
-        return [p for p in parts if p]
-    if isinstance(path_value, (list, tuple)):
-        return [str(p).strip() for p in path_value if str(p).strip()]
-    text = str(path_value).strip()
-    return [text] if text else []
-
-
 def _clean_navigation_title(value: Any) -> str:
     text = str(value or "")
     if not text:
@@ -528,7 +514,7 @@ def _preorder_with_path_labels(nodes: list[dict[str, Any]]) -> list[dict[str, An
     return ordered
 
 
-def _materialize_navigation_nodes(raw_nodes: list[dict[str, Any]]) -> list[MediaNavigationNode]:
+def _materialize_navigation_nodes(raw_nodes: list[dict[str, Any] | MediaNavigationNode]) -> list[MediaNavigationNode]:
     nodes: list[MediaNavigationNode] = []
     for raw in raw_nodes:
         try:
@@ -586,17 +572,38 @@ def _serialize_nodes_for_version(nodes: list[MediaNavigationNode]) -> list[dict[
     return serialized
 
 
+def _digest(value: Any) -> str:
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def navigation_source_revision(db: MediaNavigationDb, media_id: int, media: dict[str, Any]) -> str | None:
+    """Identify the source generation shared by reader and background outputs."""
+    try:
+        children = get_navigation_source_revision(db, media_id)
+        if len(children) != 5:
+            return None
+    except (DatabaseError, KeyError, TypeError, ValueError, AttributeError, OSError):
+        logger.debug("Navigation revision unavailable; reading sources directly")
+        return None
+    return _digest([media.get(key) for key in (
+        "uuid", "version", "last_modified", "type", "content_hash", "source_hash", "duration", "latest_transcription_run_id",
+    )] + [children, _navigation_document_revision(media)])
+
+
 def _compute_navigation_version(
     media_id: int,
     media: dict[str, Any],
     source_order_used: list[str],
     nodes: list[MediaNavigationNode],
+    source_revision: str | None = None,
 ) -> str:
     media_version = _to_int(media.get("version")) or 0
     payload = {
         "media_id": media_id,
         "media_version": media_version,
         "last_modified": str(media.get("last_modified") or ""),
+        "source_revision": source_revision,
         "document_revision": _navigation_document_revision(media),
         "source_order_used": source_order_used,
         "nodes": _serialize_nodes_for_version(nodes),
@@ -654,7 +661,7 @@ async def _extract_pdf_outline_nodes(
     if not storage_path or (not is_pdf_mime and not is_pdf_extension):
         return []
 
-    storage = get_storage_backend()
+    storage = _Storage.get_storage_backend()
     try:
         if not await storage.exists(storage_path):
             return []
@@ -671,7 +678,8 @@ async def _extract_pdf_outline_nodes(
         return []
 
     try:
-        entries, _total_pages = _extract_pdf_outline(pdf_file)
+        with pdf_file:
+            entries, _total_pages = _extract_pdf_outline(pdf_file)
     except Exception:  # noqa: BLE001 - preserve optional source fallback on parser/backend failures
         logger.warning("Navigation source pdf_outline extraction failed")
         return []
@@ -964,14 +972,13 @@ def _extract_transcript_segment_nodes(
         return []
 
     try:
-        transcripts = get_media_transcripts(db, media_id)
+        latest = get_latest_transcript_row(db, media_id)
     except Exception:  # noqa: BLE001 - preserve optional source fallback on parser/backend failures
         logger.warning("Navigation source transcript_segment query failed")
         return []
-    if not transcripts:
+    if not latest:
         return []
 
-    latest = transcripts[0] if isinstance(transcripts[0], dict) else dict(transcripts[0])
     _text, segments = _coerce_transcript_payload(latest.get("transcription"))
     if not segments:
         return []
@@ -1039,11 +1046,7 @@ def _extract_chunk_metadata_nodes(
             continue
 
         metadata = _parse_chunk_metadata(row_dict.get("metadata"))
-        path_parts = _sanitize_navigation_path_parts(
-            _normalize_section_path(
-                metadata.get("section_path") or metadata.get("ancestry_titles"),
-            )
-        )
+        path_parts = _sanitize_navigation_path_parts(chunk_section_path(metadata, compact_arrow=True))
         if not path_parts:
             continue
 
@@ -1624,7 +1627,8 @@ async def load_navigation_sections(media_id: int, db: MediaNavigationDb) -> dict
     return {
         "nodes": [node.model_dump() for node in nodes],
         "navigation_version": _compute_navigation_version(
-            media_id=media_id, media=media, source_order_used=sources, nodes=nodes
+            media_id=media_id, media=media, source_order_used=sources, nodes=nodes,
+            source_revision=navigation_source_revision(db, media_id, media),
         ),
         "content": content,
         "page_map": get_media_page_map(media, content, db),

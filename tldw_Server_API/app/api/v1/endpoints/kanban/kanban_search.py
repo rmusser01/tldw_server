@@ -29,6 +29,7 @@ These weights can be customized via environment variables:
 - KANBAN_SEARCH_VECTOR_WEIGHT
 - KANBAN_SEARCH_VECTOR_ONLY_WEIGHT
 """
+import asyncio
 import os
 from typing import Any, Optional
 
@@ -99,6 +100,13 @@ router = APIRouter(tags=["Kanban Search"])
 def _handle_error(e: Exception) -> HTTPException:
     """Convert exceptions to appropriate HTTP responses."""
     return handle_kanban_db_error(e)
+
+
+def _is_embeddings_refusal(exc: BaseException) -> bool:
+    """A refusal is the answer in vector and hybrid modes (owner decision 8); only other failures fall back to FTS."""
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
+
+    return is_embeddings_refusal(exc)
 
 
 def _card_to_search_result(card: dict) -> SearchResultCard:
@@ -282,6 +290,8 @@ def _perform_vector_search(
         return cards, total, "vector"
 
     except Exception as e:
+        if _is_embeddings_refusal(e):
+            raise
         logger.warning("Vector search failed, falling back to FTS")
         cards, total = _perform_fts_search(
             db, query, board_id, label_ids, priority, include_archived, limit, offset
@@ -400,6 +410,8 @@ def _perform_hybrid_search(
         return paginated, total, "hybrid"
 
     except Exception as e:
+        if _is_embeddings_refusal(e):
+            raise
         logger.warning("Hybrid search failed, using FTS only")
         return fts_cards[offset:offset + limit], fts_total, "fts"
 
@@ -447,7 +459,9 @@ async def search_cards_get(
 
         limit, offset = resolve_limit_offset(limit=limit, offset=offset, page=page, per_page=per_page)
 
-        return _execute_search(
+        # Vector and hybrid modes embed through the runtime's blocking bridge: off the event loop.
+        return await asyncio.to_thread(
+            _execute_search,
             db=db,
             query=q,
             board_id=board_id,
@@ -466,6 +480,8 @@ async def search_cards_get(
         ) from e
     except KanbanDBError as e:
         raise map_db_error_to_http(e, default_detail="Failed to search cards") from e
+    except HTTPException:
+        raise  # an embeddings refusal from vector or hybrid mode
     except Exception as e:
         raise _handle_error(e) from e
 @router.post(
@@ -486,7 +502,8 @@ async def search_cards_post(
     Useful for complex queries or when query parameters are too long.
     """
     try:
-        return _execute_search(
+        return await asyncio.to_thread(
+            _execute_search,
             db=db,
             query=request.query,
             board_id=request.board_id,
@@ -499,6 +516,8 @@ async def search_cards_post(
         )
     except KanbanDBError as e:
         raise map_db_error_to_http(e, default_detail="Failed to search cards") from e
+    except HTTPException:
+        raise  # an embeddings refusal from vector or hybrid mode
     except Exception as e:
         raise _handle_error(e) from e
 @router.get(

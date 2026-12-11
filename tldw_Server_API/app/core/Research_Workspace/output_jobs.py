@@ -28,6 +28,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.exceptions import (
     FileArtifactsError,
     FileArtifactsValidationError,
+    LLMPolicyRefusal,
     ResearchWorkspaceOutputJobError,
     file_artifacts_http_status,
 )
@@ -168,7 +169,7 @@ def build_research_workspace_output_source_context(
     ]
     source_by_id = {
         str(source.get("id") or "").strip(): source
-        for source in workspace_db.list_workspace_sources(workspace_id)
+        for source in workspace_db.workspace_store.list_workspace_sources(workspace_id)
     }
     context_char_limit = min(max(int(max_chars), 1), _SOURCE_CONTEXT_TOTAL_CHAR_LIMIT)
     remaining_chars = context_char_limit
@@ -669,8 +670,10 @@ async def _process_infographic_output_payload(
     }
 
 
-def _slides_generation_job_error(exc: SlidesGenerationError) -> ResearchWorkspaceOutputJobError:
+def _slides_generation_job_error(exc: SlidesGenerationError | LLMPolicyRefusal) -> ResearchWorkspaceOutputJobError:
     """Map slide generation failures onto stable output job errors."""
+    if isinstance(exc, LLMPolicyRefusal):  # moderation refused the deck: final, never retried
+        return ResearchWorkspaceOutputJobError("llm_policy_refused", retryable=False)
     if isinstance(exc, SlidesSourceTooLargeError):
         return ResearchWorkspaceOutputJobError("slides_source_too_large", retryable=False)
     if isinstance(exc, (SlidesGenerationInputError, SlidesGenerationOutputError)):
@@ -769,7 +772,7 @@ async def _process_video_overview_output_payload(
                 summary_tokens=None,
                 visual_style_snapshot=visual_style_snapshot,
             )
-        except SlidesGenerationError as exc:
+        except (SlidesGenerationError, LLMPolicyRefusal) as exc:
             raise _slides_generation_job_error(exc) from exc
         title = str(generated.get("title") or title).strip() or title
         slides = _normalize_video_overview_slides(generated.get("slides"))
@@ -1050,7 +1053,7 @@ def submit_research_workspace_output_job(
     _validate_workspace_sources(workspace_db, workspace_id, request.source_ids)
     artifact_id = request.resume_artifact_id or f"{request.artifact_type}-{uuid.uuid4().hex}"
     if request.resume_artifact_id:
-        existing = workspace_db.get_workspace_artifact(workspace_id, artifact_id)
+        existing = workspace_db.workspace_store.get_workspace_artifact(workspace_id, artifact_id)
         if not existing or existing.get("artifact_type") != request.artifact_type:
             raise ResearchWorkspaceOutputJobError("workspace_artifact_not_found", status_code=404, retryable=False)
         producer = existing.get("producer_metadata") or {}
@@ -1060,7 +1063,7 @@ def submit_research_workspace_output_job(
         if old_job and old_job.get("status") in {"queued", "processing"}:
             raise ResearchWorkspaceOutputJobError("output_job_already_running", status_code=409, retryable=False)
     else:
-        workspace_db.add_workspace_artifact(
+        workspace_db.workspace_store.add_workspace_artifact(
         workspace_id,
         _pending_artifact_payload(
             artifact_id=artifact_id,
@@ -1090,7 +1093,7 @@ def submit_research_workspace_output_job(
     except Exception as exc:
         try:
             if not request.resume_artifact_id:
-                workspace_db.delete_workspace_artifact(workspace_id, artifact_id)
+                workspace_db.workspace_store.delete_workspace_artifact(workspace_id, artifact_id)
         except Exception as cleanup_exc:
             logger.warning(
                 "Failed to delete pending Research Workspace output artifact {} for workspace {} "
@@ -1145,7 +1148,7 @@ def get_research_workspace_output_job_status(
     if not artifact_id or artifact_type not in _OUTPUT_ARTIFACT_TYPES:
         raise ResearchWorkspaceOutputJobError("job_payload_invalid", status_code=500)
 
-    artifact_row = workspace_db.get_workspace_artifact(workspace_id, artifact_id)
+    artifact_row = workspace_db.workspace_store.get_workspace_artifact(workspace_id, artifact_id)
     artifact = WorkspaceArtifactResponse.model_validate(artifact_row) if artifact_row else None
     job_error = _job_error(job)
     artifact_error = _artifact_error(artifact)
@@ -1176,7 +1179,7 @@ def cancel_research_workspace_output_job(*, workspace_id: str, job_id: int, job_
     if current and current.get("status") == "cancelled":
         payload = _normalize_job_mapping(job.get("payload"))
         artifact_id = str(payload.get("artifact_id") or "")
-        artifact = workspace_db.get_workspace_artifact(workspace_id, artifact_id)
+        artifact = workspace_db.workspace_store.get_workspace_artifact(workspace_id, artifact_id)
         producer = _normalize_job_mapping((artifact or {}).get("producer_metadata"))
         if artifact and producer.get("job_id") == job_id:
             _update_workspace_output_artifact(workspace_db=workspace_db, workspace_id=workspace_id, artifact_id=artifact_id,
@@ -1191,7 +1194,7 @@ def _validate_workspace_sources(
     source_ids: list[str],
 ) -> None:
     """Verify that all requested source ids belong to the workspace."""
-    existing_ids = {str(source.get("id") or "").strip() for source in workspace_db.list_workspace_sources(workspace_id)}
+    existing_ids = {str(source.get("id") or "").strip() for source in workspace_db.workspace_store.list_workspace_sources(workspace_id)}
     if not existing_ids or any(source_id not in existing_ids for source_id in source_ids):
         raise ResearchWorkspaceOutputJobError("workspace_sources_not_found", status_code=404)
 
@@ -1428,7 +1431,7 @@ def _update_workspace_output_artifact(
     updates: dict[str, Any],
 ) -> dict[str, Any]:
     """Update a workspace output artifact with optimistic version checks."""
-    existing = workspace_db.get_workspace_artifact(workspace_id, artifact_id)
+    existing = workspace_db.workspace_store.get_workspace_artifact(workspace_id, artifact_id)
     if existing is None:
         raise ResearchWorkspaceOutputJobError("workspace_artifact_not_found", status_code=404)
     try:
@@ -1438,7 +1441,7 @@ def _update_workspace_output_artifact(
     if expected_version < 1:
         raise ResearchWorkspaceOutputJobError("workspace_artifact_version_invalid", status_code=409)
     try:
-        return workspace_db.update_workspace_artifact(
+        return workspace_db.workspace_store.update_workspace_artifact(
             workspace_id,
             artifact_id,
             updates,
@@ -1491,7 +1494,7 @@ def _mark_workspace_output_artifact_failed(
     """Persist the failed status and public error code on a workspace artifact."""
     public_code = _safe_public_error_code(error_code)
     section_output = artifact_type in {"summary", "report", "compare_sources"}
-    existing = workspace_db.get_workspace_artifact(workspace_id, artifact_id) if section_output else None
+    existing = workspace_db.workspace_store.get_workspace_artifact(workspace_id, artifact_id) if section_output else None
     producer = dict((existing or {}).get("producer_metadata") or {}) if section_output else {}
     _update_workspace_output_artifact(
         workspace_db=workspace_db,

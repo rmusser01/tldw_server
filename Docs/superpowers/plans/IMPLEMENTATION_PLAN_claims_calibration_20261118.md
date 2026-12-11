@@ -1,6 +1,6 @@
 # Claims verifier calibration and repeatable checks
 
-TASK-15505.6. ADR required: no. [ADR-015](../../ADR/015-evaluations-existing-evaluator-integration.md) and [proposed ADR-096](../../ADR/096-research-citation-bound-claims-verification.md) cover the existing verifier and citation authority. The new commands work with local files and the existing verification API.
+TASK-15505.6. ADR required: no. [ADR-015](../../ADR/015-evaluations-existing-evaluator-integration.md) and [proposed ADR-152](../../ADR/152-research-citation-bound-claims-verification.md) cover the existing verifier and citation authority. The new commands work with local files and the existing verification API.
 
 ## Stage 1: Fixed claims replay (verified)
 
@@ -18,6 +18,14 @@ The packet contains 40 observed Project 2025 findings and 16 authored checks acr
 
 ## Stage 4: Strict support regression pass (local verifier checks complete)
 
-TASK-15505.6. Require explicit actor, condition and scope judgments for positive strict verdicts. Test missing, invalid and inconsistent decisions and pair Job 65 errors with repairs on identical evidence. Replay 40 frozen overview units and 16 held-out units through the verifier. Preserve separate AI and human decisions. Check the reported backend failures and rerun CI. ADR required: no. ADR-015 and proposed ADR-096 still apply because the changes are internal to citation verification and its evaluation fixtures.
+TASK-15505.6. Require explicit actor, condition and scope judgments for positive strict verdicts. Test missing, invalid and inconsistent decisions and pair Job 65 errors with repairs on identical evidence. Replay 40 frozen overview units and 16 held-out units through the verifier. Preserve separate AI and human decisions. Check the reported backend failures and rerun CI. ADR required: no. ADR-015 and proposed ADR-152 still apply because the changes are internal to citation verification and its evaluation fixtures.
 
 [Replay report](../../Reviews/POLITICAL_PDF_CLAIMS_SCOPE_2026_12_11.md). The final candidate flagged four overview and nine pilot concerns, accepted all four repairs and flagged six additional claims. PR CI requires separate resolution of branch conflicts with dev.
+
+## Stage 5: Integrate dev and verify compatibility (in progress)
+
+Resolve the 54 conflicts in the PR branch, preserving the workspace store, request accounting, document navigation, source protection and CI coverage. Regenerate the API contract. Run focused Python and UI tests and check hosted PR gates. ADR required: no. The branch proposal moves to ADR-152 because dev already allocated ADR-096. The existing proposed research verification decision is unchanged.
+
+## Stage 6: Evaluate excessive rejections (pending)
+
+Review the six disagreements, test ordinary summary compression separately from actor, scope and trigger changes, and compare the frozen positive and negative controls before retaining a change. Keep the pilot out of prompt tuning. Report both improvements and regressions.

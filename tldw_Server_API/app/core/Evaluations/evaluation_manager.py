@@ -14,12 +14,15 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import sqlite3
 import uuid
 from collections.abc import Callable
+from configparser import ConfigParser
 from datetime import datetime, timezone
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from pathlib import Path
+from threading import Lock
 from typing import Any, Optional, Union
 
 import numpy as np
@@ -32,6 +35,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
 )
 from tldw_Server_API.app.core.DB_Management.migrations import migrate_evaluations_database
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
+from tldw_Server_API.app.core.Evaluations.benchmark_utils import BenchmarkInput
 from tldw_Server_API.app.core.Evaluations.identity import canonical_evaluations_user_scope
 from tldw_Server_API.app.core.Evaluations.scoring import normalize_judge_score
 from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
@@ -45,8 +49,15 @@ _SQLITE_BUSY_TIMEOUT_MS = 10_000
 class EvaluationManager:
     """Manages evaluation operations and persistence."""
 
-    def __init__(self, db_path: Optional[Union[str, Path]] = None, *, user_id: Optional[int | str] = None) -> None:
-        self.config = load_comprehensive_config()
+    def __init__(
+        self,
+        db_path: Optional[Union[str, Path]] = None,
+        *,
+        user_id: Optional[int | str] = None,
+        defer_storage: bool = False,
+    ) -> None:
+        """Create a manager, optionally postponing storage until its first database operation."""
+        self._explicit_db_path = db_path
         if user_id is None:
             self._user_id = canonical_evaluations_user_scope(
                 user_id,
@@ -56,12 +67,24 @@ class EvaluationManager:
             raise ValueError("Evaluations user scope is required")
         else:
             self._user_id = canonical_evaluations_user_scope(user_id)
-        self.db_path = self._get_db_path(explicit_path=db_path)
-        self._init_database()
+        self._deferred_init = Lock() if defer_storage else None
+        if not defer_storage:
+            self.config = load_comprehensive_config()
+            self._init_database()
         # Session identifier to isolate list operations within the lifetime of this manager
         self._session_id = uuid.uuid4().hex
         # Track evaluations created since last listing (for property tests)
         self._recent_created_ids: list[str] = []
+
+    @cached_property
+    def config(self) -> ConfigParser:
+        """Load storage configuration on first access for a deferred manager."""
+        return load_comprehensive_config()
+
+    @cached_property
+    def db_path(self) -> Path:
+        """Resolve the database path within this manager's user scope."""
+        return self._get_db_path(explicit_path=self._explicit_db_path)
 
     def _connect(self, *, row_factory: bool = False) -> sqlite3.Connection:
         """Open a policy-configured connection to the evaluations database.
@@ -70,6 +93,14 @@ class EvaluationManager:
         timeout). Without a busy timeout SQLite fails a contended statement
         immediately with "database is locked" rather than waiting.
         """
+        init_lock = self._deferred_init
+        if init_lock is not None:
+            # _run_db opens this connection in a worker. Concurrent first uses
+            # share initialization, and a failed migration remains retryable.
+            with init_lock:
+                if self._deferred_init is not None:
+                    self._init_database()
+                    self._deferred_init = None
         conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         configure_sqlite_connection(conn, busy_timeout_ms=_SQLITE_BUSY_TIMEOUT_MS)
         if row_factory:
@@ -172,14 +203,15 @@ class EvaluationManager:
 
     def _init_database(self):
         """Initialize evaluation database using migration system"""
+        db_path = self.db_path
         try:
             # Apply all pending migrations
-            migrate_evaluations_database(self.db_path)
+            migrate_evaluations_database(db_path)
             logger.info("Database migrations applied successfully")
         except Exception as e:
             # In production, database migration failures should be fatal
             # This ensures consistency and prevents silent data corruption
-            error_msg = f"CRITICAL: Failed to apply database migrations to {self.db_path}: {e}"
+            error_msg = f"CRITICAL: Failed to apply database migrations to {db_path}: {e}"
             logger.critical(error_msg)
 
             # Production (runtime_environment) or an ENVIRONMENT=staging tier
@@ -554,6 +586,8 @@ class EvaluationManager:
         api_name: str = "openai",
         api_key: Optional[str] = None,
         provider_credentials: Any = None,
+        *,
+        model: Optional[str] = None,
     ) -> dict[str, Any]:
         """Evaluate using custom metric definition.
 
@@ -563,12 +597,14 @@ class EvaluationManager:
         or the reply held none): the callers count it unscored, in no average (TASK-15485).
         """
         runtime_input_data = dict(input_data)
-        if self._contains_model_response_placeholder(runtime_input_data):
+        response_keys = self._model_response_keys(runtime_input_data)
+        if response_keys:
             model_call = self._generate_model_response(
                 input_data=runtime_input_data,
                 api_name=api_name,
                 api_key=api_key,
                 provider_credentials=provider_credentials,
+                model=model,
             )
             try:
                 model_response = await model_call
@@ -577,7 +613,7 @@ class EvaluationManager:
             except Exception as e:  # a model call that raised (provider error, timeout, rate limit) is unscored too
                 model_response = f"Error: {e}"
             if isinstance(model_response, str) and model_response.startswith("Error:"):
-                logger.error(f"Model response generation failed for metric '{metric_name}': {model_response}")
+                logger.error("Custom metric model returned an error")
                 # score None is "no score": the callers count the item unscored, in no average (owner, 2026-11-10)
                 return {
                     "metric_name": metric_name,
@@ -585,15 +621,14 @@ class EvaluationManager:
                     "explanation": model_response,
                     "raw_output": None,
                 }
-            runtime_input_data = {
-                key: (model_response if value == "{model_response}" else value)
-                for key, value in runtime_input_data.items()
-            }
+            runtime_input_data.update(dict.fromkeys(response_keys, model_response))
 
-        # Format the evaluation prompt with input data
+        # Match literal field names only in the original template. Replacement text stays opaque.
+        fields = {f"{{{key}}}": value for key, value in runtime_input_data.items()}
         formatted_prompt = evaluation_prompt
-        for key, value in runtime_input_data.items():
-            formatted_prompt = formatted_prompt.replace(f"{{{key}}}", str(value))
+        if fields:
+            pattern = "|".join(map(re.escape, sorted(fields, key=len, reverse=True)))
+            formatted_prompt = re.sub(pattern, lambda match: str(fields[match[0]]), evaluation_prompt)
 
         # Add scoring criteria to prompt
         criteria_text = "\n".join([f"- {k}: {v}" for k, v in scoring_criteria.items()])
@@ -611,44 +646,51 @@ class EvaluationManager:
                 system_message="You are an expert evaluator. Provide scores and detailed explanations.",
                 input_is_literal_text=True,
                 provider_credentials=provider_credentials,
+                model_override=model,
+                llm_surface="internal.eval_judge",  # exempt: moderating the judge would change the scores
             )
 
             # A failed judge call (provider error, timeout, rate limit, truncated or empty reply)
             # is unscored with the error, as for the model's own answer above; not a silent 0.5.
             if isinstance(response, str) and response.startswith("Error:"):
-                logger.error(f"Judge call failed for metric '{metric_name}': {response}")
+                logger.error("Custom metric judge returned an error")
                 return {"metric_name": metric_name, "score": None, "explanation": response, "raw_output": None}
 
             # Parse response with strict validation
             import json as json_module
-            import re
 
-            # Try to parse as JSON first (most reliable)
+            # A JSON object is the most reliable; anything else (prose, a bare number) is read by the patterns below
             score = None
             explanation = response
 
             try:
-                # Attempt to parse JSON response
                 parsed = json_module.loads(response)
-                if isinstance(parsed, dict):
-                    if 'score' in parsed:
-                        raw_score = parsed['score']
-                        # The prompt asks for 1-10, so 1 is the worst rating (-> 0.0). A value
-                        # in [0, 1) is a judge that already normalized; it passes through
-                        # rather than being rescaled (0.8 must not become 0.08).
-                        if isinstance(raw_score, (int, float)) and 0 <= raw_score <= 10:
-                            score = normalize_judge_score(raw_score, scale_min=1.0, scale_max=10.0)
-                    if 'explanation' in parsed:
-                        explanation = str(parsed['explanation'])
             except (json_module.JSONDecodeError, ValueError):
+                parsed = None
+            if isinstance(parsed, dict):
+                raw_score = parsed.get('score')
+                if isinstance(raw_score, str):  # {"score": "8"}: a numeric string is a score a human would read; "1_0" is not
+                    raw_score = float(raw_score) if re.fullmatch(r'\d+(?:\.\d+)?', raw_score.strip()) else None
+                # The prompt asks for 1-10, so 1 is the worst rating (-> 0.0). A value
+                # in [0, 1) is a judge that already normalized; it passes through
+                # rather than being rescaled (0.8 must not become 0.08).
+                if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool) and 0 <= raw_score <= 10:
+                    score = normalize_judge_score(raw_score, scale_min=1.0, scale_max=10.0)
+                if 'explanation' in parsed:
+                    explanation = str(parsed['explanation'])
+            else:
                 # Fallback to regex parsing with strict validation
-                # Only accept scores that are clearly delimited (e.g., "Score: 8")
+                # Only accept scores that are clearly delimited (e.g., "Score: 8"); a number in exponent
+                # form ("1e308", "15e3", "3.0e2") is not a 1-10 score, so no part of it is read as one: the
+                # digits are an atomic group, so the lookahead cannot be dodged by giving back a digit
+                number = r'((?>\d+(?:\.\d+)?))(?![eE][-+]?\d)'
                 score_patterns = [
                     # the labelled "SCORE: 8" (also "**SCORE:** 8") wins over prose such as "Score 10 for a correct answer"
-                    r'score[*_\s]*:[*_\s]*(\d+(?:\.\d+)?)\s*(?:/\s*10)?',
-                    r'[Ss]core[:\s]+(\d+(?:\.\d+)?)\s*(?:/\s*10)?',  # Score: 8 or Score: 8/10
-                    r'(\d+(?:\.\d+)?)\s*(?:/\s*10)\s+points?',  # 8/10 points
-                    r'^(\d+(?:\.\d+)?)\s*$'  # Just a number on its own line
+                    rf'(?:score|rating)[*_\s]*:[*_\s]*{number}\s*(?:/\s*10)?',
+                    # a separator is required: a restated rubric ("Score 10 for a correct answer") is not the score
+                    rf'score\s*(?:=|is)\s*{number}\s*(?:/\s*10)?',
+                    rf'{number}\s*(?:/\s*10)\s+points?',  # 8/10 points
+                    rf'^{number}\s*$'  # Just a number on its own line
                 ]
 
                 for pattern in score_patterns:
@@ -664,8 +706,11 @@ class EvaluationManager:
                             continue
 
                 # SimpleQA's grader answers with a grade (simpleqa_eval.parse_grading_response); it decides.
-                # Only a prompt that asks for a GRADE reads one ("Grade: ..." elsewhere is prose).
-                grade = re.search(r'GRADE[*_\s]*:[*_\s\[]*(correct|incorrect|not_attempted)\b', response, re.IGNORECASE)
+                # Only a prompt that asks for a GRADE reads one ("Grade: ..." elsewhere is prose), and a restated
+                # format line "GRADE: [correct/incorrect/not_attempted]" is not a grade (no "/" may follow the word).
+                grade = re.search(
+                    r'GRADE[*_\s]*:[*_\s\[]*(correct|incorrect|not[_ ]attempted)\b(?!/)', response, re.IGNORECASE
+                )
                 if grade and "GRADE:" in evaluation_prompt:
                     score = 1.0 if grade.group(1).lower() == "correct" else 0.0
 
@@ -678,7 +723,7 @@ class EvaluationManager:
 
             # No valid score found: the item is unscored (None), not a 0.5 placeholder
             if score is None:
-                logger.warning(f"Could not parse valid score from response: {response[:100]}...")
+                logger.warning("Custom metric judge returned an unscored response")
 
             return {
                 "metric_name": metric_name,
@@ -690,7 +735,7 @@ class EvaluationManager:
         except LLMQuotaExceededError:
             raise  # the user's limit is not a 0.0 score
         except Exception as e:
-            logger.error(f"Custom metric evaluation failed: {e}")
+            logger.error("Custom metric evaluation failed ({})", type(e).__name__)
             return {
                 "metric_name": metric_name,
                 "score": None,
@@ -699,16 +744,15 @@ class EvaluationManager:
             }
 
     @staticmethod
-    def _contains_model_response_placeholder(input_data: dict[str, Any]) -> bool:
-        return any(value == "{model_response}" for value in input_data.values())
+    def _model_response_keys(input_data: dict[str, Any]) -> set[str]:
+        """Built-in benchmarks mark the generated field; custom metrics may use the original string."""
+        designated = {key for key, value in input_data.items() if value is BenchmarkInput.MODEL_RESPONSE}
+        return designated or {key for key, value in input_data.items() if value == "{model_response}"}
 
     @staticmethod
     def _build_model_response_prompt(input_data: dict[str, Any]) -> str:
-        visible = {
-            key: value
-            for key, value in input_data.items()
-            if value != "{model_response}"
-        }
+        response_keys = EvaluationManager._model_response_keys(input_data)
+        visible = {key: value for key, value in input_data.items() if key not in response_keys}
 
         question = visible.get("question")
         if question:
@@ -770,6 +814,7 @@ class EvaluationManager:
         api_name: str,
         api_key: Optional[str],
         provider_credentials: Any = None,
+        model: Optional[str] = None,
     ) -> str:
         prompt = self._build_model_response_prompt(input_data)
         response = await asyncio.to_thread(
@@ -783,6 +828,8 @@ class EvaluationManager:
                 "You are a helpful assistant. Respond directly to the task."
             ),
             provider_credentials=provider_credentials,
+            model_override=model,
+            llm_surface="evaluations",  # the evaluated model's answer; a refusal is an unscored item, never a score
         )
         if isinstance(response, str):
             return response.strip()

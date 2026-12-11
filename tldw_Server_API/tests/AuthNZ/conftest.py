@@ -536,11 +536,13 @@ async def reset_singletons(request):
         # In TEST_MODE, stub audit service to avoid background task group errors
         try:
             from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import get_audit_service_for_user
+            from fastapi import Depends
             from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import (
                 get_personalization_db_for_user,
                 get_usage_event_logger,
                 UsageEventLogger,
             )
+            from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
 
             async def _override_audit_dep(current_user=None):
                 return _StubAuditService()
@@ -548,11 +550,10 @@ async def reset_singletons(request):
             def _override_personalization_db(current_user=None):
                 return None
 
-            def _override_usage_logger(request=None, user=None, db=None):
-                return UsageEventLogger(
-                    user_id=str(getattr(user, "id", "test")),
-                    db=_StubPersonalizationDB(),
-                )
+            # FastAPI reads a bare `user=None` parameter as a query string, which logged
+            # every event (and companion opt-in checks) under user "test".
+            def _override_usage_logger(user=Depends(get_request_user)):
+                return UsageEventLogger(user_id=str(user.id), db=_StubPersonalizationDB())
 
             if not request.node.get_closest_marker("real_audit"):
                 _app.dependency_overrides[get_audit_service_for_user] = _override_audit_dep
@@ -631,11 +632,14 @@ async def reset_singletons(request):
         except Exception:
             _ = None
 
-        # Restore original CSRF setting
-        if original_csrf_setting is not None:
-            settings['CSRF_ENABLED'] = original_csrf_setting
-        else:
-            settings.pop('CSRF_ENABLED', None)
+        # Restore original CSRF setting. If the settings cache was cleared since setup (the root conftest's
+        # per-test clear_config_cache), the override is already gone, and touching `settings` would reload
+        # config through a config-loader stub the test's monkeypatch still holds (TASK-13400).
+        if object.__getattribute__(settings, "_data") is not None:
+            if original_csrf_setting is not None:
+                settings['CSRF_ENABLED'] = original_csrf_setting
+            else:
+                settings.pop('CSRF_ENABLED', None)
 
 
 @pytest_asyncio.fixture
@@ -661,19 +665,12 @@ async def real_audit_service(tmp_path):
             _ = None
 
 
-@pytest_asyncio.fixture
-async def isolated_test_environment(monkeypatch, tmp_path):
-    """Create isolated DB and app instance for each test - TRUE ONE DB PER TEST."""
-    import uuid as uuid_lib
-
-    # Disable CSRF protection for tests
-    settings['CSRF_ENABLED'] = False
-
-    # 1. Generate unique DB name for this test
-    db_name = f"tldw_test_{uuid_lib.uuid4().hex[:8]}"
+@contextlib.asynccontextmanager
+async def _isolated_auth_test_database() -> AsyncGenerator[str, None]:
+    """Own the database from creation through schema setup and app teardown."""
+    db_name = f"tldw_test_{uuid.uuid4().hex[:8]}"
     logger.info(f"Creating isolated test database: {db_name}")
 
-    # 2. Create the unique database (skip gracefully if Postgres is unavailable and not required)
     require_pg = os.getenv("TLDW_TEST_POSTGRES_REQUIRED", "").lower() in ("1", "true", "yes")
     # Ensure Postgres is reachable, optionally starting a local dockerized instance
     ok = await _ensure_postgres_available(TEST_DB_HOST, TEST_DB_PORT, TEST_DB_USER, TEST_DB_PASSWORD, require_pg=require_pg, default_db="postgres")
@@ -690,25 +687,36 @@ async def isolated_test_environment(monkeypatch, tmp_path):
         database="postgres"
     )
 
+    created = False
     try:
-        # Drop if exists (cleanup from failed tests)
-        await conn.execute(
-            """
-            SELECT pg_terminate_backend(pid)
-            FROM pg_stat_activity
-            WHERE datname = $1 AND pid <> pg_backend_pid()
-            """,
-            db_name,
-        )
-        await conn.execute(f"DROP DATABASE IF EXISTS {db_name}")
-
-        # Create new database
-        await conn.execute(f"CREATE DATABASE {db_name}")
+        try:
+            await conn.execute(f"CREATE DATABASE {db_name}")
+            created = True
+        finally:
+            await conn.close()
         logger.info(f"Created test database: {db_name}")
+        yield db_name
     finally:
-        await conn.close()
+        if created:
+            cleanup_conn = await asyncpg.connect(
+                host=TEST_DB_HOST,
+                port=TEST_DB_PORT,
+                user=TEST_DB_USER,
+                password=TEST_DB_PASSWORD,
+                database="postgres",
+            )
+            try:
+                # Terminate sessions and drop only this disposable database in one operation.
+                await cleanup_conn.execute(
+                    f"DROP DATABASE IF EXISTS {db_name} WITH (FORCE)"
+                )
+                logger.info(f"Dropped test database: {db_name}")
+            finally:
+                await cleanup_conn.close()
 
-    # 3. Create schema in the new database
+
+async def _create_isolated_auth_test_schema(db_name: str) -> None:
+    """Build the integration-test schema in the fixture-owned database."""
     test_conn = await asyncpg.connect(
         host=TEST_DB_HOST,
         port=TEST_DB_PORT,
@@ -746,7 +754,11 @@ async def isolated_test_environment(monkeypatch, tmp_path):
                 totp_secret TEXT,
                 backup_codes TEXT,
                 created_by INTEGER REFERENCES users(id),
-                password_changed_at TIMESTAMP
+                password_changed_at TIMESTAMP,
+                previous_email VARCHAR(255),
+                email_changed_at TIMESTAMPTZ,
+                security_locked_at TIMESTAMPTZ,
+                credentials_valid_after TIMESTAMPTZ
             )
         """)
 
@@ -872,6 +884,7 @@ async def isolated_test_environment(monkeypatch, tmp_path):
                 revoked_at TIMESTAMP,
                 revoked_by INTEGER,
                 revoke_reason TEXT,
+                suspended_at TIMESTAMPTZ,
                 is_virtual BOOLEAN DEFAULT FALSE,
                 parent_key_id INTEGER REFERENCES api_keys(id),
                 org_id INTEGER,
@@ -1331,7 +1344,12 @@ async def isolated_test_environment(monkeypatch, tmp_path):
     finally:
         await test_conn.close()
 
-    # 4. Set environment variables for this test
+
+@contextlib.asynccontextmanager
+async def _isolated_auth_test_client(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, db_name: str,
+) -> AsyncGenerator[TestClient, None]:
+    """Start the app with its own AuthNZ pool bound to the disposable database."""
     db_url = _pg_test_dsn(db_name)
     monkeypatch.setenv("TEST_DATABASE_URL", db_url)
     monkeypatch.setenv("AUTH_MODE", "multi_user")
@@ -1345,7 +1363,7 @@ async def isolated_test_environment(monkeypatch, tmp_path):
     monkeypatch.setenv("DEFER_HEAVY_STARTUP", "true")
     monkeypatch.setenv("TEST_MODE", "true")
 
-    # 5. Reset ALL singletons to force fresh initialization with new DB
+    # Reset singletons to force fresh initialization with the new database.
     from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
     from tldw_Server_API.tests._plugins.app_services_fixtures import discard_app_services
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
@@ -1381,65 +1399,51 @@ async def isolated_test_environment(monkeypatch, tmp_path):
     finally:
         await reset_db_pool()
 
-    # 5.1 Skip forcing a DatabasePool into the app to avoid cross-event-loop issues.
-    #     Let the FastAPI app create its own pool within its own loop when handling requests.
-    # 5.2 We already created the minimal schema required for registration/login above.
-    #     Avoid calling module bootstrap that could prime a global pool on the fixture loop.
-
-    # 7. Create TestClient (DB exists, singletons reset, env vars set)
-    from tldw_Server_API.app.main import app as _app
-    # Diagnostics: verify settings and DB URL are pointing to our per-test DB
     try:
-        from tldw_Server_API.app.core.AuthNZ.settings import get_settings as _get_settings
-        _s = _get_settings()
-        logger.info(f"AuthNZ test fixture DB URL: {_s.DATABASE_URL}")
-        logger.info(f"AuthNZ mode: {_s.AUTH_MODE} | CSRF_ENABLED={settings.get('CSRF_ENABLED')}")
-    except Exception as _diag_e:
-        logger.warning(f"AuthNZ test fixture diagnostics failed: {_diag_e}")
-    with TestClient(_app) as client:
-        yield client, db_name
+        from tldw_Server_API.app.main import app
 
-    # 8. Cleanup: reset singletons again
-    await discard_app_services()
-    await reset_token_blacklist()
-    await reset_authnz_scheduler()
-    await reset_rate_limiter()
-    await reset_lockout_tracker()
-    reset_settings()
-    try:
-        from tldw_Server_API.app.services.storage_cleanup_service import (
-            reset_cleanup_service as _reset_cleanup_service,
-        )
-        from tldw_Server_API.app.services.storage_quota_service import (
-            reset_storage_service as _reset_storage_service,
-        )
-
-        await _reset_cleanup_service()
-        await _reset_storage_service()
-    except Exception:
-        _ = None
-    await reset_registration_service()
-    await shutdown_audit_service()
-    await reset_users_db()
-
-    # 9. Drop the unique database
-    cleanup_conn = await asyncpg.connect(
-        host=TEST_DB_HOST,
-        port=TEST_DB_PORT,
-        user=TEST_DB_USER,
-        password=TEST_DB_PASSWORD,
-        database="postgres"
-    )
-
-    try:
-        # Terminate sessions and drop only this disposable database in one operation.
-        await cleanup_conn.execute(f"DROP DATABASE IF EXISTS {db_name} WITH (FORCE)")
-        logger.info(f"Dropped test database: {db_name}")
+        with TestClient(app) as client:
+            yield client
     finally:
-        await cleanup_conn.close()
+        # Reset singletons before releasing the fixture-owned database.
+        await discard_app_services()
+        await reset_token_blacklist()
+        await reset_authnz_scheduler()
+        await reset_rate_limiter()
+        await reset_lockout_tracker()
+        reset_settings()
+        try:
+            from tldw_Server_API.app.services.storage_cleanup_service import (
+                reset_cleanup_service as _reset_cleanup_service,
+            )
+            from tldw_Server_API.app.services.storage_quota_service import (
+                reset_storage_service as _reset_storage_service,
+            )
 
-    # Re-enable CSRF protection after test
-    settings.pop('CSRF_ENABLED', None)
+            await _reset_cleanup_service()
+            await _reset_storage_service()
+        except Exception:
+            _ = None
+        await reset_registration_service()
+        await shutdown_audit_service()
+        await reset_users_db()
+
+
+@pytest_asyncio.fixture
+async def isolated_test_environment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> AsyncGenerator[tuple[TestClient, str], None]:
+    """Create and clean up an isolated PostgreSQL database and app for each test."""
+    settings['CSRF_ENABLED'] = False
+    try:
+        async with _isolated_auth_test_database() as db_name:
+            await _create_isolated_auth_test_schema(db_name)
+            async with _isolated_auth_test_client(monkeypatch, tmp_path, db_name) as client:
+                yield client, db_name
+    finally:
+        # A cleared settings cache has no override to drop (see reset_singletons).
+        if object.__getattribute__(settings, "_data") is not None:
+            settings.pop('CSRF_ENABLED', None)
 
 
 @pytest_asyncio.fixture
@@ -1536,7 +1540,11 @@ async def setup_test_database(monkeypatch):
                 totp_secret TEXT,
                 backup_codes TEXT,
                 created_by INTEGER REFERENCES users(id),
-                password_changed_at TIMESTAMP
+                password_changed_at TIMESTAMP,
+                previous_email VARCHAR(255),
+                email_changed_at TIMESTAMPTZ,
+                security_locked_at TIMESTAMPTZ,
+                credentials_valid_after TIMESTAMPTZ
             )
         """)
 
@@ -1607,6 +1615,7 @@ async def setup_test_database(monkeypatch):
                 revoked_at TIMESTAMP,
                 revoked_by INTEGER,
                 revoke_reason TEXT,
+                suspended_at TIMESTAMPTZ,
                 is_virtual BOOLEAN DEFAULT FALSE,
                 parent_key_id INTEGER REFERENCES api_keys(id),
                 org_id INTEGER,

@@ -25,6 +25,21 @@ import { filterCopilotPrompts } from "../copilot-prompts-utils"
 import type { PromptRowVM } from "../prompt-workspace-types"
 import type { RecipeTarget } from "@/components/Common/PromptAssist/recipes/types"
 import { hasUnresolvedTemplateTokens } from "@/utils/template-guards"
+import { extractTemplateVariables } from "../prompt-template-variable-utils"
+import { recordPromptUseServer } from "@/services/prompts-api"
+
+const substituteTemplateValues = (
+  text: string | undefined,
+  values?: Record<string, string>
+): string | undefined => {
+  if (typeof text !== "string" || !values) return text
+  return text.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (match, name) => {
+    const replacement = values[name]
+    return typeof replacement === "string" && replacement.length > 0
+      ? replacement
+      : match
+  })
+}
 
 type LocalQuickTestPrompt = {
   id: string
@@ -94,7 +109,11 @@ export function usePromptInteractions(deps: UsePromptInteractionsDeps) {
     id: string
     systemText?: string
     userText?: string
+    serverLibraryId?: number | null
   } | null>(null)
+  const [insertVariableValues, setInsertVariableValues] = useState<
+    Record<string, string>
+  >({})
 
   // Local quick test state
   const [localQuickTestPrompt, setLocalQuickTestPrompt] =
@@ -120,11 +139,10 @@ export function usePromptInteractions(deps: UsePromptInteractionsDeps) {
   )
   const previousInitialSegmentRef = useRef(initialSegment)
 
-  // Copilot queries
+  // Copilot prompts are stored in browser local safeStorage and work offline too.
   const { data: copilotData, status: copilotStatus } = useQuery({
     queryKey: ["fetchCopilotPrompts"],
-    queryFn: getAllCopilotPrompts,
-    enabled: isOnline
+    queryFn: getAllCopilotPrompts
   })
 
   const { data: hasStudio } = useQuery({
@@ -260,7 +278,12 @@ export function usePromptInteractions(deps: UsePromptInteractionsDeps) {
     return () => { applicationLifetime.current = false }
   }, [])
 
-  const applyOwnedPrompt = React.useCallback(async (promptId: string, apply: () => void, selectedTexts: (string | undefined)[] = []) => {
+  const applyOwnedPrompt = React.useCallback(async (
+    promptId: string,
+    apply: () => void,
+    selectedTexts: (string | undefined)[] = [],
+    serverLibraryId?: number | null
+  ) => {
     if (!applicationLifetime.current) return
     let scope: Awaited<ReturnType<typeof capturePromptOwnerScope>> | undefined
     try {
@@ -273,12 +296,15 @@ export function usePromptInteractions(deps: UsePromptInteractionsDeps) {
             defaultValue: "Fill template variables before using this prompt"
           }),
           description: t("managePrompts.template.unresolvedDescription", {
-            defaultValue: "Replace all template placeholders in the saved prompt before applying it to Chat. Preview values do not change the saved text."
+            defaultValue: "Fill in all {{variable}} values below before applying this prompt to Chat."
           })
         })
         return
       }
       await editorMarkPromptAsUsed(promptId)
+      if (isOnline && typeof serverLibraryId === "number" && serverLibraryId > 0) {
+        void recordPromptUseServer(serverLibraryId)
+      }
       scope.assertCurrent()
       if (applicationLifetime.current) apply()
     } catch (error) {
@@ -286,30 +312,59 @@ export function usePromptInteractions(deps: UsePromptInteractionsDeps) {
     } finally {
       scope?.release()
     }
-  }, [deps.expectedOwnerId, editorMarkPromptAsUsed, t])
+  }, [deps.expectedOwnerId, editorMarkPromptAsUsed, isOnline, t])
 
   // Apply only while the captured account and editor are still current.
-  const handleInsertChoice = React.useCallback(async (choice: "system" | "quick" | "both") => {
+  const handleInsertChoice = React.useCallback(async (
+    choice: "system" | "quick" | "both",
+    explicitValues?: Record<string, string>
+  ) => {
     if (!insertPrompt) return
-    await applyOwnedPrompt(insertPrompt.id, () => {
-      if (choice === "system" || choice === "both") {
-        setSystemPrompt(undefined)
-        setSelectedSystemPrompt(insertPrompt.id)
-        setSelectedQuickPrompt(choice === "both" ? insertPrompt.userText : undefined)
-      } else {
-        const quickContent = insertPrompt.userText ?? insertPrompt.systemText
-        if (!quickContent) return
-        setSelectedQuickPrompt(quickContent)
-        setSelectedSystemPrompt(undefined)
-      }
-      setInsertPrompt(null)
-      navigate("/chat")
-    }, choice === "system"
-      ? [insertPrompt.systemText]
-      : choice === "quick"
-        ? [insertPrompt.userText ?? insertPrompt.systemText]
-        : [insertPrompt.systemText, insertPrompt.userText])
-  }, [applyOwnedPrompt, insertPrompt, navigate, setSelectedQuickPrompt, setSelectedSystemPrompt, setSystemPrompt])
+    const values = explicitValues ?? insertVariableValues
+    const resolvedSystem = substituteTemplateValues(insertPrompt.systemText, values)
+    const resolvedUser = substituteTemplateValues(insertPrompt.userText, values)
+    const systemWasSubstituted =
+      typeof insertPrompt.systemText === "string" &&
+      resolvedSystem !== insertPrompt.systemText
+
+    await applyOwnedPrompt(
+      insertPrompt.id,
+      () => {
+        if (choice === "system" || choice === "both") {
+          if (systemWasSubstituted && resolvedSystem) {
+            setSelectedSystemPrompt(undefined)
+            setSystemPrompt(resolvedSystem)
+          } else {
+            setSystemPrompt(undefined)
+            setSelectedSystemPrompt(insertPrompt.id)
+          }
+          setSelectedQuickPrompt(choice === "both" ? resolvedUser : undefined)
+        } else {
+          const quickContent = resolvedUser ?? resolvedSystem
+          if (!quickContent) return
+          setSelectedQuickPrompt(quickContent)
+          setSelectedSystemPrompt(undefined)
+        }
+        setInsertPrompt(null)
+        setInsertVariableValues({})
+        navigate("/chat")
+      },
+      choice === "system"
+        ? [resolvedSystem]
+        : choice === "quick"
+          ? [resolvedUser ?? resolvedSystem]
+          : [resolvedSystem, resolvedUser],
+      insertPrompt.serverLibraryId
+    )
+  }, [
+    applyOwnedPrompt,
+    insertPrompt,
+    insertVariableValues,
+    navigate,
+    setSelectedQuickPrompt,
+    setSelectedSystemPrompt,
+    setSystemPrompt
+  ])
 
   const handleUsePromptInChat = React.useCallback(
     async (record: any) => {
@@ -317,17 +372,36 @@ export function usePromptInteractions(deps: UsePromptInteractionsDeps) {
       const { systemText, userText } = getPromptTexts(record)
       const hasSystem = typeof systemText === "string" && systemText.trim().length > 0
       const hasUser = typeof userText === "string" && userText.trim().length > 0
-      if (hasSystem) {
-        setInsertPrompt({ id: record.id, systemText, userText: hasUser ? userText : undefined })
+      const serverLibraryId =
+        typeof record?.serverLibraryId === "number" ? record.serverLibraryId : null
+      const vars = Array.from(
+        new Set([
+          ...extractTemplateVariables(systemText || ""),
+          ...extractTemplateVariables(userText || record?.content || "")
+        ])
+      )
+      if (hasSystem || vars.length > 0) {
+        setInsertVariableValues({})
+        setInsertPrompt({
+          id: record.id,
+          systemText: hasSystem ? systemText : undefined,
+          userText: hasUser ? userText : (!hasSystem ? record?.content : undefined),
+          serverLibraryId
+        })
         return
       }
       const quickContent = userText ?? record?.content
       if (quickContent) {
-        await applyOwnedPrompt(record.id, () => {
-          setSelectedQuickPrompt(quickContent)
-          setSelectedSystemPrompt(undefined)
-          navigate("/chat")
-        }, [quickContent])
+        await applyOwnedPrompt(
+          record.id,
+          () => {
+            setSelectedQuickPrompt(quickContent)
+            setSelectedSystemPrompt(undefined)
+            navigate("/chat")
+          },
+          [quickContent],
+          serverLibraryId
+        )
       }
     },
     [getPromptTexts, applyOwnedPrompt, navigate, setSelectedQuickPrompt, setSelectedSystemPrompt]
@@ -751,6 +825,8 @@ export function usePromptInteractions(deps: UsePromptInteractionsDeps) {
     // Insert
     insertPrompt,
     setInsertPrompt,
+    insertVariableValues,
+    setInsertVariableValues,
     handleInsertChoice,
     handleUsePromptInChat,
     handleApplyRecipe,

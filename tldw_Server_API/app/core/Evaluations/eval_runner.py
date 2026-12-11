@@ -10,15 +10,21 @@ Handles:
 """
 
 import asyncio
+import base64
+import inspect
 import os
+import re
 import statistics
 import time
 from collections.abc import Mapping
 from contextlib import suppress
 from copy import deepcopy
 from datetime import datetime
+from http import HTTPStatus
 from typing import Any, Callable, Optional
+from uuid import uuid4
 
+from fastapi import HTTPException
 from loguru import logger
 
 try:
@@ -31,42 +37,46 @@ try:
 except ImportError:
     aiohttp = None
 
-from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
+from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError, ChatConfigurationError
 from tldw_Server_API.app.core.Chat.chat_helpers import extract_response_content
 from tldw_Server_API.app.core.Chunking import chunk_for_embedding
 from tldw_Server_API.app.core.Chunking.utils.proposition_eval import evaluate_propositions as eval_propositions
 from tldw_Server_API.app.core.DB_Management.DB_Manager import (
     create_evaluations_database as _create_evals_db,
 )
+from tldw_Server_API.app.core.Evaluations.ephemeral_cleanup import delete_ephemeral_collection
 
 # Import existing evaluation modules
 from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval
 from tldw_Server_API.app.core.Evaluations.rag_evaluator import _CANONICAL_METRIC_FOR_ALIAS, RAGEvaluator
-from tldw_Server_API.app.core.Evaluations.response_quality_evaluator import ResponseQualityEvaluator
-from tldw_Server_API.app.core.http_client import RetryPolicy, afetch
-from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
-    ensure_app_config,
-    get_adapter_or_raise,
-    normalize_provider,
-    resolve_provider_api_key_from_config,
-    resolve_provider_model,
-    split_system_message,
-)
 from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import build_dataset_content_hash
+from tldw_Server_API.app.core.Evaluations.response_quality_evaluator import ResponseQualityEvaluator
 from tldw_Server_API.app.core.Evaluations.run_state import (
     can_transition_run_status,
     normalize_run_status,
 )
 from tldw_Server_API.app.core.Evaluations.scoring import normalize_geval_metric
 from tldw_Server_API.app.core.Evaluations.webhook_security import webhook_validator
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
+from tldw_Server_API.app.core.http_client import RetryPolicy, afetch
+from tldw_Server_API.app.core.LLM_Calls.adapter_registry import ChatProviderRegistry
+from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
+    ensure_app_config,
+    normalize_provider,
+    resolve_provider_model,
+    split_system_message,
+)
+from tldw_Server_API.app.core.LLM_Calls.gateway import perform_chat_api_call
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
+from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
+from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import SummaryProviderError
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
     is_runtime_issued_provider_call_credentials,
 )
-from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import SummaryProviderError
 from tldw_Server_API.app.core.RAG.rag_custom_metrics import get_custom_metrics
-from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import unified_rag_pipeline
+from tldw_Server_API.app.core.RAG.rag_service.hyde import _embed_texts_via_runtime
+from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import RagRunConfig, run_rag_pipeline
 from tldw_Server_API.app.core.RAG.rag_service.vector_stores import (
     create_from_settings_for_user,
 )
@@ -89,21 +99,31 @@ _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS = (
     ChatConfigurationError,
 ) + _OPTIONAL_HTTP_EXCEPTIONS
 
-_EVAL_EMBEDDINGS_IMPORT_EXCEPTIONS = (ImportError, OSError, RuntimeError)
 
-# Safe import of embeddings backend to avoid heavy deps at app import time
-try:
-    from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import (
-        create_embeddings_batch,
-        get_embedding_config,
-    )
-    _EVAL_EMBEDDINGS_AVAILABLE = True
-except _EVAL_EMBEDDINGS_IMPORT_EXCEPTIONS:
-    _EVAL_EMBEDDINGS_AVAILABLE = False
-    def get_embedding_config():  # type: ignore[misc]
-        return {"embedding_config": {"default_model_id": ""}}
-    def create_embeddings_batch(*args, **kwargs):  # type: ignore[misc]
-        raise RuntimeError("Embeddings backend unavailable; install required dependencies")
+class _EphemeralIndexEmbeddingError(RuntimeError):
+    """The evaluation index could not be embedded: the run fails instead of scoring against the wrong corpus."""
+
+
+_EPHEMERAL_INDEX_EMBEDDING_FAILED = "embedding_index_failed: The evaluation index could not be built."
+
+
+_MAX_REFUSAL_REASON_LENGTH = 240  # the stream's bound on the same text
+
+
+def _http_failure_message(exc: HTTPException) -> str:
+    """``<code>: <message>`` for a run that failed on an HTTP error, without the raw detail of an unknown one."""
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
+
+    detail = exc.detail
+    if isinstance(detail, dict) and detail.get("error_code"):
+        return f"{detail['error_code']}: {detail.get('message') or ''}".rstrip()
+    if is_embeddings_refusal(exc):  # the runtime's own 400: a reason built from the server's embedding configuration
+        return f"provider_request_invalid: {str(detail)[:_MAX_REFUSAL_REASON_LENGTH]}".rstrip()
+    try:
+        phrase = HTTPStatus(exc.status_code).phrase
+    except ValueError:
+        phrase = "HTTP error"
+    return f"http_{exc.status_code}: {phrase}"
 
 
 def _call_adapter_text(
@@ -130,28 +150,33 @@ def _call_adapter_text(
             raise ChatConfigurationError(provider=provider, message="Provider credential context is invalid.")
         api_key, app_config = provider_credentials.api_key, provider_credentials.app_config
         extra_kwargs.update({PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY: provider_credentials, "credentials_resolved": True})
-    cfg = ensure_app_config(app_config)
-    resolved_model = model or resolve_provider_model(provider, cfg)
-    if not resolved_model:
-        raise ChatConfigurationError(provider=provider, message="Model is required for provider.")
+        # The gateway reads an own key's model only from its config section; keep DEFAULT_MODEL_<PROVIDER> (R6).
+        model = model or resolve_provider_model(provider, ensure_app_config(app_config))
     system_msg = system_message
     cleaned_messages = messages_payload or []
     if not system_msg:
         system_msg, cleaned_messages = split_system_message(cleaned_messages)
-    request: dict[str, Any] = {
-        "messages": cleaned_messages,
-        "system_message": system_msg,
-        "model": resolved_model,
-        "api_key": api_key or resolve_provider_api_key_from_config(provider, cfg),
-        "temperature": temperature,
-        "response_format": response_format,
-        "max_tokens": max_tokens,
-        "user": user,
-        "app_config": cfg,
-    }
-    request.update(extra_kwargs)
-    response = get_adapter_or_raise(provider).chat(request, timeout=timeout)
-    return extract_response_content(response) or str(response)
+    # Evaluated-model generation is moderated as ``evaluations``; R10: no caller-supplied mapping names its surface.
+    extra_kwargs.pop("llm_surface", None)
+    response = perform_chat_api_call(
+        api_provider=provider,
+        messages=cleaned_messages,
+        system_message=system_msg,
+        model=model,
+        api_key=api_key,
+        temperature=temperature,
+        response_format=response_format,
+        max_tokens=max_tokens,
+        user=user,
+        app_config=app_config,
+        timeout=timeout,
+        **extra_kwargs,
+        llm_surface="evaluations",
+    )
+    raise_if_content_filtered(response)  # a refused answer is a sample error, never a prediction to score
+    content = extract_response_content(response)
+    # Empty content from a call that succeeded is a non-answer (""), not a label hiding in the response's repr (TASK-15491)
+    return content if content is not None else str(response)
 
 
 _LLM_RUN_TYPES = frozenset({"model_graded", "label_choice", "nli_factcheck"})
@@ -171,6 +196,16 @@ def run_llm_provider(
         return None, None
     api_name, model, api_key = EvaluationRunner._resolve_eval_provider_model_api_key(spec, {"config": run_config})
     return (None, None) if api_key else (canonical_provider_name(api_name), model)
+
+
+def _is_known_provider(name: str) -> bool:
+    return bool(name) and canonical_provider_name(name) in ChatProviderRegistry.DEFAULT_ADAPTERS
+
+
+def _split_provider_prefix(api_name: str, value: str) -> tuple[str, str]:
+    """``("openai", "gpt-4")`` for ``"openai:gpt-4"`` or ``"openai/gpt-4"``; ``(api_name, value)`` when the prefix is no provider."""
+    match = re.fullmatch(r"([^:/]+)[:/](.+)", value, re.DOTALL)
+    return (normalize_provider(match[1]), match[2]) if match and _is_known_provider(match[1]) else (api_name, value)
 
 
 class EvaluationRunner:
@@ -210,40 +245,36 @@ class EvaluationRunner:
         if not isinstance(run_config, dict):
             run_config = {}
 
-        api_name = (
+        named = str(
             eval_spec.get("api_name")
             or eval_spec.get("provider")
             or run_config.get("api_name")
             or run_config.get("provider")
-            or "openai"
-        )
-        api_name = str(api_name).strip() or "openai"
+            or ""
+        ).strip()
+        api_name = named or "openai"
         api_key = (
             eval_spec.get("api_key")
             or eval_spec.get("apiKey")
             or run_config.get("api_key")
         )
         model_override = eval_spec.get("model") or run_config.get("model")
+        model_from_spec = isinstance(model_override, str) and bool(model_override)
 
-        # Backward compatibility: evaluator_model may refer to provider OR model
-        evaluator_model = eval_spec.get("evaluator_model")
-        if evaluator_model:
-            normalized_provider = normalize_provider(str(evaluator_model))
-            if normalized_provider:
-                api_name = normalized_provider
-            elif not model_override:
-                model_override = str(evaluator_model)
+        # evaluator_model names a provider, a model, or "provider:model" / "provider/model". Only a
+        # registered provider counts as one, so a model name such as "gpt-4" stays a model (TASK-15492).
+        evaluator_model = str(eval_spec.get("evaluator_model") or "").strip()
+        if _is_known_provider(evaluator_model):
+            api_name = normalize_provider(evaluator_model)
+        elif evaluator_model:
+            if not named:  # a provider named in api_name/provider keeps "anthropic/claude-3.5-sonnet" a model id
+                api_name, evaluator_model = _split_provider_prefix(api_name, evaluator_model)
+            model_override = model_override or evaluator_model
 
-        # Allow model strings like "provider:model" or "provider/model" to override provider
-        if isinstance(model_override, str) and model_override:
-            for sep in (":", "/"):
-                if sep in model_override:
-                    prefix, rest = model_override.split(sep, 1)
-                    normalized_provider = normalize_provider(prefix)
-                    if normalized_provider and rest:
-                        api_name = normalized_provider
-                        model_override = rest
-                    break
+        # Allow model strings like "provider:model" or "provider/model" to override provider, unless one is named
+        # (a remainder taken from evaluator_model was already split once and is never split again)
+        if not named and model_from_spec:
+            api_name, model_override = _split_provider_prefix(api_name, model_override)
 
         return api_name, model_override, api_key
 
@@ -305,6 +336,11 @@ class EvaluationRunner:
             # Run synchronously (for testing)
             return await self._execute_evaluation(run_id, eval_id, eval_config)
 
+    def _update_active_progress(self, run_id: str, progress: dict[str, Any], **checkpoint: Any) -> None:
+        """Stop this worker when another transaction has retired the run."""
+        if not self.db.update_run_progress(run_id, progress, **checkpoint):
+            raise asyncio.CancelledError("Run retired before progress checkpoint")
+
     async def _execute_evaluation(
         self,
         run_id: str,
@@ -314,7 +350,8 @@ class EvaluationRunner:
         """Execute the evaluation"""
         try:
             # Update status to running
-            self.db.update_run_status(run_id, "running")
+            if not self.db.update_run_status(run_id, "running"):
+                raise asyncio.CancelledError("Run retired before start")
             start_time = time.time()
 
             # Get evaluation details
@@ -348,7 +385,7 @@ class EvaluationRunner:
                 "failed_samples": 0,
                 "current_batch": 0
             }
-            self.db.update_run_progress(run_id, progress)
+            self._update_active_progress(run_id, progress)
 
             # Special-case: rag_pipeline orchestrates across configs and samples
             sub_type = None
@@ -364,7 +401,7 @@ class EvaluationRunner:
                     "failed_samples": 0,
                     "current_batch": 0
                 }
-                self.db.update_run_progress(run_id, progress)
+                self._update_active_progress(run_id, progress)
 
                 # Execute rag_pipeline evaluation end-to-end
                 # This branch bypasses per-example processing; retain its former service deadline.
@@ -384,7 +421,8 @@ class EvaluationRunner:
 
                 # Store results and webhook
                 results["provenance"] = provenance
-                self.db.store_run_results(run_id, results, usage)
+                if not self.db.store_run_results(run_id, results, usage):
+                    raise asyncio.CancelledError("Run retired before completion")
                 webhook_url = eval_config.get("webhook_url")
                 if webhook_url:
                     await self._send_webhook(webhook_url, run_id, eval_id, "completed", results)
@@ -452,7 +490,7 @@ class EvaluationRunner:
 
                 # A later cancellation must preserve completed batches and their inputs.
                 metrics = self._normalize_metrics(eval_spec.get("metrics"), default=[])
-                checkpoint_saved = self.db.update_run_progress(
+                self._update_active_progress(
                     run_id, progress,
                     results={
                         "aggregate": self._calculate_aggregate_results(
@@ -465,8 +503,6 @@ class EvaluationRunner:
                     },
                     usage=self._calculate_usage(sample_results),
                 )
-                if not checkpoint_saved:
-                    raise asyncio.CancelledError("Run retired before batch checkpoint")
 
                 provider_error = next(
                     (row["error"] for row in batch_results if row.get("provider_error")), None
@@ -483,6 +519,8 @@ class EvaluationRunner:
                 eval_metrics,
                 eval_spec.get("threshold", 0.7)
             )
+            if aggregate["mean_score"] is None and eval_fn == self._eval_summarization:
+                raise RuntimeError("G-Eval could not score any dataset sample.")
 
             # Calculate token usage
             usage = self._calculate_usage(sample_results)
@@ -498,7 +536,8 @@ class EvaluationRunner:
             }
 
             # Store results
-            self.db.store_run_results(run_id, results, usage)
+            if not self.db.store_run_results(run_id, results, usage):
+                raise asyncio.CancelledError("Run retired before completion")
 
             # Send webhook if configured
             webhook_url = eval_config.get("webhook_url")
@@ -508,9 +547,22 @@ class EvaluationRunner:
             logger.info(f"Evaluation run {run_id} completed in {duration:.2f}s")
             return results
 
+        except HTTPException as e:
+            # An embeddings refusal (or any HTTP error) fails the run with its code instead of leaving it running.
+            error_message = _http_failure_message(e)
+            logger.error(f"Evaluation run {run_id} failed: {error_message}")
+            if not self.db.update_run_status(run_id, "failed", error_message=error_message):
+                raise asyncio.CancelledError("Run retired before failure") from e
+
+            webhook_url = eval_config.get("webhook_url")
+            if webhook_url:
+                await self._send_webhook(webhook_url, run_id, eval_id, "failed", {"error": error_message})
+
+            raise
         except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Evaluation run {run_id} failed: {e}")
-            self.db.update_run_status(run_id, "failed", error_message=str(e))
+            if not self.db.update_run_status(run_id, "failed", error_message=str(e)):
+                raise asyncio.CancelledError("Run retired before failure") from e
 
             # Send failure webhook
             webhook_url = eval_config.get("webhook_url")
@@ -679,7 +731,7 @@ class EvaluationRunner:
 
         # Initialize progress for total work units
         with suppress(_EVAL_RUNNER_NONCRITICAL_EXCEPTIONS):
-            self.db.update_run_progress(
+            self._update_active_progress(
                 run_id,
                 {
                     "total_samples": total_work,
@@ -688,129 +740,296 @@ class EvaluationRunner:
                 },
             )
 
-        # Iterate configs
-        for idx, cfg in enumerate(config_grid):
-            cfg_id = f"cfg_{idx+1:03d}"
-            per_sample = []
-            # Aggregate accumulators
-            agg_scores = []
-            agg_latency = []
+        weights = rp.get("aggregation_weights") or {"rag_overall": 1.0}
+        rag_weight = weights.get("rag_overall", 1.0)
 
-            # Unpack blocks
-            ck = cfg.get("chunking", {}) or {}
-            rt = cfg.get("retriever", {}) or {}
-            rr = cfg.get("reranker", {}) or {}
-            rg = cfg.get("rag", {}) or {}
+        # Iterate configs; a refusal that fails the run still deletes its collections (cleanup_collections)
+        try:
+            for idx, cfg in enumerate(config_grid):
+                cfg_id = f"cfg_{idx+1:03d}"
+                per_sample = []
+                # Aggregate accumulators
+                agg_scores = []
+                agg_latency = []
+                scored_samples = 0
 
-            # Map to unified_rag_pipeline args
-            upr_args_common = {
-                # Retrieval
-                "search_mode": rt.get("search_mode") or "hybrid",
-                "hybrid_alpha": rt.get("hybrid_alpha") if rt.get("hybrid_alpha") is not None else 0.7,
-                "top_k": rt.get("top_k") or 10,
-                "min_score": rt.get("min_score") or 0.0,
-                "keyword_filter": rt.get("keyword_filter"),
-                # Reranking
-                "enable_reranking": True,
-                "reranking_strategy": rr.get("strategy") or "flashrank",
-                "rerank_top_k": rr.get("top_k") or rt.get("top_k") or 10,
-                # Generation
-                "enable_generation": True,
-                "generation_model": (rg.get("model") or [None])[0] if isinstance(rg.get("model"), list) else rg.get("model"),
-                "generation_prompt": (rg.get("prompt_template") or [None])[0] if isinstance(rg.get("prompt_template"), list) else rg.get("prompt_template"),
-                "max_generation_tokens": (rg.get("max_tokens") or [None])[0] if isinstance(rg.get("max_tokens"), list) else (rg.get("max_tokens") or 500),
-                "user_id": resolved_user_id,
-            }
+                # Unpack blocks
+                ck = cfg.get("chunking", {}) or {}
+                rt = cfg.get("retriever", {}) or {}
+                rr = cfg.get("reranker", {}) or {}
+                rg = cfg.get("rag", {}) or {}
 
-            # Additional retrieval knobs (safe pass-through)
-            if rt.get("fts_level") in ("media", "chunk"):
-                upr_args_common["fts_level"] = rt.get("fts_level")
-
-            # Advanced pass-through from an optional 'advanced' block
-            adv = rp.get("advanced") or {}
-            if isinstance(adv, dict):
-                allowed_adv_keys = {
-                    # Search/expansion/cache
-                    "expand_query","expansion_strategies","spell_check","enable_cache","cache_threshold","adaptive_cache",
-                    # Security/filters
-                    "enable_security_filter","detect_pii","redact_pii","sensitivity_level","content_filter",
-                    # Tables/VLM
-                    "enable_table_processing","table_method","enable_vlm_late_chunking","vlm_backend","vlm_detect_tables_only","vlm_max_pages","vlm_late_chunk_top_k_docs",
-                    # Context/chunking
-                    "enable_enhanced_chunking","chunk_type_filter","enable_parent_expansion","parent_context_size","include_parent_document","sibling_window","include_sibling_chunks",
-                    # Advanced retrieval
-                    "enable_multi_vector_passages","mv_span_chars","mv_stride","mv_max_spans","mv_flatten_to_spans","enable_numeric_table_boost",
-                    # Reranking extras
-                    "reranking_model","rerank_min_relevance_prob","rerank_sentinel_margin",
-                    # Citations/generation guardrails
-                    "enable_citations","citation_style","include_page_numbers","enable_chunk_citations","strict_extractive","require_hard_citations","enable_numeric_fidelity","numeric_fidelity_behavior",
-                    # Generation extras
-                    "enable_abstention","abstention_behavior","enable_multi_turn_synthesis","synthesis_time_budget_sec","synthesis_draft_tokens","synthesis_refine_tokens",
-                    # Post-verification/adaptive
-                    "enable_post_verification","adaptive_max_retries","adaptive_unsupported_threshold","adaptive_max_claims","adaptive_time_budget_sec","low_confidence_behavior","adaptive_advanced_rewrites","adaptive_rerun_on_low_confidence","adaptive_rerun_include_generation","adaptive_rerun_bypass_cache","adaptive_rerun_time_budget_sec","adaptive_rerun_doc_budget",
-                    # Observability/perf
-                    "enable_monitoring","enable_observability","trace_id","enable_performance_analysis","timeout_seconds",
-                    # Namespace and UX
-                    "index_namespace","highlight_results","highlight_query_terms","track_cost","debug_mode",
-                    # Claims/factuality
-                    "enable_claims","claim_extractor","claim_verifier","claims_top_k","claims_conf_threshold","claims_max","nli_model","claims_concurrency",
-                    # Filtering/date/media type
-                    "enable_date_filter","date_range","filter_media_types",
+                # Map to unified_rag_pipeline args
+                upr_args_common = {
+                    # Retrieval
+                    "search_mode": rt.get("search_mode") or "hybrid",
+                    "hybrid_alpha": rt.get("hybrid_alpha") if rt.get("hybrid_alpha") is not None else 0.7,
+                    "top_k": rt.get("top_k") or 10,
+                    "min_score": rt.get("min_score") or 0.0,
+                    "keyword_filter": rt.get("keyword_filter"),
+                    # Reranking
+                    "enable_reranking": True,
+                    "reranking_strategy": rr.get("strategy") or "flashrank",
+                    "rerank_top_k": rr.get("top_k") or rt.get("top_k") or 10,
+                    # Generation
+                    "enable_generation": True,
+                    "generation_model": (rg.get("model") or [None])[0] if isinstance(rg.get("model"), list) else rg.get("model"),
+                    "generation_prompt": (rg.get("prompt_template") or [None])[0] if isinstance(rg.get("prompt_template"), list) else rg.get("prompt_template"),
+                    "max_generation_tokens": (rg.get("max_tokens") or [None])[0] if isinstance(rg.get("max_tokens"), list) else (rg.get("max_tokens") or 500),
+                    "user_id": resolved_user_id,
                 }
-                for k, v in adv.items():
-                    if k in allowed_adv_keys:
-                        upr_args_common[k] = v
 
-            # Enhanced chunking toggles (note: retrieval-time placeholder in unified pipeline)
-            if ck:
-                upr_args_common.update({
-                    "enable_enhanced_chunking": True,
-                    "include_sibling_chunks": (ck.get("include_siblings") or [False])[0] if isinstance(ck.get("include_siblings"), list) else ck.get("include_siblings") or False,
-                })
+                # Additional retrieval knobs (safe pass-through)
+                if rt.get("fts_level") in ("media", "chunk"):
+                    upr_args_common["fts_level"] = rt.get("fts_level")
 
-            # Ephemeral indexing: build collection if dataset provides corpus and index_namespace is set
-            collection_name = None
-            chunk_index_stats = None
-            try:
-                if base_namespace:
-                    collection_name = f"{base_namespace}_{cfg_id}"
-                    chunk_index_stats = await self._build_ephemeral_index(
-                        collection_name=collection_name,
-                        samples=samples,
-                        chunking_cfg=ck,
-                        user_id=resolved_user_id,
-                    )
-                    upr_args_common["index_namespace"] = collection_name
-                    built_collections.append(collection_name)
-                    # Register ephemeral collection with TTL
+                # Advanced pass-through from an optional 'advanced' block
+                adv = rp.get("advanced") or {}
+                if isinstance(adv, dict):
+                    allowed_adv_keys = {
+                        # Search/expansion/cache
+                        "expand_query","expansion_strategies","spell_check","enable_cache","cache_threshold","adaptive_cache",
+                        # Security/filters
+                        "enable_security_filter","detect_pii","redact_pii","sensitivity_level","content_filter",
+                        # Tables/VLM
+                        "enable_table_processing","table_method","enable_vlm_late_chunking","vlm_backend","vlm_detect_tables_only","vlm_max_pages","vlm_late_chunk_top_k_docs",
+                        # Context/chunking
+                        "enable_enhanced_chunking","chunk_type_filter","enable_parent_expansion","parent_context_size","include_parent_document","sibling_window","include_sibling_chunks",
+                        # Advanced retrieval
+                        "enable_multi_vector_passages","mv_span_chars","mv_stride","mv_max_spans","mv_flatten_to_spans","enable_numeric_table_boost",
+                        # Reranking extras
+                        "reranking_model","rerank_min_relevance_prob","rerank_sentinel_margin",
+                        # Citations/generation guardrails
+                        "enable_citations","citation_style","include_page_numbers","enable_chunk_citations","strict_extractive","require_hard_citations","enable_numeric_fidelity","numeric_fidelity_behavior",
+                        # Generation extras
+                        "enable_abstention","abstention_behavior","enable_multi_turn_synthesis","synthesis_time_budget_sec","synthesis_draft_tokens","synthesis_refine_tokens",
+                        # Post-verification/adaptive
+                        "enable_post_verification","adaptive_max_retries","adaptive_unsupported_threshold","adaptive_max_claims","adaptive_time_budget_sec","low_confidence_behavior","adaptive_advanced_rewrites","adaptive_rerun_on_low_confidence","adaptive_rerun_include_generation","adaptive_rerun_bypass_cache","adaptive_rerun_time_budget_sec","adaptive_rerun_doc_budget",
+                        # Observability/perf
+                        "enable_monitoring","enable_observability","trace_id","enable_performance_analysis","timeout_seconds",
+                        # Namespace and UX
+                        "index_namespace","highlight_results","highlight_query_terms","track_cost","debug_mode",
+                        # Claims/factuality
+                        "enable_claims","claim_extractor","claim_verifier","claims_top_k","claims_conf_threshold","claims_max","nli_model","claims_concurrency",
+                        # Filtering/date/media type
+                        "enable_date_filter","date_range","filter_media_types",
+                    }
+                    for k, v in adv.items():
+                        if k in allowed_adv_keys:
+                            upr_args_common[k] = v
+
+                # Enhanced chunking toggles (note: retrieval-time placeholder in unified pipeline)
+                if ck:
+                    upr_args_common.update({
+                        "enable_enhanced_chunking": True,
+                        "include_sibling_chunks": (ck.get("include_siblings") or [False])[0] if isinstance(ck.get("include_siblings"), list) else ck.get("include_siblings") or False,
+                    })
+
+                # Ephemeral indexing: build collection if dataset provides corpus and index_namespace is set
+                collection_name, chunk_index_stats = await self._prepare_ephemeral_collection(
+                    base_namespace=base_namespace,
+                    rp=rp,
+                    cfg_id=cfg_id,
+                    run_id=run_id,
+                    samples=samples,
+                    chunking_cfg=ck,
+                    resolved_user_id=resolved_user_id,
+                    upr_args_common=upr_args_common,
+                    built_collections=built_collections,
+                )
+
+                # Evaluate each sample
+                for s_idx, sample in enumerate(samples):
+                    # Extract query and ground truth
+                    inp = sample.get("input") or {}
+                    exp = sample.get("expected") or {}
+                    query = inp.get("question") or inp.get("query") or inp.get("prompt") or inp.get("text") or str(inp)
+                    ground_truth = exp.get("answer") if isinstance(exp, dict) else (exp if isinstance(exp, str) else None)
+
                     try:
-                        ttl = int(rp.get("ephemeral_ttl_seconds") or 86400)
-                        self.db.register_ephemeral_collection(collection_name, ttl_seconds=ttl, run_id=run_id, namespace=base_namespace)
-                    except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as re:
-                        logger.warning(f"Failed to register ephemeral collection {collection_name}: {re}")
-            except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
-                logger.warning(f"Ephemeral indexing skipped for {cfg_id}: {e}")
+                        # Call unified RAG pipeline
+                        upr_result = await run_rag_pipeline(RagRunConfig.from_kwargs(
+                            query=query,
+                            **upr_args_common
+                        ))
+                    except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
+                        logger.error(f"unified_rag_pipeline failed for {cfg_id} sample {s_idx}: {e}")
+                        per_sample.append({"sample_index": s_idx, "error": str(e)})
+                        completed += 1
+                        failed += 1
+                        self._update_active_progress(
+                            run_id,
+                            {
+                                "completed_samples": completed,
+                                "total_samples": total_work,
+                                "failed_samples": failed,
+                            },
+                        )
+                        continue
 
-            # Evaluate each sample
-            for s_idx, sample in enumerate(samples):
-                # Extract query and ground truth
-                inp = sample.get("input") or {}
-                exp = sample.get("expected") or {}
-                query = inp.get("question") or inp.get("query") or inp.get("prompt") or inp.get("text") or str(inp)
-                ground_truth = exp.get("answer") if isinstance(exp, dict) else (exp if isinstance(exp, str) else None)
+                    # Extract contexts and response from pipeline result
+                    documents = []
+                    generated_answer = None
+                    timings = {}
+                    try:
+                        if isinstance(upr_result, dict):
+                            documents = upr_result.get("documents", [])
+                            generated_answer = upr_result.get("generated_answer")
+                            timings = upr_result.get("timings", {}) or {}
+                        else:
+                            # Dataclass UnifiedSearchResult
+                            documents = getattr(upr_result, "documents", [])
+                            generated_answer = getattr(upr_result, "generated_answer", None)
+                            timings = getattr(upr_result, "timings", {}) or {}
+                    except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
+                        pass
 
-                try:
-                    # Call unified RAG pipeline
-                    upr_result = await unified_rag_pipeline(
-                        query=query,
-                        **upr_args_common
-                    )
-                except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
-                    logger.error(f"unified_rag_pipeline failed for {cfg_id} sample {s_idx}: {e}")
-                    per_sample.append({"sample_index": s_idx, "error": str(e)})
+                    # Convert documents to string contexts
+                    ctx_texts: list[str] = []
+                    try:
+                        for d in (documents or [])[: upr_args_common.get("top_k", 10)]:
+                            # Document may be dataclass with .content or dict
+                            content = getattr(d, "content", None)
+                            if content is None and isinstance(d, dict):
+                                content = d.get("content")
+                            if isinstance(content, str):
+                                ctx_texts.append(content)
+                    except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
+                        pass
+
+                    # Fallback: ensure we have a response
+                    response = generated_answer or ""
+
+                    # Compute RAG evaluation metrics (faithfulness, relevance, answer_similarity)
+                    try:
+                        rag_metrics = await self.rag_evaluator.evaluate(
+                            query=query,
+                            contexts=ctx_texts,
+                            response=response,
+                            ground_truth=ground_truth,
+                            metrics=self._normalize_metrics(
+                                eval_spec.get("metrics"),
+                                default=["relevance", "faithfulness", "answer_similarity"],
+                            ),
+                            api_name=eval_provider,
+                            model=eval_model,
+                        )
+                        # Extract normalized metric scores
+                        scores = {}
+                        def _extract_score(value: Any) -> Optional[float]:
+                            raw_val = value
+                            if isinstance(value, dict):
+                                raw_val = value.get("score")
+                                if raw_val is None:
+                                    raw_val = value.get("raw_score")
+                            else:
+                                raw_val = getattr(value, "score", value)
+                            try:
+                                return float(raw_val)
+                            except (TypeError, ValueError):
+                                return None
+
+                        for mname, mdata in rag_metrics.get("metrics", {}).items():
+                            score_val = _extract_score(mdata)
+                            if score_val is not None:
+                                scores[mname] = score_val
+                        overall = rag_metrics.get("overall_score")
+                        if overall is not None:
+                            overall = float(overall)
+                    except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
+                        logger.error(f"RAG metrics failed for {cfg_id} sample {s_idx}: {e}")
+                        scores = {}
+                        overall = None
+
+                    # Optional: retrieval diversity/coverage (gated + timeboxed)
+                    if enable_custom_metrics and custom_metrics is not None:
+                        try:
+                            cov = await asyncio.wait_for(
+                                custom_metrics.evaluate_retrieval_coverage(query, ctx_texts),
+                                timeout=metrics_timeout,
+                            )
+                        except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
+                            cov = None
+                            logger.debug(f"Coverage metric skipped: {e}")
+                        try:
+                            div = await asyncio.wait_for(
+                                custom_metrics.evaluate_retrieval_diversity(ctx_texts),
+                                timeout=metrics_timeout,
+                            )
+                        except HTTPException as e:
+                            # A refusal or provider failure from the embeddings runtime: unscored, not a failed run.
+                            div = None
+                            logger.warning(f"Diversity metric skipped: embeddings answered {e.status_code}")
+                        except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
+                            div = None
+                            logger.debug(f"Diversity metric skipped: {e}")
+
+                        try:
+                            if cov is not None:
+                                cov_score = _extract_score(cov)
+                                if cov_score is not None:
+                                    scores["retrieval_coverage"] = cov_score
+                            if div is not None:
+                                div_score = _extract_score(div)
+                                if div_score is not None:
+                                    scores["retrieval_diversity"] = div_score
+                        except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
+                            pass
+
+                    # Optional: retrieval nDCG/MRR when relevant IDs provided
+                    try:
+                        expected_rel = None
+                        if isinstance(exp, dict):
+                            expected_rel = exp.get("relevant_ids") or exp.get("relevant_doc_ids")
+                        if expected_rel and isinstance(expected_rel, list):
+                            retrieved_ids = []
+                            for d in (documents or []):
+                                did = getattr(d, "id", None) if not isinstance(d, dict) else d.get("id")
+                                if did is not None:
+                                    retrieved_ids.append(str(did))
+                            mrr, ndcg = self._compute_mrr_ndcg(retrieved_ids, [str(x) for x in expected_rel])
+                            scores["mrr"] = mrr
+                            scores["ndcg"] = ndcg
+                    except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
+                        logger.debug(f"MRR/nDCG computation skipped: {e}")
+
+                    # Aggregate per-sample record
+                    latency = 0.0
+                    with suppress(_EVAL_RUNNER_NONCRITICAL_EXCEPTIONS):
+                        latency = float(timings.get("total", 0.0)) * 1000.0
+                    rec = {
+                        "sample_index": s_idx,
+                        "scores": scores,
+                        "overall": overall,
+                        "latency_ms": latency,
+                    }
+                    if chunk_index_stats:
+                        rec["chunk_index_stats"] = chunk_index_stats
+                    per_sample.append(rec)
+                    if overall is not None:
+                        agg_scores.append(overall)
+                    if rag_weight:
+                        has_weighted_score = overall is not None
+                    else:
+                        evidence = {
+                            "retrieval_coverage": scores.get("retrieval_coverage"),
+                            "retrieval_diversity": scores.get("retrieval_diversity"),
+                            "mrr": scores.get("mrr"),
+                            "ndcg": scores.get("ndcg"),
+                            "chunk_cohesion": (chunk_index_stats or {}).get("cohesion_mean"),
+                            "chunk_separation": (chunk_index_stats or {}).get("separation_mean"),
+                        }
+                        has_weighted_score = any(weights.get(name) and value is not None for name, value in evidence.items())
+                    if has_weighted_score:
+                        scored_samples += 1
+                    else:
+                        failed += 1
+                    if latency:
+                        agg_latency.append(latency)
+
                     completed += 1
-                    failed += 1
-                    self.db.update_run_progress(
+                    # Lightweight progress update
+                    self._update_active_progress(
                         run_id,
                         {
                             "completed_samples": completed,
@@ -818,228 +1037,90 @@ class EvaluationRunner:
                             "failed_samples": failed,
                         },
                     )
-                    continue
 
-                # Extract contexts and response from pipeline result
-                documents = []
-                generated_answer = None
-                timings = {}
-                try:
-                    if isinstance(upr_result, dict):
-                        documents = upr_result.get("documents", [])
-                        generated_answer = upr_result.get("generated_answer")
-                        timings = upr_result.get("timings", {}) or {}
-                    else:
-                        # Dataclass UnifiedSearchResult
-                        documents = getattr(upr_result, "documents", [])
-                        generated_answer = getattr(upr_result, "generated_answer", None)
-                        timings = getattr(upr_result, "timings", {}) or {}
-                except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
-                    pass
+                # Aggregate per-config
+                mean_overall = statistics.mean(agg_scores) if agg_scores else None
+                mean_latency = statistics.mean(agg_latency) if agg_latency else 0.0
+                # Compute aggregated retrieval stats across samples if present
+                def _mean_score(key: str, _per_sample=per_sample) -> float:
+                    vals = []
+                    for r in _per_sample:
+                        v = r.get("scores", {}).get(key)
+                        if isinstance(v, (int, float)):
+                            vals.append(float(v))
+                    return statistics.mean(vals) if vals else 0.0
 
-                # Convert documents to string contexts
-                ctx_texts: list[str] = []
-                try:
-                    for d in (documents or [])[: upr_args_common.get("top_k", 10)]:
-                        # Document may be dataclass with .content or dict
-                        content = getattr(d, "content", None)
-                        if content is None and isinstance(d, dict):
-                            content = d.get("content")
-                        if isinstance(content, str):
-                            ctx_texts.append(content)
-                except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
-                    pass
+                retrieval_cov_mean = _mean_score("retrieval_coverage")
+                retrieval_div_mean = _mean_score("retrieval_diversity")
+                mrr_mean = _mean_score("mrr")
+                ndcg_mean = _mean_score("ndcg")
 
-                # Fallback: ensure we have a response
-                response = generated_answer or ""
+                # Include chunk stats if available
+                chunk_stats = None
+                for r in per_sample:
+                    if r.get("chunk_index_stats"):
+                        chunk_stats = r["chunk_index_stats"]
+                        break
+                cohesion_mean = (chunk_stats or {}).get("cohesion_mean", 0.0)
+                separation_mean = (chunk_stats or {}).get("separation_mean", 0.0)
 
-                # Compute RAG evaluation metrics (faithfulness, relevance, answer_similarity)
-                try:
-                    rag_metrics = await self.rag_evaluator.evaluate(
-                        query=query,
-                        contexts=ctx_texts,
-                        response=response,
-                        ground_truth=ground_truth,
-                        metrics=self._normalize_metrics(
-                            eval_spec.get("metrics"),
-                            default=["relevance", "faithfulness", "answer_similarity"],
-                        ),
-                        api_name=eval_provider,
-                        model=eval_model,
-                    )
-                    # Extract normalized metric scores
-                    scores = {}
-                    def _extract_score(value: Any) -> Optional[float]:
-                        raw_val = value
-                        if isinstance(value, dict):
-                            raw_val = value.get("score")
-                            if raw_val is None:
-                                raw_val = value.get("raw_score")
-                        else:
-                            raw_val = getattr(value, "score", value)
-                        try:
-                            return float(raw_val)
-                        except (TypeError, ValueError):
-                            return None
-
-                    for mname, mdata in rag_metrics.get("metrics", {}).items():
-                        score_val = _extract_score(mdata)
-                        if score_val is not None:
-                            scores[mname] = score_val
-                    overall = float(rag_metrics.get("overall_score", 0.0))
-                except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
-                    logger.error(f"RAG metrics failed for {cfg_id} sample {s_idx}: {e}")
-                    scores = {}
-                    overall = 0.0
-
-                # Optional: retrieval diversity/coverage (gated + timeboxed)
-                if enable_custom_metrics and custom_metrics is not None:
-                    try:
-                        cov = await asyncio.wait_for(
-                            custom_metrics.evaluate_retrieval_coverage(query, ctx_texts),
-                            timeout=metrics_timeout,
-                        )
-                    except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
-                        cov = None
-                        logger.debug(f"Coverage metric skipped: {e}")
-                    try:
-                        div = await asyncio.wait_for(
-                            custom_metrics.evaluate_retrieval_diversity(ctx_texts),
-                            timeout=metrics_timeout,
-                        )
-                    except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
-                        div = None
-                        logger.debug(f"Diversity metric skipped: {e}")
-
-                    try:
-                        if cov is not None:
-                            cov_score = _extract_score(cov)
-                            if cov_score is not None:
-                                scores["retrieval_coverage"] = cov_score
-                        if div is not None:
-                            div_score = _extract_score(div)
-                            if div_score is not None:
-                                scores["retrieval_diversity"] = div_score
-                    except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
-                        pass
-
-                # Optional: retrieval nDCG/MRR when relevant IDs provided
-                try:
-                    expected_rel = None
-                    if isinstance(exp, dict):
-                        expected_rel = exp.get("relevant_ids") or exp.get("relevant_doc_ids")
-                    if expected_rel and isinstance(expected_rel, list):
-                        retrieved_ids = []
-                        for d in (documents or []):
-                            did = getattr(d, "id", None) if not isinstance(d, dict) else d.get("id")
-                            if did is not None:
-                                retrieved_ids.append(str(did))
-                        mrr, ndcg = self._compute_mrr_ndcg(retrieved_ids, [str(x) for x in expected_rel])
-                        scores["mrr"] = mrr
-                        scores["ndcg"] = ndcg
-                except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
-                    logger.debug(f"MRR/nDCG computation skipped: {e}")
-
-                # Aggregate per-sample record
-                latency = 0.0
-                with suppress(_EVAL_RUNNER_NONCRITICAL_EXCEPTIONS):
-                    latency = float(timings.get("total", 0.0)) * 1000.0
-                rec = {
-                    "sample_index": s_idx,
-                    "scores": scores,
-                    "overall": overall,
-                    "latency_ms": latency,
-                }
-                if chunk_index_stats:
-                    rec["chunk_index_stats"] = chunk_index_stats
-                per_sample.append(rec)
-                if overall is not None:
-                    agg_scores.append(overall)
-                if latency:
-                    agg_latency.append(latency)
-
-                completed += 1
-                # Lightweight progress update
-                self.db.update_run_progress(
-                    run_id,
-                    {
-                        "completed_samples": completed,
-                        "total_samples": total_work,
-                        "failed_samples": failed,
-                    },
+                # Aggregation weights for leaderboard score
+                config_score = (
+                    (rag_weight * (mean_overall or 0.0))
+                    + (weights.get("retrieval_diversity", 0.0) * retrieval_div_mean)
+                    + (weights.get("retrieval_coverage", 0.0) * retrieval_cov_mean)
+                    + (weights.get("chunk_cohesion", 0.0) * cohesion_mean)
+                    + (weights.get("chunk_separation", 0.0) * separation_mean)
+                    + (weights.get("mrr", 0.0) * mrr_mean)
+                    + (weights.get("ndcg", 0.0) * ndcg_mean)
                 )
 
-            # Aggregate per-config
-            mean_overall = statistics.mean(agg_scores) if agg_scores else 0.0
-            mean_latency = statistics.mean(agg_latency) if agg_latency else 0.0
-            # Compute aggregated retrieval stats across samples if present
-            def _mean_score(key: str, _per_sample=per_sample) -> float:
-                vals = []
-                for r in _per_sample:
-                    v = r.get("scores", {}).get(key)
-                    if isinstance(v, (int, float)):
-                        vals.append(float(v))
-                return statistics.mean(vals) if vals else 0.0
+                if not scored_samples:
+                    config_score = None
 
-            retrieval_cov_mean = _mean_score("retrieval_coverage")
-            retrieval_div_mean = _mean_score("retrieval_diversity")
-            mrr_mean = _mean_score("mrr")
-            ndcg_mean = _mean_score("ndcg")
-
-            # Include chunk stats if available
-            chunk_stats = None
-            for r in per_sample:
-                if r.get("chunk_index_stats"):
-                    chunk_stats = r["chunk_index_stats"]
-                    break
-            cohesion_mean = (chunk_stats or {}).get("cohesion_mean", 0.0)
-            separation_mean = (chunk_stats or {}).get("separation_mean", 0.0)
-
-            # Aggregation weights for leaderboard score
-            weights = rp.get("aggregation_weights") or {"rag_overall": 1.0}
-            config_score = (
-                (weights.get("rag_overall", 1.0) * mean_overall)
-                + (weights.get("retrieval_diversity", 0.0) * retrieval_div_mean)
-                + (weights.get("retrieval_coverage", 0.0) * retrieval_cov_mean)
-                + (weights.get("chunk_cohesion", 0.0) * cohesion_mean)
-                + (weights.get("chunk_separation", 0.0) * separation_mean)
-                + (weights.get("mrr", 0.0) * mrr_mean)
-                + (weights.get("ndcg", 0.0) * ndcg_mean)
-            )
-
-            config_summary = {
-                "config_id": cfg_id,
-                "config": cfg,
-                "aggregate": {
+                config_summary = {
+                    "config_id": cfg_id,
+                    "config": cfg,
+                    "aggregate": {
+                        "overall": mean_overall,
+                        "latency_ms": mean_latency,
+                        "retrieval_coverage": retrieval_cov_mean,
+                        "retrieval_diversity": retrieval_div_mean,
+                        "mrr": mrr_mean,
+                        "ndcg": ndcg_mean,
+                        "chunk_cohesion": cohesion_mean,
+                        "chunk_separation": separation_mean,
+                        "config_score": config_score,
+                    },
+                    "per_sample": per_sample,
+                }
+                if chunk_index_stats is not None:
+                    config_summary["collection_name"] = collection_name
+                per_config_results.append(config_summary)
+                if config_score is None:
+                    continue
+                leaderboard.append({
+                    "config_id": cfg_id,
                     "overall": mean_overall,
                     "latency_ms": mean_latency,
-                    "retrieval_coverage": retrieval_cov_mean,
-                    "retrieval_diversity": retrieval_div_mean,
-                    "mrr": mrr_mean,
-                    "ndcg": ndcg_mean,
-                    "chunk_cohesion": cohesion_mean,
-                    "chunk_separation": separation_mean,
                     "config_score": config_score,
-                },
-                "per_sample": per_sample,
-            }
-            per_config_results.append(config_summary)
-            leaderboard.append({
-                "config_id": cfg_id,
-                "overall": mean_overall,
-                "latency_ms": mean_latency,
-                "config_score": config_score,
-                "config": cfg,
-            })
+                    "config": cfg,
+                })
 
-            # Track best (by config_score then overall)
-            if best is None:
-                best = config_summary
-            else:
-                prev_score = best["aggregate"].get("config_score", best["aggregate"].get("overall", 0.0))
-                curr_score = config_summary["aggregate"].get("config_score", mean_overall)
-                if curr_score > prev_score:
+                # Track best (by config_score then overall)
+                if best is None:
                     best = config_summary
+                else:
+                    prev_score = best["aggregate"].get("config_score", best["aggregate"].get("overall", 0.0))
+                    curr_score = config_summary["aggregate"].get("config_score", mean_overall)
+                    if curr_score > prev_score:
+                        best = config_summary
+        finally:
+            if rp.get("cleanup_collections") and built_collections:
+                await self._cleanup_ephemeral_collections(
+                    built_collections=built_collections,
+                    resolved_user_id=resolved_user_id,
+                )
 
         # Sort leaderboard
         leaderboard.sort(key=lambda x: (-x.get("config_score", x.get("overall", 0.0)), x["latency_ms"]))
@@ -1062,21 +1143,86 @@ class EvaluationRunner:
             "completion_tokens": 0,
         }
 
-        # Optional cleanup of ephemeral collections
+        return results, usage
+
+    async def _prepare_ephemeral_collection(
+        self,
+        *,
+        base_namespace: Optional[str],
+        rp: dict[str, Any],
+        cfg_id: str,
+        run_id: str,
+        samples: list[dict[str, Any]],
+        chunking_cfg: dict[str, Any],
+        resolved_user_id: str,
+        upr_args_common: dict[str, Any],
+        built_collections: list[str],
+    ) -> tuple[Optional[str], Any]:
+        """Build and register an ephemeral vector collection when index_namespace is set."""
+        collection_name = None
+        chunk_index_stats = None
         try:
-            if rp.get("cleanup_collections") and built_collections:
-                from tldw_Server_API.app.core.config import settings as app_settings
-                adapter = create_from_settings_for_user(app_settings, resolved_user_id)
+            if base_namespace:
+                # Leave room for pgvector's owner prefix, including a UUID owner.
+                collection_name = base64.b32encode(uuid4().bytes).decode("ascii")[:22].lower()
+                chunk_index_stats = await self._build_ephemeral_index(
+                    collection_name=collection_name,
+                    samples=samples,
+                    chunking_cfg=chunking_cfg,
+                    user_id=resolved_user_id,
+                )
+                upr_args_common["index_namespace"] = collection_name
+                built_collections.append(collection_name)
+                try:
+                    ttl = int(rp.get("ephemeral_ttl_seconds") or 86400)
+                    await asyncio.to_thread(
+                        self.db.register_ephemeral_collection,
+                        collection_name,
+                        ttl_seconds=ttl,
+                        run_id=run_id,
+                        namespace=base_namespace,
+                        user_id=resolved_user_id,
+                    )
+                except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as re:
+                    logger.warning(f"Failed to register ephemeral collection {collection_name}: {re}")
+        except (HTTPException, _EphemeralIndexEmbeddingError):
+            # The build created the collection before embedding, and no TTL row or end-of-run cleanup covers it yet.
+            if collection_name is not None:
+                await self._cleanup_ephemeral_collections(
+                    built_collections=[collection_name],
+                    resolved_user_id=resolved_user_id,
+                )
+            raise
+        except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
+            logger.warning(f"Ephemeral indexing skipped for {cfg_id}: {e}")
+        return collection_name, chunk_index_stats
+
+    async def _cleanup_ephemeral_collections(
+        self,
+        *,
+        built_collections: list[str],
+        resolved_user_id: str,
+    ) -> None:
+        """Delete ephemeral collections built during a run and close the vector adapter."""
+        try:
+            from tldw_Server_API.app.core.config import settings as app_settings
+
+            adapter = create_from_settings_for_user(app_settings, resolved_user_id)
+            try:
                 await adapter.initialize()
                 for cname in built_collections:
                     try:
-                        await adapter.delete_collection(cname)
-                    except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as ce:
-                        logger.warning(f"Failed to delete collection {cname}: {ce}")
+                        await delete_ephemeral_collection(self.db, adapter, cname, user_id=resolved_user_id)
+                    except Exception as exc:  # noqa: BLE001 - registry entries remain retryable
+                        logger.bind(error_type=type(exc).__name__).warning("Failed to delete evaluation collection")
+            finally:
+                close = getattr(adapter, "close", None)
+                if close is not None:
+                    maybe_closed = close()
+                    if inspect.isawaitable(maybe_closed):
+                        await maybe_closed
         except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
             logger.warning(f"Ephemeral collection cleanup skipped: {e}")
-
-        return results, usage
 
     def _compute_mrr_ndcg(self, retrieved_ids: list[str], relevant_ids: list[str]) -> tuple[float, float]:
         """Compute MRR and nDCG@K for binary relevance.
@@ -1168,15 +1314,15 @@ class EvaluationRunner:
                 m = c.get("metadata", {}).copy()
                 m.update({"media_id": doc["id"], "chunk_index": i})
                 metas.append(m)
-            # Embeddings
-            user_app_config = get_embedding_config()
-            vectors = await asyncio.get_event_loop().run_in_executor(
-                None,
-                create_embeddings_batch,
-                docs_text,
-                user_app_config,
-                None,
-            )
+            # Embeddings, through the runtime: admin policy applies to the index build (TASK-13950.222)
+            # A refusal (HTTPException) propagates as itself; any other embedding failure fails the run (I4, R-I3).
+            try:
+                from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import get_embedding_config
+
+                vectors = await _embed_texts_via_runtime(docs_text, get_embedding_config())
+            except (*_EVAL_RUNNER_NONCRITICAL_EXCEPTIONS, ImportError) as exc:
+                logger.bind(error_type=type(exc).__name__).warning("Evaluation index embedding failed")
+                raise _EphemeralIndexEmbeddingError(_EPHEMERAL_INDEX_EMBEDDING_FAILED) from None
             # Convert numpy arrays to lists if needed
             vecs = []
             for v in vectors:
@@ -1481,6 +1627,9 @@ class EvaluationRunner:
             # Run G-Eval with controlled thread pool usage
             loop = asyncio.get_event_loop()
             from functools import partial
+            metrics_list = self._normalize_metrics(
+                eval_spec.get("metrics"), default=["fluency", "consistency", "relevance", "coherence"],
+            )
             call_geval = partial(
                 run_geval,
                 transcript=source_text,
@@ -1489,25 +1638,26 @@ class EvaluationRunner:
                 api_name=api_name,
                 model=model_override,
                 save=False,
+                metrics=metrics_list,
                 provider_credentials=config.get("provider_credentials"),
             )
             result = await loop.run_in_executor(None, call_geval)
 
             # Parse results
             scores: dict[str, float] = {}
-            metrics_list = self._normalize_metrics(
-                eval_spec.get("metrics"),
-                default=["fluency", "consistency", "relevance", "coherence"],
-            )
-
             if isinstance(result, dict):
+                if result.get("status") == "error":
+                    return {"sample_id": sample_id, "error": "G-Eval could not score this input."}
                 metric_blob = result.get("metrics") or result.get("scores") or {}
                 for metric in metrics_list:
                     raw_val = metric_blob.get(metric)
                     if raw_val is None:
                         continue
                     if isinstance(raw_val, dict):
-                        raw_val = raw_val.get("score") or raw_val.get("raw_score")
+                        structured = raw_val
+                        raw_val = structured.get("score")
+                        if raw_val is None:
+                            raw_val = structured.get("raw_score")
                     try:
                         raw = float(raw_val)
                     except (TypeError, ValueError):
@@ -1522,8 +1672,10 @@ class EvaluationRunner:
                     if match:
                         scores[metric] = normalize_geval_metric(metric, float(match.group(1)))
 
+            if not scores:
+                return {"sample_id": sample_id, "error": "G-Eval returned no scores."}
             # Calculate pass/fail
-            avg_score = statistics.mean(scores.values()) if scores else 0
+            avg_score = statistics.mean(scores.values())
             passed = self._evaluate_passed(scores, avg_score, eval_spec, default_threshold=0.7)
 
             return {
@@ -1533,6 +1685,8 @@ class EvaluationRunner:
                 "avg_score": avg_score
             }
 
+        except ChatAPIError:
+            return {"sample_id": sample_id, "error": "G-Eval could not score this input."}
         except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Summarization eval failed for {sample_id}: {e}")
             return {"sample_id": sample_id, "error": str(e)}
@@ -1589,7 +1743,7 @@ class EvaluationRunner:
                 try:
                     scores[metric_name] = float(score_val)
                 except (TypeError, ValueError):
-                    scores[metric_name] = 0.0
+                    continue
 
             # Calculate pass/fail. Alias keys (answer_relevance, ...) mirror their
             # canonical metric; averaging both would count that metric twice.
@@ -1598,7 +1752,9 @@ class EvaluationRunner:
                 for name, value in scores.items()
                 if _CANONICAL_METRIC_FOR_ALIAS.get(name) not in scores
             ]
-            avg_score = statistics.mean(scored) if scored else 0
+            if not scored:
+                return {"sample_id": sample_id, "error": "No RAG metrics were scored"}
+            avg_score = statistics.mean(scored)
             passed = self._evaluate_passed(scores, avg_score, eval_spec, default_threshold=0.7)
 
             return {
@@ -1951,22 +2107,20 @@ class EvaluationRunner:
                 messages = [{"role": "user", "content": user_prompt}]
                 response_format = {"type": "json_object"} if structured else None
 
-                try:
-                    resp = await asyncio.to_thread(
-                        _call_adapter_text,
-                        api_endpoint=api_name,
-                        messages_payload=messages,
-                        temperature=temperature,
-                        system_message=system_prompt,
-                        response_format=response_format,
-                        max_tokens=16,
-                        api_key=api_key,
-                        model=model_override,
-                        provider_credentials=config.get("provider_credentials"),
-                    )
-                except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as ce:
-                    logger.error(f"Chat call failed for label_choice {sample_id}: {ce}")
-                    resp = ""
+                # The evaluated model's prediction (surface "evaluations"). A failed or refused call raises to the sample-error handler
+                # below: unscored, not accuracy 0.0 (TASK-15491)
+                resp = await asyncio.to_thread(
+                    _call_adapter_text,
+                    api_endpoint=api_name,
+                    messages_payload=messages,
+                    temperature=temperature,
+                    system_message=system_prompt,
+                    response_format=response_format,
+                    max_tokens=16,
+                    api_key=api_key,
+                    model=model_override,
+                    provider_credentials=config.get("provider_credentials"),
+                )
 
                 # Extract text content from provider response
                 def _extract_content(r: Any) -> str:
@@ -2045,7 +2199,7 @@ class EvaluationRunner:
                 }
             }
 
-        except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
+        except (*_EVAL_RUNNER_NONCRITICAL_EXCEPTIONS, LLMPolicyRefusal) as e:  # a refusal is a sample error, never a score
             logger.error(f"label_choice eval failed for {sample_id}: {e}")
             return {"sample_id": sample_id, "error": str(e)}
 
@@ -2146,22 +2300,20 @@ class EvaluationRunner:
                 messages = [{"role": "user", "content": user_prompt}]
                 response_format = {"type": "json_object"} if structured else None
 
-                try:
-                    resp = await asyncio.to_thread(
-                        _call_adapter_text,
-                        api_endpoint=api_name,
-                        messages_payload=messages,
-                        temperature=temperature,
-                        system_message=system_prompt,
-                        response_format=response_format,
-                        max_tokens=16,
-                        api_key=api_key,
-                        model=model_override,
-                        provider_credentials=config.get("provider_credentials"),
-                    )
-                except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as ce:
-                    logger.error(f"Chat call failed for nli_factcheck {sample_id}: {ce}")
-                    resp = ""
+                # The evaluated model's prediction (surface "evaluations"). A failed or refused call raises to the sample-error handler
+                # below: unscored, not accuracy 0.0 (TASK-15491)
+                resp = await asyncio.to_thread(
+                    _call_adapter_text,
+                    api_endpoint=api_name,
+                    messages_payload=messages,
+                    temperature=temperature,
+                    system_message=system_prompt,
+                    response_format=response_format,
+                    max_tokens=16,
+                    api_key=api_key,
+                    model=model_override,
+                    provider_credentials=config.get("provider_credentials"),
+                )
 
                 def _extract_content(r: Any) -> str:
                     if isinstance(r, str):
@@ -2238,7 +2390,7 @@ class EvaluationRunner:
                 }
             }
 
-        except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
+        except (*_EVAL_RUNNER_NONCRITICAL_EXCEPTIONS, LLMPolicyRefusal) as e:  # a refusal is a sample error, never a score
             logger.error(f"nli_factcheck eval failed for {sample_id}: {e}")
             return {"sample_id": sample_id, "error": str(e)}
 
@@ -2337,44 +2489,39 @@ class EvaluationRunner:
         """Calculate aggregate statistics"""
         _ = metrics
         _ = threshold
-        empty_pass_rate = 0.0
         if not results:
             return {
-                "mean_score": 0,
-                "std_dev": 0,
-                "min_score": 0,
-                "max_score": 0,
-                "pass_rate": empty_pass_rate,
+                "mean_score": None,  # nothing scored: no average, not a 0.0 that reads as "all wrong"
+                "std_dev": None,
+                "min_score": None,
+                "max_score": None,
+                "pass_rate": None,
                 "total_samples": 0,
                 "failed_samples": 0
             }
 
-        # Get all scores
+        # A sample with no score (an error, a failed judge call) is unscored: in no mean or pass rate
         all_scores = []
         passed_count = 0
         failed_samples = 0
 
         for result in results:
-            score_val = result.get("avg_score")
-            if score_val is None:
-                failed_samples += 1
-                score_val = 0.0
             try:
-                score_val = float(score_val)
+                score_val = float(result.get("avg_score"))
             except (TypeError, ValueError):
                 failed_samples += 1
-                score_val = 0.0
+                continue
             all_scores.append(score_val)
             if result.get("passed", False):
                 passed_count += 1
 
         if not all_scores:
             return {
-                "mean_score": 0,
-                "std_dev": 0,
-                "min_score": 0,
-                "max_score": 0,
-                "pass_rate": empty_pass_rate,
+                "mean_score": None,  # nothing scored: no average, not a 0.0 that reads as "all wrong"
+                "std_dev": None,
+                "min_score": None,
+                "max_score": None,
+                "pass_rate": None,
                 "total_samples": len(results),
                 "failed_samples": len(results)
             }
@@ -2384,7 +2531,7 @@ class EvaluationRunner:
             "std_dev": statistics.stdev(all_scores) if len(all_scores) > 1 else 0,
             "min_score": min(all_scores),
             "max_score": max(all_scores),
-            "pass_rate": passed_count / len(results),
+            "pass_rate": passed_count / len(all_scores),
             "total_samples": len(results),
             "failed_samples": failed_samples
         }
@@ -2511,9 +2658,9 @@ class EvaluationRunner:
             self.running_tasks.pop(run_id, None)
             return False
 
-        self.db.update_run_status(run_id, "cancelled")
+        changed = self.db.update_run_status(run_id, "cancelled")
         self.running_tasks.pop(run_id, None)
-        return True
+        return changed
 
     def get_run_status(self, run_id: str) -> Optional[str]:
         """Get the status of a run"""

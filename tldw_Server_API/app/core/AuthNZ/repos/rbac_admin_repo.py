@@ -167,6 +167,36 @@ async def get_role(conn: Any, *, is_postgres: bool, role_id: int) -> dict[str, A
     return await fetch_one(conn, is_postgres, sql, (int(role_id),), ("id", "name"))
 
 
+async def role_detail(conn: Any, *, is_postgres: bool, role_id: int) -> dict[str, Any] | None:
+    """Read the role metadata shown in the admin catalog."""
+    return await fetch_one(
+        conn, is_postgres, "SELECT id, name, description, is_system FROM roles WHERE id = ?", (role_id,),
+        ("id", "name", "description", "is_system"),
+    )
+
+
+async def update_custom_role_description(conn: Any, *, is_postgres: bool, role_id: int, description: str | None) -> None:
+    """Guard the mutation in SQL as well as in the admin endpoint."""
+    await execute(
+        conn, is_postgres, "UPDATE roles SET description = ? WHERE id = ? AND NOT COALESCE(is_system, FALSE)",
+        (description, role_id),
+    )
+
+
+async def assigned_role_users(conn: Any, *, is_postgres: bool, role_id: int, limit: int, offset: int) -> tuple[int, list[dict[str, Any]]]:
+    """Page current RBAC assignments, independent of the account's legacy role label."""
+    query = (
+        " FROM user_roles ur JOIN users u ON u.id = ur.user_id WHERE ur.role_id = ?"
+        " AND (ur.expires_at IS NULL OR ur.expires_at > CURRENT_TIMESTAMP)"
+    )
+    total = await fetch_value(conn, is_postgres, "SELECT COUNT(*)" + query, (role_id,))  # nosec B608
+    rows = await fetch_all(
+        conn, is_postgres, "SELECT u.id, u.username, u.email" + query + " ORDER BY u.username, u.id LIMIT ? OFFSET ?",  # nosec B608
+        (role_id, limit, offset), ("id", "username", "email"),
+    )
+    return int(total or 0), rows
+
+
 async def roles_page(
     conn: Any,
     *,
@@ -209,6 +239,8 @@ async def role_permission_grants(
     role_ids: list[int] | None = None,
 ) -> list[tuple[int, int]]:
     """(role_id, permission_id) grants over the filtered permissions, optionally for some roles."""
+    if role_ids == []:
+        return []
     where, args = _permission_filter(is_postgres, category, search)
     sql = (
         "SELECT rp.role_id, rp.permission_id FROM role_permissions rp"  # nosec B608
@@ -226,6 +258,17 @@ async def role_permission_grants(
 
 
 # --- users ----------------------------------------------------------------------------------
+
+
+async def get_subject_role_names(conn: Any, *, is_postgres: bool, user_id: int) -> list[str] | None:
+    """Return current role names, preserving the distinction between no grants and no user."""
+    rows = await fetch_all(
+        conn, is_postgres,
+        "SELECT r.name FROM users u LEFT JOIN user_roles ur ON ur.user_id = u.id "
+        "LEFT JOIN roles r ON r.id = ur.role_id WHERE u.id = ? ORDER BY r.name",
+        (user_id,), ("name",),
+    )
+    return [row["name"] for row in rows if row["name"]] if rows else None
 
 
 async def add_user_role(conn: Any, *, is_postgres: bool, user_id: int, role_id: int) -> None:

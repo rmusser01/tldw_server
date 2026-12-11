@@ -81,7 +81,69 @@ def test_cleanup_worker_specs_use_expected_names() -> None:
         "ephemeral_cleanup_task",
         "chatbooks_cleanup",
         "storage_cleanup_service",
+        "notes_trash_purge_task",
     ]
+
+
+def test_notes_trash_purge_spec_is_a_cleanup_stop_event_worker() -> None:
+    startup_cleanup = _import_startup_cleanup_workers()
+
+    spec = _specs_by_name(startup_cleanup)["notes_trash_purge_task"]
+
+    assert spec.task_name == "notes_trash_purge_task"
+    assert spec.category == "cleanup"
+    assert spec.phase is ShutdownPhase.BACKGROUND_WORKER_SHUTDOWN
+    assert spec.strategy is WorkerStrategy.STOP_EVENT_TASK
+    assert spec.factory is not None
+
+
+@pytest.mark.parametrize(
+    ("env", "test_mode", "expected"),
+    [
+        ({}, False, True),
+        ({}, True, False),
+        ({"NOTES_TRASH_PURGE_ENABLED": "true"}, True, True),
+        ({"NOTES_TRASH_PURGE_ENABLED": "false"}, False, False),
+        ({"NOTES_TRASH_RETENTION_DAYS": "0"}, False, False),
+        ({"NOTES_TRASH_PURGE_ENABLED": "true", "NOTES_TRASH_RETENTION_DAYS": "-1"}, True, False),
+    ],
+)
+def test_notes_trash_purge_is_on_by_default_and_off_under_tests(
+    monkeypatch: pytest.MonkeyPatch,
+    env: dict[str, str],
+    test_mode: bool,
+    expected: bool,
+) -> None:
+    for key in ("NOTES_TRASH_PURGE_ENABLED", "NOTES_TRASH_RETENTION_DAYS"):
+        monkeypatch.delenv(key, raising=False)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    startup_cleanup = _import_startup_cleanup_workers()
+
+    spec = _specs_by_name(startup_cleanup)["notes_trash_purge_task"]
+
+    assert spec.enabled(_context(test_mode=test_mode)) is expected
+
+
+@pytest.mark.asyncio
+async def test_notes_trash_purge_spec_factory_runs_the_retention_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    startup_cleanup = _import_startup_cleanup_workers()
+    from tldw_Server_API.app.services import notes_trash_purge_service
+
+    seen: list[object] = []
+
+    async def _fake_loop(stop_event: object) -> str:
+        seen.append(stop_event)
+        return "ran"
+
+    monkeypatch.setattr(notes_trash_purge_service, "run_notes_trash_purge_loop", _fake_loop)
+    spec = _specs_by_name(startup_cleanup)["notes_trash_purge_task"]
+
+    assert spec.factory is not None
+    assert await spec.factory(_context(), "trash-stop") == "ran"
+    assert seen == ["trash-stop"]
 
 
 @pytest.mark.asyncio
@@ -580,11 +642,14 @@ async def test_run_ephemeral_cleanup_loop_stops_delete_batch_after_stop_request(
     marked: list[str] = []
 
     class _FakeDB:
-        def list_expired_ephemeral_collections(self) -> list[str]:
+        def list_expired_ephemeral_collections(self, *, user_id: str) -> list[str]:
+            assert user_id == "11"
             return ["expired-a", "expired-b"]
 
-        def mark_ephemeral_deleted(self, collection_name: str) -> None:
+        def mark_ephemeral_deleted(self, collection_name: str, *, user_id: str) -> bool:
+            assert user_id == "11"
             marked.append(collection_name)
+            return True
 
     class _FakeAdapter:
         def initialize(self) -> None:
@@ -622,6 +687,36 @@ async def test_start_ephemeral_cleanup_worker_skips_when_disabled() -> None:
     )
 
     assert task is None
+
+
+@pytest.mark.asyncio
+async def test_worker_uses_authnz_owners_on_shared_registry_with_no_local_files(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.AuthNZ import settings as auth_settings
+    from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
+
+    worker = _import_startup_cleanup_workers()
+    stop = asyncio.Event()
+    registry_owners = []
+    def list_expired(*, user_id):
+        registry_owners.append(user_id)
+        return []
+
+    monkeypatch.setattr(auth_settings, "get_settings", lambda: SimpleNamespace(AUTH_MODE="multi_user"))
+    owner_repo = SimpleNamespace(list_owner_ids_page=AsyncMock(return_value=[{"id": 12}, {"id": 7}]))
+    monkeypatch.setattr(AuthnzUsersRepo, "from_pool", AsyncMock(return_value=owner_repo))
+    registry = SimpleNamespace(list_expired_ephemeral_collections=list_expired)
+    monkeypatch.setattr(worker, "_get_shared_evaluations_db", lambda: registry)
+    monkeypatch.setattr(worker, "_get_evaluations_db_path", lambda _: pytest.fail("local path for shared database"))
+    monkeypatch.setattr(worker, "_create_vector_store_adapter", lambda *_: pytest.fail("adapter for empty store"))
+
+    async def finish_tick(_event, _delay):
+        stop.set()
+
+    monkeypatch.setattr(worker, "_sleep_or_stop", finish_tick)
+    await worker._run_ephemeral_cleanup_loop({"EPHEMERAL_CLEANUP_INTERVAL_SEC": 5}, stop_event=stop)
+    assert registry_owners == ["12", "7"]
 
 
 @pytest.mark.asyncio

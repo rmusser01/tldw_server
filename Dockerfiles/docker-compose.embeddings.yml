@@ -1,6 +1,13 @@
 # docker-compose.embeddings.yml
 # Docker Compose configuration for the embeddings job infrastructure
 # This extends the main application with Redis and worker services
+#
+# Run it next to docker-compose.yml, from this directory and in the same compose project:
+#   docker compose -f docker-compose.yml -f docker-compose.embeddings.yml up -d
+# The workers then mount the API's named volumes (app-data, chroma-data), so they read the API's users.db, where
+# the admin provider overrides live. An API run on the host from the repo has them in ../Databases instead: replace
+# the two volume lines `app-data:/app/Databases` and `chroma-data:/app/Databases/user_databases` of each worker by
+# `../Databases:/app/Databases`. A worker that finds no users.db at its DATABASE_URL stops at start.
 
 
 services:
@@ -54,7 +61,8 @@ services:
     volumes:
       - ../tldw_Server_API:/app
       - ../Config_Files:/app/Config_Files
-      - ../Databases:/app/Databases
+      - app-data:/app/Databases
+      - chroma-data:/app/Databases/user_databases
     command: python -m tldw_Server_API.app.core.Embeddings.services.redis_worker --stage chunking
     restart: unless-stopped
     networks:
@@ -70,6 +78,16 @@ services:
       - REDIS_URL=redis://redis:6379
       - EMBEDDINGS_REDIS_WORKERS_EMBEDDING=2
       - LOG_LEVEL=INFO
+      # The admin provider overrides live in the API's AuthNZ database: give this worker the API's AUTH_MODE and
+      # DATABASE_URL, or it enforces another store's policy. Single-user: the default is the API's SQLite users.db in
+      # the shared app-data volume. Multi-user: the API builds its URL from POSTGRES_*, so set DATABASE_URL to
+      # postgresql://<POSTGRES_USER>:<POSTGRES_PASSWORD>@postgres:5432/<POSTGRES_DB> (the default network below
+      # reaches `postgres`). Reading the store needs the API's SINGLE_USER_API_KEY (single-user) or JWT_SECRET_KEY
+      # (multi-user): set it in the shell or .env that starts compose; a bare name passes it only when it is set.
+      - AUTH_MODE=${AUTH_MODE:-single_user}
+      - DATABASE_URL=${DATABASE_URL:-sqlite:///./Databases/users.db}
+      - SINGLE_USER_API_KEY
+      - JWT_SECRET_KEY
       - CUDA_VISIBLE_DEVICES=0  # For GPU support
     depends_on:
       redis:
@@ -77,12 +95,14 @@ services:
     volumes:
       - ../tldw_Server_API:/app
       - ../Config_Files:/app/Config_Files
-      - ../Databases:/app/Databases
+      - app-data:/app/Databases
+      - chroma-data:/app/Databases/user_databases
       - ../models:/app/Models  # For model caching
     command: python -m tldw_Server_API.app.core.Embeddings.services.redis_worker --stage embedding
     restart: unless-stopped
     networks:
       - tldw-network
+      - default
     deploy:
       resources:
         reservations:
@@ -107,7 +127,8 @@ services:
     volumes:
       - ../tldw_Server_API:/app
       - ../Config_Files:/app/Config_Files
-      - ../Databases:/app/Databases
+      - app-data:/app/Databases
+      - chroma-data:/app/Databases/user_databases
     command: python -m tldw_Server_API.app.core.Embeddings.services.redis_worker --stage storage
     restart: unless-stopped
     networks:
@@ -123,17 +144,24 @@ services:
       - REDIS_URL=redis://redis:6379
       - EMBEDDINGS_REDIS_WORKERS_CONTENT=1
       - LOG_LEVEL=INFO
+      # Same store and settings as the API (see embedding-workers).
+      - AUTH_MODE=${AUTH_MODE:-single_user}
+      - DATABASE_URL=${DATABASE_URL:-sqlite:///./Databases/users.db}
+      - SINGLE_USER_API_KEY
+      - JWT_SECRET_KEY
     depends_on:
       redis:
         condition: service_healthy
     volumes:
       - ../tldw_Server_API:/app
       - ../Config_Files:/app/Config_Files
-      - ../Databases:/app/Databases
+      - app-data:/app/Databases
+      - chroma-data:/app/Databases/user_databases
     command: python -m tldw_Server_API.app.core.Embeddings.services.redis_worker --stage content
     restart: unless-stopped
     networks:
       - tldw-network
+      - default
 
   # Prometheus for metrics collection
   prometheus:
@@ -183,6 +211,8 @@ services:
       - monitoring
 
 volumes:
+  app-data:
+  chroma-data:
   redis-data:
     driver: local
   prometheus-data:

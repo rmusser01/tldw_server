@@ -1,34 +1,20 @@
-import types
-import sys
-import importlib
-import json
+from contextlib import asynccontextmanager
 
 import pytest
 from fastapi.testclient import TestClient
-
-from tldw_Server_API.tests.helpers.app_main_state import reload_app_main
 
 pytestmark = pytest.mark.integration
 
 
 @pytest.mark.asyncio
 async def test_reset_password_integration_success(monkeypatch):
-    """End-to-end reset-password via dependency overrides of JWT and DB.
+    """End-to-end reset-password via dependency overrides of the DB and password service.
 
     - Uses the real JWTService to mint/verify a reset token
     - Overrides DB transaction to accept queries
     - Forces Postgres code path in the endpoint for simpler branches
     - Overrides password service to accept and hash new password
     """
-    # Ensure MFA import path is stubbed prior to auth import
-    class _StubMFA:
-        def generate_secret(self) -> str:
-            return "IGNORED"
-
-    mfa_stub_mod = types.ModuleType("mfa_service")
-    setattr(mfa_stub_mod, "get_mfa_service", lambda: _StubMFA())
-    sys.modules['tldw_Server_API.app.core.AuthNZ.mfa_service'] = mfa_stub_mod
-
     monkeypatch.setenv("AUTH_MODE", "multi_user")
     monkeypatch.setenv("JWT_SECRET_KEY", "test-secret-key-for-testing-only-needs-32-chars-minimum")
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
@@ -36,18 +22,15 @@ async def test_reset_password_integration_success(monkeypatch):
     reset_settings()
     app_services().jwt_service = None
 
-    # Reload a fresh app instance (router mounts use the stubbed module)
-    app = reload_app_main().app
-
     # Force Postgres branch inside endpoint
     import tldw_Server_API.app.api.v1.endpoints.auth as auth
-    # Ensure we have the freshest route definitions (reflecting any code changes)
-    auth = importlib.reload(auth)
+    from tldw_Server_API.app.main import app
 
     async def _is_pg() -> bool:
         return True
 
-    auth.is_postgres_backend = _is_pg  # type: ignore
+    # Restored after the test: left in place it sends later SQLite requests down PostgreSQL paths.
+    monkeypatch.setattr(auth, "is_postgres_backend", _is_pg)
 
     # Override DB transaction dep with a stub
     class _StubDB:
@@ -55,17 +38,27 @@ async def test_reset_password_integration_success(monkeypatch):
             # No previous use of token
             return None
 
-        async def fetchrow(self, *args, **kwargs):
+        async def fetchrow(self, query, *args, **kwargs):
+            if "FROM users" in query:
+                # The token's user: reset-password compares the token's email with it (TASK-15679).
+                return {"id": 777, "email": "user@example.com", "is_active": True}
             return {"id": 1, "used_at": None}
 
         async def execute(self, *args, **kwargs):
             class _C:
+                rowcount = 1  # the reset's compare-and-set on the token claims one row
+
                 async def fetchone(self):
                     return (1, None)
             return _C()
 
         async def commit(self):
             return True
+
+        @asynccontextmanager
+        async def transaction(self):
+            # The reset signs sessions out on the request's connection (TASK-15682).
+            yield self
 
     from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_db_transaction
 
@@ -111,7 +104,7 @@ async def test_reset_password_integration_success(monkeypatch):
 async def test_mfa_setup_verify_disable_integration(isolated_test_environment, test_user, monkeypatch):
     """Integration test for MFA endpoints using stubbed MFA + email services.
 
-    - Stubs MFA service via sys.modules before reload (avoids optional deps)
+    - Stubs the MFA service through auth._get_mfa_service (avoids optional deps)
     - Stubs email service for verify step
     - Overrides get_auth_principal to provide the caller
     """
@@ -141,16 +134,16 @@ async def test_mfa_setup_verify_disable_integration(isolated_test_environment, t
         async def get_user_mfa_status(self, user_id: int):
             return {"enabled": False}
 
-        async def enable_mfa(self, user_id: int, secret: str, backup_codes: list[str]) -> bool:
+        async def enable_mfa(self, user_id: int, secret: str, backup_codes: list[str], *, conn=None) -> bool:
             self.last_backup_codes = list(backup_codes)
             return True
 
-        async def disable_mfa(self, user_id: int) -> bool:
+        async def disable_mfa(self, user_id: int, *, conn=None) -> bool:
             return True
 
     # Patch email service used by verify
     class _StubEmail:
-        async def send_mfa_enabled_email(self, to_email: str, username: str, backup_codes, ip_address: str):
+        async def send_mfa_enabled_email(self, to_email: str, username: str, ip_address: str):
             return True
 
     import tldw_Server_API.app.api.v1.endpoints.auth as auth
@@ -212,12 +205,17 @@ async def test_mfa_setup_verify_disable_integration(isolated_test_environment, t
         assert len(data["backup_codes"]) >= 2
         setup_codes = data["backup_codes"]
 
-        # Verify using header-secret and token
+        # Verify using header-secret and token; the route asks for the password (TASK-15680)
         secret = data["secret"]
+        no_password = client.post(
+            "/api/v1/auth/mfa/verify", headers={"X-MFA-Secret": secret}, json={"token": "000000"}
+        )
+        assert (no_password.status_code, no_password.json()["detail"]["code"]) == (403, "current_password_required")
+        assert stub_mfa_instance.last_backup_codes is None
         r2 = client.post(
             "/api/v1/auth/mfa/verify",
             headers={"X-MFA-Secret": secret},
-            json={"token": "000000"},
+            json={"token": "000000", "current_password": test_user["password"]},
         )
         assert r2.status_code == 200, r2.text
         out = r2.json()

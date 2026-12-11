@@ -6,19 +6,22 @@ import {
   createWatchlistOutputPreset,
   createWatchlistJob,
   deleteWatchlistOutputPreset,
+  fetchClaimClusters,
+  fetchJobClaimClusters,
   fetchWatchlistGroups,
   fetchJobOutputTemplates,
   fetchWatchlistOutputPresets,
-  fetchWatchlistSources,
   fetchWatchlistTemplates,
   previewWatchlistJob,
+  subscribeJobToCluster,
   testWatchlistAudioSettings,
+  unsubscribeJobFromCluster,
   updateWatchlistJob,
   updateWatchlistOutputPreset
 } from "@/services/watchlists"
 import type {
+  ClaimCluster,
   JobOutputPrefs,
-  JobPreviewResult,
   JobScope,
   PreviewItem,
   WatchlistOutputPreset,
@@ -32,6 +35,7 @@ import {
   useWatchlistsViewport,
   WatchlistsHelpTooltip
 } from "../shared"
+import { AudioProviderNotice } from "../shared/AudioProviderNotice"
 import { mapWatchlistsError } from "../shared/watchlists-error"
 import {
   getFocusableActiveElement,
@@ -43,8 +47,18 @@ import {
 } from "./job-summaries"
 import { evaluatePreviewItems } from "./filter-preview"
 import { ScopeSelector } from "./ScopeSelector"
+import { useScopeSources } from "./useScopeSources"
+import { useInvalidateWatchlists, useIsCurrentWatchlistsAccount, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import { FilterBuilder } from "./FilterBuilder"
 import { SchedulePicker } from "./SchedulePicker"
+
+const getDefaultBrowserTimezone = (): string => {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
+  } catch {
+    return "UTC"
+  }
+}
 import { findInvalidEmailRecipients } from "./email-utils"
 import { analyzeScheduleFrequency, MIN_SCHEDULE_INTERVAL_MINUTES } from "./schedule-frequency"
 import {
@@ -94,7 +108,10 @@ const AUDIO_TEST_SAMPLE_TEXT =
 const RETENTION_UNITS: DurationUnit[] = ["minutes", "hours", "days", "weeks", "seconds"]
 const JOB_PREVIEW_LIMIT = 60
 const JOB_PREVIEW_PER_SOURCE = 12
-const JOB_SCOPE_CATALOG_PAGE_SIZE = 500
+const GROUP_CATALOG_PARAMS = { page: 1, size: 200 }
+const OUTPUT_TEMPLATE_PARAMS = { limit: 200, offset: 0 }
+const EMPTY_PRESETS: WatchlistOutputPreset[] = []
+const EMPTY_PREVIEW_ITEMS: PreviewItem[] = []
 const BASIC_STEPS: BasicStepId[] = ["scope", "schedule", "output", "review"]
 
 type ConfidenceRiskLevel = "blocking" | "warning"
@@ -295,14 +312,14 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
   const [authoringMode, setAuthoringMode] = useState<AuthoringMode>("basic")
   const [basicStep, setBasicStep] = useState<BasicStepId>("scope")
   const [filters, setFilters] = useState<WatchlistFilter[]>([])
+  const [requireInclude, setRequireInclude] = useState<boolean | null>(null)
   const [schedule, setSchedule] = useState<string | null>(null)
-  const [timezone, setTimezone] = useState("UTC")
-  const [templateOptions, setTemplateOptions] = useState<Array<{ label: string; value: string }>>([])
+  const [timezone, setTimezone] = useState<string>(() => getDefaultBrowserTimezone())
+  const [pendingClusterIds, setPendingClusterIds] = useState<number[]>([])
+  const [clusterMutatingIds, setClusterMutatingIds] = useState<number[]>([])
   const [outputPreset, setOutputPreset] = useState<OutputPresetId | undefined>(undefined)
   const [outputPrefsBase, setOutputPrefsBase] = useState<JobOutputPrefs>({})
-  const [savedOutputPresets, setSavedOutputPresets] = useState<WatchlistOutputPreset[]>([])
-  const [savedOutputPresetsLoading, setSavedOutputPresetsLoading] = useState(false)
-  const [savedOutputPresetsError, setSavedOutputPresetsError] = useState<string | null>(null)
+  const [presetMutationError, setPresetMutationError] = useState<string | null>(null)
   const [selectedOutputPresetId, setSelectedOutputPresetId] = useState<number | undefined>(undefined)
   const [outputPresetName, setOutputPresetName] = useState("")
   const [outputPresetBusy, setOutputPresetBusy] = useState<"save" | "update" | "apply" | "delete" | null>(null)
@@ -333,15 +350,155 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
   const [showAdvancedAudioOptions, setShowAdvancedAudioOptions] = useState(false)
   const [audioBackgroundUri, setAudioBackgroundUri] = useState("")
   const [audioVoiceMapText, setAudioVoiceMapText] = useState("")
-  const [scopeSourceNamesById, setScopeSourceNamesById] = useState<Record<number, string>>({})
-  const [scopeGroupNamesById, setScopeGroupNamesById] = useState<Record<number, string>>({})
-  const [previewCandidates, setPreviewCandidates] = useState<PreviewItem[]>([])
-  const [previewLoading, setPreviewLoading] = useState(false)
-  const [previewError, setPreviewError] = useState<string | null>(null)
   const [audioTestLoading, setAudioTestLoading] = useState(false)
   const [audioTestError, setAudioTestError] = useState<string | null>(null)
   const [audioTestUrl, setAudioTestUrl] = useState<string | null>(null)
   const authoringContext = isEditing ? "edit" : "create"
+
+  const invalidateWatchlists = useInvalidateWatchlists()
+  const isCurrentAccount = useIsCurrentWatchlistsAccount()
+  const { sources: scopeSources } = useScopeSources(watchlistId, open)
+  const { data: scopeGroups } = useWatchlistsQuery("groups", GROUP_CATALOG_PARAMS, ({ signal }) =>
+    fetchWatchlistGroups(GROUP_CATALOG_PARAMS, signal), { enabled: open }
+  )
+  const scopeSourceNamesById = useMemo(
+    () => Object.fromEntries(scopeSources.map((source) => [source.id, source.name])),
+    [scopeSources]
+  )
+  const scopeGroupNamesById = useMemo(
+    () => Object.fromEntries(scopeGroups?.items?.map((group) => [group.id, group.name]) ?? []),
+    [scopeGroups]
+  )
+
+  const savedOutputPresetsQuery = useWatchlistsQuery("output-presets", null, ({ signal }) =>
+    fetchWatchlistOutputPresets(signal), { enabled: open }
+  )
+  const savedOutputPresets = savedOutputPresetsQuery.data?.items ?? EMPTY_PRESETS
+  const savedOutputPresetsLoading = savedOutputPresetsQuery.isFetching
+  const presetLoadError = savedOutputPresetsQuery.error ? mapWatchlistsError(savedOutputPresetsQuery.error, {
+    t,
+    context: t("watchlists:jobs.form.outputPresetsContext", "output presets"),
+    fallbackMessage: t("watchlists:jobs.form.outputPresetsLoadError", "Could not load saved output presets."),
+    operationLabel: t("watchlists:errors.operation.load", "load")
+  }) : null
+  const savedOutputPresetsError = presetMutationError ?? (
+    presetLoadError && `${presetLoadError.title} ${presetLoadError.description}`.trim()
+  )
+
+  const jobId = initialValues?.id
+  const claimClustersQuery = useWatchlistsQuery<ClaimCluster[]>(
+    "claim-clusters",
+    { limit: 100 },
+    ({ signal }) =>
+      typeof fetchClaimClusters === "function"
+        ? fetchClaimClusters({ limit: 100 }, signal).catch(() => [])
+        : Promise.resolve([]),
+    { enabled: open }
+  )
+  const availableClaimClusters = Array.isArray(claimClustersQuery.data)
+    ? claimClustersQuery.data
+    : []
+  const jobClustersQuery = useWatchlistsQuery(
+    "job-claim-clusters",
+    { jobId },
+    ({ signal }) =>
+      jobId != null && typeof fetchJobClaimClusters === "function"
+        ? fetchJobClaimClusters(jobId, signal).catch(() => [])
+        : Promise.resolve([]),
+    { enabled: open && Boolean(jobId) }
+  )
+  const subscribedClusterIds = useMemo(() => {
+    if (jobId != null) {
+      return (jobClustersQuery.data ?? []).map((sub) => sub.cluster_id)
+    }
+    return pendingClusterIds
+  }, [jobId, jobClustersQuery.data, pendingClusterIds])
+
+  const handleToggleClusterSubscription = async (clusterId: number, subscribe: boolean) => {
+    if (jobId == null) {
+      setPendingClusterIds((prev) =>
+        subscribe
+          ? Array.from(new Set([...prev, clusterId]))
+          : prev.filter((id) => id !== clusterId)
+      )
+      return
+    }
+    if (
+      clusterMutatingIds.includes(clusterId) ||
+      typeof subscribeJobToCluster !== "function" ||
+      typeof unsubscribeJobFromCluster !== "function"
+    ) {
+      return
+    }
+    setClusterMutatingIds((prev) => [...prev, clusterId])
+    try {
+      if (subscribe) {
+        await subscribeJobToCluster(jobId, clusterId)
+      } else {
+        await unsubscribeJobFromCluster(jobId, clusterId)
+      }
+      await invalidateWatchlists("job-claim-clusters")
+      message.success(
+        subscribe ? "Subscribed monitor to topic cluster" : "Unsubscribed monitor from topic cluster"
+      )
+    } catch (err) {
+      console.error("Failed to update cluster subscription:", err)
+      message.error("Failed to update tracked topic subscription")
+    } finally {
+      setClusterMutatingIds((prev) => prev.filter((id) => id !== clusterId))
+    }
+  }
+
+  const previewParams = { limit: JOB_PREVIEW_LIMIT, per_source: JOB_PREVIEW_PER_SOURCE }
+  const previewQuery = useWatchlistsQuery("job-preview", { jobId, ...previewParams }, ({ signal }) =>
+    jobId == null ? Promise.resolve(null) : previewWatchlistJob(jobId, previewParams, signal),
+    { enabled: open && Boolean(jobId) }
+  )
+  const previewCandidates = previewQuery.data?.items ?? EMPTY_PREVIEW_ITEMS
+  const previewLoading = previewQuery.isFetching
+  const previewLoadError = previewQuery.error ? mapWatchlistsError(previewQuery.error, {
+    t,
+    context: t("watchlists:jobs.form.previewContext", "monitor preview"),
+    fallbackMessage: t("watchlists:jobs.form.previewLoadError", "Could not load sample candidates for this monitor."),
+    operationLabel: t("watchlists:errors.operation.load", "load")
+  }) : null
+  const previewError = previewLoadError && `${previewLoadError.title} ${previewLoadError.description}`.trim()
+
+  const { data: outputTemplates } = useWatchlistsQuery("output-templates", OUTPUT_TEMPLATE_PARAMS, ({ signal }) =>
+    fetchJobOutputTemplates(OUTPUT_TEMPLATE_PARAMS, signal), { enabled: open }
+  )
+  const { data: legacyTemplates } = useWatchlistsQuery("templates", null, ({ signal }) =>
+    fetchWatchlistTemplates(signal), { enabled: open }
+  )
+  const templateOptions = useMemo(() => {
+    const optionsByName = new Map<string, { label: string; value: string }>()
+    for (const item of outputTemplates?.items ?? []) {
+      const name = item.name.trim()
+      if (!name) continue
+      const formatSuffix = item.format ? ` (${String(item.format).toUpperCase()})` : ""
+      optionsByName.set(name, {
+        label: `${name}${formatSuffix} · ${t("watchlists:jobs.form.templateSource.outputs", "Outputs template")}`,
+        value: name
+      })
+    }
+    for (const item of legacyTemplates?.items ?? []) {
+      const name = item.name.trim()
+      if (!name || optionsByName.has(name)) continue
+      optionsByName.set(name, {
+        label: `${name} · ${t("watchlists:jobs.form.templateSource.legacy", "Legacy watchlists template")}`,
+        value: name
+      })
+    }
+    const options = Array.from(optionsByName.values()).sort((a, b) => a.label.localeCompare(b.label))
+    const currentName = outputTemplateName?.trim()
+    if (currentName && !optionsByName.has(currentName)) {
+      options.push({
+        label: `${currentName} · ${t("watchlists:jobs.form.templateSource.current", "Current selection")}`,
+        value: currentName
+      })
+    }
+    return options
+  }, [legacyTemplates, outputTemplateName, outputTemplates, t])
 
   const watchedName = Form.useWatch("name", form)
 
@@ -720,16 +877,13 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
     if (!outputPrefs) return
 
     setOutputPresetBusy("save")
-    setSavedOutputPresetsError(null)
+    setPresetMutationError(null)
     try {
       const created = await createWatchlistOutputPreset({
         name,
         output_prefs: outputPrefs
       })
-      setSavedOutputPresets((previous) => [
-        created,
-        ...previous.filter((preset) => preset.id !== created.id)
-      ])
+      await invalidateWatchlists("output-presets")
       setSelectedOutputPresetId(created.id)
       setOutputPresetName(created.name)
       message.success(t("watchlists:jobs.form.outputPresetSaved", "Output preset saved"))
@@ -743,7 +897,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
         ),
         operationLabel: t("watchlists:errors.operation.save", "save")
       })
-      setSavedOutputPresetsError(`${mapped.title} ${mapped.description}`.trim())
+      setPresetMutationError(`${mapped.title} ${mapped.description}`.trim())
       message.error(mapped.title)
     } finally {
       setOutputPresetBusy(null)
@@ -757,15 +911,13 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
     if (!outputPrefs) return
 
     setOutputPresetBusy("update")
-    setSavedOutputPresetsError(null)
+    setPresetMutationError(null)
     try {
       const updated = await updateWatchlistOutputPreset(selectedSavedOutputPreset.id, {
         name,
         output_prefs: outputPrefs
       })
-      setSavedOutputPresets((previous) =>
-        previous.map((preset) => (preset.id === updated.id ? updated : preset))
-      )
+      await invalidateWatchlists("output-presets")
       setOutputPresetName(updated.name)
       message.success(t("watchlists:jobs.form.outputPresetUpdated", "Output preset updated"))
     } catch (err) {
@@ -778,7 +930,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
         ),
         operationLabel: t("watchlists:errors.operation.save", "save")
       })
-      setSavedOutputPresetsError(`${mapped.title} ${mapped.description}`.trim())
+      setPresetMutationError(`${mapped.title} ${mapped.description}`.trim())
       message.error(mapped.title)
     } finally {
       setOutputPresetBusy(null)
@@ -788,7 +940,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
   const handleApplySavedOutputPreset = async () => {
     if (!selectedSavedOutputPreset) return
     setOutputPresetBusy("apply")
-    setSavedOutputPresetsError(null)
+    setPresetMutationError(null)
     try {
       const response = await applyWatchlistOutputPreset(selectedSavedOutputPreset.id, {
         base_output_prefs: outputPrefsBase
@@ -813,7 +965,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
         ),
         operationLabel: t("watchlists:errors.operation.apply", "apply")
       })
-      setSavedOutputPresetsError(`${mapped.title} ${mapped.description}`.trim())
+      setPresetMutationError(`${mapped.title} ${mapped.description}`.trim())
       message.error(mapped.title)
     } finally {
       setOutputPresetBusy(null)
@@ -837,14 +989,12 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
         onCancel: () => resolve(false)
       })
     })
-    if (!confirmed) return
+    if (!confirmed || !isCurrentAccount()) return
     setOutputPresetBusy("delete")
-    setSavedOutputPresetsError(null)
+    setPresetMutationError(null)
     try {
       await deleteWatchlistOutputPreset(selectedSavedOutputPreset.id)
-      setSavedOutputPresets((previous) =>
-        previous.filter((preset) => preset.id !== selectedSavedOutputPreset.id)
-      )
+      await invalidateWatchlists("output-presets")
       setSelectedOutputPresetId(undefined)
       setOutputPresetName("")
       message.success(t("watchlists:jobs.form.outputPresetDeleted", "Output preset deleted"))
@@ -858,7 +1008,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
         ),
         operationLabel: t("watchlists:errors.operation.delete", "delete")
       })
-      setSavedOutputPresetsError(`${mapped.title} ${mapped.description}`.trim())
+      setPresetMutationError(`${mapped.title} ${mapped.description}`.trim())
       message.error(mapped.title)
     } finally {
       setOutputPresetBusy(null)
@@ -943,6 +1093,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
   // Reset form when modal opens/closes or initialValues change
   useEffect(() => {
     if (open) {
+      setPresetMutationError(null)
       setAudioTestError(null)
       setAudioTestLoading(false)
       setAudioTestUrl((previous) => {
@@ -967,8 +1118,14 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
         })
         setScope(initialValues.scope || {})
         setFilters(initialValues.job_filters?.filters || [])
+        setRequireInclude(
+          typeof initialValues.job_filters?.require_include === "boolean"
+            ? initialValues.job_filters.require_include
+            : null
+        )
+        setPendingClusterIds([])
         setSchedule(initialValues.schedule_expr || null)
-        setTimezone(initialValues.timezone || "UTC")
+        setTimezone(initialValues.timezone || getDefaultBrowserTimezone())
         setOutputPreset(undefined)
         setSelectedOutputPresetId(undefined)
         setOutputPresetName("")
@@ -993,8 +1150,10 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
         })
         setScope({})
         setFilters([])
+        setRequireInclude(null)
+        setPendingClusterIds([])
         setSchedule(null)
-        setTimezone("UTC")
+        setTimezone(getDefaultBrowserTimezone())
         setOutputPreset(undefined)
         setSelectedOutputPresetId(undefined)
         setOutputPresetName("")
@@ -1010,213 +1169,6 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
       }
     }
   }, [audioTestUrl])
-
-  useEffect(() => {
-    if (!open) {
-      setScopeSourceNamesById({})
-      setScopeGroupNamesById({})
-      return
-    }
-    let cancelled = false
-
-    Promise.all([
-      fetchWatchlistSources({
-        watchlist_id: watchlistId ?? undefined,
-        page: 1,
-        size: JOB_SCOPE_CATALOG_PAGE_SIZE
-      }),
-      fetchWatchlistGroups({ page: 1, size: JOB_SCOPE_CATALOG_PAGE_SIZE })
-    ])
-      .then(([sourcesResult, groupsResult]) => {
-        if (cancelled) return
-        const nextSources: Record<number, string> = {}
-        const nextGroups: Record<number, string> = {}
-        for (const source of sourcesResult.items || []) {
-          nextSources[source.id] = source.name
-        }
-        for (const group of groupsResult.items || []) {
-          nextGroups[group.id] = group.name
-        }
-        setScopeSourceNamesById(nextSources)
-        setScopeGroupNamesById(nextGroups)
-      })
-      .catch((err) => {
-        console.warn("Failed to load monitor scope summary catalog:", err)
-      })
-
-    return () => {
-      cancelled = true
-    }
-  }, [open, watchlistId])
-
-  useEffect(() => {
-    if (!open) {
-      setSavedOutputPresets([])
-      setSavedOutputPresetsError(null)
-      setSavedOutputPresetsLoading(false)
-      setSelectedOutputPresetId(undefined)
-      setOutputPresetName("")
-      return
-    }
-    let cancelled = false
-    setSavedOutputPresetsLoading(true)
-    setSavedOutputPresetsError(null)
-
-    fetchWatchlistOutputPresets()
-      .then((result) => {
-        if (cancelled) return
-        const presets = Array.isArray(result.items) ? result.items : []
-        setSavedOutputPresets(presets)
-        setSelectedOutputPresetId((previous) =>
-          previous && presets.some((preset) => preset.id === previous) ? previous : undefined
-        )
-      })
-      .catch((err) => {
-        if (cancelled) return
-        console.error("Failed to load output presets for job form:", err)
-        const mapped = mapWatchlistsError(err, {
-          t,
-          context: t("watchlists:jobs.form.outputPresetsContext", "output presets"),
-          fallbackMessage: t(
-            "watchlists:jobs.form.outputPresetsLoadError",
-            "Could not load saved output presets."
-          ),
-          operationLabel: t("watchlists:errors.operation.load", "load")
-        })
-        setSavedOutputPresets([])
-        setSavedOutputPresetsError(`${mapped.title} ${mapped.description}`.trim())
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setSavedOutputPresetsLoading(false)
-        }
-      })
-
-    return () => {
-      cancelled = true
-    }
-  }, [open, t])
-
-  useEffect(() => {
-    if (!open || !isEditing || !initialValues?.id) {
-      setPreviewCandidates([])
-      setPreviewError(null)
-      setPreviewLoading(false)
-      return
-    }
-    let cancelled = false
-    setPreviewLoading(true)
-    setPreviewError(null)
-
-    previewWatchlistJob(initialValues.id, {
-      limit: JOB_PREVIEW_LIMIT,
-      per_source: JOB_PREVIEW_PER_SOURCE
-    })
-      .then((result: JobPreviewResult) => {
-        if (cancelled) return
-        setPreviewCandidates(Array.isArray(result.items) ? result.items : [])
-      })
-      .catch((err) => {
-        if (cancelled) return
-        console.error("Failed to load monitor preview candidates:", err)
-        setPreviewCandidates([])
-        const mapped = mapWatchlistsError(err, {
-          t,
-          context: t("watchlists:jobs.form.previewContext", "monitor preview"),
-          fallbackMessage: t(
-            "watchlists:jobs.form.previewLoadError",
-            "Could not load sample candidates for this monitor."
-          ),
-          operationLabel: t("watchlists:errors.operation.load", "load")
-        })
-        setPreviewError(`${mapped.title} ${mapped.description}`.trim())
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setPreviewLoading(false)
-        }
-      })
-
-    return () => {
-      cancelled = true
-    }
-  }, [initialValues?.id, isEditing, open, t])
-
-  useEffect(() => {
-    if (!open) return
-    let cancelled = false
-    const loadTemplates = async () => {
-      const [outputsResult, legacyResult] = await Promise.allSettled([
-        fetchJobOutputTemplates({ limit: 200, offset: 0 }),
-        fetchWatchlistTemplates()
-      ])
-      if (cancelled) return
-
-      const optionsByName = new Map<string, { label: string; value: string }>()
-
-      if (outputsResult.status === "fulfilled") {
-        for (const item of outputsResult.value.items) {
-          const normalizedName = item.name.trim()
-          if (!normalizedName) continue
-          const formatSuffix = item.format ? ` (${String(item.format).toUpperCase()})` : ""
-          optionsByName.set(normalizedName, {
-            label: `${normalizedName}${formatSuffix} · ${t("watchlists:jobs.form.templateSource.outputs", "Outputs template")}`,
-            value: normalizedName
-          })
-        }
-      }
-
-      if (legacyResult.status === "fulfilled") {
-        const items = Array.isArray(legacyResult.value.items) ? legacyResult.value.items : []
-        for (const item of items) {
-          const normalizedName = item.name.trim()
-          if (!normalizedName || optionsByName.has(normalizedName)) continue
-          optionsByName.set(normalizedName, {
-            label: `${normalizedName} · ${t("watchlists:jobs.form.templateSource.legacy", "Legacy watchlists template")}`,
-            value: normalizedName
-          })
-        }
-      }
-
-      if (outputsResult.status === "rejected" && legacyResult.status === "rejected") {
-        console.error("Failed to load output template options for job form", {
-          outputs: outputsResult.reason,
-          legacy: legacyResult.reason
-        })
-      }
-
-      setTemplateOptions(
-        Array.from(optionsByName.values()).sort((a, b) => a.label.localeCompare(b.label))
-      )
-    }
-
-    void loadTemplates().catch((err) => {
-      console.error("Failed to load output template options for job form:", err)
-      if (!cancelled) {
-        setTemplateOptions([])
-      }
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [open, t])
-
-  useEffect(() => {
-    const normalizedName = outputTemplateName?.trim()
-    if (!normalizedName) return
-    setTemplateOptions((previous) => {
-      if (previous.some((option) => option.value === normalizedName)) {
-        return previous
-      }
-      return [
-        ...previous,
-        {
-          label: `${normalizedName} · ${t("watchlists:jobs.form.templateSource.current", "Current selection")}`,
-          value: normalizedName
-        }
-      ]
-    })
-  }, [outputTemplateName, t])
 
   const handleSubmit = async () => {
     try {
@@ -1315,7 +1267,13 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
         chatbookEnabled: deliveryChatbookEnabled,
         chatbookTitle: deliveryChatbookTitle,
         preservedOutputPrefs: outputPrefs,
-        jobFilters: filters.length > 0 ? { filters } : undefined,
+        jobFilters:
+          filters.length > 0 || requireInclude !== null
+            ? {
+                filters,
+                ...(requireInclude !== null ? { require_include: requireInclude } : {})
+              }
+            : undefined,
         watchlistId
       })
 
@@ -1324,10 +1282,9 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
         confirmationItems.push(
           t(
             "watchlists:jobs.form.confirmationEmail",
-            "Email delivery will send each run to {{count}} recipient{{plural}}.",
+            "Email delivery will send each run to {{count}} recipients.",
             {
-              count: deliveryEmailRecipients.length,
-              plural: deliveryEmailRecipients.length === 1 ? "" : "s"
+              count: deliveryEmailRecipients.length
             }
           )
         )
@@ -1384,13 +1341,25 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
         if (!confirmed) return
       }
 
+      if (!isCurrentAccount()) return
       setSubmitting(true)
 
       if (isEditing && initialValues) {
         await updateWatchlistJob(initialValues.id, jobData)
         message.success(t("watchlists:jobs.updated", "Monitor updated"))
       } else {
-        await createWatchlistJob(jobData)
+        const createdJob = await createWatchlistJob(jobData)
+        if (
+          createdJob?.id != null &&
+          pendingClusterIds.length > 0 &&
+          typeof subscribeJobToCluster === "function"
+        ) {
+          await Promise.allSettled(
+            pendingClusterIds.map((clusterId) =>
+              subscribeJobToCluster(createdJob.id, clusterId)
+            )
+          )
+        }
         message.success(t("watchlists:jobs.created", "Monitor created"))
       }
       if (authoringMode === "basic") {
@@ -1407,7 +1376,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
         context: authoringContext
       })
 
-      onSuccess()
+      if (isCurrentAccount()) onSuccess()
     } catch (err) {
       if (err && typeof err === "object" && "errorFields" in err) {
         // Validation error - handled by form
@@ -1593,10 +1562,9 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
     deliverySummaryParts.push(
       t(
         "watchlists:jobs.form.liveSummary.deliveryEmail",
-        "Deliver by email ({{count}} recipient{{plural}})",
+        "Deliver by email ({{count}} recipients)",
         {
-          count: deliveryEmailRecipients.length,
-          plural: deliveryEmailRecipients.length === 1 ? "" : "s"
+          count: deliveryEmailRecipients.length
         }
       )
     )
@@ -1699,8 +1667,8 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
   }, [previewCandidates, scope.sources])
 
   const filterPreviewOutcome = useMemo(
-    () => evaluatePreviewItems(scopedPreviewCandidates, filters),
-    [filters, scopedPreviewCandidates]
+    () => evaluatePreviewItems(scopedPreviewCandidates, filters, { requireInclude }),
+    [filters, requireInclude, scopedPreviewCandidates]
   )
 
   const filterPreviewUnavailableReason = useMemo(() => {
@@ -1783,12 +1751,73 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
           <FilterBuilder
             value={filters}
             onChange={setFilters}
+            requireInclude={requireInclude}
+            onRequireIncludeChange={setRequireInclude}
             preview={{
               loading: previewLoading,
               unavailableReason: filterPreviewUnavailableReason,
               outcome: filterPreviewOutcome
             }}
           />
+        )
+      },
+      {
+        key: "tracked_topics",
+        label: (
+          <span className="font-medium">
+            Tracked Topics (Claim Clusters)
+            {subscribedClusterIds.length > 0 && (
+              <span className="ml-2 text-text-muted">({subscribedClusterIds.length})</span>
+            )}
+          </span>
+        ),
+        children: (
+          <div className="space-y-3" data-testid="job-form-tracked-topics">
+            <div className="text-xs text-text-muted">
+              {t(
+                "watchlists:help.topics.clusters.description",
+                "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
+              )}
+            </div>
+            {availableClaimClusters.length === 0 ? (
+              <div className="rounded-md border border-dashed border-border p-3 text-xs text-text-muted">
+                No claim clusters available yet. Clusters appear automatically as overlapping claims are extracted.
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                {availableClaimClusters.map((cluster) => {
+                  const isSubscribed = subscribedClusterIds.includes(cluster.id)
+                  const busy = clusterMutatingIds.includes(cluster.id)
+                  const label =
+                    cluster.canonical_claim_text?.trim() ||
+                    cluster.summary?.trim() ||
+                    `Cluster #${cluster.id}`
+                  return (
+                    <div
+                      key={cluster.id}
+                      className="flex items-start justify-between gap-3 rounded-md border border-border bg-surface p-2.5"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="text-sm font-medium text-text break-words">{label}</div>
+                        <div className="text-xs text-text-muted">
+                          {typeof cluster.member_count === "number"
+                            ? `${cluster.member_count} related claims`
+                            : `Cluster #${cluster.id}`}
+                        </div>
+                      </div>
+                      <Switch
+                        size="small"
+                        checked={isSubscribed}
+                        loading={busy}
+                        aria-label={`Track topic cluster: ${label}`}
+                        onChange={(checked) => void handleToggleClusterSubscription(cluster.id, checked)}
+                      />
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
         )
       }]
       : []),
@@ -1808,7 +1837,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
             <div className="grid grid-cols-1 gap-3 md:grid-cols-[1fr_1fr]">
               <Select
                 allowClear
-                value={selectedOutputPresetId}
+                value={selectedSavedOutputPreset?.id}
                 loading={savedOutputPresetsLoading}
                 onChange={(value) =>
                   handleSavedOutputPresetSelect(
@@ -2234,6 +2263,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
                 data-testid="job-form-audio-enabled-switch"
               />
             </div>
+            <div className="mb-3 empty:hidden"><AudioProviderNotice /></div>
             <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
               <div>
                 <div className="mb-1 text-xs text-text-muted">
@@ -2450,7 +2480,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
     >
       <Form form={form} layout="vertical" className="mt-4">
         <div className="mb-4 rounded-lg border border-border bg-surface p-3">
-          <div className="mb-2 text-sm font-medium">
+          <div className="mb-2 text-sm font-medium text-text">
             {t("watchlists:jobs.form.modeLabel", "Setup mode")}
           </div>
           <Radio.Group
@@ -2460,10 +2490,26 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
             buttonStyle="solid"
             size="small"
           >
-            <Radio.Button value="basic" data-testid="job-form-mode-basic">
+            <Radio.Button
+              value="basic"
+              data-testid="job-form-mode-basic"
+              className={
+                authoringMode !== "basic"
+                  ? "dark:!bg-surface2 dark:!text-text dark:!border-border"
+                  : undefined
+              }
+            >
               {t("watchlists:jobs.form.modeBasic", "Basic")}
             </Radio.Button>
-            <Radio.Button value="advanced" data-testid="job-form-mode-advanced">
+            <Radio.Button
+              value="advanced"
+              data-testid="job-form-mode-advanced"
+              className={
+                authoringMode !== "advanced"
+                  ? "dark:!bg-surface2 dark:!text-text dark:!border-border"
+                  : undefined
+              }
+            >
               {t("watchlists:jobs.form.modeAdvanced", "Advanced")}
             </Radio.Button>
           </Radio.Group>

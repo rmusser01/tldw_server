@@ -365,13 +365,13 @@ Rate limiting is disabled by default. When enabled via RG policies, the create-e
 
 ### Adding a New Provider (engine path)
 
-The current engine implements OpenAI, HuggingFace, ONNX, and Local API. Additional providers (Cohere, Google, Mistral, Voyage) are scaffolded in configuration but not yet wired end-to-end in the engine.
+The current engine implements OpenAI, HuggingFace, ONNX, and Local API. Cohere and Google are also supported. Mistral and Voyage are listed but not implemented: an embeddings request for them is refused with a 400 ("Provider '<name>' not implemented"), and a media embedding job for them fails without retry.
 
-To add a new provider end-to-end:
+To add a new provider end-to-end, follow the seven steps in ADR-110 (adapter, registry entry, enum, provider lists, config builder, keys, models). For an engine-served provider the engine side is:
 
 1. Extend the model config types in `Embeddings_Create.py` (add a new `BaseModelCfg` subclass if needed).
 2. Add a provider branch in `create_embeddings_batch(...)` to call the new backend and return `List[List[float]]`.
-3. Update `build_provider_config(...)` in `embeddings_v5_production_enhanced.py` to construct the provider-specific config.
+3. Update `build_provider_config(...)` in `core/Embeddings/provider_runtime.py` to construct the provider-specific config.
 4. Optionally update provider detection in `guess_provider_for_model(...)` and model mapping in `map_model_for_provider(...)`.
 5. Wire any keys via `Config_Files/config.txt` (merged under `EMBEDDING_CONFIG`).
 

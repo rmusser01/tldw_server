@@ -22,8 +22,9 @@ from loguru import logger as _loguru_logger
 
 from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import exception_type_for_log
 from tldw_Server_API.app.core.Utils.backoff import is_sqlite_locked_error
+from tldw_Server_API.app.core.Utils.iso_datetime import utc_iso_sort_key
 
-from ..sqlite_policy import configure_sqlite_connection
+from ..sqlite_policy import configure_sqlite_connection, execute_sqlite_schema
 from .base import (
     BackendFeatures,
     BackendType,
@@ -188,6 +189,12 @@ class SQLiteConnectionPool(ConnectionPool):
 
             # Register once on the real handle before any statement can use it.
             conn.create_function("h1_sha256", 1, history_sha256, deterministic=True)
+            # Built-in SQLite date functions round timestamps to milliseconds.
+            conn.create_function("tldw_utc_timestamp", 1, utc_iso_sort_key, deterministic=True)
+            # SQLite's built-in LOWER handles ASCII only.
+            conn.create_function(
+                "tldw_unicode_lower", 1, lambda s: s.lower() if s is not None else None, deterministic=True
+            )
         except BaseException:
             conn.close()
             raise
@@ -549,17 +556,7 @@ class SQLiteBackend(DatabaseBackend):
         conn = connection or self.get_pool().get_connection()
 
         try:
-            if conn.in_transaction:
-                # executescript commits an existing transaction before running DDL.
-                start = 0
-                for end, character in enumerate(schema, 1):
-                    if character == ";" and sqlite3.complete_statement(schema[start:end]):
-                        conn.execute(schema[start:end])
-                        start = end
-                if schema[start:].strip():
-                    conn.execute(schema[start:])
-            else:
-                conn.executescript(schema)
+            execute_sqlite_schema(conn, schema)
         except sqlite3.Error as e:
             logger.error("SQLite schema creation failed (error_type={})", exception_type_for_log(e))  # noqa: TRY400 - privacy boundary excludes exception details
             raise DatabaseError(f"Failed to create schema: {e}") from e

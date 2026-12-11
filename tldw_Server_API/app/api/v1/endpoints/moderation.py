@@ -64,24 +64,27 @@ from tldw_Server_API.app.core.AuthNZ.permissions import (
 from tldw_Server_API.app.core.Chat.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Moderation.classification import (
     ClassificationError,
-    audited_transport,
     classify_sample,
     saved_classification,
 )
+from tldw_Server_API.app.core.exception_types import ModerationExecutionError
+from tldw_Server_API.app.core.Moderation.async_execution import run_moderation_async
+from tldw_Server_API.app.core.Moderation.execution_models import FailureMetadata, execution_scope
 from tldw_Server_API.app.core.Moderation.moderation_service import get_moderation_service
 from tldw_Server_API.app.core.Moderation.review_service import ModerationReviewService, get_moderation_review_service
 from tldw_Server_API.app.core.Moderation.supervised_policy import (
     GuardianModerationProxy,
-    bootstrap_guardian_moderation_runtime,
 )
 from tldw_Server_API.app.core.Provider_Credentials.byok_helpers import (
     derive_trusted_credential_scope,
-    load_server_config_snapshot,
 )
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
 from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import capture_provider_override_call_snapshot
-from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import ProviderCredentialRuntime
 from tldw_Server_API.app.core.Slides.generation_disconnect import generation_disconnected
+import tldw_Server_API.app.core.Moderation.classification as _classification
+import tldw_Server_API.app.core.Moderation.supervised_policy as _supervised_policy
+import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
+import tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime as _provider_credential_runtime
 
 router = APIRouter()
 
@@ -563,6 +566,19 @@ async def test_moderation(
     payload: ModerationTestRequest, request: Request, principal: CurrentPrincipal
 ) -> ModerationTestResponse:
     """Evaluate sample text against the effective moderation policy for a user."""
+    with execution_scope():
+        try:
+            return await _test_moderation_scoped(payload, request, principal)
+        except ModerationExecutionError:
+            raise HTTPException(
+                status_code=503,
+                detail={"error_code": "moderation_unavailable", "message": "Moderation is currently unavailable"},
+            ) from None
+
+
+async def _test_moderation_scoped(
+    payload: ModerationTestRequest, request: Request, principal: CurrentPrincipal
+) -> ModerationTestResponse:
     base_service = get_moderation_service()
     service = base_service
     user_id = _normalize_optional_identifier(payload.user_id)
@@ -583,7 +599,7 @@ async def test_moderation(
                 detail="dependent_user_id must match user_id for live-chat guardian simulation",
             )
         guardian_chat_type = _normalize_chat_type(payload.chat_type)
-        runtime = bootstrap_guardian_moderation_runtime(
+        runtime = _supervised_policy.bootstrap_guardian_moderation_runtime(
             user_id=user_id,
             dependent_user_id=dependent_user_id,
             chat_type=guardian_chat_type,
@@ -598,8 +614,11 @@ async def test_moderation(
                 chat_type=runtime.chat_type,
             )
 
-    effective_policy = service.get_effective_policy(user_id)
-    result = service.evaluate_text(payload.text, effective_policy, payload.phase)
+    effective_policy = service.get_effective_policy(user_id, surface=None)
+    result = await run_moderation_async(
+        lambda: service.evaluate_text(payload.text, effective_policy, payload.phase),
+        metadata=FailureMetadata("evaluate", payload.phase, len(payload.text)),
+    )
 
     action = result.action
     category = result.category
@@ -607,7 +626,7 @@ async def test_moderation(
     # When guardian overlay is active, run a direct supervised-engine pass
     # so notify-only rules are preserved (the proxy coerces notify→warn).
     if supervised_engine is not None and guardian_dep_uid is not None:
-        supervised_result = supervised_engine.check_text(
+        supervised_result = await supervised_engine.check_text_async(
             payload.text,
             guardian_dep_uid,
             phase=payload.phase,
@@ -621,10 +640,10 @@ async def test_moderation(
         elif supervised_result.action == "notify" and action == "warn":
             # The proxy coerced notify→warn; restore the original action
             # when the base policy itself didn't produce the warn.
-            base_result = base_service.evaluate_text(
-                payload.text,
-                base_service.get_effective_policy(user_id),
-                payload.phase,
+            base_policy = base_service.get_effective_policy(user_id, surface=None)
+            base_result = await run_moderation_async(
+                lambda: base_service.evaluate_text(payload.text, base_policy, payload.phase),
+                metadata=FailureMetadata("evaluate", payload.phase, len(payload.text)),
             )
             if base_result.action == "pass":
                 action = "notify"
@@ -678,14 +697,14 @@ async def classify_moderation_sample(
         saved = saved_classification(payload, actor_id=principal.principal_id, review=review)
         if saved is not None:
             return ModerationReviewItem.model_validate(saved)
-        if not audited_transport(payload.provider):
+        if not _classification.audited_transport(payload.provider):
             raise ClassificationError("unsupported_provider")
-        runtime = ProviderCredentialRuntime(
+        runtime = _provider_credential_runtime.ProviderCredentialRuntime(
             user_id=owner,
             team_ids=team_ids,
             org_ids=org_ids,
             trusted_base_url_override=trusted_override,
-            server_config_snapshot=copy.deepcopy(load_server_config_snapshot()),
+            server_config_snapshot=copy.deepcopy(_byok_helpers.load_server_config_snapshot()),
             override_snapshot_resolver=capture_provider_override_call_snapshot,
         )
         credentials = await runtime.resolve(payload.provider, model=payload.model)

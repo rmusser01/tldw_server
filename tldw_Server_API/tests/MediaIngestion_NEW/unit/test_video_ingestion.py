@@ -1,18 +1,29 @@
+import asyncio
+import wave
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
-import wave
+from unittest.mock import Mock, patch
 
 import pytest
 
-from tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib import (
-    parse_and_expand_urls,
-    _resolve_eval_api_key,
-    process_videos,
-    process_single_video,
-    _cookies_to_header_value,
-)
+from tldw_Server_API.app.core.Evaluations import ms_g_eval
+from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Video import Video_DL_Ingestion_Lib as video_lib
+from tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib import (
+    _cookies_to_header_value,
+    _resolve_eval_api_key,
+    parse_and_expand_urls,
+    process_single_video,
+    process_videos,
+)
+
+
+@pytest.fixture
+def remote_url_allowed(monkeypatch):
+    """The egress policy admits the example.com URL without resolving it; the test suite runs offline."""
+    monkeypatch.setattr(
+        video_lib, "evaluate_url_policy", lambda *_args, **_kwargs: SimpleNamespace(allowed=True, reason=None)
+    )
 
 
 @pytest.mark.unit
@@ -78,8 +89,19 @@ def test_confabulation_check_invokes_geval(mock_single, mock_geval, _mock_resolv
     }
     mock_geval.return_value = {"metrics": {"coherence": 5}}
 
-    result = process_videos(
-        inputs=["https://example.com/video"],
+    result = _process_with_confabulation(tmp_path, ["https://example.com/video"])
+
+    mock_geval.assert_called_once()
+    args, kwargs = mock_geval.call_args
+    assert args[:4] == (transcript_text, summary_text, "resolved-key", "openai")
+    assert kwargs.get("user_identifier") is None
+    assert result["processed_count"] == 1
+    assert result["confabulation_results"].startswith("Confabulation checks completed")
+
+
+def _process_with_confabulation(tmp_path, inputs):
+    return process_videos(
+        inputs=inputs,
         start_time=None,
         end_time=None,
         diarize=False,
@@ -107,12 +129,59 @@ def test_confabulation_check_invokes_geval(mock_single, mock_geval, _mock_resolv
         perform_diarization=False,
     )
 
-    mock_geval.assert_called_once()
-    args, kwargs = mock_geval.call_args
-    assert args[:4] == (transcript_text, summary_text, "resolved-key", "openai")
-    assert kwargs.get("user_identifier") is None
-    assert result["processed_count"] == 1
-    assert result["confabulation_results"].startswith("Confabulation checks completed")
+
+@pytest.fixture
+def processed_video_inputs(tmp_path, monkeypatch):
+    paths = [tmp_path / "first.mp4", tmp_path / "second.mp4"]
+    for path in paths:
+        path.touch()
+    results = [
+        {"status": "Success", "content": path.stem, "analysis": "Video summary.", "input_ref": str(path)}
+        for path in paths
+    ]
+    monkeypatch.setattr(video_lib, "process_single_video", Mock(side_effect=results))
+    monkeypatch.setattr(video_lib, "_resolve_eval_api_key", lambda _: "fixture-credential")
+    return results
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("invalid_input", [False, True], ids=["invalid-judge-reply", "invalid-source"])
+def test_confabulation_failure_preserves_processed_videos(tmp_path, monkeypatch, processed_video_inputs, invalid_input):
+    if invalid_input:
+        processed_video_inputs[0]["content"] = " "
+    replies = ["2"] * 4
+    if not invalid_input:
+        replies.insert(0, "private unreadable judge response")
+    provider = Mock(side_effect=replies)
+    monkeypatch.setattr(ms_g_eval, "perform_chat_api_call", provider)
+    paths = [item["input_ref"] for item in processed_video_inputs]
+
+    result = _process_with_confabulation(tmp_path, paths)
+
+    assert result["processed_count"] == 2 and result["results"] == processed_video_inputs
+    first, second = result["confabulation_results"].splitlines()[1:]
+    assert paths[0] in first and "unavailable" in first.lower()
+    assert "private unreadable judge response" not in first and "metrics" not in first
+    assert paths[1] in second and "'coherence': 2.0" in second
+    assert provider.call_count == len(replies)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "signal",
+    [
+        asyncio.CancelledError(),
+        LLMQuotaExceededError(category="tokens", current=1, limit=1, message="Limit", retry_after=60),
+    ],
+    ids=["cancelled", "quota"],
+)
+def test_confabulation_preserves_stop_signals(tmp_path, monkeypatch, processed_video_inputs, signal):
+    provider = Mock(side_effect=signal)
+    monkeypatch.setattr(ms_g_eval, "perform_chat_api_call", provider)
+    with pytest.raises(type(signal)) as caught:
+        _process_with_confabulation(tmp_path, [processed_video_inputs[0]["input_ref"]])
+    assert caught.value is signal
+    provider.assert_called_once()
 
 
 @pytest.mark.unit
@@ -444,7 +513,7 @@ def test_resolve_eval_api_key_supports_numbered_custom_openai(monkeypatch):
 
 @pytest.mark.unit
 @patch("tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib.yt_dlp.YoutubeDL")
-def test_download_video_returns_downloaded_file(mock_ydl_cls, tmp_path):
+def test_download_video_returns_downloaded_file(mock_ydl_cls, tmp_path, remote_url_allowed):
     download_dir = tmp_path / "downloads"
     download_dir.mkdir()
     downloaded_file = download_dir / "sample.m4a"
@@ -472,7 +541,7 @@ def test_download_video_returns_downloaded_file(mock_ydl_cls, tmp_path):
 
 @pytest.mark.unit
 @patch("tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib.yt_dlp.YoutubeDL")
-def test_download_video_respects_declared_size(mock_ydl_cls, tmp_path):
+def test_download_video_respects_declared_size(mock_ydl_cls, tmp_path, remote_url_allowed):
     info_dict = {"filesize": video_lib.DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES + 1}
 
     with pytest.raises(ValueError):
@@ -488,6 +557,13 @@ def test_download_video_respects_declared_size(mock_ydl_cls, tmp_path):
     mock_ydl_cls.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("url", "downloaded_name", "keep_original"),
+    [
+        ("https://example.com/video", "downloaded.wav", False),
+        ("https://example.com/clip.OGM?download=1", "downloaded.unknown_video", True),
+    ],
+)
 @patch("tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib.perform_transcription")
 @patch("tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib.download_video")
 @patch("tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib.extract_metadata")
@@ -496,21 +572,33 @@ def test_process_single_video_remote_download_success(
     mock_download,
     mock_transcribe,
     tmp_path,
+    remote_url_allowed,
+    monkeypatch,
+    url,
+    downloaded_name,
+    keep_original,
 ):
     mock_extract_metadata.return_value = {"title": "Online Clip"}
 
-    downloaded_file = tmp_path / "downloaded.wav"
-    with wave.open(str(downloaded_file), "wb") as wave_file:
-        wave_file.setnchannels(1)
-        wave_file.setsampwidth(2)
-        wave_file.setframerate(8000)
-        wave_file.writeframes(b"\x00\x00" * 8)
+    downloaded_file = tmp_path / downloaded_name
+    if keep_original:
+        from tldw_Server_API.app.core.Ingestion_Media_Processing import Upload_Sink
+
+        downloaded_file.write_bytes(b"OggS media fixture")
+        monkeypatch.setattr(Upload_Sink, "puremagic", SimpleNamespace(from_file=lambda path, mime: "audio/ogg"))
+        monkeypatch.setattr(video_lib, "_VIDEO_STORAGE_ROOT", tmp_path / "kept")
+    else:
+        with wave.open(str(downloaded_file), "wb") as wave_file:
+            wave_file.setnchannels(1)
+            wave_file.setsampwidth(2)
+            wave_file.setframerate(8000)
+            wave_file.writeframes(b"\x00\x00" * 8)
     mock_download.return_value = str(downloaded_file)
 
     mock_transcribe.return_value = ("audio.wav", [{"Text": "hello", "Time_Start": 0, "Time_End": 1}])
 
     result = process_single_video(
-        video_input="https://example.com/video",
+        video_input=url,
         start_seconds=0,
         end_seconds=None,
         diarize=False,
@@ -535,13 +623,23 @@ def test_process_single_video_remote_download_success(
         temp_dir=str(tmp_path),
         keep_intermediate_audio=False,
         perform_diarization=False,
+        keep_original=keep_original,
     )
 
-    assert result["status"] == "Success"
-    assert result["processing_source"] == str(downloaded_file)
+    assert result["status"] == "Success", result["error"]
+    expected = downloaded_file.with_suffix(".ogm") if keep_original else downloaded_file
+    assert Path(result["processing_source"]) == expected
+    if keep_original:
+        kept = Path(result["kept_video_path"])
+        assert kept.suffix == ".ogm"
+        assert kept.read_bytes() == b"OggS media fixture"
     mock_download.assert_called_once()
 
 
+@pytest.mark.parametrize(("url", "downloaded_name", "keep_original"), [
+    ("https://example.com/video", "downloaded_payload.exe", False),
+    ("https://example.com/clip.OGM?download=1", "downloaded_payload.unknown_video", True),
+])
 @patch("tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib.perform_transcription")
 @patch("tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib.download_video")
 @patch("tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib.extract_metadata")
@@ -550,17 +648,26 @@ def test_process_single_video_remote_download_validation_rejected(
     mock_download,
     mock_transcribe,
     tmp_path,
+    remote_url_allowed,
+    monkeypatch,
+    url,
+    downloaded_name,
+    keep_original,
 ):
     mock_extract_metadata.return_value = {"title": "Online Clip"}
-    downloaded_file = tmp_path / "downloaded_payload.exe"
+    downloaded_file = tmp_path / downloaded_name
     downloaded_file.write_bytes(b"MZ")
+    if keep_original:
+        from tldw_Server_API.app.core.Ingestion_Media_Processing import Upload_Sink
+
+        monkeypatch.setattr(Upload_Sink, "puremagic", SimpleNamespace(from_file=lambda path, mime: "application/pdf"))
     mock_download.return_value = str(downloaded_file)
     mock_transcribe.side_effect = AssertionError(
         "perform_transcription should not run when URL validation fails"
     )
 
     result = process_single_video(
-        video_input="https://example.com/video",
+        video_input=url,
         start_seconds=0,
         end_seconds=None,
         diarize=False,
@@ -585,10 +692,14 @@ def test_process_single_video_remote_download_validation_rejected(
         temp_dir=str(tmp_path),
         keep_intermediate_audio=False,
         perform_diarization=False,
+        keep_original=keep_original,
     )
 
     assert result["status"] == "Error"
     assert "downloaded file failed validation" in str(result.get("error", "")).lower()
+    if keep_original:
+        assert "Detected MIME type 'application/pdf'" in result["error"]
+        assert not downloaded_file.with_suffix(".ogm").exists()
 
 
 @patch("tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib.perform_transcription")
@@ -600,6 +711,7 @@ def test_process_single_video_remote_download_rejects_when_quota_exceeded(
     mock_transcribe,
     monkeypatch,
     tmp_path,
+    remote_url_allowed,
 ):
     mock_extract_metadata.return_value = {"title": "Online Clip"}
 

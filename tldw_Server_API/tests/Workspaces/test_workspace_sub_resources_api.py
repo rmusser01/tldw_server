@@ -24,7 +24,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 @pytest.fixture
 def db(tmp_path):
     d = CharactersRAGDB(db_path=str(tmp_path / "chacha.db"), client_id="user-1")
-    d.upsert_workspace("ws-1", "Test WS")
+    d.workspace_store.upsert_workspace("ws-1", "Test WS")
     return d
 
 
@@ -36,7 +36,7 @@ def catalog_db(request: pytest.FixtureRequest) -> Iterator[CharactersRAGDB]:
     backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
     database = CharactersRAGDB(":memory:", client_id="user-1", backend=backend)
     try:
-        database.upsert_workspace("ws-1", "Workspace")
+        database.workspace_store.upsert_workspace("ws-1", "Workspace")
         yield database
     finally:
         database.close_all_connections()
@@ -77,22 +77,22 @@ def _source_payload(source_id: str, **overrides: object) -> dict[str, object]:
 
 class TestSourceEndpoints:
     def test_add_and_list_sources(self, db):
-        db.add_workspace_source("ws-1", {
+        db.workspace_store.add_workspace_source("ws-1", {
             "id": "src-1", "media_id": 1, "title": "Video",
             "source_type": "video",
         })
-        sources = db.list_workspace_sources("ws-1")
+        sources = db.workspace_store.list_workspace_sources("ws-1")
         assert len(sources) == 1
         assert sources[0]["title"] == "Video"
 
     def test_update_source_returns_409_on_stale_version(self, db):
-        db.add_workspace_source("ws-1", {
+        db.workspace_store.add_workspace_source("ws-1", {
             "id": "src-1", "media_id": 1, "title": "X",
             "source_type": "video",
         })
-        db.update_workspace_source("ws-1", "src-1", {"title": "Y"}, expected_version=1)
+        db.workspace_store.update_workspace_source("ws-1", "src-1", {"title": "Y"}, expected_version=1)
         with pytest.raises(ConflictError):
-            db.update_workspace_source("ws-1", "src-1", {"title": "Z"}, expected_version=1)
+            db.workspace_store.update_workspace_source("ws-1", "src-1", {"title": "Z"}, expected_version=1)
 
 
 @pytest.mark.integration
@@ -270,7 +270,7 @@ def test_batch_review_state_update_is_atomic_when_source_is_missing(
     )
 
     assert response.status_code == 409, response.text
-    sources = {source["id"]: source for source in db.list_workspace_sources("ws-1")}
+    sources = {source["id"]: source for source in db.workspace_store.list_workspace_sources("ws-1")}
     assert sources["src-atomic-1"]["review_state"] == "unset"
     assert sources["src-atomic-2"]["review_state"] == "unset"
 
@@ -291,7 +291,7 @@ def test_batch_review_state_update_rejects_blank_source_ids(
 
 class TestArtifactEndpoints:
     def test_revision_inventory_avoids_reading_artifact_bodies(self, db: CharactersRAGDB) -> None:
-        db.add_workspace_artifact("ws-1", {"id": "a", "artifact_type": "brief", "title": "Findings"})
+        db.workspace_store.add_workspace_artifact("ws-1", {"id": "a", "artifact_type": "brief", "title": "Findings"})
         connection = db.get_connection()
 
         def forbid_payload(action, table, column, _database, _origin):
@@ -323,7 +323,7 @@ class TestArtifactEndpoints:
             ("future", {}, {"schemaVersion": 2}),
             ("malformed", {}, {"schemaVersion": True}),
         ]:
-            catalog_db.add_workspace_artifact("ws-1", {
+            catalog_db.workspace_store.add_workspace_artifact("ws-1", {
                 "id": artifact_id, "title": artifact_id, "artifact_type": "summary", "status": "complete",
                 "producer_metadata": {"origin": "research_workspace_output_job"},
                 "version_metadata": {"workspaceClient": {"schemaVersion": 1, **client}}, **extra,
@@ -338,7 +338,7 @@ class TestArtifactEndpoints:
         self, catalog_db: CharactersRAGDB, origin: str,
     ) -> None:
         producer = {"origin": "research_workspace_output_job", "settings": {"model": "luna", "provider": "openai"}}
-        catalog_db.add_workspace_artifact("ws-1", {
+        catalog_db.workspace_store.add_workspace_artifact("ws-1", {
             "id": "portable", "artifact_type": "summary", "title": "Reviewed", "status": "completed",
             "producer_metadata": {"origin": origin, "importedProducer": producer},
             "version_metadata": {"workspaceClient": {"schemaVersion": 1, "id": "display", "version": 311}},
@@ -350,7 +350,7 @@ class TestArtifactEndpoints:
         assert (row["imported"], row["model"], row["provider"]) == (True, "luna", "openai")
 
     def test_catalog_retains_section_with_null_character_in_evidence(self, catalog_db: CharactersRAGDB) -> None:
-        catalog_db.add_workspace_artifact("ws-1", {
+        catalog_db.workspace_store.add_workspace_artifact("ws-1", {
             "id": "legacy", "title": "Legacy", "artifact_type": "report", "status": "completed",
             "producer_metadata": {"origin": "research_workspace_output_job"},
             "version_metadata": {"workspaceClient": {"schemaVersion": 1, "data": {"evidence": "x\x00y"}}},
@@ -363,15 +363,15 @@ class TestArtifactEndpoints:
         self, db: CharactersRAGDB, workspace_source_client: TestClient,
     ) -> None:
         base = "/api/v1/workspaces/ws-1"
-        art = db.add_workspace_artifact("ws-1", {
+        art = db.workspace_store.add_workspace_artifact("ws-1", {
             "id": "report", "artifact_type": "brief", "title": "Findings",
             "content": "Retained section. " * 10_000,
             "review_metadata": {"claims": [{"quote": "Exact passage", "page": 42}]},
         })
-        db.update_workspace_artifact("ws-1", "report", {"review_state": "accepted"}, expected_version=1)
-        db.append_workspace_artifact_export_ref("ws-1", "report", {"format": "md"})
-        db.upsert_workspace("ws-other", "Other workspace")
-        db.add_workspace_artifact("ws-other", {"id": "foreign", "artifact_type": "brief", "title": "Foreign"})
+        db.workspace_store.update_workspace_artifact("ws-1", "report", {"review_state": "accepted"}, expected_version=1)
+        db.workspace_store.append_workspace_artifact_export_ref("ws-1", "report", {"format": "md"})
+        db.workspace_store.upsert_workspace("ws-other", "Other workspace")
+        db.workspace_store.add_workspace_artifact("ws-other", {"id": "foreign", "artifact_type": "brief", "title": "Foreign"})
 
         revisions = workspace_source_client.get(f"{base}/artifact-revisions")
         assert revisions.status_code == 200, revisions.text
@@ -387,7 +387,7 @@ class TestArtifactEndpoints:
         assert detail.json()["review_metadata"] == art["review_metadata"]
         assert [detail.json()] == workspace_source_client.get(f"{base}/artifacts").json()
         assert workspace_source_client.get(f"{base}/artifacts/foreign").status_code == 404
-        db.delete_workspace_artifact("ws-1", "report")
+        db.workspace_store.delete_workspace_artifact("ws-1", "report")
         assert workspace_source_client.get(f"{base}/artifact-revisions").json() == []
         assert workspace_source_client.get(f"{base}/artifacts/report").status_code == 404
 
@@ -396,36 +396,36 @@ class TestArtifactEndpoints:
     def test_artifact_reads_require_visible_workspace(
         self, db: CharactersRAGDB, workspace_source_client: TestClient, suffix: str,
     ) -> None:
-        db.add_workspace_artifact("ws-1", {"id": "report", "artifact_type": "brief", "title": "Findings"})
-        db.delete_workspace("ws-1", expected_version=1)
+        db.workspace_store.add_workspace_artifact("ws-1", {"id": "report", "artifact_type": "brief", "title": "Findings"})
+        db.workspace_store.delete_workspace("ws-1", expected_version=1)
         response = workspace_source_client.get(f"/api/v1/workspaces/ws-1/{suffix}")
         assert response.status_code == 404
         assert response.json()["detail"] == "Workspace not found"
 
     def test_add_and_list_artifacts(self, db):
-        db.add_workspace_artifact("ws-1", {
+        db.workspace_store.add_workspace_artifact("ws-1", {
             "id": "art-1", "artifact_type": "summary", "title": "Summary",
         })
-        arts = db.list_workspace_artifacts("ws-1")
+        arts = db.workspace_store.list_workspace_artifacts("ws-1")
         assert len(arts) == 1
 
     def test_update_artifact_returns_409_on_stale_version(self, db):
-        db.add_workspace_artifact("ws-1", {
+        db.workspace_store.add_workspace_artifact("ws-1", {
             "id": "art-1", "artifact_type": "summary", "title": "X",
         })
-        db.update_workspace_artifact("ws-1", "art-1", {"title": "Y"}, expected_version=1)
+        db.workspace_store.update_workspace_artifact("ws-1", "art-1", {"title": "Y"}, expected_version=1)
         with pytest.raises(ConflictError):
-            db.update_workspace_artifact("ws-1", "art-1", {"title": "Z"}, expected_version=1)
+            db.workspace_store.update_workspace_artifact("ws-1", "art-1", {"title": "Z"}, expected_version=1)
 
 
 class TestNoteEndpoints:
     def test_add_and_list_notes(self, db):
-        db.add_workspace_note("ws-1", {"title": "N1", "content": "body"})
-        notes = db.list_workspace_notes("ws-1")
+        db.workspace_store.add_workspace_note("ws-1", {"title": "N1", "content": "body"})
+        notes = db.workspace_store.list_workspace_notes("ws-1")
         assert len(notes) == 1
         assert notes[0]["title"] == "N1"
 
     def test_soft_delete_note_hides_from_list(self, db):
-        note = db.add_workspace_note("ws-1", {"title": "N1", "content": ""})
-        db.delete_workspace_note("ws-1", note["id"])
-        assert db.list_workspace_notes("ws-1") == []
+        note = db.workspace_store.add_workspace_note("ws-1", {"title": "N1", "content": ""})
+        db.workspace_store.delete_workspace_note("ws-1", note["id"])
+        assert db.workspace_store.list_workspace_notes("ws-1") == []

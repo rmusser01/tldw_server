@@ -61,13 +61,48 @@ def client_with_overrides(monkeypatch, auth_headers):
         fastapi_app.dependency_overrides.clear()
 
 
+def test_ieee_references_number_sources_while_inline_markers_identify_chunks(client_with_overrides, monkeypatch):
+    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
+    from tldw_Server_API.app.core.RAG.rag_service.types import Document
+
+    documents = [
+        Document(id=chunk, source_document_id=source, content=f"Evidence from {chunk}.",
+                 score=1 - i / 10, metadata={"title": source.title()})
+        for i, (chunk, source) in enumerate([
+            ("map-2", "atlas"), ("book-1", "handbook"), ("map-7", "atlas"), ("letter-3", "archive")
+        ])
+    ]
+
+    class Retriever:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def retrieve(self, *args, **kwargs):
+            return documents
+
+    monkeypatch.setattr(unified_pipeline, "MultiDatabaseRetriever", Retriever)
+    response = client_with_overrides.post("/api/v1/rag/search", json={
+        "query": "evidence", "sources": ["media_db"], "search_mode": "fts", "top_k": 4,
+        "enable_cache": False, "enable_citations": True, "citation_style": "ieee",
+        "enable_chunk_citations": True, "enable_evidence_chains": False,
+        "enable_generation": False, "enable_query_classification": False,
+        "enable_pre_retrieval_clarification": False, "enable_reranking": False,
+    })
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["academic_citations"] == ['[1] "Atlas".', '[2] "Handbook".', '[3] "Archive".']
+    assert result["metadata"]["citation_map"] == {"atlas": ["map-2", "map-7"], "handbook": ["book-1"], "archive": ["letter-3"]}
+    assert result["metadata"]["inline_citations"] == {"[1]": "map-2", "[2]": "book-1", "[3]": "map-7", "[4]": "letter-3"}
+
+
 def test_rag_search_doc_researcher_flags(client_with_overrides, monkeypatch):
     import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
     from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import UnifiedSearchResult
 
     captured: dict[str, object] = {}
 
-    async def _fake_unified_pipeline(**kwargs):  # noqa: ARG001
+    async def _fake_unified_pipeline(rcfg):  # noqa: ARG001
+        kwargs = rcfg.as_kwargs()
         captured.update(kwargs)
         return UnifiedSearchResult(
             documents=[],
@@ -88,7 +123,7 @@ def test_rag_search_doc_researcher_flags(client_with_overrides, monkeypatch):
             total_time=0.0,
         )
 
-    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.unified_rag_pipeline", _fake_unified_pipeline)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.run_rag_pipeline", _fake_unified_pipeline)
 
     payload = {
         "query": "alpha beta gamma",
@@ -174,7 +209,6 @@ def test_rag_search_natural_language_media_fallback(
 
 
 def test_rag_search_endpoint_skip_search_bypasses_retrieval(client_with_overrides, monkeypatch):
-    import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
     import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as up
 
     classification = QueryClassification(
@@ -197,7 +231,6 @@ def test_rag_search_endpoint_skip_search_bypasses_retrieval(client_with_override
             raise AssertionError("Retriever should not be constructed for skip_search=true")
 
     monkeypatch.setattr(up, "classify_and_reformulate", _fake_classifier)
-    monkeypatch.setattr(rag_ep, "MultiDatabaseRetriever", GuardRetriever)
     monkeypatch.setattr(up, "MultiDatabaseRetriever", GuardRetriever)
 
     payload = {
@@ -220,7 +253,6 @@ def test_rag_search_endpoint_skip_search_bypasses_retrieval(client_with_override
 
 
 def test_rag_search_endpoint_research_loop_preserves_docs(client_with_overrides, monkeypatch):
-    import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
     import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as up
 
     classification = QueryClassification(
@@ -266,7 +298,6 @@ def test_rag_search_endpoint_research_loop_preserves_docs(client_with_overrides,
 
     monkeypatch.setattr(up, "classify_and_reformulate", _fake_classifier)
     monkeypatch.setattr(up, "research_loop", _fake_research_loop)
-    monkeypatch.setattr(rag_ep, "MultiDatabaseRetriever", GuardRetriever)
     monkeypatch.setattr(up, "MultiDatabaseRetriever", GuardRetriever)
 
     payload = {
@@ -366,7 +397,8 @@ def test_rag_search_endpoint_applies_search_agent_config_defaults(client_with_ov
 
     captured: dict[str, object] = {}
 
-    async def _fake_unified_pipeline(**kwargs):  # noqa: ARG001
+    async def _fake_unified_pipeline(rcfg):  # noqa: ARG001
+        kwargs = rcfg.as_kwargs()
         captured.update(kwargs)
         return UnifiedSearchResult(
             documents=[],
@@ -404,7 +436,7 @@ def test_rag_search_endpoint_applies_search_agent_config_defaults(client_with_ov
         return values.get(key, default)
 
     monkeypatch.setattr("tldw_Server_API.app.core.config.get_config_value", _fake_get_config_value)
-    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.unified_rag_pipeline", _fake_unified_pipeline)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.run_rag_pipeline", _fake_unified_pipeline)
 
     for env_key in (
         "SEARCH_QUERY_CLASSIFICATION",
@@ -459,3 +491,85 @@ def test_rag_search_endpoint_rejects_research_loop_without_classification(client
         },
     )
     assert resp.status_code == 422
+
+
+def test_final_search_response_links_chain_only_to_matching_chunk(client_with_overrides, monkeypatch, tmp_path):
+    from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user as _get_media_db
+    from tldw_Server_API.app.core.Chat import chat_service
+    from tldw_Server_API.tests.RAG_NEW.unit.test_generation_executor import _RecordingCredentialRuntime
+
+    fact = "Copper conducts electricity efficiently."
+    unrelated = "Maps depict mountains and rivers."
+
+    class _ClosableCredentialRuntime(_RecordingCredentialRuntime):
+        def __init__(self, *args, **kwargs):  # noqa: ARG002
+            super().__init__()
+
+        async def close(self) -> None:
+            return None
+
+    async def answer(**kwargs):
+        prompt = kwargs["messages"][0]["content"]
+        if "atomic facts" in prompt:
+            return "- " + (fact if fact in prompt else unrelated)
+        return fact + " " + "Whales migrate across distant oceans."
+
+    media_db = MediaDatabase(db_path=str(tmp_path / "media.db"), client_id="chain-link")
+    media_db.initialize_db()
+
+    try:
+        media_id, _, _ = media_db.add_media_with_keywords(
+            title="Conductivity Guide",
+            media_type="document",
+            content=f"{fact}\n\n{unrelated}",
+            keywords=["copper", "conductivity"],
+        )
+
+        async def _override_media_db():
+            return media_db
+
+        monkeypatch.setitem(fastapi_app.dependency_overrides, _get_media_db, _override_media_db)
+        monkeypatch.setattr(
+            "tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime",
+            _ClosableCredentialRuntime,
+        )
+        monkeypatch.setattr(chat_service, "perform_chat_api_call_async", answer)
+        http = client_with_overrides.post("/api/v1/rag/search", json={
+            "query": "copper conductivity",
+            "sources": ["media_db"],
+            "search_mode": "fts",
+            "fts_level": "chunk",
+            "enable_cache": False,
+            "enable_citations": True,
+            "enable_chunk_citations": True,
+            "enable_evidence_chains": True,
+            "enable_generation": True,
+            "generation_provider": "anthropic",
+            "generation_model": "claude-test",
+            "enable_query_classification": False,
+            "enable_pre_retrieval_clarification": False,
+            "enable_reranking": False,
+            "debug_mode": True,
+        })
+        assert http.status_code == 200, http.text
+        response = http.json()
+        chains = response["metadata"]["evidence_chains"]
+        assert chains["total_claims"] == 2
+        assert chains["total_chains"] == chains["supported_claims"] == 1
+        assert chains["chains"][0]["source_documents"] == [str(media_id)]
+        assert chains["overall_confidence"] == pytest.approx(0.7)
+        assert not response["metadata"]["evidence_chains_full"]["claims"][1]["is_supported"]
+        copper_chunk_id = f"late_chunk:{media_id}:0"
+        unrelated_chunk_id = f"late_chunk:{media_id}:1"
+        chunk_views = [
+            response["chunk_citations"],
+            response["metadata"]["chunk_citations"],
+            [c for c in response["citations"] if c.get("type") == "chunk"],
+        ]
+        for view in chunk_views:
+            by_id = {c["chunk_id"]: c["usage_context"] for c in view}
+            assert "Supports 1 claim(s)" in by_id[copper_chunk_id]
+            assert fact in by_id[copper_chunk_id]
+            assert "Supports" not in by_id[unrelated_chunk_id]
+    finally:
+        media_db.close_connection()

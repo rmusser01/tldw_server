@@ -6,6 +6,7 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Utils.claims_pagination import claim_page_bounds
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import (
     MEDIA_NONCRITICAL_EXCEPTIONS,
 )
@@ -28,16 +29,11 @@ def list_claims(
     claim_cluster_id: int | None = None,
     limit: int = 100,
     offset: int = 0,
+    include_lookahead: bool = False,
     include_deleted: bool = False,
 ) -> list[dict[str, Any]]:
     """List claims with optional media and scope filtering."""
-    try:
-        limit = int(limit)
-        offset = int(offset)
-    except (TypeError, ValueError):
-        limit, offset = 100, 0
-    limit = max(1, min(1000, limit))
-    offset = max(0, offset)
+    limit, offset = claim_page_bounds(limit, offset, include_lookahead=include_lookahead)
 
     conditions: list[str] = ["c.media_id = m.id"]
     params: list[Any] = []

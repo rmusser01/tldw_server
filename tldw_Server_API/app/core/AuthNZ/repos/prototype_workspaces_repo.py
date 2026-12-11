@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -8,6 +9,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+import asyncpg
+from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import (
     DatabasePool,
@@ -15,7 +18,7 @@ from tldw_Server_API.app.core.AuthNZ.database import (
     _flatten_params,
 )
 from tldw_Server_API.app.core.AuthNZ.exceptions import TransactionError
-from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import load_json, row_dict
+from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import is_missing_table, load_json, row_dict
 
 _VALID_CREATION_SOURCES = {"prompt", "template", "existing_workspace"}
 _VALID_ACTOR_TYPES = {"owner", "internal_collaborator", "external_collaborator"}
@@ -150,8 +153,8 @@ class PrototypeWorkspacesRepo:
             raise
 
     @asynccontextmanager
-    async def _cleanup_transaction(self) -> AsyncIterator[PrototypeWorkspacesRepo]:
-        """Yield the active transaction-bound repo or open a cleanup transaction."""
+    async def _transaction_if_needed(self) -> AsyncIterator[PrototypeWorkspacesRepo]:
+        """Reuse the active transaction or open one for this operation."""
         if getattr(self.db_pool, "transaction", None) is None:
             yield self
             return
@@ -520,6 +523,28 @@ class PrototypeWorkspacesRepo:
         )
         return await self.get_shared_actor(shared_actor_id)
 
+    async def list_active_shared_actors_for_owner(self, *, owner_user_id: int) -> list[dict[str, Any]]:
+        """The unrevoked shared actors of every prototype workspace the user owns (id, display_name, created_at).
+
+        Empty when the tables were never created: no migration creates them on PostgreSQL.
+        """
+        try:
+            rows = await self.db_pool.fetchall(
+                """
+                SELECT a.id, a.display_name, a.created_at
+                FROM prototype_shared_actors a
+                JOIN prototype_workspaces w ON w.id = a.prototype_workspace_id
+                WHERE w.owner_user_id = ? AND a.revoked_at IS NULL
+                """,
+                (int(owner_user_id),),
+            )
+        except (asyncpg.UndefinedTableError, sqlite3.OperationalError) as exc:
+            if not is_missing_table(exc):
+                raise
+            logger.debug("Prototype workspace tables do not exist; no shared actors to list")
+            return []
+        return [self._row_to_dict(row) for row in rows]
+
     async def update_shared_actor_expiry(
         self,
         shared_actor_id: str,
@@ -798,44 +823,55 @@ class PrototypeWorkspacesRepo:
         last_saved_snapshot_id: str | None = None,
         last_activity_at: str | datetime | None = None,
         revoked_at: str | datetime | None = None,
+        require_active: bool = False,
     ) -> dict[str, Any] | None:
-        existing = await self.get_session(prototype_session_id)
-        if not existing:
-            return None
+        """Apply non-null fields and return the row, or None if the write did not match."""
+        async with self._transaction_if_needed() as repo:
+            ts = repo._ts()
+            # Only the backend-specific clock predicate is interpolated. All values are bound.
+            row = await repo.db_pool.fetchone(
+                f"""
+                UPDATE prototype_sessions
+                SET acp_session_id = COALESCE(?, acp_session_id),
+                    sandbox_session_id = COALESCE(?, sandbox_session_id),
+                    sandbox_run_id = COALESCE(?, sandbox_run_id),
+                    runtime_status = COALESCE(?, runtime_status),
+                    preview_handle = COALESCE(?, preview_handle),
+                    preview_status = COALESCE(?, preview_status),
+                    last_saved_snapshot_id = COALESCE(?, last_saved_snapshot_id),
+                    last_activity_at = ?,
+                    revoked_at = COALESCE(?, revoked_at),
+                    updated_at = ?
+                WHERE id = ? AND (NOT ? OR ({repo._active_session_condition()}))
+                RETURNING id, prototype_workspace_id, base_snapshot_id, actor_user_id,
+                          actor_shared_actor_id, actor_type, share_link_id, acp_session_id,
+                          sandbox_session_id, sandbox_run_id, runtime_status, preview_handle,
+                          preview_status, last_saved_snapshot_id, last_activity_at, expires_at,
+                          revoked_at, created_at, updated_at
+                """,  # nosec B608
+                (
+                    acp_session_id, sandbox_session_id, sandbox_run_id, runtime_status,
+                    preview_handle, preview_status, last_saved_snapshot_id,
+                    repo._session_timestamp(last_activity_at) if last_activity_at is not None else ts,
+                    repo._session_timestamp(revoked_at), ts, prototype_session_id, require_active,
+                ),
+            )
+        return self._normalize_session_row(self._row_to_dict(row) if row else None)
 
-        ts = self._ts()
-        await self.db_pool.execute(
-            """
-            UPDATE prototype_sessions
-            SET acp_session_id = ?,
-                sandbox_session_id = ?,
-                sandbox_run_id = ?,
-                runtime_status = ?,
-                preview_handle = ?,
-                preview_status = ?,
-                last_saved_snapshot_id = ?,
-                last_activity_at = ?,
-                revoked_at = ?,
-                updated_at = ?
-            WHERE id = ?
-            """,
-            (
-                acp_session_id if acp_session_id is not None else existing.get("acp_session_id"),
-                sandbox_session_id if sandbox_session_id is not None else existing.get("sandbox_session_id"),
-                sandbox_run_id if sandbox_run_id is not None else existing.get("sandbox_run_id"),
-                runtime_status if runtime_status is not None else existing.get("runtime_status"),
-                preview_handle if preview_handle is not None else existing.get("preview_handle"),
-                preview_status if preview_status is not None else existing.get("preview_status"),
-                last_saved_snapshot_id
-                if last_saved_snapshot_id is not None
-                else existing.get("last_saved_snapshot_id"),
-                last_activity_at if last_activity_at is not None else ts,
-                revoked_at if revoked_at is not None else existing.get("revoked_at"),
-                ts,
-                prototype_session_id,
-            ),
+    def _session_timestamp(self, value: str | datetime | None) -> str | datetime | None:
+        """Bind ISO strings as PostgreSQL timestamps while retaining SQLite's stored representation."""
+        if self._is_postgres_backend() and isinstance(value, str):
+            parsed = datetime.fromisoformat(value)
+            return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+        return value
+
+    def _active_session_condition(self) -> str:
+        """Compare stored expiry instants at write time, including SQLite offset timestamps."""
+        unexpired = (
+            "expires_at > clock_timestamp()" if self._is_postgres_backend()
+            else "julianday(expires_at) > julianday('now')"
         )
-        return await self.get_session(prototype_session_id)
+        return f"revoked_at IS NULL AND (expires_at IS NULL OR {unexpired})"
 
     async def replace_active_preview_handle_record(
         self,
@@ -948,35 +984,30 @@ class PrototypeWorkspacesRepo:
         self,
         preview_handle: str,
     ) -> dict[str, Any] | None:
-        existing = await self.get_preview_handle_record(preview_handle)
-        if not existing:
-            return None
-        scope_id = str(existing.get("scope_id") or "")
-        if not scope_id:
-            return None
-        await self.db_pool.execute(
-            """
-            UPDATE prototype_preview_handles
-            SET is_active = ?, revoked_at = NULL
-            WHERE id = ?
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM prototype_preview_handles
-                  WHERE scope_id = ? AND is_active = ? AND id <> ?
-              )
-            """,
-            (
-                True,
-                preview_handle,
-                scope_id,
-                True,
-                preview_handle,
-            ),
-        )
-        restored = await self.get_preview_handle_record(preview_handle)
-        if restored and restored.get("is_active"):
-            return restored
-        return None
+        """Restore only the retired handle whose scope and session still permit it."""
+        async with self._transaction_if_needed() as repo:
+            row = await repo.db_pool.fetchone(
+                f"""
+                UPDATE prototype_preview_handles
+                SET is_active = ?, revoked_at = NULL
+                WHERE id = ?
+                  AND (preview_scope = 'canonical' OR EXISTS (
+                      SELECT 1 FROM prototype_sessions
+                      WHERE id = prototype_preview_handles.prototype_session_id
+                        AND {repo._active_session_condition()}
+                  ))
+                  AND NOT EXISTS (
+                      SELECT 1 FROM prototype_preview_handles AS other
+                      WHERE other.scope_id = prototype_preview_handles.scope_id
+                        AND other.is_active = ? AND other.id <> prototype_preview_handles.id
+                  )
+                RETURNING id, preview_scope, scope_id, prototype_workspace_id, prototype_session_id,
+                          actor_key, target_ref, runtime_policy_profile, metadata_json,
+                          is_active, created_at, revoked_at
+                """,  # nosec B608
+                (True, preview_handle, True),
+            )
+        return self._normalize_preview_handle_row(self._row_to_dict(row) if row else None)
 
     async def create_promotion_request(
         self,
@@ -1146,7 +1177,7 @@ class PrototypeWorkspacesRepo:
             "archived_workspaces_deleted": 0,
         }
 
-        async with self._cleanup_transaction() as repo:
+        async with self._transaction_if_needed() as repo:
             if expired_before is not None:
                 counts["expired_shared_actors_revoked"] = _result_row_count(
                     await repo.db_pool.execute(

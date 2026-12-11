@@ -1,11 +1,18 @@
 import React from "react"
 import type { TFunction } from "i18next"
-import { Tooltip, Input, Dropdown, type MenuProps } from "antd"
+import { Tooltip, Input, type MenuProps } from "antd"
+import { MenuButton } from "@/components/a11y/MenuButton"
 import {
   Bell,
   BellOff,
   CogIcon,
+  CornerUpLeft,
+  Download,
+  FileJson,
+  FileText,
+  FolderInput,
   House,
+  LayoutGrid,
   LoaderCircle,
   Menu,
   MoreHorizontal,
@@ -14,13 +21,12 @@ import {
   Moon,
   Search,
   Share2,
-  Signpost,
   SquarePen,
   Sun,
-  TriangleAlert,
   UserCircle2
 } from "lucide-react"
 import { HeaderShortcuts } from "./HeaderShortcuts"
+import { getDesignSystemState } from "@/design-system/states"
 import { focusFirstVisibleElement } from "@/utils/focus-return"
 import logoImage from "~/assets/icon.png"
 import type { NotificationLifecycleState } from "@/services/notification-lifecycle"
@@ -35,6 +41,7 @@ import {
 } from "@/hooks/playground/usePersistenceMode"
 
 type HeaderNotificationState = NotificationLifecycleState
+const headerActionsMenuId = "chat-header-actions-menu"
 
 type ChatHeaderProps = {
   t: TFunction
@@ -59,6 +66,8 @@ type ChatHeaderProps = {
   onStartSavedChat?: () => void
   onStartTemporaryChat?: () => void
   onStartCharacterChat?: () => void
+  canSaveTemporaryChat?: boolean
+  onSaveTemporaryChat?: () => void
   activeCharacterName?: string | null
   showChatTitle?: boolean
   showSessionModeBadge?: boolean
@@ -77,6 +86,16 @@ type ChatHeaderProps = {
   notificationState?: HeaderNotificationState
   onRetryNotifications?: () => void | Promise<void>
   renderAccountMenu?: (onClose: () => void) => React.ReactNode
+  /**
+   * The title of the chat this one was branched from (CM-12); an empty title
+   * reads "Untitled". With `onOpenParentChat`, the header leads back to it.
+   */
+  parentChatTitle?: string | null
+  onOpenParentChat?: () => void
+  /** Export the open saved chat from the server (CS-09). */
+  onExportChat?: (format: "markdown" | "json") => void
+  /** Choose the folders the open saved chat belongs to (CS-09). */
+  onEditFolders?: () => void
 }
 
 const toText = (value: unknown): string =>
@@ -105,6 +124,8 @@ export function ChatHeader({
   onStartSavedChat,
   onStartTemporaryChat,
   onStartCharacterChat,
+  canSaveTemporaryChat = false,
+  onSaveTemporaryChat,
   activeCharacterName,
   showChatTitle = true,
   showSessionModeBadge = true,
@@ -116,29 +137,20 @@ export function ChatHeader({
   onOpenNotifications,
   notificationState = "active",
   onRetryNotifications,
-  renderAccountMenu
+  renderAccountMenu,
+  parentChatTitle = null,
+  onOpenParentChat,
+  onExportChat,
+  onEditFolders
 }: ChatHeaderProps) {
   const [headerMenuOpen, setHeaderMenuOpen] = React.useState(false)
-  const headerMenuTriggerRef = React.useRef<HTMLButtonElement>(null)
+  const conversationHeaderRef = React.useRef<HTMLElement>(null)
   const [notificationPopoverOpen, setNotificationPopoverOpen] =
     React.useState(false)
   const notificationTriggerRef = React.useRef<HTMLButtonElement>(null)
   const notificationPopoverRef = React.useRef<HTMLDivElement>(null)
   const closeNotificationPopover = React.useCallback(() => setNotificationPopoverOpen(false), [])
   const accountMenuLabel = toText(t("option:header.accountMenu", "Account menu"))
-  React.useEffect(() => {
-    if (!headerMenuOpen) return
-    // RC Dropdown's delayed autofocus can refocus its closed menu; cancel ours on close.
-    const frame = requestAnimationFrame(() => {
-      const menu = document.getElementById("chat-header-actions-menu")
-      if (menu)
-        focusFirstVisibleElement(
-          '[role="menuitem"]:not([aria-disabled="true"])',
-          menu
-        )
-    })
-    return () => cancelAnimationFrame(frame)
-  }, [headerMenuOpen])
   const logoSrc =
     typeof logoImage === "string"
       ? logoImage
@@ -299,7 +311,10 @@ export function ChatHeader({
               )
             ),
             title: toText(
-              t("option:header.notificationsSignInTitle", "Sign in required")
+              t(
+                "option:header.notificationsSignInTitle",
+                getDesignSystemState("auth_required").label
+              )
             ),
             description: toText(
               t(
@@ -376,14 +391,16 @@ export function ChatHeader({
     onOpenNotifications?.()
   }
 
-  const NotificationIcon = renderAccountMenu ? UserCircle2 :
-    notificationState === "active"
-      ? Bell
-      : notificationState === "connecting"
-        ? LoaderCircle
-        : notificationState === "unavailable"
-          ? BellOff
-          : TriangleAlert
+  const NotificationIcon = renderAccountMenu
+    ? UserCircle2
+    : notificationState === "connecting"
+      ? LoaderCircle
+      : notificationState === "unavailable"
+        ? BellOff
+        : Bell
+  const hasNotificationIssue =
+    !renderAccountMenu &&
+    (notificationState === "degraded" || notificationState === "auth-required")
 
   const notificationControl = (renderAccountMenu || (onOpenNotifications && notificationCopy)) && (
     <div
@@ -408,10 +425,17 @@ export function ChatHeader({
             className={`size-4 ${!renderAccountMenu && notificationState === "connecting" ? "animate-spin" : ""}`}
             aria-hidden="true"
           />
+          {hasNotificationIssue ? (
+            <span
+              aria-hidden="true"
+              data-testid="chat-header-notifications-issue-dot"
+              className="absolute right-2 top-2 size-2 rounded-full bg-warn ring-2 ring-surface"
+            />
+          ) : null}
           {notificationState === "active" && (notificationCount ?? 0) > 0 && (
             <span
               aria-hidden="true"
-              className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-bold text-white"
+              className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 text-[10px] font-bold text-white dark:text-bg"
             >
               {notificationCount! > 99 ? "99+" : notificationCount}
             </span>
@@ -441,7 +465,7 @@ export function ChatHeader({
                   <button
                     type="button"
                     onClick={() => void onRetryNotifications()}
-                    className={`rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primaryStrong ${focusRingClasses}`}
+                    className={`rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground ${focusRingClasses}`}
                   >
                     {toText(t("option:header.notificationsTryAgain", "Try again"))}
                   </button>
@@ -469,7 +493,12 @@ export function ChatHeader({
   )
   const runMenuAction = (action: (() => void) | undefined) => {
     setHeaderMenuOpen(false)
-    headerMenuTriggerRef.current?.focus()
+    if (conversationHeaderRef.current) {
+      focusFirstVisibleElement(
+        `[aria-controls="${headerActionsMenuId}"]`,
+        conversationHeaderRef.current
+      )
+    }
     action?.()
   }
   const menuItems: MenuProps["items"] = [
@@ -482,6 +511,39 @@ export function ChatHeader({
             disabled: shareButtonDisabled,
             className: "sm:!hidden",
             onClick: () => runMenuAction(onOpenShareModal)
+          }
+        ]
+      : []),
+    ...(onExportChat
+      ? [
+          {
+            key: "export",
+            label: toText(t("sidepanel:contextMenu.export", "Export")),
+            icon: <Download className="size-4" aria-hidden="true" />,
+            children: [
+              {
+                key: "export-markdown",
+                label: toText(t("common:chatSidebar.exportMarkdown", "Markdown")),
+                icon: <FileText className="size-4" aria-hidden="true" />,
+                onClick: () => runMenuAction(() => onExportChat("markdown"))
+              },
+              {
+                key: "export-json",
+                label: toText(t("common:chatSidebar.exportJson", "JSON")),
+                icon: <FileJson className="size-4" aria-hidden="true" />,
+                onClick: () => runMenuAction(() => onExportChat("json"))
+              }
+            ]
+          }
+        ]
+      : []),
+    ...(onEditFolders
+      ? [
+          {
+            key: "add-to-folder",
+            label: toText(t("common:chatSidebar.addToFolder", "Add to folder…")),
+            icon: <FolderInput className="size-4" aria-hidden="true" />,
+            onClick: () => runMenuAction(onEditFolders)
           }
         ]
       : []),
@@ -514,21 +576,6 @@ export function ChatHeader({
       : []),
     { type: "divider" },
     {
-      key: "home",
-      label: companionHomeLabel,
-      icon: <House className="size-4" aria-hidden="true" />,
-      onClick: () => runMenuAction(onOpenCompanionHome)
-    },
-    {
-      key: "pages",
-      label: shortcutsExpanded
-        ? toText(t("option:header.closePageLauncher", "Close page launcher"))
-        : toText(t("option:header.browsePages", "Browse pages")),
-      icon: <Signpost className="size-4" aria-hidden="true" />,
-      onClick: () => runMenuAction(() => onToggleShortcuts(!shortcutsExpanded))
-    },
-    { type: "divider" },
-    {
       key: "settings",
       label: toText(t("sidepanel:header.openSettingsAria", "Open settings")),
       icon: <CogIcon className="size-4" aria-hidden="true" />,
@@ -559,6 +606,52 @@ export function ChatHeader({
   ]
   const headerActionClass = `inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-2 rounded-md px-2 text-sm text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`
 
+  const navigationActionClass = showChatTitle
+    ? headerActionClass
+    : `inline-flex items-center justify-center rounded-md p-1.5 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`
+  const navigationControls = (
+    <>
+      <Tooltip title={companionHomeLabel}>
+        <button
+          type="button"
+          onClick={onOpenCompanionHome}
+          aria-label={companionHomeLabel}
+          className={navigationActionClass}
+          title={companionHomeLabel}
+          data-testid="chat-header-companion-home"
+        >
+          <House className="size-4" aria-hidden="true" />
+        </button>
+      </Tooltip>
+      <Tooltip title={shortcutsToggleLabel}>
+        <button
+          type="button"
+          onClick={(event) => {
+            // Pointer activation does not focus buttons in every browser.
+            event.currentTarget.focus()
+            onToggleShortcuts(!shortcutsExpanded)
+          }}
+          aria-label={shortcutsToggleLabel}
+          aria-expanded={shortcutsExpanded}
+          className={
+            showChatTitle
+              ? navigationActionClass
+              : `inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`
+          }
+          title={shortcutsToggleLabel}
+          data-testid="chat-toggle-shortcuts"
+        >
+          <LayoutGrid className="size-4" aria-hidden="true" />
+          {!showChatTitle && (
+            <span className="hidden text-xs font-medium sm:inline" aria-hidden="true">
+              {toText(t("option:header.appsLabel", "Apps"))}
+            </span>
+          )}
+        </button>
+      </Tooltip>
+    </>
+  )
+
   const sessionBadges = showSessionModeBadge ? (
     <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
       <span
@@ -569,6 +662,22 @@ export function ChatHeader({
       >
         {persistenceBadgeLabel}
       </span>
+      {temporaryChat && canSaveTemporaryChat && onSaveTemporaryChat ? (
+        <button
+          type="button"
+          data-testid="chat-header-save-temporary-chat"
+          onClick={onSaveTemporaryChat}
+          className={`inline-flex shrink-0 items-center rounded border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-text hover:bg-surface2 ${focusRingClasses}`}
+          title={toText(
+            t(
+              "playground:header.saveTemporaryChatHelp",
+              "Promote this temporary chat into saved server history"
+            )
+          )}
+        >
+          {toText(t("playground:temporary.saveChat", "Save chat"))}
+        </button>
+      ) : null}
       {activeCharacterName ? (
         <span
           className={`${showChatTitle ? "hidden sm:inline-flex" : "inline-flex"} max-w-[180px] items-center gap-1 rounded border border-primary/40 bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-text`}
@@ -601,12 +710,13 @@ export function ChatHeader({
 
   return showChatTitle ? (
     <header
+      ref={conversationHeaderRef}
       data-istemporary-chat={temporaryChat}
       data-ischat-route="true"
       data-testid="chat-conversation-header"
       className="z-20 w-full border-b border-border bg-surface"
     >
-      <div className="flex min-h-14 w-full items-center gap-1 px-2 py-1.5 sm:gap-2 sm:px-4">
+      <div className="flex min-h-14 w-full flex-wrap items-center gap-1 px-2 py-1.5 sm:gap-2 sm:px-4">
         {showSidebarToggle && (
           <button
             type="button"
@@ -620,7 +730,8 @@ export function ChatHeader({
             <Menu className="size-4" aria-hidden="true" />
           </button>
         )}
-        <div className="min-w-0 flex-1">
+        {navigationControls}
+        <div className="min-w-24 flex-1">
           <h2 className="truncate text-sm font-semibold leading-5 text-text">
             {canEditTitle ? (
               isEditingTitle ? (
@@ -660,8 +771,36 @@ export function ChatHeader({
             )}
           </h2>
           {sessionBadges}
+          {parentChatTitle != null && onOpenParentChat ? (
+            <p
+              className="flex min-w-0 max-w-full items-center gap-1 text-[11px] text-text-muted"
+              data-testid="chat-header-parent-chat"
+            >
+              <span className="shrink-0">
+                {toText(t("playground:header.branchedFrom", "Branched from"))}
+              </span>
+              <button
+                type="button"
+                onClick={onOpenParentChat}
+                aria-label={toText(
+                  t("playground:header.backToParentChat", "Back to parent chat: {{title}}", {
+                    title:
+                      parentChatTitle.trim() ||
+                      toText(t("option:header.untitledChat", "Untitled"))
+                  } as any)
+                )}
+                className={`inline-flex min-w-0 items-center gap-1 rounded text-text-muted underline-offset-2 hover:text-text hover:underline ${focusRingClasses}`}
+              >
+                <CornerUpLeft className="size-3 shrink-0" aria-hidden="true" />
+                <span className="truncate">
+                  {parentChatTitle.trim() ||
+                    toText(t("option:header.untitledChat", "Untitled"))}
+                </span>
+              </button>
+            </p>
+          ) : null}
         </div>
-        <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+        <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1">
           <button
             type="button"
             onClick={onOpenCommandPalette}
@@ -712,42 +851,30 @@ export function ChatHeader({
             </button>
           )}
           {notificationControl}
-          <Dropdown
-            destroyOnHidden
-            trigger={["click"]}
+          <MenuButton
             placement="bottomRight"
             open={headerMenuOpen}
             onOpenChange={setHeaderMenuOpen}
             menu={{
-              id: "chat-header-actions-menu",
+              id: headerActionsMenuId,
               className:
                 "min-w-60 max-w-[calc(100vw-1rem)] [&_.ant-dropdown-menu-item]:min-h-11 [&_.ant-dropdown-menu-title-content]:whitespace-normal",
-              items: menuItems,
-              onKeyDown: (event) => {
-                if (event.key === "Escape") {
-                  event.preventDefault()
-                  event.stopPropagation()
-                  setHeaderMenuOpen(false)
-                  headerMenuTriggerRef.current?.focus()
-                }
-              }
+              items: menuItems
             }}
           >
-            <button
-              ref={headerMenuTriggerRef}
-              type="button"
-              aria-label={toText(
-                t("option:header.moreActions", "More actions")
-              )}
-              title={toText(t("option:header.moreActions", "More actions"))}
-              aria-haspopup="menu"
-              aria-expanded={headerMenuOpen}
-              data-testid="chat-header-more-actions"
-              className={headerActionClass}
-            >
-              <MoreHorizontal className="size-4" aria-hidden="true" />
-            </button>
-          </Dropdown>
+            {(triggerProps) => (
+              <button
+                {...triggerProps}
+                type="button"
+                aria-label={toText(t("option:header.moreActions", "More actions"))}
+                title={toText(t("option:header.moreActions", "More actions"))}
+                data-testid="chat-header-more-actions"
+                className={headerActionClass}
+              >
+                <MoreHorizontal className="size-4" aria-hidden="true" />
+              </button>
+            )}
+          </MenuButton>
         </div>
       </div>
       <HeaderShortcuts
@@ -761,8 +888,8 @@ export function ChatHeader({
       data-ischat-route="true"
       className="z-20 flex w-full flex-col border-b border-border bg-surface/95 backdrop-blur"
     >
-      <div className="flex w-full flex-wrap items-center justify-between gap-2 px-4 py-2">
-        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+      <div className="flex w-full flex-nowrap items-center justify-between gap-2 px-3 py-1.5 sm:px-4 sm:py-2">
+        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
           {showSidebarToggle && (
             <Tooltip title={sidebarLabel} placement="bottom">
               <button
@@ -772,7 +899,6 @@ export function ChatHeader({
                 aria-expanded={!sidebarCollapsed}
                 data-testid="chat-header-sidebar-toggle"
                 className={`shrink-0 rounded-md p-2 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`}
-                title={sidebarLabel}
               >
                 <Menu className="size-4" aria-hidden="true" />
               </button>
@@ -781,52 +907,28 @@ export function ChatHeader({
           <div className="flex shrink-0 items-center gap-2 text-text">
             <img
               src={logoSrc}
-              alt={toText(t("common:pageAssist", "tldw Assistant"))}
+              alt={toText(t("common:pageAssist", "tldw"))}
               className="h-5 w-auto"
             />
-            <span className="text-sm font-medium">
-              {toText(t("common:pageAssist", "tldw Assistant"))}
+            <span className="hidden text-sm font-medium sm:inline">
+              {toText(t("common:pageAssist", "tldw"))}
             </span>
-            <Tooltip title={companionHomeLabel}>
-              <button
-                type="button"
-                onClick={onOpenCompanionHome}
-                aria-label={companionHomeLabel}
-                className={`inline-flex items-center justify-center rounded-md p-1.5 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`}
-                title={companionHomeLabel}
-                data-testid="chat-header-companion-home"
-              >
-                <House className="size-4" aria-hidden="true" />
-              </button>
-            </Tooltip>
-            <Tooltip title={shortcutsToggleLabel}>
-              <button
-                type="button"
-                onClick={() => onToggleShortcuts(!shortcutsExpanded)}
-                aria-label={shortcutsToggleLabel}
-                aria-expanded={shortcutsExpanded}
-                className={`inline-flex items-center justify-center rounded-md p-1.5 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`}
-                title={shortcutsToggleLabel}
-                data-testid="chat-toggle-shortcuts"
-              >
-                <Signpost className="size-4" aria-hidden="true" />
-              </button>
-            </Tooltip>
+            {navigationControls}
           </div>
           {sessionBadges}
         </div>
-        <div className="ml-auto flex flex-wrap items-center justify-end gap-1 sm:gap-2">
+        <div className="ml-auto flex shrink-0 flex-nowrap items-center justify-end gap-0.5 sm:gap-1.5">
           <button
             type="button"
             onClick={onOpenCommandPalette}
             aria-label={commandPaletteAccessibleLabel}
-            className={`hidden items-center gap-2 rounded-md px-3 py-1.5 text-xs text-text-muted transition hover:bg-surface2 hover:text-text sm:inline-flex ${focusRingClasses}`}
+            className={`inline-flex items-center gap-2 rounded-md p-2 text-xs text-text-muted transition hover:bg-surface2 hover:text-text sm:px-2.5 sm:py-1.5 ${focusRingClasses}`}
             title={commandPaletteTitle}
             data-testid="chat-header-command-palette-trigger"
           >
             <Search className="size-4" aria-hidden="true" />
-            <span>{commandPaletteTitle}</span>
-            <span className="rounded border border-border px-1.5 py-0.5 text-xs text-text-muted">
+            <span className="hidden md:inline">{commandPaletteTitle}</span>
+            <span className="hidden rounded border border-border px-1.5 py-0.5 text-xs text-text-muted md:inline">
               {commandKeyLabel}K
             </span>
           </button>
@@ -965,7 +1067,7 @@ export function ChatHeader({
                   "Show keyboard shortcuts"
                 ) as string
               }
-              className={`inline-flex items-center justify-center rounded-md p-1.5 text-text-subtle hover:bg-surface2 hover:text-text ${focusRingClasses}`}
+              className={`hidden items-center justify-center rounded-md p-1.5 text-text-subtle hover:bg-surface2 hover:text-text sm:inline-flex ${focusRingClasses}`}
               title={t("option:header.keyboardShortcuts", "Keyboard shortcuts")}
             >
               <kbd className="rounded border border-border px-1.5 py-0.5 text-xs font-medium text-text-subtle">

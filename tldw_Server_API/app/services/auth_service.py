@@ -175,13 +175,14 @@ async def fetch_user_by_login_identifier(db, identifier: str) -> dict[str, Any] 
         raise
 
 
-async def update_user_password_hash(db, user_id: int, new_hash: str) -> None:
-    """Persist a new password hash for the user."""
+async def update_user_password_hash(db, user_id: int, new_hash: str, *, verified_hash: str) -> None:
+    """Persist a rehash, only over ``verified_hash`` (a take-back may have replaced the password since)."""
     try:
         await db.execute(
-            "UPDATE users SET password_hash = $1 WHERE id = $2",
+            "UPDATE users SET password_hash = $1 WHERE id = $2 AND password_hash = $3",
             new_hash,
             user_id,
+            verified_hash,
         )
         await _maybe_commit(db)
     except Exception as e:
@@ -236,12 +237,13 @@ async def fetch_active_user_by_id(db, user_id: int) -> dict[str, Any] | None:
 
 
 async def fetch_user_by_email_for_password_reset(db: Any, email: str) -> dict[str, Any] | None:
-    """Fetch reset-eligible user fields by email, case-insensitive."""
+    """Fetch reset-eligible user fields by email, case-insensitive, with the lock fields the unlock mail needs."""
     email_l = str(email or "").strip().lower()
     try:
         row = await _fetchrow(
             db,
-            "SELECT id, username, email, is_active FROM users WHERE lower(email) = $1",
+            "SELECT id, username, email, is_active, security_locked_at, previous_email, email_changed_at "
+            "FROM users WHERE lower(email) = $1",
             email_l,
         )
         user = _normalize_user_row(row)
@@ -263,6 +265,7 @@ async def store_password_reset_token(
 ) -> None:
     """Insert a password reset token record."""
     try:
+        expires_at = _normalize_datetime_for_backend(expires_at, backend=_versioned_user_gateway(db).backend)
         await db.execute(
             """
             INSERT INTO password_reset_tokens (user_id, token_hash, expires_at, ip_address)
@@ -317,23 +320,27 @@ async def apply_password_reset(
     new_password_hash: str,
     token_record_id: int,
     now_utc: datetime,
-) -> None:
-    """Apply password reset and mark reset token as used."""
+) -> bool:
+    """Spend the token (compare-and-set on `used_at`), then set the password; False, with nothing written, when the
+    token was already spent."""
     try:
         backend = _versioned_user_gateway(db).backend
         now_utc = _normalize_datetime_for_backend(now_utc, backend=backend)
+        claimed = await db.execute(
+            "UPDATE password_reset_tokens SET used_at = $1 WHERE id = $2 AND used_at IS NULL",
+            now_utc,
+            token_record_id,
+        )
+        if _extract_update_count(claimed) != 1:
+            return False
         await db.execute(
             "UPDATE users SET password_hash = $1, updated_at = $2 WHERE id = $3",
             new_password_hash,
             now_utc,
             user_id,
         )
-        await db.execute(
-            "UPDATE password_reset_tokens SET used_at = $1 WHERE id = $2",
-            now_utc,
-            token_record_id,
-        )
         await _maybe_commit(db)
+        return True
     except Exception as exc:
         logger.error(f"auth_service.apply_password_reset failed for user {user_id}: {exc}")
         raise
@@ -360,6 +367,11 @@ async def consume_magic_link(
         finally:
             await result.close()
     raise RuntimeError("Unconfirmed magic-link insert result")
+
+
+async def magic_link_spent(db: Any, *, jti: str) -> bool:
+    """Whether a link was already claimed: a spent link is refused before it can be used to test MFA codes."""
+    return await _fetchrow(db, "SELECT 1 FROM token_blacklist WHERE jti = $1", jti) is not None
 
 
 async def verify_user_email_once(

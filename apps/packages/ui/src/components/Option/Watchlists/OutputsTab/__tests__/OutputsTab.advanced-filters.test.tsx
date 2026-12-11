@@ -1,5 +1,6 @@
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, screen, waitFor } from "@testing-library/react"
+import { render } from "../../shared/__tests__/render-with-watchlists-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { OutputsTab } from "../OutputsTab"
 
@@ -15,15 +16,10 @@ const mocks = vi.hoisted(() => ({
   storeStateRef: { current: {} as Record<string, any> }
 }))
 
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({
-    t: (_key: string, defaultValue?: unknown, options?: Record<string, unknown>) => {
-      if (typeof defaultValue !== "string") return _key
-      if (!options) return defaultValue
-      return defaultValue.replace(/\{\{(\w+)\}\}/g, (_, token) => String(options[token] ?? ""))
-    }
-  })
-}))
+vi.mock("react-i18next", async () => {
+  const { watchlistsT } = await import("@/components/Option/Watchlists/shared/__tests__/watchlists-test-t")
+  return { useTranslation: () => ({ t: watchlistsT }) }
+})
 
 vi.mock("antd", () => {
   const Select = ({ value, onChange, options = [], allowClear, ...rest }: any) => (
@@ -50,8 +46,10 @@ vi.mock("antd", () => {
     </button>
   )
 
-  const Table = ({ dataSource = [] }: any) => (
-    <div data-testid="outputs-table-rows">{dataSource.length}</div>
+  const Table = ({ dataSource = [], pagination }: any) => (
+    <div data-testid="outputs-table-rows" data-pagination-total={pagination?.total ?? ""}>
+      {dataSource.length}
+    </div>
   )
   const Alert = ({ title, message, description, action, ...rest }: any) => (
     <div data-testid={rest["data-testid"] || "outputs-alert"}>
@@ -105,6 +103,7 @@ vi.mock("@/utils/dateFormatters", () => ({
 vi.mock("@/services/watchlists", () => ({
   createWatchlistOutput: (...args: any[]) => mocks.createWatchlistOutputMock(...args),
   fetchWatchlistJobs: (...args: any[]) => mocks.fetchWatchlistJobsMock(...args),
+  fetchWatchlists: async () => ({ items: [], total: 0 }),
   fetchWatchlistOutputs: (...args: any[]) => mocks.fetchWatchlistOutputsMock(...args),
   fetchWatchlistTemplates: (...args: any[]) => mocks.fetchWatchlistTemplatesMock(...args),
   downloadWatchlistOutput: (...args: any[]) => mocks.downloadWatchlistOutputMock(...args)
@@ -129,17 +128,12 @@ vi.mock("../OutputPreviewDrawer", () => ({
 }))
 
 const baseState = (overrides: Record<string, unknown> = {}) => ({
-  outputs: [],
-  outputsLoading: false,
-  outputsTotal: 0,
   outputsPage: 1,
   outputsPageSize: 20,
   outputsJobFilter: null,
   outputsRunFilter: null,
   outputPreviewOpen: false,
   selectedOutputId: null,
-  setOutputs: vi.fn(),
-  setOutputsLoading: vi.fn(),
   setOutputsPage: vi.fn(),
   setOutputsPageSize: vi.fn(),
   setOutputsJobFilter: vi.fn(),
@@ -217,24 +211,41 @@ describe("OutputsTab advanced filters disclosure", () => {
     expect(screen.getByTestId("watchlists-outputs-run-filter")).toBeInTheDocument()
   })
 
-  it("filters visible outputs by delivery status in advanced mode", async () => {
-    mocks.storeStateRef.current = baseState({
-      outputs: [buildOutput(1, "failed"), buildOutput(2, "sent")],
-      outputsTotal: 2
+  it("sends delivery_status filter to the server and preserves server total for pagination", async () => {
+    const setOutputsPage = vi.fn()
+    mocks.storeStateRef.current = baseState({ setOutputsPage })
+    mocks.fetchWatchlistOutputsMock.mockImplementation(async (params: Record<string, unknown> = {}) => {
+      if (params.delivery_status === "failed") {
+        return { items: [buildOutput(1, "failed")], total: 35, has_more: true }
+      }
+      return {
+        items: [buildOutput(1, "failed"), buildOutput(2, "sent")],
+        total: 50,
+        has_more: true
+      }
     })
 
     render(<OutputsTab />)
 
     fireEvent.click(screen.getByTestId("watchlists-outputs-advanced-toggle"))
     expect(screen.getByTestId("watchlists-outputs-delivery-filter")).toBeInTheDocument()
-    expect(screen.getByTestId("outputs-table-rows")).toHaveTextContent("2")
+    await waitFor(() => {
+      expect(screen.getByTestId("outputs-table-rows")).toHaveTextContent("2")
+      expect(screen.getByTestId("outputs-table-rows")).toHaveAttribute("data-pagination-total", "50")
+    })
 
     fireEvent.change(screen.getByTestId("watchlists-outputs-delivery-filter"), {
       target: { value: "failed" }
     })
 
+    expect(setOutputsPage).toHaveBeenCalledWith(1)
     await waitFor(() => {
+      expect(mocks.fetchWatchlistOutputsMock).toHaveBeenCalledWith(
+        expect.objectContaining({ delivery_status: "failed", page: 1, size: 20 }),
+        expect.any(AbortSignal)
+      )
       expect(screen.getByTestId("outputs-table-rows")).toHaveTextContent("1")
+      expect(screen.getByTestId("outputs-table-rows")).toHaveAttribute("data-pagination-total", "35")
     })
   })
 
@@ -242,33 +253,45 @@ describe("OutputsTab advanced filters disclosure", () => {
     const setRunsStatusFilter = vi.fn()
     const setRunsJobFilter = vi.fn()
     const setActiveTab = vi.fn()
+    const setOutputsPage = vi.fn()
 
+    mocks.fetchWatchlistOutputsMock.mockImplementation(async (params: Record<string, unknown> = {}) => {
+      if (params.delivery_status === "issues") {
+        return { items: [buildOutput(1, "failed")], total: 14, has_more: false }
+      }
+      return { items: [buildOutput(1, "failed"), buildOutput(2, "sent")], total: 2, has_more: false }
+    })
     mocks.storeStateRef.current = baseState({
-      outputs: [buildOutput(1, "failed"), buildOutput(2, "sent")],
-      outputsTotal: 2,
       setRunsStatusFilter,
       setRunsJobFilter,
-      setActiveTab
+      setActiveTab,
+      setOutputsPage
     })
 
     render(<OutputsTab />)
 
-    const deliveryIssuesBanner = screen.getByTestId("watchlists-outputs-delivery-issues-banner")
+    const deliveryIssuesBanner = await screen.findByTestId("watchlists-outputs-delivery-issues-banner")
     expect(deliveryIssuesBanner).toHaveAttribute("data-ds-component", "Alert")
     expect(deliveryIssuesBanner).toHaveTextContent(
       "Delivery issues detected in 1 report."
     )
-    expect(screen.getByTestId("outputs-table-rows")).toHaveTextContent("2")
+    await waitFor(() => expect(screen.getByTestId("outputs-table-rows")).toHaveTextContent("2"))
 
     fireEvent.click(screen.getByTestId("watchlists-outputs-banner-show-failed"))
 
+    expect(setOutputsPage).toHaveBeenCalledWith(1)
     await waitFor(() => {
+      expect(mocks.fetchWatchlistOutputsMock).toHaveBeenCalledWith(
+        expect.objectContaining({ delivery_status: "issues", page: 1, size: 20 }),
+        expect.any(AbortSignal)
+      )
       expect(screen.getByTestId("outputs-table-rows")).toHaveTextContent("1")
+      expect(screen.getByTestId("outputs-table-rows")).toHaveAttribute("data-pagination-total", "14")
     })
 
     fireEvent.click(screen.getByTestId("watchlists-outputs-banner-open-runs"))
 
-    expect(setRunsStatusFilter).toHaveBeenCalledWith("failed")
+    expect(setRunsStatusFilter).toHaveBeenCalledWith("failed,partial")
     expect(setRunsJobFilter).toHaveBeenCalledWith(null)
     expect(setActiveTab).toHaveBeenCalledWith("runs")
   })

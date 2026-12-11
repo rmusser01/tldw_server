@@ -105,6 +105,9 @@ export const isServicePromptRequestPath = (
   if (!pathname) return false
   const requestMethod = String(method || "GET").toUpperCase()
   if (requestMethod === "GET" && /^\/api\/v1\/media\/[1-9][0-9]*\/(?:outline|navigation|navigation\/[^/]+\/content)$/.test(pathname)) return true
+  if (pathname === "/api/v1/reading/items" || pathname === "/api/v1/reading/highlights" ||
+    /^\/api\/v1\/reading\/items\/[1-9][0-9]*\/highlights$/.test(pathname)) return requestMethod === "GET"
+  if (/^\/api\/v1\/reading\/highlights\/[1-9][0-9]*$/.test(pathname)) return requestMethod === "DELETE"
   if (requestMethod === "GET" && /^\/api\/v1\/storage\/files\/[1-9][0-9]*\/download$/.test(pathname)) return true
   if (requestMethod === "GET" && (
     pathname === "/api/v1/agent-orchestration/projects" ||
@@ -112,10 +115,12 @@ export const isServicePromptRequestPath = (
     /^\/api\/v1\/agent-orchestration\/tasks\/[1-9][0-9]*$/.test(pathname) ||
     pathname === "/api/v1/acp/sessions"
   )) return true
+  if (/^\/api\/v1\/chat\/completions\/media\/[1-9][0-9]*$/.test(pathname)) return requestMethod === "POST"
   if (requestMethod === "POST" && [
     "/api/v1/research-workspace/citations/verify",
     "/api/v1/research-workspace/artifacts/generate", "/api/v1/quizzes/generate",
-    "/api/v1/slides/generate/from-media", "/api/v1/audio/speech",
+    "/api/v1/slides/generate/from-media", "/api/v1/audio/speech", "/api/v1/translate",
+    "/api/v1/buddies/import-preview", "/api/v1/buddies/import",
   ].includes(pathname)) return true
   if (/^\/api\/v1\/workspaces\/[^/]+\/outputs$/.test(pathname)) return requestMethod === "POST"
   if (/^\/api\/v1\/workspaces\/[^/]+\/outputs\/[A-Za-z0-9_-]+$/.test(pathname)) return requestMethod === "GET"
@@ -125,6 +130,24 @@ export const isServicePromptRequestPath = (
   const tablePath = /^\/api\/v1\/data-tables\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\/regenerate)?$/i.exec(pathname)
   if (tablePath) return requestMethod === (tablePath[1] ? "POST" : "GET")
   if (/^\/api\/v1\/media\/[1-9][0-9]*\/progress$/.test(pathname)) return ["GET", "PUT", "DELETE"].includes(requestMethod)
+  if (pathname === "/api/v1/media/progress/batch") return requestMethod === "POST"
+  if (/^\/api\/v1\/media\/[1-9][0-9]*\/file-token$/.test(pathname)) return requestMethod === "POST"
+  if (/^\/api\/v1\/media\/[1-9][0-9]*\/embeddings\/status$/.test(pathname)) return requestMethod === "GET"
+  if (/^\/api\/v1\/media\/[1-9][0-9]*\/embeddings$/.test(pathname)) return requestMethod === "POST"
+  if (pathname === "/api/v1/media/embeddings/batch" || pathname === "/api/v1/media/embeddings/search") {
+    return requestMethod === "POST"
+  }
+  if (/^\/api\/v1\/claims\/[1-9][0-9]*$/.test(pathname)) return requestMethod === "GET"
+  if (/^\/api\/v1\/claims\/[1-9][0-9]*\/rebuild$/.test(pathname)) return requestMethod === "POST"
+  if (pathname === "/api/v1/claims/verify/fva") return requestMethod === "POST"
+  if (pathname === "/api/v1/media/ingest/jobs/events/stream") return requestMethod === "GET"
+  const documentChatsPath = /^\/api\/v1\/media\/[1-9][0-9]*\/chat-conversations(\/[^/]+)?$/.exec(pathname)
+  if (documentChatsPath) return requestMethod === (documentChatsPath[1] ? "PUT" : "GET")
+  if (pathname === "/api/v1/chats/import" && requestMethod === "POST") return true
+  if (pathname === "/api/v1/reading/import") return requestMethod === "POST"
+  if (/^\/api\/v1\/reading\/import\/jobs\/[1-9][0-9]*$/.test(pathname)) return requestMethod === "GET"
+  if (pathname === "/api/v1/media/annotations") return requestMethod === "GET"
+  if (/^\/api\/v1\/media\/[1-9][0-9]*\/file-token$/.test(pathname)) return requestMethod === "POST"
   const annotationsPath = /^\/api\/v1\/media\/[1-9][0-9]*\/annotations(?:\/(sync|[A-Za-z0-9_-]+))?$/.exec(pathname)
   if (annotationsPath) {
     if (!annotationsPath[1]) return ["GET", "POST"].includes(requestMethod)
@@ -240,18 +263,28 @@ export const isServicePromptRequestPath = (
   )) return true
   if (requestMethod === "POST" && pathname === "/api/v1/media/documents/render") return true
   if (requestMethod === "GET" && /^\/api\/v1\/media\/[1-9][0-9]*\/annotated-file$/.test(pathname)) return true
+  if (requestMethod === "DELETE" && /^\/api\/v1\/media\/ingest\/jobs\/[1-9][0-9]*$/.test(pathname)) return true
   if (requestMethod === "GET" && (/^\/api\/v1\/media\/ingest\/jobs\/[0-9]+$/.test(pathname) || /^\/api\/v1\/media\/[0-9]+\/file$/.test(pathname) || pathname === "/api/v1/media"||
       pathname === "/api/v1/media/" ||
       pathname === "/api/v1/media/ingest/jobs")) return true
   if (requestMethod === "POST" && (/^\/api\/v1\/media\/(?:ingest\/jobs(?:\/cancel)?|process-(?:audios|videos|pdfs|ebooks|documents|web-scraping)|search|collections)$/.test(pathname) || /^\/api\/v1\/media\/collections\/[0-9]+\/items$/.test(pathname))) return true
-  if (requestMethod === "PATCH" && /^\/api\/v1\/media\/collections\/[0-9]+\/items\/[0-9]+$/.test(pathname)) return true
+  if (pathname.startsWith("/api/v1/media/collections/quick-ingest-plans/")) {
+    const plan = /^\/api\/v1\/media\/collections\/quick-ingest-plans\/[A-Za-z0-9._:-]{1,200}(\/sources\/[A-Za-z0-9._:-]{1,200}(\/(?:claim|dispatch\/(?:jobs|web|add)))?)?$/.exec(decodeURIComponent(pathname))
+    if (!plan) return false
+    if (plan[2]) return requestMethod === "POST"
+    return requestMethod === (plan[1] ? "GET" : "PUT")
+  }
+  if (pathname === "/api/v1/media/collections") return ["GET", "POST"].includes(requestMethod)
+  if (/^\/api\/v1\/media\/collections\/[1-9][0-9]*$/.test(pathname)) return ["GET", "PATCH", "DELETE"].includes(requestMethod)
+  if (/^\/api\/v1\/media\/collections\/[1-9][0-9]*\/items\/[1-9][0-9]*$/.test(pathname)) return ["PATCH", "DELETE"].includes(requestMethod)
   if (pathname === "/api/v1/notes/collections" || pathname === "/api/v1/notes/keywords") return ["GET", "POST"].includes(requestMethod)
   if (pathname === "/api/v1/notes/collections/keyword-links" || pathname === "/api/v1/notes/conversations/keyword-links") return requestMethod === "GET"
   if (/^\/api\/v1\/notes\/collections\/[0-9]+$/.test(pathname)) return ["PATCH", "DELETE"].includes(requestMethod)
   if (/^\/api\/v1\/notes\/keywords\/[0-9]+$/.test(pathname)) return requestMethod === "DELETE"
   if (/^\/api\/v1\/notes\/(?:collections\/[0-9]+|conversations\/[^/]+)\/keywords$/.test(pathname)) return requestMethod === "GET"
   if (/^\/api\/v1\/notes\/(?:collections\/[0-9]+|conversations\/[^/]+)\/keywords\/[0-9]+$/.test(pathname)) return ["POST", "DELETE"].includes(requestMethod)
-  if (requestMethod === "POST" && (/^\/api\/v1\/media\/[0-9]+\/restore$/.test(pathname) || /^\/api\/v1\/notes\/(?!tasks\/|collections\/|trash\/|purge\/|permanent\/|keywords\/|folders\/|moodboards\/|templates\/|import\/|export(?:\.csv)?\/|search\/)[^/]+\/(?:provenance\/)?restore$/.test(pathname))) return true
+  if (requestMethod === "POST" && (pathname === "/api/v1/notes/trash/empty" || /^\/api\/v1\/media\/[0-9]+\/restore$/.test(pathname) || /^\/api\/v1\/notes\/(?!tasks\/|collections\/|trash\/|purge\/|permanent\/|keywords\/|folders\/|moodboards\/|templates\/|import\/|export(?:\.csv)?\/|search\/)[^/]+\/(?:provenance\/)?restore$/.test(pathname))) return true
+  if (requestMethod === "DELETE" && /^\/api\/v1\/notes\/(?!tasks\/|collections\/|trash\/|purge\/|permanent\/|keywords\/|folders\/|moodboards\/|templates\/|import\/|export(?:\.csv)?\/|search\/)[^/]+\/purge$/.test(pathname)) return true
   if (pathname === "/api/v1/notes/") return ["GET", "POST"].includes(requestMethod)
   if (/^\/api\/v1\/notes\/[^/]+$/.test(pathname)) {
     return (
@@ -276,7 +309,7 @@ export const isServicePromptRequestPath = (
       pathname === "/api/v1/notifications" ||
       pathname === "/api/v1/chats/" || pathname === "/api/v1/chats/conversations" ||
       /^\/api\/v1\/chats\/[^/]+\/messages$/.test(pathname) ||
-      /^\/api\/v1\/writing\/manuscripts\/(?:scenes\/[^/]+|projects\/[^/]+\/(?:characters|world-info))$/.test(pathname)
+      /^\/api\/v1\/writing\/manuscripts\/(?:scenes\/[^/]+|projects\/[^/]+\/(?:characters(?:\/relationships)?|world-info))$/.test(pathname)
     )
   }
   if (requestMethod !== "POST") return false

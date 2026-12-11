@@ -9,11 +9,12 @@ of unit, integration, and property tests. Focuses on the OpenAI-compatible
 import os
 from contextlib import contextmanager
 
+import pytest
+
 # Set test environment variables before any imports
 os.environ["TEST_MODE"] = "true"
 os.environ["DEFAULT_LLM_PROVIDER"] = "openai"
 os.environ["API_BEARER"] = os.environ.get("API_BEARER", "test-api-key-12345")
-os.environ["SINGLE_USER_API_KEY"] = os.environ.get("SINGLE_USER_API_KEY", "test-api-key-12345")
 # Use the standard minimal test profile without disabling other suites' routes.
 os.environ.setdefault("MINIMAL_TEST_APP", "1")
 # Reduce background services during tests
@@ -24,15 +25,19 @@ os.environ.setdefault("WORKFLOWS_SCHEDULER_ENABLED", "false")
 # Load config to get API keys
 from tldw_Server_API.app.core.config import load_and_log_configs
 _test_config = load_and_log_configs()
-if _test_config and 'openai_api' in _test_config:
-    _openai_key = _test_config['openai_api'].get('api_key')
-    if _openai_key:
-        os.environ["OPENAI_API_KEY"] = _openai_key
+# Read once at import; the write happens in the fixture below.
+_openai_key = (_test_config or {}).get("openai_api", {}).get("api_key")
 
-# Add dummy API keys for other providers used in tests
-# Note: Do NOT set ANTHROPIC_API_KEY unless a real key is present, to allow skips
-os.environ["GROQ_API_KEY"] = "test-groq-key-for-testing"
-os.environ["MISTRAL_API_KEY"] = "test-mistral-key-for-testing"
+
+@pytest.fixture(autouse=True)
+def _chat_new_provider_keys(monkeypatch):
+    """Provider keys for this package, restored after each test (TASK-13950.229)."""
+    if _openai_key:
+        monkeypatch.setenv("OPENAI_API_KEY", _openai_key)
+    # Dummy keys for other providers used in tests.
+    # Note: Do NOT set ANTHROPIC_API_KEY unless a real key is present, to allow skips
+    monkeypatch.setenv("GROQ_API_KEY", "test-groq-key-for-testing")
+    monkeypatch.setenv("MISTRAL_API_KEY", "test-mistral-key-for-testing")
 
 from pathlib import Path
 from typing import Dict, Any, List, Generator, Optional
@@ -97,10 +102,8 @@ def _mock_perform_chat_api_call(monkeypatch, request):
     this by patching `perform_chat_api_call` in the test body.
     """
     if request.node.get_closest_marker("real_chat_service"):
-        # The fake sits on chat_service itself, so tests that drive the real adapter opt out.
+        # Tests that drive the real adapter opt out of both dispatch mocks.
         return
-    from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
-
     def _stream_generator():
 
         chunks = [
@@ -133,6 +136,7 @@ def _mock_perform_chat_api_call(monkeypatch, request):
             "usage": {"prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10},
         }
 
+    monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call", _fake_chat_call)
     monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _fake_chat_call)
 
 # =====================================================================

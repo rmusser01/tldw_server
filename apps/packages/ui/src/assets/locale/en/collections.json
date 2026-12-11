@@ -123,6 +123,8 @@
     "colorLabel": "Highlight color",
     "noResults": "No highlights match your filters",
     "empty": "No highlights yet",
+    "partialLoad": "Some articles could not load their highlights.",
+    "accountUnavailable": "Could not verify the account for this collection.",
     "emptyForItem": "No highlights for this article yet",
     "emptyHint": "Highlights you create while reading will appear here.",
     "from": "From",

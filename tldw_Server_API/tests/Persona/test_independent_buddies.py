@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import check_rate_limit, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
+from tldw_Server_API.app.core.DB_Management.chacha.migrations import postgres_steps
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
@@ -50,6 +51,46 @@ def _create(client, **updates):
     response = client.post("/api/v1/buddies", json=payload)
     assert response.status_code == 201, response.text
     return response.json()
+
+
+@pytest.mark.parametrize("route", ["import-preview", "import"])
+@pytest.mark.parametrize("stream", [False, True])
+def test_buddy_upload_rejects_oversized_multipart_request(db, monkeypatch, route, stream):
+    parts = [
+        b'--pack\r\nContent-Disposition: form-data; name="archive"; filename="pack.zip"\r\n\r\n',
+        b"x" * (2 * 1024 * 1024),
+        b"\r\n--pack--\r\n",
+    ]
+    with _client(db) as client:
+        monkeypatch.setattr("tldw_Server_API.app.core.Buddy.native_pack.MAX_BUDDY_ARCHIVE_BYTES", 1024)
+        response = client.post(
+            f"/api/v1/buddies/{route}",
+            content=iter(parts) if stream else b"".join(parts),
+            headers={"Content-Type": "multipart/form-data; boundary=pack"},
+        )
+        assert response.status_code == 413, response.text
+        assert client.get("/api/v1/buddies").json() == {"buddies": []}
+
+
+@pytest.mark.parametrize("route", ["import-preview", "import"])
+def test_buddy_upload_rejects_a_stale_account_scope(db, monkeypatch, route):
+    async def current_principal(_request):
+        return SimpleNamespace(user_id=1)
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.api.v1.API_Deps.auth_deps.get_auth_principal",
+        current_principal,
+    )
+    with _client(db) as client:
+        response = client.post(
+            f"/api/v1/buddies/{route}",
+            files={"archive": ("pack.tldw-persona-vpack", b"archive", "application/zip")},
+            data={"reviewed_sha256": "0" * 64},
+            headers={"X-TLDW-Expected-User-ID": "2"},
+        )
+        assert response.status_code == 412, response.text
+        assert response.json()["detail"]["code"] == "request_config_scope_changed"
+        assert client.get("/api/v1/buddies").json() == {"buddies": []}
 
 
 def _seed_v65_conversation(database: CharactersRAGDB, title: str) -> str:
@@ -144,7 +185,7 @@ def test_v66_migration_remains_registered_for_sqlite_and_postgres():
         CharactersRAGDB.__new__(CharactersRAGDB)._sqlite_linear_migration_steps()[65].__name__
         == "_migrate_from_v65_to_v66"
     )
-    assert hasattr(CharactersRAGDB, "_migrate_from_v65_to_v66_postgres")
+    assert callable(postgres_steps._migrate_from_v65_to_v66_postgres)
 
 
 def test_profile_deleted_schema_matches_postgres_boolean_query_contract(db):
@@ -296,7 +337,7 @@ def test_postgres_v65_upgrade_installs_buddy_storage_and_forced_tenant_policies(
 
 
 def test_conversation_target_resolves_workspace_scope_before_attachment(db):
-    db.upsert_workspace("ws", "Workspace")
+    db.workspace_store.upsert_workspace("ws", "Workspace")
     conversation = db.add_conversation(
         {
             "title": "Scoped chat",
@@ -460,7 +501,7 @@ def test_attachment_rechecks_target_and_rejects_stale_slot_updates(db):
 
 
 def test_workspace_attachment_does_not_survive_workspace_deletion(db):
-    workspace = db.upsert_workspace("workspace-one", "Owned workspace")
+    workspace = db.workspace_store.upsert_workspace("workspace-one", "Owned workspace")
     with _client(db) as client:
         buddy = _create(client)
         response = client.put(
@@ -473,7 +514,7 @@ def test_workspace_attachment_does_not_survive_workspace_deletion(db):
             },
         )
         assert response.status_code == 200, response.text
-        db.delete_workspace(workspace["id"], expected_version=workspace["version"])
+        db.workspace_store.delete_workspace(workspace["id"], expected_version=workspace["version"])
         assert client.get("/api/v1/buddies/attachment").json()["unavailable_reason"] == "target_unavailable"
 
 
@@ -491,7 +532,7 @@ def test_untrusted_creation_fields_are_bounded_and_rejected(db, payload):
 
 
 def test_workspace_attachment_rejects_other_owner_without_disclosing_title(db):
-    workspace = db.upsert_workspace("private-workspace", "Private research title")
+    workspace = db.workspace_store.upsert_workspace("private-workspace", "Private research title")
     with _client(db, user_id=2) as client:
         buddy = _create(client)
         payload = {
@@ -508,7 +549,7 @@ def test_workspace_attachment_rejects_other_owner_without_disclosing_title(db):
 
 
 def test_workspace_attachment_projects_only_owned_conversations_with_scope(db):
-    db.upsert_workspace("ws", "My workspace")
+    db.workspace_store.upsert_workspace("ws", "My workspace")
     owned_id = db.add_conversation(
         {
             "title": "Own scoped chat",
@@ -606,8 +647,8 @@ def test_failed_snapshot_publication_cleans_files_and_leaves_no_profile(db, monk
 def test_workspace_projection_drops_conversation_moved_after_listing(db, monkeypatch):
     from tldw_Server_API.app.core.Buddy.service import BuddyService
 
-    db.upsert_workspace("original", "Original")
-    db.upsert_workspace("new", "New")
+    db.workspace_store.upsert_workspace("original", "Original")
+    db.workspace_store.upsert_workspace("new", "New")
     conversation_id = db.add_conversation(
         {"title": "Moved", "client_id": "1", "scope_type": "workspace", "workspace_id": "original"}
     )
@@ -630,7 +671,7 @@ def test_workspace_projection_drops_conversation_moved_after_listing(db, monkeyp
 
 
 def test_workspace_activity_acks_exact_result_without_clearing_newer_result(db):
-    db.upsert_workspace("ws", "Workspace")
+    db.workspace_store.upsert_workspace("ws", "Workspace")
     character_id = db.add_character_card({"name": "User"})
     conversation_id = db.add_conversation(
         {

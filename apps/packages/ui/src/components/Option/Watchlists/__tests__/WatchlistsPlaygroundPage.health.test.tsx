@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, screen, waitFor } from "@testing-library/react"
+import { render } from "@/components/Option/Watchlists/shared/__tests__/render-with-watchlists-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { OverviewTab } from "../OverviewTab/OverviewTab"
 import type { WatchlistsOverviewData } from "@/services/watchlists-overview"
@@ -73,7 +74,9 @@ vi.mock("antd", () => ({
     TextArea: () => <textarea />
   }),
   List: () => <div />,
-  Modal: ({ children, open }: any) => (open ? <div>{children}</div> : null),
+  Modal: Object.assign(({ children, open }: any) => (open ? <div>{children}</div> : null), {
+    useModal: () => [{ confirm: vi.fn() }, null]
+  }),
   Select: Object.assign(() => <select />, {
     Option: ({ children }: any) => <option>{children}</option>
   }),
@@ -204,14 +207,14 @@ describe("Watchlists health truthfulness", () => {
     healthMocks.fetchOverview.mockResolvedValue(buildOverviewData())
   })
 
-  it("surfaces source, activity, and report warnings instead of System healthy", async () => {
+  it("surfaces source, activity, and report warnings instead of an all-clear", async () => {
     render(<OverviewTab />)
 
     await waitFor(() => {
-      expect(screen.getByText("System requires attention")).toBeInTheDocument()
+      expect(screen.getByText("Needs attention")).toBeInTheDocument()
     })
 
-    expect(screen.queryByText("System healthy")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("watchlists-overview-all-clear")).not.toBeInTheDocument()
     expect(screen.getByTestId("watchlists-overview-attention-sources")).toHaveTextContent(
       "Feeds need review (1)"
     )

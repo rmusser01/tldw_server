@@ -75,6 +75,7 @@ def _build_app(
         return _FakeDB()
 
     app.dependency_overrides[auth_deps.get_db_transaction] = _fake_get_db
+    app.dependency_overrides[auth_deps.get_login_db_connection] = _fake_get_db
 
     @app.get("/api/v1/test/org-policy")
     async def _test_org_policy_endpoint(
@@ -111,7 +112,7 @@ async def test_connectors_admin_policy_200_for_admin_with_perm(monkeypatch: pyte
     async def _fake_get_policy(db, org_id):
         return {"org_id": org_id, "source": "test"}
 
-    monkeypatch.setattr(connectors_mod, "get_policy", _fake_get_policy)
+    monkeypatch.setattr("tldw_Server_API.app.core.External_Sources.connectors_service.get_policy", _fake_get_policy)
 
     with TestClient(app) as client:
         resp = client.get("/api/v1/connectors/admin/policy", params={"org_id": 1})

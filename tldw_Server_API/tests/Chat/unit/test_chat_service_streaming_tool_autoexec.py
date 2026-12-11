@@ -11,12 +11,19 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from starlette.responses import StreamingResponse
 
+import tldw_Server_API.app.core.Chat.request_queue as _request_queue
+import tldw_Server_API.app.core.Chat.tool_auto_exec as _tool_auto_exec
+import tldw_Server_API.app.core.LLM_Calls.gateway as _gateway
+import tldw_Server_API.app.core.Monitoring.topic_monitoring_service as _topic_monitoring_service
+import tldw_Server_API.app.core.Usage.llm_call_context as _llm_call_context
+import tldw_Server_API.app.core.Usage.usage_tracker as _usage_tracker
 from tldw_Server_API.app.core.Chat import chat_service
 from tldw_Server_API.app.core.Chat.chat_service import execute_streaming_call
 from tldw_Server_API.app.core.Chat.tool_auto_exec import (
     ToolExecutionBatchResult,
     ToolExecutionRecord,
 )
+from tldw_Server_API.app.core.exception_types import ModerationExecutionError
 from tldw_Server_API.app.core.Usage import usage_tracker
 from tldw_Server_API.app.core.Usage.llm_accounting import drain_accounting
 from tldw_Server_API.app.core.Usage.pricing_catalog import reset_pricing_catalog
@@ -198,11 +205,16 @@ async def _run_execute_streaming_call(
     selected_provider: str = "openai",
     provider: str = "openai",
     model: str = "gpt-4o-mini",
+    should_persist: bool = True,
     queue_execution_enabled: bool = False,
     enable_provider_fallback: bool = False,
     refresh_provider_params=None,
     rg_commit_cb=None,
     rg_refund_cb=None,
+    moderation_getter=_NoModeration,
+    native_persistence=None,
+    self_monitoring_service=None,
+    forward_usage_chunk=False,
 ) -> StreamingResponse:
     cleaned_args = {
         "api_endpoint": selected_provider,
@@ -232,7 +244,7 @@ async def _run_execute_streaming_call(
         metrics=metrics or _DummyMetrics(),
         provider_manager=provider_manager,
         templated_llm_payload=[{"role": "user", "content": "hi"}],
-        should_persist=True,
+        should_persist=should_persist,
         final_conversation_id="conv-stream-guard",
         character_card_for_context={"name": "Test"},
         chat_db=SimpleNamespace(),
@@ -244,9 +256,12 @@ async def _run_execute_streaming_call(
         enable_provider_fallback=enable_provider_fallback,
         llm_call_func=llm_call_func,
         refresh_provider_params=refresh_provider_params or (lambda *_args, **_kwargs: ({}, None)),
-        moderation_getter=lambda: _NoModeration(),
+        moderation_getter=moderation_getter,
+        native_persistence=native_persistence,
+        self_monitoring_service=self_monitoring_service,
         rg_commit_cb=rg_commit_cb,
         rg_refund_cb=rg_refund_cb,
+        forward_usage_chunk=forward_usage_chunk,
     )
 
 
@@ -314,7 +329,7 @@ async def test_streaming_tool_autoexec_rejects_multi_choice_before_queue_admissi
     fake_queue = _FakeActiveQueue()
 
     monkeypatch.setattr(chat_service, "should_auto_execute_tools", lambda: True)
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: fake_queue)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: fake_queue)
 
     response = await _run_execute_streaming_call(
         llm_call_func=llm_call_func,
@@ -338,6 +353,8 @@ async def test_streaming_tool_autoexec_rejects_multi_choice_fallback_args_before
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fallback_provider_called = False
+    check_budget = Mock(wraps=chat_service._check_fallback_prompt_cost)
+    monkeypatch.setattr(chat_service, "_check_fallback_prompt_cost", check_budget)
 
     def fake_fallback_call(**_kwargs):
         nonlocal fallback_provider_called
@@ -354,7 +371,7 @@ async def test_streaming_tool_autoexec_rejects_multi_choice_fallback_args_before
     primary_error.allow_non_stream_fallback = True
 
     monkeypatch.setattr(chat_service, "should_auto_execute_tools", lambda: True)
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", fake_fallback_call)
+    monkeypatch.setattr(_gateway, "perform_chat_api_call", fake_fallback_call)
 
     response = await _run_execute_streaming_call(
         llm_call_func=lambda: (_ for _ in ()).throw(primary_error),
@@ -377,6 +394,7 @@ async def test_streaming_tool_autoexec_rejects_multi_choice_fallback_args_before
     chunks = await _collect_sse_chunks(response)
 
     assert fallback_provider_called is False
+    check_budget.assert_called_once()
     assert provider_manager.failures == [("openai", "SanitizedProviderStreamError")]
     assert "unsupported_multi_choice_tool_autoexec" in "".join(chunks)
 
@@ -387,6 +405,8 @@ async def test_streaming_tool_autoexec_rejects_multi_choice_queued_fallback_args
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fallback_provider_called = False
+    check_budget = Mock(wraps=chat_service._check_fallback_prompt_cost)
+    monkeypatch.setattr(chat_service, "_check_fallback_prompt_cost", check_budget)
 
     def fake_fallback_call(**_kwargs):
         nonlocal fallback_provider_called
@@ -427,8 +447,8 @@ async def test_streaming_tool_autoexec_rejects_multi_choice_queued_fallback_args
     primary_error.allow_non_stream_fallback = True
 
     monkeypatch.setattr(chat_service, "should_auto_execute_tools", lambda: True)
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", fake_fallback_call)
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: _FakeActiveQueue())
+    monkeypatch.setattr(_gateway, "perform_chat_api_call", fake_fallback_call)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: _FakeActiveQueue())
 
     response = await _run_execute_streaming_call(
         llm_call_func=lambda: (_ for _ in ()).throw(primary_error),
@@ -452,6 +472,7 @@ async def test_streaming_tool_autoexec_rejects_multi_choice_queued_fallback_args
     chunks = await _collect_sse_chunks(response)
 
     assert fallback_provider_called is False
+    check_budget.assert_not_called()
     assert provider_manager.failures == [("openai", "SanitizedProviderStreamError")]
     assert "unsupported_multi_choice_tool_autoexec" in "".join(chunks)
 
@@ -520,8 +541,8 @@ async def test_streaming_autoexec_enabled_persists_tool_messages_and_emits_tool_
     async def fake_log_llm_usage(**_kwargs):
         return None
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", fake_log_llm_usage)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", fake_log_llm_usage)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     monkeypatch.setattr(chat_service, "should_auto_execute_tools", lambda: True)
     monkeypatch.setattr(chat_service, "get_chat_max_tool_calls", lambda: 2)
     monkeypatch.setattr(chat_service, "get_chat_tool_timeout_ms", lambda: 4321)
@@ -549,7 +570,7 @@ async def test_streaming_autoexec_enabled_persists_tool_messages_and_emits_tool_
             results=[rec],
         )
 
-    monkeypatch.setattr(chat_service, "execute_assistant_tool_calls", fake_autoexec)
+    monkeypatch.setattr(_tool_auto_exec, "execute_assistant_tool_calls", fake_autoexec)
 
     save_payloads: list[dict[str, Any]] = []
 
@@ -616,13 +637,28 @@ async def test_streaming_autoexec_enabled_persists_tool_messages_and_emits_tool_
     assert save_payloads[1]["tool_call_id"] == "c1"
 
     payload_chunks = _json_payload_chunks(chunks)
+    finish_frames = [
+        (i, item)
+        for i, item in payload_chunks
+        if item.get("choices") and item["choices"][0].get("finish_reason") is not None
+    ]
+    assert len(finish_frames) == 1
+    upstream_finish_idx, upstream_finish_payload = finish_frames[0]
+    assert upstream_finish_payload["choices"][0]["finish_reason"] == "tool_calls"
+
     tool_event_idx, payload = next(
-        (i, payload) for i, payload in payload_chunks if "tool_results" in payload
+        (i, item) for i, item in payload_chunks if "tool_results" in item
     )
-    finish_idx = next(i for i, msg in enumerate(chunks) if '"finish_reason": "stop"' in msg)
-    end_idx = next(i for i, payload in payload_chunks if payload.get("success") is True)
+    post_save_idx, post_save_payload = next(
+        (i, item)
+        for i, item in payload_chunks
+        if item.get("object") == "chat.completion.chunk"
+        and item.get("tldw_message_id") == "m-1"
+    )
+    assert post_save_payload["choices"][0]["finish_reason"] is None
+    end_idx = next(i for i, item in payload_chunks if item.get("success") is True)
     done_idx = next(i for i, msg in enumerate(chunks) if "data: [DONE]" in msg)
-    assert tool_event_idx < finish_idx < end_idx < done_idx
+    assert upstream_finish_idx < tool_event_idx < post_save_idx < end_idx < done_idx
 
     assert payload["tool_results"][0]["tool_call_id"] == "c1"
     assert payload["tldw_conversation_id"] == "conv-stream-1"
@@ -638,8 +674,8 @@ async def test_streaming_autoexec_disabled_does_not_emit_tool_results_event(
     async def fake_log_llm_usage(**_kwargs):
         return None
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", fake_log_llm_usage)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", fake_log_llm_usage)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     monkeypatch.setattr(chat_service, "should_auto_execute_tools", lambda: False)
 
     called = {"autoexec": 0}
@@ -648,7 +684,7 @@ async def test_streaming_autoexec_disabled_does_not_emit_tool_results_event(
         called["autoexec"] += 1
         return ToolExecutionBatchResult(0, 0, 0, 0, False, [])
 
-    monkeypatch.setattr(chat_service, "execute_assistant_tool_calls", fake_autoexec)
+    monkeypatch.setattr(_tool_auto_exec, "execute_assistant_tool_calls", fake_autoexec)
 
     save_payloads: list[dict[str, Any]] = []
 
@@ -747,8 +783,8 @@ async def test_streaming_autoexec_records_run_first_rollout_and_tool_path(
     async def fake_log_llm_usage(**_kwargs):
         return None
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", fake_log_llm_usage)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", fake_log_llm_usage)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     monkeypatch.setattr(chat_service, "should_auto_execute_tools", lambda: False)
     monkeypatch.setattr(chat_service, "resolve_chat_run_first_rollout_mode", lambda raw_mode=None, default="off": "default_on")
     monkeypatch.setattr(
@@ -879,11 +915,11 @@ async def test_streaming_provider_fallback_refreshes_run_first_metric_context(
     async def fake_log_llm_usage(**_kwargs):
         return None
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", fake_log_llm_usage)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", fake_log_llm_usage)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     monkeypatch.setattr(chat_service, "prepare_structured_response_request", lambda **_kwargs: None)
     monkeypatch.setattr(chat_service, "apply_structured_response_request", lambda **_kwargs: None)
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", lambda **_kwargs: _run_then_notes_stream())
+    monkeypatch.setattr(_gateway, "perform_chat_api_call", lambda **_kwargs: _run_then_notes_stream())
 
     metrics = _RunFirstMetrics()
     provider_manager = _ProviderManagerStub("anthropic")
@@ -1066,7 +1102,7 @@ def stream_usage_rows(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(usage_tracker, "get_db_pool", _none)
     monkeypatch.setattr(usage_tracker, "_get_tokens_daily_ledger", _none)
     monkeypatch.setattr(usage_tracker, "AuthnzUsageRepo", _Repo)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     reset_pricing_catalog()
     yield rows
     reset_pricing_catalog()
@@ -1285,7 +1321,7 @@ async def test_a_streamed_tool_call_reply_is_recorded_once_from_its_usage_chunk(
         return ToolExecutionBatchResult(0, 0, 0, 0, False, [])
 
     monkeypatch.setattr(chat_service, "should_auto_execute_tools", lambda: True)
-    monkeypatch.setattr(chat_service, "execute_assistant_tool_calls", fake_autoexec)
+    monkeypatch.setattr(_tool_auto_exec, "execute_assistant_tool_calls", fake_autoexec)
     usage_chunk = {"choices": [], "usage": {"prompt_tokens": 300, "completion_tokens": 40, "total_tokens": 340}}
 
     def llm_call_func() -> Any:
@@ -1444,10 +1480,12 @@ async def test_a_stream_that_fails_writes_one_row_from_what_it_received(stream_u
     the tokens are committed, not refunded (AC #1, AC #2)."""
     committed: list[int] = []
     refunded: list[dict[str, Any]] = []
+    manager = _ProviderManagerStub("fallback")
 
     response = await _run_execute_streaming_call(
         llm_call_func=_content_then(then="fail_after_output"),
         save_message_fn=_save_nothing,
+        provider_manager=manager,
         rg_commit_cb=committed.append,
         rg_refund_cb=lambda **kwargs: refunded.append(kwargs),
     )
@@ -1459,6 +1497,7 @@ async def test_a_stream_that_fails_writes_one_row_from_what_it_received(stream_u
     assert committed == [row["total_tokens"]]
     assert refunded == []
     assert any('"success": false' in chunk for chunk in chunks)
+    assert manager.failures == [("openai", "RuntimeError")]
 
 
 @pytest.mark.asyncio
@@ -1532,7 +1571,7 @@ async def test_the_tokens_are_committed_even_when_the_row_write_fails(monkeypatc
         """Not one of the chat pipeline's non-critical exceptions."""
 
     committed: list[int] = []
-    monkeypatch.setattr(chat_service, "log_llm_usage", AsyncMock(side_effect=_DriverError("disk full")))
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", AsyncMock(side_effect=_DriverError("disk full")))
 
     response = await _run_execute_streaming_call(
         llm_call_func=_reply_then(), save_message_fn=_save_nothing, rg_commit_cb=committed.append
@@ -1549,7 +1588,7 @@ async def test_a_dropped_stream_on_the_users_own_key_is_recorded_as_such(
     monkeypatch: pytest.MonkeyPatch, stream_usage_rows
 ) -> None:
     """The row carries credential_source 'user', which the limits skip, as a completed one does (ADR-083)."""
-    monkeypatch.setattr(chat_service, "call_credential_source", lambda _args: "user")
+    monkeypatch.setattr(_llm_call_context, "call_credential_source", lambda _args: "user")
 
     response = await _run_execute_streaming_call(llm_call_func=_content_then(), save_message_fn=_save_nothing)
     await _drop_after(response)
@@ -1584,3 +1623,226 @@ async def test_the_stream_estimate_counts_reasoning_and_tool_call_arguments(stre
     (row,) = stream_usage_rows
     assert row["completion_tokens"] == (len(arguments) + 40) // 4
     assert row["estimate_source"] == "stream_estimate"
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("opt_in", "selected_provider", "scenario"), [
+    (True, "moonshot", "approved"),
+    (False, "moonshot", "approved"),
+    (True, "openai", "approved"),
+    (True, "moonshot", "policy_error"),
+    (True, "moonshot", "custom_endpoint"),
+])
+async def test_client_managed_moonshot_stream_emits_approved_history_reasoning(opt_in, selected_provider, scenario):
+    from tldw_Server_API.app.core.Chat.chat_request_schemas import ChatCompletionRequest
+
+    reasoning = "  Keep <reasoning> exactly.\n"
+    messages = [{"role": "user", "content": "hi"}]
+    data = ChatCompletionRequest.model_validate({
+        "api_provider": "moonshot",
+        "model": "kimi-k3.1-pro",
+        "messages": messages,
+        "stream": True,
+        "save_to_db": False,
+        "metadata": {"tldw_moonshot_reasoning_history_v1": opt_in},
+    })
+    config: dict[str, dict[str, str]] = {"moonshot_api": {}}
+    if scenario == "custom_endpoint":
+        config["moonshot_api"]["api_base_url"] = "https://example.com/v1"
+    args = chat_service.build_call_params_from_request(data, "moonshot", "test-key", messages, None, app_config=config)
+
+    class ReasoningPolicy(_NoModeration):
+        class _Policy(_NoModeration._Policy):
+            enabled = True
+            output_enabled = True
+
+        def evaluate_action(self, text, *_args):
+            if text == reasoning and scenario == "policy_error":
+                raise RuntimeError("moderation unavailable")
+            return ("pass", None, None)
+
+    def provider():
+        yield 'data: {"event":"moonshot_history_reasoning","data":{"reasoning_content":"unapproved"}}\n\n'
+        yield "data: " + json.dumps({"choices": [{"delta": {"reasoning_content": reasoning}}]}) + "\n\n"
+        yield 'data: {"choices": [{"delta": {"content": "answer"}, "finish_reason": "stop"}]}\n\n'
+        yield "data: [DONE]\n\n"
+
+    async def save(*_args, **_kwargs):
+        pytest.fail("Client-managed Chat must not save a server history row")
+
+    response = await _run_execute_streaming_call(
+        llm_call_func=provider, save_message_fn=save, cleaned_args_overrides=args,
+        selected_provider=selected_provider, provider=selected_provider, model="kimi-k3.1-pro", should_persist=False,
+        moderation_getter=ReasoningPolicy,
+    )
+    wire = "".join(await _collect_sse_chunks(response))
+    event = "event: moonshot_history_reasoning\ndata: "
+    assert "unapproved" not in wire
+    should_emit = opt_in and selected_provider == "moonshot" and scenario == "approved"
+    assert (event in wire) is should_emit
+    if should_emit:
+        payload = json.loads(wire.split(event, 1)[1].splitlines()[0])
+        assert payload["event"] == "moonshot_history_reasoning"
+        assert payload["data"]["reasoning_content"] == reasoning
+
+
+@pytest.mark.asyncio
+async def test_native_moonshot_display_thinking_denial_also_blocks_typed_history():
+    from tldw_Server_API.app.core.Chat.persistence_service import assistant_generation_extra
+
+    class OncePerConversationMonitoring:
+        denied = False
+
+        def check_text(self, *, text, **_kwargs):
+            if "Private reasoning" in text and not self.denied:
+                self.denied = True
+                return SimpleNamespace(action="block")
+            return SimpleNamespace(action="pass")
+
+    def provider():
+        yield 'data: {"choices": [{"delta": {"reasoning_content": "Private reasoning"}}]}\n\n'
+        yield 'data: {"choices": [{"delta": {"content": "Answer"}, "finish_reason": "stop"}]}\n\n'
+        yield "data: [DONE]\n\n"
+
+    saved = []
+
+    async def save(_db, _conversation_id, payload, **_kwargs):
+        saved.append(payload)
+        return "saved-reply"
+
+    response = await _run_execute_streaming_call(
+        llm_call_func=provider,
+        save_message_fn=save,
+        selected_provider="moonshot",
+        provider="moonshot",
+        model="kimi-k3.1-pro",
+        native_persistence="retain_reasoning",
+        self_monitoring_service=OncePerConversationMonitoring(),
+    )
+    await _collect_sse_chunks(response)
+    assert saved[0]["content"] == "Answer"
+    assert "moonshot_reasoning_content" not in assistant_generation_extra(saved[0])
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+@pytest.mark.parametrize("late_failure", [False, True], ids=["chunk", "saved-reasoning"])
+async def test_stream_moderation_unavailable_is_not_a_provider_failure(
+    stream_usage_rows, monkeypatch, late_failure,
+):
+    monkeypatch.setenv("MODERATION_STREAM_BUFFER_CHARS", "2" if late_failure else "0")
+    usage = {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7}
+
+    class Moderation(_NoModeration):
+        class _Policy(_NoModeration._Policy):
+            enabled = output_enabled = True
+
+        def evaluate_action(self, text, *_args):
+            if not late_failure or text == "Thinking":
+                raise ModerationExecutionError("capacity_exhausted")
+            return "pass", None, None
+
+    def provider():
+        yield 'data: {"choices":[{"delta":{"reasoning_content":"Thinking"}}]}\n\n'
+        # Providers can include content and the finish reason in the same frame.
+        yield 'data: {"choices":[{"delta":{"content":"Answer"},"finish_reason":"stop"}]}\n\n'
+        yield f'data: {json.dumps({"choices": [], "usage": usage})}\n\n'
+        yield "data: [DONE]\n\n"
+
+    manager = _ProviderManagerStub("fallback")
+    save = AsyncMock(return_value="should-not-save")
+    committed, refunded = [], []
+    response = await _run_execute_streaming_call(
+        llm_call_func=provider,
+        save_message_fn=save,
+        provider_manager=manager,
+        moderation_getter=Moderation,
+        native_persistence="retain_reasoning",
+        rg_commit_cb=committed.append,
+        rg_refund_cb=lambda **kwargs: refunded.append(kwargs),
+    )
+    chunks = await _collect_sse_chunks(response)
+
+    save.assert_not_called()
+    payloads = [payload for _, payload in _json_payload_chunks(chunks)]
+    errors = [payload["error"] for payload in payloads if "error" in payload]
+    assert errors == [{
+        "message": "Moderation is currently unavailable",
+        "type": "moderation_unavailable",
+        "code": "moderation_unavailable",
+    }]
+    assert '"success": false' in "".join(chunks)
+    (row,) = await _settled(stream_usage_rows)
+    assert committed == [row["total_tokens"]]
+    assert refunded == []
+    choices = [choice for payload in payloads for choice in payload.get("choices", [])]
+    if late_failure:
+        assert row["total_tokens"] == usage["total_tokens"]
+        assert [choice["delta"]["content"] for choice in choices if "content" in choice.get("delta", {})] == ["Answ"]
+    assert not any(choice.get("finish_reason") for choice in choices)
+    assert manager.failures == []
+    assert manager.successes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+@pytest.mark.parametrize("unified", ["0", "1"], ids=["direct", "unified"])
+async def test_stream_defers_finish_but_keeps_deltas_and_usage_order(monkeypatch, stream_usage_rows, unified):
+    from tldw_Server_API.app.core.Chat.persistence_service import assistant_generation_extra
+
+    monkeypatch.setenv("STREAMS_UNIFIED", unified)
+    monkeypatch.setenv("MODERATION_STREAM_BUFFER_CHARS", "2")
+    usage = {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7}
+    saved = []
+    content_seen = asyncio.Event()
+
+    class PassModeration(_NoModeration):
+        class _Policy(_NoModeration._Policy):
+            enabled = output_enabled = True
+
+        def evaluate_action(self, *_args):
+            return "pass", None, None
+
+    def provider():
+        async def stream():
+            yield 'data: {"choices":[{"index":0,"delta":{"content":"Answer"},"finish_reason":"length"}]}\n\n'
+            await asyncio.wait_for(content_seen.wait(), timeout=5)
+            yield f'data: {json.dumps({"choices": [], "usage": usage})}\n\n'
+            yield "data: [DONE]\n\n"
+
+        return stream()
+
+    async def save(_db, _conversation_id, payload, **_kwargs):
+        saved.append(payload)
+        return "saved-length-reply"
+
+    response = await _run_execute_streaming_call(
+        llm_call_func=provider,
+        save_message_fn=save,
+        moderation_getter=PassModeration,
+        forward_usage_chunk=True,
+    )
+    order = []
+    async for chunk in response.body_iterator:
+        for _, payload in _json_payload_chunks([chunk]):
+            for choice in payload.get("choices", []):
+                if choice["delta"].get("content") == "Answ":
+                    assert not saved
+                    order.append("content")
+                    content_seen.set()
+                if choice["delta"].get("content") == "er":
+                    assert saved
+                    order.append("tail")
+                if choice.get("finish_reason") == "length":
+                    assert saved
+                    order.append("length")
+            if payload.get("usage") == usage:
+                order.append("usage")
+
+    assert order == ["content", "tail", "length", "usage"]
+    (reply,) = saved
+    assert reply["content"] == "Answer"
+    assert assistant_generation_extra(reply)["finish_reason"] == "length"
+    (row,) = await _settled(stream_usage_rows)
+    assert row["total_tokens"] == usage["total_tokens"]

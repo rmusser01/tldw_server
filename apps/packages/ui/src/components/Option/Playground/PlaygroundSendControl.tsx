@@ -23,7 +23,6 @@ import type { KnowledgeTab } from "@/components/Knowledge"
 
 export interface PlaygroundAttachmentButtonProps {
   isProMode: boolean
-  isMobileViewport: boolean
   chatMode: string
   onImageUpload: () => void
   onDocumentUpload: () => void
@@ -37,7 +36,6 @@ export const PlaygroundAttachmentButton: React.FC<PlaygroundAttachmentButtonProp
   React.memo(function PlaygroundAttachmentButton(props) {
     const {
       isProMode,
-      isMobileViewport,
       chatMode,
       onImageUpload,
       onDocumentUpload,
@@ -51,7 +49,7 @@ export const PlaygroundAttachmentButton: React.FC<PlaygroundAttachmentButtonProp
       chatMode === "rag"
         ? t(
             "playground:attachments.imageDisabledBody",
-            "Disable Knowledge Search to attach images."
+            "Images can't be attached while answers come from Search & Context. Type /search to turn that off."
           )
         : null
 
@@ -85,7 +83,7 @@ export const PlaygroundAttachmentButton: React.FC<PlaygroundAttachmentButtonProp
           <span>
             {t(
               "playground:attachments.manageContext",
-              "Manage in Knowledge Panel"
+              "Manage in Search & Context"
             )}
           </span>
           <Settings2 className="h-4 w-4" />
@@ -93,16 +91,20 @@ export const PlaygroundAttachmentButton: React.FC<PlaygroundAttachmentButtonProp
       </div>
     )
 
+    // Toolbar size tokens: 32px desktop, 44px touch (decision [3]).
+    const attachControlClass = `${
+      isProMode
+        ? COMPOSER_TOOLBAR_TOKENS.textControl
+        : COMPOSER_TOOLBAR_TOKENS.iconButton
+    } border border-border bg-transparent text-text transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50`
+
     return (
       <div className="inline-flex items-center">
         <Tooltip title={imageAttachmentDisabled || undefined}>
           <span>
-            <TldwButton
-              variant="outline"
-              size={isMobileViewport ? "lg" : "sm"}
-              shape={isProMode ? "rounded" : "pill"}
-              iconOnly={!isProMode}
-              ariaLabel={
+            <button
+              type="button"
+              aria-label={
                 t(
                   "playground:actions.attachImage",
                   "Attach image"
@@ -117,22 +119,13 @@ export const PlaygroundAttachmentButton: React.FC<PlaygroundAttachmentButtonProp
               disabled={chatMode === "rag"}
               data-testid="attachment-button"
               onClick={onImageUpload}
-              className="rounded-r-none"
+              className={`${attachControlClass} rounded-r-none`}
             >
-              {isProMode ? (
-                <span className="inline-flex items-center gap-1.5">
-                  <PaperclipIcon className="h-4 w-4" aria-hidden="true" />
-                  <span>{t("playground:actions.attach", "Attach")}</span>
-                </span>
-              ) : (
-                <>
-                  <PaperclipIcon className="h-4 w-4" aria-hidden="true" />
-                  <span className="sr-only">
-                    {t("playground:actions.attachImage", "Attach image")}
-                  </span>
-                </>
-              )}
-            </TldwButton>
+              <PaperclipIcon className="h-4 w-4" aria-hidden="true" />
+              <span className="sr-only">
+                {t("playground:actions.attachImage", "Attach image")}
+              </span>
+            </button>
           </span>
         </Tooltip>
         <Popover
@@ -143,12 +136,11 @@ export const PlaygroundAttachmentButton: React.FC<PlaygroundAttachmentButtonProp
           open={attachmentMenuOpen}
           onOpenChange={onAttachmentMenuChange}
         >
-          <TldwButton
-            variant="outline"
-            size={isMobileViewport ? "lg" : "sm"}
-            shape={isProMode ? "rounded" : "pill"}
-            iconOnly
-            ariaLabel={
+          <button
+            type="button"
+            aria-haspopup="menu"
+            aria-expanded={attachmentMenuOpen}
+            aria-label={
               t(
                 "playground:actions.attachMore",
                 "More attachments"
@@ -160,10 +152,10 @@ export const PlaygroundAttachmentButton: React.FC<PlaygroundAttachmentButtonProp
                 "More attachments"
               ) as string
             }
-            className="-ml-px rounded-l-none"
+            className={`${COMPOSER_TOOLBAR_TOKENS.iconButton} -ml-px rounded-l-none border border-border bg-transparent text-text transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}
           >
             <ChevronDown className="h-4 w-4" aria-hidden="true" />
-          </TldwButton>
+          </button>
         </Popover>
       </div>
     )
@@ -207,6 +199,13 @@ export interface PlaygroundSendControlProps {
   sendMenuOpen: boolean
   onSendMenuChange: (open: boolean) => void
 
+  // Horizon 3 active agent run delivery mode (Steer / Redirect / Queue + Stop)
+  agentRunActive?: boolean
+  agentSendMode?: "steer" | "redirect" | "queue"
+  onAgentSendModeChange?: (mode: "steer" | "redirect" | "queue") => void
+  onAgentSteer?: () => void
+  onAgentRedirect?: () => void
+
   t: (key: string, defaultValue?: string, options?: any) => any
 }
 
@@ -236,12 +235,24 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
       connectionPending = false,
       sendMenuOpen,
       onSendMenuChange,
+      agentRunActive = false,
+      agentSendMode = "queue",
+      onAgentSendModeChange,
+      onAgentSteer,
+      onAgentRedirect,
       t
     } = props
 
     const activeCharacterSendBlocker =
       characterChatSendBlocker?.active === true
     const shouldQueuePrimaryAction = isSending && isConnectionReady
+    const activeAgentActionLabel = agentRunActive
+      ? agentSendMode === "steer"
+        ? (t("playground:composer.agentSteer", "Steer") as string)
+        : agentSendMode === "redirect"
+          ? (t("playground:composer.agentRedirect", "Redirect") as string)
+          : (t("playground:composer.agentQueue", "Queue after run") as string)
+      : null
     const primaryActionLabel = activeCharacterSendBlocker
       ? characterChatSendBlocker.actionLabel
       : isPreparingDocuments
@@ -249,7 +260,7 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
             "playground:documentProcessing.preparingForSend",
             "Preparing documents"
           )
-      : sendLabel
+      : activeAgentActionLabel ?? sendLabel
     const isMac =
       typeof navigator !== "undefined" &&
       /mac/i.test(navigator.platform || "")
@@ -322,11 +333,19 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
       !shouldQueuePrimaryAction
     const controlSize = isMobileViewport ? "large" : "middle"
     const handlePrimaryButtonClick =
-      activeCharacterSendBlocker || shouldQueuePrimaryAction
+      activeCharacterSendBlocker || shouldQueuePrimaryAction || agentRunActive
         ? () => {
             onStopListening()
             if (activeCharacterSendBlocker) {
               characterChatSendBlocker.onAction()
+              return
+            }
+            if (agentRunActive && agentSendMode === "steer" && onAgentSteer) {
+              onAgentSteer()
+              return
+            }
+            if (agentRunActive && agentSendMode === "redirect" && onAgentRedirect) {
+              onAgentRedirect()
               return
             }
             onSubmitForm()
@@ -335,11 +354,7 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
 
     return (
       <div className="flex items-center gap-2">
-        <Space.Compact
-          className={`!justify-end !w-auto ${
-            isProMode ? "" : "!h-9 !rounded-full !px-3 !text-xs"
-          }`}
-        >
+        <Space.Compact className="!justify-end !w-auto">
           <Button
             type={draftEmpty ? "default" : "primary"}
             size={controlSize}
@@ -355,11 +370,7 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
             title={submitDisabledReason ?? primaryActionTitle}
             aria-label={primaryActionAriaLabel}
           >
-            <div
-              className={`inline-flex items-center ${
-                isProMode ? "gap-2" : "gap-1"
-              }`}
-            >
+            <div className="inline-flex items-center gap-1.5">
               {compactMobileBlockerAction ? (
                 <Settings2 className="h-5 w-5" aria-hidden="true" />
               ) : null}
@@ -395,6 +406,26 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
             trigger={["click"]}
             menu={{
               items: [
+                ...(agentRunActive && onAgentSendModeChange
+                  ? [
+                      {
+                        key: "agent-steer",
+                        label: t("playground:composer.agentSteer", "Steer at next safe boundary"),
+                        onClick: () => onAgentSendModeChange("steer"),
+                      },
+                      {
+                        key: "agent-redirect",
+                        label: t("playground:composer.agentRedirect", "Redirect now (interrupt)"),
+                        onClick: () => onAgentSendModeChange("redirect"),
+                      },
+                      {
+                        key: "agent-queue",
+                        label: t("playground:composer.agentQueue", "Queue after run"),
+                        onClick: () => onAgentSendModeChange("queue"),
+                      },
+                      { type: "divider" as const },
+                    ]
+                  : []),
                 {
                   key: 1,
                   label: (
@@ -414,6 +445,8 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
             <Button
               size={controlSize}
               disabled={compareNeedsMoreModels || isPreparingDocuments}
+              aria-haspopup="menu"
+              aria-expanded={sendMenuOpen}
               className={
                 isMobileViewport
                   ? "min-h-[44px] min-w-[44px]"
@@ -438,7 +471,7 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
                   viewBox="0 0 24 24"
                   strokeWidth={1.5}
                   stroke="currentColor"
-                  className={isProMode ? "w-5 h-5" : "w-4 h-4"}
+                  className="w-4 h-4"
                 >
                   <path
                     strokeLinecap="round"

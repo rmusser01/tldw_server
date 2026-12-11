@@ -2000,7 +2000,7 @@ def create_embeddings_batch(
     if loop and loop.is_running():
         logger.warning(
             "create_embeddings_batch called from a running event loop; "
-            "use create_embeddings_batch_async to avoid blocking."
+            "use run_embeddings_batch to avoid blocking."
         )
 
     try:
@@ -2386,7 +2386,7 @@ def create_embeddings_batch(
         raise
 
 
-async def create_embeddings_batch_async(
+async def run_embeddings_batch(
     texts: list[str],
     user_app_config: dict[str, Any],
     model_id_override: str | None = None,

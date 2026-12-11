@@ -8,21 +8,20 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Path, status
 from loguru import logger
 
+import tldw_Server_API.app.core.Storage as _Storage
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.schemas.document_outline import (
     DocumentOutlineResponse,
 )
-from tldw_Server_API.app.core.Storage import get_storage_backend
-from tldw_Server_API.app.core.Storage.storage_interface import StorageError
-
-router = APIRouter(tags=["Document Workspace"])
-
 from tldw_Server_API.app.core.Media.document_outline import (
     MAX_OUTLINE_FILE_SIZE,
     _check_pymupdf_available,
     _extract_pdf_outline,
 )
+from tldw_Server_API.app.core.Storage.storage_interface import StorageError
+
+router = APIRouter(tags=["Document Workspace"])
 
 
 @router.get(
@@ -91,7 +90,7 @@ async def get_document_outline(
 
     # 1. Verify media item exists
     try:
-        media = db.get_media_by_id(media_id, include_deleted=False, include_trash=False)
+        media = db.get_media_status_by_id(media_id, include_deleted=False, include_trash=False)
     except Exception as e:
         logger.error("Database error fetching media item")
         raise HTTPException(
@@ -173,7 +172,7 @@ async def get_document_outline(
         )
 
     # 4. Retrieve file from storage
-    storage = get_storage_backend()
+    storage = _Storage.get_storage_backend()
     try:
         file_exists = await storage.exists(storage_path)
         if not file_exists:
@@ -225,7 +224,8 @@ async def get_document_outline(
 
     # 5. Extract outline
     try:
-        entries, total_pages = _extract_pdf_outline(pdf_file)
+        with pdf_file:
+            entries, total_pages = _extract_pdf_outline(pdf_file)
 
         return DocumentOutlineResponse(
             media_id=media_id,

@@ -38,6 +38,11 @@ const pageContent = (doc: Document): string => {
   return previousEnd === end ? parts.join("") : content
 }
 
+const sanitizeDocAttribute = (value: unknown): string =>
+  String(value)
+    .replace(/['"<>\r\n]+/g, "")
+    .trim()
+
 /**
  * Format documents for inclusion in a prompt.
  * Keep source indices stable and include only bounded, validated page labels.
@@ -46,11 +51,27 @@ export const formatDocs = (docs: Document[]) => {
   const escape = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
   return docs
     .map((doc, i) => {
+      const meta = (doc.metadata ?? {}) as Record<string, unknown>
+      const attrs: string[] = [`id='${i}'`]
+      const sourceId = meta.source_id ?? meta.media_id ?? meta.note_id
+      if (sourceId != null) {
+        const cleaned = sanitizeDocAttribute(sourceId)
+        if (cleaned) attrs.push(`source_id='${cleaned}'`)
+      }
+      if (meta.chunk_id != null) {
+        const cleaned = sanitizeDocAttribute(meta.chunk_id)
+        if (cleaned) attrs.push(`chunk_id='${cleaned}'`)
+      }
+      const revision = meta.revision_id ?? meta.version
+      if (revision != null) {
+        const cleaned = sanitizeDocAttribute(revision)
+        if (cleaned) attrs.push(`revision='${cleaned}'`)
+      }
       const spans = Array.isArray(doc.metadata?.page_spans)
         ? doc.metadata.page_spans.slice(0, 20)
         : [{ page_number: doc.metadata?.page_number }]
       const locations = spans.flatMap((span) => pageLocation(span) ?? [])
-      return `<doc id='${i}'>Source [${i + 1}]. ${locations.join("; ") || "Page location unavailable"}\n${escape(pageContent(doc))}</doc>`
+      return `<doc ${attrs.join(" ")}>Source [${i + 1}]. ${locations.join("; ") || "Page location unavailable"}\n${escape(pageContent(doc))}</doc>`
     })
     .join("\n")
 }

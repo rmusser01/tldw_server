@@ -16,6 +16,29 @@ Use these pages when you want recurring work, integrations, server operations, t
 | `/skills` | Advanced self-hosted | Inspect or manage skill-facing surfaces. | Skill discovery, capability review. |
 | `/notifications` | WebUI | View notification inbox and alert state. | Background job notices, task alerts. |
 
+### Recurring Question results
+
+For RAG-backed runs started with `POST /api/v1/scheduled-tasks/definitions/{id}/runs`,
+the default `findings_only` policy surfaces matching evidence as an unread
+finding in Results. In optional generation mode, the finding contains the
+generated answer when one is available, or the matching evidence on its own.
+Attention-worthy failures can appear as separate failure entries.
+
+The compatibility endpoint `POST /api/v1/scheduled-tasks/definitions/{id}/run`
+uses the generation-only executor. With `findings_only` or `every_run`
+visibility, a successful optional-mode run publishes its answer as an unread
+finding. The settings in effect at completion determine where it appears.
+The Home and Results settings can disable either destination. The run still
+appears in task history when both destinations are disabled.
+List requests can select `destination=home` or `destination=results` to apply
+the corresponding filter before pagination. A finding's direct link remains
+available to its owner.
+
+When retrieval finds no matching evidence, the run completes with outcome
+`no_match`. Find that outcome in the definition's run history or at
+`GET /api/v1/scheduled-tasks/runs/{run_id}`. For that run,
+`GET /api/v1/scheduled-tasks/results?run_id={run_id}` returns an empty list.
+
 ## Safety And Review Pages
 
 | Page or feature | Surface/status | What it lets you do | Common uses |
@@ -41,6 +64,12 @@ Use these pages when you want recurring work, integrations, server operations, t
 | `/admin/orgs`, `/admin/rbac`, `/admin/rate-limiting` | Admin/operator | Manage organizations, permissions, and rate limits. | Multi-user administration. |
 | `/admin/usage` | Admin/operator | Inspect usage state. | Quota and usage review. |
 | `/admin/watchlists-items`, `/admin/watchlists-runs` | Admin/operator | Inspect watchlist item and run administration. | Watchlist operations. |
+
+## Recurring backups
+
+An active backup schedule that falls behind during downtime queues one catch-up backup for its recorded slot. It then resumes at the next future slot. Paused and deleted schedules stay idle.
+
+Weekly and monthly schedules use the weekday or day of the month in the configured timezone when you create the schedule or change its frequency. Later edits keep that calendar anchor. A monthly schedule set for the 31st runs on the last day of shorter months.
 
 ## Recovering an interrupted scheduled executor
 

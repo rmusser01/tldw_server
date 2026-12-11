@@ -22,7 +22,7 @@ QA uses the shared backend verifier through an authenticated workspace operation
 
 Calls are bounded and cancellable. Verification error, invalid judge output, truncation or a bound exceeded produces a visible incomplete/unverified finding, preserving generated material. Retry reuses unchanged generation and must not reuse a verification receipt after its text/source identity changes. Source ID remapping on portable restore retains findings as historical checks, without claiming a fresh check against a changed source.
 
-Live follow-through: references/publication-only portions still require a descriptive evidence claim bound to a current passage ID; their metadata must not become invented policy positions or conclusions from the cited works. Keep the nonempty extraction contract and exact server-materialized quotes. A controlled retry preserves the original failed response. Reuse validated terminal support, negative, uncited and known hard-limit findings only when verifier identity, exact draft/evidence hashes and full substantive text coverage remain current. Such reuse preserves the original verdict and uncovered counts; it does not turn an unchecked unit into support. Missing, malformed, stale, temporary-error or unknown checks still retry. These are repairs within ADR-096, not new evidence authority or an automatic generation-retry loop.
+Live follow-through: references/publication-only portions still require a descriptive evidence claim bound to a current passage ID; their metadata must not become invented policy positions or conclusions from the cited works. Keep the nonempty extraction contract and exact server-materialized quotes. A controlled retry preserves the original failed response. Reuse validated terminal support, negative, uncited and known hard-limit findings only when verifier identity, exact draft/evidence hashes and full substantive text coverage remain current. Such reuse preserves the original verdict and uncovered counts; it does not turn an unchecked unit into support. Missing, malformed, stale, temporary-error or unknown checks still retry. These are repairs within ADR-152, not new evidence authority or an automatic generation-retry loop.
 
 ## UX and evaluation
 
@@ -32,4 +32,4 @@ Regressions cover cited-but-unrelated evidence, missing citations, wrong attribu
 
 ## ADR check
 
-ADR required: yes. [ADR-096](../ADR/096-research-citation-bound-claims-verification.md) records the durable support boundary and portable findings. Existing ADR-003 governs Jobs ownership, ADR-018 endpoint governance, ADR-025 provider gateway ownership, and ADR-015 reuse of evaluation modules.
+ADR required: yes. [ADR-152](../ADR/152-research-citation-bound-claims-verification.md) records the durable support boundary and portable findings. Existing ADR-003 governs Jobs ownership, ADR-018 endpoint governance, ADR-025 provider gateway ownership, and ADR-015 reuse of evaluation modules.

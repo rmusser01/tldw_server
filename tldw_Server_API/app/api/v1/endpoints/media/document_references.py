@@ -4,33 +4,34 @@
 from __future__ import annotations
 
 import asyncio
+import collections.abc
 import hashlib
 import json
 import re
 import time
+from datetime import datetime, timezone
+from math import ceil, isfinite
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from loguru import logger
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, rbac_rate_limit, User
 
+import tldw_Server_API.app.api.v1.utils.cache as _cache
+import tldw_Server_API.app.core.DB_Management.media_db.repositories.document_workspace_repository as _document_workspace_repository
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user, rbac_rate_limit
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.document_references import (
     DocumentReferencesResponse,
     ReferenceEntry,
 )
-from tldw_Server_API.app.api.v1.utils.cache import (
-    cache_response,
-    get_cache_client,
-    get_cached_response,
-)
+from tldw_Server_API.app.api.v1.utils.cache import cache_response
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     get_latest_transcription,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.repositories.document_workspace_repository import (
-    DocumentWorkspaceRepository,
-)
+from tldw_Server_API.app.core.http_client import RetryPolicy
+from tldw_Server_API.app.core.Third_Party._http_helpers import ProviderHTTPError
+from tldw_Server_API.app.core.Utils.backoff import parse_retry_after_seconds
 
 router = APIRouter(tags=["Document Workspace"])
 
@@ -49,6 +50,8 @@ ARXIV_DELAY = 0.1
 # Cache TTL for external enrichment lookups (seconds)
 EXTERNAL_ENRICHMENT_CACHE_TTL = 3600
 EXTERNAL_ENRICHMENT_COOLDOWN = 300
+# The endpoint records the first 429 and lets other providers continue immediately.
+ENRICHMENT_RETRY = RetryPolicy(retry_on_status=tuple(code for code in RetryPolicy().retry_on_status if code != 429))
 REFERENCE_ENRICH_EXCEPTIONS = (
     OSError,
     RuntimeError,
@@ -146,22 +149,21 @@ def _make_external_cache_key(provider: str, lookup: str) -> str:
 
 
 def _get_cached_external(key: str) -> tuple[dict[str, Any] | None, str | None] | None:
-    cached = get_cached_response(key)
+    cached = _cache.get_cached_response(key)
     if cached is None:
         return None
     _etag, payload = cached
-    if isinstance(payload, dict):
-        return payload.get("data"), payload.get("err")
+    if isinstance(payload, dict) and not payload.get("err"):
+        return payload.get("data"), None
     return None
 
 
 def _set_cached_external(key: str, data: dict[str, Any] | None, err: str | None) -> None:
-    cache = get_cache_client()
-    if cache is None:
+    if err:
         return
-    payload = {"data": data, "err": err}
+    payload = {"data": data, "err": None}
     serialized = json.dumps(payload, default=str, separators=(",", ":"))
-    cache.setex(key, EXTERNAL_ENRICHMENT_CACHE_TTL, f"external|{serialized}")
+    _cache.set_cache_value(key, EXTERNAL_ENRICHMENT_CACHE_TTL, f"external|{serialized}")
 
 
 def _get_provider_cooldown_key(provider: str) -> str:
@@ -169,32 +171,23 @@ def _get_provider_cooldown_key(provider: str) -> str:
 
 
 def _is_provider_cooldown(provider: str) -> bool:
-    cache = get_cache_client()
-    if cache is None:
-        return False
-    key = _get_provider_cooldown_key(provider)
+    value = _cache.get_cache_value(_get_provider_cooldown_key(provider))
     try:
-        value = cache.get(key)
-        if not value:
-            return False
-        if isinstance(value, bytes):
-            value = value.decode("utf-8")
-        until_ts = float(value)
-        return time.time() < until_ts
-    except REFERENCE_ENRICH_EXCEPTIONS:
+        return value is not None and time.time() < float(value)
+    except (TypeError, ValueError):
         return False
 
 
-def _set_provider_cooldown(provider: str) -> None:
-    cache = get_cache_client()
-    if cache is None:
-        return
-    key = _get_provider_cooldown_key(provider)
-    try:
-        until_ts = time.time() + EXTERNAL_ENRICHMENT_COOLDOWN
-        cache.setex(key, EXTERNAL_ENRICHMENT_COOLDOWN, str(until_ts))
-    except REFERENCE_ENRICH_EXCEPTIONS:
-        return
+def _set_provider_cooldown(provider: str, err: str) -> None:
+    """Record a fresh throttle using the upstream deadline or the default cooldown."""
+    now = time.time()
+    hint = err.retry_after if isinstance(err, ProviderHTTPError) else None
+    delay = parse_retry_after_seconds(hint, now=datetime.fromtimestamp(now, tz=timezone.utc))
+    ttl = EXTERNAL_ENRICHMENT_COOLDOWN
+    if delay is not None and isfinite(delay):
+        ttl = min(ceil(delay), 2**31 - 1)
+    if ttl > 0:
+        _cache.set_cache_value(_get_provider_cooldown_key(provider), ttl, str(now + ttl))
 
 
 def _hash_reference_content(content: str) -> str:
@@ -300,6 +293,20 @@ def _find_reference_section(content: str) -> str | None:
     end = _line_offset(end_line_idx, lines)
     refs = content[start:end].strip()
     return refs or None
+
+
+def _partition_reference_candidates(
+    candidates: list[str], is_reference: collections.abc.Callable[[str], bool],
+) -> tuple[list[str], list[str]]:
+    """Classify each candidate once, preserving the order and multiplicity of both lists."""
+    kept: list[str] = []
+    rejected: list[str] = []
+    for candidate in candidates:
+        if is_reference(candidate):
+            kept.append(candidate)
+        else:
+            rejected.append(candidate)
+    return kept, rejected
 
 
 def _split_references_with_meta(
@@ -648,8 +655,7 @@ def _split_references_with_meta(
     references = merged_references
 
     # Filter out lines that do not look like references, but keep a minimum set.
-    filtered = [ref for ref in references if _looks_like_reference(ref)]
-    removed = [ref for ref in references if ref not in filtered]
+    filtered, removed = _partition_reference_candidates(references, _looks_like_reference)
     removed_all_obvious_noise = bool(removed) and all(
         _looks_like_prose_sentence_start(ref) or _is_markdown_url_fragment_line(ref) for ref in removed
     )
@@ -889,10 +895,6 @@ async def _enrich_with_semantic_scholar(references: list[ReferenceEntry]) -> tup
             enriched.append(enriched_ref)
             continue
 
-        # Add delay between API calls (skip first)
-        if api_call_count > 0:
-            await asyncio.sleep(SEMANTIC_SCHOLAR_DELAY)
-
         # Try to look up by DOI first
         if ref.doi:
             try:
@@ -901,10 +903,13 @@ async def _enrich_with_semantic_scholar(references: list[ReferenceEntry]) -> tup
                 if cached is not None:
                     paper_data, err = cached
                 else:
+                    if api_call_count:
+                        await asyncio.sleep(SEMANTIC_SCHOLAR_DELAY)
                     api_call_count += 1
                     paper_data, err = await asyncio.to_thread(
                         get_paper_details_semantic_scholar,
                         f"DOI:{ref.doi}",
+                        retry=ENRICHMENT_RETRY,
                     )
                     _set_cached_external(cache_key, paper_data, err)
                 if paper_data and not err:
@@ -914,7 +919,7 @@ async def _enrich_with_semantic_scholar(references: list[ReferenceEntry]) -> tup
                     continue
                 if _is_rate_limited(err):
                     rate_limited = True
-                    _set_provider_cooldown("semantic_scholar")
+                    _set_provider_cooldown("semantic_scholar", err)
                     enriched.append(enriched_ref)
                     enriched.extend(refs_to_enrich[idx + 1 :])
                     break
@@ -923,18 +928,19 @@ async def _enrich_with_semantic_scholar(references: list[ReferenceEntry]) -> tup
 
         # Try to look up by arXiv ID
         if ref.arxiv_id:
-            if api_call_count > 0:
-                await asyncio.sleep(SEMANTIC_SCHOLAR_DELAY)
             try:
                 cache_key = _make_external_cache_key("semantic_scholar", f"arxiv:{ref.arxiv_id}")
                 cached = _get_cached_external(cache_key)
                 if cached is not None:
                     paper_data, err = cached
                 else:
+                    if api_call_count:
+                        await asyncio.sleep(SEMANTIC_SCHOLAR_DELAY)
                     api_call_count += 1
                     paper_data, err = await asyncio.to_thread(
                         get_paper_details_semantic_scholar,
                         f"ARXIV:{ref.arxiv_id}",
+                        retry=ENRICHMENT_RETRY,
                     )
                     _set_cached_external(cache_key, paper_data, err)
                 if paper_data and not err:
@@ -944,7 +950,7 @@ async def _enrich_with_semantic_scholar(references: list[ReferenceEntry]) -> tup
                     continue
                 if _is_rate_limited(err):
                     rate_limited = True
-                    _set_provider_cooldown("semantic_scholar")
+                    _set_provider_cooldown("semantic_scholar", err)
                     enriched.append(enriched_ref)
                     enriched.extend(refs_to_enrich[idx + 1 :])
                     break
@@ -953,19 +959,20 @@ async def _enrich_with_semantic_scholar(references: list[ReferenceEntry]) -> tup
 
         # Try title search as fallback
         if ref.title:
-            if api_call_count > 0:
-                await asyncio.sleep(SEMANTIC_SCHOLAR_DELAY)
             try:
                 cache_key = _make_external_cache_key("semantic_scholar_search", ref.title)
                 cached = _get_cached_external(cache_key)
                 if cached is not None:
                     search_result, err = cached
                 else:
+                    if api_call_count:
+                        await asyncio.sleep(SEMANTIC_SCHOLAR_DELAY)
                     api_call_count += 1
                     search_result, err = await asyncio.to_thread(
                         search_papers_semantic_scholar,
                         ref.title,
                         limit=1,
+                        retry=ENRICHMENT_RETRY,
                     )
                     _set_cached_external(cache_key, search_result, err)
                 if search_result and not err:
@@ -981,7 +988,7 @@ async def _enrich_with_semantic_scholar(references: list[ReferenceEntry]) -> tup
                             enrichment_performed = True
                 if _is_rate_limited(err):
                     rate_limited = True
-                    _set_provider_cooldown("semantic_scholar")
+                    _set_provider_cooldown("semantic_scholar", err)
                     enriched.append(enriched_ref)
                     enriched.extend(refs_to_enrich[idx + 1 :])
                     break
@@ -1013,10 +1020,9 @@ def _apply_semantic_scholar_data(ref: ReferenceEntry, paper: dict[str, Any]) -> 
         if authors:
             ref.authors = ", ".join([a.get("name", "") for a in authors])
 
-    # Extract DOI from externalIds
-    if not ref.doi and paper.get("externalIds"):
-        external_ids = paper.get("externalIds", {})
-        if external_ids.get("DOI"):
+    external_ids = paper.get("externalIds")
+    if isinstance(external_ids, dict):
+        if not ref.doi and external_ids.get("DOI"):
             ref.doi = external_ids["DOI"]
         if not ref.arxiv_id and external_ids.get("ArXiv"):
             ref.arxiv_id = external_ids["ArXiv"]
@@ -1126,22 +1132,22 @@ async def _enrich_with_crossref(references: list[ReferenceEntry]) -> tuple[list[
             continue
         if ref.doi and _needs_external_enrichment(enriched_ref):
             try:
-                if api_call_count > 0:
-                    await asyncio.sleep(CROSSREF_DELAY)
                 cache_key = _make_external_cache_key("crossref", f"doi:{ref.doi}")
                 cached = _get_cached_external(cache_key)
                 if cached is not None:
                     item, err = cached
                 else:
+                    if api_call_count:
+                        await asyncio.sleep(CROSSREF_DELAY)
                     api_call_count += 1
-                    item, err = await asyncio.to_thread(get_crossref_by_doi, ref.doi)
+                    item, err = await asyncio.to_thread(get_crossref_by_doi, ref.doi, retry=ENRICHMENT_RETRY)
                     _set_cached_external(cache_key, item, err)
                 if item and not err:
                     enriched_ref = _apply_crossref_data(enriched_ref, item)
                     enrichment_performed = True
                 if _is_rate_limited(err):
                     rate_limited = True
-                    _set_provider_cooldown("crossref")
+                    _set_provider_cooldown("crossref", err)
                     enriched.append(enriched_ref)
                     enriched.extend(refs_to_enrich[idx + 1 :])
                     break
@@ -1176,22 +1182,22 @@ async def _enrich_with_arxiv(references: list[ReferenceEntry]) -> tuple[list[Ref
             continue
         if ref.arxiv_id and _needs_external_enrichment(enriched_ref):
             try:
-                if api_call_count > 0:
-                    await asyncio.sleep(ARXIV_DELAY)
                 cache_key = _make_external_cache_key("arxiv", f"id:{ref.arxiv_id}")
                 cached = _get_cached_external(cache_key)
                 if cached is not None:
                     item, err = cached
                 else:
+                    if api_call_count:
+                        await asyncio.sleep(ARXIV_DELAY)
                     api_call_count += 1
-                    item, err = await asyncio.to_thread(get_arxiv_by_id, ref.arxiv_id)
+                    item, err = await asyncio.to_thread(get_arxiv_by_id, ref.arxiv_id, retry=ENRICHMENT_RETRY)
                     _set_cached_external(cache_key, item, err)
                 if item and not err:
                     enriched_ref = _apply_arxiv_data(enriched_ref, item)
                     enrichment_performed = True
                 if _is_rate_limited(err):
                     rate_limited = True
-                    _set_provider_cooldown("arxiv")
+                    _set_provider_cooldown("arxiv", err)
                     enriched.append(enriched_ref)
                     enriched.extend(refs_to_enrich[idx + 1 :])
                     break
@@ -1201,6 +1207,31 @@ async def _enrich_with_arxiv(references: list[ReferenceEntry]) -> tuple[list[Ref
 
     enriched.extend(unenriched_remainder)
     return enriched, enrichment_performed
+
+
+def _empty_reference_page(
+    cache_key: str,
+    media_id: int,
+    *,
+    offset: int,
+    limit: int,
+    total_available: int = 0,
+    total_detected: int = 0,
+    truncated: bool = False,
+) -> DocumentReferencesResponse:
+    """Return and cache an empty page, retaining totals from parsing and filtering."""
+    response = DocumentReferencesResponse(
+        media_id=media_id,
+        has_references=total_available > 0,
+        offset=offset,
+        limit=limit,
+        total_detected=total_detected,
+        total_available=total_available,
+        truncated=truncated,
+        pagination=build_offset_pagination_meta(total=total_available, limit=limit, offset=offset, count=0),
+    )
+    cache_response(cache_key, response.model_dump(), media_id=media_id)
+    return response
 
 
 @router.get(
@@ -1301,8 +1332,10 @@ async def get_document_references(
         search_query=search,
         reference_index=reference_index,
     )
-    cached = get_cached_response(cache_key)
-    if cached is not None:
+    cached = _cache.get_cached_response(cache_key)
+    # Pages with enriched references depend on independent provider retry windows.
+    # Reuse individual lookup results and ignore populated pages cached by older versions.
+    if cached is not None and not (enrich and cached[1].get("references")):
         _etag, payload = cached
         if "pagination" not in payload:
             payload = dict(payload)
@@ -1360,50 +1393,16 @@ async def get_document_references(
     content = content.strip()
     if not content:
         logger.debug("No content available for media_id={}", media_id)
-        response = DocumentReferencesResponse(
-            media_id=media_id,
-            has_references=False,
-            references=[],
-            enrichment_source=None,
-            enriched_count=0,
-            enrichment_limited=False,
-            total_detected=0,
-            truncated=False,
-            offset=offset,
-            limit=limit,
-            returned_count=0,
-            total_available=0,
-            has_more=False,
-            next_offset=None,
-        )
-        cache_response(cache_key, response.model_dump(), media_id=media_id)
-        return response
+        return _empty_reference_page(cache_key, media_id, offset=offset, limit=limit)
 
     # 3. Find references section
     refs_section = _find_reference_section(content)
     if not refs_section:
         logger.debug("No references section found in media_id={}", media_id)
-        response = DocumentReferencesResponse(
-            media_id=media_id,
-            has_references=False,
-            references=[],
-            enrichment_source=None,
-            enriched_count=0,
-            enrichment_limited=False,
-            total_detected=0,
-            truncated=False,
-            offset=offset,
-            limit=limit,
-            returned_count=0,
-            total_available=0,
-            has_more=False,
-            next_offset=None,
-        )
-        cache_response(cache_key, response.model_dump(), media_id=media_id)
-        return response
+        return _empty_reference_page(cache_key, media_id, offset=offset, limit=limit)
 
     # 4. Parse individual references (with DB-backed parsed-reference cache)
-    repo = DocumentWorkspaceRepository.from_media_db(db)
+    repo = _document_workspace_repository.DocumentWorkspaceRepository.from_media_db(db)
     refs_hash = _hash_reference_content(refs_section)
     try:
         cached_parsed = repo.get_parsed_references_cache(
@@ -1438,24 +1437,7 @@ async def get_document_references(
 
     if not raw_refs_all:
         logger.debug("No individual references parsed from media_id={}", media_id)
-        response = DocumentReferencesResponse(
-            media_id=media_id,
-            has_references=False,
-            references=[],
-            enrichment_source=None,
-            enriched_count=0,
-            enrichment_limited=False,
-            total_detected=0,
-            truncated=False,
-            offset=offset,
-            limit=limit,
-            returned_count=0,
-            total_available=0,
-            has_more=False,
-            next_offset=None,
-        )
-        cache_response(cache_key, response.model_dump(), media_id=media_id)
-        return response
+        return _empty_reference_page(cache_key, media_id, offset=offset, limit=limit)
 
     # 5. Apply parse cap, filter, and paginate raw references
     if parse_cap is None:
@@ -1478,30 +1460,15 @@ async def get_document_references(
     page_raw_refs = filtered_refs[page_start:page_end]
 
     if not page_raw_refs:
-        response = DocumentReferencesResponse(
-            media_id=media_id,
-            has_references=total_available > 0,
-            references=[],
-            enrichment_source=None,
-            enriched_count=0,
-            enrichment_limited=False,
-            total_detected=total_detected,
-            truncated=truncated,
+        return _empty_reference_page(
+            cache_key,
+            media_id,
             offset=offset,
             limit=limit,
-            returned_count=0,
             total_available=total_available,
-            has_more=False,
-            next_offset=None,
-            pagination=build_offset_pagination_meta(
-                total=total_available,
-                limit=limit,
-                offset=offset,
-                count=0,
-            ),
+            total_detected=total_detected,
+            truncated=truncated,
         )
-        cache_response(cache_key, response.model_dump(), media_id=media_id)
-        return response
 
     # 6. Parse each reference in current page
     references = [_parse_reference_basic(ref) for ref in page_raw_refs]
@@ -1601,7 +1568,8 @@ async def get_document_references(
             count=returned_count,
         ),
     )
-    cache_response(cache_key, response.model_dump(), media_id=media_id)
+    if not enrich:
+        cache_response(cache_key, response.model_dump(), media_id=media_id)
     return response
 
 

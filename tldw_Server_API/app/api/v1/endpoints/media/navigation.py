@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from pathlib import PurePath
+from typing import Any
+
 from fastapi import APIRouter, Depends, HTTPException, Path, status
 from loguru import logger
 
+import tldw_Server_API.app.api.v1.utils.cache as _cache
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user, rbac_rate_limit
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.schemas.media_navigation_schemas import (
@@ -15,12 +20,19 @@ from tldw_Server_API.app.api.v1.schemas.media_navigation_schemas import (
     MediaNavigationStats,
     MediaNavigationTarget,
 )
-from tldw_Server_API.app.api.v1.utils.cache import cache_response, get_cached_response
 from tldw_Server_API.app.api.v1.utils.media_navigation_policy import (
     MEDIA_NAVIGATION_ROUTE_POLICY,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.Media.navigation import (
     MAX_OUTLINE_FILE_SIZE as MAX_OUTLINE_FILE_SIZE,
+)
+from tldw_Server_API.app.core.Media.navigation import (
+    NAVIGATION_CACHE_VERSION,
+    _digest,
+    get_media_page_map,
+    load_navigation_document,
+    navigation_source_revision,
 )
 from tldw_Server_API.app.core.Media.navigation import (
     NAVIGATION_SOURCE_PRIORITY as NAVIGATION_SOURCE_PRIORITY,
@@ -181,10 +193,131 @@ from tldw_Server_API.app.core.Media.navigation import (
 from tldw_Server_API.app.core.Media.navigation import (
     _truncate_multi_entry_title as _truncate_multi_entry_title,
 )
-from tldw_Server_API.app.core.Media.navigation import get_media_page_map, load_navigation_document
+from tldw_Server_API.app.core.Media.navigation_schemas import MediaNavigationNode
 from tldw_Server_API.app.core.Media.page_provenance import page_spans_for_range
 
 router = APIRouter(tags=["Document Workspace"])
+
+
+def _navigation_cache_scope(db: MediaNavigationDb, user: User) -> str | None:
+    """Partition shared entries by the live authority and its concrete database."""
+    owner = getattr(user, "id", None)
+    if not isinstance(owner, (int, str)) or not str(owner).strip():
+        return None
+    backend = getattr(db, "backend_type", None)
+    if getattr(backend, "value", backend) == "postgresql":
+        from psycopg.conninfo import conninfo_to_dict
+
+        config = getattr(getattr(db, "backend", None), "config", None)
+        if config is None:
+            return None
+        info = conninfo_to_dict(config.postgres_connection_string())
+        location = ["postgresql", *(info.get(key) for key in ("service", "host", "hostaddr", "port", "dbname", "user", "options"))]
+    else:
+        path = getattr(db, "db_path_str", None) or getattr(db, "db_path", None)
+        if not isinstance(path, (str, PurePath)) or str(path) in {"", ":memory:", "/:memory:"}:
+            return None
+        location = ["sqlite", str(path)]
+    return _digest([str(owner), location, getattr(db, "org_id", None), getattr(db, "team_id", None)])
+
+
+@dataclass
+class _NavigationCache:
+    """Address authorized responses for one generation and fallback mode."""
+
+    media_id: int
+    prefix: str = ""
+    scope: str | None = None
+    revision: str | None = None
+
+    def read(self, suffix: str) -> Any:
+        cached = _cache.get_cached_response(f"{self.prefix}:{suffix}") if self.prefix else None
+        return cached[1] if cached is not None else None
+
+    def write(self, suffix: str, payload: Any) -> None:
+        if self.prefix:
+            _cache.cache_response(f"{self.prefix}:{suffix}", payload, media_id=self.media_id, media_scope=self.scope)
+
+
+def _navigation_cache(
+    db: MediaNavigationDb, user: User, media_id: int, media: dict[str, Any], include_generated: bool,
+) -> _NavigationCache:
+    """A cache is usable only when this request can identify both authority and source state."""
+    revision = navigation_source_revision(db, media_id, media)
+    disabled = _NavigationCache(media_id, revision=revision)
+    if revision is None:
+        return disabled
+    try:
+        scope = _navigation_cache_scope(db, user)
+        if scope is None:
+            return disabled
+    except (DatabaseError, KeyError, TypeError, ValueError, AttributeError, OSError):
+        logger.debug("Navigation revision unavailable; reading sources directly")
+        return disabled
+    if _cache.get_cache_client() is None:
+        return disabled
+    prefix = (
+        f"cache:/api/v1/media/{media_id}:scope:{scope}:navigation:"
+        f"{NAVIGATION_CACHE_VERSION}:{revision}:{int(include_generated)}"
+    )
+    return _NavigationCache(media_id, prefix, scope, revision)
+
+
+@dataclass
+class _NavigationSnapshot:
+    """Complete source order, node positions and page boundaries used by both routes."""
+
+    version: str
+    source_order: list[str]
+    nodes: list[dict[str, Any] | MediaNavigationNode]
+    positions: dict[str, int]
+    pages: list[int]
+
+
+async def _navigation_snapshot(
+    cache: _NavigationCache, db: MediaNavigationDb, media: dict[str, Any], include_generated: bool,
+    *, node_id: str | None = None,
+) -> _NavigationSnapshot:
+    """Share the complete source result across filters and individual node lookups."""
+    cached = cache.read("snapshot")
+    if isinstance(cached, dict):
+        try:
+            snapshot = _NavigationSnapshot(**cached)
+            if (
+                isinstance(snapshot.version, str) and isinstance(snapshot.source_order, list)
+                and isinstance(snapshot.nodes, list) and isinstance(snapshot.positions, dict)
+                and isinstance(snapshot.pages, list)
+            ):
+                if node_id is not None and node_id in snapshot.positions:
+                    index = snapshot.positions[node_id]
+                    if type(index) is not int or not 0 <= index < len(snapshot.nodes):
+                        raise ValueError("Invalid cached navigation position")
+                    node = MediaNavigationNode.model_validate(snapshot.nodes[index])
+                    if node.id != node_id:
+                        raise ValueError("Mismatched cached navigation node")
+                    snapshot.nodes[index] = node
+                return snapshot
+        except (TypeError, ValueError):
+            logger.debug("Ignoring invalid cached navigation snapshot")
+    raw, sources = await _select_source_nodes(
+        media_id=cache.media_id, db=db, media=media, include_generated_fallback=include_generated,
+    )
+    nodes = _materialize_navigation_nodes(raw)
+    pages = sorted({page for node in nodes if node.target_type == "page"
+                    and (page := _to_int(node.target_start)) is not None and page >= 1})
+    positions = {}
+    for index, node in enumerate(nodes):
+        positions.setdefault(node.id, index)
+    snapshot = _NavigationSnapshot(
+        version=_compute_navigation_version(cache.media_id, media, sources, nodes, cache.revision),
+        source_order=sources,
+        nodes=nodes,
+        positions=positions,
+        pages=pages,
+    )
+    if cache.prefix:
+        cache.write("snapshot", {**vars(snapshot), "nodes": [node.model_dump(mode="json") for node in nodes]})
+    return snapshot
 
 
 @router.get(
@@ -231,35 +364,26 @@ async def get_media_navigation(
             detail="Media not found or is inactive/trashed",
         )
 
+    generated = bool(params.include_generated_fallback)
     media = load_navigation_document(media_id, media, db)
-    cache_key = _build_navigation_cache_key(media_id, media, params)
-    cached = get_cached_response(cache_key)
-    if cached is not None:
-        _etag, payload = cached
+    cache = _navigation_cache(db, current_user, media_id, media, generated)
+    key = f"tree:{_digest(params.model_dump(mode='json'))}"
+    payload = cache.read(key)
+    if payload is not None:
         try:
             return MediaNavigationResponse.model_validate(payload)
         except (TypeError, ValueError):
             logger.debug("Ignoring invalid cached navigation payload")
 
-    raw_nodes, source_order_used = await _select_source_nodes(
-        media_id=media_id,
-        db=db,
-        media=media,
-        include_generated_fallback=bool(params.include_generated_fallback),
-    )
-    all_nodes = _materialize_navigation_nodes(raw_nodes)
+    snapshot = await _navigation_snapshot(cache, db, media, generated)
+    all_nodes = _materialize_navigation_nodes(snapshot.nodes)
     filtered_nodes, node_count, truncated, max_depth_seen = _filter_navigation_nodes(all_nodes, params)
 
     response = MediaNavigationResponse(
         media_id=media_id,
         available=bool(all_nodes),
-        navigation_version=_compute_navigation_version(
-            media_id=media_id,
-            media=media,
-            source_order_used=source_order_used,
-            nodes=all_nodes,
-        ),
-        source_order_used=source_order_used,
+        navigation_version=snapshot.version,
+        source_order_used=snapshot.source_order,
         nodes=filtered_nodes,
         stats=MediaNavigationStats(
             returned_node_count=len(filtered_nodes),
@@ -269,7 +393,7 @@ async def get_media_navigation(
         ),
     )
 
-    cache_response(cache_key, response.model_dump(mode="json"), media_id=media_id)
+    cache.write(key, response.model_dump(mode="json"))
     return response
 
 
@@ -319,27 +443,24 @@ async def get_media_navigation_content(
         )
 
     media = load_navigation_document(media_id, media, db)
-    raw_nodes, source_order_used = await _select_source_nodes(
-        media_id=media_id,
-        db=db,
-        media=media,
-        include_generated_fallback=False,
-    )
-    all_nodes = _materialize_navigation_nodes(raw_nodes)
-    navigation_version = _compute_navigation_version(
-        media_id=media_id,
-        media=media,
-        source_order_used=source_order_used,
-        nodes=all_nodes,
-    )
+    cache = _navigation_cache(db, current_user, media_id, media, False)
+    key = f"content:{_digest([node_id, params.format, params.include_alternates, params.navigation_version])}"
+    payload = cache.read(key)
+    if payload is not None:
+        try:
+            return MediaNavigationContentResponse.model_validate(payload)
+        except (TypeError, ValueError):
+            logger.debug("Ignoring invalid cached navigation content payload")
 
-    if params.navigation_version is not None and params.navigation_version != navigation_version:
+    snapshot = await _navigation_snapshot(cache, db, media, False, node_id=node_id)
+    if params.navigation_version is not None and params.navigation_version != snapshot.version:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail={"error_code": "NAVIGATION_VERSION_CHANGED", "navigation_version": navigation_version},
+            detail={"error_code": "NAVIGATION_VERSION_CHANGED", "navigation_version": snapshot.version},
         )
 
-    node = _find_navigation_node(all_nodes, node_id)
+    index = snapshot.positions.get(node_id)
+    node = MediaNavigationNode.model_validate(snapshot.nodes[index]) if index is not None else None
     if node is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -348,29 +469,14 @@ async def get_media_navigation_content(
                 "message": f"Node '{node_id}' not found in current navigation set.",
                 "media_id": media_id,
                 "node_id": node_id,
-                "navigation_version": navigation_version,
+                "navigation_version": snapshot.version,
             },
         )
-
-    cache_key = _build_navigation_content_cache_key(
-        media_id=media_id,
-        media=media,
-        node_id=node_id,
-        navigation_version=navigation_version,
-        params=params,
-    )
-    cached = get_cached_response(cache_key)
-    if cached is not None:
-        _etag, payload = cached
-        try:
-            return MediaNavigationContentResponse.model_validate(payload)
-        except (TypeError, ValueError):
-            logger.debug("Ignoring invalid cached navigation content payload")
 
     full_text = _get_media_text(media_id=media_id, media=media, db=db)
     span = _derive_content_span(
         node=node,
-        all_nodes=all_nodes,
+        all_nodes=_materialize_navigation_nodes(snapshot.nodes),
         media=media,
         db=db,
         media_id=media_id,
@@ -399,7 +505,7 @@ async def get_media_navigation_content(
         available_formats=intrinsic_formats,
         content=resolved_content,
         alternate_content=alternate_content,
-        navigation_version=navigation_version,
+        navigation_version=snapshot.version,
         resolved_start_char=span[0] if span is not None else None,
         resolved_end_char=span[1] if span is not None else None,
         page_spans=page_spans_for_range(get_media_page_map(media, full_text, db), *span) if span else [],
@@ -412,5 +518,5 @@ async def get_media_navigation_content(
         ),
     )
 
-    cache_response(cache_key, response.model_dump(mode="json"), media_id=media_id)
+    cache.write(key, response.model_dump(mode="json"))
     return response

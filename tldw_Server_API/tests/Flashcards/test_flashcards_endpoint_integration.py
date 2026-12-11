@@ -4,7 +4,7 @@ import os
 import sqlite3
 import uuid
 import zipfile
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -244,7 +244,7 @@ def test_upload_flashcard_asset_returns_markdown_snippet_and_content(
     assert payload["width"] == 1
     assert payload["height"] == 1
 
-    stored = flashcards_db.get_flashcard_asset(payload["asset_uuid"])
+    stored = flashcards_db.flashcard_store.get_flashcard_asset(payload["asset_uuid"])
     assert stored is not None
     assert stored["card_uuid"] is None
 
@@ -265,7 +265,7 @@ def test_upload_flashcard_asset_returns_500_for_db_error(
     def fake_add_flashcard_asset(*args, **kwargs):
         raise CharactersRAGDBError("asset storage backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "add_flashcard_asset", fake_add_flashcard_asset)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "add_flashcard_asset", fake_add_flashcard_asset)
 
     response = client_with_flashcards_db.post(
         "/api/v1/flashcards/assets",
@@ -281,7 +281,7 @@ def test_deck_workspace_id_contract_and_scope_filters(
     client_with_flashcards_db: TestClient,
     flashcards_db: CharactersRAGDB,
 ):
-    flashcards_db.upsert_workspace("ws-1", "Workspace One")
+    flashcards_db.workspace_store.upsert_workspace("ws-1", "Workspace One")
 
     create_response = client_with_flashcards_db.post(
         "/api/v1/flashcards/decks",
@@ -523,7 +523,7 @@ def test_list_decks_returns_500_for_db_error(
     def fake_list_decks(*args, **kwargs):
         raise CharactersRAGDBError("deck list backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "list_decks", fake_list_decks)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "list_decks", fake_list_decks)
 
     response = client_with_flashcards_db.get("/api/v1/flashcards/decks", headers=AUTH_HEADERS)
 
@@ -553,7 +553,7 @@ def test_create_deck_returns_400_for_input_error(
     def fake_add_deck(*args, **kwargs):
         raise InputError("invalid deck payload")
 
-    monkeypatch.setattr(flashcards_db, "add_deck", fake_add_deck)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "add_deck", fake_add_deck)
 
     response = client_with_flashcards_db.post(
         "/api/v1/flashcards/decks",
@@ -573,7 +573,7 @@ def test_create_deck_returns_500_for_db_error(
     def fake_add_deck(*args, **kwargs):
         raise CharactersRAGDBError("deck create backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "add_deck", fake_add_deck)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "add_deck", fake_add_deck)
 
     response = client_with_flashcards_db.post(
         "/api/v1/flashcards/decks",
@@ -593,7 +593,7 @@ def test_create_deck_returns_409_for_conflict_error(
     def fake_add_deck(*args, **kwargs):
         raise ConflictError("deck already exists")
 
-    monkeypatch.setattr(flashcards_db, "add_deck", fake_add_deck)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "add_deck", fake_add_deck)
 
     response = client_with_flashcards_db.post(
         "/api/v1/flashcards/decks",
@@ -634,12 +634,12 @@ def test_create_deck_undelete_preserves_review_prompt_side(
     assert create_response.status_code == 200
     deck_id = create_response.json()["id"]
 
-    flashcards_db.soft_delete_deck_by_id(deck_id)
+    flashcards_db.flashcard_store.soft_delete_deck_by_id(deck_id)
 
-    resurrected_id = flashcards_db.add_deck("Restorable Deck")
+    resurrected_id = flashcards_db.flashcard_store.add_deck("Restorable Deck")
     assert resurrected_id == deck_id
 
-    resurrected = flashcards_db.get_deck(deck_id)
+    resurrected = flashcards_db.flashcard_store.get_deck(deck_id)
     assert resurrected is not None
     assert resurrected["deleted"] == 0
     assert resurrected["review_prompt_side"] == "back"
@@ -660,7 +660,7 @@ def test_create_deck_undelete_preserves_orientation_unless_explicit_front_overri
 
     assert create_response.status_code == 200
     deck_id = create_response.json()["id"]
-    flashcards_db.soft_delete_deck_by_id(deck_id)
+    flashcards_db.flashcard_store.soft_delete_deck_by_id(deck_id)
 
     omitted_response = client_with_flashcards_db.post(
         "/api/v1/flashcards/decks",
@@ -670,7 +670,7 @@ def test_create_deck_undelete_preserves_orientation_unless_explicit_front_overri
     assert omitted_response.status_code == 200
     assert omitted_response.json()["review_prompt_side"] == "back"
 
-    flashcards_db.soft_delete_deck_by_id(deck_id)
+    flashcards_db.flashcard_store.soft_delete_deck_by_id(deck_id)
 
     explicit_front_response = client_with_flashcards_db.post(
         "/api/v1/flashcards/decks",
@@ -699,7 +699,7 @@ def test_create_deck_undelete_preserves_visibility_unless_explicit_override(
 
     assert create_response.status_code == 200
     deck_id = create_response.json()["id"]
-    flashcards_db.soft_delete_deck_by_id(deck_id)
+    flashcards_db.flashcard_store.soft_delete_deck_by_id(deck_id)
 
     omitted_response = client_with_flashcards_db.post(
         "/api/v1/flashcards/decks",
@@ -709,7 +709,7 @@ def test_create_deck_undelete_preserves_visibility_unless_explicit_override(
     assert omitted_response.status_code == 200
     assert omitted_response.json()["visibility"] == "team"
 
-    flashcards_db.soft_delete_deck_by_id(deck_id)
+    flashcards_db.flashcard_store.soft_delete_deck_by_id(deck_id)
 
     explicit_public_response = client_with_flashcards_db.post(
         "/api/v1/flashcards/decks",
@@ -779,7 +779,7 @@ def test_update_deck_returns_400_for_input_error(
     def fake_update_deck(*args, **kwargs):
         raise InputError("invalid deck update")
 
-    monkeypatch.setattr(flashcards_db, "update_deck", fake_update_deck)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "update_deck", fake_update_deck)
 
     response = client_with_flashcards_db.patch(
         f"/api/v1/flashcards/decks/{deck['id']}",
@@ -807,7 +807,7 @@ def test_update_deck_returns_500_for_db_error(
     def fake_update_deck(*args, **kwargs):
         raise CharactersRAGDBError("deck update backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "update_deck", fake_update_deck)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "update_deck", fake_update_deck)
 
     response = client_with_flashcards_db.patch(
         f"/api/v1/flashcards/decks/{deck['id']}",
@@ -835,7 +835,7 @@ def test_update_deck_returns_409_for_conflict_error(
     def fake_update_deck(*args, **kwargs):
         raise ConflictError("deck version mismatch")
 
-    monkeypatch.setattr(flashcards_db, "update_deck", fake_update_deck)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "update_deck", fake_update_deck)
 
     response = client_with_flashcards_db.patch(
         f"/api/v1/flashcards/decks/{deck['id']}",
@@ -856,7 +856,7 @@ def test_create_template_returns_409_for_conflict_error(
         raise ConflictError("template already exists")
 
     monkeypatch.setattr(
-        flashcards_db,
+        flashcards_db.flashcard_store,
         "add_flashcard_template",
         fake_add_flashcard_template,
     )
@@ -884,7 +884,7 @@ def test_update_template_returns_409_for_conflict_error(
         raise ConflictError("template version mismatch")
 
     monkeypatch.setattr(
-        flashcards_db,
+        flashcards_db.flashcard_store,
         "update_flashcard_template",
         fake_update_flashcard_template,
     )
@@ -908,7 +908,7 @@ def test_delete_template_returns_409_for_conflict_error(
         raise ConflictError("template delete mismatch")
 
     monkeypatch.setattr(
-        flashcards_db,
+        flashcards_db.flashcard_store,
         "soft_delete_flashcard_template",
         fake_soft_delete_flashcard_template,
     )
@@ -958,23 +958,23 @@ def test_delete_deck_rejects_stale_version_after_concurrent_update(
     )
     assert create_response.status_code == 200
     created = create_response.json()
-    stale_deck = dict(flashcards_db.get_deck(created["id"]))
+    stale_deck = dict(flashcards_db.flashcard_store.get_deck(created["id"]))
 
-    updated = flashcards_db.update_deck(
+    updated = flashcards_db.flashcard_store.update_deck(
         created["id"],
         description="Concurrent update",
         expected_version=created["version"],
     )
     assert updated is True
 
-    original_get_deck = flashcards_db.get_deck
+    original_get_deck = flashcards_db.flashcard_store.get_deck
 
     def _stale_get_deck(deck_id: int):
         if int(deck_id) == int(created["id"]):
             return stale_deck
         return original_get_deck(deck_id)
 
-    monkeypatch.setattr(flashcards_db, "get_deck", _stale_get_deck)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "get_deck", _stale_get_deck)
 
     delete_response = client_with_flashcards_db.delete(
         f"/api/v1/flashcards/decks/{created['id']}",
@@ -1105,7 +1105,7 @@ def test_flashcard_visibility_endpoints_respect_default_general_only_and_explici
     client_with_flashcards_db: TestClient,
     flashcards_db: CharactersRAGDB,
 ):
-    flashcards_db.upsert_workspace("ws-1", "Workspace One")
+    flashcards_db.workspace_store.upsert_workspace("ws-1", "Workspace One")
 
     workspace_deck_response = client_with_flashcards_db.post(
         "/api/v1/flashcards/decks",
@@ -1285,7 +1285,7 @@ def test_list_flashcards_returns_500_for_db_error(
     def fake_list_flashcards(*args, **kwargs):
         raise CharactersRAGDBError("flashcard list backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "list_flashcards", fake_list_flashcards)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "list_flashcards", fake_list_flashcards)
 
     response = client_with_flashcards_db.get("/api/v1/flashcards", headers=AUTH_HEADERS)
 
@@ -1297,7 +1297,7 @@ def test_flashcard_analytics_summary_endpoint_respects_workspace_visibility(
     client_with_flashcards_db: TestClient,
     flashcards_db: CharactersRAGDB,
 ):
-    flashcards_db.upsert_workspace("ws-1", "Workspace One")
+    flashcards_db.workspace_store.upsert_workspace("ws-1", "Workspace One")
 
     general_deck_response = client_with_flashcards_db.post(
         "/api/v1/flashcards/decks",
@@ -1458,7 +1458,7 @@ def test_flashcard_analytics_summary_returns_500_for_db_error(
         raise CharactersRAGDBError("flashcard analytics backend unavailable")
 
     monkeypatch.setattr(
-        flashcards_db,
+        flashcards_db.flashcard_store,
         "get_flashcard_analytics_summary",
         fake_get_flashcard_analytics_summary,
     )
@@ -1516,7 +1516,7 @@ def test_create_flashcard_attaches_uploaded_asset_and_rejects_missing_refs(
     )
     assert created.status_code == 200
     card_uuid = created.json()["uuid"]
-    asset = flashcards_db.get_flashcard_asset(asset_uuid)
+    asset = flashcards_db.flashcard_store.get_flashcard_asset(asset_uuid)
     assert asset is not None
     assert asset["card_uuid"] == card_uuid
 
@@ -1539,7 +1539,7 @@ def test_create_flashcard_returns_500_for_db_error(
     def fake_add_flashcard(*args, **kwargs):
         raise CharactersRAGDBError("flashcard create backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "add_flashcard", fake_add_flashcard)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "add_flashcard", fake_add_flashcard)
 
     response = client_with_flashcards_db.post(
         "/api/v1/flashcards",
@@ -1549,6 +1549,42 @@ def test_create_flashcard_returns_500_for_db_error(
 
     assert response.status_code == 500
     assert response.json()["detail"] == "Failed to create flashcard"
+
+
+def test_patch_checks_effective_cloze_front(client_with_flashcards_db: TestClient):
+    client = client_with_flashcards_db
+    created = client.post("/api/v1/flashcards", json={"front": "Question", "back": "Answer"})
+    assert created.status_code == 200
+    card = created.json()
+    path = f"/api/v1/flashcards/{card['uuid']}"
+
+    for updates in ({"model_type": "cloze"}, {"is_cloze": True}):
+        rejected = client.patch(path, json=updates)
+        assert rejected.status_code == 400
+        assert rejected.json()["detail"]["invalid_fields"] == ["front"]
+    assert client.get(path).json()["version"] == card["version"]
+
+    converted = client.patch(path, json={"model_type": "cloze", "front": "{{c1::Answer}}"})
+    assert converted.status_code == 200
+    assert converted.json()["is_cloze"] is True
+    rejected = client.patch(path, json={"front": "Question"})
+    assert rejected.status_code == 400
+    edited = client.patch(path, json={"back": "Updated"})
+    assert edited.status_code == 200
+    assert edited.json()["front"] == "{{c1::Answer}}"
+    assert edited.json()["version"] == card["version"] + 2
+    stale = client.patch(path, json={"front": "Plain text", "expected_version": card["version"]})
+    assert stale.status_code == 409
+
+
+def test_rest_unrelated_edit_on_legacy_cloze_reports_invalid_front(client_with_flashcards_db, flashcards_db):
+    key = flashcards_db.flashcard_store.add_flashcard(
+        {"model_type": "cloze", "is_cloze": True, "front": "Legacy front", "back": "Previous"}
+    )
+    response = client_with_flashcards_db.patch(f"/api/v1/flashcards/{key}", json={"back": "Edited"})
+    assert response.status_code == 400
+    assert response.json()["detail"]["invalid_fields"] == ["front"]
+    assert flashcards_db.flashcard_store.get_flashcard(key)["back"] == "Previous"
 
 
 def test_patch_and_bulk_patch_reject_invalid_asset_refs_without_rolling_back_siblings(
@@ -2330,10 +2366,11 @@ def test_export_flashcards_returns_500_for_db_error(
     flashcards_db: CharactersRAGDB,
     monkeypatch,
 ):
-    def fake_export_flashcards_csv(*args, **kwargs):
+    def failed_export(*args, **kwargs):
+        yield [{"front": "first page"}]
         raise CharactersRAGDBError("flashcard export backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "export_flashcards_csv", fake_export_flashcards_csv)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "iter_flashcard_export_pages", failed_export)
 
     response = client_with_flashcards_db.get("/api/v1/flashcards/export", headers=AUTH_HEADERS)
 
@@ -2391,7 +2428,7 @@ def test_set_flashcard_tags_returns_500_for_db_error(
     def fake_set_flashcard_tags(*args, **kwargs):
         raise CharactersRAGDBError("flashcard tag write backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "set_flashcard_tags", fake_set_flashcard_tags)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "set_flashcard_tags", fake_set_flashcard_tags)
 
     response = client_with_flashcards_db.put(
         f"/api/v1/flashcards/{card_uuid}/tags",
@@ -2421,7 +2458,7 @@ def test_get_flashcard_tags_returns_500_for_db_error(
     def fake_get_keywords_for_flashcard(*args, **kwargs):
         raise CharactersRAGDBError("flashcard tag read backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "get_keywords_for_flashcard", fake_get_keywords_for_flashcard)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "get_keywords_for_flashcard", fake_get_keywords_for_flashcard)
 
     response = client_with_flashcards_db.get(
         f"/api/v1/flashcards/{card_uuid}/tags",
@@ -2459,7 +2496,7 @@ def test_get_flashcard_by_id_returns_500_for_db_error(
     def fake_get_flashcard(*args, **kwargs):
         raise CharactersRAGDBError("flashcard lookup backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "get_flashcard", fake_get_flashcard)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "get_flashcard", fake_get_flashcard)
 
     response = client_with_flashcards_db.get(
         f"/api/v1/flashcards/id/{uuid.uuid4()}",
@@ -2478,7 +2515,7 @@ def test_get_flashcard_alias_returns_500_for_db_error(
     def fake_get_flashcard(*args, **kwargs):
         raise CharactersRAGDBError("flashcard alias lookup backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "get_flashcard", fake_get_flashcard)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "get_flashcard", fake_get_flashcard)
 
     response = client_with_flashcards_db.get(
         f"/api/v1/flashcards/{uuid.uuid4()}",
@@ -2594,7 +2631,7 @@ def test_bulk_create_returns_500_for_db_error(
     def fake_add_flashcards_bulk(*args, **kwargs):
         raise CharactersRAGDBError("bulk create backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "add_flashcards_bulk", fake_add_flashcards_bulk)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "add_flashcards_bulk", fake_add_flashcards_bulk)
 
     response = client_with_flashcards_db.post(
         "/api/v1/flashcards/bulk",
@@ -2618,8 +2655,8 @@ def test_list_review_sessions_returns_sessions(
     client_with_flashcards_db: TestClient,
     flashcards_db: CharactersRAGDB,
 ):
-    deck_id = flashcards_db.add_deck("Session Deck")
-    session = flashcards_db.get_or_create_flashcard_review_session(
+    deck_id = flashcards_db.flashcard_store.add_deck("Session Deck")
+    session = flashcards_db.flashcard_store.get_or_create_flashcard_review_session(
         deck_id=deck_id,
         review_mode="due",
         tag_filter=None,
@@ -2644,8 +2681,8 @@ def test_list_review_sessions_defaults_null_cards_reviewed_to_zero(
     client_with_flashcards_db: TestClient,
     flashcards_db: CharactersRAGDB,
 ):
-    deck_id = flashcards_db.add_deck("Legacy Session Deck")
-    session = flashcards_db.get_or_create_flashcard_review_session(
+    deck_id = flashcards_db.flashcard_store.add_deck("Legacy Session Deck")
+    session = flashcards_db.flashcard_store.get_or_create_flashcard_review_session(
         deck_id=deck_id,
         review_mode="due",
         tag_filter=None,
@@ -2681,7 +2718,7 @@ def test_list_review_sessions_returns_400_for_input_error(
     def fake_list_review_sessions(*args, **kwargs):
         raise InputError("invalid review session filter")
 
-    monkeypatch.setattr(flashcards_db, "list_flashcard_review_sessions", fake_list_review_sessions)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "list_flashcard_review_sessions", fake_list_review_sessions)
 
     response = client_with_flashcards_db.get("/api/v1/flashcards/review-sessions", headers=AUTH_HEADERS)
 
@@ -2697,7 +2734,7 @@ def test_list_review_sessions_returns_500_for_db_error(
     def fake_list_review_sessions(*args, **kwargs):
         raise CharactersRAGDBError("review sessions backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "list_flashcard_review_sessions", fake_list_review_sessions)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "list_flashcard_review_sessions", fake_list_review_sessions)
 
     response = client_with_flashcards_db.get("/api/v1/flashcards/review-sessions", headers=AUTH_HEADERS)
 
@@ -2709,8 +2746,8 @@ def test_end_review_session_marks_session_completed(
     client_with_flashcards_db: TestClient,
     flashcards_db: CharactersRAGDB,
 ):
-    deck_id = flashcards_db.add_deck("End Session Deck")
-    session = flashcards_db.get_or_create_flashcard_review_session(
+    deck_id = flashcards_db.flashcard_store.add_deck("End Session Deck")
+    session = flashcards_db.flashcard_store.get_or_create_flashcard_review_session(
         deck_id=deck_id,
         review_mode="due",
         tag_filter=None,
@@ -2733,8 +2770,8 @@ def test_end_review_session_defaults_null_cards_reviewed_to_zero(
     client_with_flashcards_db: TestClient,
     flashcards_db: CharactersRAGDB,
 ):
-    deck_id = flashcards_db.add_deck("Legacy End Session Deck")
-    session = flashcards_db.get_or_create_flashcard_review_session(
+    deck_id = flashcards_db.flashcard_store.add_deck("Legacy End Session Deck")
+    session = flashcards_db.flashcard_store.get_or_create_flashcard_review_session(
         deck_id=deck_id,
         review_mode="due",
         tag_filter=None,
@@ -2771,7 +2808,7 @@ def test_end_review_session_returns_404_for_conflict_error(
         raise ConflictError("review session not found")
 
     monkeypatch.setattr(
-        flashcards_db,
+        flashcards_db.flashcard_store,
         "mark_flashcard_review_session_completed",
         fake_mark_flashcard_review_session_completed,
     )
@@ -2795,7 +2832,7 @@ def test_end_review_session_returns_500_for_db_error(
         raise CharactersRAGDBError("review session completion backend unavailable")
 
     monkeypatch.setattr(
-        flashcards_db,
+        flashcards_db.flashcard_store,
         "mark_flashcard_review_session_completed",
         fake_mark_flashcard_review_session_completed,
     )
@@ -2870,9 +2907,9 @@ def test_review_next_prefers_due_learning_before_due_review_and_new_cards(
     client_with_flashcards_db: TestClient,
     flashcards_db: CharactersRAGDB,
 ):
-    deck_id = flashcards_db.add_deck("Review ordering")
+    deck_id = flashcards_db.flashcard_store.add_deck("Review ordering")
 
-    review_due_uuid = flashcards_db.add_flashcard(
+    review_due_uuid = flashcards_db.flashcard_store.add_flashcard(
         {
             "deck_id": deck_id,
             "front": "Review due",
@@ -2885,7 +2922,7 @@ def test_review_next_prefers_due_learning_before_due_review_and_new_cards(
             "due_at": "2026-03-12T09:00:00Z",
         }
     )
-    learning_due_uuid = flashcards_db.add_flashcard(
+    learning_due_uuid = flashcards_db.flashcard_store.add_flashcard(
         {
             "deck_id": deck_id,
             "front": "Learning due",
@@ -2899,7 +2936,7 @@ def test_review_next_prefers_due_learning_before_due_review_and_new_cards(
             "due_at": "2026-03-12T09:59:00Z",
         }
     )
-    new_uuid = flashcards_db.add_flashcard(
+    new_uuid = flashcards_db.flashcard_store.add_flashcard(
         {
             "deck_id": deck_id,
             "front": "Brand new",
@@ -2980,7 +3017,7 @@ def test_fsrs_review_bootstraps_scheduler_state_and_returns_scheduler_type(
     assert created_deck.status_code == 200
     deck_id = created_deck.json()["id"]
 
-    card_uuid = flashcards_db.add_flashcard(
+    card_uuid = flashcards_db.flashcard_store.add_flashcard(
         {
             "deck_id": deck_id,
             "front": "Existing review card",
@@ -3005,7 +3042,7 @@ def test_fsrs_review_bootstraps_scheduler_state_and_returns_scheduler_type(
     assert payload["scheduler_type"] == "fsrs"
     assert payload["next_intervals"]["good"]
 
-    persisted = flashcards_db.get_flashcard(card_uuid)
+    persisted = flashcards_db.flashcard_store.get_flashcard(card_uuid)
     assert persisted is not None
     assert persisted["scheduler_state_json"] != "{}"
 
@@ -3017,13 +3054,100 @@ def test_fsrs_review_bootstraps_scheduler_state_and_returns_scheduler_type(
     assert review_row["scheduler_type"] == "fsrs"
 
 
+@pytest.mark.parametrize(
+    ("label", "rating", "unfuzzed_days"), [("again", 0, 1), ("hard", 2, 9), ("good", 3, 13), ("easy", 5, 21)]
+)
+@pytest.mark.parametrize("fuzz", [False, True])
+def test_fsrs_previews_match_saved_interval_with_legacy_memory(
+    client_with_flashcards_db,
+    flashcards_db,
+    label,
+    rating,
+    unfuzzed_days,
+    fuzz,
+):
+    store = flashcards_db.flashcard_store
+    deck = store.add_deck(
+        "Configured FSRS",
+        scheduler_type="fsrs",
+        scheduler_settings={
+            "fsrs": {"target_retention": 0.95, "maximum_interval_days": 28, "enable_fuzz": fuzz},
+        },
+    )
+    now = datetime.now(timezone.utc)
+    uuid = store.add_flashcard(
+        {
+            "deck_id": deck,
+            "front": "Recall",
+            "back": "Answer",
+            "queue_state": "review",
+            "interval_days": 3,
+            "last_reviewed_at": (now - timedelta(days=10, hours=12)).isoformat(),
+            "due_at": (now - timedelta(days=1)).isoformat(),
+        }
+    )
+    with flashcards_db.transaction() as conn:
+        conn.execute(
+            "UPDATE flashcards SET scheduler_state_json = ? WHERE uuid = ?", ('{"stability":10,"difficulty":5}', uuid)
+        )
+
+    client = client_with_flashcards_db
+    listed = client.get("/api/v1/flashcards", params={"deck_id": deck, "include_scheduler_preview": True})
+    due = client.get("/api/v1/flashcards/review/next", params={"deck_id": deck})
+    assert listed.status_code == due.status_code == 200
+    reviewed = client.post("/api/v1/flashcards/review", json={"card_uuid": uuid, "rating": rating})
+    assert reviewed.status_code == 200, reviewed.text
+    saved = store.get_flashcard(uuid)
+    days = saved["interval_days"]
+    if not fuzz:
+        assert days == unfuzzed_days
+    assert 1 <= days <= 28
+    expected_label = "1 day" if days == 1 else f"{days} days"
+    assert listed.json()["items"][0]["next_intervals"][label] == expected_label
+    assert due.json()["card"]["next_intervals"][label] == expected_label
+    assert datetime.fromisoformat(saved["due_at"]) - datetime.fromisoformat(saved["last_reviewed_at"]) == timedelta(
+        days=days
+    )
+    assert json.loads(saved["scheduler_state_json"])["stability"] != 10
+
+
+@pytest.mark.parametrize(("queue", "delay"), [("new", 4), ("learning", 4), ("relearning", 11)])
+def test_fsrs_deck_uses_shared_learning_steps(client_with_flashcards_db, flashcards_db, queue, delay):
+    store = flashcards_db.flashcard_store
+    deck = store.add_deck(
+        "Learning steps",
+        scheduler_type="fsrs",
+        scheduler_settings={"sm2_plus": {"new_steps_minutes": [4, 9], "relearn_steps_minutes": [11]}},
+    )
+    card = store.add_flashcard(
+        {
+            "deck_id": deck,
+            "front": "Recall",
+            "back": "Answer",
+            "queue_state": queue,
+            "due_at": "2020-01-01T00:00:00Z",
+        }
+    )
+    client = client_with_flashcards_db
+    due = client.get("/api/v1/flashcards/review/next", params={"deck_id": deck})
+    assert due.status_code == 200
+    assert due.json()["card"]["next_intervals"]["again"] == f"{delay} min"
+    reviewed = client.post("/api/v1/flashcards/review", json={"card_uuid": card, "rating": 0})
+    assert reviewed.status_code == 200, reviewed.text
+    saved = store.get_flashcard(card)
+    assert datetime.fromisoformat(saved["due_at"]) - datetime.fromisoformat(saved["last_reviewed_at"]) == timedelta(
+        minutes=delay
+    )
+    assert json.loads(saved["scheduler_state_json"]) == {}
+
+
 def test_fsrs_review_returns_400_for_invalid_deck_settings(
     client_with_flashcards_db: TestClient,
     flashcards_db: CharactersRAGDB,
     monkeypatch,
 ):
-    deck_id = flashcards_db.add_deck("Broken FSRS Deck", scheduler_type="fsrs")
-    card_uuid = flashcards_db.add_flashcard(
+    deck_id = flashcards_db.flashcard_store.add_deck("Broken FSRS Deck", scheduler_type="fsrs")
+    card_uuid = flashcards_db.flashcard_store.add_flashcard(
         {
             "deck_id": deck_id,
             "front": "Broken review card",
@@ -3041,7 +3165,7 @@ def test_fsrs_review_returns_400_for_invalid_deck_settings(
         raise SchedulerSettingsError("target_retention must be between 0 and 1")
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB._normalize_scheduler_settings_envelope",
+        "tldw_Server_API.app.core.DB_Management.chacha.flashcard_store._normalize_scheduler_settings_envelope",
         raise_invalid_settings,
     )
 
@@ -3060,8 +3184,8 @@ def test_review_flashcard_returns_400_for_input_error(
     flashcards_db: CharactersRAGDB,
     monkeypatch,
 ):
-    deck_id = flashcards_db.add_deck("Broken review deck")
-    card_uuid = flashcards_db.add_flashcard(
+    deck_id = flashcards_db.flashcard_store.add_deck("Broken review deck")
+    card_uuid = flashcards_db.flashcard_store.add_flashcard(
         {
             "deck_id": deck_id,
             "front": "Broken review card",
@@ -3072,7 +3196,7 @@ def test_review_flashcard_returns_400_for_input_error(
     def fake_review_flashcard(*args, **kwargs):
         raise InputError("invalid review payload")
 
-    monkeypatch.setattr(flashcards_db, "review_flashcard", fake_review_flashcard)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "review_flashcard", fake_review_flashcard)
 
     reviewed = client_with_flashcards_db.post(
         "/api/v1/flashcards/review",
@@ -3089,8 +3213,8 @@ def test_review_flashcard_returns_500_for_db_error(
     flashcards_db: CharactersRAGDB,
     monkeypatch,
 ):
-    deck_id = flashcards_db.add_deck("Broken backend review deck")
-    card_uuid = flashcards_db.add_flashcard(
+    deck_id = flashcards_db.flashcard_store.add_deck("Broken backend review deck")
+    card_uuid = flashcards_db.flashcard_store.add_flashcard(
         {
             "deck_id": deck_id,
             "front": "Broken backend review card",
@@ -3101,7 +3225,7 @@ def test_review_flashcard_returns_500_for_db_error(
     def fake_review_flashcard(*args, **kwargs):
         raise CharactersRAGDBError("review backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "review_flashcard", fake_review_flashcard)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "review_flashcard", fake_review_flashcard)
 
     reviewed = client_with_flashcards_db.post(
         "/api/v1/flashcards/review",
@@ -3118,8 +3242,8 @@ def test_review_flashcard_returns_404_for_conflict_error(
     flashcards_db: CharactersRAGDB,
     monkeypatch,
 ):
-    deck_id = flashcards_db.add_deck("Conflict review deck")
-    card_uuid = flashcards_db.add_flashcard(
+    deck_id = flashcards_db.flashcard_store.add_deck("Conflict review deck")
+    card_uuid = flashcards_db.flashcard_store.add_flashcard(
         {
             "deck_id": deck_id,
             "front": "Conflict review card",
@@ -3130,7 +3254,7 @@ def test_review_flashcard_returns_404_for_conflict_error(
     def fake_review_flashcard(*args, **kwargs):
         raise ConflictError("review target not found")
 
-    monkeypatch.setattr(flashcards_db, "review_flashcard", fake_review_flashcard)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "review_flashcard", fake_review_flashcard)
 
     reviewed = client_with_flashcards_db.post(
         "/api/v1/flashcards/review",
@@ -3545,6 +3669,8 @@ def test_flashcard_assistant_respond_returns_409_for_db_conflict(
             "model": model or "gpt-test",
         }
 
+    assistant_url = f"/api/v1/flashcards/{card_uuid}/assistant"
+    before = client_with_flashcards_db.get(assistant_url, headers=AUTH_HEADERS).json()
     original_append = flashcards_db.append_study_assistant_message
     call_count = {"value": 0}
 
@@ -3568,6 +3694,9 @@ def test_flashcard_assistant_respond_returns_409_for_db_conflict(
 
     assert response.status_code == 409
     assert response.json()["detail"] == "Study assistant thread version mismatch"
+    after = client_with_flashcards_db.get(assistant_url, headers=AUTH_HEADERS).json()
+    assert after["messages"] == before["messages"]
+    assert after["thread"] == before["thread"]
 
 
 def test_flashcard_assistant_missing_card_returns_404(client_with_flashcards_db: TestClient):
@@ -3852,7 +3981,7 @@ def test_delete_flashcard_returns_500_for_db_error(
     def fake_soft_delete_flashcard(*args, **kwargs):
         raise CharactersRAGDBError("flashcard delete backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "soft_delete_flashcard", fake_soft_delete_flashcard)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "soft_delete_flashcard", fake_soft_delete_flashcard)
 
     response = client_with_flashcards_db.delete(
         f"/api/v1/flashcards/{card['uuid']}",
@@ -3880,7 +4009,7 @@ def test_delete_flashcard_returns_409_for_conflict_error_detail(
     def fake_soft_delete_flashcard(*args, **kwargs):
         raise ConflictError("delete version mismatch")
 
-    monkeypatch.setattr(flashcards_db, "soft_delete_flashcard", fake_soft_delete_flashcard)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "soft_delete_flashcard", fake_soft_delete_flashcard)
 
     response = client_with_flashcards_db.delete(
         f"/api/v1/flashcards/{card['uuid']}",
@@ -3927,7 +4056,7 @@ def test_reset_scheduling_resets_card_to_new_defaults(
             """,
             ('{"stability": 12.5, "difficulty": 4.2, "retrievability": 0.86}', card_uuid),
         )
-    assert flashcards_db.get_flashcard(card_uuid)["scheduler_state_json"] != "{}"
+    assert flashcards_db.flashcard_store.get_flashcard(card_uuid)["scheduler_state_json"] != "{}"
 
     current = client_with_flashcards_db.get(f"/api/v1/flashcards/id/{card_uuid}", headers=AUTH_HEADERS)
     assert current.status_code == 200
@@ -3947,7 +4076,7 @@ def test_reset_scheduling_resets_card_to_new_defaults(
     assert payload["lapses"] == 0
     assert payload["last_reviewed_at"] is None
     assert payload["due_at"] is not None
-    persisted = flashcards_db.get_flashcard(card_uuid)
+    persisted = flashcards_db.flashcard_store.get_flashcard(card_uuid)
     assert persisted is not None
     assert persisted["scheduler_state_json"] == "{}"
 
@@ -3979,7 +4108,7 @@ def test_reset_scheduling_returns_500_for_db_error(
         raise CharactersRAGDBError("flashcard reset backend unavailable")
 
     monkeypatch.setattr(
-        flashcards_db,
+        flashcards_db.flashcard_store,
         "reset_flashcard_scheduling",
         fake_reset_flashcard_scheduling,
     )
@@ -4014,7 +4143,7 @@ def test_reset_scheduling_returns_409_for_conflict_error_detail(
         raise ConflictError("reset version mismatch")
 
     monkeypatch.setattr(
-        flashcards_db,
+        flashcards_db.flashcard_store,
         "reset_flashcard_scheduling",
         fake_reset_flashcard_scheduling,
     )
@@ -4073,7 +4202,7 @@ def test_patch_flashcard_returns_500_for_db_error(
     def fake_update_flashcard(*args, **kwargs):
         raise CharactersRAGDBError("flashcard update backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "update_flashcard", fake_update_flashcard)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "update_flashcard", fake_update_flashcard)
 
     response = client_with_flashcards_db.patch(
         f"/api/v1/flashcards/{card['uuid']}",
@@ -4109,7 +4238,7 @@ def test_patch_flashcard_returns_409_for_conflict_error_detail(
     def fake_update_flashcard(*args, **kwargs):
         raise ConflictError("flashcard version mismatch")
 
-    monkeypatch.setattr(flashcards_db, "update_flashcard", fake_update_flashcard)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "update_flashcard", fake_update_flashcard)
 
     response = client_with_flashcards_db.patch(
         f"/api/v1/flashcards/{card['uuid']}",
@@ -4327,7 +4456,7 @@ def test_bulk_patch_returns_500_for_db_error(
     def fake_update_flashcard(*args, **kwargs):
         raise CharactersRAGDBError("bulk update backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "update_flashcard", fake_update_flashcard)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "update_flashcard", fake_update_flashcard)
 
     response = client_with_flashcards_db.patch(
         "/api/v1/flashcards/bulk",
@@ -4545,7 +4674,7 @@ def test_import_tsv_returns_500_for_db_error(
     def fake_add_flashcard(*args, **kwargs):
         raise CharactersRAGDBError("tsv import backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "add_flashcard", fake_add_flashcard)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "add_flashcard", fake_add_flashcard)
 
     response = client_with_flashcards_db.post(
         "/api/v1/flashcards/import",
@@ -4695,7 +4824,7 @@ def test_export_apkg_uses_due_at_for_review_cards(client_with_flashcards_db: Tes
     due_at = "2030-01-15T00:00:00Z"
     with flashcards_db.transaction() as conn:
         conn.execute(
-            "UPDATE flashcards SET repetitions = 3, interval_days = 10, due_at = ? WHERE uuid = ?",
+            "UPDATE flashcards SET queue_state = 'review', repetitions = 3, interval_days = 10, due_at = ? WHERE uuid = ?",
             (due_at, card_uuid),
         )
 
@@ -4834,12 +4963,14 @@ def test_import_respects_query_param_caps(client_with_flashcards_db: TestClient,
 
 
 def test_config_endpoint_flashcards_import_limits(client_with_flashcards_db: TestClient, monkeypatch):
+    monkeypatch.setenv("FLASHCARDS_IMPORT_MAX_BODY_BYTES", "65536")
     monkeypatch.setenv('FLASHCARDS_IMPORT_MAX_LINES', '999')
     monkeypatch.setenv('FLASHCARDS_IMPORT_MAX_LINE_LENGTH', '12345')
     monkeypatch.setenv('FLASHCARDS_IMPORT_MAX_FIELD_LENGTH', '2345')
     r = client_with_flashcards_db.get("/api/v1/config/flashcards-import-limits", headers=AUTH_HEADERS)
     assert r.status_code == 200
     data = r.json()
+    assert data["max_body_bytes"] == 65536
     assert data.get('max_lines') == 999
     assert data.get('max_line_length') == 12345
     assert data.get('max_field_length') == 2345
@@ -4914,6 +5045,179 @@ def test_bulk_create_rejects_fields_longer_than_import_cap(
     assert "10 bytes" in detail["message"]
 
 
+
+@pytest.mark.parametrize("container", ["array", "items", "jsonl"])
+def test_import_counts_invalid_json_records_before_truncation(
+    client_with_flashcards_db, monkeypatch, container,
+):
+    monkeypatch.setenv("FLASHCARDS_IMPORT_MAX_LINES", "2")
+    rows = [{}, None, {"front": "outside the limit"}, {}]
+    if container == "jsonl":
+        content = "\n\n".join(map(json.dumps, rows))
+    else:
+        content = json.dumps({"source": "test", "items": rows} if container == "items" else rows)
+    response = client_with_flashcards_db.post(
+        "/api/v1/flashcards/import/json", files={"file": ("cards", content)},
+    )
+    assert response.status_code == 200
+    result = response.json()
+    assert result["items"] == []
+    assert [error["index"] for error in result["errors"]] == [1, 2, 3]
+    assert "limit" in result["errors"][-1]["error"]
+
+
+def test_import_counts_nonblank_tsv_records_after_header(client_with_flashcards_db, monkeypatch):
+    monkeypatch.setenv("FLASHCARDS_IMPORT_MAX_LINES", "2")
+    response = client_with_flashcards_db.post(
+        "/api/v1/flashcards/import",
+        json={"content": "Deck\tFront\r\n\r\nD\rD\n\nD\tlate", "has_header": True},
+    )
+    assert response.status_code == 200
+    result = response.json()
+    assert result["items"] == []
+    assert [error["line"] for error in result["errors"]] == [3, 4, None]
+    assert "limit" in result["errors"][-1]["error"]
+
+
+@pytest.mark.parametrize("container", ["array", "jsonl"])
+def test_import_mixed_json_validates_before_deck_or_card_writes(
+    client_with_flashcards_db, flashcards_db, monkeypatch, container,
+):
+    monkeypatch.setenv("FLASHCARDS_IMPORT_MAX_FIELD_LENGTH", "8")
+    rows = [
+        {"deck_name": "ok", "question": " first ", "answer": " #1 ", "tags": "a, b"},
+        {"deck": "bad", "front": 123},
+        {"deck": "bad", "front": "f", "note": []},
+        {"deck": "bad", "front": "f", "tags": "ééééé"},
+        {"deck": "bad", "front": "f", "tags": ["éé", "éé"]},
+        {"deck": "bad", "front": "f", "deckDescription": 0},
+        {"deck": "bad", "front": "f", "type": False},
+        {"deck": "bad", "front": "f", "extra": {}},
+        {"deck": "bad", "front": "f", "answer": 0},
+        {"deck": "ok", "front": "last", "note": " <x> ", "tags": ["ab", "é"]},
+    ]
+    content = "\r\n\r\n".join(map(json.dumps, rows)) if container == "jsonl" else json.dumps(rows)
+    response = client_with_flashcards_db.post(
+        "/api/v1/flashcards/import/json", files={"file": ("cards", content)},
+    )
+    assert response.status_code == 200
+    result = response.json()
+    assert result["imported"] == 2
+    assert [error["index"] for error in result["errors"]] == list(range(2, 10))
+    assert "Tags" in result["errors"][2]["error"]
+    assert "Tags" in result["errors"][3]["error"]
+    cards = [flashcards_db.flashcard_store.get_flashcard(item["uuid"]) for item in result["items"]]
+    assert [(card["front"], card["back"]) for card in cards] == [("first", "#1"), ("last", "")]
+    assert cards[1]["notes"] == " <x> "
+    assert "bad" not in {deck["name"] for deck in flashcards_db.flashcard_store.list_decks()}
+
+
+@pytest.mark.parametrize("tail", [b"\xff", b"not a record"])
+def test_import_json_rejects_invalid_document_before_writes(client_with_flashcards_db, flashcards_db, tail):
+    before = flashcards_db.flashcard_store.list_decks()
+    response = client_with_flashcards_db.post(
+        "/api/v1/flashcards/import/json",
+        files={"file": ("cards.jsonl", b'{"deck":"first","front":"first"}\n' + tail)},
+    )
+    assert response.status_code == 400
+    assert flashcards_db.flashcard_store.list_decks() == before
+
+
+@pytest.mark.parametrize("multipart", [False, True])
+def test_import_checks_actual_request_bytes(client_with_flashcards_db, monkeypatch, multipart):
+    path = "/api/v1/flashcards/import"
+    if multipart:
+        path += "/json"
+        request = client_with_flashcards_db.build_request(
+            "POST", path, files={"file": ("cards.json", b'[{"front":"hello"}]')},
+        )
+    else:
+        request = client_with_flashcards_db.build_request("POST", path, json={"content": "ok\thello"})
+    body = request.read()
+    headers = {"content-type": request.headers["content-type"]}
+    monkeypatch.setenv("FLASHCARDS_IMPORT_MAX_BODY_BYTES", str(len(body) - 1))
+    response = client_with_flashcards_db.post(path, content=iter([body[:-1], body[-1:]]), headers=headers)
+    assert response.status_code == 413
+    monkeypatch.setenv("FLASHCARDS_IMPORT_MAX_BODY_BYTES", str(len(body)))
+    response = client_with_flashcards_db.post(path, content=iter([body]), headers=headers)
+    assert response.status_code == 200
+    assert response.json()["imported"] == 1
+
+
+@pytest.mark.asyncio
+async def test_import_stops_reading_over_limit_multipart_stream(client_with_flashcards_db, monkeypatch):
+    import httpx
+
+    path = "/api/v1/flashcards/import/json"
+    request = client_with_flashcards_db.build_request(
+        "POST", path, files={"file": ("cards.json", b'[{"front":"hello"}]')},
+    )
+    body = request.read()
+    limit = len(body) - 1
+    monkeypatch.setenv("FLASHCARDS_IMPORT_MAX_BODY_BYTES", str(limit))
+
+    yielded = 0
+
+    async def chunks():
+        nonlocal yielded
+        yielded += 1
+        yield body[:-1]
+        yielded += 1
+        yield body[-1:]
+        pytest.fail("The importer read past the first over-limit chunk")
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=client_with_flashcards_db.app), base_url="http://test",
+    ) as client:
+        response = await client.post(
+            path, content=chunks(), headers={"content-type": request.headers["content-type"], **AUTH_HEADERS},
+        )
+    assert response.status_code == 413
+    assert response.json()["detail"] == f"Flashcard import exceeds the request limit of {limit} bytes"
+    assert yielded == 2
+
+
+def test_import_tsv_rejects_lone_surrogate_in_header_and_row(client_with_flashcards_db, flashcards_db):
+    import json as _json
+
+    json_headers = {"content-type": "application/json", **AUTH_HEADERS}
+
+    header_response = client_with_flashcards_db.post(
+        "/api/v1/flashcards/import",
+        content=_json.dumps({"content": "Deck\tFront\ud800\nD\tok", "delimiter": "\t", "has_header": True}).encode("ascii"),
+        headers=json_headers,
+    )
+    assert header_response.status_code == 400
+    assert "UTF-8" in header_response.json()["detail"]
+
+    row_response = client_with_flashcards_db.post(
+        "/api/v1/flashcards/import",
+        content=_json.dumps(
+            {"content": "Deck\tFront\tBack\nD\tbad\ud800\tb1\nD\tgood\tb2", "delimiter": "\t", "has_header": True}
+        ).encode("ascii"),
+        headers=json_headers,
+    )
+    assert row_response.status_code == 200
+    row_data = row_response.json()
+    assert row_data["imported"] == 1
+    assert row_data["errors"] == [{"line": 2, "error": "Invalid UTF-8 text: line"}]
+    created = flashcards_db.flashcard_store.get_flashcard(row_data["items"][0]["uuid"])
+    assert created["front"] == "good"
+    assert created["back"] == "b2"
+
+    no_header_response = client_with_flashcards_db.post(
+        "/api/v1/flashcards/import",
+        content=_json.dumps(
+            {"content": "D\tbad\ud800\tb1\t\t\nD\tgood2\tb3\t\t", "delimiter": "\t", "has_header": False}
+        ).encode("ascii"),
+        headers=json_headers,
+    )
+    assert no_header_response.status_code == 200
+    no_header_data = no_header_response.json()
+    assert no_header_data["imported"] == 1
+    assert no_header_data["errors"] == [{"line": 1, "error": "Invalid UTF-8 text: line"}]
+
+
 def test_import_json_file_basic(client_with_flashcards_db: TestClient):
     import json as _json
     payload = [
@@ -4938,8 +5242,8 @@ def test_import_json_reuses_workspace_owned_deck_by_name(
     client_with_flashcards_db: TestClient,
     flashcards_db: CharactersRAGDB,
 ):
-    flashcards_db.upsert_workspace("ws-1", "Workspace One")
-    workspace_deck_id = flashcards_db.add_deck("Workspace Deck", workspace_id="ws-1")
+    flashcards_db.workspace_store.upsert_workspace("ws-1", "Workspace One")
+    workspace_deck_id = flashcards_db.flashcard_store.add_deck("Workspace Deck", workspace_id="ws-1")
 
     payload = [
         {"deck": "Workspace Deck", "front": "Front", "back": "Back"},
@@ -4961,7 +5265,7 @@ def test_import_json_reuses_workspace_owned_deck_by_name(
     assert len(cards) == 1
     assert cards[0]["deck_id"] == workspace_deck_id
 
-    decks = flashcards_db.list_decks(limit=100, offset=0, include_workspace_items=True)
+    decks = flashcards_db.flashcard_store.list_decks(limit=100, offset=0, include_workspace_items=True)
     same_name_decks = [deck for deck in decks if deck["name"] == "Workspace Deck"]
     assert len(same_name_decks) == 1
     assert same_name_decks[0]["id"] == workspace_deck_id
@@ -5019,7 +5323,7 @@ def test_import_json_returns_500_for_db_error(
     def fake_add_flashcard(*args, **kwargs):
         raise CharactersRAGDBError("json import backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "add_flashcard", fake_add_flashcard)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "add_flashcard", fake_add_flashcard)
 
     response = client_with_flashcards_db.post(
         "/api/v1/flashcards/import/json",
@@ -5139,6 +5443,16 @@ def test_import_apkg_invalid_archive_returns_400(client_with_flashcards_db: Test
     assert "Invalid APKG archive" in r.json().get("detail", "")
 
 
+def test_import_apkg_unsupported_collection_returns_400(client_with_flashcards_db):
+    package = io.BytesIO()
+    with zipfile.ZipFile(package, "w") as archive:
+        archive.writestr("unrelated.txt", "A normal ZIP file without an Anki collection")
+    result = client_with_flashcards_db.post(
+        "/api/v1/flashcards/import/apkg", files={"file": ("unrelated.zip", package.getvalue())}, headers=AUTH_HEADERS,
+    )
+    assert (result.status_code, result.json()["detail"]) == (400, "APKG is missing collection database")  # nosec B101
+
+
 def test_import_apkg_returns_500_for_db_error(
     client_with_flashcards_db: TestClient,
     flashcards_db: CharactersRAGDB,
@@ -5160,7 +5474,7 @@ def test_import_apkg_returns_500_for_db_error(
     def fake_add_flashcard(*args, **kwargs):
         raise CharactersRAGDBError("apkg import backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "add_flashcard", fake_add_flashcard)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "add_flashcard", fake_add_flashcard)
 
     response = client_with_flashcards_db.post(
         "/api/v1/flashcards/import/apkg",
@@ -5270,8 +5584,8 @@ def test_import_apkg_creates_managed_assets_from_media_and_preserves_notes(
     assert len(front_asset_uuids) == 1
     assert len(notes_asset_uuids) == 1
 
-    front_asset = flashcards_db.get_flashcard_asset(front_asset_uuids[0])
-    notes_asset = flashcards_db.get_flashcard_asset(notes_asset_uuids[0])
+    front_asset = flashcards_db.flashcard_store.get_flashcard_asset(front_asset_uuids[0])
+    notes_asset = flashcards_db.flashcard_store.get_flashcard_asset(notes_asset_uuids[0])
     assert front_asset is not None
     assert notes_asset is not None
     assert front_asset["card_uuid"] == card["uuid"]
@@ -5470,7 +5784,7 @@ def test_flashcard_tag_suggestions_global_visibility_across_general_and_workspac
     client_with_flashcards_db: TestClient,
     flashcards_db: CharactersRAGDB,
 ):
-    flashcards_db.upsert_workspace("ws-tags-global", "Workspace Tags Global")
+    flashcards_db.workspace_store.upsert_workspace("ws-tags-global", "Workspace Tags Global")
 
     general_deck = client_with_flashcards_db.post(
         "/api/v1/flashcards/decks",
@@ -5693,7 +6007,7 @@ def test_flashcard_tag_suggestions_returns_500_for_db_error(
         raise CharactersRAGDBError("flashcard tag suggestions backend unavailable")
 
     monkeypatch.setattr(
-        flashcards_db,
+        flashcards_db.flashcard_store,
         "list_flashcard_tag_suggestions",
         fake_list_flashcard_tag_suggestions,
     )
@@ -5744,3 +6058,123 @@ def test_deck_update_checks_optional_expected_user(
     assert current["name"] == ("Reviewed name" if allowed else "Opening name")  # nosec B101 - New pytest persistence contract.
     if not allowed:
         assert current["version"] == original["version"]  # nosec B101 - Denial must leave the real version unchanged.
+
+
+def test_apkg_transfer_preserves_selected_queues_and_due_counts(client_with_flashcards_db, tmp_path):
+    """Exercise standard Anki schedule codes through the mounted import and export."""
+    states = {
+        "new": (0, 0, 1, 0, 0),
+        "review": (2, 2, -1, 14, 1),
+        "learning": (1, 1, 1_650_000_123, 0, 1),
+        "relearning": (3, 3, 0, 7, 5),
+        "suspended": (2, -1, -2, 20, 3),
+    }
+    rows = [{"front": state, "back": "A", "deck_name": "Queue transfer"} for state in states]
+    collection_path = tmp_path / "standard.anki2"
+    package = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(export_apkg_from_rows(rows))) as original:
+        collection_path.write_bytes(original.read("collection.anki2"))
+    with sqlite3.connect(collection_path) as conn:
+        # One standard collection creation day. Review and day-learning use offsets.
+        conn.execute("UPDATE col SET crt = ?", (1_650_067_200,))
+        for state, schedule in states.items():
+            conn.execute(
+                "UPDATE cards SET type=?, queue=?, due=?, ivl=?, reps=? "
+                "WHERE nid=(SELECT id FROM notes WHERE flds LIKE ?)",
+                (*schedule, state + "\x1f%"),
+            )
+    with zipfile.ZipFile(package, "w") as archive:
+        archive.write(collection_path, "collection.anki2")
+    url = "/api/v1/flashcards"
+    posted = client_with_flashcards_db.post(
+        url + "/import/apkg", files={"file": ("schedules.apkg", package.getvalue())}, headers=AUTH_HEADERS,
+    )
+    assert posted.status_code == 200, posted.text  # nosec B101
+    assert (posted.json()["imported"], posted.json()["errors"]) == (len(states), [])  # nosec B101
+    fetched = client_with_flashcards_db.get(url, headers=AUTH_HEADERS).json()["items"]
+    by_state = {row["front"]: row for row in fetched}
+    for state, (_, _, _, interval, reps) in states.items():
+        row = by_state[state]
+        assert (row["queue_state"], row["interval_days"], row["repetitions"]) == (state, interval, reps)  # nosec B101
+        assert row["last_reviewed_at"] is None  # nosec B101
+    for status, expected in (("new", {"new"}), ("learning", {"learning", "relearning"}), ("due", {"review"})):
+        page = client_with_flashcards_db.get(url, params={"due_status": status}, headers=AUTH_HEADERS).json()
+        assert (page["total"], {row["front"] for row in page["items"]}) == (len(expected), expected)  # nosec B101
+    summary = client_with_flashcards_db.get(url + "/analytics/summary", headers=AUTH_HEADERS).json()
+    deck = next(item for item in summary["decks"] if item["deck_name"] == "Queue transfer")
+    assert (deck["total"], deck["new"], deck["learning"], deck["due"], summary["reviewed_today"]) == (5, 1, 2, 3, 0)  # nosec B101
+
+    exported = client_with_flashcards_db.get(url + "/export", params={"format": "apkg"}, headers=AUTH_HEADERS)
+    assert exported.status_code == 200  # nosec B101
+    with zipfile.ZipFile(io.BytesIO(exported.content)) as archive:
+        collection_path.write_bytes(archive.read("collection.anki2"))
+    with sqlite3.connect(collection_path) as conn:
+        new_crt = conn.execute("SELECT crt FROM col").fetchone()[0]
+        for fields, card_type, queue, due, interval, reps in conn.execute(
+            "SELECT n.flds, c.type, c.queue, c.due, c.ivl, c.reps FROM cards c JOIN notes n ON n.id=c.nid"
+        ):
+            state = fields.split("\x1f")[0]
+            old_type, old_queue, old_due, old_interval, old_reps = states[state]
+            assert (card_type, interval, reps) == (old_type, old_interval, old_reps)  # nosec B101
+            if state in {"review", "suspended"}:
+                assert (queue, new_crt + due * 86400) == (old_queue, 1_650_067_200 + old_due * 86400)  # nosec B101
+            elif state in {"learning", "relearning"}:
+                expected_due = old_due if old_queue == 1 else 1_650_067_200 + old_due * 86400
+                assert (queue, due) == (1, expected_due)  # nosec B101
+            else:
+                assert queue == 0 and due > 0  # nosec B101
+
+
+def test_apkg_import_uses_spooled_file(client_with_flashcards_db, monkeypatch):
+    from starlette.datastructures import UploadFile
+
+    reads = []
+    original_read = UploadFile.read
+
+    async def record_upload_read(self, size=-1):
+        reads.append(size)
+        return await original_read(self, size)
+
+    monkeypatch.setattr(UploadFile, "read", record_upload_read)
+    archive = export_apkg_from_rows([{"front": "Spool", "back": "A", "deck_name": "Spool"}])
+    response = client_with_flashcards_db.post(
+        "/api/v1/flashcards/import/apkg", files={"file": ("spool.apkg", archive)}, headers=AUTH_HEADERS,
+    )
+    assert response.status_code == 200, response.text  # nosec B101
+    assert response.json()["imported"] == 1  # nosec B101
+    assert -1 not in reads  # nosec B101
+
+
+def test_apkg_shared_media_attaches_a_distinct_asset_to_each_card(client_with_flashcards_db, flashcards_db, monkeypatch):
+    rows = [
+        {"deck_name": "Shared image", "front": f"Question {i} ![image](flashcard-asset://one)",
+         "back": "![image](flashcard-asset://one)"}
+        for i in range(2)
+    ]
+    archive = export_apkg_from_rows(rows, asset_loader=lambda _: {
+        "content": PNG_1X1_BYTES, "mime_type": "image/png", "original_filename": "image.png",
+    })
+    reads = []
+    original_read = zipfile.ZipExtFile.read
+
+    def record_member(member, size=-1):
+        if member.name.isdecimal():
+            reads.append((member.name, size))
+        return original_read(member, size)
+
+    monkeypatch.setattr(zipfile.ZipExtFile, "read", record_member)
+    response = client_with_flashcards_db.post(
+        "/api/v1/flashcards/import/apkg", files={"file": ("shared.apkg", archive)}, headers=AUTH_HEADERS,
+    )
+    assert response.status_code == 200, response.text  # nosec B101
+    items = response.json()["items"]
+    assert len(items) == 2  # nosec B101
+    asset_ids = []
+    for item in items:
+        card = flashcards_db.flashcard_store.get_flashcard(item["uuid"])
+        [asset_id] = extract_flashcard_asset_uuids(card["front"])
+        assert extract_flashcard_asset_uuids(card["back"]) == [asset_id]  # nosec B101
+        assert flashcards_db.flashcard_store.get_flashcard_asset(asset_id)["card_uuid"] == item["uuid"]  # nosec B101
+        asset_ids.append(asset_id)
+    assert len(set(asset_ids)) == 2  # nosec B101
+    assert reads == [("0", len(PNG_1X1_BYTES))]  # nosec B101

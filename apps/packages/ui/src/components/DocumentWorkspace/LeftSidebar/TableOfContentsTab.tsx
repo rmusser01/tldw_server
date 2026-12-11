@@ -9,6 +9,8 @@ import type { TocItem, DocumentType } from "../types"
 interface TocEntryProps {
   item: TocItem
   currentPage: number
+  currentChapterHref: string | null
+  currentChapterTitle: string | null
   documentType: DocumentType | null
   onNavigate: (page: number, href?: string, navigationNodeId?: string) => void
   resolvingNodeId: string | null
@@ -18,9 +20,34 @@ interface TocEntryProps {
   depth?: number
 }
 
+const matchesEntry = (
+  entry: TocItem,
+  documentType: DocumentType | null,
+  currentPage: number,
+  currentChapterHref: string | null,
+  currentChapterTitle: string | null
+): boolean => {
+  if (documentType === "epub") {
+    if (entry.href && currentChapterHref) {
+      const entryBase = entry.href.split("#")[0]
+      const currentBase = currentChapterHref.split("#")[0]
+      if (entryBase && (currentBase === entryBase || currentBase.endsWith(entryBase) || entryBase.endsWith(currentBase))) {
+        return true
+      }
+    }
+    if (currentChapterTitle && entry.title.trim() === currentChapterTitle.trim()) {
+      return true
+    }
+    return false
+  }
+  return entry.page > 0 && entry.page === currentPage
+}
+
 const TocEntry: React.FC<TocEntryProps> = ({
   item,
   currentPage,
+  currentChapterHref,
+  currentChapterTitle,
   documentType,
   onNavigate,
   resolvingNodeId,
@@ -37,19 +64,19 @@ const TocEntry: React.FC<TocEntryProps> = ({
   const resolving = Boolean(item.navigationNodeId && item.navigationNodeId === resolvingNodeId)
   const unavailable = Boolean(item.unavailable)
 
-  // Determine if this item or any of its children contains the current page
+  // Determine if this item or any of its children contains the current location
   const containsCurrentPage = React.useMemo(() => {
     const checkContains = (entry: TocItem): boolean => {
-      if (entry.page > 0 && entry.page === currentPage) return true
+      if (matchesEntry(entry, documentType, currentPage, currentChapterHref, currentChapterTitle)) return true
       if (entry.children) {
         return entry.children.some(checkContains)
       }
       return false
     }
     return checkContains(item)
-  }, [item, currentPage])
+  }, [item, documentType, currentPage, currentChapterHref, currentChapterTitle])
 
-  const isActive = item.page > 0 && item.page === currentPage
+  const isActive = matchesEntry(item, documentType, currentPage, currentChapterHref, currentChapterTitle)
 
   const handleClick = (e: React.MouseEvent) => {
     e.stopPropagation()
@@ -173,9 +200,9 @@ const TocEntry: React.FC<TocEntryProps> = ({
       <div
         className={`
           group flex w-full items-center gap-1 rounded px-2 py-1.5 text-left text-sm
-          transition-colors hover:bg-hover
+          transition-colors hover:bg-surface2
           ${isActive ? "bg-primary/10 text-primary font-medium" : "text-text"}
-          ${containsCurrentPage && !isActive ? "text-text-secondary" : ""}
+          ${containsCurrentPage && !isActive ? "text-text-muted" : ""}
         `}
         style={{ paddingLeft }}
       >
@@ -185,7 +212,7 @@ const TocEntry: React.FC<TocEntryProps> = ({
             onMouseDown={(e) => e.preventDefault()}
             onClick={handleToggle}
             tabIndex={-1}
-            className="shrink-0 rounded p-0.5 hover:bg-hover-deep"
+            className="shrink-0 rounded p-0.5 hover:bg-elevated"
             aria-label={
               expanded
                 ? t("option:documentWorkspace.collapseSection", "Collapse section")
@@ -245,6 +272,8 @@ const TocEntry: React.FC<TocEntryProps> = ({
               key={`${child.page}-${idx}`}
               item={child}
               currentPage={currentPage}
+              currentChapterHref={currentChapterHref}
+              currentChapterTitle={currentChapterTitle}
               documentType={documentType}
               onNavigate={onNavigate}
               resolvingNodeId={resolvingNodeId}
@@ -265,12 +294,14 @@ export const TableOfContentsTab: React.FC<{ onHide?: () => void }> = ({ onHide }
   const activeDocumentId = useDocumentWorkspaceStore((s) => s.activeDocumentId)
   const activeDocumentType = useDocumentWorkspaceStore((s) => s.activeDocumentType)
   const currentPage = useDocumentWorkspaceStore((s) => s.currentPage)
+  const currentChapterHref = useDocumentWorkspaceStore((s) => s.currentChapterHref)
+  const currentChapterTitle = useDocumentWorkspaceStore((s) => s.currentChapterTitle)
+  const epubTocByDocument = useDocumentWorkspaceStore((s) => s.epubTocByDocument)
+  const setEpubTocForDocument = useDocumentWorkspaceStore((s) => s.setEpubTocForDocument)
   const setCurrentPage = useDocumentWorkspaceStore((s) => s.setCurrentPage)
   const [focusedItemId, setFocusedItemId] = React.useState<string | null>(null)
   const lastDocumentIdRef = React.useRef<number | null>(null)
 
-  // For PDF, fetch outline from server
-  // For EPUB, outline comes from the viewer component via custom event
   const {
     data: pdfOutline,
     isLoading: pdfLoading,
@@ -279,23 +310,21 @@ export const TableOfContentsTab: React.FC<{ onHide?: () => void }> = ({ onHide }
     isCurrent
   } = usePdfOutline(activeDocumentType === "pdf" ? activeDocumentId : null)
 
-  // EPUB outline state - populated by EpubViewer via custom event
-  const [epubOutline, setEpubOutline] = React.useState<TocItem[] | null>(null)
+  // EPUB outline read from persistent store first so tab switching never hangs on skeletons
+  const storedEpubOutline = activeDocumentId !== null ? epubTocByDocument[activeDocumentId] ?? null : null
   const [epubLoading, setEpubLoading] = React.useState(false)
 
-  // Listen for EPUB outline updates
   React.useEffect(() => {
     const handleEpubOutline = (e: CustomEvent<{ documentId: number; items: TocItem[] }>) => {
+      setEpubTocForDocument(e.detail.documentId, e.detail.items)
       if (e.detail.documentId === activeDocumentId) {
-        setEpubOutline(e.detail.items)
         setEpubLoading(false)
       }
     }
 
     const handleEpubLoading = (e: CustomEvent<{ documentId: number }>) => {
-      if (e.detail.documentId === activeDocumentId) {
+      if (e.detail.documentId === activeDocumentId && !useDocumentWorkspaceStore.getState().epubTocByDocument[e.detail.documentId]) {
         setEpubLoading(true)
-        setEpubOutline(null)
       }
     }
 
@@ -306,17 +335,15 @@ export const TableOfContentsTab: React.FC<{ onHide?: () => void }> = ({ onHide }
       window.removeEventListener("epub-outline-ready", handleEpubOutline as EventListener)
       window.removeEventListener("epub-loading", handleEpubLoading as EventListener)
     }
-  }, [activeDocumentId])
+  }, [activeDocumentId, setEpubTocForDocument])
 
-  // Reset EPUB outline when document changes
   React.useEffect(() => {
-    if (activeDocumentType === "epub") {
-      setEpubLoading(true)
+    if (activeDocumentType === "epub" && activeDocumentId !== null) {
+      setEpubLoading(!epubTocByDocument[activeDocumentId])
     } else {
-      setEpubOutline(null)
       setEpubLoading(false)
     }
-  }, [activeDocumentId, activeDocumentType])
+  }, [activeDocumentId, activeDocumentType, epubTocByDocument])
 
   const navigationRequest = React.useRef<AbortController | null>(null)
   const currentOutline = React.useRef(pdfOutline)
@@ -366,15 +393,15 @@ export const TableOfContentsTab: React.FC<{ onHide?: () => void }> = ({ onHide }
   )
 
   const outline = React.useMemo(() => {
-    if (activeDocumentType === "epub") return epubOutline
+    if (activeDocumentType === "epub") return storedEpubOutline
     const project = (item: TocItem): TocItem => {
       const destination = item.navigationNodeId ? destinations[item.navigationNodeId] : undefined
       return { ...item, page: destination ?? item.page,
         unavailable: item.unavailable || destination === null, children: item.children?.map(project) }
     }
     return pdfOutline?.items.map(project)
-  }, [activeDocumentType, epubOutline, pdfOutline, destinations])
-  const isLoading = activeDocumentType === "epub" ? epubLoading : pdfLoading
+  }, [activeDocumentType, storedEpubOutline, pdfOutline, destinations])
+  const isLoading = activeDocumentType === "epub" ? epubLoading && !storedEpubOutline : pdfLoading
   const error = activeDocumentType === "epub" ? null : pdfError
   const hasOutline = !!outline && outline.length > 0
   const validNodeIds = React.useMemo(() => {
@@ -504,9 +531,11 @@ export const TableOfContentsTab: React.FC<{ onHide?: () => void }> = ({ onHide }
       <div className="py-2" role="tree">
         {outline.map((item, idx) => (
           <TocEntry
-            key={`${item.page}-${idx}`}
+            key={`${item.href ?? item.page}-${idx}`}
             item={item}
             currentPage={currentPage}
+            currentChapterHref={currentChapterHref}
+            currentChapterTitle={currentChapterTitle}
             documentType={activeDocumentType}
             onNavigate={handleNavigate}
             resolvingNodeId={resolvingNodeId}

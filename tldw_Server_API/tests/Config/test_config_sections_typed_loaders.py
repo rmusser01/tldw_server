@@ -9,6 +9,7 @@ import tldw_Server_API.app.core.config_sections as config_sections_mod
 from tldw_Server_API.app.core.config_sections import load_config_sections
 from tldw_Server_API.app.core.config_sections.audio import load_audio_config
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config
+from tldw_Server_API.app.core.config_sections.chat import load_chat_queued_execution
 from tldw_Server_API.app.core.config_sections.chunking import load_chunking_config
 from tldw_Server_API.app.core.config_sections.database import load_database_config
 from tldw_Server_API.app.core.config_sections.embeddings import load_embeddings_config
@@ -22,6 +23,26 @@ from tldw_Server_API.app.core.config_sections.slides import load_slides_config
 from tldw_Server_API.app.core.config_sections.stt import load_stt_config
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.mark.parametrize(
+    ("file_value", "environment", "expected"),
+    [
+        (None, {}, False),
+        ("yes", {}, True),
+        ("no", {"CHAT_QUEUED_EXECUTION": "enabled"}, True),
+        ("yes", {"CHAT_QUEUED_EXECUTION": ""}, False),
+        ("yes", {"CHAT_QUEUED_EXECUTION": "off"}, False),
+    ],
+)
+def test_chat_queue_setting_preserves_environment_precedence(
+    file_value: str | None, environment: dict[str, str], expected: bool
+) -> None:
+    parser = ConfigParser()
+    if file_value is not None:
+        parser["Chat-Module"] = {"queued_execution": file_value}
+
+    assert load_chat_queued_execution(parser, env=environment) is expected
 
 
 def _build_parser_with_required_sections() -> ConfigParser:
@@ -94,8 +115,8 @@ def test_load_config_sections_exposes_new_typed_sections(monkeypatch: pytest.Mon
     parser.set("AuthNZ", "auth_mode", "multi_user")
     parser.set("AuthNZ", "single_user_fixed_id", "7")
     parser.set("RAG", "vector_store_type", "faiss")
-    parser.set("RAG", "rag_default_llm_provider", "anthropic")
-    parser.set("RAG", "rag_default_llm_model", "claude-3-5-sonnet")
+    parser.set("RAG", "default_llm_provider", "anthropic")
+    parser.set("RAG", "default_llm_model", "claude-3-5-sonnet")
     parser.set("TTS-Settings", "default_tts_provider", "kokoro")
     parser.set("TTS-Settings", "default_tts_voice", "alloy")
     parser.set("TTS-Settings", "local_tts_device", "cuda")
@@ -149,7 +170,7 @@ def test_load_config_sections_exposes_new_typed_sections(monkeypatch: pytest.Mon
     sections = load_config_sections(parser)
 
     assert sections.auth.mode == "multi_user"
-    assert sections.auth.single_user_fixed_id == 7
+    assert sections.auth.single_user_fixed_id == 1  # D1(g): config.txt no longer sets it
     assert sections.rag.vector_store_type == "faiss"
     assert sections.rag.default_llm_provider == "anthropic"
     assert sections.audio.default_tts_provider == "kokoro"
@@ -433,6 +454,25 @@ def test_embeddings_section_loader_prefers_env_and_parses_bool() -> None:
     assert cfg.enable_contextual_chunking is True
 
 
+def test_embeddings_section_loader_reads_the_sync_bridge_settings() -> None:
+    """The bridge settings take ``EMBEDDINGS_SYNC_BRIDGE_*`` env keys over ``[Embeddings]``, then defaults."""
+    parser = ConfigParser()
+    parser.add_section("Embeddings")
+    parser.set("Embeddings", "sync_bridge_timeout_seconds", "120")
+    parser.set("Embeddings", "sync_bridge_workers", "2")
+    parser.set("Embeddings", "sync_bridge_max_inflight", "not-a-number")
+
+    cfg = load_embeddings_config(parser, env={"EMBEDDINGS_SYNC_BRIDGE_WORKERS": "6", "EMBEDDING_SYNC_BRIDGE_WORKERS": "9"})
+    defaults = load_embeddings_config(ConfigParser(), env={})
+
+    assert (cfg.sync_bridge_timeout_seconds, cfg.sync_bridge_workers, cfg.sync_bridge_max_inflight) == (120, 6, 8)
+    assert (defaults.sync_bridge_timeout_seconds, defaults.sync_bridge_workers, defaults.sync_bridge_max_inflight) == (
+        300,
+        4,
+        8,
+    )
+
+
 def test_embeddings_section_loader_uses_canonical_api_url_env() -> None:
     parser = ConfigParser()
     parser.add_section("Embeddings")
@@ -536,7 +576,7 @@ def test_auth_audio_rag_and_provider_loaders_honor_env_and_fallbacks() -> None:
     parser.set("TTS-Settings", "default_tts_provider", "config-tts")
     parser.set("TTS-Settings", "local_tts_device", "cpu")
     parser.set("RAG", "vector_store_type", "chromadb")
-    parser.set("RAG", "rag_default_llm_provider", "config-provider")
+    parser.set("RAG", "default_llm_provider", "config-provider")
     parser.set("API", "default_api", "config-api")
     parser.set("API", "default_provider", "config-provider")
 
@@ -728,3 +768,52 @@ def test_slides_standalone_section_loader_rejects_malformed_security_values(
 
     assert caught.value.__cause__ is None
     assert caught.value.__context__ is None or caught.value.__suppress_context__ is True
+
+
+@pytest.mark.parametrize(("env", "cfg", "expected"), [
+    ({"CHAT_REQUEST_MAX_SIZE": "200"}, None, 200), ({"CHAT_REQUEST_MAX_SIZE": "0"}, None, 1),
+    ({"CHAT_REQUEST_MAX_SIZE": "-5"}, None, 1), ({"CHAT_REQUEST_MAX_SIZE": "abc"}, "300", 300),
+    ({"CHAT_REQUEST_MAX_SIZE": ""}, "300", 300), ({}, "300", 300), ({}, "x", 1_000_000), ({}, "0", 1), ({}, None, 1_000_000),
+])
+def test_max_request_size_chars_keeps_its_precedence(env, cfg, expected) -> None:
+    from tldw_Server_API.app.core.config_sections.chat import max_request_size_chars
+
+    parser = ConfigParser()
+    if cfg is not None:
+        parser.add_section("Chat-Module")
+        parser.set("Chat-Module", "max_request_size_chars", cfg)
+    assert max_request_size_chars(parser, env=env) == expected
+
+
+def test_chat_database_and_watchlists_env_section_helpers() -> None:
+    from tldw_Server_API.app.core.config_sections.chat import chat_max_tool_calls_cap_env
+    from tldw_Server_API.app.core.config_sections.database import content_db_backend_env
+    from tldw_Server_API.app.core.config_sections.watchlists import (
+        get_watchlists_forum_default_top_n,
+        get_watchlists_forums_enabled,
+        get_watchlists_starter_lists_file,
+    )
+
+    assert chat_max_tool_calls_cap_env(env={}) is None
+    assert chat_max_tool_calls_cap_env(env={"CHAT_MAX_TOOL_CALLS_CAP": ""}) == ""
+    assert chat_max_tool_calls_cap_env(env={"CHAT_MAX_TOOL_CALLS_CAP": "2000"}) == "2000"
+
+    assert content_db_backend_env(env={}) is None
+    assert content_db_backend_env(env={"TLDW_CONTENT_DB_BACKEND": "postgresql"}) == "postgresql"
+
+    assert get_watchlists_starter_lists_file(env={}) is None
+    assert get_watchlists_starter_lists_file(env={"WATCHLISTS_STARTER_LISTS_FILE": "  "}) is None
+    assert (
+        get_watchlists_starter_lists_file(env={"WATCHLISTS_STARTER_LISTS_FILE": " /tmp/starter.yaml "})
+        == "/tmp/starter.yaml"
+    )
+
+    assert get_watchlists_forums_enabled(env={}) is False
+    assert get_watchlists_forums_enabled(env={"WATCHLIST_FORUMS_ENABLED": "true"}) is True
+    assert get_watchlists_forums_enabled(env={"WATCHLIST_FORUMS_ENABLED": "0"}) is False
+
+    assert get_watchlists_forum_default_top_n(env={}) == 20
+    assert get_watchlists_forum_default_top_n(env={"WATCHLIST_FORUM_DEFAULT_TOP_N": "0"}) == 20
+    assert get_watchlists_forum_default_top_n(env={"WATCHLIST_FORUM_DEFAULT_TOP_N": "abc"}) == 20
+    assert get_watchlists_forum_default_top_n(env={"WATCHLIST_FORUM_DEFAULT_TOP_N": "50"}) == 50
+    assert get_watchlists_forum_default_top_n(env={"WATCHLIST_FORUM_DEFAULT_TOP_N": "999"}) == 200

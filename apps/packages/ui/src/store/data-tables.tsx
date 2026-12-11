@@ -4,6 +4,7 @@
  */
 
 import { createWithEqualityFn } from "zustand/traditional"
+import { dataTableSourceKey } from "@/types/data-tables"
 import type {
   CreateTableStep,
   DataTable,
@@ -97,7 +98,7 @@ interface WizardActions {
   setWizardStep: (step: CreateTableStep) => void
   // Source selection
   addSource: (source: DataTableSource) => void
-  removeSource: (id: string) => void
+  removeSource: (source: Pick<DataTableSource, "type" | "id">) => void
   clearSources: () => void
   setSourceSearchQuery: (query: string) => void
   setActiveSourceType: (type: DataTableSourceType) => void
@@ -282,16 +283,20 @@ export const useDataTablesStore = createWithEqualityFn<DataTablesState>()((set) 
   addSource: (source) =>
     set((state) => {
       // Prevent duplicates
-      if (state.selectedSources.some((s) => s.id === source.id)) {
+      const key = dataTableSourceKey(source)
+      if (state.selectedSources.some((item) => dataTableSourceKey(item) === key)) {
         return state
       }
       return { selectedSources: [...state.selectedSources, source] }
     }),
 
-  removeSource: (id) =>
-    set((state) => ({
-      selectedSources: state.selectedSources.filter((s) => s.id !== id)
-    })),
+  removeSource: (source) =>
+    set((state) => {
+      const key = dataTableSourceKey(source)
+      return {
+        selectedSources: state.selectedSources.filter((item) => dataTableSourceKey(item) !== key)
+      }
+    }),
 
   clearSources: () => set({ selectedSources: [] }),
 

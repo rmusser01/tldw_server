@@ -9,6 +9,7 @@ import {
   BookText,
   Bot,
   BrainCircuitIcon,
+  CalendarDays,
   CombineIcon,
   CpuIcon,
   Gauge,
@@ -30,6 +31,7 @@ import {
   Table2,
   Library,
   ListTodo,
+  MonitorSmartphone,
   PenLine,
   ShieldCheck,
   SquareTerminal,
@@ -114,6 +116,10 @@ const OptionProviderKeysSettings = createSettingsRoute(
   () => import("~/components/Option/Settings/ProviderKeysSettings"),
   "ProviderKeysSettings"
 )
+const OptionActiveSessionsSettings = createSettingsRoute(
+  () => import("~/components/Option/Settings/ActiveSessionsSettings"),
+  "ActiveSessionsSettings"
+)
 const OptionMedia = lazy(() => import("./option-media"))
 const OptionMediaCollection = lazy(() => import("./option-media-collection"))
 const OptionMediaMulti = lazy(() => import("./option-media-multi"))
@@ -153,11 +159,7 @@ const OptionImageGenerationSettings = createSettingsRoute(
   "ImageGenerationSettings"
 )
 // Note: OptionPromptStudio has been unified with OptionPromptsWorkspace (/prompts)
-// The /prompt-studio route now redirects to /prompts?tab=studio
-const OptionSettingsPromptStudio = createSettingsRoute(
-  () => import("~/components/Option/Settings/prompt-studio"),
-  "PromptStudioSettings"
-)
+// Both /prompt-studio and /settings/prompt-studio now redirect to /prompts?tab=studio
 const OptionAdminServer = lazy(() => import("./option-admin-server"))
 const OptionAdminLlamacpp = lazy(() => import("./option-admin-llamacpp"))
 const OptionAdminMlx = lazy(() => import("./option-admin-mlx"))
@@ -191,6 +193,7 @@ const OptionWatchlists = lazy(() => import("./option-watchlists"))
 const OptionIntegrations = lazy(() => import("./option-integrations"))
 const OptionAdminIntegrations = lazy(() => import("./option-admin-integrations"))
 const OptionScheduledTasks = lazy(() => import("./option-scheduled-tasks"))
+const OptionCalendar = lazy(() => import("./option-calendar"))
 const OptionKanbanPlayground = lazy(() => import("./option-kanban-playground"))
 const OptionDataTables = lazy(() => import("./option-data-tables"))
 const OptionCollections = lazy(() => import("./option-collections"))
@@ -267,6 +270,17 @@ export const ROUTE_DEFINITIONS: RouteDefinition[] = [
       labelToken: "settings:providerKeys.navTitle",
       icon: ServerIcon,
       order: 1.5
+    }
+  },
+  {
+    kind: "options",
+    path: "/settings/sessions",
+    element: <OptionActiveSessionsSettings />,
+    nav: {
+      group: "server",
+      labelToken: "settings:activeSessions.navTitle",
+      icon: MonitorSmartphone,
+      order: 1.6
     }
   },
   {
@@ -400,14 +414,7 @@ export const ROUTE_DEFINITIONS: RouteDefinition[] = [
   {
     kind: "options",
     path: "/settings/prompt-studio",
-    element: <OptionSettingsPromptStudio />,
-    nav: {
-      group: "server",
-      labelToken: "settings:promptStudio.nav",
-      icon: Microscope,
-      order: 10,
-      beta: true
-    }
+    element: <Navigate to="/prompts?tab=studio&settings=1" replace />
   },
   {
     kind: "options",
@@ -655,6 +662,17 @@ export const ROUTE_DEFINITIONS: RouteDefinition[] = [
     kind: "options",
     path: "/scheduled-tasks/results",
     element: <OptionScheduledTasks />
+  },
+  {
+    kind: "options",
+    path: "/calendar",
+    element: <OptionCalendar />,
+    nav: {
+      group: "workspace",
+      labelToken: "option:calendar.nav",
+      icon: CalendarDays,
+      order: 3.5
+    }
   },
   { kind: "options", path: "/kanban", element: <OptionKanbanPlayground /> },
   {

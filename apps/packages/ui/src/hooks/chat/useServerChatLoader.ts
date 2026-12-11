@@ -1,4 +1,5 @@
 import { WORKSPACE_RAG_SOURCES_KEY, restoreWorkspaceRagSources } from "@/utils/workspace-rag-sources"
+import { serverChatActivePath } from "@/utils/newest-leaf-path"
 import { readSavedRoleplayPresentation } from "@/services/tldw/roleplay-resume"
 import { useHistorySelectionContext, type HistorySelectionController } from "./useHistorySelection"
 import { usePlaygroundSessionStore } from "@/store/playground-session"
@@ -737,12 +738,12 @@ export const useServerChatLoader = ({
   }, [])
 
   React.useEffect(() => {
-    if (!enabled) {
+    if (!enabled || !serverChatId) {
       serverChatLoadRef.current.controller?.abort()
-      serverChatLoadRef.current.inFlight = false
+      serverChatLoadRef.current = { chatId: null, controller: null, inFlight: false, loaded: false }
       return
     }
-    if (!serverChatId || assistantMeta?.isLoading) return
+    if (assistantMeta?.isLoading) return
     const deliberateSelection = selectionIntent?.chatId === serverChatId &&
       selectionIntent !== handledSelectionIntent.current
     // A failed history capture is settled for this chat until the user reopens it.
@@ -756,7 +757,7 @@ export const useServerChatLoader = ({
       shouldSkipLoadedServerChatReload({
         activeServerChatId: serverChatId,
         loadedChatId: serverChatLoadRef.current.chatId,
-        loaded: serverChatLoadRef.current.loaded,
+        loaded: serverChatLoadRef.current.loaded && serverChatMetaLoaded,
         currentMessages: messagesRef.current
       })
     ) {
@@ -1169,9 +1170,6 @@ export const useServerChatLoader = ({
             }
           )
 
-          if (list.some(message => message.role === "user" && (message.images?.length ?? 0) > 1)) {
-            throw new Error("This conversation has multiple images in one user message. Chat currently supports one image per turn. Your local work has been kept; open a new conversation to continue.")
-          }
           if (!canCommitCurrentLoad()) return
           const currentSelection = selectionRef.current?.getCurrent()
           if (selectionRef.current && !temporaryChat && !(currentSelection?.owner?.kind === "native" && currentSelection.owner.conversation_id === serverChatId && currentSelection.capture)) {
@@ -1180,8 +1178,9 @@ export const useServerChatLoader = ({
             if (!canCommitCurrentLoad()) return
           }
           const hasSelectedHistory = selectionRef.current?.getCurrent().capture?.status === "captured"
+          // CM-N2: without a selected history, show the newest path, not every alternative reply.
           const mappedMessages = mapServerChatMessagesToPlaygroundMessages({
-            serverMessages: list,
+            serverMessages: serverChatActivePath(list).messages,
             assistantName,
             characterId
           })
@@ -1202,7 +1201,7 @@ export const useServerChatLoader = ({
             : streamingRef.current || processingRef.current
           if (!hasSelectedHistory && !active) {
             const merged = reconcileServerChatMessages(useStoreMessageOption.getState().messages, mappedMessages)
-            setHistory(excludeLocalRagDiagnostics(merged).map(message => ({ role: message.role, content: message.message, image: message.images?.[0], messageType: message.messageType })))
+            setHistory(excludeLocalRagDiagnostics(merged).map(message => ({ role: message.role, content: message.message, image: message.images?.[0], images: message.images, messageType: message.messageType })))
             setMessages(merged)
           }
           const shouldApplyDeferredAssistantPresentation = !hasSelectedHistory && !active
@@ -1276,7 +1275,7 @@ export const useServerChatLoader = ({
                   const id = message.serverMessageId ? mirror.localIds.get(message.serverMessageId) : undefined
                   return id && message.id !== id ? { ...message, id } : message
                 })
-                setHistory(excludeLocalRagDiagnostics(merged).map(message => ({ role: message.role, content: message.message, image: message.images?.[0], messageType: message.messageType })))
+                setHistory(excludeLocalRagDiagnostics(merged).map(message => ({ role: message.role, content: message.message, image: message.images?.[0], images: message.images, messageType: message.messageType })))
                 setMessages(merged)
               }
             } catch {
@@ -1329,7 +1328,8 @@ export const useServerChatLoader = ({
               messagesShown: useStoreMessageOption.getState().messages.length })
           }
         } finally {
-          if (useStoreMessageOption.getState().serverChatId === serverChatId) setIsLoading(false)
+          if (serverChatLoadRef.current.controller === controller &&
+              useStoreMessageOption.getState().serverChatId === serverChatId) setIsLoading(false)
           // Messages are ready independently of optional profile enrichment.
           // Keep this load's authority alive until that guarded work settles.
           await pendingAssistantPresentation?.catch(() => undefined)

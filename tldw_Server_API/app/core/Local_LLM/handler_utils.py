@@ -10,11 +10,14 @@ This module provides common functionality used by LlamaCpp, Llamafile, and other
 
 from __future__ import annotations
 
+import asyncio
 import os
 import socket
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.testing import is_truthy
 
 if TYPE_CHECKING:
@@ -39,6 +42,15 @@ WILDCARD_HOSTS: set[str] = {
     "::",
     "0:0:0:0:0:0:0:0",
 }
+
+
+async def spawn_owned(
+    command: list[str],
+    options: dict[str, Any],
+    adopt: Callable[[asyncio.subprocess.Process], None],
+) -> asyncio.subprocess.Process:
+    """Return the child, or adopt its handle if cancellation overlaps a successful spawn."""
+    return await await_owned_worker(asyncio.create_subprocess_exec(*command, **options), on_cancel_result=adopt)
 
 
 def strip_host_brackets(host: str) -> str:

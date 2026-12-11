@@ -70,26 +70,24 @@ COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)
 # Per-module ad hoc keyword/tag normalization counts; modules not listed must stay at 0.
 KEYWORD_NORMALIZATION_BASELINE: dict[str, int] = {
     "tldw_Server_API/app/api/v1/endpoints/audio/audio_transcriptions.py": 1,
-    "tldw_Server_API/app/api/v1/endpoints/media/listing.py": 2,
+    "tldw_Server_API/app/api/v1/endpoints/media/listing.py": 0,  # bump: list_media_keywords uses bounded SQL autocomplete (search_keywords) instead of a Python filter (TASK-13516)
     "tldw_Server_API/app/api/v1/endpoints/notes.py": 1,  # YAML front-matter key match, not identity
     "tldw_Server_API/app/api/v1/endpoints/paper_search.py": 1,
     "tldw_Server_API/app/api/v1/endpoints/vector_stores_openai.py": 1,
-    "tldw_Server_API/app/api/v1/schemas/chat_dictionary_schemas.py": 1,
     "tldw_Server_API/app/api/v1/schemas/persona.py": 1,
     "tldw_Server_API/app/core/AuthNZ/email_service.py": 2,
-    "tldw_Server_API/app/core/Character_Chat/chat_dictionary.py": 1,
     "tldw_Server_API/app/core/Character_Chat/modules/persona_exemplar_selector.py": 1,
     "tldw_Server_API/app/core/Character_Chat/world_book_manager.py": 2,
-    "tldw_Server_API/app/core/Chat/conversation_enrichment.py": 4,
-    "tldw_Server_API/app/core/DB_Management/ChaChaNotes_DB.py": 2,
+    "tldw_Server_API/app/core/Chat/conversation_enrichment.py": 2,
+    "tldw_Server_API/app/core/DB_Management/ChaChaNotes_DB.py": 1,
     "tldw_Server_API/app/core/DB_Management/chacha/character_store.py": 4,
     "tldw_Server_API/app/core/DB_Management/chacha/conversation_store.py": 1,
+    "tldw_Server_API/app/core/DB_Management/chacha/flashcard_store.py": 1,  # bump: moved from ChaChaNotes_DB (TASK-13950.22 T13)
     "tldw_Server_API/app/core/DB_Management/chacha/note_graph_suggestion_store.py": 5,
     "tldw_Server_API/app/core/DB_Management/chacha/note_semantic_store.py": 1,
     "tldw_Server_API/app/core/DB_Management/chacha/note_store.py": 1,  # "tag:" prefix check in _normalize_graph_tag_filter, not identity
     "tldw_Server_API/app/core/DB_Management/chacha/persona_state_store.py": 2,
     "tldw_Server_API/app/core/DB_Management/media_db/repositories/clone_snapshot_repository.py": 1,
-    "tldw_Server_API/app/core/DB_Management/media_db/repositories/media_repository.py": 1,  # bump: chunk_type in add_media_with_keywords, not identity
     "tldw_Server_API/app/core/Ingestion_Media_Processing/Books/Book_Processing_Lib.py": 1,
     "tldw_Server_API/app/core/Ingestion_Media_Processing/Upload_Sink.py": 1,
     "tldw_Server_API/app/core/LLM_Calls/structured_output.py": 1,
@@ -106,7 +104,7 @@ KEYWORD_NORMALIZATION_BASELINE: dict[str, int] = {
     "tldw_Server_API/app/core/RAG/rag_service/agentic_chunker.py": 1,
     "tldw_Server_API/app/core/RAG/rag_service/agentic_execution.py": 1,
     "tldw_Server_API/app/core/RAG/rag_service/database_retrievers.py": 3,
-    "tldw_Server_API/app/core/RAG/rag_service/unified_pipeline.py": 1,
+    "tldw_Server_API/app/core/RAG/rag_service/pipeline/augment.py": 1,  # bump: moved from unified_pipeline.py (TASK-13950.24 PR I2); the gap-analysis keyword filter lowercases content/filter terms for substring matching, not keyword identity
     "tldw_Server_API/app/core/RAG/rag_service/utils.py": 1,
     "tldw_Server_API/app/core/Research/planner.py": 1,
     "tldw_Server_API/app/core/Sync/v2/notes_organization_coordinator.py": 3,

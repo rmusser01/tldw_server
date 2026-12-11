@@ -41,6 +41,7 @@ from tldw_Server_API.app.core.Character_Chat.world_book_prompt_context import (
     apply_world_book_prompt_context,
     build_recent_world_book_scan_text,
     world_book_prompt_context_from_result,
+    world_book_system_text,
 )
 from tldw_Server_API.app.core.Chat.history_context import render_saved_character_prompt
 from tldw_Server_API.app.core.Chat.history_selection import HistorySelectionError
@@ -145,6 +146,7 @@ def _saved_lore(books: list[dict[str, Any]], history: list[dict[str, Any]]) -> t
         count_tokens=lambda text: (len(text.encode("utf-8")) + 3) // 4,
         include_diagnostics=True,
         strict_matching=True,
+        format_for_request=world_book_system_text,
     )
     context = world_book_prompt_context_from_result(result)
     return apply_world_book_prompt_context(history, context), context
@@ -468,7 +470,7 @@ def prepare_roleplay_resume(
     db: CharactersRAGDB, conversation_id: str, request: dict[str, Any], *, owner_client_id: str
 ) -> dict[str, Any]:
     """Freeze the owner-read rows from the store, then format the dispatch prompt here."""
-    prepared: dict[str, Any] = db.prepare_roleplay_resume_generation(  # type: ignore[attr-defined]
+    prepared: dict[str, Any] = db.conversation_resume_store.prepare_roleplay_resume_generation(  # type: ignore[attr-defined]
         conversation_id, request, owner_client_id=owner_client_id
     )
     if "completed" in prepared:

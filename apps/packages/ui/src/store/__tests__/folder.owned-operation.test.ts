@@ -20,7 +20,14 @@ import { useFolderStore } from "../folder"
 const ok = <T,>(data: T) => ({ ok: true, status: 200, data })
 const deferred = <T,>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(r => { resolve = r }); return { promise, resolve } }
 const folder = { id: 1, name: "Adventure", parent_id: null, deleted: false }
-const keyword = { id: 9, keyword: "Adventure", deleted: false }
+const keyword = {
+  id: 9,
+  keyword: "Adventure",
+  created_at: "2026-01-01T00:00:00Z",
+  last_modified: "2026-01-01T00:00:00Z",
+  version: 1,
+  deleted: false
+}
 const operation = (user = 7) => ({ requestScope: { config: { serverUrl: "https://folders.test", authMode: "multi-user" as const }, userId: user }, isCurrent: vi.fn(() => true) })
 const seedReads = () => {
   vi.mocked(api.fetchFolders).mockResolvedValue(ok([folder]) as never)
@@ -39,6 +46,21 @@ describe("history folder operations retain captured ownership", () => {
     vi.mocked(api.linkKeywordToConversation).mockResolvedValue(ok(undefined) as never)
     vi.mocked(api.unlinkKeywordFromFolder).mockResolvedValue(ok(undefined) as never)
     vi.mocked(api.deleteKeyword).mockResolvedValue(ok(undefined) as never)
+  })
+  it("removes a chat from a folder with the captured account, and not after the view retires (CS-09)", async () => {
+    vi.mocked(api.fetchConversationKeywordLinks).mockResolvedValue(ok([{ conversation_id: "chat-1", keyword_id: 9 }]) as never)
+    vi.mocked(api.unlinkKeywordFromConversation).mockResolvedValue(ok(undefined) as never)
+    const op = operation(); await refreshOwned(op)
+    expect(await useFolderStore.getState().removeConversationFromFolder("chat-1", 1, op)).toBe(true)
+    expect(api.unlinkKeywordFromConversation).toHaveBeenCalledWith("chat-1", 9, expect.objectContaining({ requestScope: op.requestScope }))
+    expect(useFolderStore.getState().conversationKeywordLinks).toEqual([])
+    expect(db.conversationKeywordLinks.where).not.toHaveBeenCalled()
+
+    vi.mocked(api.unlinkKeywordFromConversation).mockClear()
+    useFolderStore.setState({ conversationKeywordLinks: [{ conversation_id: "chat-1", keyword_id: 9 }] })
+    op.isCurrent.mockReturnValue(false)
+    expect(await useFolderStore.getState().removeConversationFromFolder("chat-1", 1, op)).toBe(false)
+    expect(api.unlinkKeywordFromConversation).not.toHaveBeenCalled()
   })
   it("reads with the captured account, without turning unqualified cache into authority", async () => {
     const op = operation(); await refreshOwned(op)

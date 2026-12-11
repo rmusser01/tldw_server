@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Mapping
 
+from .precedence import resolve
 from .types import ConfigParserLike
 
 _TRUE_VALUES = {"1", "true", "yes", "y", "on"}
@@ -34,13 +35,9 @@ def _get_raw(
     option: str,
     default: str,
 ) -> str:
-    env_value = env_map.get(env_key)
-    if env_value is not None and str(env_value).strip() != "":
-        return str(env_value)
-
-    raw = config_parser.get("Jobs", option, fallback=default)
-    text = str(raw).strip()
-    return text or default
+    resolved = resolve((env_key,), (("Jobs", option),), config_parser=config_parser, env=env_map, default=default)
+    text = str(resolved.value)
+    return text if resolved.source == "env" else (text.strip() or default)
 
 
 def _parse_bool(raw: object, default: bool) -> bool:
@@ -79,6 +76,11 @@ def _parse_csv(raw: object) -> list[str]:
     if not text:
         return []
     return [item.strip() for item in text.split(",") if item.strip()]
+
+
+def data_tables_jobs_queue() -> str:
+    """Resolve the queue shared by Data Tables admission and the worker."""
+    return (resolve(("DATA_TABLES_JOBS_QUEUE",)).value or "default").strip()
 
 
 def load_jobs_config(

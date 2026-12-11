@@ -4,6 +4,7 @@
  */
 
 import { bgRequest, bgUpload } from "@/services/background-proxy"
+import type { ClientPathRuntimeWithQuery } from "@/services/tldw/openapi-guard"
 import { getTldwTTSModel, getTldwTTSVoice } from "@/services/tts"
 import type {
   ClaimCluster,
@@ -22,13 +23,20 @@ import type {
   SourcesCheckNowResponse,
   SourcesBulkCreateResponse,
   SourcesImportResponse,
+  StarterListApplyRequest,
+  StarterListApplyResponse,
+  StarterListsResponse,
   WatchlistClusterSubscription,
+  WatchlistDeleteResponse,
+  WatchlistDomain,
   WatchlistFilter,
+  WatchlistFiltersPayload,
   WatchlistGroup,
   WatchlistGroupCreate,
   WatchlistsOnboardingTelemetryPayload,
   WatchlistsOnboardingTelemetryResponse,
   WatchlistsOnboardingTelemetrySummaryResponse,
+  WatchlistsOverviewApiSummary,
   WatchlistsIaExperimentTelemetryPayload,
   WatchlistsIaExperimentTelemetryResponse,
   WatchlistsIaExperimentTelemetrySummaryResponse,
@@ -73,8 +81,17 @@ import type {
   WatchlistTemplate,
   WatchlistTemplateCreate,
   WatchlistTemplateVersionSummary,
-  WatchlistUpdate
+  WatchlistUpdate,
+  WebSubStatus,
+  WebSubUnsubscribeResponse
 } from "@/types/watchlists"
+
+export type {
+  WatchlistDeleteResponse,
+  WatchlistsOverviewApiSummary,
+  WebSubStatus,
+  WebSubUnsubscribeResponse
+}
 
 // Helper to build query string (supports array params)
 const buildQuery = (params?: Record<string, unknown> | object | null): string => {
@@ -99,25 +116,41 @@ const buildQuery = (params?: Record<string, unknown> | object | null): string =>
 // ─────────────────────────────────────────────────────────────────────────────
 
 export interface FetchWatchlistsParams {
-  status?: "active" | "paused" | "archived"
+  status?: string
   include_deleted?: boolean
+  include_summary?: boolean
   page?: number
   size?: number
 }
 
 export const fetchWatchlists = async (
-  params?: FetchWatchlistsParams
+  params?: FetchWatchlistsParams,
+  signal?: AbortSignal
 ): Promise<PaginatedResponse<WatchlistContainer>> => {
   const qs = buildQuery(params || {})
   return bgRequest<PaginatedResponse<WatchlistContainer>>({
     path: `/api/v1/watchlists${qs}` as any,
+    ...(signal && { abortSignal: signal }),
     method: "GET"
   })
 }
 
-export const getWatchlist = async (watchlistId: number): Promise<WatchlistContainer> => {
+export const fetchWatchlistsOverviewSummary = async (
+  params?: { watchlist_id?: number },
+  signal?: AbortSignal
+): Promise<WatchlistsOverviewApiSummary> => {
+  const qs = buildQuery(params || {})
+  return bgRequest<WatchlistsOverviewApiSummary>({
+    path: `/api/v1/watchlists/overview${qs}` as ClientPathRuntimeWithQuery,
+    ...(signal && { abortSignal: signal }),
+    method: "GET"
+  })
+}
+
+export const getWatchlist = async (watchlistId: number, signal?: AbortSignal): Promise<WatchlistContainer> => {
   return bgRequest<WatchlistContainer>({
     path: `/api/v1/watchlists/${watchlistId}` as any,
+    ...(signal && { abortSignal: signal }),
     method: "GET"
   })
 }
@@ -149,6 +182,8 @@ export interface FetchSourcesParams {
   q?: string
   tags?: string[]
   groups?: number[]
+  source_type?: string
+  type?: string
   watchlist_id?: number
   page?: number
   size?: number
@@ -162,10 +197,6 @@ export interface ReversibleDeleteResponse {
 
 export interface SourceDeleteResponse extends ReversibleDeleteResponse {
   source_id: number
-}
-
-export interface WatchlistDeleteResponse extends ReversibleDeleteResponse {
-  watchlist_id: number
 }
 
 export const deleteWatchlist = async (
@@ -187,6 +218,43 @@ export const restoreWatchlist = async (
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Curated Starter Lists API
+// ─────────────────────────────────────────────────────────────────────────────
+
+export interface FetchStarterListsParams {
+  domain?: WatchlistDomain
+  q?: string
+  watchlist_id?: number
+}
+
+export const fetchWatchlistStarterLists = async (
+  params?: FetchStarterListsParams,
+  signal?: AbortSignal
+): Promise<StarterListsResponse> => {
+  const qs = buildQuery(params || {})
+  const path: ClientPathRuntimeWithQuery = qs
+    ? `/api/v1/watchlists/starter-lists?${qs.slice(1)}`
+    : "/api/v1/watchlists/starter-lists"
+  return bgRequest<StarterListsResponse>({
+    path,
+    ...(signal && { abortSignal: signal }),
+    method: "GET"
+  })
+}
+
+export const applyWatchlistStarterList = async (
+  packId: string,
+  payload: StarterListApplyRequest
+): Promise<StarterListApplyResponse> => {
+  const path: ClientPathRuntimeWithQuery = `/api/v1/watchlists/starter-lists/${encodeURIComponent(packId)}/apply`
+  return bgRequest<StarterListApplyResponse>({
+    path,
+    method: "POST",
+    body: payload
+  })
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Content Alerts API
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -201,6 +269,7 @@ export interface FetchContentAlertsParams {
   severity?: WatchlistContentAlertSeverity
   rule_id?: number
   source_id?: number
+  item_id?: number
   q?: string
   page?: number
   size?: number
@@ -212,11 +281,13 @@ export interface ContentAlertRuleDeleteResponse {
 
 export const fetchWatchlistContentAlertRules = async (
   watchlistId: number,
-  params?: FetchContentAlertRulesParams
+  params?: FetchContentAlertRulesParams,
+  signal?: AbortSignal
 ): Promise<PaginatedResponse<WatchlistContentAlertRule>> => {
   const qs = buildQuery(params || {})
   return bgRequest<PaginatedResponse<WatchlistContentAlertRule>>({
     path: `/api/v1/watchlists/${watchlistId}/content-alert-rules${qs}` as any,
+    ...(signal && { abortSignal: signal }),
     method: "GET"
   })
 }
@@ -256,11 +327,13 @@ export const deleteWatchlistContentAlertRule = async (
 
 export const fetchWatchlistContentAlerts = async (
   watchlistId: number,
-  params?: FetchContentAlertsParams
+  params?: FetchContentAlertsParams,
+  signal?: AbortSignal
 ): Promise<PaginatedResponse<WatchlistContentAlert>> => {
   const qs = buildQuery(params || {})
   return bgRequest<PaginatedResponse<WatchlistContentAlert>>({
     path: `/api/v1/watchlists/${watchlistId}/alerts${qs}` as any,
+    ...(signal && { abortSignal: signal }),
     method: "GET"
   })
 }
@@ -292,11 +365,18 @@ export const updateWatchlistContentAlert = async (
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const fetchWatchlistSources = async (
-  params?: FetchSourcesParams
+  params?: FetchSourcesParams,
+  signal?: AbortSignal
 ): Promise<PaginatedResponse<WatchlistSource>> => {
-  const qs = buildQuery(params || {})
+  const queryParams: Record<string, unknown> = { ...(params || {}) }
+  if (queryParams.source_type == null && queryParams.type != null) {
+    queryParams.source_type = queryParams.type
+  }
+  delete queryParams.type
+  const qs = buildQuery(queryParams)
   return bgRequest<PaginatedResponse<WatchlistSource>>({
     path: `/api/v1/watchlists/sources${qs}` as any,
+    ...(signal && { abortSignal: signal }),
     method: "GET"
   })
 }
@@ -389,11 +469,13 @@ export const exportOpml = async (params?: {
 
 export const getSourceSeenStats = async (
   sourceId: number,
-  params?: { target_user_id?: number; keys_limit?: number }
+  params?: { target_user_id?: number; keys_limit?: number },
+  signal?: AbortSignal
 ): Promise<SourceSeenStats> => {
   const qs = buildQuery(params || {})
   return bgRequest<SourceSeenStats>({
     path: `/api/v1/watchlists/sources/${sourceId}/seen${qs}` as any,
+    ...(signal && { abortSignal: signal }),
     method: "GET"
   })
 }
@@ -454,11 +536,13 @@ export const testWatchlistSourceDraft = async (
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const fetchWatchlistGroups = async (
-  params?: { q?: string; page?: number; size?: number }
+  params?: { q?: string; page?: number; size?: number },
+  signal?: AbortSignal
 ): Promise<PaginatedResponse<WatchlistGroup>> => {
   const qs = buildQuery(params || {})
   return bgRequest<PaginatedResponse<WatchlistGroup>>({
     path: `/api/v1/watchlists/groups${qs}` as any,
+    ...(signal && { abortSignal: signal }),
     method: "GET"
   })
 }
@@ -496,11 +580,13 @@ export const deleteWatchlistGroup = async (groupId: number): Promise<void> => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const fetchWatchlistTags = async (
-  params?: { q?: string; page?: number; size?: number }
+  params?: { q?: string; page?: number; size?: number },
+  signal?: AbortSignal
 ): Promise<PaginatedResponse<WatchlistTag>> => {
   const qs = buildQuery(params || {})
   return bgRequest<PaginatedResponse<WatchlistTag>>({
     path: `/api/v1/watchlists/tags${qs}` as any,
+    ...(signal && { abortSignal: signal }),
     method: "GET"
   })
 }
@@ -512,6 +598,7 @@ export const fetchWatchlistTags = async (
 export interface FetchJobsParams {
   q?: string
   watchlist_id?: number
+  active?: boolean
   page?: number
   size?: number
 }
@@ -521,18 +608,21 @@ export interface JobDeleteResponse extends ReversibleDeleteResponse {
 }
 
 export const fetchWatchlistJobs = async (
-  params?: FetchJobsParams
+  params?: FetchJobsParams,
+  signal?: AbortSignal
 ): Promise<PaginatedResponse<WatchlistJob>> => {
   const qs = buildQuery(params || {})
   return bgRequest<PaginatedResponse<WatchlistJob>>({
     path: `/api/v1/watchlists/jobs${qs}` as any,
+    ...(signal && { abortSignal: signal }),
     method: "GET"
   })
 }
 
-export const getWatchlistJob = async (jobId: number): Promise<WatchlistJob> => {
+export const getWatchlistJob = async (jobId: number, signal?: AbortSignal): Promise<WatchlistJob> => {
   return bgRequest<WatchlistJob>({
     path: `/api/v1/watchlists/jobs/${jobId}` as any,
+    ...(signal && { abortSignal: signal }),
     method: "GET"
   })
 }
@@ -584,11 +674,13 @@ export const previewWatchlistSchedule = async (
 
 export const previewWatchlistJob = async (
   jobId: number,
-  params?: { limit?: number; per_source?: number }
+  params?: { limit?: number; per_source?: number },
+  signal?: AbortSignal
 ): Promise<JobPreviewResult> => {
   const qs = buildQuery(params || {})
   return bgRequest<JobPreviewResult>({
     path: `/api/v1/watchlists/jobs/${jobId}/preview${qs}` as any,
+    ...(signal && { abortSignal: signal }),
     method: "POST"
   })
 }
@@ -627,23 +719,41 @@ export const testWatchlistAudioSettings = async (
 
 export const updateJobFilters = async (
   jobId: number,
-  filters: WatchlistFilter[]
-): Promise<WatchlistJob> => {
-  return bgRequest<WatchlistJob>({
+  filtersOrPayload: WatchlistFilter[] | WatchlistFiltersPayload,
+  options?: { require_include?: boolean | null }
+): Promise<WatchlistFiltersPayload> => {
+  const body: WatchlistFiltersPayload = Array.isArray(filtersOrPayload)
+    ? {
+        filters: filtersOrPayload,
+        ...(options && "require_include" in options
+          ? { require_include: options.require_include }
+          : {})
+      }
+    : filtersOrPayload
+  return bgRequest<WatchlistFiltersPayload>({
     path: `/api/v1/watchlists/jobs/${jobId}/filters` as any,
     method: "PATCH",
-    body: { filters }
+    body
   })
 }
 
 export const addJobFilters = async (
   jobId: number,
-  filters: WatchlistFilter[]
-): Promise<WatchlistJob> => {
-  return bgRequest<WatchlistJob>({
+  filtersOrPayload: WatchlistFilter[] | WatchlistFiltersPayload,
+  options?: { require_include?: boolean | null }
+): Promise<WatchlistFiltersPayload> => {
+  const body: WatchlistFiltersPayload = Array.isArray(filtersOrPayload)
+    ? {
+        filters: filtersOrPayload,
+        ...(options && "require_include" in options
+          ? { require_include: options.require_include }
+          : {})
+      }
+    : filtersOrPayload
+  return bgRequest<WatchlistFiltersPayload>({
     path: `/api/v1/watchlists/jobs/${jobId}/filters:add` as any,
     method: "POST",
-    body: { filters }
+    body
   })
 }
 
@@ -655,6 +765,7 @@ export interface FetchRunsParams {
   /** Admin-only: inspect another user's data (backend-gated). */
   target_user_id?: number
   q?: string
+  status?: string
   watchlist_id?: number
   page?: number
   size?: number
@@ -668,22 +779,26 @@ export interface ExportRunsCsvParams extends FetchRunsParams {
 }
 
 export const fetchWatchlistRuns = async (
-  params?: FetchRunsParams
+  params?: FetchRunsParams,
+  signal?: AbortSignal
 ): Promise<PaginatedResponse<WatchlistRun>> => {
   const qs = buildQuery(params || {})
   return bgRequest<PaginatedResponse<WatchlistRun>>({
     path: `/api/v1/watchlists/runs${qs}` as any,
+    ...(signal && { abortSignal: signal }),
     method: "GET"
   })
 }
 
 export const fetchJobRuns = async (
   jobId: number,
-  params?: { page?: number; size?: number }
+  params?: { page?: number; size?: number },
+  signal?: AbortSignal
 ): Promise<PaginatedResponse<WatchlistRun>> => {
   const qs = buildQuery(params || {})
   return bgRequest<PaginatedResponse<WatchlistRun>>({
     path: `/api/v1/watchlists/jobs/${jobId}/runs${qs}` as any,
+    ...(signal && { abortSignal: signal }),
     method: "GET"
   })
 }
@@ -695,28 +810,33 @@ export const getWatchlistRun = async (runId: number): Promise<WatchlistRun> => {
   })
 }
 
-export const getRunDetails = async (runId: number): Promise<RunDetailResponse> => {
+export const getRunDetails = async (runId: number, signal?: AbortSignal): Promise<RunDetailResponse> => {
   return bgRequest<RunDetailResponse>({
     path: `/api/v1/watchlists/runs/${runId}/details?include_tallies=true` as any,
+    ...(signal && { abortSignal: signal }),
     method: "GET"
   })
 }
 
 export const getWatchlistRunAudio = async (
-  runId: number
+  runId: number,
+  signal?: AbortSignal
 ): Promise<WatchlistRunAudioStatus> => {
   return bgRequest<WatchlistRunAudioStatus>({
     path: `/api/v1/watchlists/runs/${runId}/audio` as any,
+    ...(signal && { abortSignal: signal }),
     method: "GET"
   })
 }
 
 export const getLatestWatchlistBriefing = async (
-  params: { watchlist_id?: number } = {}
+  params: { watchlist_id?: number } = {},
+  signal?: AbortSignal
 ): Promise<WatchlistBriefingProjection | null> => {
   try {
     return await bgRequest<WatchlistBriefingProjection>({
       path: `/api/v1/watchlists/briefings/latest${buildQuery(params)}`,
+      ...(signal && { abortSignal: signal }),
       method: "GET"
     })
   } catch (error) {
@@ -844,13 +964,25 @@ export interface FetchItemsParams extends ScrapedItemAlertFilterParams {
 }
 
 export const fetchScrapedItems = async (
-  params?: FetchItemsParams
+  params?: FetchItemsParams,
+  signal?: AbortSignal
 ): Promise<PaginatedResponse<ScrapedItem>> => {
   const qs = buildQuery(params || {})
   return bgRequest<PaginatedResponse<ScrapedItem>>({
     path: `/api/v1/watchlists/items${qs}` as any,
+    ...(signal && { abortSignal: signal }),
     method: "GET"
   })
+}
+
+/** Ids of updates that report the same story, for up to 200 updates. */
+export const fetchItemStories = async (itemIds: number[], signal?: AbortSignal): Promise<number[][]> => {
+  const response = await bgRequest<{ stories: number[][] }>({
+    path: `/api/v1/watchlists/items/stories${buildQuery({ item_ids: itemIds })}`,
+    ...(signal && { abortSignal: signal }),
+    method: "GET"
+  })
+  return response.stories
 }
 
 export interface FetchItemSmartCountsParams extends ScrapedItemAlertFilterParams {
@@ -868,11 +1000,13 @@ export interface FetchItemSmartCountsParams extends ScrapedItemAlertFilterParams
 }
 
 export const fetchScrapedItemSmartCounts = async (
-  params?: FetchItemSmartCountsParams
+  params?: FetchItemSmartCountsParams,
+  signal?: AbortSignal
 ): Promise<ScrapedItemSmartCounts> => {
   const qs = buildQuery(params || {})
   return bgRequest<ScrapedItemSmartCounts>({
     path: `/api/v1/watchlists/items/smart-counts${qs}` as any,
+    ...(signal && { abortSignal: signal }),
     method: "GET"
   })
 }
@@ -906,10 +1040,12 @@ export const batchUpdateScrapedItems = async (
 }
 
 export const fetchWatchlistItemViews = async (
-  watchlistId: number
+  watchlistId: number,
+  signal?: AbortSignal
 ): Promise<{ items: WatchlistItemSavedView[] }> => {
   return bgRequest<{ items: WatchlistItemSavedView[] }>({
     path: `/api/v1/watchlists/${watchlistId}/item-views` as any,
+    ...(signal && { abortSignal: signal }),
     method: "GET"
   })
 }
@@ -947,9 +1083,10 @@ export const deleteWatchlistItemView = async (
   })
 }
 
-export const fetchWatchlistOutputPresets = async (): Promise<{ items: WatchlistOutputPreset[] }> => {
+export const fetchWatchlistOutputPresets = async (signal?: AbortSignal): Promise<{ items: WatchlistOutputPreset[] }> => {
   return bgRequest<{ items: WatchlistOutputPreset[] }>({
     path: "/api/v1/watchlists/job-output-presets" as any,
+    ...(signal && { abortSignal: signal }),
     method: "GET"
   })
 }
@@ -1010,16 +1147,19 @@ export interface FetchOutputsParams {
   job_id?: number
   run_id?: number
   watchlist_id?: number
+  delivery_status?: string
   page?: number
   size?: number
 }
 
 export const fetchWatchlistOutputs = async (
-  params?: FetchOutputsParams
+  params?: FetchOutputsParams,
+  signal?: AbortSignal
 ): Promise<PaginatedResponse<WatchlistOutput>> => {
   const qs = buildQuery(params || {})
   return bgRequest<PaginatedResponse<WatchlistOutput>>({
     path: `/api/v1/watchlists/outputs${qs}` as any,
+    ...(signal && { abortSignal: signal }),
     method: "GET"
   })
 }
@@ -1041,9 +1181,10 @@ export const createWatchlistOutput = async (
   })
 }
 
-export const downloadWatchlistOutput = async (outputId: number): Promise<string> => {
+export const downloadWatchlistOutput = async (outputId: number, signal?: AbortSignal): Promise<string> => {
   return bgRequest<string>({
     path: `/api/v1/watchlists/outputs/${outputId}/download` as any,
+    ...(signal && { abortSignal: signal }),
     method: "GET"
   })
 }
@@ -1057,10 +1198,12 @@ export const downloadWatchlistOutputBinary = async (outputId: number): Promise<A
 }
 
 export const getWatchlistOutputEvidence = async (
-  outputId: number
+  outputId: number,
+  signal?: AbortSignal
 ): Promise<WatchlistOutputEvidenceResponse> => {
   return bgRequest<WatchlistOutputEvidenceResponse>({
     path: `/api/v1/watchlists/outputs/${outputId}/evidence` as any,
+    ...(signal && { abortSignal: signal }),
     method: "GET"
   })
 }
@@ -1086,11 +1229,13 @@ export interface JobOutputTemplateSummary {
 }
 
 export const fetchJobOutputTemplates = async (
-  params?: { q?: string; limit?: number; offset?: number }
+  params?: { q?: string; limit?: number; offset?: number },
+  signal?: AbortSignal
 ): Promise<{ items: JobOutputTemplateSummary[]; total: number }> => {
   const qs = buildQuery(params || {})
   const data = await bgRequest<{ items?: Array<Record<string, unknown>>; total?: number }>({
     path: `/api/v1/outputs/templates${qs}` as any,
+    ...(signal && { abortSignal: signal }),
     method: "GET"
   })
   const items = Array.isArray(data?.items)
@@ -1109,29 +1254,34 @@ export const fetchJobOutputTemplates = async (
   }
 }
 
-export const fetchWatchlistTemplates = async (): Promise<{ items: WatchlistTemplate[] }> => {
+export const fetchWatchlistTemplates = async (signal?: AbortSignal): Promise<{ items: WatchlistTemplate[] }> => {
   return bgRequest<{ items: WatchlistTemplate[] }>({
     path: "/api/v1/watchlists/templates",
+    ...(signal && { abortSignal: signal }),
     method: "GET"
   })
 }
 
 export const getWatchlistTemplate = async (
   templateName: string,
-  options?: { version?: number }
+  options?: { version?: number },
+  signal?: AbortSignal
 ): Promise<WatchlistTemplate> => {
   const qs = buildQuery(options || {})
   return bgRequest<WatchlistTemplate>({
     path: `/api/v1/watchlists/templates/${encodeURIComponent(templateName)}${qs}` as any,
+    ...(signal && { abortSignal: signal }),
     method: "GET"
   })
 }
 
 export const getWatchlistTemplateVersions = async (
-  templateName: string
+  templateName: string,
+  signal?: AbortSignal
 ): Promise<{ items: WatchlistTemplateVersionSummary[] }> => {
   return bgRequest<{ items: WatchlistTemplateVersionSummary[] }>({
     path: `/api/v1/watchlists/templates/${encodeURIComponent(templateName)}/versions` as any,
+    ...(signal && { abortSignal: signal }),
     method: "GET"
   })
 }
@@ -1157,9 +1307,10 @@ export const deleteWatchlistTemplate = async (templateName: string): Promise<voi
 // Settings API
 // ─────────────────────────────────────────────────────────────────────────────
 
-export const getWatchlistSettings = async (): Promise<WatchlistSettings> => {
+export const getWatchlistSettings = async (signal?: AbortSignal): Promise<WatchlistSettings> => {
   return bgRequest<WatchlistSettings>({
     path: "/api/v1/watchlists/settings",
+    ...(signal && { abortSignal: signal }),
     method: "GET"
   })
 }
@@ -1222,10 +1373,12 @@ export const fetchWatchlistsIaExperimentTelemetrySummary = async (params?: {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const fetchJobClaimClusters = async (
-  jobId: number
+  jobId: number,
+  signal?: AbortSignal
 ): Promise<WatchlistClusterSubscription[]> => {
   const response = await bgRequest<{ clusters: WatchlistClusterSubscription[] }>({
     path: `/api/v1/watchlists/${jobId}/clusters` as any,
+    ...(signal && { abortSignal: signal }),
     method: "GET"
   })
   return response.clusters
@@ -1259,10 +1412,11 @@ export const fetchClaimClusters = async (params?: {
   since?: string
   min_size?: number
   watchlisted?: boolean
-}): Promise<ClaimCluster[]> => {
+}, signal?: AbortSignal): Promise<ClaimCluster[]> => {
   const qs = buildQuery(params || {})
   return bgRequest<ClaimCluster[]>({
     path: `/api/v1/claims/clusters${qs}` as any,
+    ...(signal && { abortSignal: signal }),
     method: "GET"
   })
 }
@@ -1368,5 +1522,98 @@ export const flowCheckWatchlistTemplateSections = async (payload: {
     path: "/api/v1/watchlists/templates/compose/flow-check" as any,
     method: "POST",
     body: payload
+  })
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// WebSub & Reading List Integration API
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const getFeedWebSubStatus = async (
+  feedId: number,
+  signal?: AbortSignal
+): Promise<WebSubStatus | null> => {
+  try {
+    return await bgRequest<WebSubStatus>({
+      path: `/api/v1/collections/feeds/${feedId}/websub` as ClientPathRuntimeWithQuery,
+      ...(signal && { abortSignal: signal }),
+      method: "GET"
+    })
+  } catch (error) {
+    if ((error as { status?: number } | null)?.status === 404) return null
+    throw error
+  }
+}
+
+export const subscribeFeedWebSub = async (
+  feedId: number,
+  options?: { lease_seconds?: number }
+): Promise<WebSubStatus> => {
+  return bgRequest<WebSubStatus>({
+    path: `/api/v1/collections/feeds/${feedId}/websub/subscribe` as ClientPathRuntimeWithQuery,
+    method: "POST",
+    body: options?.lease_seconds != null ? { lease_seconds: options.lease_seconds } : {}
+  })
+}
+
+export const unsubscribeFeedWebSub = async (
+  feedId: number
+): Promise<WebSubUnsubscribeResponse> => {
+  return bgRequest<WebSubUnsubscribeResponse>({
+    path: `/api/v1/collections/feeds/${feedId}/websub` as ClientPathRuntimeWithQuery,
+    method: "DELETE"
+  })
+}
+
+export interface SaveWatchlistItemToReadingListPayload {
+  url: string
+  title?: string | null
+  tags?: string[]
+  notes?: string
+  summary?: string | null
+  content?: string | null
+  favorite?: boolean
+  status?: string
+}
+
+export interface ReadingListSavedItem {
+  id: number | string
+  url?: string | null
+  title?: string | null
+  status?: string | null
+  favorite?: boolean
+  tags?: string[]
+  [key: string]: unknown
+}
+
+export const saveWatchlistItemToReadingList = async (
+  item:
+    | Pick<ScrapedItem, "url" | "title" | "summary" | "content" | "tags">
+    | SaveWatchlistItemToReadingListPayload,
+  options?: { notes?: string; favorite?: boolean; status?: string }
+): Promise<ReadingListSavedItem> => {
+  const url = String(item.url || "").trim()
+  if (!url) {
+    throw new Error("Cannot save item without a URL to Reading List")
+  }
+  const body: Record<string, unknown> = {
+    url,
+    ...(item.title ? { title: item.title } : {}),
+    ...(Array.isArray(item.tags) && item.tags.length > 0 ? { tags: item.tags } : {}),
+    ...(item.summary ? { summary: item.summary } : {}),
+    ...(item.content ? { content: item.content } : {}),
+    ...("notes" in item && item.notes ? { notes: item.notes } : {}),
+    ...(options?.notes ? { notes: options.notes } : {}),
+    ...("favorite" in item && typeof item.favorite === "boolean"
+      ? { favorite: item.favorite }
+      : {}),
+    ...(typeof options?.favorite === "boolean" ? { favorite: options.favorite } : {}),
+    ...("status" in item && item.status ? { status: item.status } : {}),
+    ...(options?.status ? { status: options.status } : {})
+  }
+  return bgRequest<ReadingListSavedItem>({
+    path: "/api/v1/reading/save" as ClientPathRuntimeWithQuery,
+    method: "POST",
+    body
   })
 }

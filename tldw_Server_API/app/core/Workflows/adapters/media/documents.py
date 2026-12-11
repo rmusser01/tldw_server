@@ -15,6 +15,7 @@ import re
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 from loguru import logger
 
@@ -99,7 +100,10 @@ async def run_pdf_extract_adapter(config: dict[str, Any], context: dict[str, Any
     from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string as _tmpl
 
     # Get and template pdf_uri
-    pdf_uri_t = config.get("pdf_uri")
+    if (config.get("extract_images") or config.get("extract_tables") or
+            config.get("page_range") is not None or config.get("output_format", "text") != "text"):
+        return {"error": "unsupported_pdf_option", "status": "Error", "content": "", "text": ""}
+    pdf_uri_t = config.get("file_uri") or config.get("pdf_uri")
     if not pdf_uri_t:
         return {"error": "missing_pdf_uri", "status": "Error", "content": "", "text": ""}
 
@@ -134,7 +138,7 @@ async def run_pdf_extract_adapter(config: dict[str, Any], context: dict[str, Any
     chunk_overlap = int(config.get("chunk_overlap") or 100)
 
     # OCR options
-    enable_ocr = bool(config.get("enable_ocr"))
+    enable_ocr = bool(config.get("ocr_enabled", config.get("enable_ocr")))
     ocr_backend = config.get("ocr_backend")
     ocr_lang = str(config.get("ocr_lang") or "eng")
     ocr_mode = str(config.get("ocr_mode") or "fallback")
@@ -175,7 +179,8 @@ async def run_pdf_extract_adapter(config: dict[str, Any], context: dict[str, Any
     # Resolve file URI to local path
     try:
         if pdf_uri.startswith("file://"):
-            local_path = resolve_workflow_file_uri(pdf_uri, context, config)
+            file_uri = unquote(pdf_uri) if config.get("file_uri") else pdf_uri
+            local_path = resolve_workflow_file_uri(file_uri, context, config)
         else:
             local_path = resolve_workflow_file_path(pdf_uri, context, config)
     except AdapterError:
@@ -299,7 +304,9 @@ async def run_ocr_adapter(config: dict[str, Any], context: dict[str, Any]) -> di
     from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string as _tmpl
 
     # Get and template image_uri
-    image_uri_t = config.get("image_uri")
+    if config.get("preprocess"):
+        return {"error": "unsupported_ocr_preprocessing", "text": ""}
+    image_uri_t = config.get("file_uri") or config.get("image_uri")
     if not image_uri_t:
         return {"error": "missing_image_uri", "text": ""}
 
@@ -310,10 +317,12 @@ async def run_ocr_adapter(config: dict[str, Any], context: dict[str, Any]) -> di
         return {"error": "missing_image_uri", "text": ""}
 
     # Get other config options
-    backend_name = config.get("backend") or None
+    backend_name = config.get("engine") or config.get("backend") or ("tesseract" if config.get("file_uri") else None)
     language = str(config.get("language") or "eng").strip()
     output_format = str(config.get("output_format") or "text").strip().lower()
     if output_format not in ("text", "markdown", "html", "json"):
+        if config.get("file_uri"):
+            return {"error": "unsupported_ocr_format", "text": ""}
         output_format = "text"
     prompt_preset = config.get("prompt_preset")
 
@@ -332,7 +341,8 @@ async def run_ocr_adapter(config: dict[str, Any], context: dict[str, Any]) -> di
     # Resolve file URI to local path
     try:
         if image_uri.startswith("file://"):
-            local_path = resolve_workflow_file_uri(image_uri, context, config)
+            file_uri = unquote(image_uri) if config.get("file_uri") else image_uri
+            local_path = resolve_workflow_file_uri(file_uri, context, config)
         else:
             local_path = resolve_workflow_file_path(image_uri, context, config)
     except AdapterError:
@@ -518,6 +528,7 @@ Example: [{"headers": ["Name", "Value"], "rows": [["A", "1"], ["B", "2"]]}]"""
 
                 messages = [{"role": "user", "content": f"Extract tables from:\n\n{content[:10000]}"}]
                 response = await perform_chat_api_call_async(
+                    llm_surface="workflows.step",
                     messages=messages,
                     system_message=system_prompt,
                     max_tokens=4000,

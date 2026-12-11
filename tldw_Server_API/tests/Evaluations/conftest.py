@@ -456,7 +456,7 @@ def mock_llm_analyze(monkeypatch):
         elif "faithfulness" in combined_text:
             return "4.7"
         elif "similarity" in combined_text:
-            return "0.85"
+            return "4.4"  # RAG requests a 1–5 grade.
         elif "coherence" in combined_text:
             return "4.4"
         elif "quality" in combined_text:
@@ -495,6 +495,30 @@ def local_embeddings_config():
     }
 
 
+@pytest.fixture
+def runtime_embeddings(monkeypatch):
+    """The evaluator's default model configured in ``[Embeddings]``, and the runtime's batch function mocked.
+
+    The RAG evaluator embeds only a configured model (TASK-13950.222, I5). Answer similarity awaits the batch
+    function; the readiness probe reaches the same mock through the shared loop thread, so read it off the loop.
+    """
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.Embeddings import provider_runtime
+    from tldw_Server_API.app.core.Evaluations import rag_evaluator
+
+    model = "text-embedding-3-small"
+    spec = {"provider": "openai", "model_name_or_path": model}
+    monkeypatch.setattr(
+        rag_evaluator,
+        "get_embedding_config",
+        lambda: {"embedding_config": {"default_model_id": f"openai:{model}", "models": {f"openai:{model}": dict(spec)}}},
+    )
+    mock = AsyncMock(return_value=[[1.0, 0.0], [1.0, 0.0]])
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", mock)
+    return mock
+
+
 @pytest.fixture(scope="function")
 def mock_embeddings(monkeypatch):
     """Mock embedding creation for unit tests that don't need real embeddings.
@@ -515,10 +539,13 @@ def mock_embeddings(monkeypatch):
         # Return 384 dimensions for all-MiniLM-L6-v2 compatibility
         return np.random.randn(384).tolist()
 
-    # Patch the create_embedding function
+    async def mock_create_embeddings_batch(texts, *_args, **_kwargs):
+        return [mock_create_embedding(text) for text in texts]
+
+    # The evaluator embeds through the runtime's batch function (its probe reaches it through the bridge).
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embedding",
-        mock_create_embedding
+        "tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_batch_async",
+        mock_create_embeddings_batch,
     )
 
     return mock_create_embedding
@@ -1040,7 +1067,7 @@ def auto_mock_llm_for_unit_tests(request, monkeypatch):
             elif 'relevance' in combined_text:
                 return "4.3"
             elif 'similarity' in combined_text:
-                return "0.88"
+                return "4.52"
             else:
                 return "4.0"
 
@@ -1050,28 +1077,27 @@ def auto_mock_llm_for_unit_tests(request, monkeypatch):
         )
 
 
+@pytest.fixture
+def offline_webhook_validation():
+    """example.com resolves to a public address and answers the reachability probe; nothing leaves the machine."""
+    from unittest.mock import AsyncMock, patch
+
+    from tldw_Server_API.app.core.Evaluations.webhook_security import WebhookSecurityValidator
+
+    with patch("socket.getaddrinfo", return_value=[(None, None, None, None, ("93.184.216.34", 0))]), patch.object(
+        WebhookSecurityValidator,
+        "_test_connectivity",
+        AsyncMock(return_value={"reachable": True, "response_time_ms": 1, "ssl_valid": True, "error": None}),
+    ):
+        yield
+
+
 @pytest.fixture(autouse=True)
 def mock_llm_for_requires_llm(request, monkeypatch):
     """Automatically mock LLM calls for tests marked with requires_llm."""
     if "requires_llm" in [m.name for m in request.node.iter_markers()]:
-        # Mock the run_geval function to return proper structured data
-        def mock_run_geval(*args, **kwargs):
-            return {
-                "metrics": {
-                    "coherence": 4.5,
-                    "consistency": 4.2,
-                    "fluency": 4.8,
-                    "relevance": 4.3
-                },
-                "average_score": 4.45,
-                "assessment": "The summary is well-written and captures the main points.",
-                "explanations": {
-                    "coherence": "Good structure",
-                    "consistency": "Factually accurate",
-                    "fluency": "Well-written",
-                    "relevance": "Covers main points"
-                }
-            }
+        def mock_judge_provider(**kwargs):
+            return {"choices": [{"message": {"content": "2"}}]}
 
         # Mock the RAG evaluator
         async def mock_rag_evaluate(*args, **kwargs):
@@ -1112,8 +1138,8 @@ def mock_llm_for_requires_llm(request, monkeypatch):
 
         # Apply mocks
         monkeypatch.setattr(
-            "tldw_Server_API.app.core.Evaluations.ms_g_eval.run_geval",
-            mock_run_geval
+            "tldw_Server_API.app.core.Evaluations.ms_g_eval.perform_chat_api_call",
+            mock_judge_provider
         )
         monkeypatch.setattr(
             "tldw_Server_API.app.core.Evaluations.rag_evaluator.RAGEvaluator.evaluate",

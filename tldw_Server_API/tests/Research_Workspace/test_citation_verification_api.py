@@ -22,8 +22,8 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import create_media_dat
 def client(tmp_path, monkeypatch):
     workspace_db = CharactersRAGDB(tmp_path / "workspace.db", "verification-test")
     media_db = create_media_database("verification-test", db_path=str(tmp_path / "media.db"))
-    workspace_db.upsert_workspace("workspace", "Owned workspace")
-    workspace_db.add_workspace_source("workspace", {"id": "source", "media_id": 1, "title": "Source", "source_type": "pdf"})
+    workspace_db.workspace_store.upsert_workspace("workspace", "Owned workspace")
+    workspace_db.workspace_store.add_workspace_source("workspace", {"id": "source", "media_id": 1, "title": "Source", "source_type": "pdf"})
     content = "  Exact <br> canonical &amp; text. Repeated. Repeated."
     get_media_repository(media_db).add_media_with_keywords(url="research://citation-test", title="Source",
         media_type="document", content=content, keywords=[], overwrite=False)

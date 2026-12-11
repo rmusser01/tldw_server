@@ -1,11 +1,22 @@
 name: Frontend E2E Tiers
 
+# A lane of required-checks.yml (TASK-15788). The orchestrator decides when it runs: main PRs whose
+# change can affect E2E and dev PRs labelled `run-e2e`. Heavy E2E left required dev-PR CI and runs
+# on dev nightly only, never on push (owner decision, 2026-11-30). It passes `tier: critical`;
+# `verdict` is the critical job's result. The license wait, change detection, refusal steps and
+# queue-tick live in the orchestrator. A manual or nightly dispatch (server-regression-nightly.yml)
+# picks a tier here.
 on:
-  # No `paths:` filter: a required check from a workflow that never triggers
-  # never reports and blocks the PR forever, while a job skipped by its `if:`
-  # counts as passing. The `changes` job below does the path scoping instead.
-  pull_request:
-    branches: [main, dev]
+  workflow_call:
+    inputs:
+      tier:
+        description: Which tier to run; the orchestrator passes critical.
+        type: string
+        default: critical
+    outputs:
+      verdict:
+        description: The critical job's result, which the orchestrator's aggregate requires to be success.
+        value: ${{ jobs.critical.result }}
   workflow_dispatch:
     inputs:
       tier:
@@ -26,150 +37,19 @@ permissions:
 env:
   SKIP_WXT_PREPARE: '1'
 
-concurrency:
-  group: frontend-e2e-tiers-${{ github.event_name }}-${{ github.event.workflow_run.pull_requests[0].number || github.event.pull_request.number || github.ref || github.run_id }}
-  cancel-in-progress: true
-
 jobs:
-  admission:
-    if: >-
-      vars.LICENSE_FIRST_CI_ENABLED == 'true' &&
-      github.event_name == 'workflow_run' &&
-      github.event.workflow_run.conclusion == 'success'
-    uses: ./.github/workflows/license-first-admission.yml
-    with:
-      workflow_file: frontend-e2e-tiers.yml
-    permissions:
-      actions: read
-      contents: read
-      pull-requests: read
-      statuses: read
 
-  # The pull_request path reports to the PR, so it is the one branch protection
-  # sees -- but it used to start every gate immediately, in parallel with the
-  # license audit it is supposed to follow. This makes it wait for the verdict.
-  await_license:
-    if: github.event_name == 'pull_request'
-    uses: ./.github/workflows/license-first-await.yml
-    permissions:
-      contents: read
-      statuses: read
-
-  # Replaces the old pull_request `paths:` filter (apps/packages/ui/src/**,
-  # apps/tldw-frontend/**, apps/extension/**, tldw_Server_API/**, this file).
-  # The browser tiers run when backend_changed || e2e_changed, a superset:
-  #   e2e_changed     covers apps/packages/ui/** (wider than ui/src),
-  #                   apps/tldw-frontend/** and apps/extension/**;
-  #   backend_changed covers tldw_Server_API/** and .github/workflows/**
-  #                   (wider than this file).
-  # It also runs them for .github/actions/**, pyproject.toml, uv.lock,
-  # tools/backlog-py/**, apps/packages/api-types/** and apps/bun.lock; see
-  # Helper_Scripts/ci/path_classifier.py. Docs- and backlog-only PRs skip them.
-  changes:
-    name: Detect Gate Changes
-    needs: [admission, await_license]
-    if: >-
-      always() && !cancelled() &&
-      (
-        (
-          github.event_name == 'workflow_run' &&
-          needs.admission.result == 'success' &&
-          needs.admission.outputs.should_run == 'true'
-        ) ||
-        (
-          github.event_name != 'workflow_run' &&
-          (
-            needs.await_license.result == 'skipped' ||
-            needs.await_license.outputs.license_passed == 'true'
-          )
-        )
-      )
-    runs-on: ubuntu-latest
-    outputs:
-      backend_changed: ${{ steps.detect.outputs.backend_changed || steps.detect_admitted.outputs.backend_changed }}
-      e2e_changed: ${{ steps.detect.outputs.e2e_changed || steps.detect_admitted.outputs.e2e_changed }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          fetch-depth: 0
-          ref: ${{ needs.admission.outputs.head_sha || github.event.workflow_run.pull_requests[0].head.sha || github.sha }}
-          persist-credentials: false
-      - id: detect
-        name: Classify changed files
-        if: github.event_name != 'workflow_run'
-        uses: ./.github/actions/detect-required-gate-changes
-      - id: detect_admitted
-        name: Classify admitted changed files
-        if: github.event_name == 'workflow_run'
-        shell: bash
-        env:
-          BASE_SHA: ${{ needs.admission.outputs.base_sha }}
-          HEAD_SHA: ${{ needs.admission.outputs.head_sha }}
-        run: |
-          set -euo pipefail
-          CHANGED_FILES_PATH="${RUNNER_TEMP}/required-gate-changed-files.txt"
-          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
-            git fetch --no-tags --depth=1 origin "$BASE_SHA"
-          fi
-          if ! git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
-            git fetch --no-tags --depth=1 origin "$HEAD_SHA"
-          fi
-          git cat-file -e "${BASE_SHA}^{commit}"
-          git cat-file -e "${HEAD_SHA}^{commit}"
-          git diff --name-only --no-renames "$BASE_SHA" "$HEAD_SHA" > "$CHANGED_FILES_PATH"
-          mapfile -t CHANGED_FILES < "$CHANGED_FILES_PATH"
-          python -m Helper_Scripts.ci.emit_ci_gate_flags "${CHANGED_FILES[@]}"
-
-  # ── Tier 1 + Journeys (critical path — every PR with relevant changes) ─
-  # A required check on dev. The last clause of each tier's `if:` is the path
-  # scope: an irrelevant PR skips the tier, which GitHub counts as passing. A
-  # manual dispatch has no PR diff and always counts as relevant; so does a
-  # failed or skipped `changes` job, so `critical` then runs and its first two
-  # steps turn it red, as the other required gates do (TASK-13462, TASK-13502):
-  # a license wait that did not pass, or change detection that did not succeed,
-  # fails the check instead of skipping it. Its `if:` sticks to `==`/`||` so the
-  # merge-queue gate tests can evaluate it.
+  # ── Tier 1 + Journeys (critical path) ─────────────────────────────────
+  # The orchestrator's e2e-critical lane: whenever the lane is called, this runs.
   critical:
-    name: E2E Critical (Tier 1 + Journeys)
-    needs: [changes, admission, await_license]
+    # A direct dispatch (manual, or the nightly's all-tiers run on dev) runs outside the orchestrator,
+    # so its check would carry the bare protected name on dev's head, which can be a release PR's
+    # head. Called by the orchestrator, the check is prefixed with the caller's job name anyway.
+    name: ${{ github.event_name == 'workflow_dispatch' && 'E2E Critical (dispatch)' || 'E2E Critical (Tier 1 + Journeys)' }}
     # Match the Ubuntu hosts supported by the locked Playwright toolchain.
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    if: >-
-      always() && !cancelled() &&
-      (
-        (
-          github.event_name == 'workflow_run' &&
-          needs.admission.result == 'success' &&
-          needs.admission.outputs.should_run == 'true'
-        ) ||
-        (
-          github.event_name != 'workflow_run' &&
-          (
-            needs.await_license.result == 'skipped' ||
-            needs.await_license.outputs.license_passed == 'true'
-          )
-        ) ||
-        (
-          github.event_name != 'workflow_run' &&
-          needs.await_license.result != 'skipped' &&
-          needs.await_license.outputs.license_passed != 'true'
-        )
-      ) &&
-      (
-        (github.event_name == 'pull_request' ||
-         github.event_name == 'workflow_run') ||
-        (github.event_name == 'workflow_dispatch' &&
-         (github.event.inputs.tier == 'critical' ||
-          github.event.inputs.tier == 'all-tiers'))
-      ) &&
-      (
-        github.event_name == 'workflow_dispatch' ||
-        needs.changes.result != 'success' ||
-        needs.changes.outputs.backend_changed == 'true' ||
-        needs.changes.outputs.e2e_changed == 'true'
-      )
+    if: inputs.tier == 'critical' || inputs.tier == 'all-tiers'
     services:
       redis:
         image: mirror.gcr.io/library/redis:8-alpine@sha256:9eb6a7ba3d344e1958c7e1589fa3dee90373a934e8159c634562a91d622759a0
@@ -212,29 +92,9 @@ jobs:
       OPENAI_API_KEY: sk-ci-controlled-downstream-key
       OPENAI_API_BASE_URL: http://127.0.0.1:8101/v1
     steps:
-      - name: Require the license audit to have passed
-        if: >-
-          github.event_name != 'workflow_run' &&
-          needs.await_license.result != 'skipped' &&
-          needs.await_license.outputs.license_passed != 'true'
-        run: |
-          echo "::error::License audit did not pass for this PR head, so the gates were not run. Fix the licence policy failure and re-run."
-          exit 1
-
-      # Stays directly after the license refusal: the only later step with a
-      # status function also requires a successful `changes`, so none runs
-      # once either has failed.
-      - name: Require change detection to have succeeded
-        if: needs.changes.result != 'success'
-        env:
-          CHANGES_RESULT: ${{ needs.changes.result }}
-        run: |
-          echo "::error::Change detection (the 'changes' job) ended as '${CHANGES_RESULT}', not 'success', so this gate cannot tell what the head changed and ran nothing. Re-run the workflow."
-          exit 1
-
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          ref: ${{ needs.admission.outputs.head_sha || github.event.workflow_run.pull_requests[0].head.sha || github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       - name: Install FFmpeg and PortAudio (Linux)
@@ -312,6 +172,9 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: '1.3.2'
+          # The action saves the Bun binary in a post step on every event; a PR-scoped save is
+          # readable by no other PR, so pull requests skip its cache (TASK-15788, review M8).
+          no-cache: ${{ github.event_name == 'pull_request' }}
 
       - name: Install frontend dependencies
         working-directory: apps
@@ -336,7 +199,7 @@ jobs:
         run: bun run e2e:critical --reporter=list,json --retries=0 --trace=retain-on-failure
 
       - name: Upload test artifacts
-        if: always() && needs.changes.result == 'success'
+        if: always() && !cancelled()
         uses: actions/upload-artifact@v7
         with:
           name: e2e-critical-results
@@ -349,35 +212,9 @@ jobs:
   # ── Tier 2 + 3 (features — on dispatch or full suite) ─────────────────
   features:
     name: E2E Features (Tier 2 + 3)
-    needs: [changes, admission, await_license]
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    if: >-
-      always() && !cancelled() &&
-      (
-        (
-          github.event_name == 'workflow_run' &&
-          needs.admission.result == 'success' &&
-          needs.admission.outputs.should_run == 'true'
-        ) ||
-        (
-          github.event_name != 'workflow_run' &&
-          (
-            needs.await_license.result == 'skipped' ||
-            needs.await_license.outputs.license_passed == 'true'
-          )
-        )
-      ) &&
-      (
-        github.event_name == 'workflow_dispatch' &&
-        contains(fromJSON('["features","all-tiers"]'), github.event.inputs.tier)
-      ) &&
-      (
-        github.event_name == 'workflow_dispatch' ||
-        needs.changes.result != 'success' ||
-        needs.changes.outputs.backend_changed == 'true' ||
-        needs.changes.outputs.e2e_changed == 'true'
-      )
+    if: contains(fromJSON('["features","all-tiers"]'), inputs.tier)
     services:
       redis:
         image: mirror.gcr.io/library/redis:8-alpine@sha256:9eb6a7ba3d344e1958c7e1589fa3dee90373a934e8159c634562a91d622759a0
@@ -401,7 +238,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          ref: ${{ needs.admission.outputs.head_sha || github.event.workflow_run.pull_requests[0].head.sha || github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       - name: Install FFmpeg and PortAudio (Linux)
@@ -447,6 +284,9 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: '1.3.2'
+          # The action saves the Bun binary in a post step on every event; a PR-scoped save is
+          # readable by no other PR, so pull requests skip its cache (TASK-15788, review M8).
+          no-cache: ${{ github.event_name == 'pull_request' }}
 
       - name: Install frontend dependencies
         working-directory: apps
@@ -471,35 +311,9 @@ jobs:
   # ── Tier 4 + 5 (admin/specialized — on dispatch or full suite) ────────
   admin:
     name: E2E Admin (Tier 4 + 5)
-    needs: [changes, admission, await_license]
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    if: >-
-      always() && !cancelled() &&
-      (
-        (
-          github.event_name == 'workflow_run' &&
-          needs.admission.result == 'success' &&
-          needs.admission.outputs.should_run == 'true'
-        ) ||
-        (
-          github.event_name != 'workflow_run' &&
-          (
-            needs.await_license.result == 'skipped' ||
-            needs.await_license.outputs.license_passed == 'true'
-          )
-        )
-      ) &&
-      (
-        github.event_name == 'workflow_dispatch' &&
-        contains(fromJSON('["admin","all-tiers"]'), github.event.inputs.tier)
-      ) &&
-      (
-        github.event_name == 'workflow_dispatch' ||
-        needs.changes.result != 'success' ||
-        needs.changes.outputs.backend_changed == 'true' ||
-        needs.changes.outputs.e2e_changed == 'true'
-      )
+    if: contains(fromJSON('["admin","all-tiers"]'), inputs.tier)
     services:
       redis:
         image: mirror.gcr.io/library/redis:8-alpine@sha256:9eb6a7ba3d344e1958c7e1589fa3dee90373a934e8159c634562a91d622759a0
@@ -523,7 +337,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          ref: ${{ needs.admission.outputs.head_sha || github.event.workflow_run.pull_requests[0].head.sha || github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       - name: Install FFmpeg and PortAudio (Linux)
@@ -569,6 +383,9 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: '1.3.2'
+          # The action saves the Bun binary in a post step on every event; a PR-scoped save is
+          # readable by no other PR, so pull requests skip its cache (TASK-15788, review M8).
+          no-cache: ${{ github.event_name == 'pull_request' }}
 
       - name: Install frontend dependencies
         working-directory: apps
@@ -600,53 +417,28 @@ jobs:
   # default branch only.
   ux-regression:
     name: E2E UX Regression (notes/chat)
-    needs: [admission, await_license]
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    if: >-
-      always() && !cancelled() &&
-      (
-        (
-          github.event_name == 'workflow_run' &&
-          needs.admission.result == 'success' &&
-          needs.admission.outputs.should_run == 'true'
-        ) ||
-        (
-          github.event_name != 'workflow_run' &&
-          (
-            needs.await_license.result == 'skipped' ||
-            needs.await_license.outputs.license_passed == 'true'
-          )
-        )
-      ) &&
-      (
-        (github.event_name == 'pull_request' ||
-         github.event_name == 'workflow_run') ||
-        (github.event_name == 'workflow_dispatch' &&
-         github.event.inputs.tier == 'all-tiers')
-      )
+    if: github.event_name == 'pull_request' || inputs.tier == 'all-tiers'
     env:
       PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION: python
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          ref: ${{ needs.admission.outputs.head_sha || github.event.workflow_run.pull_requests[0].head.sha || github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       # Skip the expensive run unless the change can affect /notes or /chat.
       # pull_request: diff GitHub's test-merge commit against its first parent,
       # which is exactly this PR's change set even when the branch is behind
-      # dev. Admitted workflow_run: the audited base/head pair. Manual
-      # dispatch has nothing to diff and always runs. If the diff cannot be
-      # computed, run rather than skip.
+      # dev. A dispatch has nothing to diff and always runs. If the diff
+      # cannot be computed, run rather than skip.
       - name: Detect notes/chat UX changes
         id: scope
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
           MERGE_SHA: ${{ github.event_name == 'pull_request' && github.sha || '' }}
-          ADMITTED_BASE_SHA: ${{ needs.admission.outputs.base_sha }}
-          ADMITTED_HEAD_SHA: ${{ needs.admission.outputs.head_sha }}
         run: |
           set -euo pipefail
           run=true
@@ -654,10 +446,6 @@ jobs:
             from_ref="${MERGE_SHA}^1"
             to_ref="$MERGE_SHA"
             fetch_args=(--depth=2 origin "$MERGE_SHA")
-          elif [[ "$EVENT_NAME" == "workflow_run" ]]; then
-            from_ref="$ADMITTED_BASE_SHA"
-            to_ref="$ADMITTED_HEAD_SHA"
-            fetch_args=(--depth=1 origin "$ADMITTED_BASE_SHA" "$ADMITTED_HEAD_SHA")
           else
             echo "Manual dispatch: running the UX regression suite without a path check."
             echo "run=true" >> "$GITHUB_OUTPUT"
@@ -739,6 +527,9 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: '1.3.2'
+          # The action saves the Bun binary in a post step on every event; a PR-scoped save is
+          # readable by no other PR, so pull requests skip its cache (TASK-15788, review M8).
+          no-cache: ${{ github.event_name == 'pull_request' }}
 
       - name: Install frontend dependencies
         if: steps.scope.outputs.run == 'true'
@@ -772,26 +563,3 @@ jobs:
           name: e2e-ux-regression-results
           path: apps/tldw-frontend/test-results/
           retention-days: 7
-
-  # Wakes the merge queue after a failed E2E Critical, as in the other required
-  # gate workflows (TASK-13462, ADR-063). Inert while MERGE_QUEUE is unset.
-  queue-tick:
-    name: Merge queue tick
-    needs: [critical]
-    if: >-
-      always() && !cancelled() &&
-      needs.critical.result == 'failure' &&
-      (vars.MERGE_QUEUE == 'dry' || vars.MERGE_QUEUE == 'on') &&
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: write
-    steps:
-      - name: Wake the merge queue
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
-        run: gh api -X POST "repos/${REPOSITORY}/actions/workflows/security-required.yml/dispatches" -f ref=dev -f "inputs[queue_kick]=true" -f "inputs[wait_run]=${RUN_ID}"

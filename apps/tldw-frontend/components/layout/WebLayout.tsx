@@ -25,12 +25,15 @@ import { useQuickChatStore } from '@/store/quick-chat';
 import { useStoreMessageOption } from '@/store/option';
 import { useLayoutUiStore } from '@/store/layout-ui';
 import { useRouteTransitionStore } from '@/store/route-transition';
+import { useModelSettingsOverlayState } from '@/hooks/useModelSettingsOverlayState';
 import { QuickChatHelperButton } from '@/components/Common/QuickChatHelper';
 import { NotesDockHost } from '@/components/Common/NotesDock';
 import { BuddyShellHost, BuddyShellRenderContextProvider } from '@/components/Common/PersonaBuddy';
-import { CurrentChatModelSettings } from '@/components/Common/Settings/CurrentChatModelSettings';
+import { openModelSettings as openPlaygroundModelSettings } from '@/components/Option/Playground/playground-cockpit-actions';
+import { usePromptPaletteCommands } from '@/components/Option/Prompt/usePromptPaletteCommands';
 import { Sidebar } from '@/components/Option/Sidebar';
 import { Header } from '@/components/Layouts/Header';
+import { isMainChatRoute } from '@/components/Layouts/header-action-policy';
 import { QuickIngestModalHost } from '@/components/Layouts/QuickIngestButton';
 import { useMigration } from '@/hooks/useMigration';
 import { useStorageMigrations } from '@/hooks/useStorageMigrations';
@@ -60,8 +63,10 @@ import {
   NotificationLifecycleProvider,
   useNotificationLifecycle,
 } from '@web/components/notifications/NotificationLifecycleProvider';
+import { NewSignInBanner } from '@web/components/notifications/NewSignInBanner';
 import { NotificationToastBridge } from '@web/components/notifications/NotificationToastBridge';
 import { CommandPaletteHost } from '@/components/Common/CommandPaletteHost';
+import { useCommandPaletteContentProviders } from '@/components/Common/command-palette-content-providers';
 import { openModelSelector } from '@/utils/model-selector-events';
 import {
   useConnectionActions,
@@ -85,6 +90,12 @@ const TutorialPrompt = lazy(() =>
   }))
 );
 const PAGE_OWNED_TUTORIAL_ROUTES = ['/research-workspace'];
+
+const CurrentChatModelSettings = lazy(() =>
+  import('@/components/Common/Settings/CurrentChatModelSettings').then((m) => ({
+    default: m.CurrentChatModelSettings,
+  }))
+);
 import { useConfirmDanger } from '@/components/Common/confirm-danger';
 import { DemoModeProvider, useDemoMode } from '@/context/demo-mode';
 
@@ -125,7 +136,12 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
   const setChatSidebarCollapsed = useLayoutUiStore((state) => state.setChatSidebarCollapsed);
   const { t } = useTranslation(['option', 'common', 'settings']);
   const navigate = useNavigate();
-  const [openModelSettings, setOpenModelSettings] = useState(false);
+  const modelSettingsDialog = useModelSettingsOverlayState();
+  const {
+    open: openModelSettings,
+    setOpen: setOpenModelSettings,
+    retire: retireModelSettings,
+  } = modelSettingsDialog;
   const { isLoading: migrationLoading } = useMigration();
   const { demoEnabled } = useDemoMode();
   const [showChatSidebar] = useChatSidebar();
@@ -149,6 +165,9 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
     location.search,
     location.hash,
   ]);
+  React.useEffect(() => {
+    retireModelSettings();
+  }, [sidebarRouteKey, hideHeader, retireModelSettings]);
   const pendingSidebarOpenRef = React.useRef<string | null>(null);
   const {
     phase,
@@ -234,11 +253,10 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
   ]);
 
   React.useEffect(() => {
-    setChatSidebarCollapsed(true);
     void setSetting(HEADER_SHORTCUTS_EXPANDED_SETTING, false).catch(() => {
       // ignore storage write failures
     });
-  }, [location.pathname, setChatSidebarCollapsed]);
+  }, [location.pathname]);
 
   const corroborateBackendUnavailable = React.useCallback(
     (detail: BackendUnreachableDetail) => {
@@ -413,14 +431,29 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
     }
   };
 
+  // ⌘K finds saved chats and notes (XP-06).
+  const commandPaletteContentProviders = useCommandPaletteContentProviders();
+  const promptPaletteCommands = usePromptPaletteCommands();
   const commandPaletteProps = {
+    contentProviders: commandPaletteContentProviders,
     onNewChat: clearChat,
     onToggleRag: () => setChatMode(chatMode === 'rag' ? 'normal' : 'rag'),
     onToggleWebSearch: () => setWebSearch(!webSearch),
     onIngestPage: handleIngestPage,
     // The composer's model picker when /chat is open, else chat settings (AX-01).
-    onSwitchModel: hideHeader ? undefined : () => openModelSelector() || setOpenModelSettings(true),
+    onSwitchModel: hideHeader
+      ? undefined
+      : () => {
+          if (openModelSelector()) {
+            return;
+          }
+          if (isChatScreen && openPlaygroundModelSettings()) {
+            return;
+          }
+          setOpenModelSettings(true);
+        },
     onToggleSidebar: shellSidebarEnabled ? toggleSidebar : undefined,
+    additionalCommands: promptPaletteCommands,
   };
 
   // Quick Chat Helper toggle
@@ -472,7 +505,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
         <div className="text-center space-y-2">
           <div className="text-base font-medium text-text ">Migrating your chat history…</div>
           <div className="text-xs text-text-muted ">
-            This runs once after an update and will reload the extension when finished.
+            This runs once after an update and will reload the page when finished.
           </div>
         </div>
       </div>
@@ -494,7 +527,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
       <div
         className={classNames(
           'relative flex w-full min-w-0',
-          isViewportConstrainedRoute ? 'h-screen min-h-0' : 'min-h-screen'
+          isViewportConstrainedRoute ? 'h-dvh min-h-0' : 'min-h-screen'
         )}
         style={chatScreenBackgroundStyle}
       >
@@ -538,7 +571,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
                 ? 'contents'
                 : isViewportConstrainedRoute
                   ? 'relative flex min-h-0 min-w-0 flex-1 flex-col'
-                  : 'relative flex w-full min-w-0 max-w-full flex-col min-h-[135vh]',
+                  : 'relative flex w-full min-w-0 max-w-full flex-col min-h-screen',
               !hideHeader && isViewportConstrainedRoute
                 ? stickyChatLayoutActive
                   ? 'overflow-hidden'
@@ -555,7 +588,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
                 )}
               >
                 <Header
-                  onToggleSidebar={shellSidebarEnabled ? toggleSidebar : undefined}
+                  onToggleSidebar={shellSidebarEnabled && !shouldRenderChatSidebar ? toggleSidebar : undefined}
                   sidebarCollapsed={headerSidebarCollapsed}
                   notificationCount={notificationCount}
                   notificationState={notificationState}
@@ -591,7 +624,12 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
           {/* Mobile Drawer for ChatSidebar when the persistent sidebar is enabled */}
           {shellSidebarEnabled && showChatSidebar && isMobileViewport && (
             <Drawer
-              title={t('common:chatSidebar.title', 'Chats')}
+              title={
+                // Named after what ChatSidebar shows on this route (XP-11).
+                isMainChatRoute(location.pathname)
+                  ? t('common:chatSidebar.title', 'Chats')
+                  : t('common:chatSidebar.menuTitle', 'Menu')
+              }
               styles={{ header: { display: 'none' }, body: { padding: 0, overflow: 'hidden' } }}
               placement="left"
               closeIcon={null}
@@ -691,13 +729,16 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
             </Drawer>
           )}
 
-          {!hideHeader && (
-            <CurrentChatModelSettings
-              open={openModelSettings}
-              setOpen={setOpenModelSettings}
-              useDrawer
-              isOCREnabled={useOCR}
-            />
+          {!hideHeader && modelSettingsDialog.present && (
+            <Suspense fallback={null}>
+              <CurrentChatModelSettings
+                open={openModelSettings}
+                setOpen={setOpenModelSettings}
+                afterClose={modelSettingsDialog.afterClose}
+                useDrawer
+                isOCREnabled={useOCR}
+              />
+            </Suspense>
           )}
 
           {/* Quick Chat Helper floating button (legacy layout only) */}
@@ -872,11 +913,18 @@ function RootLayoutShell({
   }, [location.pathname, overrides?.sourcePath]);
 
   const notificationsEnabled = !effectiveHideHeader;
+  const shellContextValue = React.useMemo<LayoutShellContextValue>(
+    () => ({ inShell: true, setOverrides }),
+    [setOverrides]
+  );
+  const isHistorySelectionRoute = ['/chat', '/model-playground'].includes(
+    location.pathname
+  );
 
   const content = (
     <DemoModeProvider>
       <NotificationRuntimeOwner enabled={notificationsEnabled}>
-        <LayoutShellContext.Provider value={{ inShell: true, setOverrides }}>
+        <LayoutShellContext.Provider value={shellContextValue}>
           <OptionLayoutInner
             {...props}
             hideHeader={effectiveHideHeader}
@@ -886,8 +934,9 @@ function RootLayoutShell({
       </NotificationRuntimeOwner>
     </DemoModeProvider>
   );
-  return ["/chat", "/model-playground"].includes(location.pathname) ? (
+  return (
     <HistorySelectionProvider
+      active={isHistorySelectionRoute}
       storageKey="tldw-h1-playground-reference"
       onCapture={(capture) => {
         const display = formatSelectedHistory(capture);
@@ -896,7 +945,7 @@ function RootLayoutShell({
     >
       {content}
     </HistorySelectionProvider>
-  ) : content;
+  );
 }
 
 function NotificationRuntimeOwner({
@@ -910,6 +959,7 @@ function NotificationRuntimeOwner({
   return (
     <NotificationLifecycleProvider enabled={enabled && !demoEnabled}>
       <NotificationToastBridge />
+      <NewSignInBanner />
       {children}
     </NotificationLifecycleProvider>
   );

@@ -174,28 +174,28 @@ class TestEvaluationIntegration:
             assert len(versions) >= 4  # Should have at least 4 migrations
 
     @pytest.mark.asyncio
-    async def test_embedding_fallback(self):
+    async def test_embedding_fallback(self, runtime_embeddings):
         """Test that evaluation falls back to LLM when embeddings unavailable."""
         # Create evaluator without embeddings
-        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embedding') as mock_create:
-            mock_create.side_effect = RuntimeError("No API key")
+        runtime_embeddings.side_effect = RuntimeError("No API key")
 
-            evaluator = RAGEvaluator()
-            assert evaluator.embedding_available is False
+        evaluator = RAGEvaluator()
+        # The readiness probe blocks on the shared embeddings loop thread: read it off the event loop.
+        assert await asyncio.to_thread(lambda: evaluator.embedding_available) is False
 
-            # Mock LLM response
-            with patch(
-                "tldw_Server_API.app.core.Evaluations.rag_evaluator._run_bounded_rag_analyze",
-                new_callable=AsyncMock,
-            ) as mock_analyze:
-                mock_analyze.return_value = "4"
+        # Mock LLM response
+        with patch(
+            "tldw_Server_API.app.core.Evaluations.rag_evaluator._run_bounded_rag_analyze",
+            new_callable=AsyncMock,
+        ) as mock_analyze:
+            mock_analyze.return_value = "4"
 
-                _, result = await evaluator._evaluate_answer_similarity(
-                    "response", "ground_truth"
-                )
+            _, result = await evaluator._evaluate_answer_similarity(
+                "response", "ground_truth"
+            )
 
-                assert result["method"] == "llm"
-                assert result["score"] == 0.75  # (4-1)/4; was 0.8 under the old raw/5.0
+            assert result["method"] == "llm"
+            assert result["score"] == 0.75  # (4-1)/4; was 0.8 under the old raw/5.0
 
     @pytest.mark.asyncio
     async def test_concurrent_evaluations(self, evaluation_manager):

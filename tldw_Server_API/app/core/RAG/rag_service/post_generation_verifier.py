@@ -38,8 +38,10 @@ from tldw_Server_API.app.core.Claims_Extraction.output_parser import (
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import (
     SummaryProviderError,
 )
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
 from tldw_Server_API.app.core.testing import is_truthy
+from tldw_Server_API.app.core.Utils.claims_owner_identity import is_routable_claims_owner_id_text
 
 if TYPE_CHECKING:
     from .claims import ClaimsEngine as ClaimsEngineType
@@ -255,6 +257,7 @@ class PostGenerationVerifier:
             temp: float | None = None,
             **kwargs: Any,
         ) -> Any:
+            kwargs["llm_surface"] = "rag.auxiliary"
             if credential_handle is None:
                 return sgl.analyze(
                     api_name,
@@ -482,6 +485,13 @@ class PostGenerationVerifier:
                     )
                     claims_payload = (run or {}).get("claims")
                     summary_payload = (run or {}).get("summary")
+        except LLMPolicyRefusal:
+            # Moderation refused the verification call: the answer is unverified, not unsupported.
+            logger.warning("Post-check claims verification refused by moderation policy")
+            outcome.verification_available = False
+            outcome.failure_code = "llm_policy_refused"
+            outcome.reason = "verification_unavailable"
+            return outcome
         except (ByokResolutionError, SummaryProviderError) as exc:
             logger.warning("Post-check claims provider unavailable")
             outcome.verification_available = False
@@ -519,12 +529,7 @@ class PostGenerationVerifier:
         outcome.claims = claims_payload
         outcome.summary = summary_payload
 
-        # Record metrics for unsupported and total claims
-        try:
-            from tldw_Server_API.app.core.Claims_Extraction.monitoring import record_postcheck_metrics
-            record_postcheck_metrics(total, unsupported)
-        except Exception:  # noqa: BLE001 - metrics best-effort
-            logger.debug("Post-generation verifier metrics recording failed")
+        await _record_postcheck_telemetry(user_id, total, unsupported)
 
         # Decide if we should attempt a repair
         if ratio <= self._threshold or self._max_retries <= 0:
@@ -609,6 +614,7 @@ class PostGenerationVerifier:
                                         "invalid_provider_credentials",
                                         "missing_provider_credentials",
                                         "provider_configuration_invalid",
+                                        "provider_request_invalid",
                                         "credential_store_unavailable",
                                         "credential_scope_revoked",
                                         "provider_unavailable",
@@ -680,6 +686,8 @@ class PostGenerationVerifier:
                     new_answer = maybe.get("answer") if isinstance(maybe, dict) else str(maybe)
                 else:
                     new_answer = None
+            except LLMPolicyRefusal:
+                raise  # the regenerated answer is moderated like the first: a refusal is not "regen_failed"
             except Exception as e:  # noqa: BLE001 - regeneration best-effort
                 logger.debug(f"Adaptive regeneration failed: {_safe_exception_label(e)}")
                 new_answer = None
@@ -722,6 +730,12 @@ class PostGenerationVerifier:
                     sum2 = (run2 or {}).get("summary") or {}
                 else:
                     sum2 = {}
+            except LLMPolicyRefusal:
+                logger.warning("Adaptive recheck refused by moderation policy")
+                outcome.verification_available = False
+                outcome.failure_code = "llm_policy_refused"
+                outcome.reason = "verification_unavailable"
+                break
             except (ByokResolutionError, SummaryProviderError) as exc:
                 logger.warning("Adaptive recheck provider unavailable")
                 outcome.verification_available = False
@@ -768,6 +782,24 @@ class PostGenerationVerifier:
             observe_histogram("rag_postcheck_duration_seconds", time.time() - start_ts, labels={"outcome": "unfixed"})
 
         return outcome
+
+
+async def _record_postcheck_telemetry(user_id: str | None, total: int, unsupported: int) -> None:
+    """Record post-check metrics and persist per-workspace verification counts."""
+    try:
+        from tldw_Server_API.app.core.Claims_Extraction.monitoring import record_postcheck_metrics
+
+        record_postcheck_metrics(total, unsupported)
+    except Exception:  # noqa: BLE001 - metrics best-effort
+        logger.debug("Post-generation verifier metrics recording failed")
+
+    if total > 0 and is_routable_claims_owner_id_text(user_id):
+        try:
+            from tldw_Server_API.app.core.Claims_Extraction.monitoring import record_workspace_postcheck
+
+            await asyncio.to_thread(record_workspace_postcheck, user_id, int(time.time()), total, unsupported)
+        except Exception:  # noqa: BLE001 - monitoring failures must not invalidate the verification
+            logger.warning("Could not persist workspace verification counts")
 
 
 async def _maybe_await(value):  # pragma: no cover - trivial helper

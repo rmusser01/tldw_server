@@ -14,6 +14,24 @@ How to apply changes
 - Edit `tldw_Server_API/Config_Files/config.txt` and restart the server.
 - Some modules cache settings at import; prefer restart after edits.
 
+## Migrating provider credentials
+
+Run either command from the repository root. Use `--config-dir PATH` to select another directory containing `config.txt` and `.env`.
+
+```sh
+python tldw_Server_API/Config_Files/migrate_config.py --dry-run
+python tldw_Server_API/Config_Files/migrate_config.py
+python tldw_Server_API/Config_Files/migrate_api_keys.py --remove-from-config
+```
+
+Both commands fill empty dotenv assignments and preserve existing values that already match. The general command asks before overwriting a conflicting value. The focused command leaves conflicts in place unless you pass `--force`. Local credentials use `[Local-API]`, with `[API]` supported for older configurations. An explicitly configured process environment takes precedence at runtime.
+
+A copy leaves credentials in the original INI and any backups. On POSIX, the scripts publish new files and backups with mode `0600`. Each backup name is unique. The general command writes backups under `backups/` unless you pass `--no-backup`. The focused command places its backups alongside the source. Keep these files private when restoring or moving them.
+
+Explicit cleanup reopens the published dotenv file and redacts only source entries that remain equivalent without relying on the migration process's environment. A failed source update can leave both copies intact. Correct the reported problem and repeat cleanup. If the destination changes while a confirmation is pending, rerun the command to review the new settings. A dry run writes no files.
+
+The INI reader preserves percent signs, quoted characters and inline hashes in credentials. Values that the runtime cannot represent literally, including a NUL or a dotenv variable expansion, are reported by setting name before publication.
+
 ---
 
 ## Diagnostics
@@ -300,7 +318,9 @@ The hostname must resolve from the `tldw_server` process or container. The scope
 - `nemo_model_variant` (str), `nemo_device` (str), `nemo_cache_dir` (path)
 - `nemo_chunk_duration|nemo_overlap_duration` (sec)
 - `parakeet_onnx_model_id` (str): Hugging Face repository id used by Parakeet ONNX loader (default: `istupakov/parakeet-tdt-0.6b-v3-onnx`).
-- `parakeet_onnx_revision` (str|empty): optional pinned revision/commit for deterministic ONNX downloads.
+- `parakeet_onnx_revision` (str|empty): optional pinned revision/commit for deterministic ONNX downloads. Graphs, external data and tokenizer files are fetched together from that revision. A complete cached Hub snapshot works offline.
+  - A local standalone export needs exactly one top-level ONNX graph with a waveform or feature input and a primary output of token IDs or vocabulary logits. Install its matching `tokenizer.json`, `vocab.json` or `vocab.txt` beside it. A full Hugging Face tokenizer uses its exported decoder. When several vocabulary files are present, their token IDs must agree.
+  - A Parakeet TDT bundle uses onnx-asr and needs the matching encoder, joint decoder, preprocessor graph, `config.json` and `vocab.txt`. For an incomplete local installation, restore the whole export from the same revision before retrying. An older custom cache can also be selected explicitly by directory.
 - `streaming_fallback_to_whisper` (bool): opt-in fallback when streaming model init fails (default: `false`, fail-fast).
 - `mlx_model_id` (str): default `mlx-community/parakeet-tdt-0.6b-v3`
 - `mlx_cache_dir` (path): optional local cache override for model artifacts
@@ -698,7 +718,7 @@ Notes
   - `enable` (csv): Route keys to force-enable (useful when `stable_only=true`).
   - `experimental_routes` (csv): Extend the curated experimental set with more route keys.
 
-Environment overrides
+Environment overrides (honoured only in a test runtime, pytest or `TEST_MODE`; in production `[API-Routes]` is authoritative)
 - `ROUTES_STABLE_ONLY=true|false`
 - `ROUTES_DISABLE="sandbox,connectors"`
 - `ROUTES_ENABLE="workflows"`

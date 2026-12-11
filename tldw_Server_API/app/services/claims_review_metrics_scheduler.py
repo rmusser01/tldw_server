@@ -16,6 +16,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.Claims_Extraction import claims_jobs
 from tldw_Server_API.app.core.Claims_Extraction.claims_job_contracts import (
     CLAIMS_JOBS_DEFAULT_QUEUE,
@@ -26,12 +27,14 @@ from tldw_Server_API.app.core.Claims_Extraction.claims_service import (
     aggregate_claims_review_extractor_metrics_daily,
 )
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.config_sections.auth import load_auth_config
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.DB_Manager import content_db_settings
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.Jobs.operations.contracts import NoTransitionReason, OperationOutcome
+from tldw_Server_API.app.core.Utils.claims_owner_identity import existing_sqlite_claim_owner_ids
 from tldw_Server_API.app.core.Utils.coercion import parse_bool
 
 
@@ -129,7 +132,7 @@ def resolve_scheduler_config(source: Mapping[str, Any] | None = None) -> ReviewM
         "jobs" if metrics_jobs and global_jobs else "local",
         interval,
         lookback,
-        str(_setting("AUTH_MODE", "single_user", source)).lower() == "single_user",
+        str(source.get("AUTH_MODE") or load_auth_config().mode).lower() == "single_user",
         MappingProxyType(snapshot),
     )
 
@@ -151,17 +154,10 @@ def _enumerate_sqlite_user_ids(*, single_user_mode: bool | None = None) -> list[
     except Exception as exc:  # noqa: BLE001 - sanitize resolver failures at the discovery boundary.
         logger.bind(error_type=type(exc).__name__).debug("claims_review_metrics: failed to resolve user db base dir")
         return []
-    ids = set()
-    try:
-        for entry in base.iterdir():
-            if is_routable_claims_owner_id_text(entry.name) and entry.is_dir():
-                if (entry / DatabasePaths.MEDIA_DB_NAME).is_file():
-                    ids.add(int(entry.name))
-    except FileNotFoundError:
-        pass
+    ids = existing_sqlite_claim_owner_ids(base, DatabasePaths.MEDIA_DB_NAME)
     if single_user_mode is None:
         single_user_mode = (
-            str(os.getenv("AUTH_MODE", settings.get("AUTH_MODE", "single_user"))).lower() == "single_user"
+            str(settings.get("AUTH_MODE") or load_auth_config().mode).lower() == "single_user"
         )
     if not ids and single_user_mode:
         try:
@@ -315,11 +311,17 @@ async def run_review_metrics_callback(
         "deduplicated": 0,
         "failed": 0,
     }
+    blocked_ids = await asyncio.to_thread(blocked_owners.blocked_owner_ids)
     try:
         async for owner in _iter_owner_ids(config, start, end, stop):
             if stop.is_set():
                 break
             summary["discovered"] += 1
+            if blocked_owners.is_blocked(blocked_ids, owner):
+                logger.debug(
+                    "Claims review metrics skipped owner_user_id={}: {}", owner, blocked_owners.OWNER_BLOCKED_REASON
+                )
+                continue
             if config.mode == "local":
                 try:
                     await asyncio.to_thread(_aggregate_owner, owner, start, end)

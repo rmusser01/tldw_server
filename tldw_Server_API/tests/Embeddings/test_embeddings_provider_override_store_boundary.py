@@ -14,6 +14,8 @@ from starlette.requests import Request
 from tldw_Server_API.app.api.v1.endpoints import (
     embeddings_v5_production_enhanced as embeddings_endpoint,
 )
+import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
+import tldw_Server_API.app.api.v1.utils.embeddings_requests as emb_requests
 from tldw_Server_API.app.api.v1.schemas.embeddings_models import CreateEmbeddingRequest
 from tldw_Server_API.app.core.AuthNZ import byok_runtime
 from tldw_Server_API.app.core.AuthNZ import llm_provider_overrides as overrides_module
@@ -23,7 +25,7 @@ from tldw_Server_API.app.core.AuthNZ.byok_runtime import (
 )
 from tldw_Server_API.app.core.AuthNZ.llm_provider_overrides import LLMProviderOverride
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
-from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAuthenticationError
+from tldw_Server_API.app.core.LLM_Calls.providers.base import EmbeddingsUpstreamError
 
 
 @pytest.fixture(autouse=True)
@@ -36,11 +38,9 @@ def healthy_override_cache_between_tests():
         overrides_module.set_llm_provider_overrides_cache_for_tests(original)
 
 
-@pytest.mark.parametrize("orchestrator_enabled", [True, False], ids=("orchestrator", "legacy"))
 @pytest.mark.asyncio
 async def test_public_embeddings_store_outage_is_503_before_static_or_provider_dispatch(
     monkeypatch: pytest.MonkeyPatch,
-    orchestrator_enabled: bool,
 ) -> None:
     static_calls: list[str] = []
     dispatch_calls: list[str] = []
@@ -50,7 +50,7 @@ async def test_public_embeddings_store_outage_is_503_before_static_or_provider_d
         return {"openai_api": {"api_key": "must-not-be-used"}}
 
     async def engine_boundary(**kwargs):
-        await embeddings_endpoint._resolve_embeddings_byok(
+        await emb_execution._resolve_embeddings_byok(
             "openai",
             kwargs["current_user"],
             kwargs["request"],
@@ -58,19 +58,13 @@ async def test_public_embeddings_store_outage_is_503_before_static_or_provider_d
         dispatch_calls.append("provider")
         raise AssertionError("embedding provider must not run while credential storage is unhealthy")
 
-    if orchestrator_enabled:
-        monkeypatch.setenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", "1")
-    else:
-        monkeypatch.delenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", raising=False)
-    monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
     monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "1")
     monkeypatch.setattr(byok_runtime, "is_byok_enabled", lambda: False)
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Provider_Credentials.byok_helpers.load_server_config_snapshot",
         static_snapshot,
     )
-    monkeypatch.setattr(embeddings_endpoint, "_create_embedding_with_orchestrator", engine_boundary)
-    monkeypatch.setattr(embeddings_endpoint, "_create_embedding_legacy", engine_boundary)
+    monkeypatch.setattr(emb_requests, "_create_embedding_with_orchestrator", engine_boundary)
     overrides_module.set_llm_provider_overrides_cache_for_tests(
         {"openai": LLMProviderOverride(provider="openai", api_key="last-good-key")},
         healthy=False,
@@ -113,14 +107,12 @@ async def test_public_embeddings_store_outage_is_503_before_static_or_provider_d
     assert dispatch_calls == []
 
 
-@pytest.mark.parametrize("orchestrator_enabled", [True, False], ids=("orchestrator", "legacy"))
 @pytest.mark.asyncio
 async def test_concurrent_oauth_401_refresh_store_outage_is_503_without_retry(
     monkeypatch: pytest.MonkeyPatch,
-    orchestrator_enabled: bool,
 ) -> None:
     """Concurrent adapter refreshes fail closed without a second provider call."""
-    real_resolve = embeddings_endpoint._resolve_embeddings_byok
+    real_resolve = emb_execution._resolve_embeddings_byok
     initial_credentials = ResolvedByokCredentials(
         provider="openai",
         api_key="oauth-old-key",
@@ -133,7 +125,7 @@ async def test_concurrent_oauth_401_refresh_store_outage_is_503_without_retry(
     resolve_calls: list[bool] = []
     static_calls: list[str] = []
     adapter_calls: list[str | None] = []
-    simultaneous_dispatch = threading.Barrier(2)
+    simultaneous_dispatch = asyncio.Barrier(2)
 
     async def resolve_credentials(
         provider: str,
@@ -165,14 +157,10 @@ async def test_concurrent_oauth_401_refresh_store_outage_is_503_without_retry(
         return {"openai_api": {"api_key": "must-not-be-used"}}
 
     class ExpiredOAuthAdapter:
-        def embed(self, adapter_request):
+        async def aembed(self, adapter_request):
             adapter_calls.append(adapter_request.get("api_key"))
-            simultaneous_dispatch.wait(timeout=5)
-            raise ChatAuthenticationError(
-                provider="openai-embeddings",
-                message="expired OAuth token",
-                status_code=401,
-            )
+            await asyncio.wait_for(simultaneous_dispatch.wait(), timeout=5)
+            raise EmbeddingsUpstreamError(401, "expired OAuth token")
 
     class AdapterRegistry:
         def get_adapter(self, provider: str):
@@ -180,12 +168,12 @@ async def test_concurrent_oauth_401_refresh_store_outage_is_503_without_retry(
             return ExpiredOAuthAdapter()
 
     async def engine_boundary(**kwargs):
-        executor = embeddings_endpoint._EndpointEmbeddingExecutor(
+        executor = emb_execution._EndpointEmbeddingExecutor(
             request=kwargs["request"],
             current_user=kwargs["current_user"],
             user_metadata=None,
         )
-        await executor.create_adapter(
+        await executor.create(
             ["hello"],
             provider="openai",
             model="text-embedding-3-small",
@@ -193,20 +181,15 @@ async def test_concurrent_oauth_401_refresh_store_outage_is_503_without_retry(
         )
         raise AssertionError("an unhealthy credential store must stop adapter execution")
 
-    if orchestrator_enabled:
-        monkeypatch.setenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", "1")
-    else:
-        monkeypatch.delenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", raising=False)
-    monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
+    monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "1")
     monkeypatch.setattr(byok_runtime, "is_byok_enabled", lambda: False)
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Provider_Credentials.byok_helpers.load_server_config_snapshot",
         static_snapshot,
     )
-    monkeypatch.setattr(embeddings_endpoint, "_resolve_embeddings_byok", resolve_credentials)
+    monkeypatch.setattr(emb_execution, "_resolve_embeddings_byok", resolve_credentials)
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: AdapterRegistry())
-    monkeypatch.setattr(embeddings_endpoint, "_create_embedding_with_orchestrator", engine_boundary)
-    monkeypatch.setattr(embeddings_endpoint, "_create_embedding_legacy", engine_boundary)
+    monkeypatch.setattr(emb_requests, "_create_embedding_with_orchestrator", engine_boundary)
     overrides_module.set_llm_provider_overrides_cache_for_tests(
         {"openai": LLMProviderOverride(provider="openai", api_key="last-good-key")},
         healthy=False,
@@ -259,12 +242,10 @@ async def test_concurrent_oauth_401_refresh_store_outage_is_503_without_retry(
     assert static_calls == []
 
 
-@pytest.mark.parametrize("orchestrator_enabled", [True, False], ids=("orchestrator", "legacy"))
 @pytest.mark.asyncio
 @pytest.mark.concurrent
 async def test_late_override_after_structured_absence_cannot_mix_embedding_adapter_credentials(
     monkeypatch: pytest.MonkeyPatch,
-    orchestrator_enabled: bool,
 ) -> None:
     """Embedding adapters receive the static snapshot selected after atomic absence."""
     structured_absent = threading.Event()
@@ -287,7 +268,7 @@ async def test_late_override_after_structured_absence_cannot_mix_embedding_adapt
         return {"openai_api": {"api_key": "configured-static-key"}}
 
     class CapturingAdapter:
-        def embed(self, adapter_request: dict[str, Any]) -> dict[str, Any]:
+        async def aembed(self, adapter_request: dict[str, Any]) -> dict[str, Any]:
             adapter_calls.append(adapter_request)
             return {"data": [{"index": 0, "embedding": [0.1, 0.2]}]}
 
@@ -297,27 +278,22 @@ async def test_late_override_after_structured_absence_cannot_mix_embedding_adapt
             return CapturingAdapter()
 
     async def engine_adapter_boundary(**kwargs: Any):
-        executor = embeddings_endpoint._EndpointEmbeddingExecutor(
+        executor = emb_execution._EndpointEmbeddingExecutor(
             request=kwargs["request"],
             current_user=kwargs["current_user"],
             user_metadata=None,
         )
-        return await executor.create_adapter(
+        return await executor.create(
             ["hello"],
             provider="openai",
             model="text-embedding-3-small",
             dimensions=None,
         )
 
-    if orchestrator_enabled:
-        monkeypatch.setenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", "1")
-    else:
-        monkeypatch.delenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", raising=False)
-    monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
     monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "1")
     monkeypatch.setattr(byok_runtime, "is_byok_enabled", lambda: False)
     monkeypatch.setattr(
-        embeddings_endpoint,
+        emb_execution,
         "capture_provider_override_call_snapshot",
         capture_snapshot,
     )
@@ -327,11 +303,10 @@ async def test_late_override_after_structured_absence_cannot_mix_embedding_adapt
     )
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: AdapterRegistry())
     monkeypatch.setattr(
-        embeddings_endpoint,
+        emb_requests,
         "_create_embedding_with_orchestrator",
         engine_adapter_boundary,
     )
-    monkeypatch.setattr(embeddings_endpoint, "_create_embedding_legacy", engine_adapter_boundary)
     overrides_module.set_llm_provider_overrides_cache_for_tests({})
 
     user = User(
@@ -388,10 +363,9 @@ async def test_late_override_after_structured_absence_cannot_mix_embedding_adapt
     assert len(adapter_calls) == 1
     assert adapter_calls[0]["api_key"] == "configured-static-key"
     assert adapter_calls[0].get("base_url") != "https://late-override.example/v1"
-    assert "late-override.example" not in repr(adapter_calls[0]["app_config"])
+    assert "late-override.example" not in repr(adapter_calls[0]["provider_config"])
 
 
-@pytest.mark.parametrize("orchestrator_enabled", [True, False], ids=("orchestrator", "legacy"))
 @pytest.mark.parametrize(
     (
         "provider",
@@ -400,7 +374,6 @@ async def test_late_override_after_structured_absence_cannot_mix_embedding_adapt
         "rotated_config",
         "expected_key",
         "expected_base_url",
-        "expected_app_config",
     ),
     (
         (
@@ -420,11 +393,6 @@ async def test_late_override_after_structured_absence_cannot_mix_embedding_adapt
             },
             "static-key-a",
             "https://static-a.example/v1",
-            {
-                "openai_api": {
-                    "api_base_url": "https://static-a.example/v1",
-                }
-            },
         ),
         (
             "huggingface",
@@ -437,7 +405,6 @@ async def test_late_override_after_structured_absence_cannot_mix_embedding_adapt
             },
             None,
             None,
-            {},
         ),
     ),
     ids=("a-to-b", "absent-to-b"),
@@ -445,14 +412,12 @@ async def test_late_override_after_structured_absence_cannot_mix_embedding_adapt
 @pytest.mark.asyncio
 async def test_embeddings_static_fallback_freezes_one_config_generation_at_adapter_boundary(
     monkeypatch: pytest.MonkeyPatch,
-    orchestrator_enabled: bool,
     provider: str,
     model: str,
     initial_config: dict[str, Any],
     rotated_config: dict[str, Any],
     expected_key: str | None,
     expected_base_url: str | None,
-    expected_app_config: dict[str, Any],
 ) -> None:
     """Embedding adapters cannot receive endpoint config from a later generation."""
     from tldw_Server_API.app.core.AuthNZ import byok_helpers
@@ -464,7 +429,7 @@ async def test_embeddings_static_fallback_freezes_one_config_generation_at_adapt
         return copy.deepcopy(initial_config)
 
     class CapturingAdapter:
-        def embed(self, adapter_request: dict[str, Any]) -> dict[str, Any]:
+        async def aembed(self, adapter_request: dict[str, Any]) -> dict[str, Any]:
             adapter_calls.append(adapter_request)
             return {"data": [{"index": 0, "embedding": [0.1, 0.2]}]}
 
@@ -474,23 +439,18 @@ async def test_embeddings_static_fallback_freezes_one_config_generation_at_adapt
             return CapturingAdapter()
 
     async def engine_adapter_boundary(**kwargs: Any):
-        executor = embeddings_endpoint._EndpointEmbeddingExecutor(
+        executor = emb_execution._EndpointEmbeddingExecutor(
             request=kwargs["request"],
             current_user=kwargs["current_user"],
             user_metadata=None,
         )
-        return await executor.create_adapter(
+        return await executor.create(
             ["hello"],
             provider=provider,
             model=model,
             dimensions=None,
         )
 
-    if orchestrator_enabled:
-        monkeypatch.setenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", "1")
-    else:
-        monkeypatch.delenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", raising=False)
-    monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
     monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "1")
     for environment_name in (
         "OPENAI_API_BASE_URL",
@@ -510,13 +470,8 @@ async def test_embeddings_static_fallback_freezes_one_config_generation_at_adapt
     monkeypatch.setattr(byok_runtime, "loaded_config_data", initial_config)
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: AdapterRegistry())
     monkeypatch.setattr(
-        embeddings_endpoint,
+        emb_requests,
         "_create_embedding_with_orchestrator",
-        engine_adapter_boundary,
-    )
-    monkeypatch.setattr(
-        embeddings_endpoint,
-        "_create_embedding_legacy",
         engine_adapter_boundary,
     )
     overrides_module.set_llm_provider_overrides_cache_for_tests({})
@@ -551,7 +506,8 @@ async def test_embeddings_static_fallback_freezes_one_config_generation_at_adapt
     assert len(adapter_calls) == 1
     assert adapter_calls[0]["api_key"] == expected_key
     assert adapter_calls[0].get("base_url") == expected_base_url
-    assert adapter_calls[0]["app_config"] == expected_app_config
+    assert adapter_calls[0]["provider_config"].get("api_url") == expected_base_url
+    assert "static-b" not in repr(adapter_calls[0]["provider_config"])
 
 
 @pytest.mark.asyncio
@@ -592,8 +548,8 @@ async def test_embedding_override_merges_one_frozen_static_config_at_adapter_bou
     class GatedSnapshot:
         provider = captured.provider
 
-        def enforce(self, model: str | None) -> None:
-            captured.enforce(model)
+        def enforce(self, model: str | None, **kwargs: Any) -> None:
+            captured.enforce(model, **kwargs)
 
         def ensure_healthy(self) -> None:
             captured.ensure_healthy()
@@ -618,7 +574,7 @@ async def test_embedding_override_merges_one_frozen_static_config_at_adapter_bou
         return snapshot
 
     class CapturingAdapter:
-        def embed(self, adapter_request: dict[str, Any]) -> dict[str, Any]:
+        async def aembed(self, adapter_request: dict[str, Any]) -> dict[str, Any]:
             adapter_calls.append(adapter_request)
             return {"data": [{"index": 0, "embedding": [0.1, 0.2]}]}
 
@@ -627,10 +583,10 @@ async def test_embedding_override_merges_one_frozen_static_config_at_adapter_bou
             assert provider == "openai"
             return CapturingAdapter()
 
-    monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
+    monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "1")
     monkeypatch.setattr(byok_runtime, "is_byok_enabled", lambda: False)
     monkeypatch.setattr(
-        embeddings_endpoint,
+        emb_execution,
         "capture_provider_override_call_snapshot",
         lambda _provider: GatedSnapshot(),
     )
@@ -660,13 +616,13 @@ async def test_embedding_override_merges_one_frozen_static_config_at_adapter_bou
     )
 
     def invoke_adapter() -> object:
-        executor = embeddings_endpoint._EndpointEmbeddingExecutor(
+        executor = emb_execution._EndpointEmbeddingExecutor(
             request=request,
             current_user=user,
             user_metadata=None,
         )
         return asyncio.run(
-            executor.create_adapter(
+            executor.create(
                 ["hello"],
                 provider="openai",
                 model="text-embedding-3-small",
@@ -707,16 +663,11 @@ async def test_embedding_override_merges_one_frozen_static_config_at_adapter_bou
     assert len(adapter_calls) == 1
     assert adapter_calls[0]["api_key"] == "override-a-key"
     assert adapter_calls[0]["base_url"] == "https://override-a.example/v1"
-    assert adapter_calls[0]["app_config"] == {
-        "openai_api": {
-            "api_base_url": "https://override-a.example/v1",
-            "timeout": 17,
-        },
-        "HTTP": {"connect_timeout": 3},
-    }
+    assert adapter_calls[0]["provider_config"]["api_url"] == "https://override-a.example/v1"
+    assert "static-b" not in repr(adapter_calls[0]["provider_config"])
+    assert "override-b" not in repr(adapter_calls[0]["provider_config"])
 
 
-@pytest.mark.parametrize("orchestrator_enabled", [True, False], ids=("orchestrator", "legacy"))
 @pytest.mark.parametrize(
     (
         "provider",
@@ -785,7 +736,6 @@ async def test_embedding_override_merges_one_frozen_static_config_at_adapter_bou
 @pytest.mark.asyncio
 async def test_embeddings_adapter_uses_captured_environment_or_immutable_default(
     monkeypatch: pytest.MonkeyPatch,
-    orchestrator_enabled: bool,
     provider: str,
     model: str,
     key_environment: str | None,
@@ -798,10 +748,10 @@ async def test_embeddings_adapter_uses_captured_environment_or_immutable_default
     from tldw_Server_API.app.core.AuthNZ import byok_helpers
 
     adapter_calls: list[dict[str, Any]] = []
-    original_resolver = embeddings_endpoint._resolve_embeddings_byok
+    original_resolver = emb_execution._resolve_embeddings_byok
 
     class CapturingAdapter:
-        def embed(self, adapter_request: dict[str, Any]) -> dict[str, Any]:
+        async def aembed(self, adapter_request: dict[str, Any]) -> dict[str, Any]:
             adapter_calls.append(adapter_request)
             return {"data": [{"index": 0, "embedding": [0.1, 0.2]}]}
 
@@ -816,23 +766,18 @@ async def test_embeddings_adapter_uses_captured_environment_or_immutable_default
         return credentials
 
     async def engine_adapter_boundary(**kwargs: Any):
-        executor = embeddings_endpoint._EndpointEmbeddingExecutor(
+        executor = emb_execution._EndpointEmbeddingExecutor(
             request=kwargs["request"],
             current_user=kwargs["current_user"],
             user_metadata=None,
         )
-        return await executor.create_adapter(
+        return await executor.create(
             ["hello"],
             provider=provider,
             model=model,
             dimensions=None,
         )
 
-    if orchestrator_enabled:
-        monkeypatch.setenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", "1")
-    else:
-        monkeypatch.delenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", raising=False)
-    monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
     monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "1")
     for environment_name in (
         "OPENAI_API_KEY",
@@ -856,19 +801,14 @@ async def test_embeddings_adapter_uses_captured_environment_or_immutable_default
     monkeypatch.setattr(byok_helpers, "load_and_log_configs", lambda **_kwargs: {})
     monkeypatch.setattr(byok_runtime, "is_byok_enabled", lambda: False)
     monkeypatch.setattr(
-        embeddings_endpoint,
+        emb_execution,
         "_resolve_embeddings_byok",
         resolve_then_rotate_environment,
     )
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: AdapterRegistry())
     monkeypatch.setattr(
-        embeddings_endpoint,
+        emb_requests,
         "_create_embedding_with_orchestrator",
-        engine_adapter_boundary,
-    )
-    monkeypatch.setattr(
-        embeddings_endpoint,
-        "_create_embedding_legacy",
         engine_adapter_boundary,
     )
     overrides_module.set_llm_provider_overrides_cache_for_tests({})
@@ -952,7 +892,7 @@ async def test_late_embedding_override_policy_change_blocks_adapter_dispatch(
         adapter_ready.set()
         await release_adapter.wait()
         resolve_kwargs = {"model": "text-embedding-3-small"} if pass_model else {}
-        await embeddings_endpoint._resolve_embeddings_byok(
+        await emb_execution._resolve_embeddings_byok(
             "openai",
             user,
             request,
@@ -1055,12 +995,12 @@ async def test_sequential_embedding_executors_coalesce_oauth_refresh_generation(
         is_active=True,
         is_admin=False,
     )
-    executor_a = embeddings_endpoint._EndpointEmbeddingExecutor(
+    executor_a = emb_execution._EndpointEmbeddingExecutor(
         request=request,
         current_user=user,
         user_metadata=None,
     )
-    executor_b = embeddings_endpoint._EndpointEmbeddingExecutor(
+    executor_b = emb_execution._EndpointEmbeddingExecutor(
         request=request,
         current_user=user,
         user_metadata=None,
@@ -1105,14 +1045,13 @@ async def test_sequential_embedding_executors_coalesce_oauth_refresh_generation(
     ),
     ids=("different-model", "distinct-wire-model"),
 )
-async def test_embedding_executor_rechecks_policy_for_each_adapter_model(
+async def test_embedding_executor_rechecks_policy_for_each_model(
     monkeypatch: pytest.MonkeyPatch,
     blocked_model: str,
 ) -> None:
     """A provider cache entry for one model cannot authorize another model."""
     allowed_model = "text-embedding-3-small"
     resolve_calls: list[tuple[str, str | None]] = []
-    adapter_calls: list[str] = []
     credentials = ResolvedByokCredentials(
         provider="openai",
         api_key="model-scoped-key",
@@ -1142,27 +1081,12 @@ async def test_embedding_executor_rechecks_policy_for_each_adapter_model(
             )
         return credentials
 
-    class CapturingAdapter:
-        def embed(self, adapter_request: dict[str, Any]) -> dict[str, Any]:
-            adapter_calls.append(adapter_request["model"])
-            return {"data": [{"index": 0, "embedding": [0.1, 0.2]}]}
-
-    class AdapterRegistry:
-        def get_adapter(self, provider: str):
-            assert provider == "openai"
-            return CapturingAdapter()
-
-    monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
     monkeypatch.setattr(
-        embeddings_endpoint,
+        emb_execution,
         "_resolve_embeddings_byok",
         resolve_credentials,
     )
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry",
-        lambda: AdapterRegistry(),
-    )
-    executor = embeddings_endpoint._EndpointEmbeddingExecutor(
+    executor = emb_execution._EndpointEmbeddingExecutor(
         request=Request(
             {
                 "type": "http",
@@ -1182,25 +1106,13 @@ async def test_embedding_executor_rechecks_policy_for_each_adapter_model(
         user_metadata=None,
     )
 
-    allowed = await executor.create_adapter(
-        ["allowed"],
-        provider="openai",
-        model=allowed_model,
-        dimensions=None,
-    )
+    await executor.preflight_provider("openai", allowed_model)
     with pytest.raises(HTTPException) as exc_info:
-        await executor.create_adapter(
-            ["blocked"],
-            provider="openai",
-            model=blocked_model,
-            dimensions=None,
-        )
+        await executor.preflight_provider("openai", blocked_model)
 
-    assert allowed is not None
     assert exc_info.value.status_code == 403
     assert exc_info.value.detail["error_code"] == "model_not_allowed"
     assert resolve_calls == [
         ("openai", allowed_model),
         ("openai", blocked_model),
     ]
-    assert adapter_calls == [allowed_model]

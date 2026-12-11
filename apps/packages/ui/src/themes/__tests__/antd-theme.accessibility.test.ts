@@ -224,6 +224,26 @@ describe("antd theme text on solid fills in other components", () => {
     const icon = toTriple(avatar?.colorTextLightSolid ?? design.colorTextLightSolid, "0 0 0")
     expect(contrastRatio(icon, fill)).toBeGreaterThanOrEqual(4.5)
   })
+  it.each(cases)("keeps Select dropdown selected and active option surfaces readable in $name", ({ preset, mode }) => {
+    const { tokens, config } = build(preset, mode)
+    const select = config.components?.Select as
+      | {
+          optionSelectedBg?: string
+          optionActiveBg?: string
+          optionSelectedColor?: string
+          selectorBg?: string
+          multipleItemBg?: string
+        }
+      | undefined
+    expect(select?.selectorBg).toBe(rgbTripleToHex(tokens.surface2))
+    expect(select?.optionActiveBg).toBe(rgbTripleToHex(tokens.surface2))
+    expect(select?.optionSelectedBg).toBeTruthy()
+    expect(select?.optionSelectedColor).toBe(rgbTripleToHex(tokens.text))
+    expect(select?.multipleItemBg).toBe(rgbTripleToHex(tokens.surface))
+    const selectedBg = toTriple(String(select?.optionSelectedBg), tokens.elevated)
+    const selectedText = toTriple(String(select?.optionSelectedColor), selectedBg)
+    expect(contrastRatio(selectedText, selectedBg)).toBeGreaterThanOrEqual(4.5)
+  })
 })
 
 // AX-08 (#3124): antd drew keyboard focus as a 3px outline in a pale primary
@@ -238,6 +258,7 @@ describe("antd theme focus outlines", () => {
     "Pagination",
     "Radio",
     "Segmented",
+    "Select",
     "Switch",
     "Tabs"
   ] as const
@@ -307,6 +328,15 @@ describe("default palette text tokens", () => {
         .map(([token, value]) => `${token}/${name}=${value.toFixed(2)}`)
     )
     expect(failures).toEqual([])
+  })
+
+  // Decision 9 (#3101): light subtle text (95 104 119) was a near-copy of
+  // muted (91 100 114), so the light theme keeps one secondary text tier.
+  it("merges default light subtle text into muted", () => {
+    const light = getDefaultTheme().palette.light
+    expect(light.textSubtle).toBe(light.textMuted)
+    const values = stylesheetTokens(":root")
+    expect(values.get("--color-text-subtle")).toBe(values.get("--color-text-muted"))
   })
 
   it.each([

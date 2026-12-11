@@ -56,6 +56,14 @@ def write_bundle(root: Path, content: bytes, *, name: str = "authnz.dump", membe
     return archive
 
 
+def _ordinary_pg_probe(command):
+    if "--list" in command:
+        return subprocess.CompletedProcess(command, 0, stdout="1; 1259 1 TABLE public ordinary owner\n", stderr="")
+    if Path(command[0]).name == "psql":
+        return subprocess.CompletedProcess(command, 0, stdout="f\n", stderr="")
+    return None
+
+
 def test_postgres_space_check_never_creates_a_dsn_shaped_local_directory(restore_env):
     archive = write_bundle(restore_env, b"PGDMP test")
     bundles._check_import_disk_space(file_path=str(archive), required_bytes=64, datasets=["authnz"], user_id=None)
@@ -65,22 +73,30 @@ def test_postgres_space_check_never_creates_a_dsn_shaped_local_directory(restore
 def test_postgres_bundle_roundtrip_uses_contained_transactional_pg_restore(restore_env, monkeypatch):
     from tldw_Server_API.app.core.DB_Management import DB_Backups
 
+    content = b"PGDMP synthetic external dump"
     commands = []
+    staged = []
     monkeypatch.setattr(DB_Backups.shutil, "which", lambda tool: f"/fixture/bin/{tool}")
 
-    def tool_boundary(command, *, env, capture_output, text):
+    def tool_boundary(command, *, env, timeout_seconds):
+        if probe := _ordinary_pg_probe(command):
+            return probe
         commands.append(command)
         if command[0].endswith("/pg_dump"):
-            Path(command[command.index("-f") + 1]).write_bytes(b"PGDMP synthetic external dump")
+            Path(command[command.index("-f") + 1]).write_bytes(content)
+        else:
+            address = Path(command[-1])
+            staged.append((address, address.read_bytes()))
         return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(DB_Backups.subprocess, "run", tool_boundary)
+    monkeypatch.setattr(DB_Backups, "_run_postgres_tool", tool_boundary)
     created = bundles.create_bundle(datasets=["authnz"], user_id=None, admin_user_id=7)
     result = bundles.import_bundle(file_path=bundles.get_bundle_path(created.bundle_id), user_id=None, admin_user_id=7)
     restores = [command for command in commands if command[0].endswith("/pg_restore")]
     assert result["datasets_restored"] == ["authnz"]  # nosec B101 - Assert the isolated restore/containment contract.
     assert len(restores) == 1 and "-1" in restores[0]  # nosec B101 - Assert the isolated restore/containment contract.
-    assert Path(restores[0][-1]).is_relative_to(restore_env / "backups")  # nosec B101 - Assert the isolated restore/containment contract.
+    assert staged == [(Path(restores[0][-1]), content)]  # nosec B101 - Admitted bundle bytes must reach the restore command.
+    assert not staged[0][0].exists()  # nosec B101 - Restore uses a private staging copy, which is removed.
     assert restores[0][restores[0].index("-d") + 1] == "c09_disposable_target"  # nosec B101 - Assert the isolated restore/containment contract.
     assert not (restore_env / "postgresql:").exists()  # nosec B101 - Assert the isolated restore/containment contract.
 
@@ -142,11 +158,13 @@ def test_failed_postgres_restore_never_reports_an_imported_dataset(restore_env, 
     monkeypatch.setattr(bundles, "create_backup_snapshot", lambda **kwargs: SimpleNamespace(filename="safety.dump"))
     monkeypatch.setattr(DB_Backups.shutil, "which", lambda tool: f"/fixture/bin/{tool}")
 
-    def fail_restore(command, *, env, capture_output, text):
+    def fail_restore(command, *, env, timeout_seconds):
+        if probe := _ordinary_pg_probe(command):
+            return probe
         commands.append(command)
         return subprocess.CompletedProcess(command, 1, stdout="", stderr="owned restore rejection")
 
-    monkeypatch.setattr(DB_Backups.subprocess, "run", fail_restore)
+    monkeypatch.setattr(DB_Backups, "_run_postgres_tool", fail_restore)
     with pytest.raises(BundleImportError) as failure:
         bundles.import_bundle(file_path=str(archive), user_id=None, admin_user_id=7)
     assert failure.value.error_code == "restore_failed"  # nosec B101 - Assert the isolated restore/containment contract.
@@ -179,12 +197,16 @@ def test_later_dataset_failure_rolls_postgres_back_through_its_snapshot_owner(re
     monkeypatch.setattr(bundles, "create_backup_snapshot", lambda **kwargs: SimpleNamespace(filename="safety.dump"))
     monkeypatch.setattr(DB_Backups.shutil, "which", lambda tool: f"/fixture/bin/{tool}")
     commands = []
+    restored_bytes = []
 
-    def tool_boundary(command, *, env, capture_output, text):
+    def tool_boundary(command, *, env, timeout_seconds):
+        if probe := _ordinary_pg_probe(command):
+            return probe
         commands.append(command)
+        restored_bytes.append(Path(command[-1]).read_bytes())
         return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(DB_Backups.subprocess, "run", tool_boundary)
+    monkeypatch.setattr(DB_Backups, "_run_postgres_tool", tool_boundary)
     original_restore = bundles.restore_backup_file
 
     def fail_media(**kwargs):
@@ -197,5 +219,5 @@ def test_later_dataset_failure_rolls_postgres_back_through_its_snapshot_owner(re
         bundles.import_bundle(file_path=str(archive), user_id=7, admin_user_id=7)
     assert failure.value.error_code == "restore_failed"  # nosec B101 - Assert the isolated restore/containment contract.
     assert len(commands) == 2 and all("-1" in command for command in commands)  # nosec B101 - Assert the isolated restore/containment contract.
-    assert commands[1][-1] == str(safety)  # nosec B101 - Assert the isolated restore/containment contract.
+    assert restored_bytes == [b"PGDMP owned dump", safety.read_bytes()]  # nosec B101 - Rollback stages the prior snapshot's exact bytes.
     assert getattr(failure.value, "rollback_failures", []) == []  # nosec B101 - Assert the isolated restore/containment contract.

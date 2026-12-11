@@ -6,13 +6,13 @@ import io
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 
-from tldw_Server_API.app.api.v1.endpoints.media import document_outline as outline_endpoint
-from tldw_Server_API.app.main import app
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+from tldw_Server_API.app.api.v1.endpoints.media import document_outline as outline_endpoint
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
-
+from tldw_Server_API.app.main import app
 
 # Sample PDF bytes (minimal valid PDF header for testing)
 # This is NOT a real PDF but enough for mocking purposes
@@ -58,7 +58,7 @@ def mock_user():
 def mock_db():
     """Create a mock MediaDatabase."""
     db = MagicMock()
-    db.get_media_by_id = MagicMock()
+    db.get_media_status_by_id = MagicMock()
     db.get_media_file = MagicMock()
     return db
 
@@ -80,24 +80,17 @@ class TestDocumentOutlineEndpoint:
     async def test_valid_pdf_with_outline(self, mock_user, mock_db, mock_storage):
         """Test extracting outline from a valid PDF with TOC."""
         # Setup mock media and file records
-        mock_db.get_media_by_id.return_value = {"id": 1, "type": "pdf", "title": "Test PDF"}
+        mock_db.get_media_status_by_id.return_value = {"id": 1, "type": "pdf", "title": "Test PDF"}
         mock_db.get_media_file.return_value = {
             "storage_path": "user_1/media/1/original.pdf",
             "mime_type": "application/pdf",
         }
 
-        # Mock PyMuPDF extraction
-        mock_outline_entries = [
-            MagicMock(level=1, title="Chapter 1", page=1),
-            MagicMock(level=2, title="Section 1.1", page=3),
-            MagicMock(level=1, title="Chapter 2", page=10),
-        ]
-
         app.dependency_overrides[get_request_user] = lambda: mock_user
         app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
 
         with patch(
-            "tldw_Server_API.app.api.v1.endpoints.media.document_outline.get_storage_backend",
+            "tldw_Server_API.app.core.Storage.get_storage_backend",
             return_value=mock_storage,
         ), patch(
             "tldw_Server_API.app.api.v1.endpoints.media.document_outline._check_pymupdf_available",
@@ -142,7 +135,7 @@ class TestDocumentOutlineEndpoint:
     @pytest.mark.asyncio
     async def test_valid_pdf_without_outline(self, mock_user, mock_db, mock_storage):
         """Test extracting outline from a PDF without TOC."""
-        mock_db.get_media_by_id.return_value = {"id": 1, "type": "pdf", "title": "Test PDF"}
+        mock_db.get_media_status_by_id.return_value = {"id": 1, "type": "pdf", "title": "Test PDF"}
         mock_db.get_media_file.return_value = {
             "storage_path": "user_1/media/1/original.pdf",
             "mime_type": "application/pdf",
@@ -152,7 +145,7 @@ class TestDocumentOutlineEndpoint:
         app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
 
         with patch(
-            "tldw_Server_API.app.api.v1.endpoints.media.document_outline.get_storage_backend",
+            "tldw_Server_API.app.core.Storage.get_storage_backend",
             return_value=mock_storage,
         ), patch(
             "tldw_Server_API.app.api.v1.endpoints.media.document_outline._check_pymupdf_available",
@@ -178,7 +171,7 @@ class TestDocumentOutlineEndpoint:
     @pytest.mark.asyncio
     async def test_media_not_found(self, mock_user, mock_db):
         """Test 404 response when media_id does not exist."""
-        mock_db.get_media_by_id.return_value = None
+        mock_db.get_media_status_by_id.return_value = None
 
         app.dependency_overrides[get_request_user] = lambda: mock_user
         app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
@@ -200,7 +193,7 @@ class TestDocumentOutlineEndpoint:
     @pytest.mark.asyncio
     async def test_non_pdf_media_type(self, mock_user, mock_db):
         """Test empty outline response for non-PDF media types."""
-        mock_db.get_media_by_id.return_value = {"id": 1, "type": "video", "title": "Test Video"}
+        mock_db.get_media_status_by_id.return_value = {"id": 1, "type": "video", "title": "Test Video"}
 
         app.dependency_overrides[get_request_user] = lambda: mock_user
         app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
@@ -225,7 +218,7 @@ class TestDocumentOutlineEndpoint:
     @pytest.mark.asyncio
     async def test_missing_file_in_storage(self, mock_user, mock_db, mock_storage):
         """Test empty outline response when file is missing from storage."""
-        mock_db.get_media_by_id.return_value = {"id": 1, "type": "pdf", "title": "Test PDF"}
+        mock_db.get_media_status_by_id.return_value = {"id": 1, "type": "pdf", "title": "Test PDF"}
         mock_db.get_media_file.return_value = {
             "storage_path": "user_1/media/1/original.pdf",
             "mime_type": "application/pdf",
@@ -236,7 +229,7 @@ class TestDocumentOutlineEndpoint:
         app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
 
         with patch(
-            "tldw_Server_API.app.api.v1.endpoints.media.document_outline.get_storage_backend",
+            "tldw_Server_API.app.core.Storage.get_storage_backend",
             return_value=mock_storage,
         ), patch(
             "tldw_Server_API.app.api.v1.endpoints.media.document_outline._check_pymupdf_available",
@@ -257,7 +250,7 @@ class TestDocumentOutlineEndpoint:
     @pytest.mark.asyncio
     async def test_file_too_large(self, mock_user, mock_db, mock_storage):
         """Test 413 response when file exceeds size limit."""
-        mock_db.get_media_by_id.return_value = {"id": 1, "type": "pdf", "title": "Large PDF"}
+        mock_db.get_media_status_by_id.return_value = {"id": 1, "type": "pdf", "title": "Large PDF"}
         mock_db.get_media_file.return_value = {
             "storage_path": "user_1/media/1/original.pdf",
             "mime_type": "application/pdf",
@@ -269,7 +262,7 @@ class TestDocumentOutlineEndpoint:
         app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
 
         with patch(
-            "tldw_Server_API.app.api.v1.endpoints.media.document_outline.get_storage_backend",
+            "tldw_Server_API.app.core.Storage.get_storage_backend",
             return_value=mock_storage,
         ), patch(
             "tldw_Server_API.app.api.v1.endpoints.media.document_outline._check_pymupdf_available",
@@ -288,7 +281,7 @@ class TestDocumentOutlineEndpoint:
     @pytest.mark.asyncio
     async def test_pymupdf_not_installed(self, mock_user, mock_db):
         """Test 501 response when PyMuPDF is not available."""
-        mock_db.get_media_by_id.return_value = {"id": 1, "type": "pdf", "title": "Test PDF"}
+        mock_db.get_media_status_by_id.return_value = {"id": 1, "type": "pdf", "title": "Test PDF"}
 
         app.dependency_overrides[get_request_user] = lambda: mock_user
         app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
@@ -323,7 +316,7 @@ class TestDocumentOutlineEndpoint:
     @pytest.mark.asyncio
     async def test_database_error_handling(self, mock_user, mock_db):
         """Test 500 response when database error occurs."""
-        mock_db.get_media_by_id.side_effect = Exception("Database connection failed")
+        mock_db.get_media_status_by_id.side_effect = Exception("Database connection failed")
 
         app.dependency_overrides[get_request_user] = lambda: mock_user
         app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
@@ -345,7 +338,7 @@ class TestDocumentOutlineEndpoint:
     @pytest.mark.asyncio
     async def test_non_pdf_mime_type_returns_empty(self, mock_user, mock_db, mock_storage):
         """Test empty outline when file has non-PDF MIME type and extension."""
-        mock_db.get_media_by_id.return_value = {"id": 1, "type": "document", "title": "Word Doc"}
+        mock_db.get_media_status_by_id.return_value = {"id": 1, "type": "document", "title": "Word Doc"}
         mock_db.get_media_file.return_value = {
             "storage_path": "user_1/media/1/original.docx",
             "mime_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -355,7 +348,7 @@ class TestDocumentOutlineEndpoint:
         app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
 
         with patch(
-            "tldw_Server_API.app.api.v1.endpoints.media.document_outline.get_storage_backend",
+            "tldw_Server_API.app.core.Storage.get_storage_backend",
             return_value=mock_storage,
         ), patch(
             "tldw_Server_API.app.api.v1.endpoints.media.document_outline._check_pymupdf_available",
@@ -421,6 +414,7 @@ class TestExtractPdfOutline:
             entries, total_pages = _extract_pdf_outline(pdf_stream)
 
             assert total_pages == 5
+            assert not pdf_stream.closed  # nosec B101 - the direct caller owns its input.
             # Verify pymupdf.open was called with the bytes read from the stream
             mock_open.assert_called_once()
 
@@ -474,22 +468,21 @@ class TestExtractPdfOutline:
             assert entries[1].page == 10
             assert entries[2].page == 1
 
-    def test_extract_sanitizes_open_failure_log(self, monkeypatch):
-        from tldw_Server_API.app.core.Media import document_outline as outline_core
-
+    @pytest.mark.asyncio
+    async def test_extract_sanitizes_open_failure_log(self, monkeypatch, mock_db, mock_storage, mock_user):
         logger_stub = _LoggerStub()
-        monkeypatch.setattr(outline_core, "logger", logger_stub, raising=True)
+        monkeypatch.setattr(outline_endpoint, "logger", logger_stub)
+        monkeypatch.setattr("tldw_Server_API.app.core.Storage.get_storage_backend", lambda: mock_storage)
+        mock_db.get_media_status_by_id.return_value = {"id": 1, "type": "pdf"}
+        mock_db.get_media_file.return_value = {"storage_path": "outline.pdf", "mime_type": "application/pdf"}
+        with patch("pymupdf.open", side_effect=RuntimeError("outline helper leaked /private/tmp/pdf-outline")):
+            with pytest.raises(HTTPException) as failure:
+                await outline_endpoint.get_document_outline(media_id=1, db=mock_db, current_user=mock_user)
 
-        with patch(
-            "pymupdf.open",
-            side_effect=RuntimeError("outline helper leaked /private/tmp/pdf-outline"),
-        ):
-            entries, total_pages = outline_endpoint._extract_pdf_outline(FAKE_PDF_BYTES)
-
-        assert entries == []
-        assert total_pages == 0
+        assert failure.value.status_code == 500  # nosec B101
+        assert failure.value.detail == "Error extracting document outline"  # nosec B101
         assert [args[0] for args, _kwargs in logger_stub.error_calls if args] == [
-            "Error extracting PDF outline"
+            "Error extracting document outline"
         ]
 
         rendered_calls = repr(logger_stub.error_calls)

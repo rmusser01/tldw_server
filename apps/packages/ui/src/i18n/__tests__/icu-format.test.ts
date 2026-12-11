@@ -33,6 +33,29 @@ const createI18n = async () => {
 }
 
 describe("ICUWithInterpolation", () => {
+  it("selects i18next plural keys by count and falls back to the base key", async () => {
+    const i18n = createInstance()
+    await i18n.use(ICUWithInterpolation).init({
+      lng: "en",
+      fallbackLng: false,
+      resources: {
+        en: {
+          translation: {
+            sources: "{{count}} sources",
+            sources_one: "{{count}} source",
+            sources_other: "{{count}} sources",
+            runs: "{{count}} runs"
+          }
+        }
+      },
+      interpolation: { escapeValue: false }
+    })
+
+    expect(i18n.t("sources", { count: 1 })).toBe("1 source")
+    expect(i18n.t("sources", { count: 2 })).toBe("2 sources")
+    expect(i18n.t("runs", { count: 1 })).toBe("1 runs")
+  })
+
   it("formats each deleted character's name through the English ICU resource", async () => {
     const i18n = createInstance()
     await i18n.use(ICUWithInterpolation).init({
@@ -47,6 +70,17 @@ describe("ICUWithInterpolation", () => {
       expect(message).toContain(name)
       expect(message).not.toContain("{name}")
     }
+  })
+
+  it("interpolates the formatted lock time from the English settings resource", async () => {
+    const i18n = createInstance()
+    await i18n.use(ICUWithInterpolation).init({
+      lng: "en",
+      fallbackLng: false,
+      resources: { en: { settings: settingsEn } }
+    })
+    expect(i18n.t("settings:admin.users.lockedSince", { time: "Dec 1, 2026, 10:30 AM" }))
+      .toBe("since Dec 1, 2026, 10:30 AM")
   })
 
   it.each([1, 2])("formats actual saved-item and retry-count English resources for %s items", async count => {

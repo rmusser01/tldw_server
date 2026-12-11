@@ -232,6 +232,7 @@ async def test_frozen_note_locator_gets_linkage_from_production_resolver(fixture
         get_workspace=lambda workspace_id: {"id": workspace_id},
         list_workspace_sources=lambda _: [{"id": "source1", "media_id": 1}],
     )
+    workspace_db.workspace_store = workspace_db
     locators = [{**row, "source_id": "source1"} for row in cases[case_id]["evidence"]]
     resolved = await workspace_citations.resolve_workspace_citations(
         "workspace", locators, workspace_db=workspace_db, media_db=media_db,
@@ -364,6 +365,7 @@ async def test_v5_pair_recovers_bowes_link_from_source_not_supplied_context(
         get_workspace=lambda workspace_id: {"id": workspace_id},
         list_workspace_sources=lambda _: [{"id": "source1", "media_id": 1}],
     )
+    workspace_db.workspace_store = workspace_db
     resolved = await workspace_citations.resolve_workspace_citations(
         "workspace", [{**row, "source_id": "source1"} for row in case["evidence"]],
         workspace_db=workspace_db, media_db=object(),

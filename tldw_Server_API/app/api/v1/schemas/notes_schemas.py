@@ -293,6 +293,14 @@ class NoteResponse(NoteBase):
     version: int = Field(..., description="Version number for optimistic locking")
     client_id: str = Field(..., description="Client ID that last modified the note")
     deleted: bool = Field(..., description="Whether the note is soft-deleted")
+    pinned_at: datetime | None = Field(
+        default=None,
+        description=(
+            "When the note was pinned, or null when it is not pinned. Pinning changes neither "
+            "`version` nor `last_modified`. A pin stays through Trash, where the note shows it but "
+            "cannot be pinned or unpinned (404), and comes back with the note on restore."
+        ),
+    )
     studio: NoteStudioDocumentSummaryResponse | None = Field(
         default=None,
         description="Optional lightweight Studio summary attached to single-note fetches.",
@@ -574,6 +582,37 @@ NoteListSortBy = Literal["last_modified", "created_at", "title"]
 NoteListSortOrder = Literal["asc", "desc"]
 
 
+# Note ids are UUIDs by default. Requests that name existing notes cap each id at this length.
+_NOTE_ID_MAX_LENGTH = 200
+
+# --- Pin Schemas (NL-10) ---
+MAX_NOTE_PIN_IMPORT = 500
+
+
+class NotePinResponse(BaseModel):
+    id: str = Field(..., description="UUID of the note")
+    pinned_at: datetime | None = Field(..., description="When the note was pinned, or null after an unpin")
+    version: int = Field(..., description="The note's version, which a pin or unpin leaves unchanged")
+
+
+class NotePinsImportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    note_ids: list[Annotated[str, Field(min_length=1, max_length=_NOTE_ID_MAX_LENGTH)]] = Field(
+        ...,
+        max_length=MAX_NOTE_PIN_IMPORT,
+        description=(
+            "Note ids from a device's local pins, newest first. The first id gets the newest pinned_at."
+        ),
+    )
+
+
+class NotePinsImportResponse(BaseModel):
+    pinned: list[str] = Field(..., description="Ids pinned by this import, in request order")
+    already_pinned: list[str] = Field(..., description="Ids that were pinned already and keep their pinned_at")
+    skipped: list[str] = Field(..., description="Ids of missing or trashed notes, which stay unpinned")
+
+
 class NotesListResponse(BaseModel):
     notes: list[NoteResponse] | None = Field(
         default=None,
@@ -595,6 +634,53 @@ class NotesListResponse(BaseModel):
     @model_validator(mode="after")
     def _default_pagination_aliases(self):
         return _default_offset_pagination_aliases(self)
+
+
+class NotesTrashListResponse(NotesListResponse):
+    """A page of the Trash, with how long notes stay there (decision 28 of #3101)."""
+
+    trash_retention_days: int | None = Field(
+        default=None,
+        description=(
+            "Days a note stays in Trash before the server deletes it permanently, counted from when "
+            "it went to Trash: the configured NOTES_TRASH_RETENTION_DAYS. Null exactly when "
+            "NOTES_TRASH_PURGE_ENABLED is false or NOTES_TRASH_RETENTION_DAYS is 0 or less. It reports "
+            "the policy, not whether this process runs the retention worker, and does not count the "
+            "grace period after upgrade: notes already in Trash when the worker first ran get the full "
+            "window from that first run."
+        ),
+    )
+
+
+# A text search orders by relevance unless another sort is asked for (NL-07).
+NoteSearchSortBy = Literal["relevance", "last_modified", "created_at", "title"]
+
+
+class NoteSearchSnippetSegment(BaseModel):
+    text: str = Field(..., description="A run of plain excerpt text; render it as text, never as markup")
+    match: bool = Field(..., description="True when this run is a matched search term")
+
+
+class NoteSearchResult(NoteResponse):
+    snippet: list[NoteSearchSnippetSegment] | None = Field(
+        default=None,
+        description=(
+            "A short excerpt of the note body around the search match, split into runs; `match` marks "
+            "the matched terms. Null when only the title matched, for tag-only and title-only searches."
+        ),
+    )
+
+
+class NotesSearchResponse(NotesListResponse):
+    notes: list[NoteSearchResult] | None = Field(
+        default=None,
+        description="Deprecated copy of `items`; null when the request passes legacy_aliases=false",
+    )
+    items: list[NoteSearchResult]
+    results: list[NoteSearchResult] | None = Field(
+        default=None,
+        description="Deprecated copy of `items`; null when the request passes legacy_aliases=false",
+    )
 
 
 class NotesExportResponse(BaseModel):
@@ -738,8 +824,6 @@ class WikilinkResolveResponse(BaseModel):
 
 
 # --- Updating [[Old title]] links after a rename -----------------------------
-
-_NOTE_ID_MAX_LENGTH = 200
 
 
 class WikilinkReferrersRequest(BaseModel):

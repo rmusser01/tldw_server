@@ -1,3 +1,4 @@
+import React from "react";
 import { useTranslation } from "react-i18next";
 import { resolveKnowledgeNoteProvenance } from "@/utils/knowledge-note-provenance";
 import {
@@ -9,15 +10,27 @@ import {
 /** Retained references are descriptive text, never authority to fetch a source. */
 export function KnowledgeNoteHistory({ note }: { note: unknown }) {
   const { t } = useTranslation("option");
+  const [copiedUrl, setCopiedUrl] = React.useState<string | null>(null);
   const { provenance } = resolveKnowledgeNoteProvenance(note);
   if (!provenance) return null;
   const sources =
     provenance.sources ??
     provenance.research?.sources.flatMap((source) => source.evidence.sources) ??
     [];
+  const handleCopyUrl = async (url: string) => {
+    try {
+      await navigator.clipboard?.writeText(url);
+      setCopiedUrl(url);
+      window.setTimeout(() => {
+        setCopiedUrl((current) => (current === url ? null : current));
+      }, 2000);
+    } catch {
+      // Ignore clipboard denials in restricted contexts.
+    }
+  };
   return (
     <details className="mt-2 text-xs text-text-muted">
-      <summary className="cursor-pointer">
+      <summary className="cursor-pointer font-medium text-text">
         {t("notesSearch.sourceHistory", "Original source history")}
       </summary>
       <div
@@ -32,7 +45,7 @@ export function KnowledgeNoteHistory({ note }: { note: unknown }) {
             "This history describes the original answer. Later edits do not verify it again.",
           )}
         </p>
-        {provenance.question && <p>{provenance.question}</p>}
+        {provenance.question && <p className="font-medium text-text">{provenance.question}</p>}
         {isKnowledgeAnswerTrustState(provenance.trust_state) && (
           <p>{getKnowledgeAnswerTrustLabel(provenance.trust_state)}</p>
         )}
@@ -50,16 +63,34 @@ export function KnowledgeNoteHistory({ note }: { note: unknown }) {
           </p>
         ) : null}
         {provenance.scope?.include_media_ids?.length ? (
-          <p>
-            {t("notesSearch.historyMedia", "Selected media:")}{" "}
-            {provenance.scope.include_media_ids.join(", ")}
-          </p>
+          <div className="flex flex-wrap items-center gap-1">
+            <span>{t("notesSearch.historyMedia", "Selected media:")}</span>
+            <span className="sr-only">{provenance.scope.include_media_ids.join(", ")}</span>
+            {provenance.scope.include_media_ids.map((id) => (
+              <span
+                key={`media-${id}`}
+                aria-hidden="true"
+                className="rounded-full border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text"
+              >
+                {id}
+              </span>
+            ))}
+          </div>
         ) : null}
         {provenance.scope?.include_note_ids?.length ? (
-          <p>
-            {t("notesSearch.historyNotes", "Selected notes:")}{" "}
-            {provenance.scope.include_note_ids.join(", ")}
-          </p>
+          <div className="flex flex-wrap items-center gap-1">
+            <span>{t("notesSearch.historyNotes", "Selected notes:")}</span>
+            <span className="sr-only">{provenance.scope.include_note_ids.join(", ")}</span>
+            {provenance.scope.include_note_ids.map((id) => (
+              <span
+                key={`note-${id}`}
+                aria-hidden="true"
+                className="rounded-full border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text"
+              >
+                {id}
+              </span>
+            ))}
+          </div>
         ) : null}
         {provenance.scope?.keyword_filter ? (
           <p>
@@ -77,10 +108,23 @@ export function KnowledgeNoteHistory({ note }: { note: unknown }) {
           </p>
         )}
         {sources.map((source, index) => (
-          <blockquote key={index} className="border-l border-border pl-2">
-            <p className="font-medium">{source.title}</p>
+          <blockquote key={index} className="rounded border border-border/70 border-l-2 border-l-border bg-surface2/40 p-2">
+            <p className="font-medium text-text">{source.title}</p>
             <p>{source.excerpt}</p>
-            {source.url && <p>{source.url}</p>}
+            {source.url && (
+              <div className="mt-1 flex flex-wrap items-center gap-2">
+                <span className="break-all font-mono text-[11px]">{source.url}</span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyUrl(source.url!)}
+                  className="rounded border border-border bg-surface px-1.5 py-0.5 text-[11px] text-text hover:bg-surface2"
+                >
+                  {copiedUrl === source.url
+                    ? t("notesSearch.copiedUrl", "Copied")
+                    : t("notesSearch.copyUrl", "Copy URL")}
+                </button>
+              </div>
+            )}
           </blockquote>
         ))}
       </div>

@@ -26,6 +26,7 @@ from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
     ExportStatus,
     ImportStatus,
     coerce_chatbook_export_version,
+    evaluation_continuation_cursors,
 )
 
 
@@ -185,7 +186,7 @@ class ImportChatbookRequest(BaseModel):
     )
     content_selections: Optional[dict[ContentType, list[str]]] = Field(
         None,
-        description="Specific content to import, or None for all"
+        description="Content IDs by type. Omit for all manifest items or pass an empty object for none."
     )
     conflict_resolution: ConflictResolution = Field(
         ConflictResolution.SKIP,
@@ -804,10 +805,21 @@ class ContinueExportRequest(BaseModel):
     export_id: str = Field(..., description="Export ID from the original chatbook manifest")
     continuations: list[dict[str, Any]] = Field(
         ...,
-        description="Continuation tokens from the original manifest's truncation metadata"
+        description=(
+            "Pages from the original manifest's truncation metadata. Each page requires a nonempty "
+            "evaluation_id and continuation_token. Repeating a page exports it once. "
+            "An evaluation with conflicting cursors is rejected."
+        ),
     )
     name: Optional[str] = Field(None, max_length=255, description="Override name for continuation chatbook")
     async_mode: bool = Field(False, description="Run as background job")
+
+    @field_validator("continuations")
+    @classmethod
+    def validate_continuations(cls, pages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Reject invalid page requests before the export service runs."""
+        evaluation_continuation_cursors(pages)
+        return pages
 
 
 # Error Responses

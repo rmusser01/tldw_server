@@ -45,6 +45,7 @@ import yt_dlp
 from loguru import logger
 
 # Import Local
+from tldw_Server_API.app.core.exceptions import ChatAPIError, LLMPolicyRefusal
 from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval
 
 
@@ -168,6 +169,7 @@ _VIDEO_NONCRITICAL_EXCEPTIONS = (
     TypeError,
     UnicodeDecodeError,
     ValueError,
+    LLMPolicyRefusal,  # a blocked analysis is recorded on the item like any failed analysis, never retried
 )
 
 
@@ -178,22 +180,32 @@ def _raise_if_url_blocked(url: str) -> None:
         raise ValueError(f"URL blocked by security policy: {reason}")
 
 
-def _validate_downloaded_url_video_file(downloaded_path: Path) -> None:
-    """
-    Apply upload-equivalent validation to URL-downloaded video payloads.
-    """
+def _validate_downloaded_url_video_file(
+    downloaded_path: Path, *, retained_url_path: str = ""
+) -> Path:
+    """Apply upload validation and preserve the suffix of a retained OGM."""
     from tldw_Server_API.app.core.Ingestion_Media_Processing.persistence import (  # type: ignore  # noqa: E501
         _validate_downloaded_url_file,
     )
 
+    retained_path = downloaded_path
+    # yt-dlp may use this placeholder for uppercase OGM links with a generic Content-Type.
+    if downloaded_path.suffix == ".unknown_video" and Path(retained_url_path).suffix.lower() == ".ogm":
+        retained_path = downloaded_path.with_suffix(".ogm")
+
     _validate_downloaded_url_file(
         downloaded_path=downloaded_path,
-        processing_filename=downloaded_path.name,
+        processing_filename=retained_path.name,
         media_type="video",
         form_data=None,
         file_validator=None,
         allowed_extensions=None,
     )
+    if retained_path != downloaded_path:
+        if os.path.lexists(retained_path):
+            raise FileExistsError("Cannot normalize the retained video name because it already exists.")
+        downloaded_path.rename(retained_path)
+    return retained_path
 
 
 def _enforce_download_quota(user_id: Optional[int], downloaded_path: Path) -> None:
@@ -868,6 +880,43 @@ def generate_timestamped_url(url, hours, minutes, seconds):
     return new_url
 
 
+def _run_confabulation_checks(
+    all_transcripts_for_confab: dict[str, str],
+    all_summaries_for_confab: dict[str, str],
+    resolved_api_key: Optional[str],
+    api_name: str,
+    user_id: Optional[Any],
+) -> str:
+    confab_results = []
+    confab_heading = "Confabulation checks completed"
+    user_identifier = str(user_id) if user_id is not None else None
+    for url, transcript in all_transcripts_for_confab.items():
+        safe_url = redact_url_for_log(url)
+        summary_text = all_summaries_for_confab.get(url)
+        if not summary_text:
+            logging.warning(f"Confabulation check skipped for {safe_url}: missing summary text.")
+            continue
+        try:
+            pair_result = run_geval(
+                transcript,
+                summary_text,
+                resolved_api_key,
+                api_name,
+                user_identifier=user_identifier,
+            )
+        except (ChatAPIError, *_VIDEO_NONCRITICAL_EXCEPTIONS) as exc:
+            logger.warning("Confabulation check failed for {} ({})", safe_url, type(exc).__name__)
+            pair_result = None
+        if pair_result is None or pair_result.get("status") == "error":
+            confab_heading = "Confabulation check results"
+            confab_results.append(f"URL: {safe_url} - Confabulation check unavailable.")
+        else:
+            confab_results.append(f"URL: {url} - {pair_result}")
+    if confab_results:
+        return f"{confab_heading}:\n" + "\n".join(confab_results)
+    return "Confabulation check completed: no valid transcript/summary pairs to evaluate."
+
+
 # New FastAPI ingestion functions
 def process_videos(
     inputs: list[str],
@@ -1219,31 +1268,13 @@ def process_videos(
                 confabulation_results = warning_msg
                 warnings_accum.append(warning_msg)
             else:
-                confab_results = []
-                user_identifier = str(user_id) if user_id is not None else None
-                for url, transcript in all_transcripts_for_confab.items():
-                    safe_url = redact_url_for_log(url)
-                    summary_text = all_summaries_for_confab.get(url)
-                    if not summary_text:
-                        logging.warning(f"Confabulation check skipped for {safe_url}: missing summary text.")
-                        continue
-                    try:
-                        pair_result = run_geval(
-                            transcript,
-                            summary_text,
-                            resolved_api_key,
-                            api_name,
-                            user_identifier=user_identifier,
-                        )
-                        confab_results.append(f"URL: {url} - {pair_result}")
-                    except _VIDEO_NONCRITICAL_EXCEPTIONS as confab_err:
-                        logging.exception(f"Confabulation check failed for {safe_url}: {confab_err}")
-                        confab_results.append(f"URL: {url} - Confabulation error: {confab_err}")
-
-                if confab_results:
-                    confabulation_results = "Confabulation checks completed:\n" + "\n".join(confab_results)
-                else:
-                    confabulation_results = "Confabulation check completed: no valid transcript/summary pairs to evaluate."
+                confabulation_results = _run_confabulation_checks(
+                    all_transcripts_for_confab,
+                    all_summaries_for_confab,
+                    resolved_api_key,
+                    api_name,
+                    user_id,
+                )
 
     logger.opt(lazy=True).debug(
         "process_videos DEBUG: Final results list before return: {}",
@@ -1411,7 +1442,9 @@ def process_single_video(
                 raise FileNotFoundError(
                     "Downloaded file path rejected outside temp directory."
                 )
-            _validate_downloaded_url_video_file(safe_downloaded)
+            safe_downloaded = _validate_downloaded_url_video_file(
+                safe_downloaded, retained_url_path=parsed_url.path if keep_original else ""
+            )
             _enforce_download_quota(user_id, safe_downloaded)
             local_file_path_for_transcription = str(safe_downloaded)
             # *** Update only the processing_source, keep original input_ref ***

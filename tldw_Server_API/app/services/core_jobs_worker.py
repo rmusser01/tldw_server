@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import math
 import os
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,6 +16,7 @@ from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
     ExportStatus,
     ImportStatus,
     coerce_chatbook_export_version,
+    queued_import_content_selections,
 )
 from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService, record_failed_import_result
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
@@ -158,6 +160,45 @@ async def _run_foreign_import(
                 await _renew_task
 
 
+async def _acquire_chatbooks_job(jm: JobManager, *, lease_seconds: int, worker_id: str) -> dict[str, object] | None:
+    """Acquire the next chatbooks job off the event loop: the acquire is fully synchronous."""
+    return await asyncio.to_thread(
+        jm.acquire_next_job,
+        domain="chatbooks",
+        queue="default",
+        lease_seconds=lease_seconds,
+        worker_id=worker_id,
+    )
+
+
+def _poll_backoff_bounds() -> tuple[float, float]:
+    """Read and clamp (poll_sleep, max_backoff) for the core jobs worker."""
+    try:
+        raw_poll_sleep = float(os.getenv("JOBS_POLL_INTERVAL_SECONDS", "1.0") or "1.0")
+    except (TypeError, ValueError):
+        raw_poll_sleep = 1.0
+    if not math.isfinite(raw_poll_sleep):
+        raw_poll_sleep = 1.0
+    poll_sleep = max(0.05, raw_poll_sleep)
+    try:
+        raw_max_backoff = float(os.getenv("JOBS_EMPTY_POLL_MAX_SLEEP_SEC", "5") or "5")
+    except (TypeError, ValueError):
+        raw_max_backoff = 5.0
+    if not math.isfinite(raw_max_backoff):
+        raw_max_backoff = 5.0
+    max_backoff = max(poll_sleep, raw_max_backoff)
+    return poll_sleep, max_backoff
+
+
+async def _wait_for_backoff_or_stop(stop_event: asyncio.Event | None, timeout: float) -> None:
+    """Wait up to ``timeout`` seconds, waking immediately when ``stop_event`` is set."""
+    if stop_event is not None:
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(stop_event.wait(), timeout=timeout)
+    else:
+        await asyncio.sleep(timeout)
+
+
 async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None) -> None:
     """Shared background worker for Chatbooks when using core Jobs backend.
 
@@ -166,7 +207,8 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
     logger.info("Starting Core Jobs worker for Chatbooks domain")
     jm = JobManager()
     worker_id = "cb-core-worker"
-    poll_sleep = float(os.getenv("JOBS_POLL_INTERVAL_SECONDS", "1.0") or "1.0")
+    poll_sleep, max_backoff = _poll_backoff_bounds()
+    backoff = poll_sleep
     import random
     while True:
         if stop_event and stop_event.is_set():
@@ -178,10 +220,12 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
             lease_seconds = int(os.getenv("JOBS_LEASE_SECONDS", "60") or "60")
             renew_interval = int(os.getenv("JOBS_LEASE_RENEW_SECONDS", "30") or "30")
             renew_jitter = int(os.getenv("JOBS_LEASE_RENEW_JITTER_SECONDS", "5") or "5")
-            job = jm.acquire_next_job(domain="chatbooks", queue="default", lease_seconds=lease_seconds, worker_id=worker_id)
+            job = await _acquire_chatbooks_job(jm, lease_seconds=lease_seconds, worker_id=worker_id)
             if not job:
-                await asyncio.sleep(poll_sleep)
+                await _wait_for_backoff_or_stop(stop_event, backoff)
+                backoff = min(max_backoff, backoff * 2)
                 continue
+            backoff = poll_sleep
 
             owner = job.get("owner_user_id") or (job.get("payload") or {}).get("user_id")
             if not owner:
@@ -447,7 +491,7 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                             lease_id=str(lease_id),
                         )
                         continue
-                    raw_content_selections = payload.get("content_selections")
+                    raw_content_selections = queued_import_content_selections(payload)
                     cs = None if raw_content_selections is None else {}
                     if cs is not None:
                         for k, v in raw_content_selections.items():

@@ -6,19 +6,21 @@ This module provides PII detection, content filtering, access control,
 and audit logging for sensitive data handling.
 """
 
+import asyncio
 import hashlib
 import json
 import re
 import sqlite3
-import time
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 from enum import Enum
-from pathlib import Path
 from re import Pattern
 from typing import Any, Optional
+from uuid import uuid4
 
 from loguru import logger
+
+from tldw_Server_API.app.core.DB_Management.rag_security_audit import RagSecurityAuditStore
 
 
 class SensitivityLevel(Enum):
@@ -531,7 +533,7 @@ class SecurityAuditor:
         db_path: str = "security_audit.db",
         max_size_mb: int = 100,
         max_age_days: int = 90,
-        rotation_check_interval: int = 3600
+        rotation_check_interval: int = 3600,
     ):
         """
         Initialize security auditor with rotation support.
@@ -542,38 +544,29 @@ class SecurityAuditor:
             max_age_days: Maximum age of records in days
             rotation_check_interval: Seconds between rotation checks
         """
-        self.db_path = db_path
-        self.max_size_mb = max_size_mb
-        self.max_age_days = max_age_days
-        self.rotation_check_interval = rotation_check_interval
-        self._last_rotation_check = time.time()
-        self._init_database()
-        self._check_rotation()
+        self.store = RagSecurityAuditStore(db_path, max_size_mb, max_age_days, rotation_check_interval)
 
-    def _init_database(self):
-        """Initialize audit database."""
-        with sqlite3.connect(self.db_path) as conn:
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS audit_log (
-                    id TEXT PRIMARY KEY,
-                    timestamp TEXT NOT NULL,
-                    user_id TEXT NOT NULL,
-                    action TEXT NOT NULL,
-                    resource TEXT NOT NULL,
-                    sensitivity TEXT NOT NULL,
-                    pii_detected TEXT,
-                    access_granted INTEGER,
-                    metadata TEXT,
-                    created_at REAL DEFAULT (unixepoch())
-                )
-            """)
-
-            # Create indexes
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_log(user_id)")
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_log(timestamp)")
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_log(action)")
-
-            conn.commit()
+    @staticmethod
+    def _entry(
+        user_id: str,
+        action: str,
+        resource: str,
+        sensitivity: SensitivityLevel,
+        pii_detected: list[PIIType],
+        access_granted: bool,
+        metadata: Optional[dict[str, Any]],
+    ) -> dict[str, Any]:
+        return SecurityAuditEntry(
+            id=uuid4().hex,
+            timestamp=datetime.now(),
+            user_id=user_id,
+            action=action,
+            resource=resource,
+            sensitivity=sensitivity,
+            pii_detected=pii_detected,
+            access_granted=access_granted,
+            metadata=metadata or {},
+        ).to_dict()
 
     def log_access(
         self,
@@ -583,181 +576,35 @@ class SecurityAuditor:
         sensitivity: SensitivityLevel,
         pii_detected: list[PIIType],
         access_granted: bool,
-        metadata: Optional[dict[str, Any]] = None
-    ):
-        """Log security event."""
-        entry = SecurityAuditEntry(
-            id=self._generate_id(),
-            timestamp=datetime.now(),
-            user_id=user_id,
-            action=action,
-            resource=resource,
-            sensitivity=sensitivity,
-            pii_detected=pii_detected,
-            access_granted=access_granted,
-            metadata=metadata or {}
-        )
+        metadata: Optional[dict[str, Any]] = None,
+    ) -> None:
+        """Append one query or individual access event."""
+        self.store.append([self._entry(user_id, action, resource, sensitivity, pii_detected, access_granted, metadata)])
 
-        with sqlite3.connect(self.db_path) as conn:
-            data = entry.to_dict()
-            conn.execute(
-                """
-                INSERT INTO audit_log
-                (id, timestamp, user_id, action, resource, sensitivity, pii_detected, access_granted, metadata)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    data["id"],
-                    data["timestamp"],
-                    data["user_id"],
-                    data["action"],
-                    data["resource"],
-                    data["sensitivity"],
-                    data["pii_detected"],
-                    data["access_granted"],
-                    data["metadata"]
-                )
+    def log_views(self, user_id: str, documents: list[dict[str, Any]], content_filter: ContentFilter | None) -> None:
+        """Append an authorized page of document views in one transaction."""
+        self.store.append(
+            self._entry(
+                user_id,
+                "view",
+                doc.get("id", "unknown"),
+                content_filter.classify_content(doc.get("content", "")) if content_filter else SensitivityLevel.PUBLIC,
+                [],
+                True,
+                {"document_id": doc.get("id")},
             )
-            conn.commit()
-
-    def _generate_id(self) -> str:
-        """Generate unique audit ID."""
-        content = f"{time.time()}:{hash(time.time())}"
-        return hashlib.sha256(content.encode()).hexdigest()[:16]
+            for doc in documents
+        )
 
     def get_audit_trail(
         self,
         user_id: Optional[str] = None,
         start_time: Optional[datetime] = None,
         end_time: Optional[datetime] = None,
-        limit: int = 100
+        limit: int = 100,
     ) -> list[dict[str, Any]]:
-        """Get audit trail."""
-        # Check for rotation before querying
-        self._check_rotation()
-
-        with sqlite3.connect(self.db_path) as conn:
-            conn.row_factory = sqlite3.Row
-
-            query = "SELECT * FROM audit_log WHERE 1=1"
-            params: list[Any] = []
-
-            if user_id:
-                query += " AND user_id = ?"
-                params.append(user_id)
-
-            if start_time:
-                query += " AND timestamp >= ?"
-                params.append(start_time.isoformat())
-
-            if end_time:
-                query += " AND timestamp <= ?"
-                params.append(end_time.isoformat())
-
-            query += " ORDER BY timestamp DESC LIMIT ?"
-            params.append(limit)
-
-            cursor = conn.execute(query, params)
-            return [dict(row) for row in cursor.fetchall()]
-
-    def _check_rotation(self):
-        """Check if audit log needs rotation."""
-        current_time = time.time()
-
-        # Only check rotation periodically
-        if current_time - self._last_rotation_check < self.rotation_check_interval:
-            return
-
-        self._last_rotation_check = current_time
-
-        try:
-            # Check database size
-            if Path(self.db_path).exists():
-                size_mb = Path(self.db_path).stat().st_size / (1024 * 1024)
-                if size_mb > self.max_size_mb:
-                    logger.info(f"Audit log size ({size_mb:.2f}MB) exceeds limit ({self.max_size_mb}MB), rotating...")
-                    self._rotate_by_size()
-
-            # Check for old records
-            self._delete_old_records()
-
-        except Exception as e:
-            logger.error(f"Error checking rotation: {type(e).__name__}")
-
-    def _rotate_by_size(self):
-        """Rotate audit log when size limit exceeded."""
-        try:
-            # Create archive filename with timestamp
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            archive_path = f"{self.db_path}.{timestamp}.archive"
-
-            # Rename current database to archive
-            Path(self.db_path).rename(archive_path)
-
-            # Create new database
-            self._init_database()
-
-            # Copy recent records from archive to new database
-            with sqlite3.connect(archive_path) as archive_conn:
-                with sqlite3.connect(self.db_path) as new_conn:
-                    # Copy last 30 days of records
-                    cutoff_date = (datetime.now() - timedelta(days=30)).isoformat()
-
-                    cursor = archive_conn.execute(
-                        "SELECT * FROM audit_log WHERE timestamp >= ? ORDER BY timestamp",
-                        (cutoff_date,)
-                    )
-
-                    records = cursor.fetchall()
-                    if records:
-                        new_conn.executemany(
-                            """
-                            INSERT INTO audit_log
-                            (id, timestamp, user_id, action, resource, sensitivity, pii_detected, access_granted, metadata)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            """,
-                            records
-                        )
-                        new_conn.commit()
-
-            logger.info(f"Audit log rotated to {archive_path}")
-
-            # Compress archive if possible
-            try:
-                import gzip
-                import shutil
-
-                with open(archive_path, 'rb') as f_in, gzip.open(f"{archive_path}.gz", 'wb') as f_out:
-                    shutil.copyfileobj(f_in, f_out)
-
-                # Remove uncompressed archive
-                Path(archive_path).unlink()
-                logger.info(f"Archive compressed to {archive_path}.gz")
-
-            except ImportError:
-                logger.debug("gzip not available, archive not compressed")
-
-        except Exception as e:
-            logger.error(f"Error rotating audit log: {type(e).__name__}")
-
-    def _delete_old_records(self):
-        """Delete records older than max_age_days."""
-        try:
-            cutoff_date = (datetime.now() - timedelta(days=self.max_age_days)).isoformat()
-
-            with sqlite3.connect(self.db_path) as conn:
-                cursor = conn.execute(
-                    "DELETE FROM audit_log WHERE timestamp < ?",
-                    (cutoff_date,)
-                )
-                deleted_count = cursor.rowcount
-
-                if deleted_count > 0:
-                    conn.execute("VACUUM")  # Reclaim space
-                    logger.info(f"Deleted {deleted_count} old audit records")
-
-        except Exception as e:
-            logger.error(f"Error deleting old records: {type(e).__name__}")
+        """Read active security events."""
+        return self.store.read(user_id, start_time, end_time, limit)
 
 
 class SecurityFilters:
@@ -907,20 +754,23 @@ class SecurityFilters:
                     doc["pii_masked"] = True
                     doc["pii_types"] = list({m.pii_type.value for m in pii_matches})
 
-        # Log access
-        if self.auditor:
-            for doc in filtered:
-                self.auditor.log_access(
-                    user_id=user_id,
-                    action="view",
-                    resource=doc.get("id", "unknown"),
-                    sensitivity=self.content_filter.classify_content(doc.get("content", "")) if self.content_filter else SensitivityLevel.PUBLIC,
-                    pii_detected=[],
-                    access_granted=True,
-                    metadata={"document_id": doc.get("id")}
-                )
-
+        # Audit only the views that survived the request-local policy and redaction.
+        if self.auditor and filtered:
+            try:
+                self.auditor.log_views(user_id, filtered, self.content_filter)
+            except (sqlite3.Error, OSError) as exc:
+                logger.error("Unable to store document-view audit batch: {}", type(exc).__name__)
         return filtered
+
+    async def filter_documents_async(
+        self,
+        documents: list[dict[str, Any]],
+        user_id: str = "anonymous",
+        max_sensitivity: Optional[SensitivityLevel] = None,
+        mask_pii: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Keep the synchronous policy and its SQLite work on one worker per page."""
+        return await asyncio.to_thread(self.filter_documents, documents, user_id, max_sensitivity, mask_pii)
 
 
 # Global instance
@@ -948,7 +798,8 @@ async def apply_security_filters(context: Any, **kwargs) -> Any:
     user_id = context.metadata.get("user_id", "anonymous")
     mask_pii = context.config.get("security", {}).get("mask_pii", True)
 
-    processed_query, security_metadata = security.process_query(
+    processed_query, security_metadata = await asyncio.to_thread(
+        security.process_query,
         query=context.query,
         user_id=user_id,
         mask_pii=mask_pii
@@ -963,7 +814,7 @@ async def apply_security_filters(context: Any, **kwargs) -> Any:
         if max_sensitivity:
             max_sensitivity = SensitivityLevel(max_sensitivity)
 
-        context.documents = security.filter_documents(
+        context.documents = await security.filter_documents_async(
             documents=context.documents,
             user_id=user_id,
             max_sensitivity=max_sensitivity,

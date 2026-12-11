@@ -225,7 +225,7 @@ const chatSettingsState = vi.hoisted(() => ({
   )
 }))
 
-const loadLocalConversationMock = vi.hoisted(() => vi.fn(async () => {}))
+const loadLocalConversationMock = vi.hoisted(() => vi.fn<() => Promise<boolean | void>>(async () => {}))
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -737,53 +737,55 @@ describe("Playground thread search integration", () => {
     expect(routerState.navigate).not.toHaveBeenCalled()
   })
 
-  it("shows a desktop right-edge artifacts expand button only when an artifact is active and the rail is closed", () => {
+  it("does not render a colliding right-edge artifacts expand button when an artifact is active", () => {
     artifactsState.value.active = artifactFixture
     artifactsState.value.isOpen = false
 
     render(<Playground />)
 
     expect(
-      screen.getByRole("button", { name: "Expand artifacts rail" })
-    ).toBeInTheDocument()
+      screen.queryByTestId("playground-artifacts-edge-expand")
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByTestId("playground-artifacts-trigger")
+    ).not.toBeDisabled()
     expect(screen.queryByTestId("artifacts-panel")).not.toBeInTheDocument()
   })
 
-  it("does not show the right-edge artifacts expand button without an active artifact", () => {
+  it("disables the toolbar artifacts trigger when no artifact is active", () => {
     artifactsState.value.active = null
     artifactsState.value.isOpen = false
 
     render(<Playground />)
 
     expect(
-      screen.queryByRole("button", { name: "Expand artifacts rail" })
+      screen.queryByTestId("playground-artifacts-edge-expand")
     ).not.toBeInTheDocument()
+    expect(screen.getByTestId("playground-artifacts-trigger")).toBeDisabled()
   })
 
-  it("opens artifacts from the right edge and marks them read", () => {
+  it("opens artifacts from the view toolbar trigger and marks them read", () => {
     artifactsState.value.active = artifactFixture
     artifactsState.value.isOpen = false
 
     render(<Playground />)
-    fireEvent.click(screen.getByRole("button", { name: "Expand artifacts rail" }))
+    fireEvent.click(screen.getByTestId("playground-artifacts-trigger"))
 
     expect(artifactsState.value.setOpen).toHaveBeenCalledWith(true)
     expect(artifactsState.value.markRead).toHaveBeenCalledTimes(1)
   })
 
-  it("routes artifact focus events to the edge button when the rail is closed", async () => {
+  it("routes artifact focus events to the view toolbar trigger when the rail is closed", async () => {
     artifactsState.value.active = artifactFixture
     artifactsState.value.isOpen = false
 
     render(<Playground />)
-    const edgeButton = screen.getByRole("button", {
-      name: "Expand artifacts rail"
-    })
+    const triggerButton = screen.getByTestId("playground-artifacts-trigger")
 
     window.dispatchEvent(new CustomEvent("tldw:focus-artifacts-trigger"))
 
     await waitFor(() => {
-      expect(document.activeElement).toBe(edgeButton)
+      expect(document.activeElement).toBe(triggerButton)
     })
   })
 
@@ -1224,7 +1226,7 @@ describe("Playground H1 URL initialization with the mounted session/controller",
     page.unmount()
     page = render(<Playground />)
     await waitFor(() => expect(screen.getByTestId("playground-chat")).toHaveAttribute("data-selected-history", "chat-one answer A"))
-    expect(h1.controller?.getCurrent().owner?.conversation_id).toBe("chat-one")
+    expect(h1.controller?.getCurrent().owner).toMatchObject({ conversation_id: "chat-one" })
     expect(useStoreMessageOption.getState().chatDraftAddress?.kind).toBe("local")
     page.unmount()
   })

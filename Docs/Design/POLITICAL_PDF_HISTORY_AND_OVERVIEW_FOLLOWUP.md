@@ -4,4 +4,4 @@ Tracked under TASK-15505.22 and TASK-15505.12. A workspace with thirteen outputs
 
 For overview quality, trace the 40 original decisions to the evidence available at synthesis and at checking. Retain the original packet and strict verifier, and replay the changed generation path on the same document. Record differences between source support and chapter representation separately.
 
-Existing ADR-007, ADR-008 and the proposed ADR-096 cover workspace storage, canonical identity and Claims provenance. No new storage or citation authority is introduced.
+Existing ADR-007, ADR-008 and the proposed ADR-152 cover workspace storage, canonical identity and Claims provenance. No new storage or citation authority is introduced.

@@ -1,7 +1,6 @@
 """Pydantic schemas for API key management endpoints."""
 
-from datetime import datetime
-from typing import Any, Optional, Union
+from typing import Any, Literal, Optional, Union
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -9,6 +8,7 @@ from tldw_Server_API.app.api.v1.schemas.pagination import (
     OffsetPaginationMeta,
     default_offset_pagination_aliases,
 )
+from tldw_Server_API.app.core.Utils.iso_datetime import UtcDatetime
 
 VALID_SCOPES = {"read", "write", "admin", "service"}
 
@@ -49,11 +49,54 @@ class APIKeyMetadata(BaseModel):
     description: Optional[str] = None
     scope: Union[str, list[str]]
     status: Optional[str] = None
-    created_at: Optional[datetime] = None
-    expires_at: Optional[datetime] = None
+    created_at: Optional[UtcDatetime] = None
+    expires_at: Optional[UtcDatetime] = None
     usage_count: Optional[int] = 0
-    last_used_at: Optional[datetime] = None
+    last_used_at: Optional[UtcDatetime] = None
     last_used_ip: Optional[str] = None
+    suspended_at: Optional[UtcDatetime] = None
+
+
+ApiKeyInventoryStatus = Literal["active", "revoked", "expired", "suspended", "rotated", "unknown"]
+ApiKeyHygieneFilter = Literal["needs-rotation", "expiring-soon", "inactive"]
+
+
+class ApiKeyInventoryRow(BaseModel):
+    """Metadata displayed to operators. Contains no credential or verifier."""
+    id: int
+    key_prefix: str | None = None
+    status: ApiKeyInventoryStatus
+    created_at: UtcDatetime | None = None
+    expires_at: UtcDatetime | None = None
+    last_used_at: UtcDatetime | None = None
+    owner_user_id: int
+    owner_username: str
+    owner_email: str
+
+
+class ApiKeyHygieneSummary(BaseModel):
+    examined: int
+    age_known: int
+    active: int
+    needs_rotation: int
+    expiring_soon: int
+    expiring_week: int
+    inactive: int
+
+
+class ApiKeyInventoryUsage(BaseModel):
+    """Cumulative attributed counters exposed on the visible inventory page."""
+    total_tokens: int = Field(ge=0)
+    estimated_cost_usd: float = Field(ge=0, allow_inf_nan=False)
+
+
+class ApiKeyInventoryPage(BaseModel):
+    items: list[ApiKeyInventoryRow]
+    total: int
+    summary: ApiKeyHygieneSummary
+    usage: dict[str, ApiKeyInventoryUsage] | None = Field(
+        None, description="Recorded usage for page keys. Null when omitted or unavailable.",
+    )
 
 
 class APIKeyCreateResponse(APIKeyMetadata):
@@ -80,7 +123,7 @@ class APIKeyAuditEntry(BaseModel):
     ip_address: Optional[str] = None
     user_agent: Optional[str] = None
     details: Optional[Any] = None
-    created_at: Optional[datetime] = None
+    created_at: Optional[UtcDatetime] = None
 
 
 class APIKeyAuditListResponse(BaseModel):

@@ -6,16 +6,14 @@ import asyncio
 import inspect
 import json
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from datetime import datetime, timezone
 from typing import Any
 
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
-from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository
-from tldw_Server_API.app.core.exceptions import VNAssetGenerationError
-from tldw_Server_API.app.core.Storage import generated_file_helpers
-from tldw_Server_API.app.core.VN_Assets.constants import (
+from tldw_Server_API.app.core.DB_Management.vn_asset_constants import (
     ASSET_TYPE_BACKGROUND,
     ASSET_TYPE_DEPTH_COMPANION,
     DEFAULT_VN_ASSET_PACK_ITEM_LIMIT,
@@ -23,11 +21,18 @@ from tldw_Server_API.app.core.VN_Assets.constants import (
     ERROR_ITEM_LIMIT_EXCEEDED,
     ERROR_SLOT_VARIANT_LIMIT_EXCEEDED,
     ITEM_REVIEW_STATUS_APPROVED,
+    SLOT_STATUS_APPROVED,
     SLOT_STATUS_CANCELLED,
     SLOT_STATUS_FAILED,
+    SLOT_STATUS_REVIEWING,
     SLOT_STATUS_SKIPPED,
     WARNING_DEPTH_UNAVAILABLE,
 )
+from tldw_Server_API.app.core.DB_Management.vn_asset_contracts import VNAssetApprovalFile
+from tldw_Server_API.app.core.DB_Management.vn_asset_slot_state import derive_slot_status
+from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository
+from tldw_Server_API.app.core.exceptions import VNAssetGenerationError
+from tldw_Server_API.app.core.Storage import generated_file_helpers
 from tldw_Server_API.app.core.VN_Assets.jobs import (
     VN_ASSETS_DOMAIN,
     build_legacy_activity_reader,
@@ -50,7 +55,12 @@ from tldw_Server_API.app.core.VN_Assets.recipe import (
     load_recipe,
     slot_recipe,
 )
-from tldw_Server_API.app.core.VN_Assets.state import derive_pack_readiness, derive_slot_status
+from tldw_Server_API.app.core.VN_Assets.runtime_integrity import (
+    VNAssetRuntimeFileLoader,
+    inspect_runtime_assets,
+    manifest_runtime_references,
+)
+from tldw_Server_API.app.core.VN_Assets.state import derive_pack_readiness
 from tldw_Server_API.app.core.VN_Assets.storage import (
     detect_image_dimensions,
     generated_file_matches_vn_asset,
@@ -59,11 +69,19 @@ from tldw_Server_API.app.core.VN_Assets.storage import (
     resolve_vn_asset_storage_path,
     unlink_vn_asset_storage_file,
 )
+from tldw_Server_API.app.core.VN_Assets.storage_inventory import (
+    VN_RETENTION_DAYS,
+    retention_has_elapsed,
+    storage_work_is_active,
+)
 from tldw_Server_API.app.core.VN_Assets.vn_asset_schemas import (
     VALID_REVIEW_STATUSES,
     VNAssetBulkReviewRequest,
+    VNAssetCleanupFailure,
+    VNAssetCleanupFile,
     VNAssetCleanupRequest,
     VNAssetCleanupResponse,
+    VNAssetCleanupStage,
     VNAssetGenerationRequest,
     VNAssetGenerationStatusResponse,
     VNAssetItemResponse,
@@ -408,11 +426,24 @@ class VNAssetPackService:
         files_repo: Any,
         unregister_generated_file: Any | None = None,
         blocker_provider: Any | None = None,
+        checkpoint: Callable[[VNAssetCleanupResponse, VNAssetCleanupFile | None], Awaitable[None]] | None = None,
     ) -> VNAssetCleanupResponse:
+        """Preview cleanup or checkpoint the confirmed effects of its execution."""
         self._require_pack(pack_id)
-        statuses = _cleanup_statuses(request)
+        statuses = set(request.effective_statuses)
         if invalid_statuses := sorted(statuses - VALID_REVIEW_STATUSES):
             raise ValueError(f"invalid_review_status:{','.join(invalid_statuses)}")
+
+        retention_now = None
+        if request.retention_only:
+            if not request.dry_run:
+                raise ValueError("retention_preview_requires_dry_run")
+            if await storage_work_is_active(
+                self.repo, owner_user_id=self.owner_user_id, pack_id=pack_id, jobs_manager=self.jobs_manager,
+            ):
+                return VNAssetCleanupResponse(dry_run=True, retention_deferred=True)
+            statuses.intersection_update(VN_RETENTION_DAYS)
+            retention_now = datetime.now(timezone.utc)
 
         includes_approved = ITEM_REVIEW_STATUS_APPROVED in statuses
         if includes_approved and not request.include_approved:
@@ -429,6 +460,8 @@ class VNAssetPackService:
             if item_ids and item_id not in item_ids:
                 continue
             if str(item["review_status"]) not in statuses:
+                continue
+            if retention_now is not None and not retention_has_elapsed(item, now=retention_now):
                 continue
             raw_file_id = item["generated_file_id"]
             if raw_file_id is None:
@@ -483,6 +516,10 @@ class VNAssetPackService:
 
         files_would_delete = len(candidates)
         if request.dry_run:
+            if request.retention_only and await storage_work_is_active(
+                self.repo, owner_user_id=self.owner_user_id, pack_id=pack_id, jobs_manager=self.jobs_manager,
+            ):
+                return VNAssetCleanupResponse(dry_run=True, retention_deferred=True)
             return VNAssetCleanupResponse(
                 dry_run=True,
                 removed_item_ids=[],
@@ -493,62 +530,77 @@ class VNAssetPackService:
                 blocked_count=len(cleanup_blocked),
                 cleanup_blocked=cleanup_blocked,
                 reclaimed_bytes=candidate_reclaimed_bytes,
+                candidate_item_ids=[int(item["id"]) for item, _, _ in candidates],
             )
 
-        removed_item_ids: list[int] = []
-        files_deleted = 0
-        reclaimed_bytes = 0
-        for item, record, byte_count in candidates:
-            file_id = int(record["id"])
-            storage_path = str(record.get("storage_path") or "")
-            if storage_path:
-                try:
-                    resolve_vn_asset_storage_path(
-                        user_id=self.owner_user_id,
-                        storage_path=storage_path,
-                    )
-                except ValueError:
-                    logger.warning(
-                        "Skipping VN asset cleanup with invalid storage path: pack_id={} item_id={} file_id={}",
-                        pack_id,
-                        item["id"],
-                        file_id,
-                    )
-                    skipped_file_ids.append(file_id)
-                    continue
-
-            if not await _hard_delete_generated_file(
-                files_repo,
-                file_id,
-                unregister_generated_file=unregister_generated_file,
-            ):
-                skipped_file_ids.append(file_id)
-                continue
-
-            item_id = int(item["id"])
-            self.repo.delete_item(item_id)
-            if storage_path:
-                await asyncio.to_thread(
-                    unlink_vn_asset_storage_file,
-                    user_id=self.owner_user_id,
-                    storage_path=storage_path,
-                )
-
-            removed_item_ids.append(item_id)
-            files_deleted += 1
-            reclaimed_bytes += byte_count
-
-        return VNAssetCleanupResponse(
+        result = VNAssetCleanupResponse(
             dry_run=False,
-            removed_item_ids=removed_item_ids,
-            removed_file_count=files_deleted,
             files_would_delete=files_would_delete,
-            files_deleted=files_deleted,
             skipped_file_ids=skipped_file_ids,
             blocked_count=len(cleanup_blocked),
             cleanup_blocked=cleanup_blocked,
-            reclaimed_bytes=reclaimed_bytes,
         )
+        if checkpoint is not None:
+            await checkpoint(result, None)
+
+        for item, record, byte_count in candidates:
+            item_id = int(item["id"])
+            file_id = int(record["id"])
+            storage_path = str(record.get("storage_path") or "")
+            target = VNAssetCleanupFile(item_id=item_id, file_id=file_id)
+            if checkpoint is not None:
+                await checkpoint(result, target)
+            stage: VNAssetCleanupStage = "resolve_path"
+            try:
+                if storage_path:
+                    try:
+                        resolve_vn_asset_storage_path(user_id=self.owner_user_id, storage_path=storage_path)
+                    except ValueError:
+                        logger.warning(
+                            "Skipping VN asset cleanup with invalid storage path: pack_id={} item_id={} file_id={}",
+                            pack_id,
+                            item_id,
+                            file_id,
+                        )
+                        result.skipped_file_ids.append(file_id)
+                        continue
+
+                stage = "unregister"
+                if not await _hard_delete_generated_file(
+                    files_repo,
+                    file_id,
+                    unregister_generated_file=unregister_generated_file,
+                ):
+                    result.skipped_file_ids.append(file_id)
+                    continue
+
+                result.files_deleted += 1
+                result.removed_file_count += 1
+                result.reclaimed_bytes += byte_count
+                result.unregistered_file_ids.append(file_id)
+                stage = "remove_item"
+                if self.repo.delete_item(item_id):
+                    result.removed_item_ids.append(item_id)
+                stage = "unlink"
+                if storage_path and await asyncio.to_thread(
+                    unlink_vn_asset_storage_file, user_id=self.owner_user_id, storage_path=storage_path,
+                ):
+                    result.unlinked_file_ids.append(file_id)
+            except Exception as exc:
+                if checkpoint is None:
+                    raise
+                logger.warning(
+                    "VN asset cleanup stopped at {} for pack_id={} item_id={} file_id={} ({})",
+                    stage,
+                    pack_id,
+                    item_id,
+                    file_id,
+                    type(exc).__name__,
+                )
+                result.failed_step = VNAssetCleanupFailure(item_id=item_id, file_id=file_id, stage=stage)
+                break
+
+        return result
 
     async def upload_item(
         self,
@@ -562,13 +614,11 @@ class VNAssetPackService:
         self._require_pack(pack_id)
         slot = self._require_slot_in_pack(pack_id, slot_id)
         _validate_variant_index(slot, variant_index)
-        if len(self.repo.list_items(pack_id)) + 1 > self.item_limit:
-            raise ValueError(ERROR_ITEM_LIMIT_EXCEEDED)
-
         image_format = image_format_from_mime_type(mime_type)
         width, height = detect_image_dimensions(image_bytes, mime_type)
         item = self.repo.create_item(
             pack_id=pack_id,
+            capacity_limit=self.item_limit,
             slot_id=slot_id,
             variant_index=variant_index,
             mime_type=mime_type,
@@ -614,14 +664,18 @@ class VNAssetPackService:
         pack_id: int,
         item_id: int,
         request: VNAssetReviewRequest,
+        *,
+        verified_file: VNAssetApprovalFile | None = None,
     ) -> VNAssetItemResponse:
         self._require_item_in_pack(pack_id, item_id)
-        return self.review_item(item_id, request)
+        return self.review_item(item_id, request, verified_file=verified_file)
 
     def review_item(
         self,
         item_id: int,
         request: VNAssetReviewRequest,
+        *,
+        verified_file: VNAssetApprovalFile | None = None,
     ) -> VNAssetItemResponse:
         if request.review_status not in VALID_REVIEW_STATUSES:
             raise ValueError("invalid_review_status")
@@ -632,6 +686,7 @@ class VNAssetPackService:
             item_id,
             review_status=request.review_status,
             preferred=request.preferred,
+            verified_file=verified_file,
         )
         if item is None:
             raise ValueError("item_not_found")
@@ -642,6 +697,8 @@ class VNAssetPackService:
     def bulk_review_items(
         self,
         request: VNAssetBulkReviewRequest,
+        *,
+        verified_files: Mapping[int, VNAssetApprovalFile] | None = None,
     ) -> list[VNAssetItemResponse]:
         if request.review_status not in VALID_REVIEW_STATUSES:
             raise ValueError("invalid_review_status")
@@ -651,6 +708,7 @@ class VNAssetPackService:
         updated_items = self.repo.bulk_update_item_review(
             request.item_ids,
             review_status=request.review_status,
+            verified_files=verified_files,
         )
         if request.review_status == ITEM_REVIEW_STATUS_APPROVED:
             for item in updated_items:
@@ -661,11 +719,13 @@ class VNAssetPackService:
         self,
         pack_id: int,
         request: VNAssetBulkReviewRequest,
+        *,
+        verified_files: Mapping[int, VNAssetApprovalFile] | None = None,
     ) -> list[VNAssetItemResponse]:
         self._require_pack(pack_id)
         for item_id in request.item_ids:
             self._require_item_in_pack(pack_id, item_id)
-        return self.bulk_review_items(request)
+        return self.bulk_review_items(request, verified_files=verified_files)
 
     def set_preferred_item(self, pack_id: int, item_id: int) -> VNAssetItemResponse:
         item = self._require_item_in_pack(pack_id, item_id)
@@ -675,9 +735,42 @@ class VNAssetPackService:
         )
 
     def get_readiness(self, pack_id: int) -> VNAssetReadinessResponse:
+        """Derive readiness for callers that already manage file availability."""
         self._require_pack(pack_id)
         slots = [self._slot_model(row) for row in self.repo.list_slots(pack_id)]
+        return self._readiness_for_metadata(slots, self._items_by_slot_id(pack_id))
+
+    async def get_runtime_readiness(
+        self, pack_id: int, *, load_file_records: VNAssetRuntimeFileLoader,
+    ) -> VNAssetReadinessResponse:
+        """Check emitted assets and required slots against the same pack metadata."""
+        pack = self._pack_model(self._require_pack(pack_id))
+        slots = [self._slot_model(row) for row in self.repo.list_slots(pack_id)]
         items_by_slot_id = self._items_by_slot_id(pack_id)
+        assets = build_core_manifest(
+            pack=pack, slots=slots, items=(item for group in items_by_slot_id.values() for item in group),
+        )["assets"]
+        runtime_slot_ids = {asset["slot_id"] for collection in assets.values() for asset in collection}
+        issues = await inspect_runtime_assets(
+            manifest_runtime_references(assets),
+            user_id=self.owner_user_id,
+            load_file_records=load_file_records,
+        )
+        return self._readiness_for_metadata(
+            slots,
+            items_by_slot_id,
+            runtime_slot_ids=runtime_slot_ids,
+            approved_item_errors=(f"{issue['code']}:{issue['item_id']}" for issue in issues),
+        )
+
+    def _readiness_for_metadata(
+        self,
+        slots: list[VNAssetSlot],
+        items_by_slot_id: dict[int, list[VNAssetItem]],
+        *,
+        runtime_slot_ids: set[int] | None = None,
+        approved_item_errors: Iterable[str] = (),
+    ) -> VNAssetReadinessResponse:
         required: list[SlotReadiness] = []
         optional: list[SlotReadiness] = []
 
@@ -687,6 +780,8 @@ class VNAssetPackService:
                 for item in items_by_slot_id.get(slot.id or 0, [])
             ]
             status = self._derived_slot_status(slot, review_statuses)
+            if status == SLOT_STATUS_APPROVED and runtime_slot_ids is not None and slot.id not in runtime_slot_ids:
+                status = SLOT_STATUS_REVIEWING
             warnings = self._slot_warnings(slot, status)
             readiness = SlotReadiness(
                 slot_id=slot.id or 0,
@@ -702,7 +797,7 @@ class VNAssetPackService:
             required_slots=required,
             optional_slots=optional,
             active_jobs=sum(1 for slot in slots if slot.status == "generating"),
-            approved_item_errors=[],
+            approved_item_errors=approved_item_errors,
         )
         return VNAssetReadinessResponse(
             ready=readiness.ready,
@@ -724,6 +819,8 @@ class VNAssetPackService:
         if request.source_batch_id is not None:
             raise ValueError("vn_asset_retry_override_conflict")
         requested_by_user_id = self.owner_user_id if user_id is None else int(user_id)
+        if requested_by_user_id != self.owner_user_id:
+            raise VNAssetGenerationError("vn_asset_job_owner_mismatch", pack_id=pack_id)
         selected_slot_ids = set(request.slot_ids)
         with self.repo.generation_transaction():
             pack = self._require_pack(pack_id)
@@ -737,7 +834,8 @@ class VNAssetPackService:
 
             variant_count = request.variant_count
             total_variants = sum(int(variant_count or slot["variant_count"]) for slot in slots)
-            self._enforce_item_limit(self.repo.count_items_for_generation(pack_id) + total_variants)
+            if total_variants:
+                self._enforce_item_limit(self.repo.generation_capacity_used(pack_id) + total_variants)
 
             options = dict(request.options)
             if selected_slot_ids:
@@ -932,7 +1030,7 @@ class VNAssetPackService:
                 raise ValueError("vn_asset_retry_source_unavailable")
             if request.variant_count is not None and request.variant_count != count:
                 raise ValueError("vn_asset_retry_override_conflict")
-            self._enforce_item_limit(self.repo.count_items_for_generation(pack_id) + count)
+            self._enforce_item_limit(self.repo.generation_capacity_used(pack_id) + count)
             retry_recipe = {**recipe, "slots": [authored_slot]}
             execution_recipe = None
             if source["execution_recipe_json"] is not None:
@@ -1100,13 +1198,14 @@ class VNAssetPackService:
             pack is None
             or bool(pack["deleted"])
             or int(pack["owner_user_id"]) != self.owner_user_id
+            or pack_id in self.repo.import_staging_ids(pack_id=pack_id)["packs"]
         ):
             raise ValueError("pack_not_found")
         return pack
 
     def _require_owned_slot(self, slot_id: int) -> dict[str, Any]:
         slot = self.repo.get_slot(slot_id)
-        if slot is None:
+        if slot is None or slot_id in self.repo.import_staging_ids(pack_id=int(slot["pack_id"]))["slots"]:
             raise ValueError("slot_not_found")
         try:
             self._require_pack(int(slot["pack_id"]))
@@ -1401,11 +1500,6 @@ def _planned_output_count_from_budget(value: Any) -> int | None:
     if planned is None:
         return None
     return _strict_int_count(planned, "invalid_generation_budget")
-
-
-def _cleanup_statuses(request: VNAssetCleanupRequest) -> set[str]:
-    statuses = request.item_statuses if request.item_statuses is not None else request.statuses
-    return {str(status) for status in statuses}
 
 
 def _validate_variant_index(slot: Mapping[str, Any], variant_index: int) -> None:

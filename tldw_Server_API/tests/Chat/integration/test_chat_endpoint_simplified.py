@@ -23,6 +23,9 @@ from loguru import logger
 from starlette.requests import Request
 from starlette.responses import StreamingResponse
 
+import tldw_Server_API.app.core.Chat.request_queue as _request_queue
+import tldw_Server_API.app.core.LLM_Calls.gateway as _gateway
+import tldw_Server_API.app.core.Usage.usage_tracker as _usage_tracker
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import DEFAULT_CHARACTER_NAME
 from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
 from tldw_Server_API.app.api.v1.schemas.chat_request_schemas import (
@@ -570,7 +573,7 @@ def test_chat_oauth_refresh_keeps_user_credential_isolated_and_secret_free(
                 side_effect=AssertionError("server fallback used"),
             ) as server_fallback,
             patch(
-                "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+                'tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
                 side_effect=provider_results,
             ) as provider_call,
         ):
@@ -674,7 +677,7 @@ def test_chat_terminal_credential_resolution_never_falls_back_or_leaks(
                 "resolve_provider_api_key",
                 side_effect=AssertionError("server fallback used"),
             ) as server_fallback,
-            patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as provider_call,
+            patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call') as provider_call,
         ):
             response = authenticated_client.post(
                 "/api/v1/chat/completions",
@@ -705,7 +708,7 @@ def test_chat_completion_basic(authenticated_client, mock_chacha_db, setup_depen
 
     # Mock the LLM call and API keys
     with (
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as mock_llm,
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call') as mock_llm,
         patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test-key"})),
     ):
         mock_llm.return_value = {
@@ -725,6 +728,50 @@ def test_chat_completion_basic(authenticated_client, mock_chacha_db, setup_depen
 
         # Verify LLM was called
         mock_llm.assert_called_once()
+
+
+@pytest.mark.parametrize("template_name", [None, "omitted_fields"])
+def test_chat_completion_preserves_literal_prompt_text(
+    authenticated_client, mock_chacha_db, setup_dependencies, monkeypatch, tmp_path, template_name,
+):
+    from tldw_Server_API.app.core.Chat import prompt_template_manager
+
+    monkeypatch.setattr(prompt_template_manager, "PROMPT_TEMPLATES_DIR", tmp_path)
+    monkeypatch.setattr(prompt_template_manager, "_loaded_templates", {
+        "raw_passthrough": prompt_template_manager.DEFAULT_RAW_PASSTHROUGH_TEMPLATE,
+    })
+    if template_name:
+        (tmp_path / f"{template_name}.json").write_text(json.dumps({"name": template_name}), encoding="utf-8")
+
+    literal = """a < b && c > d; "λ" and '雪'
+{{ still_literal }}"""
+    messages = [
+        {"role": "system", "content": "\nsystem " + literal + "\n"},
+        {"role": "system", "content": "before\n\n\n\nafter"},
+        {"role": "user", "content": "user " + literal},
+        {"role": "assistant", "content": "assistant " + literal},
+        {"role": "user", "content": [{"type": "text", "text": literal}, {"type": "text", "text": "end & <"}]},
+    ]
+    body = {"model": "test-model", "api_provider": "openai", "messages": messages, "save_to_db": False}
+    if template_name:
+        body["prompt_template_name"] = template_name
+    with (
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call') as provider,
+        patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test-key"})),
+    ):
+        provider.return_value = {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
+        response = authenticated_client.post("/api/v1/chat/completions", json=body)
+
+    assert response.status_code == 200, response.text
+    call = provider.call_args.kwargs
+    assert call["system_message"] == messages[0]["content"] + "\n\n" + messages[1]["content"]
+    sent = [message for message in call["messages_payload"] if message["role"] != "system"]
+    for actual, expected in zip(sent, messages[2:], strict=True):
+        assert actual["role"] == expected["role"]
+        content = expected["content"]
+        text_parts = [content] if isinstance(content, str) else [part["text"] for part in content]
+        received = actual["content"]
+        assert ([received] if isinstance(received, str) else [part["text"] for part in received]) == text_parts
 
 
 def test_chat_completion_missing_saved_llamacpp_grammar_is_bad_request(
@@ -748,7 +795,7 @@ def test_chat_completion_missing_saved_llamacpp_grammar_is_bad_request(
     with (
         patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as provider_call,
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call') as provider_call,
     ):
         response = authenticated_client.post(
             "/api/v1/chat/completions",
@@ -780,7 +827,7 @@ def test_chat_completion_streaming(authenticated_client, mock_chacha_db):
         yield "data: [DONE]\n\n"
 
     with (
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as mock_llm,
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call') as mock_llm,
         patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test-key"})),
     ):
         mock_llm.return_value = mock_stream()
@@ -813,7 +860,7 @@ def test_chat_completion_with_character(authenticated_client, mock_chacha_db, se
     )
 
     with (
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as mock_llm,
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call') as mock_llm,
         patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test-key"})),
     ):
         mock_llm.return_value = {
@@ -863,7 +910,7 @@ def test_chat_completion_invalid_model(authenticated_client, mock_chacha_db, set
     )
 
     with (
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as mock_llm,
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call') as mock_llm,
         patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test-key"})),
     ):
         # Simulate an error for invalid model
@@ -888,7 +935,7 @@ def test_chat_completion_explicit_model_unavailable_returns_400(
     )
 
     with (
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as mock_llm,
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call') as mock_llm,
         patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test-key"})),
         patch(
             "tldw_Server_API.app.core.Chat.chat_service.is_model_known_for_provider",
@@ -1000,13 +1047,14 @@ def test_chat_completion_revalidates_default_model(authenticated_client, mock_ch
         messages=[ChatCompletionUserMessageParam(role="user", content="Hello")],
     )
 
-    def _fake_validate(provider: str, model: Optional[str]):
-        if model == "bad-model":
+    def _fake_validate(provider: str, model: Optional[str], *, allowlist: bool = True):
+        # As the real check: an off-list model is refused only where the allowlist applies (TASK-15616).
+        if model == "bad-model" and allowlist:
             return {"error_code": "model_not_allowed", "message": "Model not allowed"}
         return None
 
     with (
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as mock_llm,
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call') as mock_llm,
         patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test-key"})),
         patch("tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides.get_override_default_model", return_value="bad-model"),
         patch("tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides.validate_provider_override", side_effect=_fake_validate),
@@ -1267,7 +1315,7 @@ def test_chat_completion_downgrades_structured_response_format_before_provider_c
     )
 
     with (
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as mock_llm,
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call') as mock_llm,
         patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test-key"})),
     ):
         mock_llm.return_value = {
@@ -1554,7 +1602,7 @@ async def test_auto_router_uses_request_credential_runtime(monkeypatch):
         await kwargs["execute_router_call"](router_model, [{"role": "user", "content": "route"}])
         return {"provider": "openai", "model": "gpt-4o-mini"}, {}
 
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async", fake_call)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call_async', fake_call)
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.routing.select_llm_router_choice", fake_select)
 
     await chat_endpoint._select_auto_chat_llm_router_choice(
@@ -2115,7 +2163,7 @@ async def test_normal_chat_router_marks_each_semantic_provider_success(
         return chat_endpoint.extract_router_choice(response), {}
 
     runtime = Runtime()
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async", provider_call)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call_async', provider_call)
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.routing.select_llm_router_choice", select)
 
     result = await chat_endpoint._select_auto_chat_llm_router_choice(
@@ -2361,7 +2409,7 @@ async def test_chat_router_valid_result_drains_mark_before_cancellation(
         return chat_endpoint.extract_router_choice(response), {}
 
     runtime = Runtime()
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async", provider_call)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call_async', provider_call)
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.routing.select_llm_router_choice", select)
 
     task = asyncio.create_task(
@@ -2487,7 +2535,7 @@ async def test_auto_router_cancellation_marks_only_semantic_late_success(
         return None, {}
 
     runtime = Runtime()
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async", provider_call)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call_async', provider_call)
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.routing.select_llm_router_choice", select)
 
     task = asyncio.create_task(
@@ -2827,7 +2875,7 @@ def test_chat_credential_resolution_errors_are_terminal_503(
         patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type, create=True),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "legacy-key"})),
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as provider_call,
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call') as provider_call,
     ):
         response = authenticated_client.post(
             "/api/v1/chat/completions",
@@ -2858,7 +2906,7 @@ def test_chat_missing_runtime_credentials_are_terminal_503(
         patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type, create=True),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "legacy-key"})),
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as provider_call,
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call') as provider_call,
     ):
         response = authenticated_client.post(
             "/api/v1/chat/completions",
@@ -2886,7 +2934,7 @@ def test_test_mode_invalid_runtime_key_maps_to_downstream_auth_502(
     with (
         patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.testing.is_test_mode", return_value=True),
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as provider_call,
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call') as provider_call,
     ):
         response = authenticated_client.post(
             "/api/v1/chat/completions",
@@ -2932,7 +2980,7 @@ def test_health_fallback_configuration_error_preserves_structured_503(
             "tldw_Server_API.app.core.Chat.chat_service.build_call_params_from_request",
             side_effect=build_or_fail,
         ),
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as provider_call,
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call') as provider_call,
     ):
         response = authenticated_client.post(
             "/api/v1/chat/completions",
@@ -3466,7 +3514,7 @@ def test_chat_completion_openai_oauth_auth_failure_retries_once(
 
     with (
         patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type, create=True),
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as mock_llm,
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call') as mock_llm,
     ):
         mock_llm.side_effect = [
             ChatAuthenticationError("expired oauth access token", provider="openai"),
@@ -3507,7 +3555,7 @@ def test_chat_completion_openai_oauth_propagates_original_auth_error_after_secon
 
     with (
         patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type, create=True),
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as mock_llm,
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call') as mock_llm,
     ):
         mock_llm.side_effect = [
             ChatAuthenticationError("expired oauth access token", provider="openai"),
@@ -3545,7 +3593,7 @@ def test_chat_completion_openai_oauth_refresh_failure_does_not_log_raw_error(
         with (
             patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
             patch(
-                "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+                'tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
                 side_effect=ChatAuthenticationError("expired oauth access token", provider="openai"),
             ) as provider_call,
         ):
@@ -3658,12 +3706,12 @@ def test_nonstream_output_limit_guidance_reaches_http_boundary(
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch.object(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", False),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
-        patch.object(chat_service, "get_request_queue", return_value=None),
+        patch.object(_request_queue, "get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
         patch("tldw_Server_API.app.core.testing.is_test_mode", return_value=False),
         # Production mode turns on strict selection, which asks the live model list (TASK-13460).
         patch.object(chat_endpoint, "_validate_explicit_model_availability", return_value=None),
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", return_value=provider_result) as provider_call,
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', return_value=provider_result) as provider_call,
     ):
         response = authenticated_client.post(
             "/api/v1/chat/completions",
@@ -3749,7 +3797,7 @@ def test_plain_provider_exception_is_bounded_across_endpoint_logs_and_audit(
                 )
             )
             stack.enter_context(patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=queue))
-            stack.enter_context(patch.object(chat_service, "get_request_queue", return_value=queue))
+            stack.enter_context(patch.object(_request_queue, "get_request_queue", return_value=queue))
             stack.enter_context(
                 patch.object(chat_endpoint, "QUEUED_EXECUTION", execution_mode == "queued")
             )
@@ -3759,13 +3807,13 @@ def test_plain_provider_exception_is_bounded_across_endpoint_logs_and_audit(
             )
             stack.enter_context(
                 patch(
-                    "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+                    'tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
                     side_effect=primary_side_effect,
                 )
             )
             stack.enter_context(
                 patch.object(
-                    chat_service,
+                    _gateway,
                     "perform_chat_api_call_async",
                     AsyncMock(side_effect=error_type(sentinel)),
                 )
@@ -3814,7 +3862,7 @@ def test_health_fallback_to_anthropic_does_not_refresh_requested_openai_oauth(
         patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch.object(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", True),
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as provider_call,
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call') as provider_call,
     ):
         provider_call.side_effect = [
             ChatAuthenticationError("anthropic rejected key", provider="anthropic"),
@@ -3853,7 +3901,7 @@ def test_health_fallback_to_openai_oauth_refreshes_selected_provider_once(
         patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch.object(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", True),
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as provider_call,
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call') as provider_call,
     ):
         provider_call.side_effect = [
             ChatAuthenticationError("expired selected oauth", provider="openai"),
@@ -3920,7 +3968,7 @@ def test_streaming_preoutput_typed_error_maps_before_response_handoff(
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", return_value=lazy_stream()),
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', return_value=lazy_stream()),
     ):
         response = authenticated_client.post(
             "/api/v1/chat/completions",
@@ -3973,7 +4021,7 @@ def test_streaming_eager_typed_error_maps_before_response_handoff(
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
         patch(
-            "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+            'tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
             side_effect=eager_error,
         ),
     ):
@@ -4021,7 +4069,7 @@ def test_streaming_lazy_openai_oauth_refreshes_once_before_output(
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as provider_call,
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call') as provider_call,
     ):
         provider_call.side_effect = [expired_stream(), refreshed_stream()]
         response = authenticated_client.post(
@@ -4071,8 +4119,8 @@ def test_streaming_oauth_retry_records_one_usage_row_for_the_successful_attempt(
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as provider_call,
-        patch.object(chat_service, "log_llm_usage", usage_log),
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call') as provider_call,
+        patch.object(_usage_tracker, "log_llm_usage", usage_log),
     ):
         provider_call.side_effect = [expired_stream(), refreshed_stream()]
         response = authenticated_client.post(
@@ -4218,7 +4266,7 @@ def test_streaming_keepalive_before_auth_error_does_not_certify_replay(
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
         patch(
-            "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+            'tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
             side_effect=provider_side_effect,
         ) as provider_call,
     ):
@@ -4263,7 +4311,7 @@ def test_streaming_sse_control_field_before_auth_error_does_not_certify_replay(
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", side_effect=side_effect) as provider_call,
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', side_effect=side_effect) as provider_call,
     ):
         response = authenticated_client.post(
             "/api/v1/chat/completions",
@@ -4310,7 +4358,7 @@ def test_streaming_delayed_sse_controls_do_not_certify_replay(
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
         patch.dict(os.environ, {"MODERATION_STREAM_BUFFER_CHARS": "0"}),
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", side_effect=side_effect) as provider_call,
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', side_effect=side_effect) as provider_call,
     ):
         response = authenticated_client.post(
             "/api/v1/chat/completions",
@@ -4352,7 +4400,7 @@ def test_execution_fallback_to_openai_oauth_refreshes_nonstream_and_marks_active
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
         patch(
-            "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+            'tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
             side_effect=[
                 _certified_pre_dispatch(
                     ChatProviderError(provider="anthropic", message="initial failed", status_code=502)
@@ -4361,7 +4409,7 @@ def test_execution_fallback_to_openai_oauth_refreshes_nonstream_and_marks_active
             ],
         ) as provider_call,
         patch.object(
-            chat_service,
+            _gateway,
             "perform_chat_api_call_async",
             AsyncMock(side_effect=ChatAuthenticationError("sentinel fallback auth", provider="openai")),
         ),
@@ -4401,13 +4449,13 @@ def test_execution_fallback_oauth_refresh_failure_is_terminal_nonstream(
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
         patch(
-            "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+            'tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
             side_effect=_certified_pre_dispatch(
                 ChatProviderError(provider="anthropic", message="initial failed", status_code=502)
             ),
         ) as provider_call,
         patch.object(
-            chat_service,
+            _gateway,
             "perform_chat_api_call_async",
             AsyncMock(side_effect=ChatAuthenticationError("sentinel fallback auth", provider="openai")),
         ),
@@ -4460,7 +4508,7 @@ def test_execution_fallback_lazy_stream_auth_uses_active_oauth_state(
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
         patch(
-            "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+            'tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
             side_effect=[
                 _certified_pre_dispatch(
                     ChatProviderError(provider="anthropic", message="initial failed", status_code=502)
@@ -4522,7 +4570,7 @@ def test_execution_fallback_stream_refresh_failure_is_terminal_and_sanitized(
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
         patch(
-            "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+            'tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
             side_effect=[
                 _certified_pre_dispatch(
                     ChatProviderError(provider="anthropic", message="initial failed", status_code=502)
@@ -4567,7 +4615,7 @@ def test_execution_fallback_lazy_stream_config_is_terminal_and_sanitized(
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
         patch(
-            "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+            'tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
             side_effect=[
                 _certified_pre_dispatch(
                     ChatProviderError(provider="anthropic", message="initial failed", status_code=502)
@@ -4622,7 +4670,7 @@ def test_streaming_fallback_excludes_every_attempted_provider_and_terminates(
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
         patch(
-            "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+            'tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
             side_effect=[failed_stream("anthropic"), failed_stream("openai")],
         ) as provider_call,
     ):
@@ -4731,10 +4779,10 @@ def test_queued_lazy_stream_fallback_uses_unique_attempt_ids_while_prior_job_is_
         patch.object(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", True),
         patch.object(chat_endpoint, "_should_enforce_strict_model_selection", return_value=False),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=queue),
-        patch.object(chat_service, "get_request_queue", return_value=queue),
+        patch.object(_request_queue, "get_request_queue", return_value=queue),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", True),
         patch(
-            "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+            'tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
             side_effect=[failed_stream(), healthy_stream()],
         ) as provider_call,
     ):
@@ -4786,7 +4834,7 @@ def test_streaming_prompt_guardrail_preserves_terminal_sse_contract_at_endpoint_
                 block_total_estimated_tokens=1,
             ),
         ),
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as provider_call,
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call') as provider_call,
     ):
         response = authenticated_client.post(
             "/api/v1/chat/completions",
@@ -4881,7 +4929,7 @@ def test_oauth_refresh_failure_preserves_terminal_credential_taxonomy(
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
         patch(
-            "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+            'tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
             side_effect=provider_side_effect,
         ) as provider_call,
     ):
@@ -4978,7 +5026,7 @@ def test_streaming_auth_failure_after_output_is_sanitized_without_refresh(
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", return_value=partial_stream()),
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', return_value=partial_stream()),
     ):
         response = authenticated_client.post(
             "/api/v1/chat/completions",
@@ -5039,7 +5087,7 @@ def test_streaming_provider_failure_after_output_is_sanitized_without_fallback(
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
         patch.dict(os.environ, {"MODERATION_STREAM_BUFFER_CHARS": "0"}),
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", return_value=partial_stream()) as provider_call,
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', return_value=partial_stream()) as provider_call,
     ):
         response = authenticated_client.post(
             "/api/v1/chat/completions",
@@ -5102,7 +5150,7 @@ def test_streaming_empty_terminal_is_bounded_without_usage_mark(
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", return_value=empty_stream()),
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', return_value=empty_stream()),
     ):
         response = authenticated_client.post(
             "/api/v1/chat/completions",
@@ -5160,7 +5208,7 @@ def test_streaming_semantic_output_is_not_rejected_as_empty(
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
         patch(
-            "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+            'tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
             return_value=iter(provider_chunks),
         ),
     ):
@@ -5228,7 +5276,7 @@ def test_concurrent_empty_and_valid_streams_keep_usage_accounting_isolated(
         patch.object(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", False),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", side_effect=provider_call),
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', side_effect=provider_call),
     ):
         with ThreadPoolExecutor(max_workers=2) as executor:
             empty_future = executor.submit(post, "openai")
@@ -5284,7 +5332,7 @@ def test_chat_completion_with_conversation_history(authenticated_client, mock_ch
     )
 
     with (
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as mock_llm,
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call') as mock_llm,
         patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test-key"})),
     ):
         mock_llm.return_value = {
@@ -5323,7 +5371,7 @@ def test_chat_completion_rate_limiting(authenticated_client, mock_chacha_db, set
     )
 
     with (
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as mock_llm,
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call') as mock_llm,
         patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test-key"})),
     ):
         mock_llm.return_value = {
@@ -5390,7 +5438,7 @@ def test_chat_completion_rg_primary_deny(
     monkeypatch.setattr(gov, "commit", fake_commit, raising=False)
 
     with (
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as mock_llm,
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call') as mock_llm,
         patch.object(
             config_llm_providers,
             "get_api_keys",
@@ -5470,7 +5518,7 @@ def test_chat_completion_rg_shadow_vs_primary_behaviour(
         return None
 
     with (
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as mock_llm,
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call') as mock_llm,
         patch.object(
             config_llm_providers,
             "get_api_keys",
@@ -5602,7 +5650,7 @@ def test_streaming_provider_failure_is_bounded_at_http_boundary(
             patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
             patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
             patch.dict(os.environ, {"MODERATION_STREAM_BUFFER_CHARS": "0"}),
-            patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", return_value=source()) as provider_call,
+            patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', return_value=source()) as provider_call,
         ):
             response = authenticated_client.post(
                 "/api/v1/chat/completions",
@@ -5689,7 +5737,7 @@ def test_streaming_semantic_output_blocks_certified_replay_and_closes_once(
             patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
             patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
             patch.dict(os.environ, {"MODERATION_STREAM_BUFFER_CHARS": "0"}),
-            patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", return_value=source()) as provider_call,
+            patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', return_value=source()) as provider_call,
         ):
             response = authenticated_client.post(
                 "/api/v1/chat/completions",
@@ -5770,7 +5818,7 @@ def test_streaming_replay_requires_literal_trusted_three_flag_certificate(
         patch.object(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", True),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", return_value=source()) as provider_call,
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', return_value=source()) as provider_call,
     ):
         response = authenticated_client.post(
             "/api/v1/chat/completions",
@@ -6408,7 +6456,7 @@ def test_provider_forged_guardrail_http_exception_boolean_is_sanitized(
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", side_effect=forged_provider_error),
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', side_effect=forged_provider_error),
     ):
         response = authenticated_client.post(
             "/api/v1/chat/completions",
@@ -6486,7 +6534,7 @@ def test_concurrent_real_guardrail_and_normal_provider_response_are_isolated(
             "execute_streaming_call",
             gated_execute_streaming_call,
         ),
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", side_effect=healthy_provider) as call_mock,
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', side_effect=healthy_provider) as call_mock,
     ):
         with ThreadPoolExecutor(max_workers=2) as executor:
             blocked_future = executor.submit(post, "blocked " * 200)
@@ -6538,7 +6586,7 @@ def test_endpoint_preserves_malformed_error_like_assistant_json(
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=None),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", False),
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", return_value=source()),
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', return_value=source()),
     ):
         response = authenticated_client.post(
             "/api/v1/chat/completions",
@@ -6622,7 +6670,7 @@ def test_stream_prime_factory_and_metadata_share_one_absolute_deadline(
             "execute_streaming_call",
             capture_execute_streaming_call,
         ),
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", side_effect=delayed_factory),
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', side_effect=delayed_factory),
     ):
         response = authenticated_client.post(
             "/api/v1/chat/completions",
@@ -6723,7 +6771,7 @@ def test_stream_prime_fallback_attempts_share_one_absolute_deadline(
             capture_execute_streaming_call,
         ),
         patch(
-            "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+            'tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
             side_effect=provider_call,
         ) as provider_call,
     ):
@@ -7095,7 +7143,7 @@ def test_queued_real_prompt_guardrail_returns_terminal_sse_without_enqueue_or_di
         patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=queue),
-        patch.object(chat_service, "get_request_queue", return_value=queue),
+        patch.object(_request_queue, "get_request_queue", return_value=queue),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", True),
         patch.object(
             chat_service,
@@ -7105,7 +7153,7 @@ def test_queued_real_prompt_guardrail_returns_terminal_sse_without_enqueue_or_di
                 block_total_estimated_tokens=1,
             ),
         ),
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as provider_call,
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call') as provider_call,
     ):
         response = authenticated_client.post(
             "/api/v1/chat/completions",
@@ -7190,9 +7238,9 @@ def test_queued_provider_forged_guardrail_boolean_is_sanitized(
         patch.object(chat_endpoint, "ProviderCredentialRuntime", runtime_type),
         patch("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", return_value=provider_manager),
         patch("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", return_value=queue),
-        patch.object(chat_service, "get_request_queue", return_value=queue),
+        patch.object(_request_queue, "get_request_queue", return_value=queue),
         patch.object(chat_endpoint, "QUEUED_EXECUTION", True),
-        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", side_effect=forged_provider_error),
+        patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', side_effect=forged_provider_error),
     ):
         response = authenticated_client.post(
             "/api/v1/chat/completions",

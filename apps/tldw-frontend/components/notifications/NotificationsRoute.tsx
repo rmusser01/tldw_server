@@ -7,7 +7,6 @@ import {
   dismissNotification,
   getNotificationPreferences,
   updateNotificationPreferences,
-  listNotifications,
   markNotificationsRead,
   NotificationItem,
   NotificationPreferences,
@@ -15,9 +14,11 @@ import {
 } from '@web/lib/api/notifications';
 import { formatRelativeTime } from '@web/lib/utils';
 import { classifyNotificationError } from '@/services/notification-lifecycle';
+import { notificationItemFromStream } from '@/services/notifications';
+import { isProtectedAlertError, NEW_SIGN_IN_KIND, NEW_SIGN_IN_PROTECTED_MESSAGE } from '@/services/sign-in-alert';
+import { useNotificationHistory } from './useNotificationHistory';
 
 const DEFAULT_SNOOZE_MINUTES = 15;
-const NOTIFICATIONS_FETCH_LIMIT = 100;
 type PreferenceKey = 'reminder_enabled' | 'job_completed_enabled' | 'job_failed_enabled';
 type FailedMutationCommand =
   | { kind: 'mark-read'; notificationId: number }
@@ -31,30 +32,111 @@ type FailedMutation = FailedMutationCommand & {
   generation: number;
 };
 
-function resolveRouteForLinkType(linkType: string | null | undefined): string | undefined {
+const toPositiveIntString = (value: unknown): string | undefined => {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) {
+    return String(value);
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^\d+$/.test(trimmed) && Number(trimmed) > 0) {
+      return trimmed;
+    }
+  }
+  return undefined;
+};
+
+function buildWatchlistsNotificationDestination(item: NotificationItem, lt: string): string {
+  const meta =
+    item && typeof (item as Record<string, unknown>).metadata === 'object' &&
+    (item as Record<string, unknown>).metadata !== null &&
+    !Array.isArray((item as Record<string, unknown>).metadata)
+      ? ((item as Record<string, unknown>).metadata as Record<string, unknown>)
+      : {};
+
+  const runId =
+    toPositiveIntString(meta.run_id) ??
+    toPositiveIntString(item.source_task_run_id) ??
+    (lt.includes('run') ? toPositiveIntString(item.link_id) : undefined);
+  const jobId =
+    toPositiveIntString(meta.job_id) ??
+    toPositiveIntString(item.source_job_id) ??
+    (lt.includes('job') || lt.includes('monitor') ? toPositiveIntString(item.link_id) : undefined);
+  const watchlistId = toPositiveIntString(meta.watchlist_id);
+  const outputId =
+    toPositiveIntString(meta.output_id) ??
+    (lt.includes('output') || lt.includes('report') ? toPositiveIntString(item.link_id) : undefined);
+
+  const params = new URLSearchParams();
+  if (watchlistId) params.set('watchlist_id', watchlistId);
+
+  if (lt.includes('alert') || String(item.kind || '').toLowerCase().includes('alert')) {
+    params.set('tab', 'alerts');
+  } else if (outputId || lt.includes('output') || lt.includes('report')) {
+    params.set('tab', 'outputs');
+    if (outputId) {
+      params.set('output_id', outputId);
+      params.set('open_output', '1');
+    }
+    if (jobId) params.set('job_id', jobId);
+  } else if (runId || jobId || lt.includes('run') || lt.includes('job')) {
+    params.set('tab', 'activity');
+    if (jobId) params.set('job_id', jobId);
+    if (runId) {
+      params.set('run_id', runId);
+      params.set('open_run', '1');
+    }
+  }
+
+  const query = params.toString();
+  return query ? `/watchlists?${query}` : '/watchlists';
+}
+
+export function notificationDestination(item: NotificationItem): string | undefined {
+  if (item.link_url) {
+    try {
+      const url = new URL(item.link_url, window.location.origin)
+      if (url.origin === window.location.origin && !url.pathname.startsWith('//')) {
+        return url.pathname + url.search + url.hash
+      }
+    } catch {
+      return undefined
+    }
+    return undefined
+  }
+  const linkType = item.link_type || item.source_domain || item.kind || ''
   if (!linkType) return undefined
   const lt = linkType.toLowerCase()
   if (lt.includes("reading")) return "/collections"
   if (lt.includes("note") || lt.includes("document")) return "/notes"
-  if (lt.includes("watchlist") || lt.includes("job")) return "/watchlists"
+  if (lt.includes("watchlist") || lt.includes("job")) {
+    return buildWatchlistsNotificationDestination(item, lt)
+  }
   return undefined
 }
 
-function toNotificationFromStream(payload: unknown): NotificationItem | null {
-  if (!payload || typeof payload !== 'object') return null;
-  const data = payload as Record<string, unknown>;
-  const rawId = Number(data.notification_id ?? data.event_id);
-  if (!Number.isFinite(rawId) || rawId <= 0) return null;
-  return {
-    id: rawId,
-    kind: String(data.kind ?? 'notification'),
-    title: String(data.title ?? 'Notification'),
-    message: String(data.message ?? ''),
-    severity: String(data.severity ?? 'info'),
-    created_at: String(data.created_at ?? new Date().toISOString()),
-    read_at: null,
-    dismissed_at: null,
-  };
+function LoadMoreNotifications({ history, label, disabled, onClick }: {
+  history: ReturnType<typeof useNotificationHistory>['history'];
+  label: string;
+  disabled: boolean;
+  onClick: () => void;
+}) {
+  if (history.offset >= history.total) return null;
+  const loading = history.loading === 'more';
+  return (
+    <div className="mt-3">
+      {history.error && <p role="alert" className="mb-2 text-sm text-danger">{history.error}</p>}
+      <button
+        type="button"
+        className="rounded border border-border px-3 py-2 text-sm hover:bg-muted disabled:opacity-50"
+        disabled={disabled}
+        aria-disabled={disabled || history.loading !== null}
+        aria-busy={loading}
+        onClick={() => { if (!history.loading) onClick(); }}
+      >
+        {loading ? `Loading more ${label}…` : history.error ? `Retry loading ${label}` : `Load more ${label}`}
+      </button>
+    </div>
+  );
 }
 
 export default function NotificationsPage() {
@@ -65,7 +147,8 @@ export default function NotificationsPage() {
     connectionVerified,
     lifecycleEpoch,
     state: lifecycleState,
-    unreadCount: lifecycleUnreadCount,
+    unreadCount,
+    refreshUnreadCount,
     events,
     captureAuthority,
     reportRequestError,
@@ -74,12 +157,14 @@ export default function NotificationsPage() {
   } = useNotificationLifecycle();
   const isTerminal = lifecycleState === 'auth-required' || lifecycleState === 'unavailable';
   const canRequest = connectionVerified && !isTerminal;
-  const [items, setItems] = useState<NotificationItem[]>([]);
-  const [snoozedItems, setSnoozedItems] = useState<NotificationItem[]>([]);
+  const { history: inbox, load: loadInbox, cancel: cancelInbox, reset: resetInbox,
+    add: addInboxItem, remove: removeInboxItem, markRead: markInboxItemRead } = useNotificationHistory(false);
+  const { history: snoozed, load: loadSnoozed, cancel: cancelSnoozed, reset: resetSnoozed,
+    add: addSnoozedItem, remove: removeSnoozedItem } = useNotificationHistory(true);
+  const items = inbox.items;
   const [loadedScopeKey, setLoadedScopeKey] = useState(scopeKey);
   const [inboxLoadedAt, setInboxLoadedAt] = useState<number | null>(null);
   const [showSnoozed, setShowSnoozed] = useState(false);
-  const [unreadCount, setUnreadCount] = useState(lifecycleUnreadCount);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const handledEventSequenceRef = useRef(0);
@@ -126,31 +211,17 @@ export default function NotificationsPage() {
     const requestAbort = new AbortController();
     inboxAbortRef.current = requestAbort;
     const requestGeneration = pageGenerationRef.current;
+    const isCurrentAuthority = captureAuthority();
+    const ownsRequest = () => !requestAbort.signal.aborted && requestGeneration === pageGenerationRef.current && isCurrentAuthority();
     try {
-      const [list, snoozed] = await Promise.all([
-        listNotifications({
-          limit: NOTIFICATIONS_FETCH_LIMIT,
-          offset: 0,
-          include_archived: false,
-          signal: requestAbort.signal,
-        }),
-        listNotifications({
-          limit: NOTIFICATIONS_FETCH_LIMIT,
-          offset: 0,
-          include_archived: true,
-          only_snoozed: true,
-          signal: requestAbort.signal,
-        }),
-      ]);
-      if (requestAbort.signal.aborted || requestGeneration !== pageGenerationRef.current) return;
-      setItems(list.items);
-      setSnoozedItems(snoozed.items);
+      await Promise.all([loadInbox('refresh', ownsRequest), loadSnoozed('refresh', ownsRequest)]);
+      if (!ownsRequest()) return;
       setLoadedScopeKey(scopeKey);
       setInboxLoadedAt(Date.now());
       setError(null);
       inboxRetryAttemptRef.current = 0;
     } catch (refreshError) {
-      if (requestAbort.signal.aborted || requestGeneration !== pageGenerationRef.current) return;
+      if (!ownsRequest()) return;
       reportRequestError(refreshError);
       const message = refreshError instanceof Error ? refreshError.message : 'Failed to load notifications';
       setError(message);
@@ -167,41 +238,47 @@ export default function NotificationsPage() {
         inboxRetryAttemptRef.current = 0;
       }
     } finally {
-      if (requestGeneration === pageGenerationRef.current) setIsLoading(false);
+      if (ownsRequest()) setIsLoading(false);
     }
-  }, [canRequest, clearInboxRetry, reportRequestError, scopeKey]);
+  }, [canRequest, captureAuthority, clearInboxRetry, loadInbox, loadSnoozed, reportRequestError, scopeKey]);
+
+  const loadMore = async (onlySnoozed: boolean) => {
+    if (!canRequest) return;
+    const generation = pageGenerationRef.current;
+    const isCurrentAuthority = captureAuthority();
+    const ownsRequest = () => generation === pageGenerationRef.current && isCurrentAuthority();
+    try {
+      await (onlySnoozed ? loadSnoozed : loadInbox)('more', ownsRequest);
+    } catch (pageError) {
+      if (!ownsRequest()) return;
+      const { kind } = classifyNotificationError(pageError);
+      if (kind === 'auth-required' || kind === 'unavailable') reportRequestError(pageError);
+    }
+  };
 
   const handleSnooze = useCallback(
     async (notificationId: number, minutes: number = DEFAULT_SNOOZE_MINUTES) => {
       if (!canRequest) return;
       setFailedMutation(null);
       const requestGeneration = pageGenerationRef.current;
+      const isCurrentAuthority = captureAuthority();
       try {
         const result = await snoozeNotification(notificationId, minutes);
-        if (requestGeneration !== pageGenerationRef.current) return;
+        if (requestGeneration !== pageGenerationRef.current || !isCurrentAuthority()) return;
         const target = items.find((item) => item.id === notificationId);
         if (target) {
           const dismissedAt = new Date().toISOString();
-          setItems((previous) => previous.filter((item) => item.id !== notificationId));
-          setSnoozedItems((previous) => [
-            {
-              ...target,
-              dismissed_at: dismissedAt,
-              snooze_until: result.run_at,
-            },
-            ...previous.filter((item) => item.id !== notificationId),
-          ]);
-          if (!target.read_at && !target.dismissed_at) {
-            setUnreadCount((count) => Math.max(0, count - 1));
-          }
+          removeInboxItem(notificationId);
+          addSnoozedItem({ ...target, dismissed_at: dismissedAt, snooze_until: result.run_at });
         }
+        void refreshUnreadCount(Boolean(target && !target.read_at && !target.dismissed_at));
         show({
           title: 'Snoozed',
           description: `We will remind you again in ${minutes} minutes.`,
           variant: 'success',
         });
       } catch (snoozeError) {
-        if (requestGeneration !== pageGenerationRef.current) return;
+        if (requestGeneration !== pageGenerationRef.current || !isCurrentAuthority()) return;
         reportMutationError(snoozeError);
         const message = snoozeError instanceof Error ? snoozeError.message : 'Failed to snooze notification';
         recordFailedMutation(
@@ -216,24 +293,25 @@ export default function NotificationsPage() {
         });
       }
     },
-    [canRequest, items, recordFailedMutation, reportMutationError, show]
+    [addSnoozedItem, canRequest, captureAuthority, items, recordFailedMutation, refreshUnreadCount, removeInboxItem, reportMutationError, show]
   );
 
   const handleCancelSnooze = useCallback(async (notificationId: number) => {
     if (!canRequest) return;
     setFailedMutation(null);
     const requestGeneration = pageGenerationRef.current;
+    const isCurrentAuthority = captureAuthority();
     try {
       await cancelNotificationSnooze(notificationId);
-      if (requestGeneration !== pageGenerationRef.current) return;
-      setSnoozedItems((previous) => previous.filter((item) => item.id !== notificationId));
+      if (requestGeneration !== pageGenerationRef.current || !isCurrentAuthority()) return;
+      removeSnoozedItem(notificationId);
       show({
         title: 'Snooze cancelled',
         description: 'This reminder will not return.',
         variant: 'success',
       });
     } catch (cancelError) {
-      if (requestGeneration !== pageGenerationRef.current) return;
+      if (requestGeneration !== pageGenerationRef.current || !isCurrentAuthority()) return;
       reportMutationError(cancelError);
       const message = cancelError instanceof Error ? cancelError.message : 'Failed to cancel snooze';
       recordFailedMutation(
@@ -243,7 +321,7 @@ export default function NotificationsPage() {
       );
       show({ title: 'Cancel snooze failed', description: message, variant: 'danger' });
     }
-  }, [canRequest, recordFailedMutation, reportMutationError, show]);
+  }, [canRequest, captureAuthority, recordFailedMutation, removeSnoozedItem, reportMutationError, show]);
 
   const loadPrefs = useCallback(async () => {
     if (prefsLoading || !canRequest) return;
@@ -297,18 +375,6 @@ export default function NotificationsPage() {
     [canRequest, prefs, prefsSavingKey, recordFailedMutation, reportMutationError, show]
   );
 
-  const applyIncomingNotification = useCallback(
-    (incoming: NotificationItem) => {
-      setItems((previous) => {
-        if (previous.some((item) => item.id === incoming.id)) {
-          return previous;
-        }
-        return [incoming, ...previous].slice(0, 200);
-      });
-    },
-    []
-  );
-
   useEffect(() => {
     if (previousScopeRef.current === scopeKey) return;
     previousScopeRef.current = scopeKey;
@@ -318,8 +384,9 @@ export default function NotificationsPage() {
     clearInboxRetry();
     handledEventSequenceRef.current = 0;
     inboxRetryAttemptRef.current = 0;
-    setItems([]);
-    setSnoozedItems([]);
+    resetInbox();
+    resetSnoozed();
+    setShowSnoozed(false);
     setLoadedScopeKey(scopeKey);
     setInboxLoadedAt(null);
     setPrefs(null);
@@ -331,7 +398,7 @@ export default function NotificationsPage() {
     setShowPrefs(false);
     setError(null);
     setIsLoading(true);
-  }, [clearInboxRetry, scopeKey]);
+  }, [clearInboxRetry, resetInbox, resetSnoozed, scopeKey]);
 
   useEffect(() => {
     refreshInboxRef.current = refreshInbox;
@@ -346,6 +413,8 @@ export default function NotificationsPage() {
       pageGenerationRef.current += 1;
       clearInboxRetry();
       inboxAbortRef.current?.abort();
+      cancelInbox();
+      cancelSnoozed();
       setIsLoading(false);
       setPrefsLoading(false);
       setPrefsSavingKey(null);
@@ -355,12 +424,10 @@ export default function NotificationsPage() {
       pageGenerationRef.current += 1;
       clearInboxRetry();
       inboxAbortRef.current?.abort();
+      cancelInbox();
+      cancelSnoozed();
     };
-  }, [canRequest, clearInboxRetry]);
-
-  useEffect(() => {
-    setUnreadCount(lifecycleUnreadCount);
-  }, [lifecycleUnreadCount, scopeKey]);
+  }, [canRequest, cancelInbox, cancelSnoozed, clearInboxRetry]);
 
   useEffect(() => {
     handledEventSequenceRef.current = 0;
@@ -374,32 +441,33 @@ export default function NotificationsPage() {
     for (const { sequence, event } of pendingEvents) {
       handledEventSequenceRef.current = sequence;
       if (event.event === 'notification') {
-        const nextItem = toNotificationFromStream(event.payload);
-        if (nextItem) applyIncomingNotification(nextItem);
+        const nextItem = notificationItemFromStream(event.payload);
+        if (nextItem) addInboxItem(nextItem);
       } else if (event.event === 'notifications_coalesced' || event.event === 'reset_required') {
         needsRefresh = true;
       }
     }
     if (needsRefresh) void refreshInbox();
-  }, [applyIncomingNotification, events, refreshInbox]);
+  }, [addInboxItem, events, refreshInbox]);
 
   const handleMarkRead = useCallback(async (notificationId: number) => {
     if (!canRequest) return;
     setFailedMutation(null);
     const requestGeneration = pageGenerationRef.current;
+    const isCurrentAuthority = captureAuthority();
     try {
-      await markNotificationsRead([notificationId]);
-      if (requestGeneration !== pageGenerationRef.current) return;
-      setItems((previous) =>
-        previous.map((item) =>
-          item.id === notificationId
-            ? { ...item, read_at: item.read_at || new Date().toISOString() }
-            : item
-        )
-      );
-      setUnreadCount((count) => Math.max(0, count - 1));
+      const result = await markNotificationsRead([notificationId]);
+      if (requestGeneration !== pageGenerationRef.current || !isCurrentAuthority()) return;
+      if (result?.refused_ids?.includes(notificationId)) return;
+      markInboxItemRead(notificationId);
+      void refreshUnreadCount(result.updated > 0);
     } catch (markError) {
-      if (requestGeneration !== pageGenerationRef.current) return;
+      if (requestGeneration !== pageGenerationRef.current || !isCurrentAuthority()) return;
+      if (isProtectedAlertError(markError)) {
+        // A refusal is an answer, not an outage: reporting it would stop the notification runtime.
+        show({ title: 'Alert not marked read', description: NEW_SIGN_IN_PROTECTED_MESSAGE, variant: 'warning' });
+        return;
+      }
       reportMutationError(markError);
       const message = markError instanceof Error ? markError.message : 'Failed to mark notification as read';
       recordFailedMutation(
@@ -409,24 +477,25 @@ export default function NotificationsPage() {
       );
       show({ title: 'Mark read failed', description: message, variant: 'danger' });
     }
-  }, [canRequest, recordFailedMutation, reportMutationError, show]);
+  }, [canRequest, captureAuthority, markInboxItemRead, recordFailedMutation, refreshUnreadCount, reportMutationError, show]);
 
   const handleDismiss = useCallback(async (notificationId: number) => {
     if (!canRequest) return;
     setFailedMutation(null);
     const requestGeneration = pageGenerationRef.current;
+    const isCurrentAuthority = captureAuthority();
     try {
-      await dismissNotification(notificationId);
-      if (requestGeneration !== pageGenerationRef.current) return;
-      setItems((previous) => {
-        const target = previous.find((item) => item.id === notificationId);
-        if (target && !target.read_at && !target.dismissed_at) {
-          setUnreadCount((count) => Math.max(0, count - 1));
-        }
-        return previous.filter((item) => item.id !== notificationId);
-      });
+      const result = await dismissNotification(notificationId);
+      if (requestGeneration !== pageGenerationRef.current || !isCurrentAuthority()) return;
+      const target = items.find((item) => item.id === notificationId);
+      removeInboxItem(notificationId);
+      void refreshUnreadCount(Boolean(result.dismissed && target && !target.read_at && !target.dismissed_at));
     } catch (dismissError) {
-      if (requestGeneration !== pageGenerationRef.current) return;
+      if (requestGeneration !== pageGenerationRef.current || !isCurrentAuthority()) return;
+      if (isProtectedAlertError(dismissError)) {
+        show({ title: 'Alert not dismissed', description: NEW_SIGN_IN_PROTECTED_MESSAGE, variant: 'warning' });
+        return;
+      }
       reportMutationError(dismissError);
       const message = dismissError instanceof Error ? dismissError.message : 'Failed to dismiss notification';
       recordFailedMutation(
@@ -436,7 +505,7 @@ export default function NotificationsPage() {
       );
       show({ title: 'Dismiss failed', description: message, variant: 'danger' });
     }
-  }, [canRequest, recordFailedMutation, reportMutationError, show]);
+  }, [canRequest, captureAuthority, items, recordFailedMutation, refreshUnreadCount, removeInboxItem, reportMutationError, show]);
 
   const retryFailedMutation = useCallback(async () => {
     const retryToken = failedMutation
@@ -493,7 +562,14 @@ export default function NotificationsPage() {
   ]);
 
   const scopedItems = loadedScopeKey === scopeKey ? items : [];
-  const scopedSnoozedItems = loadedScopeKey === scopeKey ? snoozedItems : [];
+  const selectedNotificationId = useMemo(() => {
+    const raw = router.query?.selected;
+    const value = Array.isArray(raw) ? raw[0] : raw;
+    if (!value) return null;
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }, [router.query?.selected]);
+  const scopedSnoozedItems = loadedScopeKey === scopeKey ? snoozed.items : [];
   const hasNotifications = scopedItems.length > 0;
   const hasAnyNotifications = hasNotifications || scopedSnoozedItems.length > 0;
   const unreadLabel = useMemo(() => `Unread: ${unreadCount}`, [unreadCount]);
@@ -507,8 +583,11 @@ export default function NotificationsPage() {
     : null;
   const visibleFailedMutation = scopedFailedMutation ?? scopedRetryingMutation;
   const isRetryingMutation = scopedRetryingMutation !== null;
+  const inboxState = lifecycleState === 'active' && error && loadedScopeKey === scopeKey
+    ? 'degraded'
+    : lifecycleState;
   const lifecycleRecovery = useMemo(() => {
-    switch (lifecycleState) {
+    switch (inboxState) {
       case 'connecting':
         return {
           title: 'Connecting to notifications',
@@ -542,7 +621,7 @@ export default function NotificationsPage() {
       default:
         return null;
     }
-  }, [lifecycleState, router, tryAgain]);
+  }, [inboxState, router, tryAgain]);
 
   return (
     <div className="mx-auto w-full max-w-4xl px-4 py-6 sm:px-6 lg:px-8">
@@ -551,7 +630,7 @@ export default function NotificationsPage() {
           <div>
             <h1 className="text-2xl font-semibold text-foreground">Notifications</h1>
             <p className="mt-1 text-sm text-muted-foreground">{unreadLabel}</p>
-            {connectionVerified && lifecycleState === 'degraded' && loadedScopeKey === scopeKey && inboxLoadedAt !== null ? (
+            {connectionVerified && inboxState === 'degraded' && loadedScopeKey === scopeKey && inboxLoadedAt !== null ? (
               <p className="mt-1 text-xs text-muted-foreground">
                 Last updated before the connection was lost ({formatRelativeTime(new Date(inboxLoadedAt).toISOString())}).
               </p>
@@ -562,7 +641,10 @@ export default function NotificationsPage() {
               type="button"
               className="rounded border border-border px-3 py-2 text-sm font-medium hover:bg-muted"
               disabled={!canRequest}
-              onClick={() => void refreshInbox()}
+              onClick={() => {
+                void refreshInbox();
+                void refreshUnreadCount();
+              }}
             >
               Refresh
             </button>
@@ -692,8 +774,19 @@ export default function NotificationsPage() {
           <div className="py-8 text-center text-sm text-muted-foreground">No notifications yet.</div>
         ) : hasNotifications ? (
           <ul className="space-y-3">
-            {scopedItems.map((item) => (
-              <li key={item.id} className="rounded border border-border/70 bg-card/80 p-3">
+            {scopedItems.map((item) => {
+              const destination = notificationDestination(item);
+              const isSelected = selectedNotificationId === item.id;
+              return (
+              <li
+                key={item.id}
+                data-selected={isSelected ? 'true' : undefined}
+                className={`rounded-lg border p-3 ${
+                  isSelected
+                    ? 'border-primary bg-primary/5 ring-1 ring-primary/30'
+                    : 'border-border/70 bg-card/80'
+                }`}
+              >
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <h2 className="text-sm font-semibold text-foreground">{item.title}</h2>
@@ -704,7 +797,7 @@ export default function NotificationsPage() {
                   </span>
                 </div>
                 <div className="mt-3 flex flex-wrap gap-2">
-                  {(item.link_url || resolveRouteForLinkType(item.link_type)) && (
+                  {destination && (
                     <button
                       type="button"
                       className="rounded border border-primary/30 bg-primary/10 px-2 py-1 text-xs font-medium text-primary hover:bg-primary/20"
@@ -717,17 +810,7 @@ export default function NotificationsPage() {
                           try { await handleMarkRead(item.id) } catch {}
                         }
                         if (actionGeneration !== pageGenerationRef.current || !isCurrentAuthority()) return;
-                        if (item.link_url) {
-                          try {
-                            const url = new URL(item.link_url, window.location.origin)
-                            if (url.origin === window.location.origin) {
-                              void router.push(url.pathname + url.search + url.hash)
-                            }
-                          } catch {}
-                        } else {
-                          const route = resolveRouteForLinkType(item.link_type)
-                          if (route) void router.push(route)
-                        }
+                        void router.push(destination);
                       }}
                     >
                       View
@@ -743,14 +826,16 @@ export default function NotificationsPage() {
                       Mark read
                     </button>
                   )}
-                  <button
-                    type="button"
-                    className="rounded border border-border px-2 py-1 text-xs font-medium hover:bg-muted"
-                    disabled={!canRequest || isRetryingMutation}
-                    onClick={() => void handleSnooze(item.id, DEFAULT_SNOOZE_MINUTES)}
-                  >
-                    Snooze {DEFAULT_SNOOZE_MINUTES}m
-                  </button>
+                  {item.kind !== NEW_SIGN_IN_KIND && (
+                    <button
+                      type="button"
+                      className="rounded border border-border px-2 py-1 text-xs font-medium hover:bg-muted"
+                      disabled={!canRequest || isRetryingMutation}
+                      onClick={() => void handleSnooze(item.id, DEFAULT_SNOOZE_MINUTES)}
+                    >
+                      Snooze {DEFAULT_SNOOZE_MINUTES}m
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="rounded border border-border px-2 py-1 text-xs font-medium hover:bg-muted"
@@ -761,18 +846,25 @@ export default function NotificationsPage() {
                   </button>
                 </div>
               </li>
-            ))}
+              );
+            })}
           </ul>
         ) : null}
+
+        {loadedScopeKey === scopeKey && (
+          <LoadMoreNotifications history={inbox} label="notifications" disabled={!canRequest}
+            onClick={() => void loadMore(false)} />
+        )}
 
         {scopedSnoozedItems.length > 0 && (
           <div className="mt-6 border-t border-border pt-4">
             <button
               type="button"
               className="mb-3 text-sm font-medium text-muted-foreground hover:text-foreground"
+              aria-expanded={showSnoozed}
               onClick={() => setShowSnoozed(!showSnoozed)}
             >
-              {showSnoozed ? 'Hide' : 'Show'} snoozed ({scopedSnoozedItems.length})
+              {showSnoozed ? 'Hide' : 'Show'} snoozed ({snoozed.total})
             </button>
             {showSnoozed && (
               <ul className="space-y-2">
@@ -801,6 +893,10 @@ export default function NotificationsPage() {
                   </li>
                 ))}
               </ul>
+            )}
+            {showSnoozed && (
+              <LoadMoreNotifications history={snoozed} label="snoozed notifications" disabled={!canRequest}
+                onClick={() => void loadMore(true)} />
             )}
           </div>
         )}
