@@ -123,9 +123,10 @@ for every comparison:
   production Chrome extension build, quickstart production WebUI build with the bundle budget
   passing.
 - The complete `packages/ui` suite (3,118 files / 36,114 tests) and the complete WebUI-owned set
-  (231 files / 2,939 tests). No test fails here that passes on the baseline. `dev` requires the
-  >500 impacted-test fallback for this change, so CI runs only the directly changed suites; these
-  local runs are the wider evidence.
+  (231 files / 2,939 tests). No test fails here that passes on the baseline. A PR into `dev` gets
+  no unit tests from CI: the `frontend-unit-tests` shards and the test, build and e2e steps of
+  `frontend-required` are conditioned on `github.base_ref != 'dev'`, so these local runs are the
+  unit-test evidence.
   - One suite failed to load because of this change, and only the complete run showed it:
     `useChatActions.saved-normal.integration` stubs `@/utils/safe-storage` without
     `safeStorageSerde`, and loading the store now constructs the config service. The stub is
