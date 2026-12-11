@@ -5,6 +5,10 @@ status: In Progress
 labels:
 - ci
 - github-actions
+references:
+- https://github.com/rmusser01/tldw_server/pull/4572
+- Docs/ADR/096-tiered-development-and-release-ci.md
+- Docs/ADR/106-dev-pr-sanity-only.md
 ---
 
 ## Description
@@ -17,14 +21,13 @@ GitHub Actions rejects .github/workflows/ci.yml before creating jobs when it exc
 <!-- AC:BEGIN -->
 - [x] #1 The legacy workflow stays below the GitHub file size limit and a CI contract test detects a regression.
 - [x] #2 All parsed workflow jobs, shard rows, triggers, permissions and release outputs are unchanged.
-- [ ] #3 The repair is published as a separate draft PR without merge or auto-merge.
+- [x] #3 The repair is published as a separate draft PR without merge or auto-merge.
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
-ADR assessment: no new ADR. ADR-096 governs release qualification and ADR-106 governs dev sanity checks; neither changes. Plan: confirm the size boundary, add a failing size test, reuse identical native matrices, then validate workflow contracts and publish.
-Verified dev zero-job run 48232018982 crossed from 511818 to 512253 bytes; run 48755318724 has zero jobs at 523426 bytes. The repair is 354751 bytes with all 26 parsed jobs and top-level policy identical. The existing actionlint job now checks the limit. Its Bash guard rejected the exact base workflow, accepted the repair, accepted 512000 bytes, and rejected 512001 bytes. Pinned actionlint 1.7.12, scoped Ruff, Bandit and git diff --check passed. Workflow contract suite: 411 passed, one exact-dev-reproduced pre-existing failure for four unassigned Admin test files, left out of this startup fix.
+No new ADR: the existing dev and release qualification policies remain unchanged. The first GitHub zero-job push (48232018982) crossed from 511818 to 512253 bytes; 48755318724 also created zero jobs at 523426 bytes. Shared YAML data reduces ci.yml to 354751 bytes; all 26 parsed jobs and top-level settings are identical. Independent review moved the real-file size assertion into the required dev workflow contract suite instead of advisory actionlint. It rejects the exact base and 512001 bytes, accepts the repair and 512000 bytes. Exact required contract suite: 451 passed locally. Broader validation of the initial repair found one unchanged and independently reproduced Admin coverage failure (four missing shard assignments). Pinned actionlint, scoped Ruff, Bandit baseline comparison, diff checks and ordinary pre-commit passed. Published as draft PR #4572; no merge or auto-merge.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
