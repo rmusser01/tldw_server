@@ -1,13 +1,17 @@
-"""Protect the AuthNZ fixture against a session connecting just before DROP."""
+"""Check AuthNZ fixture database ownership and provider override behavior."""
 
 import os
 import re
+from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 import asyncpg
 import pytest
+from fastapi.testclient import TestClient
 
 from tldw_Server_API.tests._plugins.postgres import _drop_database
+from tldw_Server_API.tests.AuthNZ import conftest as auth_fixtures
+from tldw_Server_API.tests.helpers.authnz_seed import unmanaged_authnz_pg_connection
 
 
 @pytest.fixture
@@ -73,13 +77,62 @@ def test_isolated_auth_database_drops_after_a_late_connection(
 
 
 @pytest.mark.integration
+@pytest.mark.asyncio
+async def test_isolated_auth_database_drops_when_schema_setup_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """Release the database even if the integration-test schema setup fails."""
+    class SchemaSetupError(RuntimeError):
+        """Represent a failure in fixture schema bootstrap."""
+
+    created_database: str | None = None
+
+    async def fail_schema_setup(connection: asyncpg.Connection) -> None:
+        nonlocal created_database
+        created_database = await connection.fetchval("SELECT current_database()")
+        raise SchemaSetupError
+
+    monkeypatch.setattr(auth_fixtures, "_ensure_postgres_schema_extensions", fail_schema_setup)
+    fixture = auth_fixtures.isolated_test_environment.__wrapped__(monkeypatch, tmp_path)
+    try:
+        with pytest.raises(SchemaSetupError):
+            await fixture.__anext__()
+        if not created_database or not re.fullmatch(r"tldw_test_[0-9a-f]{8}", created_database):
+            pytest.fail("Expected a uniquely named Auth fixture database")
+        async with unmanaged_authnz_pg_connection("postgres") as admin:
+            assert not await admin.fetchval(  # nosec B101
+                "SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)", created_database,
+            )
+    finally:
+        await fixture.aclose()
+        if created_database and re.fullmatch(r"tldw_test_[0-9a-f]{8}", created_database):
+            _drop_database(
+                auth_fixtures.TEST_DB_HOST, auth_fixtures.TEST_DB_PORT,
+                auth_fixtures.TEST_DB_USER, auth_fixtures.TEST_DB_PASSWORD, created_database,
+            )
+
+
+@pytest.mark.integration
 def test_isolated_auth_environment_keeps_the_override_store_off_the_pool(isolated_test_environment):
-    """The app's provider-override store must not ask for the AuthNZ pool on the app's loop while a test holds
-    one on the test loop: get_db_pool() would close the test's pool (TASK-15684). The fixture stops the periodic
-    refresh and puts back the healthy store that never expires, so no read starts a recovery either."""
+    """Keep the app's optional override refresh and expiry work off the test's AuthNZ pool."""
     from tldw_Server_API.app.core.Provider_Credentials import llm_provider_overrides as overrides
 
     assert overrides._OVERRIDE_REFRESH_SERVICE_TASK is None
     assert overrides._OVERRIDE_RECOVERY_TASK is None
     assert overrides._OVERRIDE_CACHE_HEALTHY is True
     assert overrides._OVERRIDE_CACHE_TTL_DISABLED_FOR_TESTS is True
+
+
+@pytest.mark.integration
+def test_manual_provider_refresh_keeps_the_test_snapshot_from_expiring(
+    isolated_test_environment: tuple[TestClient, str],
+) -> None:
+    """An explicit refresh publishes its policy without restoring test snapshot expiry."""
+    from tldw_Server_API.app.core.Provider_Credentials import llm_provider_overrides as overrides
+
+    client, _ = isolated_test_environment
+    refreshed = client.portal.call(overrides.refresh_llm_provider_overrides)
+    with overrides._OVERRIDE_LOCK:
+        overrides._OVERRIDE_CACHE_REFRESHED_AT -= overrides._OVERRIDE_MAX_STALE_SECONDS + 1
+
+    assert client.portal.call(overrides.get_llm_provider_overrides_snapshot) == refreshed  # nosec B101

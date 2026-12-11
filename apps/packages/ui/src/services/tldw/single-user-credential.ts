@@ -3,6 +3,7 @@ import type {
   TldwConfig
 } from "@/services/tldw/TldwApiClient"
 import { isExactOriginCookieSessionConfig } from "@/services/tldw/browser-networking"
+import { normalizeHttpBase } from "@/services/tldw/recipe-request-snapshot"
 import { servicePromptTargetsMatch } from "@/services/tldw/service-prompt-scope-error"
 import { deriveScopedUserId } from "@/utils/media-navigation-scope"
 import { sha256 } from "@noble/hashes/sha2.js"
@@ -178,22 +179,45 @@ export const applyRefreshRotation = (
     : stored
 }
 
-export const refreshSessionInvalidationKey = (config: TldwConfig): string | null => {
-  if (config.authMode !== "multi-user" || !config.accessToken || !config.refreshToken) return null
-  const identity = JSON.stringify([
-    String(config.serverUrl || "").trim().replace(/\/+$/, ""),
-    config.authSource || "manual", config.orgId ?? null,
-    config.accessToken.trim(), config.refreshToken.trim()
-  ])
-  return REFRESH_SESSION_INVALIDATION_PREFIX + bytesToHex(sha256(utf8ToBytes(identity)))
+const buildRefreshSessionInvalidationKeys = (
+  config: TldwConfig,
+  includeLegacy: boolean
+): string[] => {
+  const { accessToken, refreshToken } = config
+  if (config.authMode !== "multi-user" ||
+    typeof accessToken !== "string" || !accessToken ||
+    typeof refreshToken !== "string" || !refreshToken) return []
+
+  const legacyUrl = String(config.serverUrl || "").trim().replace(/\/+$/, "")
+  const normalizedUrl = normalizeHttpBase(legacyUrl)
+  const lineage = [
+    config.authSource || "manual", config.orgId ?? null, accessToken.trim(), refreshToken.trim()
+  ]
+  const keyFor = (serverUrl: string) => {
+    const identity = JSON.stringify([serverUrl, ...lineage])
+    return REFRESH_SESSION_INVALIDATION_PREFIX + bytesToHex(sha256(utf8ToBytes(identity)))
+  }
+  const canonicalKey = keyFor(normalizedUrl)
+  return includeLegacy && legacyUrl !== normalizedUrl
+    ? [canonicalKey, keyFor(legacyUrl)]
+    : [canonicalKey]
 }
+
+export const refreshSessionInvalidationKey = (config: TldwConfig): string | null =>
+  buildRefreshSessionInvalidationKeys(config, false)[0] ?? null
+
+/** Accept older markers whose digest was computed from the saved URL spelling. */
+export const refreshSessionInvalidationReadKeys = (config: TldwConfig): string[] =>
+  buildRefreshSessionInvalidationKeys(config, true)
 
 export const hasInvalidatedRefreshSession = async (
   persistent: CredentialStorage,
   config: TldwConfig
 ): Promise<boolean> => {
-  const key = refreshSessionInvalidationKey(config)
-  return Boolean(key && await persistent.get(key) === true)
+  for (const key of refreshSessionInvalidationReadKeys(config)) {
+    if (await persistent.get(key) === true) return true
+  }
+  return false
 }
 
 /**

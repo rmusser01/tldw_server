@@ -963,6 +963,9 @@ class DatabasePool:
                     # PostgreSQL with connection pooling
                     logger.info("Initializing PostgreSQL connection pool...")
 
+                    # AuthNZ stores legacy TIMESTAMP columns as naive UTC. Keep
+                    # database defaults and CURRENT_TIMESTAMP comparisons in UTC.
+                    server_settings = {"TimeZone": "UTC"}
                     self.pool = await asyncpg.create_pool(
                         self.settings.DATABASE_URL,
                         min_size=self.settings.DATABASE_POOL_MIN_SIZE,
@@ -971,6 +974,7 @@ class DatabasePool:
                         max_inactive_connection_lifetime=self.settings.DATABASE_MAX_INACTIVE_CONNECTION_LIFETIME,
                         command_timeout=60,
                         connection_class=_GuardedAsyncpgConnection,
+                        server_settings=server_settings,
                     )
                     self._openai_credential_lock_pool = await asyncpg.create_pool(
                         self.settings.DATABASE_URL,
@@ -980,6 +984,7 @@ class DatabasePool:
                         max_inactive_connection_lifetime=self.settings.DATABASE_MAX_INACTIVE_CONNECTION_LIFETIME,
                         command_timeout=60,
                         connection_class=_GuardedAsyncpgConnection,
+                        server_settings=server_settings,
                     )
                     # Remember loop for compatibility checks
                     try:
