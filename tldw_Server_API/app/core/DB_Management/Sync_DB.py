@@ -1747,6 +1747,12 @@ def _background_policy_from_row(row: dict[str, Any]) -> SyncBackgroundPolicy:
     )
 
 
+def _background_lease_active(row: dict[str, Any], now: str) -> bool:
+    """Compare native and historical text expiries as instants, including microseconds."""
+    expires_at = _timestamp_to_string(row["expires_at"]) or ""
+    return _parse_iso_datetime(expires_at) > _parse_iso_datetime(now)
+
+
 def _background_lease_from_row(
     row: dict[str, Any],
     *,
@@ -5847,6 +5853,8 @@ class SyncDatabase:
         self,
         dataset_id: str,
         device_id: str,
+        *,
+        now: str | None = None,
     ) -> SyncBackgroundLease | None:
         """Return the current advisory background lease for one dataset/device."""
 
@@ -5859,7 +5867,7 @@ class SyncDatabase:
                 (dataset_id, device_id),
             )
         )
-        if row is None:
+        if row is None or not _background_lease_active(row, now or utcnow_iso()):
             return None
         return _background_lease_from_row(row, status="acquired", acquired=True)
 
@@ -5879,70 +5887,48 @@ class SyncDatabase:
                 lease.device_id,
                 connection=conn,
             )
+            key = (lease.dataset_id, lease.device_id)
+            inserted = _first(
+                self.execute(
+                    """
+                    INSERT INTO sync_background_leases (dataset_id, device_id, lease_id, expires_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT (dataset_id, device_id) DO NOTHING
+                    RETURNING *
+                    """,
+                    (*key, lease.lease_id, expires_at, now),
+                    connection=conn,
+                )
+            )
+            if inserted is not None:
+                return _background_lease_from_row(inserted, status="acquired", acquired=True)
+
+            # SQLite already holds the write lock. On PostgreSQL, lock this lease
+            # before deciding whether to refresh it or take over an expired holder.
+            suffix = " FOR UPDATE" if self.backend_type == BackendType.POSTGRESQL else ""
             existing = _first(
                 self.execute(
-                    """
-                    SELECT * FROM sync_background_leases
-                     WHERE dataset_id = ? AND device_id = ?
-                    """,
-                    (lease.dataset_id, lease.device_id),
+                    "SELECT * FROM sync_background_leases WHERE dataset_id = ? AND device_id = ?"
+                    + suffix,  # nosec B608 - fixed backend row lock
+                    key,
                     connection=conn,
                 )
             )
-            if existing is not None:
-                existing_expires_at = _timestamp_to_string(existing.get("expires_at")) or ""
-                active = _parse_iso_datetime(existing_expires_at) > _parse_iso_datetime(now)
-                if active and existing["lease_id"] != lease.lease_id:
-                    return _background_lease_from_row(
-                        existing,
-                        status="held_by_other",
-                        acquired=False,
-                    )
-                status = "refreshed" if active else "acquired"
-                self.execute(
-                    """
-                    UPDATE sync_background_leases
-                       SET lease_id = ?, expires_at = ?, updated_at = ?
-                     WHERE dataset_id = ? AND device_id = ?
-                    """,
-                    (
-                        lease.lease_id,
-                        expires_at,
-                        now,
-                        lease.dataset_id,
-                        lease.device_id,
-                    ),
-                    connection=conn,
-                )
-            else:
-                status = "acquired"
-                self.execute(
-                    """
-                    INSERT INTO sync_background_leases (
-                        dataset_id, device_id, lease_id, expires_at, updated_at
-                    )
-                    VALUES (?, ?, ?, ?, ?)
-                    """,
-                    (
-                        lease.dataset_id,
-                        lease.device_id,
-                        lease.lease_id,
-                        expires_at,
-                        now,
-                    ),
-                    connection=conn,
-                )
-            row = _first(
-                self.execute(
-                    """
-                    SELECT * FROM sync_background_leases
-                     WHERE dataset_id = ? AND device_id = ?
-                    """,
-                    (lease.dataset_id, lease.device_id),
-                    connection=conn,
-                )
-            )
-        return _background_lease_from_row(row, status=status, acquired=True)
+            if existing is None:
+                raise SyncStoreError("Sync background lease disappeared during acquisition")
+            active = _background_lease_active(existing, now)
+            if active and existing["lease_id"] != lease.lease_id:
+                return _background_lease_from_row(existing, status="held_by_other", acquired=False)
+            row = self.execute(
+                """
+                UPDATE sync_background_leases SET lease_id = ?, expires_at = ?, updated_at = ?
+                 WHERE dataset_id = ? AND device_id = ?
+                RETURNING *
+                """,
+                (lease.lease_id, expires_at, now, *key),
+                connection=conn,
+            ).rows[0]
+        return _background_lease_from_row(row, status="refreshed" if active else "acquired", acquired=True)
 
     def summarize_background_domains(
         self,
