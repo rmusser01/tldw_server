@@ -163,7 +163,15 @@ class PersonaStateStore:
             )  # noqa: TRY003
         return status
 
-    def _ensure_persona_live_voice_session_summaries_table(self, *, connection: Any | None = None) -> None:
+    def _auxiliary_schema_ready(self) -> bool:
+        """The facade publishes a target only after its schema initialization succeeds."""
+        return self._db._backend_target_key(self.backend) in self._db._bootstrapped_backend_targets
+
+    def _ensure_persona_live_voice_session_summaries_table(
+        self, *, connection: Any | None = None, force: bool = False
+    ) -> None:
+        if connection is None and not force and self._auxiliary_schema_ready():
+            return
         if self.backend_type == BackendType.SQLITE:
             self.execute_query(
                 """
@@ -483,7 +491,9 @@ class PersonaStateStore:
         ).fetchone()
         return dict(row) if row else None
 
-    def _ensure_persona_setup_events_table(self) -> None:
+    def _ensure_persona_setup_events_table(self, *, force: bool = False) -> None:
+        if not force and self._auxiliary_schema_ready():
+            return
         if self.backend_type == BackendType.SQLITE:
             self.execute_query(
                 """
