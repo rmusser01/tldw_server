@@ -14,6 +14,12 @@ from uuid import uuid4
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Audio_Studio.export import (
+    create_audio_studio_export_manifest,
+    package_audio_studio_export,
+    record_audio_studio_export_artifact,
+    resolve_audio_studio_export_artifact_rows,
+)
 from tldw_Server_API.app.core.Audio_Studio.jobs import (
     AUDIO_STUDIO_DOMAIN,
     AUDIO_STUDIO_QUEUE,
@@ -23,14 +29,8 @@ from tldw_Server_API.app.core.Audio_Studio.jobs import (
     JOB_TYPE_READY_EXPORT,
     JOB_TYPE_RENDER,
 )
-from tldw_Server_API.app.core.Audio_Studio.export import (
-    create_audio_studio_export_manifest,
-    package_audio_studio_export,
-    record_audio_studio_export_artifact,
-    resolve_audio_studio_export_artifact_rows,
-)
-from tldw_Server_API.app.core.Audio_Studio.models import AudioGenerationRequest
 from tldw_Server_API.app.core.Audio_Studio.migration import commit_audio_studio_audiobook_migration
+from tldw_Server_API.app.core.Audio_Studio.models import AudioGenerationRequest
 from tldw_Server_API.app.core.Audio_Studio.providers.registry import (
     AudioStudioProviderRegistry,
     build_audio_studio_provider_registry,
@@ -212,8 +212,9 @@ async def _handle_generation_job(
         metadata["source_provider_hint"] = request.provider_options.get("provider_hint")
     metadata["job_id"] = job_id
     metadata["source"] = "audio_studio_generation"
+    metadata["generation_kind"] = request.kind
     artifact = collections_db.create_audio_studio_artifact(
-        project_row_id=getattr(project, "id"),
+        project_row_id=project.id,
         artifact_id=artifact_id,
         artifact_type="generated_audio",
         provider=result.provider,
@@ -251,7 +252,7 @@ def _update_generation_job_result(
     updater = getattr(collections_db, "update_audio_studio_generation_job", None)
     if callable(updater):
         updater(
-            project_row_id=getattr(project, "id"),
+            project_row_id=project.id,
             job_id=str(job.get("uuid") or job.get("id") or ""),
             status=status,
             result_json=json.dumps(result, sort_keys=True),

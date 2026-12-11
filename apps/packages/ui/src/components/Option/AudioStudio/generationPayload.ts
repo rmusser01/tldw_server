@@ -65,8 +65,11 @@ export const isSectionTake = (artifact: AudioStudioArtifact, sectionId: string) 
 
 export const isReadySectionTake = (artifact: AudioStudioArtifact, sectionId: string) =>
   artifact.artifact_type === 'generated_audio' && artifact.source_resource_kind === 'section' &&
-  artifact.source_resource_id === sectionId && (artifact.size_bytes ?? 0) > 0 &&
-  ['audio/wav', 'audio/x-wav', 'audio/wave', 'audio/vnd.wave'].includes(artifact.mime_type ?? '');
+  artifact.source_resource_id === sectionId && (artifact.size_bytes ?? 0) >= 44 &&
+  artifact.provider !== 'ace_step' && artifact.metadata.generation_kind !== 'music' &&
+  ['audio/wav', 'audio/x-wav', 'audio/wave', 'audio/vnd.wave'].includes(
+    (artifact.mime_type ?? '').split(';', 1)[0].trim().toLowerCase(),
+  );
 
 export const readyAudioLabels: Record<ReadyAudioProvenance, string> = {
   current_mix: 'Mix from the current edit',

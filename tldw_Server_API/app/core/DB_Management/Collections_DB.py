@@ -842,6 +842,16 @@ def require_audio_studio_section_source(artifact: AudioStudioArtifactRow, sectio
 
 def _is_ready_audio_metadata(artifact: AudioStudioArtifactRow) -> bool:
     """Check indexed WAV identity without opening a file inside a database transaction."""
+    if artifact.artifact_type == "generated_audio":
+        # ACE-Step only generates music, including artifacts that predate generation_kind.
+        if artifact.provider == "ace_step":
+            return False
+        try:
+            metadata = json.loads(artifact.metadata_json or "{}")
+        except (TypeError, ValueError):
+            metadata = {}
+        if isinstance(metadata, dict) and metadata.get("generation_kind") == "music":
+            return False
     return bool(
         artifact.artifact_type in {"generated_audio", "section_audio_mix"}
         and artifact.source_resource_kind == "section"
@@ -8042,6 +8052,17 @@ class CollectionsDatabase:
             )
             return artifact
 
+    def list_unpublished_audio_studio_ready_export_attempts(
+        self, *, project_row_id: int, job_uuid: str,
+    ) -> list[AudioStudioReadyExportAttemptRow]:
+        """Find unsettled attempts for the exact owned Job while its worker guard is held."""
+        rows = self.backend.execute(
+            "SELECT * FROM audio_studio_ready_export_attempts WHERE project_row_id = ? AND user_id = ? "
+            "AND job_uuid = ? AND state IN ('active', 'retired')",
+            (project_row_id, self.user_id, job_uuid),
+        ).rows
+        return [AudioStudioReadyExportAttemptRow(**row) for row in rows]
+
     def list_expired_audio_studio_ready_export_attempts(
         self, now: str, *, limit: int = 100,
     ) -> list[AudioStudioReadyExportAttemptRow]:
@@ -8174,6 +8195,14 @@ class CollectionsDatabase:
     ) -> AudioStudioSectionStageRow:
         """Read a stage belonging to the supplied project and section."""
         return self._get_section_stage(project_row_id, section_id, stage_id)
+
+    def discard_denied_audio_studio_section_stage(self, stage: AudioStudioSectionStageRow) -> None:
+        """Drop an unacknowledged intent after quota definitively denied it under the file guard."""
+        self.backend.execute(
+            "DELETE FROM audio_studio_section_audio_stages "
+            "WHERE stage_id = ? AND project_row_id = ? AND section_id = ? AND user_id = ? AND state = 'pending'",
+            (stage.stage_id, stage.project_row_id, stage.section_id, self.user_id),
+        )
 
     def advance_audio_studio_section_stage(
         self, stage: AudioStudioSectionStageRow, state: str, *, wav_info_json: str | None = None,

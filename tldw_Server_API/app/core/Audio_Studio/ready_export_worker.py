@@ -34,7 +34,9 @@ from tldw_Server_API.app.core.Audio_Studio.section_audio_storage import (
     reserve_ready_export_bytes,
     run_ready_export_file_io,
     settle_ready_export_attempt,
+    try_settle_ready_export_attempt,
 )
+from tldw_Server_API.app.core.Audio_Studio.section_wav import UnsupportedSectionWav, inspect_float_wav_frames
 from tldw_Server_API.app.core.AuthNZ.exceptions import QuotaExceededError, StorageError
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
@@ -217,11 +219,17 @@ def _copy_pinned_wav(db: CollectionsDatabase, artifact: AudioStudioArtifactRow, 
             if len(wav.readframes(2)) != channels * width:
                 raise _ReadyExportError("invalid_wav", section_id)
     except (EOFError, wave.Error) as exc:
-        raise _ReadyExportError("invalid_wav", section_id) from exc
-    if (rate, channels, width) == (_SAMPLE_RATE, _CHANNELS, _SAMPLE_WIDTH):
-        return _Part(output, section_id, frames, "wav")
-    if artifact.artifact_type != "generated_audio":
-        raise _ReadyExportError("invalid_wav", section_id)
+        if artifact.artifact_type != "generated_audio":
+            raise _ReadyExportError("invalid_wav", section_id) from exc
+        try:
+            rate, frames = inspect_float_wav_frames(output)
+        except UnsupportedSectionWav as invalid_float:
+            raise _ReadyExportError("invalid_wav", section_id) from invalid_float
+    else:
+        if (rate, channels, width) == (_SAMPLE_RATE, _CHANNELS, _SAMPLE_WIDTH):
+            return _Part(output, section_id, frames, "wav")
+        if artifact.artifact_type != "generated_audio":
+            raise _ReadyExportError("invalid_wav", section_id)
     max_frames = (frames * _SAMPLE_RATE + rate - 1) // rate
     return _Part(output, section_id, max_frames, "resample")
 
@@ -406,11 +414,15 @@ async def _run_ready_export(
         raise _ReadyExportError("project_unavailable")
 
     pins = _read_pins(payload)
-    inputs = [_resolve_pinned_artifact(db, project.id, pin) for pin in pins]
     user = await (await AuthnzUsersRepo.from_pool()).get_user_by_id(owner)
     if not user or not user.get("uuid"):
         raise _ReadyExportError("project_unavailable")
     quota = await get_storage_service()
+    # A previous process may have died while its scratch files still counted against quota.
+    for abandoned in db.list_unpublished_audio_studio_ready_export_attempts(project_row_id=project.id, job_uuid=job_uuid):
+        if not await try_settle_ready_export_attempt(db, root, abandoned, quota):
+            raise StorageError("ready_export_attempt_cleanup_pending")
+    inputs = [_resolve_pinned_artifact(db, project.id, pin) for pin in pins]
     paths = ready_export_paths(root, uuid4().hex)
     with FileLock(paths.lock, timeout=0):
         attempt = db.begin_audio_studio_ready_export_attempt(

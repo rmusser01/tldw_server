@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import shutil
+import struct
 import threading
 import wave
 from collections.abc import AsyncIterator
@@ -36,6 +37,7 @@ from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
 from tldw_Server_API.app.core.DB_Management.Users_DB import reset_users_db
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
+from tldw_Server_API.app.core.Usage import quota_resolver
 from tldw_Server_API.app.services.storage_quota_service import get_storage_service, reset_storage_service
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -74,7 +76,7 @@ async def project_context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> As
 
 def _pinned_take(
     db, project, section: str, pcm: bytes, *, rate: int = 48_000, channels: int = 2,
-    generated: bool = False, storage_override: str | None = None,
+    generated: bool = False, storage_override: str | None = None, wav_bytes: bytes | None = None,
 ) -> tuple[dict, Path]:
     # Deliberately rely on the captured array order, independent of current section positions.
     token = uuid4().hex
@@ -87,9 +89,12 @@ def _pinned_take(
         path = DatabasePaths.resolve_audio_studio_section_audio_dir(db.user_id) / f"{token}.wav"
         storage_path = path.name
     path.parent.mkdir(parents=True, exist_ok=True)
-    with wave.open(str(path), "wb") as writer:
-        writer.setparams((channels, 2, rate, 0, "NONE", "not compressed"))
-        writer.writeframes(pcm)
+    if wav_bytes is None:
+        with wave.open(str(path), "wb") as writer:
+            writer.setparams((channels, 2, rate, 0, "NONE", "not compressed"))
+            writer.writeframes(pcm)
+    else:
+        path.write_bytes(wav_bytes)
     wav = path.read_bytes()
     row = db.create_audio_studio_artifact(
         project_row_id=project.id, artifact_id=f"art_{token}", artifact_type=kind, provider=None,
@@ -129,6 +134,53 @@ def _exports(db, project) -> list:
 
 def _output_path(db, artifact) -> Path:
     return DatabasePaths.resolve_audio_studio_section_audio_dir(db.user_id) / artifact.storage_path
+
+
+def _float_wav(*, extensible: bool = False) -> bytes:
+    """Half-scale mono IEEE float WAV as returned by a speech provider."""
+    frames = 64
+    samples = struct.pack("<f", 0.5) * frames
+    if extensible:
+        fmt = struct.pack("<HHIIHHHHI", 0xFFFE, 1, 24_000, 96_000, 4, 32, 22, 32, 4)
+        fmt += bytes.fromhex("0300000000001000800000aa00389b71")
+    else:
+        fmt = struct.pack("<HHIIHHH", 3, 1, 24_000, 96_000, 4, 32, 0)
+    chunks = b"WAVEfmt " + struct.pack("<I", len(fmt)) + fmt
+    chunks += b"fact" + struct.pack("<II", 4, frames)
+    chunks += b"data" + struct.pack("<I", len(samples)) + samples
+    return b"RIFF" + struct.pack("<I", len(chunks)) + chunks
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is required for PCM conversion")
+@pytest.mark.parametrize("extensible", [False, True], ids=["ieee-float", "extensible-ieee-float"])
+async def test_ready_job_normalizes_generated_float_wav(project_context, extensible: bool) -> None:
+    db, project, quota = project_context
+    take, _ = _pinned_take(db, project, "spoken", b"", generated=True, wav_bytes=_float_wav(extensible=extensible))
+
+    await _handle(db, _job(db, project, take))
+
+    [artifact] = _exports(db, project)
+    with wave.open(str(_output_path(db, artifact)), "rb") as reader:
+        assert reader.getparams()[:4] == (2, 2, 48_000, 128)  # nosec B101
+        assert any(reader.readframes(128))  # nosec B101
+    assert (await quota.native_usage(int(db.user_id)))["bytes"] == artifact.size_bytes  # nosec B101
+
+
+async def test_ready_job_rejects_truncated_generated_float_wav(project_context) -> None:
+    db, project, quota = project_context
+    truncated = _float_wav()[:-4]
+    # Keep the RIFF size accurate but retain the data chunk's original, longer size.
+    truncated = truncated[:4] + struct.pack("<I", len(truncated) - 8) + truncated[8:]
+    take, _ = _pinned_take(db, project, "spoken", b"", generated=True, wav_bytes=truncated)
+
+    with pytest.raises(AudioStudioJobError) as caught:
+        await _handle(db, _job(db, project, take))
+
+    assert json.loads(str(caught.value)) == {  # nosec B101
+        "status": "failed", "reason": "invalid_wav", "section_id": "spoken",
+    }
+    assert not _exports(db, project)  # nosec B101
+    assert (await quota.native_usage(int(db.user_id)))["bytes"] == 0  # nosec B101
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is required for PCM conversion")
@@ -297,6 +349,44 @@ async def test_expiry_retries_abandoned_attempt_cleanup_before_releasing_bytes(p
     assert not paths.output.exists()
     assert not paths.scratch.exists()
     assert (await _handle(db, job))["status"] == "completed"
+
+
+async def test_ready_retry_reclaims_unpublished_attempt_before_reserving_quota(project_context, monkeypatch) -> None:
+    db, project, quota = project_context
+    take, source = _pinned_take(db, project, "chapter", bytes(32))
+    job = _job(db, project, take)
+    source_wav = source.read_bytes()
+    user = await (await AuthnzUsersRepo.from_pool()).get_user_by_id(int(db.user_id))
+    attempt = db.begin_audio_studio_ready_export_attempt(
+        project_row_id=project.id, attempt_id=uuid4().hex, user_uuid=user["uuid"], job_uuid=job["uuid"],
+        expires_at=(datetime.now(UTC) + timedelta(hours=24)).isoformat(),
+    )
+    root = DatabasePaths.resolve_audio_studio_section_audio_dir(db.user_id)
+    paths = section_audio_storage.ready_export_paths(root, attempt.attempt_id)
+
+    async def quota_for_one_attempt(user_id, quota_key, *, db_pool):
+        return 2 * len(source_wav) / 2**20
+
+    monkeypatch.setattr(quota_resolver, "uncached_user_quota", quota_for_one_attempt)
+    await section_audio_storage.reserve_ready_export_bytes(quota, attempt, "input", len(source_wav))
+    await section_audio_storage.reserve_ready_export_bytes(quota, attempt, "output", len(source_wav))
+    paths.scratch.mkdir()
+    (paths.scratch / "source-0.wav").write_bytes(source_wav)
+    paths.output.write_bytes(source_wav)
+
+    with FileLock(paths.lock, timeout=0):
+        with pytest.raises(AudioStudioJobError) as caught:
+            await _handle(db, job)
+        assert caught.value.retryable  # nosec B101
+        assert (await quota.native_usage(int(db.user_id)))["bytes"] == 2 * len(source_wav)  # nosec B101
+
+    result = await _handle(db, job)
+
+    [artifact] = _exports(db, project)
+    assert result["artifact_id"] == artifact.artifact_id  # nosec B101
+    assert not paths.scratch.exists()  # nosec B101
+    assert not paths.output.exists()  # nosec B101
+    assert (await quota.native_usage(int(db.user_id)))["bytes"] == len(source_wav)  # nosec B101
 
 
 async def test_lease_renews_during_pinned_wav_disk_copy(project_context, monkeypatch, tmp_path: Path) -> None:

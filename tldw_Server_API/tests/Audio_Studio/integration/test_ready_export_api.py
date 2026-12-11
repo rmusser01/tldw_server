@@ -10,9 +10,9 @@ from uuid import uuid4
 
 import pytest
 
-from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.Audio_Studio.jobs import AUDIO_STUDIO_DOMAIN, JOB_TYPE_READY_EXPORT
 from tldw_Server_API.app.core.Audio_Studio.jobs_worker import AudioStudioJobError, build_audio_studio_job_handler
+from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Jobs.manager import JobManager
@@ -27,8 +27,8 @@ from tldw_Server_API.tests.Audio_Studio.integration.test_section_audio_editor_ap
     _save_source,
     _upload,
     _wav,
-    client,
 )
+from tldw_Server_API.tests.Audio_Studio.integration.test_section_audio_editor_api import client as client
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -55,7 +55,7 @@ async def _insert_section(client, project: str, section: str, order: int) -> dic
     }))
 
 
-def _take(project_path: str, *, section=SECTION_ID, revision=None, metadata=None, owner=1, sample=0x1234):
+def _take(project_path: str, *, section=SECTION_ID, revision=None, metadata=None, owner=1, sample=0x1234, provider="tts"):
     db = CollectionsDatabase.for_user(user_id=owner)
     project = db.get_audio_studio_project_by_project_id(project_path.rsplit("/", 1)[-1])
     artifact_id = "take_" + uuid4().hex
@@ -68,7 +68,7 @@ def _take(project_path: str, *, section=SECTION_ID, revision=None, metadata=None
     data = file.read_bytes()
     return db.create_audio_studio_artifact(
         project_row_id=project.id, artifact_id=artifact_id, artifact_type="generated_audio",
-        provider="tts", output_id=None, storage_path=str(file), mime_type="audio/wav",
+        provider=provider, output_id=None, storage_path=str(file), mime_type="audio/wav",
         size_bytes=len(data), source_resource_kind="section", source_resource_id=section,
         source_revision_id=revision or project.current_revision_id,
         content_hash=hashlib.sha256(data).hexdigest(), metadata_json=json.dumps(metadata or {}),
@@ -125,6 +125,21 @@ async def test_ready_requires_an_eligible_same_section_source_and_version(client
         "receipt_operation": "change_ready", "request_key": decision["request_key"],
     }))
     assert receipt["receipt"]["result"] == first  # nosec B101
+
+
+@pytest.mark.parametrize(("provider", "metadata"), [
+    ("ace_step", {}),
+    ("another_provider", {"generation_kind": "music"}),
+])
+async def test_ready_rejects_known_music_but_accepts_legacy_speech(client, provider, metadata):
+    project, _ = await _create_section(client)
+    editor = _editor(project)
+    music = _take(project, provider=provider, metadata=metadata)
+    response = await client.put(editor + "/ready", json=_ready_body(music.artifact_id, 0))
+    assert response.status_code == 404  # nosec B101 - A music cue owned by this section is not generated speech.
+    speech = _take(project)
+    ready = _checked(await client.put(editor + "/ready", json=_ready_body(speech.artifact_id, 0)))
+    assert ready["ready_artifact_id"] == speech.artifact_id  # nosec B101
 
 
 async def test_review_defaults_to_every_section_and_omission_does_not_change_selection(client):

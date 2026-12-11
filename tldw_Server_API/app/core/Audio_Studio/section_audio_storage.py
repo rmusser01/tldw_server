@@ -6,7 +6,7 @@ import asyncio
 import os
 import re
 import shutil
-from collections.abc import AsyncIterable, Callable
+from collections.abc import AsyncIterable, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -26,7 +26,7 @@ from tldw_Server_API.app.core.Audio_Studio.section_wav import (
 )
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, await_cancellation_safe_cleanup
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError as AuthDatabaseError
-from tldw_Server_API.app.core.AuthNZ.exceptions import StorageError
+from tldw_Server_API.app.core.AuthNZ.exceptions import QuotaExceededError, StorageError
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import (
@@ -54,6 +54,7 @@ _SECTION_AUDIO_STAGE_BUDGET = 256 * 1024 * 1024
 READY_EXPORT_ARTIFACT_TYPE = "ready_export_wav"
 SECTION_AUDIO_ARTIFACT_TYPES = frozenset({"section_audio_source", "section_audio_mix", READY_EXPORT_ARTIFACT_TYPE})
 SECTION_AUDIO_WAV_MIMES = frozenset({"audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave"})
+_FileResult = TypeVar("_FileResult")
 
 
 def section_editor_enabled() -> bool:
@@ -153,14 +154,18 @@ async def reserve_section_stage(
             stage = _read_stage(scope, stage.stage_id)
             if stage.state in {"uploaded", "promoted"}:
                 return stage
-            allocation = await quota.reserve_native_bytes(_quota_owner(stage), _quota_key(stage), stage.byte_length)
+            try:
+                allocation = await quota.reserve_native_bytes(_quota_owner(stage), _quota_key(stage), stage.byte_length)
+            except QuotaExceededError:
+                scope.db.discard_denied_audio_studio_section_stage(stage)
+                raise
             if allocation.state != "active":
                 raise ValueError("section_audio_stage_expired")
             if stage.state == "pending":
                 stage = scope.db.advance_audio_studio_section_stage(stage, "reserved")
             if path.is_file():
                 # A crash can occur after publishing the verified file and before its row commit.
-                info = await anyio.to_thread.run_sync(_check_stage_file, path, stage)
+                info = await finish_audio_studio_stream_io(anyio.to_thread.run_sync(_check_stage_file, path, stage))
                 return scope.db.advance_audio_studio_section_stage(
                     stage, "uploaded", wav_info_json=info.model_dump_json()
                 )
@@ -181,7 +186,6 @@ async def write_section_stage(
         return stage
     root = DatabasePaths.resolve_audio_studio_section_audio_dir(stage.user_id)
     path = _stage_path(root, stage.stage_id)
-    temp = _partial_path(path)
     try:
         with FileLock(path.with_suffix(".lock"), timeout=0):
             stage = _read_stage(scope, stage_id)
@@ -196,34 +200,63 @@ async def write_section_stage(
             if allocation is None or allocation.state != "active" or allocation.size_bytes != stage.byte_length:
                 raise ValueError("section_audio_stage_unreserved")
             if path.is_file():
-                wav = await anyio.to_thread.run_sync(_check_stage_file, path, stage)
+                wav = await finish_audio_studio_stream_io(anyio.to_thread.run_sync(_check_stage_file, path, stage))
                 return scope.db.advance_audio_studio_section_stage(
                     stage, "uploaded", wav_info_json=wav.model_dump_json()
                 )
-            temp.unlink(missing_ok=True)
-            try:
-                with anyio.fail_after(SECTION_AUDIO_UPLOAD_SECONDS):
-                    await _write_body(temp, stage.byte_length, body)
-                    wav = await anyio.to_thread.run_sync(_check_stage_file, temp, stage)
-                    _read_stage(scope, stage_id)
-                    await anyio.to_thread.run_sync(_publish_file, temp, path)
-                    return scope.db.advance_audio_studio_section_stage(
-                        stage,
-                        "uploaded",
-                        wav_info_json=wav.model_dump_json(),
-                    )
-            finally:
-                try:
-                    temp.unlink(missing_ok=True)
-                except OSError as exc:
-                    logger.warning("Section audio upload temporary file cleanup failed ({})", type(exc).__name__)
+            return await finish_audio_studio_stream_io(_stream_stage_file(scope, stage, path, body))
     except Timeout as exc:
         raise ValueError("section_audio_stage_busy") from exc
 
 
+async def finish_audio_studio_stream_io(operation: Awaitable[_FileResult]) -> _FileResult:
+    """Cancel a transfer and drain its file threads before the caller releases its guard."""
+    io_scope = anyio.CancelScope()
+
+    async def transfer() -> _FileResult:
+        with io_scope:
+            return await operation
+        raise asyncio.CancelledError
+
+    task = asyncio.create_task(transfer())
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        # AnyIO scope cancellation waits for file threads, while Task.cancel() can abandon them.
+        io_scope.cancel()
+        with anyio.CancelScope(shield=True):
+            await await_cancellation_safe_cleanup(asyncio.gather(task, return_exceptions=True))
+        raise
+
+
+async def _stream_stage_file(
+    scope: SectionAudioScope,
+    stage: AudioStudioSectionStageRow,
+    path: Path,
+    body: AsyncIterable[bytes],
+) -> AudioStudioSectionStageRow:
+    """Validate and publish one reserved WAV under the caller's file guard."""
+    temp = _partial_path(path)
+    temp.unlink(missing_ok=True)
+    try:
+        with anyio.fail_after(SECTION_AUDIO_UPLOAD_SECONDS):
+            await _write_body(temp, stage.byte_length, body)
+            wav = await anyio.to_thread.run_sync(_check_stage_file, temp, stage)
+            _read_stage(scope, stage.stage_id)
+            await anyio.to_thread.run_sync(_publish_file, temp, path)
+            return scope.db.advance_audio_studio_section_stage(stage, "uploaded", wav_info_json=wav.model_dump_json())
+    finally:
+        try:
+            temp.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.warning("Section audio upload temporary file cleanup failed ({})", type(exc).__name__)
+
+
 async def _write_body(path: Path, byte_length: int, body: AsyncIterable[bytes]) -> None:
     written = 0
-    async with await anyio.open_file(path, "xb") as handle:
+    with anyio.CancelScope(shield=True):
+        handle = await anyio.open_file(path, "xb")
+    try:
         async for chunk in body:
             if written + len(chunk) > byte_length:
                 raise SectionAudioTooLarge("section_audio_byte_limit")
@@ -233,6 +266,9 @@ async def _write_body(path: Path, byte_length: int, body: AsyncIterable[bytes]) 
             raise ValueError("section_audio_stage_length_mismatch")
         await handle.flush()
         await anyio.to_thread.run_sync(os.fsync, handle.wrapped.fileno())
+    finally:
+        with anyio.CancelScope(shield=True):
+            await handle.aclose()
 
 
 def _publish_file(temp: Path, final: Path) -> None:
@@ -307,9 +343,6 @@ def ready_export_paths(root: Path, attempt_id: str) -> ReadyExportPaths:
     return ReadyExportPaths(output, output.with_suffix(".ready"), output.with_suffix(".ready.lock"))
 
 
-_FileResult = TypeVar("_FileResult")
-
-
 async def run_ready_export_file_io(operation: Callable[..., _FileResult], *args: object) -> _FileResult:
     """Wait for active disk I/O before releasing the attempt guard on cancellation."""
     return await await_cancellation_safe_cleanup(asyncio.to_thread(operation, *args))
@@ -381,13 +414,14 @@ async def _sweep_ready_export_attempts(
 ) -> int:
     reclaimed = 0
     for attempt in db.list_expired_audio_studio_ready_export_attempts(cutoff):
-        reclaimed += await _settle_ready_export(db, root, attempt, quota)
+        reclaimed += await try_settle_ready_export_attempt(db, root, attempt, quota)
     return reclaimed
 
 
-async def _settle_ready_export(
+async def try_settle_ready_export_attempt(
     db: CollectionsDatabase, root: Path, attempt: AudioStudioReadyExportAttemptRow, quota: StorageQuotaService,
 ) -> bool:
+    """Try to acquire the attempt guard and reconcile its files and quota."""
     try:
         paths = ready_export_paths(root, attempt.attempt_id)
         with FileLock(paths.lock, timeout=0):
@@ -468,7 +502,7 @@ async def purge_archived_section_audio(owner: int, project_id: str) -> PurgeSumm
         for stage in allocations.stages:
             await _settle_section_stage(db, root, stage, cutoff, quota)
         for attempt in allocations.exports:
-            await _settle_ready_export(db, root, attempt, quota)
+            await try_settle_ready_export_attempt(db, root, attempt, quota)
         remaining = db.inspect_archived_audio_studio_section_audio(project_id)
         return await _summarize_archived_allocations(remaining, pool, artifacts=allocations.artifacts)
 

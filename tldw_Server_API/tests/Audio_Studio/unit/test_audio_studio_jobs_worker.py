@@ -18,7 +18,6 @@ from tldw_Server_API.app.core.Audio_Studio.jobs_worker import (
 )
 from tldw_Server_API.app.core.Audio_Studio.models import AudioGenerationResult
 
-
 pytestmark = pytest.mark.unit
 
 
@@ -265,7 +264,9 @@ async def test_generation_handler_dispatches_provider_and_records_artifact(
     assert artifact.size_bytes == len(b"audio-bytes")
     assert artifact.storage_path is not None
     assert Path(artifact.storage_path).read_bytes() == b"audio-bytes"
-    assert json.loads(artifact.metadata_json or "{}")["job_id"] == "job-uuid-99"
+    metadata = json.loads(artifact.metadata_json or "{}")
+    assert metadata["job_id"] == "job-uuid-99"
+    assert metadata["generation_kind"] == "speech"  # nosec B101 - Ready selection uses the admitted generator kind.
     updated = db.updated_jobs[0]
     assert updated["job_id"] == "job-uuid-99"
     assert updated["status"] == "completed"

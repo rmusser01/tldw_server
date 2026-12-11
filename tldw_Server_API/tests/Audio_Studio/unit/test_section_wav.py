@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pytest
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from tldw_Server_API.app.core.Audio_Studio.section_wav import (
@@ -95,6 +95,8 @@ def test_accepts_extensible_pcm_with_24_valid_bits(tmp_path: Path) -> None:
     assert (info.frames, info.channels, info.sample_width_bytes) == (2, 2, 3)
 
 
+# Exercise file-backed parsing without a per-example wall-clock benchmark.
+@settings(deadline=None)
 @given(
     channels=st.sampled_from([1, 2]),
     width=st.sampled_from([2, 3]),

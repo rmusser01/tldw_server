@@ -6,19 +6,17 @@ Audio Studio provider execution, rendering, exporting, and migration.
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import mimetypes
 import re
-from collections.abc import AsyncIterator, Awaitable, Generator
+from collections.abc import AsyncIterator, Generator
 from contextlib import ExitStack
 from datetime import datetime, timedelta
 from pathlib import Path as FileSystemPath
-from typing import Annotated, Any, TypeVar
+from typing import Annotated, Any
 from uuid import uuid4
 
-from anyio import CancelScope
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
 from starlette import status
@@ -26,7 +24,6 @@ from starlette.concurrency import run_in_threadpool
 from starlette.types import Receive, Scope, Send
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
-from tldw_Server_API.app.core.AuthNZ.database import await_cancellation_safe_cleanup
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
 from tldw_Server_API.app.api.v1.schemas.audio_studio_schemas import (
@@ -115,6 +112,7 @@ from tldw_Server_API.app.core.Audio_Studio.section_audio_storage import (
     SECTION_AUDIO_ARTIFACT_TYPES,
     SECTION_AUDIO_WAV_MIMES,
     SectionAudioScope,
+    finish_audio_studio_stream_io,
     reserve_section_stage,
     section_editor_enabled,
     write_section_stage,
@@ -137,8 +135,8 @@ from tldw_Server_API.app.core.DB_Management.Collections_DB import (
     AudioStudioClipRow,
     AudioStudioGenerationJobRow,
     AudioStudioProjectRow,
-    AudioStudioSectionRow,
     AudioStudioSectionAudioPurged,
+    AudioStudioSectionRow,
     AudioStudioSectionStageRow,
     AudioStudioTrackRow,
     CollectionsDatabase,
@@ -694,29 +692,6 @@ async def _audio_studio_media_resources() -> AsyncIterator[ExitStack]:
         yield resources
 
 
-_MediaIOResult = TypeVar("_MediaIOResult")
-
-
-async def _finish_audio_studio_media_io(operation: Awaitable[_MediaIOResult]) -> _MediaIOResult:
-    """Cancel the transfer while draining its file operations before releasing the guard."""
-    io_scope = CancelScope()
-
-    async def perform() -> _MediaIOResult:
-        with io_scope:
-            return await operation
-        raise asyncio.CancelledError
-
-    task = asyncio.create_task(perform())
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        # Translate direct asyncio cancellation so AnyIO's file threads can finish.
-        io_scope.cancel()
-        with CancelScope(shield=True):
-            await await_cancellation_safe_cleanup(asyncio.gather(task, return_exceptions=True))
-        raise
-
-
 def _prepare_audio_studio_artifact_media(
     resources: ExitStack,
     *,
@@ -925,7 +900,7 @@ class _ArtifactStreamingResponse(StreamingResponse):
     """End streaming file operations before the request closes the backing iterator."""
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        await _finish_audio_studio_media_io(super().__call__(scope, receive, send))
+        await finish_audio_studio_stream_io(super().__call__(scope, receive, send))
 
 
 class _GuardedArtifactFileResponse(FileResponse):
@@ -935,7 +910,7 @@ class _GuardedArtifactFileResponse(FileResponse):
         extensions = scope.get("extensions", {})
         if "http.response.pathsend" in extensions:
             scope = {**scope, "extensions": {k: v for k, v in extensions.items() if k != "http.response.pathsend"}}
-        await _finish_audio_studio_media_io(super().__call__(scope, receive, send))
+        await finish_audio_studio_stream_io(super().__call__(scope, receive, send))
 
 
 def _audio_studio_playback_response(
@@ -2083,7 +2058,7 @@ async def redeem_audio_studio_media_ticket(
     actual_size = media_path.stat().st_size
     if artifact.size_bytes is not None and artifact.size_bytes != actual_size:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="audio_studio_artifact_size_mismatch")
-    await _finish_audio_studio_media_io(
+    await finish_audio_studio_stream_io(
         run_in_threadpool(
             _validate_artifact_content_hash,
             artifact,
@@ -2156,7 +2131,7 @@ async def get_audio_studio_artifact_media(
         artifact.artifact_type == "generated_audio"
         and collections_db.is_audio_studio_section_source_pinned(project.id, artifact_id)
     ):
-        await _finish_audio_studio_media_io(run_in_threadpool(_validate_artifact_content_hash, artifact, media_path))
+        await finish_audio_studio_stream_io(run_in_threadpool(_validate_artifact_content_hash, artifact, media_path))
 
     headers = {
         "Accept-Ranges": "bytes",

@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import io
 import json
+import threading
 import wave
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -16,6 +17,7 @@ import pytest
 from tldw_Server_API.app.api.v1.schemas.audio_studio_schemas import StageAudioRequest
 from tldw_Server_API.app.core.Audio_Studio import section_audio_storage as storage
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
+from tldw_Server_API.app.core.AuthNZ.exceptions import QuotaExceededError
 from tldw_Server_API.app.core.AuthNZ.initialize import bootstrap_single_user_profile, setup_database
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings, reset_settings
 from tldw_Server_API.app.core.DB_Management.Collections_DB import (
@@ -109,6 +111,26 @@ def _expiry(stage: AudioStudioSectionStageRow) -> datetime:
 
 def _stage(scope: storage.SectionAudioScope, stage_id: str) -> AudioStudioSectionStageRow:
     return scope.db.get_audio_studio_section_stage(scope.project_row_id, scope.section_id, stage_id)
+
+
+async def test_denied_quota_does_not_consume_the_staging_budget(
+    stage_context: tuple[storage.SectionAudioScope, StorageQuotaService],
+    wav: bytes,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scope, quota = stage_context
+    owner_id = int(scope.db.user_id)
+    monkeypatch.setattr(storage, "_SECTION_AUDIO_STAGE_BUDGET", len(wav))
+    await quota.set_user_quota(owner_id, 0)
+    request = _request(wav)
+    with pytest.raises(QuotaExceededError):
+        await storage.reserve_section_stage(scope, request, quota)
+
+    await quota.set_user_quota(owner_id, 1)
+    new_request = request.model_copy(update={"request_key": "replacement-stage-request"})
+    stage = await storage.reserve_section_stage(scope, new_request, quota)
+    assert stage.state == "reserved"  # nosec B101
+    assert (await quota.native_usage(owner_id))["bytes"] == len(wav)  # nosec B101
 
 
 @pytest.mark.parametrize("operation", ["reserve", "release"])
@@ -207,6 +229,81 @@ async def test_expiry_cannot_reclaim_an_allocation_or_upload_in_progress(
 
     assert complete.state == ("reserved" if operation == "reserve" else "uploaded")
     assert await storage.sweep_expired_section_audio(scope.db, _expiry(complete), quota) == 1
+
+
+async def test_cancelled_upload_holds_the_stage_guard_while_publication_is_running(
+    stage_context: tuple[storage.SectionAudioScope, StorageQuotaService],
+    wav: bytes,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scope, quota = stage_context
+    stage = await storage.reserve_section_stage(scope, _request(wav), quota)
+    loop = asyncio.get_running_loop()
+    publishing = asyncio.Event()
+    published = asyncio.Event()
+    resume = threading.Event()
+    publish = storage._publish_file
+
+    def pause_publication(temporary: Path, final: Path) -> None:
+        loop.call_soon_threadsafe(publishing.set)
+        try:
+            if not resume.wait(timeout=5):
+                raise TimeoutError("Stage publication did not resume")
+            publish(temporary, final)
+        finally:
+            loop.call_soon_threadsafe(published.set)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "_publish_file", pause_publication)
+        upload = asyncio.create_task(storage.write_section_stage(scope, stage.stage_id, _body(wav), quota))
+        try:
+            await asyncio.wait_for(publishing.wait(), timeout=5)
+            upload.cancel()
+            await asyncio.sleep(0)
+            assert await storage.sweep_expired_section_audio(scope.db, _expiry(stage), quota) == 0  # nosec B101
+            assert (await quota.native_usage(int(scope.db.user_id)))["bytes"] == len(wav)  # nosec B101
+        finally:
+            resume.set()
+            await asyncio.wait_for(published.wait(), timeout=5)
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(upload, timeout=5)
+
+    retried = await storage.write_section_stage(scope, stage.stage_id, _body(wav), quota)
+    assert retried.state == "uploaded"  # nosec B101
+
+
+async def test_cancelled_upload_stops_waiting_for_the_request_body(
+    stage_context: tuple[storage.SectionAudioScope, StorageQuotaService],
+    wav: bytes,
+) -> None:
+    scope, quota = stage_context
+    stage = await storage.reserve_section_stage(scope, _request(wav), quota)
+    reading = asyncio.Event()
+    resume = asyncio.Event()
+    closed = asyncio.Event()
+
+    async def paused_body() -> AsyncIterator[bytes]:
+        try:
+            yield wav[:44]
+            reading.set()
+            await resume.wait()
+            yield wav[44:]
+        finally:
+            closed.set()
+
+    first = asyncio.create_task(storage.write_section_stage(scope, stage.stage_id, paused_body(), quota))
+    try:
+        await asyncio.wait_for(reading.wait(), timeout=5)
+        first.cancel()
+        await asyncio.wait_for(closed.wait(), timeout=5)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(first, timeout=5)
+    finally:
+        resume.set()
+        await asyncio.wait_for(asyncio.gather(first, return_exceptions=True), timeout=5)
+
+    retried = await storage.write_section_stage(scope, stage.stage_id, _body(wav), quota)
+    assert retried.state == "uploaded"  # nosec B101
 
 
 @pytest.mark.parametrize("retry", ["reserve", "upload"])
