@@ -2351,6 +2351,7 @@ async def test_large_overview_grounds_each_draft_group_with_its_own_exact_passag
     assert len(prompts) == 3
     assert all(sum(item["text"] in prompt for item in evidence.values()) == 1 for prompt in prompts[1:])
     for index, prompt in enumerate(prompts[1:], 1):
+        assert "who acts" in prompt and "prerequisites and exceptions" in prompt
         assert f"Author caveat {index}." in prompt
         assert f"Author caveat {3 - index}." not in prompt
         assert f"Agency {index}" in prompt
@@ -2380,7 +2381,7 @@ async def test_overview_writer_rejects_one_oversized_claim_including_context_bef
     assert "EXACT SOURCE PASSAGES" not in calls[0]
 
 
-def test_overview_cache_identity_tracks_changed_sibling_claim_with_unchanged_chapter():
+def test_overview_cache_identity_tracks_changed_sibling_claim_with_unchanged_chapter(monkeypatch):
     from tldw_Server_API.app.core.Research_Workspace import section_summaries as mod
 
     section = {"status": "completed", "title": "Food", "source_id": "book", "media_id": 1,
@@ -2390,6 +2391,9 @@ def test_overview_cache_identity_tracks_changed_sibling_claim_with_unchanged_cha
                ]}]}
     args = [[section], {1: {"content": "Move to Health"}}, ["Transfer [E1.1.1]."], "Summarize"]
     original = mod._overview_inputs(*args)
+    with monkeypatch.context() as patch:
+        patch.setattr(mod, "_OVERVIEW_GROUNDING", "Earlier wording")
+        assert mod._overview_inputs(*args)[2] != original[2]
     section["batches"][0]["evidence"][1]["claim"] = "Other point"
     changed = mod._overview_inputs(*args)
     assert changed[:2] == original[:2]

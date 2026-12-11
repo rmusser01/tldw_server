@@ -2934,3 +2934,8 @@ def test_release_python313_provisions_compose_only_for_macos_monitoring_shard() 
         ):
             assert command in script
         assert steps.index(install) < steps.index(_get_step(steps, "Run release OS shard tests"))
+
+
+def test_broad_ci_workflow_stays_within_file_budget() -> None:
+    """Catch oversized matrices locally before Actions can reject the whole workflow."""
+    assert Path(".github/workflows/ci.yml").stat().st_size < 512 * 1024

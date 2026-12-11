@@ -438,8 +438,11 @@ def test_splitter_preserves_every_nonwhitespace_character_and_offsets():
 
     from tldw_Server_API.app.core.Claims_Extraction.citation_support import _units
 
-    # Sample the fixed alphabet directly, avoiding Unicode category initialization.
-    part = st.lists(st.sampled_from(tuple("abc XYZé🌙")), min_size=1, max_size=30).map("".join)
+    # Draw a whole part at once so long examples need no per-character draws.
+    alphabet = "abc XYZé🌙"
+    part = st.binary(min_size=1, max_size=30).map(
+        lambda data: "".join(alphabet[value % len(alphabet)] for value in data)
+    )
 
     @given(st.lists(part.filter(str.strip), min_size=1, max_size=8),
            st.one_of(st.none(), st.integers(min_value=0, max_value=8)))

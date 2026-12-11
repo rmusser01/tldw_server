@@ -29,3 +29,29 @@ The first prompt often demanded background details. The second permitted ordinar
 - Agreement on the support decision was 36/40 for the overview and 14/16 for the pilot. Exact three-way agreement was 35/40 and 13/16. The overview’s exact agreement is unchanged from the saved run. The benefit was fewer unsupported approvals at the cost of more review work.
 
 See the [runner instructions](../Development/POLITICAL_PDF_MODEL_EVALS.md#check-actor-condition-and-scope-preservation). Human review remains pending. ADR required: no. ADR-015 and the branch’s proposed research citation verification ADR govern this internal change.
+
+## Follow-up after integrating dev
+
+The initial six disagreements are provisional. Some summaries left enough ambiguity to justify review. We tested whether a more permissive interpretation of missing information would improve results. We discarded that prompt and kept the original strict verifier, including all three required judgments and its confidence threshold.
+
+| Frozen replay with Luna | Overview concerns caught / 4 | Overview supported retained / 36 | Pilot concerns caught / 9 | Pilot supported retained / 7 | Repairs accepted / 4 | New overreaches rejected / 4 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| More permissive prompt, discarded | 4 | 31 | 9 | 6 | 4 | 4 |
+| Unchanged strict verifier, repeated | 4 | 29 | 9 | 6 | 3 | 4 |
+
+The repeated strict run flagged overview items 6, 16, 17, 25, 26, 34 and 36, pilot manual-03 and the housing repair in addition to the expected concerns. The differences from the earlier strict run show why a single replay cannot establish an improvement in overall accuracy.
+
+### Writer experiment
+
+We changed the overview writer to preserve who acts, the scope of the proposal and its prerequisites before retaining secondary points. The grounding instructions now participate in the overview cache key. Existing saved text remains available until regeneration.
+
+We used the same frozen passages and evidence identifiers for each disputed Job 65 point. Luna edited each point separately with the production grounding instructions and an additional one-sentence, 60-word target. We then checked each output once with the strict verifier. The replay called the verifier directly, without re-ingesting the PDF or generating a full multi-chapter overview.
+
+| Point | Detail restored | Original accepted | Revision accepted | Explicit overreach accepted |
+| --- | --- | --- | --- | --- |
+| 6 | Third approach excludes risk to American lives | No | Yes | No |
+| 17 | Major active investigations and activities | No | Yes | No |
+| 25 | Congress acts after considering the report | No | Yes | No |
+| 34 | Appropriate situations and strong evidence | No | Yes | No |
+
+These are selected development examples. Acceptance measures citation support, not completeness or fidelity to every nuance. In particular the FTC edit used weaker language about extending the standard than the passage did. The independent pilot remained separate. Human calibration and a fresh whole-document comparison remain open.

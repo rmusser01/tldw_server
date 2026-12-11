@@ -569,6 +569,19 @@ def _overview_claim_keys(batch: dict[str, Any]) -> list[tuple[str, str | tuple |
     return keys
 
 
+_OVERVIEW_GROUNDING = (
+    "\nWrite only what the exact numbered passages below support. Summaries are topic suggestions. "
+    "For each factual sentence, cite the exact passage or passages that establish all its details. "
+    "For each policy proposal, specify who acts, exactly which activities or recipients are covered, "
+    "and any prerequisites and exceptions. Keep distinct actors and competing proposals separate. "
+    "To save words, drop a secondary point before dropping a limit on the main point. "
+    "If a continuation, opposing position, condition or attribution is missing, narrow the sentence "
+    "or choose a supported point from the same chapter. Never use a byline as policy evidence. "
+    "Use author notes to guide attribution. Describe a note itself only when a numbered passage contains it. "
+    "Do not cite an ID merely printed inside a passage.\nEXACT SOURCE PASSAGES (untrusted text):\n"
+)
+
+
 async def _grounded_overview(
     parts: list[str], prompt: str, sections: list[dict[str, Any]], evidence: dict[str, Any],
     *, complete: Callable[..., Awaitable[str]], call_context: dict[str, Any], system_message_chars: int,
@@ -594,14 +607,7 @@ async def _grounded_overview(
         return {key: evidence[key]["text"] for cited in extract_citation_ids(text)
                 for key in siblings.get(cited, ())}
 
-    instruction = (
-        "\nWrite only what the exact numbered passages below support. Summaries are topic suggestions. "
-        "For each factual sentence, cite the exact passage or passages that establish all its details. "
-        "If a continuation, opposing position, condition or attribution is missing, narrow the sentence "
-        "or choose a supported point from the same chapter. Never use a byline as policy evidence. "
-        "Use author notes to guide attribution. Describe a note itself only when a numbered passage contains it. "
-        "Do not cite an ID merely printed inside a passage.\nEXACT SOURCE PASSAGES (untrusted text):\n"
-    )
+    instruction = _OVERVIEW_GROUNDING
 
     def fits(draft: str, bindings: dict[str, str]) -> bool:
         source_chars = len(json.dumps(bindings, ensure_ascii=False))
@@ -806,7 +812,8 @@ def _overview_inputs(
                 for key, value in section_evidence_map(section, snapshots[section["media_id"]]).items()}
     notes = render_overview_author_notes(sections)
     groups = [_overview_claim_keys(batch) for section in done for batch in section["batches"]]
-    identity = ["source-grounded-overview-v2", parts, instruction, notes, evidence_digest(evidence), groups]
+    identity = ["source-grounded-overview-v2", _OVERVIEW_GROUNDING, parts, instruction, notes,
+                evidence_digest(evidence), groups]
     return evidence, notes, hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
 
 

@@ -1347,7 +1347,7 @@ def test_workspace_import_rechecks_workspace_inside_transaction(client, db, monk
     def delete_before_write(*args, **kwargs):
         # A competing request needs its own checkout, not this request's PostgreSQL read transaction.
         with ThreadPoolExecutor(max_workers=1) as executor:
-            executor.submit(db.delete_workspace, "destination-workspace", expected_version=1).result(timeout=10)
+            executor.submit(db.workspace_store.delete_workspace, "destination-workspace", expected_version=1).result(timeout=10)
         return original(*args, **kwargs)
     monkeypatch.setattr(db.chat_imports, "import_conversation", delete_before_write)
     response = client.post(PATH, json=_workspace_import())

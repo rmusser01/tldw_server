@@ -427,3 +427,30 @@ def test_v6_support_controls_preserve_history_and_pair_repairs(runner_module):
         assert positive["expected_statuses"] == ["supported"]
         for item in negative["evidence"]:
             assert f"[{item['id']}]" in negative["text"] and f"[{item['id']}]" in positive["text"]
+
+
+def test_summary_compression_controls_bind_both_sides_to_the_same_passages(runner_module):
+    """Each concise overview has a near miss with the same citation order and evidence."""
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _units
+
+    path = CONFIGS / "political_pdf_summary_compression.v1.json"
+    cases, _ = runner_module.load_verification_regressions({
+        "source": {"sha256": SOURCE_SHA256},
+        "verification_regressions": {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()},
+    })
+    assert len(cases) == 12
+    for number, positive, negative, revision in zip(
+        (6, 17, 25, 34), cases[::3], cases[1::3], cases[2::3], strict=True
+    ):
+        assert revision["id"] == f"job65-{number}-revision"
+        assert revision["expected_statuses"] == ["supported"]
+        assert revision["text"] != positive["text"]
+        assert positive["id"] == f"job65-{number}-summary"
+        assert negative["id"] == f"job65-{number}-overreach"
+        assert positive["expected_statuses"] == ["supported"]
+        assert negative["expected_statuses"] == ["unsupported", "contradicted"]
+        assert positive["text"] != negative["text"]
+        assert positive["evidence"] == negative["evidence"] == revision["evidence"]
+        for case in (positive, negative, revision):
+            unit, = _units(case["text"])
+            assert unit["evidence_ids"] == [item["id"] for item in case["evidence"]]
