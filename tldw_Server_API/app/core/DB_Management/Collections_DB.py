@@ -9111,77 +9111,81 @@ class CollectionsDatabase:
             updated_at=_utcnow_iso(),
         )
 
-    def update_notification_bridge_state(
-        self,
-        *,
-        consumer_name: str,
-        last_event_id: int | None = None,
-        lease_owner_id: str | None = None,
-        lease_expires_at: str | None = None,
-    ) -> NotificationBridgeStateRow:
-        current = self.get_notification_bridge_state(consumer_name=consumer_name)
-        next_last_event_id = current.last_event_id if last_event_id is None else int(last_event_id)
-        next_lease_owner_id = current.lease_owner_id if lease_owner_id is None else lease_owner_id
-        next_lease_expires_at = current.lease_expires_at if lease_expires_at is None else lease_expires_at
-        now = _utcnow_iso()
-
-        q = (
-            "INSERT INTO notification_bridge_state (consumer_name, last_event_id, lease_owner_id, lease_expires_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?) "
-            "ON CONFLICT(consumer_name) DO UPDATE SET "
-            "last_event_id = excluded.last_event_id, "
-            "lease_owner_id = excluded.lease_owner_id, "
-            "lease_expires_at = excluded.lease_expires_at, "
-            "updated_at = excluded.updated_at"
-        )
-        self.backend.execute(
-            q,
-            (
-                consumer_name,
-                next_last_event_id,
-                next_lease_owner_id,
-                next_lease_expires_at,
-                now,
-            ),
-        )
-        return self.get_notification_bridge_state(consumer_name=consumer_name)
-
     def try_claim_notification_bridge_lease(
         self,
         *,
         consumer_name: str,
         lease_owner_id: str,
-        lease_expires_at: str,
-        now_iso: str | None = None,
-    ) -> bool:
-        now = now_iso or _utcnow_iso()
-        self.backend.execute(
-            (
-                "INSERT INTO notification_bridge_state (consumer_name, last_event_id, lease_owner_id, lease_expires_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?) "
-                "ON CONFLICT(consumer_name) DO NOTHING"
-            ),
-            (consumer_name, 0, None, None, now),
+        lease_seconds: int,
+        previous_lease_owner_id: str | None = None,
+    ) -> NotificationBridgeStateRow | None:
+        """Claim an available lease or replace this instance's previous poll token."""
+        return self._write_notification_bridge_lease(
+            consumer_name,
+            lease_owner_id,
+            lease_seconds,
+            None,
+            previous_lease_owner_id,
         )
-        q = (
-            "UPDATE notification_bridge_state "
-            "SET lease_owner_id = ?, lease_expires_at = ?, updated_at = ? "
-            "WHERE consumer_name = ? AND ("
-            "lease_owner_id IS NULL OR lease_owner_id = ? OR lease_expires_at IS NULL OR lease_expires_at <= ?"
-            ")"
-        )
-        res = self.backend.execute(
-            q,
-            (
-                lease_owner_id,
-                lease_expires_at,
-                now,
-                consumer_name,
-                lease_owner_id,
-                now,
-            ),
-        )
-        return bool(res.rowcount and res.rowcount > 0)
+
+    def update_notification_bridge_state(
+        self,
+        *,
+        consumer_name: str,
+        lease_owner_id: str,
+        lease_seconds: int,
+        last_event_id: int,
+    ) -> NotificationBridgeStateRow | None:
+        """Checkpoint and renew only a still-live lease without moving its cursor backwards."""
+        return self._write_notification_bridge_lease(consumer_name, lease_owner_id, lease_seconds, last_event_id)
+
+    def _write_notification_bridge_lease(
+        self,
+        consumer: str,
+        owner: str,
+        seconds: int,
+        cursor: int | None,
+        previous_owner: str | None = None,
+    ) -> NotificationBridgeStateRow | None:
+        if not owner or seconds <= 0:
+            raise ValueError("A notification lease needs an owner and a positive duration")
+        with self.transaction() as conn:
+            if cursor is None:
+                self.backend.execute(
+                    "INSERT INTO notification_bridge_state (consumer_name, last_event_id, updated_at) "
+                    "VALUES (?, 0, ?) ON CONFLICT(consumer_name) DO NOTHING",
+                    (consumer, _utcnow_iso()),
+                    connection=conn,
+                )
+            if self.backend.backend_type == BackendType.POSTGRESQL:
+                # Wait for conflicting writers before the clock is sampled. SQLite's
+                # BEGIN IMMEDIATE already owns the write reservation at this point.
+                self.backend.execute(
+                    "SELECT consumer_name FROM notification_bridge_state WHERE consumer_name = ? FOR UPDATE",
+                    (consumer,),
+                    connection=conn,
+                )
+                live = "CAST(lease_expires_at AS TIMESTAMPTZ) > clock_timestamp()"
+                expires = """to_char((clock_timestamp() + ? * interval '1 second') AT TIME ZONE 'UTC',
+                                      'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"')"""
+            else:
+                live = "julianday(lease_expires_at) > julianday('now')"
+                expires = "strftime('%Y-%m-%dT%H:%M:%f000+00:00', 'now', ? || ' seconds')"
+            if cursor is None:
+                guard = f"(lease_owner_id IS NULL OR lease_owner_id = ? OR lease_expires_at IS NULL OR NOT ({live}))"
+                guard_args = (previous_owner,)
+            else:
+                guard = f"lease_owner_id = ? AND {live} AND COALESCE(last_event_id, 0) <= ?"
+                guard_args = (owner, cursor)
+            # Only the two fixed backend clock expressions and the operation's guard vary.
+            row = self.backend.execute(
+                f"UPDATE notification_bridge_state SET last_event_id = COALESCE(?, last_event_id), "  # nosec B608
+                f"lease_owner_id = ?, lease_expires_at = {expires}, updated_at = ? "
+                f"WHERE consumer_name = ? AND {guard} RETURNING *",
+                (cursor, owner, seconds, _utcnow_iso(), consumer, *guard_args),
+                connection=conn,
+            ).first
+        return self._notification_bridge_state_row_from_db(row) if row else None
 
     def release_notification_bridge_lease(self, *, consumer_name: str, lease_owner_id: str) -> bool:
         q = (

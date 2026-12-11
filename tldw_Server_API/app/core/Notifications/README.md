@@ -40,6 +40,10 @@ packages own the broader notification control plane.
 - Chat document generation and ChaChaNotes DB persistence are used for Chatbook
   delivery.
 
+The Jobs notifications bridge reads completed and failed Jobs events in event-ID order and applies the recipient’s notification preferences. Each lease token includes `JOBS_NOTIFICATIONS_LEASE_OWNER_ID` (or its default PID label), a unique service instance ID, and the current poll generation. Long batches renew the live lease and checkpoint their completed prefix. A poll that loses its lease reports `checkpointed=false` and the stored cursor. A replacement can replay an uncheckpointed event using its existing notification deduplication key.
+
+During an upgrade, drain bridge processes from the previous version before starting the new ones. The previous checkpoint writer can replace a live lease without checking its identity.
+
 ## Extension Points
 
 - Add a new core delivery channel by adding a focused method returning
