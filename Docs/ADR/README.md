@@ -182,3 +182,5 @@ The original backfill inventory is [the 2026-06-03 decision inventory](inventory
 Use the [historical task-reference reconciliation](inventory/2026-09-25-adr-task-reference-reconciliation.md) when an older ADR cites a renumbered Backlog task.
 
 The proposed decision on dataset snapshots for evaluation recipes is [ADR-133](133-evaluation-recipe-dataset-snapshots.md).
+
+The proposed setup model asset publication and forced-refresh decision is [ADR-296](296-setup-model-asset-publication.md).

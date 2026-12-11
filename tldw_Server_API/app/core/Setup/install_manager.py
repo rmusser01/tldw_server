@@ -25,7 +25,7 @@ from loguru import logger
 
 from tldw_Server_API.app.api.v1.endpoints.audio import audio_health
 from tldw_Server_API.app.core.config import load_and_log_configs
-from tldw_Server_API.app.core.Setup import audio_profile_service
+from tldw_Server_API.app.core.Setup import audio_profile_service, model_asset_publication
 from tldw_Server_API.app.core.Setup import audio_readiness_store
 from tldw_Server_API.app.core.Setup import setup_manager
 from tldw_Server_API.app.core.Setup.audio_bundle_catalog import (
@@ -1330,10 +1330,6 @@ def _install_kokoro(variants: list[str]) -> None:
     default_voices_dir = model_path.parent.parent / 'voices'
     voices_dir = Path(config.get('TTS-Settings', {}).get('kokoro_voices_json', str(default_voices_dir)))
 
-    # Ensure destination directories exist
-    model_path.parent.mkdir(parents=True, exist_ok=True)
-    voices_dir.mkdir(parents=True, exist_ok=True)
-
     # Source repo for v1.0 ONNX
     onnx_repo = 'onnx-community/Kokoro-82M-v1.0-ONNX-timestamped'
 
@@ -1489,20 +1485,17 @@ def _download_hf_file(repo_id: str, filename: str, destination: Path) -> None:
         raise RuntimeError('huggingface_hub package is required for model downloads.') from exc
 
     force = _force_downloads()
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    if destination.exists() and not force:
-        logger.info('Skip existing file {}', destination)
-        return
+    revision = _resolve_hf_revision(repo_id)
+
+    def download(_work: Path) -> Path:
+        return Path(hf_hub_download(  # nosec B615 - pass the configured Hub revision
+            repo_id=repo_id, filename=filename, revision=revision, force_download=force,
+        ))
+
     try:
-        # Download into cache, then copy to the exact destination path
-        repo_revision = _resolve_hf_revision(repo_id)
-        src_fp = hf_hub_download(
-            repo_id=repo_id,
-            filename=filename,
-            revision=repo_revision,
-            force_download=force,
-        )  # nosec B615
-        shutil.copy2(src_fp, destination)
+        model_asset_publication.publish_setup_asset(
+            destination, "file", repo_id=repo_id, name=filename, revision=revision, force=force, download=download,
+        )
     except Exception as exc:  # noqa: BLE001
         if _is_httpx_network_error(exc) or _is_requests_network_error(exc):
             raise DownloadBlockedError(f'Network unavailable while downloading {repo_id}/{filename}.') from exc
@@ -1518,34 +1511,22 @@ def _download_hf_dir(repo_id: str, subdir: str, destination: Path) -> None:
         raise RuntimeError('huggingface_hub package is required for model downloads.') from exc
 
     force = _force_downloads()
-    if destination.exists() and any(destination.iterdir()) and not force:
-        logger.info('Skip existing directory {}', destination)
-        return
+    revision = _resolve_hf_revision(repo_id)
+
+    def download(work: Path) -> Path:
+        snapshot = snapshot_download(  # nosec B615 - pass the configured Hub revision
+            repo_id=repo_id,
+            local_dir=str(work / "snapshot"),
+            revision=revision,
+            allow_patterns=[subdir, f"{subdir}/*", f"{subdir}/**"],
+            force_download=force,
+        )
+        return Path(snapshot) / subdir
 
     try:
-        # Download snapshot into a temporary folder then copy requested subdir
-        repo_revision = _resolve_hf_revision(repo_id)
-        import tempfile
-        with tempfile.TemporaryDirectory(prefix="tldw_hf_") as _td:
-            snapshot_path = Path(snapshot_download(
-                repo_id=repo_id,
-                local_dir=str(_td),
-                revision=repo_revision,
-                allow_patterns=[f"{subdir}", f"{subdir}/*", f"{subdir}/**"],
-                force_download=force,
-            ))  # nosec B615
-            src = snapshot_path / subdir
-            if not src.exists():
-                raise FileNotFoundError(f'Subdirectory {subdir!r} not found in snapshot of {repo_id}')
-            # Prepare destination directory
-            if destination.exists() and force:
-                if destination.is_dir():
-                    shutil.rmtree(destination)
-                else:
-                    destination.unlink()
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            # Copy directory tree while tempdir is alive
-            shutil.copytree(src, destination, dirs_exist_ok=True)
+        model_asset_publication.publish_setup_asset(
+            destination, "tree", repo_id=repo_id, name=subdir, revision=revision, force=force, download=download,
+        )
     except Exception as exc:  # noqa: BLE001
         if _is_httpx_network_error(exc) or _is_requests_network_error(exc):
             raise DownloadBlockedError(f'Network unavailable while downloading {repo_id}/{subdir}.') from exc
