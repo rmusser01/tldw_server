@@ -113,13 +113,13 @@ export const CompactionPreviewModal: React.FC<CompactionPreviewModalProps> = ({
         "playground:compaction.modalTitle",
         "Compact conversation context"
       )}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-bg/70 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-bg/70 p-4 text-caption backdrop-blur-xs"
     >
-      <div className="w-full max-w-lg rounded-xl border border-border bg-surface text-text shadow-xl">
+      <div className="max-h-full w-full max-w-lg overflow-y-auto rounded-xl border border-border bg-surface text-text shadow-xl">
         <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
-          <div className="flex items-center gap-2">
-            <Layers className="h-4 w-4 text-text-muted" aria-hidden="true" />
-            <h2 className="text-sm font-semibold text-text">
+          <div className="flex min-w-0 items-center gap-2">
+            <Layers className="h-4 w-4 shrink-0 text-text-muted" aria-hidden="true" />
+            <h2 className="min-w-0 break-words text-body font-semibold text-text">
               {t(
                 "playground:compaction.modalTitle",
                 "Compact conversation context"
@@ -136,7 +136,7 @@ export const CompactionPreviewModal: React.FC<CompactionPreviewModalProps> = ({
           </button>
         </div>
 
-        <div className="space-y-3 px-4 py-3 text-xs">
+        <div className="space-y-3 px-4 py-3">
           <p className="rounded-md border border-border bg-surface2/50 px-3 py-2 text-text-muted">
             {t(
               "playground:compaction.nonDestructiveHint",
@@ -144,8 +144,8 @@ export const CompactionPreviewModal: React.FC<CompactionPreviewModalProps> = ({
             )}
           </p>
 
-          <div className="grid grid-cols-2 gap-2">
-            <label className="flex flex-col gap-1">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <label className="flex min-w-0 flex-col gap-1">
               <span className="font-medium text-text">
                 {t("playground:compaction.keepRecentLabel", "Keep recent turns verbatim")}
               </span>
@@ -162,11 +162,11 @@ export const CompactionPreviewModal: React.FC<CompactionPreviewModalProps> = ({
                     )
                   }
                 }}
-                className="rounded-md border border-border bg-surface2 px-2.5 py-1.5 text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                className="min-h-8 rounded-md border border-border bg-surface2 px-2.5 py-1.5 text-caption text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               />
             </label>
 
-            <label className="flex flex-col gap-1">
+            <label className="flex min-w-0 flex-col gap-1">
               <span className="font-medium text-text">
                 {t("playground:compaction.auxiliaryModelLabel", "Compaction model")}
               </span>
@@ -174,7 +174,7 @@ export const CompactionPreviewModal: React.FC<CompactionPreviewModalProps> = ({
                 data-testid="compaction-auxiliary-model-select"
                 value={auxiliaryModel}
                 onChange={(event) => setAuxiliaryModel(event.target.value)}
-                className="rounded-md border border-border bg-surface2 px-2.5 py-1.5 text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                className="min-h-8 w-full rounded-md border border-border bg-surface2 py-1.5 pl-2.5 pr-8 text-caption text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
                 <option value="">
                   {t("playground:compaction.useActiveModel", "Active chat model")}
@@ -188,7 +188,7 @@ export const CompactionPreviewModal: React.FC<CompactionPreviewModalProps> = ({
             </label>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 bg-surface2/30 px-3 py-2 tabular-nums text-[11px] text-text-muted">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 bg-surface2/30 px-3 py-2 tabular-nums text-text-muted">
             <span>
               {t("playground:compaction.scopeSummary", {
                 count: compactedMessages.length,
@@ -212,16 +212,16 @@ export const CompactionPreviewModal: React.FC<CompactionPreviewModalProps> = ({
               rows={5}
               value={summaryText}
               onChange={(event) => setSummaryText(event.target.value)}
-              className="w-full rounded-md border border-border bg-surface2 p-2.5 text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="w-full rounded-md border border-border bg-surface2 p-2.5 text-caption text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             />
           </label>
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-border px-4 py-3">
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-4 py-3">
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex min-h-9 items-center rounded-md border border-border bg-surface px-3 text-xs font-medium text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            className="inline-flex min-h-8 items-center rounded-md border border-border bg-surface px-3 font-medium text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           >
             {t("common:cancel", "Cancel")}
           </button>
@@ -239,7 +239,7 @@ export const CompactionPreviewModal: React.FC<CompactionPreviewModalProps> = ({
                 createdAt: new Date().toISOString()
               })
             }}
-            className="inline-flex min-h-9 items-center rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primaryStrong disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            className="inline-flex min-h-8 items-center rounded-md bg-primary px-3 font-medium text-primary-foreground hover:bg-primaryStrong disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           >
             {t("playground:compaction.apply", "Apply compaction")}
           </button>
