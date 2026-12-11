@@ -565,7 +565,7 @@ describe("RolePlaySetupDrawer", () => {
         validate_lease: expect.any(Function)
       })
     )
-    expect(screen.getAllByText("Character").length).toBeGreaterThan(0)
+    expect(screen.getAllByText("AI plays").length).toBeGreaterThan(0)
     expect(screen.getAllByText("Mira").length).toBeGreaterThan(0)
     expect(screen.getAllByText("Behavior").length).toBeGreaterThan(0)
     expect(screen.getAllByText("Character Actor").length).toBeGreaterThan(0)

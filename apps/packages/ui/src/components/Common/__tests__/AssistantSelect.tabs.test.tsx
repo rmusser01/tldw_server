@@ -77,6 +77,6 @@ describe("AssistantSelect tabs", () => {
     )
 
     expect(screen.getByRole("tab", { name: "Characters" })).toBeInTheDocument()
-    expect(screen.getByRole("tab", { name: "Personas" })).toBeInTheDocument()
+    expect(screen.getByRole("tab", { name: "AI personas" })).toBeInTheDocument()
   })
 })

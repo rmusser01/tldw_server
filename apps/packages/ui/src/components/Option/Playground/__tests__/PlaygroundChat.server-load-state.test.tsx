@@ -350,6 +350,7 @@ describe("PlaygroundChat selected server chat load state", () => {
       </MemoryRouter>
     )
 
+    expect(screen.getByRole("link", { name: "Prepare character cards" })).toHaveAttribute("href", "/characters")
     expect(screen.getByText("No AI models available")).toBeInTheDocument()
   })
 

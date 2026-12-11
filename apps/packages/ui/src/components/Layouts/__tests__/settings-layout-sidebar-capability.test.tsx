@@ -4,13 +4,13 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { browser as webBrowser } from "../../../../../../tldw-frontend/extension/shims/wxt-browser";
 import { setSetting } from "@/services/settings/registry";
 import { isSidepanelSupported } from "@/utils/sidepanel";
 import { SettingsLayout } from "../SettingsOptionLayout";
 
 const browserEnvironment = vi.hoisted(() => ({
-  current: {} as Record<string, unknown>,
+  // The shared storage hook subscribes as soon as the registry is imported.
+  current: { storage: { onChanged: { addListener: vi.fn() } } } as Record<string, unknown>,
 }));
 
 vi.mock("wxt/browser", () => ({
@@ -78,6 +78,9 @@ describe("settings sidebar capability", () => {
   it("disables the WebUI action despite the real browser shim advertising support", async () => {
     const user = userEvent.setup();
     // Match runtime-bootstrap: the WebUI shim is also exposed as global chrome.
+    const { browser: webBrowser } = await vi.importActual<typeof import("../../../../../../tldw-frontend/extension/shims/wxt-browser")>(
+      "../../../../../../tldw-frontend/extension/shims/wxt-browser"
+    );
     browserEnvironment.current = webBrowser;
     vi.stubGlobal("chrome", webBrowser);
     vi.stubGlobal("__NEXT_DATA__", {});
