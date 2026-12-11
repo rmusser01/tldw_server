@@ -33,7 +33,8 @@ def install_notes_purge_routes(
 ) -> None:
     """Bind the same identity and Sync service dependencies used by the versioned Sync router."""
     base = "/notes/purges"
-    proof_header = Header(None, alias="X-Notes-Replica-Proof", repr=False)
+    proof_header = Header(None, alias="X-Notes-Replica-Proof")
+    proof_header.repr = False
 
     def call(
         service: SyncV2Service,
