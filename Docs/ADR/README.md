@@ -223,3 +223,5 @@ Use the [historical task-reference reconciliation](inventory/2026-09-25-adr-task
 [ADR-293](293-ordinary-workspace-soft-deletion.md) records the workspace soft deletion transaction boundaries.
 
 The proposed decision on dataset snapshots for evaluation recipes is [ADR-133](133-evaluation-recipe-dataset-snapshots.md).
+
+The proposed decision on per-run Watchlist publication versions is [ADR-297](297-watchlist-run-output-version-allocation.md).
