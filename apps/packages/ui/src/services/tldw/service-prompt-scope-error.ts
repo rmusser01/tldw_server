@@ -127,7 +127,10 @@ export const isServicePromptRequestPath = (
   ].includes(pathname)) return true
   if (/^\/api\/v1\/workspaces\/[^/]+\/outputs$/.test(pathname)) return requestMethod === "POST"
   if (/^\/api\/v1\/workspaces\/[^/]+\/outputs\/[A-Za-z0-9_-]+$/.test(pathname)) return requestMethod === "GET"
-  if (/^\/api\/v1\/workspaces\/[^/]+$/.test(pathname) && requestMethod === "PUT") return true
+  if (/^\/api\/v1\/workspaces\/[^/]+$/.test(pathname)) return ["GET", "PUT"].includes(requestMethod)
+  if (/^\/api\/v1\/workspaces\/[^/]+\/sources$/.test(pathname)) return ["GET", "POST"].includes(requestMethod)
+  if (/^\/api\/v1\/workspaces\/[^/]+\/sources\/layout$/.test(pathname)) return requestMethod === "PATCH"
+  if (/^\/api\/v1\/workspaces\/[^/]+\/sources\/selection$/.test(pathname)) return requestMethod === "PUT"
   if (pathname === "/api/v1/data-tables/generate") return requestMethod === "POST"
   if (/^\/api\/v1\/data-tables\/jobs\/[1-9][0-9]*$/.test(pathname)) return ["GET", "DELETE"].includes(requestMethod)
   const tablePath = /^\/api\/v1\/data-tables\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\/regenerate)?$/i.exec(pathname)
@@ -234,7 +237,7 @@ export const isServicePromptRequestPath = (
   if (requestMethod === "GET" && (
     /^\/api\/v1\/web-clipper\/[^/]+\/?$/.test(pathname) ||
     /^\/api\/v1\/media\/[0-9]+\/versions(?:\/[1-9][0-9]*)?$/.test(pathname) ||
-    /^\/api\/v1\/workspaces\/[^/]+\/sources(?:\/[^/]+\/preview)?$/.test(pathname)
+    /^\/api\/v1\/workspaces\/[^/]+\/sources\/[^/]+\/preview$/.test(pathname)
   )) return true
   if (requestMethod === "GET" && (pathname === "/api/v1/notes/tasks/activity" || /^\/api\/v1\/notes\/[^/]+\/tasks$/.test(pathname))) return true
   if (requestMethod === "POST" && pathname === "/api/v1/notes/tasks/status") return true

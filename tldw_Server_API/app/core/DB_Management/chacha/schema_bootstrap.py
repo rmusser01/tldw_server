@@ -1097,6 +1097,10 @@ def _postgres_schema_is_current(
             from .owned_workspace_schema import verify_postgres
 
             verify_postgres(ctx, conn)
+        if current_version >= 101:
+            from .research_source_schema import verify_postgres as verify_research_sources
+
+            verify_research_sources(ctx, conn)
     if not _ingestion_receipt_table_ready_postgres(ctx, conn, repair=repair_ingestion_receipts):
         return False
     postgres_schema._verify_note_attachment_schema_postgres(ctx, conn, runtime=True)

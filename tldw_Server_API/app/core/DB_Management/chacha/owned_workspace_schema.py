@@ -99,6 +99,22 @@ def verify_postgres(ctx, conn) -> None:
         "owned_workspace_changes",
         "owned_workspace_receipts",
     )
+    verify_tenant_policies(ctx, conn, tables, "owned_workspace_tenant")
+    trigger = ctx.backend.execute(
+        """SELECT EXISTS(SELECT 1 FROM pg_trigger t JOIN pg_proc f ON f.oid=t.tgfoid
+           WHERE t.tgrelid=to_regclass('workspaces') AND t.tgname='owned_workspace_revision'
+             AND t.tgenabled IN ('O','A') AND f.proname='capture_owned_workspace_revision'
+             AND f.pronamespace=current_schema()::regnamespace AND NOT f.prosecdef)""",
+        connection=conn,
+    ).scalar
+    if not trigger:
+        raise SchemaError("Owned workspace PostgreSQL revision trigger is missing or changed.")
+
+
+def verify_tenant_policies(ctx, conn, tables, policy_name: str) -> None:
+    """Verify compulsory per-owner DML policies on each named exchange table."""
+    from ..ChaChaNotes_DB import SchemaError
+
     rows = ctx.backend.execute(
         """SELECT c.relname,c.relrowsecurity,c.relforcerowsecurity,p.policyname,p.permissive,p.roles::text,p.cmd,p.qual,p.with_check
            FROM pg_class c LEFT JOIN pg_policies p ON p.tablename=c.relname AND p.schemaname=current_schema()
@@ -111,7 +127,7 @@ def verify_postgres(ctx, conn) -> None:
     if len(rows) != len(tables) or any(
         not row["relrowsecurity"]
         or not row["relforcerowsecurity"]
-        or row["policyname"] != "owned_workspace_tenant"
+        or row["policyname"] != policy_name
         or row["permissive"] != "PERMISSIVE"
         or row["roles"] != "{public}"
         or row["cmd"] != "ALL"
@@ -119,13 +135,4 @@ def verify_postgres(ctx, conn) -> None:
         or normalize(row["with_check"]) != policy
         for row in rows
     ):
-        raise SchemaError("Owned workspace PostgreSQL tenant policies are missing or changed.")
-    trigger = ctx.backend.execute(
-        """SELECT EXISTS(SELECT 1 FROM pg_trigger t JOIN pg_proc f ON f.oid=t.tgfoid
-           WHERE t.tgrelid=to_regclass('workspaces') AND t.tgname='owned_workspace_revision'
-             AND t.tgenabled IN ('O','A') AND f.proname='capture_owned_workspace_revision'
-             AND f.pronamespace=current_schema()::regnamespace AND NOT f.prosecdef)""",
-        connection=conn,
-    ).scalar
-    if not trigger:
-        raise SchemaError("Owned workspace PostgreSQL revision trigger is missing or changed.")
+        raise SchemaError("PostgreSQL tenant policies are missing or changed.")

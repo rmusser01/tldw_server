@@ -1,3 +1,4 @@
+import type { SourceLayoutWitness } from "./source-layout";
 import { bindWorkspaceArtifactOrigin, hasWorkspaceArtifactOrigin } from "@/store/workspace-artifact-codec";
 import { loadServicePromptSnapshot, type ServicePromptSnapshot } from "@/services/service-prompts";
 import { persistWorkspaceArtifact, hasCanonicalArtifactWorkspace } from "@/services/workspace-artifact-persistence";
@@ -1344,6 +1345,7 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
   const sourceStatusFailureRef = React.useRef<Record<number, number>>({})
   const workspaceStatusRequestSeqRef = React.useRef(0)
   const workspaceStatusInFlightRef = React.useRef(false)
+  const sourceLayoutWitness = React.useRef<SourceLayoutWitness | null>(null)
   const workspaceServerReconcileRequestSeqRef = React.useRef(0)
   const workspaceServerReconcileSignatureRef = React.useRef<string | null>(null)
   const workspaceServerReconcileQueueRef = React.useRef<Map<string, Promise<void>>>(new Map())
@@ -1423,6 +1425,7 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
     workspaceServerReconcileRequestSeqRef.current += 1
     workspaceServerReconcileSignatureRef.current = null
     setServerWorkspaceIdentity(null)
+    sourceLayoutWitness.current = null
   }, [workspaceId])
 
   React.useEffect(() => {
@@ -1464,43 +1467,63 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
         if (cancelled || requestSeq !== workspaceServerReconcileRequestSeqRef.current) {
           return
         }
-        const reconcileResult = await reconcileResearchWorkspaceServerState({
-          client: tldwClient,
-          workspaceId: activeWorkspaceId,
-          workspaceName,
-          sources: workspaceServerSourcesRef.current,
-          selectedSourceIds,
-          onWorkspaceReady: () => {
+        const scope = typeof tldwClient.applyWorkspaceSourceLayout === "function"
+          ? await loadServicePromptSnapshot([]) : null
+        try {
+          if (cancelled || requestSeq !== workspaceServerReconcileRequestSeqRef.current) return
+          const reconcileResult = await reconcileResearchWorkspaceServerState({
+            layout: scope ? {
+              scopeKey: scope.scopeKey,
+              options: { requestScope: scope.requestScope, signal: AbortSignal.any([scope.scopeSignal, scope.scopeInvalidatedSignal]) },
+              restored: hasCanonicalArtifactWorkspace(activeWorkspaceId, scope.scopeKey),
+              previous: sourceLayoutWitness.current,
+              remember: witness => {
+                if (useWorkspaceStore.getState().workspaceId === activeWorkspaceId && !scope.scopeInvalidatedSignal.aborted)
+                  sourceLayoutWitness.current = witness
+              }
+            } : undefined,
+            client: tldwClient,
+            workspaceId: activeWorkspaceId,
+            workspaceName,
+            sources: workspaceServerSourcesRef.current,
+            selectedSourceIds,
+            onWorkspaceReady: () => {
+              if (
+                !cancelled &&
+                requestSeq === workspaceServerReconcileRequestSeqRef.current
+              ) {
+                setServerWorkspaceIdentity(activeWorkspaceId)
+              }
+            }
+          })
+          if (
+            cancelled ||
+            requestSeq !== workspaceServerReconcileRequestSeqRef.current
+          ) {
+            return
+          }
+          if (reconcileResult.errors.length === 0 && reconcileResult.workspaceReady) {
+            workspaceServerReconcileSignatureRef.current = reconcileSignature
+            // The initial context can arrive before source rows and selection are saved.
             if (
-              !cancelled &&
-              requestSeq === workspaceServerReconcileRequestSeqRef.current
+              statusGuardrailsEnabled &&
+              (reconcileResult.sourceSelectionChanged || previousReconcile !== null)
             ) {
-              setServerWorkspaceIdentity(activeWorkspaceId)
+              setWorkspaceSourceReconcileVersion((version) => version + 1)
+            }
+            return
+          }
+          if (scope && reconcileResult.errors.length) {
+            message.warning("Workspace sources could not be saved. Reopen the workspace and check your changes.")
+          }
+          if (statusGuardrailsEnabled) {
+            setWorkspaceStatusProjectionError("Workspace server sync unavailable")
+            if (!reconcileResult.workspaceReady) {
+              setWorkspaceStatusProjectionLoading(false)
             }
           }
-        })
-        if (
-          cancelled ||
-          requestSeq !== workspaceServerReconcileRequestSeqRef.current
-        ) {
-          return
-        }
-        if (reconcileResult.errors.length === 0 && reconcileResult.workspaceReady) {
-          workspaceServerReconcileSignatureRef.current = reconcileSignature
-          // The initial context can arrive before source rows and selection are saved.
-          if (
-            statusGuardrailsEnabled &&
-            (reconcileResult.sourceSelectionChanged || previousReconcile !== null)
-          ) {
-            setWorkspaceSourceReconcileVersion((version) => version + 1)
-          }
-          return
-        }
-        if (statusGuardrailsEnabled) {
-          setWorkspaceStatusProjectionError("Workspace server sync unavailable")
-          if (!reconcileResult.workspaceReady) {
-            setWorkspaceStatusProjectionLoading(false)
-          }
+        } finally {
+          scope?.release()
         }
       })
       .catch(() => {

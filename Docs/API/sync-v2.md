@@ -173,3 +173,9 @@ restore-manifest endpoints.
   V1.
 - `client_private_v1` recovery only works if the user configured and retained a
   recovery secret capable of unwrapping the stored recovery bundle.
+
+### Research workspace sources
+
+The compatibility flag `research_workspace_sources_v1` advertises a separate personal-library exchange under `/api/v1/sync/research-workspace-sources`. It uses the owned-workspace epoch and the enrolled device's workspace and Media libraries. After readiness and enablement, use the conditional item, scan and ancestry operations as for owned workspaces. Each record contains ordered association and Media UUID pairs plus an implicit (null) or explicit selection. If a target cannot resolve, the whole workspace list waits. Unlinking leaves the underlying Media intact. Server source edits operate on the original owned workspace and remain visible through its existing shares. [Ownership and representation](../ADR/160-owned-workspace-sync.md)
+
+The native Research editor reads `source_revision` from the workspace and sends it as `expected_revision` when changing the layout or selection. A stale revision returns HTTP 409. The editor's workspace and source routes also accept `X-TLDW-Expected-User-ID`. A mismatch with the authenticated account returns HTTP 412 before applying the edit.

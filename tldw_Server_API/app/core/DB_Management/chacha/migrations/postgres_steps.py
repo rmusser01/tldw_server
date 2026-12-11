@@ -2560,6 +2560,30 @@ def _migrate_from_v99_to_v100_postgres(ctx, conn: Any) -> None:
     postgres_schema._set_schema_version_postgres(ctx, conn, 100)
 
 
+def _migrate_from_v100_to_v101_postgres(ctx, conn: Any) -> None:
+    """Install ordered Research source exchange and native selection tracking."""
+    from ..research_source_schema import statements
+
+    # This migration also translates preexisting selections for other owners.
+    # Hold the catalog locks through commit and restore each original FORCE flag.
+    ctx.backend.execute("LOCK TABLE workspaces, workspace_sources IN ACCESS EXCLUSIVE MODE", connection=conn)
+    flags = ctx.backend.execute(
+        """SELECT relname,relforcerowsecurity FROM pg_class
+           WHERE oid IN ('workspaces'::regclass,'workspace_sources'::regclass)""",
+        connection=conn,
+    ).rows
+    forced = {row["relname"] for row in flags if row["relforcerowsecurity"]}
+    for table in ("workspaces", "workspace_sources"):
+        if table in forced:
+            ctx.backend.execute(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY", connection=conn)
+    for sql in statements(True):
+        ctx.backend.execute(sql, connection=conn)
+    for table in ("workspaces", "workspace_sources"):
+        if table in forced:
+            ctx.backend.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY", connection=conn)
+    postgres_schema._set_schema_version_postgres(ctx, conn, 101)
+
+
 # Source schema version -> step name for the v72+ upgrades, in order (R3, R12). The v5 to v71 ladder stays inline in
 # `_initialize_schema_postgres`. Names are resolved on this module at call time. Pinned by test_chacha_structure_pins.py
 # (FROZEN_POSTGRES). To add a migration: write `_migrate_from_v<N>_to_v<N+1>_postgres(ctx, conn)` here, add its key below, raise
@@ -2593,4 +2617,5 @@ POSTGRES_STEPS: dict[int, str] = {
     97: "_migrate_from_v97_to_v98_postgres",
     98: "_migrate_from_v98_to_v99_postgres",
     99: "_migrate_from_v99_to_v100_postgres",
+    100: "_migrate_from_v100_to_v101_postgres",
 }
