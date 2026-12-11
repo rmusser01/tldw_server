@@ -4,29 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-
 CHATBOOKS_DOMAIN = "chatbooks"
 OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE = "openwebui_attachment_hydration"
-
-
-def create_openwebui_hydration_job(
-    jobs_manager: Any,
-    payload: dict[str, Any],
-    *,
-    owner_user_id: str,
-    request_id: str | None = None,
-) -> dict[str, Any]:
-    """Enqueue an OpenWebUI attachment hydration job in core Jobs."""
-    return jobs_manager.create_job(
-        domain=CHATBOOKS_DOMAIN,
-        queue="default",
-        job_type=OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE,
-        payload=dict(payload),
-        owner_user_id=str(owner_user_id),
-        priority=5,
-        max_retries=3,
-        request_id=request_id,
-    )
 
 
 def get_openwebui_hydration_job(jobs_manager: Any, job_id: str) -> dict[str, Any] | None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import gzip
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from threading import Event
 
 import pytest
@@ -76,6 +77,38 @@ async def test_empty_copy_store_requires_exact_close_and_reopen(manager):
         await manager.reopen_owner_chat_copy_fence(OWNER, closed_epoch=1)
 
 
+async def test_delivery_attestation_checks_original_linkage_and_fence(manager, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.chacha.chat_copy_authority import ChatCopyAuthority
+
+    authority = ChatCopyAuthority(OWNER, NativeAdmission(OWNER.client_id, 0, OWNER.owner_namespace_id))
+    delivery = _create(manager, domain="chatbooks", job_type="import", key="chatbooks:import:accepted")
+
+    manager.verify_chat_copy_delivery(delivery, authority)
+    with pytest.raises(ValueError, match="native_jobs_chat_copy_lease_unavailable"):
+        manager.verify_chat_copy_delivery(delivery, authority, require_live_lease=True)
+    with pytest.raises(ValueError, match="native_jobs_chat_copy_unqualified"):
+        manager.verify_chat_copy_delivery({**delivery, "payload": {"chatbooks_job_id": "another-import"}}, authority)
+
+    acquired = manager.acquire_next_job(domain="chatbooks", queue="default", worker_id="attester", lease_seconds=60)
+    assert acquired is not None and acquired["id"] == delivery["id"]
+    manager.verify_chat_copy_delivery(acquired, authority, require_live_lease=True)
+    with pytest.raises(ValueError, match="native_jobs_chat_copy_lease_unavailable"):
+        manager.verify_chat_copy_delivery({**acquired, "lease_id": "other-lease"}, authority, require_live_lease=True)
+    with monkeypatch.context() as expired:
+        deadline_passed = datetime.now(timezone.utc) + timedelta(days=1)
+        expired.setattr(manager._clock, "now_utc", lambda: deadline_passed)
+        with pytest.raises(ValueError, match="native_jobs_chat_copy_lease_unavailable"):
+            manager.verify_chat_copy_delivery(acquired, authority, require_live_lease=True)
+
+    legacy = _create(manager, domain="chatbooks", job_type="import", key="chatbooks:import:legacy", qualified=False)
+    with pytest.raises(ValueError, match="native_jobs_chat_copy_unqualified"):
+        manager.verify_chat_copy_delivery(legacy, authority)
+
+    await manager.close_owner_chat_copy_fence(OWNER, closed_epoch=1)
+    with pytest.raises(ValueError, match="native_jobs_chat_copy_fenced"):
+        manager.verify_chat_copy_delivery(delivery, authority)
+
+
 async def test_missing_configured_sqlite_copy_store_is_a_blocker(tmp_path, monkeypatch):
     missing = tmp_path / "missing-jobs.sqlite"
     monkeypatch.setenv("JOBS_DB_PATH", str(missing))
@@ -96,6 +129,8 @@ async def test_missing_write_guard_blocks_verification(manager):
 
 
 async def test_erasure_redacts_active_and_compressed_archive_with_stable_key(manager, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.chacha.chat_copy_authority import ChatCopyAuthority
+
     monkeypatch.setenv("JOBS_ARCHIVE_BEFORE_DELETE", "true")
     monkeypatch.setenv("JOBS_ARCHIVE_COMPRESS", "true")
     monkeypatch.setenv("JOBS_ARCHIVE_COMPRESS_DROP_JSON", "true")
@@ -115,6 +150,14 @@ async def test_erasure_redacts_active_and_compressed_archive_with_stable_key(man
         enforce=True,
     )
     assert manager.prune_jobs(older_than_days=0, domain="chat_macros") == 1
+    replay = manager.get_job_or_archived_by_idempotency_key(
+        idempotency_key="chat_macro_run:archive", domain="chat_macros", queue="default",
+        job_type="chat_macro_run", owner_user_id=OWNER.client_id,
+    )
+    assert replay is not None and replay["archived"]
+    manager.verify_chat_copy_delivery(
+        replay, ChatCopyAuthority(OWNER, NativeAdmission(OWNER.client_id, 0, OWNER.owner_namespace_id)),
+    )
     active = _create(manager)
     foreign = _create(manager, subject=OTHER_OWNER)
     unrelated = _create(manager, qualified=False, domain="chatbooks", job_type="export")

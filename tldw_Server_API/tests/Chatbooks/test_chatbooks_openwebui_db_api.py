@@ -1,4 +1,5 @@
 import json
+from unittest.mock import AsyncMock
 
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
@@ -8,6 +9,7 @@ from tldw_Server_API.app.api.v1.schemas.chatbook_schemas import (
     ChatbookImportSourceFormat,
     ImportChatbookRequest,
 )
+from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import NativeAdmission
 from tldw_Server_API.tests.Chatbooks.test_chatbooks_api_error_and_preview_mapping import _make_app
 
 
@@ -136,6 +138,8 @@ def test_import_openwebui_db_passes_selected_user_to_service(monkeypatch):
         raise AssertionError("OpenWebUI DB import must not validate as a ZIP archive")
 
     monkeypatch.setattr(chatbooks_endpoints.ChatbookValidator, "validate_zip_file", _fail_zip_validation)
+    admission = NativeAdmission("1", 0, "a" * 32)
+    monkeypatch.setattr(chatbooks_endpoints, "capture_owner_chat_write_admission", AsyncMock(return_value=admission))
 
     files = {"file": ("webui.sqlite", b"SQLite format 3\x00fake-db", "application/octet-stream")}
     data = {
@@ -161,6 +165,7 @@ def test_import_openwebui_db_passes_selected_user_to_service(monkeypatch):
     assert service.called_kwargs["selected_openwebui_user_id"] == "user-a"
     assert service.called_kwargs["conflict_resolution"].value == "rename"
     assert service.called_kwargs["prefix_imported"] is True
+    assert service.called_kwargs["admission"] is admission
 
 
 def test_openwebui_db_source_rejects_json_filename_before_service_call():

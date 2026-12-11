@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -14,6 +15,7 @@ from tldw_Server_API.app.core.Chatbooks import openwebui_hydration as hydration
 from tldw_Server_API.app.core.Chatbooks import chatbook_service as chatbook_service_mod
 from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, InputError
+from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import NativeAdmission
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 
 
@@ -24,6 +26,7 @@ PDF_BYTES = b"%PDF-1.4\nfake-pdf\n%%EOF"
 
 
 class FakeChaChaDB:
+    client_id = owner_user_id = "101"
     def __init__(
         self,
         *,
@@ -34,6 +37,15 @@ class FakeChaChaDB:
         self.messages_by_conversation = messages_by_conversation
         self.metadata_by_message_id = metadata_by_message_id
         self.settings_by_conversation = settings_by_conversation or {}
+
+    def transaction(self, **kwargs):
+        return nullcontext(self)
+
+    def capture_chat_write_admission(self):
+        return NativeAdmission("101", 0, "a" * 32)
+
+    def require_chat_write_admission(self, admission, *, conn):
+        assert admission == self.capture_chat_write_admission() and conn is self
 
     def get_messages_for_conversation(
         self,
@@ -196,7 +208,7 @@ def _write_openwebui_hydration_db(data_root: Path, *, files: list[dict] | None =
 def real_hydration_db(tmp_path):
     db = CharactersRAGDB(
         db_path=str(tmp_path / "openwebui-hydration.sqlite"),
-        client_id="openwebui-hydration-test",
+        client_id="101",
     )
     character_id = db.add_character_card({"name": "Hydration Assistant"})
     conversation_id = db.add_conversation({"id": "conv-a", "character_id": character_id, "title": "Hydration"})
@@ -667,9 +679,10 @@ def test_image_workers_share_one_source_decision(real_hydration_db, tmp_path, se
     image = tmp_path / "image.png"
     image.write_bytes(PNG_BYTES)
     ready, start, attempting_write = threading.Event(), threading.Event(), threading.Event()
+    admission = real_hydration_db.capture_chat_write_admission()
 
     def competing_worker():
-        db = CharactersRAGDB(str(tmp_path / "openwebui-hydration.sqlite"), client_id="worker-b")
+        db = CharactersRAGDB(str(tmp_path / "openwebui-hydration.sqlite"), client_id=real_hydration_db.client_id)
         try:
             conn = db.get_connection()
             conn.set_trace_callback(
@@ -679,6 +692,7 @@ def test_image_workers_share_one_source_decision(real_hydration_db, tmp_path, se
             assert start.wait(10)
             return hydration.hydrate_image_reference(
                 db, _reference(file_id=second_file), _resolved_file(image, file_id=second_file), job_id="worker-b",
+                admission=admission,
             )
         finally:
             db.close_all_connections()
@@ -687,7 +701,9 @@ def test_image_workers_share_one_source_decision(real_hydration_db, tmp_path, se
         second = pool.submit(competing_worker)
         assert ready.wait(10)
         with real_hydration_db.transaction():
-            first = hydration.hydrate_image_reference(real_hydration_db, _reference(), _resolved_file(image))
+            first = hydration.hydrate_image_reference(
+                real_hydration_db, _reference(), _resolved_file(image), admission=admission,
+            )
             start.set()
             assert attempting_write.wait(10)
             assert not second.done()
@@ -708,10 +724,13 @@ def test_image_workers_share_one_source_decision(real_hydration_db, tmp_path, se
 def test_outer_transaction_keeps_sibling_after_metadata_veto(real_hydration_db, tmp_path, monkeypatch):
     image = tmp_path / "image.png"
     image.write_bytes(PNG_BYTES)
+    admission = real_hydration_db.capture_chat_write_admission()
     with real_hydration_db.transaction():
         _add_hydration_message(real_hydration_db, "sibling")
         monkeypatch.setattr(real_hydration_db, "add_message_metadata", lambda *args, **kwargs: False)
-        result = hydration.hydrate_image_reference(real_hydration_db, _reference(), _resolved_file(image))
+        result = hydration.hydrate_image_reference(
+            real_hydration_db, _reference(), _resolved_file(image), admission=admission,
+        )
     assert result.status == "metadata_update_failed"
     assert len(real_hydration_db.get_message_images("msg-a")) == 1
     assert real_hydration_db.get_message_by_id("sibling")["id"] == "sibling"
@@ -729,9 +748,12 @@ def test_outer_transaction_keeps_sibling_after_metadata_db_error(real_hydration_
         "_add_message_metadata_with_conn",
         raise_metadata_db_error,
     )
+    admission = real_hydration_db.capture_chat_write_admission()
     with real_hydration_db.transaction():
         _add_hydration_message(real_hydration_db, "sibling")
-        result = hydration.hydrate_image_reference(real_hydration_db, _reference(), _resolved_file(image))
+        result = hydration.hydrate_image_reference(
+            real_hydration_db, _reference(), _resolved_file(image), admission=admission,
+        )
     assert result.status == "metadata_update_failed"
     assert len(real_hydration_db.get_message_images("msg-a")) == 1
     assert real_hydration_db.get_message_by_id("sibling")["id"] == "sibling"
@@ -749,13 +771,14 @@ def test_merge_hydration_metadata_returns_false_and_preserves_outer_transaction_
         "_add_message_metadata_with_conn",
         raise_metadata_db_error,
     )
+    admission = real_hydration_db.capture_chat_write_admission()
     with real_hydration_db.transaction():
         _add_hydration_message(real_hydration_db, "sibling")
         saved = hydration.merge_openwebui_message_hydration_metadata(
             real_hydration_db,
             "msg-a",
             {"source_key": "openwebui:file:err", "status": "registered_media"},
-            job_id="job-a",
+            job_id="job-a", admission=admission,
         )
     assert saved is False
     assert real_hydration_db.get_message_by_id("sibling")["id"] == "sibling"

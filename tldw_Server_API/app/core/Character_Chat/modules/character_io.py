@@ -14,7 +14,7 @@ import struct
 import time
 import uuid
 import zlib
-from typing import Any, Optional, Union
+from typing import TYPE_CHECKING, Any, Optional, Union
 
 import yaml
 from loguru import logger
@@ -34,6 +34,9 @@ from . import character_validation as _character_validation
 
 # Import database functions from character_db module
 from .character_db import create_new_character_from_data
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import NativeAdmission
 
 _CHARACTER_IO_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -1075,6 +1078,8 @@ def load_chat_history_from_file_and_save_to_db(
     file_content: Optional[str] = None,
     title: Optional[str] = None,
     user_name_for_placeholders: Optional[str] = None,
+    *,
+    admission: "NativeAdmission | None" = None,
 ) -> tuple[Optional[str], Optional[int]]:
     """Load chat history from a file and persist it for the given character.
 
@@ -1090,6 +1095,7 @@ def load_chat_history_from_file_and_save_to_db(
             timestamped title is generated.
         user_name_for_placeholders: Optional user name used when replacing
             placeholder tokens.
+        admission: Original owner admission for a previously accepted import.
 
     Returns:
         Tuple of (conversation_id, character_id) on success, otherwise (None, None).
@@ -1098,6 +1104,8 @@ def load_chat_history_from_file_and_save_to_db(
         DatabaseCountError: If the message count lookup fails during import.
     """
     try:
+        if admission is None:
+            admission = db.capture_chat_write_admission()
         # Load content from path or provided string
         if file_content is not None:
             content = file_content
@@ -1270,6 +1278,7 @@ def load_chat_history_from_file_and_save_to_db(
             character_id,
             inferred_user_name,
             custom_title=title,
+            admission=admission,
         )
 
         if not conversation_id:
@@ -1280,13 +1289,15 @@ def load_chat_history_from_file_and_save_to_db(
 
         def _cleanup_failed_import() -> None:
             try:
-                convo_meta = db.get_conversation_by_id(conversation_id)
-                if not convo_meta:
-                    return
-                version = convo_meta.get("version", 1)
-                if not isinstance(version, int):
-                    version = 1
-                db.soft_delete_conversation(conversation_id, version)
+                with db.transaction() as conn:
+                    db.require_chat_write_admission(admission, conn=conn)
+                    convo_meta = db.get_conversation_by_id(conversation_id)
+                    if not convo_meta:
+                        return
+                    version = convo_meta.get("version", 1)
+                    if not isinstance(version, int):
+                        version = 1
+                    db.soft_delete_conversation(conversation_id, version)
             except (CharactersRAGDBError, ConflictError) as cleanup_exc:
                 logger.warning(
                     'Non-fatal: failed to clean up conversation {} after import failure: {}',
@@ -1314,16 +1325,19 @@ def load_chat_history_from_file_and_save_to_db(
                 )
                 seeded_messages = []
 
-            for seeded_msg in seeded_messages:
-                try:
-                    db.soft_delete_message(seeded_msg["id"], seeded_msg.get("version", 1))
-                except (CharactersRAGDBError, ConflictError) as delete_exc:
-                    logger.debug(
-                        'Non-fatal: failed to remove seeded message {} from conversation {} during import: {}',
-                        seeded_msg.get("id"),
-                        conversation_id,
-                        delete_exc,
-                    )
+            if seeded_messages:
+                with db.transaction() as conn:
+                    db.require_chat_write_admission(admission, conn=conn)
+                    for seeded_msg in seeded_messages:
+                        try:
+                            db.soft_delete_message(seeded_msg["id"], seeded_msg.get("version", 1), conn=conn)
+                        except (CharactersRAGDBError, ConflictError) as delete_exc:
+                            logger.debug(
+                                'Non-fatal: failed to remove seeded message {} from conversation {} during import: {}',
+                                seeded_msg.get("id"),
+                                conversation_id,
+                                delete_exc,
+                            )
 
             messages_added = 0
             try:
@@ -1357,6 +1371,7 @@ def load_chat_history_from_file_and_save_to_db(
                     message_content=message_text,
                     is_user_message=is_user_message,
                     sender_override=sender_override,
+                    admission=admission,
                 )
                 messages_added += 1
                 current_message_count += 1

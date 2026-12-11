@@ -8,7 +8,7 @@ import shutil
 import sqlite3
 import tempfile
 from collections.abc import Callable, Iterator, Mapping, MutableMapping
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -18,6 +18,8 @@ from uuid import uuid4
 from loguru import logger
 
 from tldw_Server_API.app.core.config import get_ingestion_source_allowed_roots
+from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import NativeAdmission
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.DB_Management.OpenWebUI_DB import (
     load_openwebui_chat_file_rows_for_chats,
@@ -302,15 +304,16 @@ def extract_openwebui_hydration_references(
 
 
 @contextmanager
-def _attachment_edit(chacha_db: Any, message_id: str) -> Iterator[tuple[Any, dict[str, Any]]]:
-    store = getattr(chacha_db, "message_store", None)
-    if store is not None:
-        with store.attachment_metadata_edit(message_id) as edit:
+def _attachment_edit(
+    chacha_db: Any, message_id: str, admission: NativeAdmission,
+) -> Iterator[tuple[Any, dict[str, Any]]]:
+    if admission is Ellipsis:
+        admission = chacha_db.capture_chat_write_admission()
+    # Take the owner fence before the attachment helper locks the conversation.
+    with chacha_db.transaction(preserve_existing=True) as conn:
+        chacha_db.require_chat_write_admission(admission, conn=conn)
+        with chacha_db.message_store.attachment_metadata_edit(message_id) as edit:
             yield edit
-    else:
-        # Legacy database adapters can still supply their original transaction interface.
-        with chacha_db.transaction() if hasattr(chacha_db, "transaction") else nullcontext():
-            yield None, chacha_db.get_message_metadata(message_id) or {}
 
 
 def merge_openwebui_message_hydration_metadata(
@@ -319,11 +322,14 @@ def merge_openwebui_message_hydration_metadata(
     item_update: dict[str, Any],
     *,
     job_id: str | None = None,
+    admission: NativeAdmission = ...,
 ) -> bool:
     """Deep-merge one hydration item into message metadata without replacing import metadata."""
     try:
-        with _attachment_edit(chacha_db, message_id) as (conn, current):
+        with _attachment_edit(chacha_db, message_id, admission) as (conn, current):
             return _merge_hydration_metadata(chacha_db, message_id, current, item_update, job_id=job_id, conn=conn)
+    except ConflictError:
+        raise
     except Exception as exc:
         logger.warning(
             "Failed to merge OpenWebUI hydration metadata for message {}: {}",
@@ -390,6 +396,7 @@ def hydrate_image_reference(
     *,
     job_id: str | None = None,
     max_image_bytes: int | None = None,
+    admission: NativeAdmission = ...,
 ) -> OpenWebUIHydrationPreviewItem:
     """Hydrate one resolved image reference into a tldw message image slot."""
     message_id = reference.message_id
@@ -417,7 +424,7 @@ def hydrate_image_reference(
 
     source_key = _source_key_for_reference(reference, image_bytes)
     try:
-        with _attachment_edit(chacha_db, message_id) as (conn, current):
+        with _attachment_edit(chacha_db, message_id, admission) as (conn, current):
             existing = _existing_hydration_item(current, source_key)
             if existing is not None and existing.get("message_image_position") is not None:
                 return _image_result_item(
@@ -425,10 +432,7 @@ def hydrate_image_reference(
                     message_image_position=int(existing["message_image_position"]),
                     mime_type=str(existing.get("mime_type") or mime_type),
                 )
-            append_kwargs = {"conn": conn} if conn is not None else {}
-            if conn is None and hasattr(chacha_db, "transaction"):
-                append_kwargs["commit"] = False
-            position = int(chacha_db.append_message_image(message_id, image_bytes, mime_type, **append_kwargs))
+            position = chacha_db.append_message_image(message_id, image_bytes, mime_type, conn=conn)
             item_update = {
                 "source_key": source_key,
                 "source_file_id": reference.file_id,
@@ -442,6 +446,8 @@ def hydrate_image_reference(
                 metadata_saved = _merge_hydration_metadata(
                     chacha_db, message_id, current, item_update, job_id=job_id, conn=conn
                 )
+            except ConflictError:
+                raise
             except Exception as exc:
                 logger.warning(
                     "Failed to record OpenWebUI hydration metadata for message {}: {}",
@@ -471,6 +477,19 @@ def hydrate_image_reference(
     )
 
 
+def preflight_non_image_hydration(chacha_db: Any, admission: NativeAdmission) -> NativeAdmission:
+    """Check original admission independently before MediaDB or file effects."""
+    try:
+        chacha_db.require_idle_chat_write_connection()
+    except ConflictError as exc:
+        raise ValueError("native_hydration_independent_transaction_required") from exc
+    if admission is Ellipsis:
+        admission = chacha_db.capture_chat_write_admission()
+    with chacha_db.transaction() as conn:
+        chacha_db.require_chat_write_admission(admission, conn=conn)
+    return admission
+
+
 def register_non_image_reference(
     chacha_db: Any,
     media_db: Any,
@@ -483,8 +502,10 @@ def register_non_image_reference(
     process_supported_files: bool = False,
     processing_hook: Callable[..., Any] | None = None,
     run_dedupe_cache: MutableMapping[tuple[str, str], int] | None = None,
+    admission: NativeAdmission = ...,
 ) -> OpenWebUIHydrationPreviewItem:
     """Register one resolved non-image OpenWebUI attachment in Media DB."""
+    admission = preflight_non_image_hydration(chacha_db, admission)
     message_id = reference.message_id
     if not message_id:
         return _media_result_item(reference, "message_missing", job_id=job_id)
@@ -511,7 +532,7 @@ def register_non_image_reference(
             chacha_db, media_db, reference, resolved_file, message_id=message_id,
             staged=staged, checksum=checksum, size=size, owner_user_id=owner_user_id,
             storage_root=root, job_id=job_id, process_supported_files=process_supported_files,
-            processing_hook=processing_hook, run_dedupe_cache=run_dedupe_cache,
+            processing_hook=processing_hook, run_dedupe_cache=run_dedupe_cache, admission=admission,
         )
 
 
@@ -521,10 +542,13 @@ def _register_staged_original(
     checksum: str, size: int, owner_user_id: int, storage_root: Path, job_id: str | None,
     process_supported_files: bool, processing_hook: Callable[..., Any] | None,
     run_dedupe_cache: MutableMapping[tuple[str, str], int] | None,
+    admission: NativeAdmission,
 ) -> OpenWebUIHydrationPreviewItem:
     """Register the captured original or reuse an existing owned file."""
     source_key = _source_key_for_digest(reference, checksum)
-    existing_item = _existing_hydration_item(chacha_db.get_message_metadata(message_id) or {}, source_key)
+    with chacha_db.transaction(preserve_existing=True) as conn:
+        chacha_db.require_chat_write_admission(admission, conn=conn)
+        existing_item = _existing_hydration_item(chacha_db.get_message_metadata(message_id) or {}, source_key)
     if existing_item is not None and existing_item.get("media_id") is not None:
         media_id = int(existing_item["media_id"])
         registered_checksum = _coerce_optional_text(existing_item.get("checksum"))
@@ -705,7 +729,10 @@ def _register_staged_original(
             message_id,
             item_update,
             job_id=job_id,
+            admission=admission,
         )
+    except ConflictError:
+        raise
     except Exception:
         metadata_saved = False
     if not metadata_saved:

@@ -5,9 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from copy import copy
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
+from tldw_Server_API.app.core.DB_Management.chacha.chat_copy_authority import ChatCopyAuthority
+from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import NativeAdmission
 from tldw_Server_API.app.core.DB_Management.chacha.organization_sync_store import (
     NotesOrganizationSyncStore,
 )
@@ -16,11 +19,14 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     ConflictError,
     InputError,
 )
+from tldw_Server_API.app.core.DB_Management.Sync_DB_chat_erasure import SyncChatAuthorityError
 from tldw_Server_API.app.core.Notes.organization_capture import (
     active_coordinator,
     capture_plan,
     stable_note_id,
 )
+from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
+from tldw_Server_API.app.core.Sync.v2.materializers.notes_organization import NotesOrganizationMaterializer
 from tldw_Server_API.app.core.Sync.v2.notes_organization_coordinator import (
     NotesOrganizationCoordinator,
     PlannedNotesMutation,
@@ -78,8 +84,12 @@ def mirror_openwebui_folder_for_conversation(
     source_folder_id: str | None = None,
     metadata: dict[str, Any] | None = None,
     owner_user_id: int | str,
+    admission: NativeAdmission = ...,
+    authority: ChatCopyAuthority | None = None,
 ) -> OpenWebUIFolderMirrorResult:
-    """Mirror one OpenWebUI source path and link the imported conversation to it."""
+    """Mirror one OpenWebUI source path and link it under the original chat authority."""
+    if admission is Ellipsis:
+        admission = db.capture_chat_write_admission()
     warnings: list[str] = []
     path_segments = _sanitize_path_segments(
         list(namespace_segments or []),
@@ -97,63 +107,85 @@ def mirror_openwebui_folder_for_conversation(
     full_path = path_segments + source_segments
     coordinator = active_coordinator(db, user_id=owner_user_id)
     if coordinator is not None:
-        return _mirror_openwebui_folder_with_sync(
-            db,
-            coordinator=coordinator,
-            conversation_id=conversation_id,
-            full_path=full_path,
-            source_folder_id=source_folder_id,
-            metadata=metadata or {},
-            warnings=warnings,
-        )
-
-    collection_ids: list[int] = []
-    created_collections = 0
-    reused_collections = 0
-    parent_id: int | None = None
-    for index, segment in enumerate(full_path):
-        collection_id, created, disambiguated_name = _ensure_collection_segment(
-            db,
-            segment,
-            parent_id=parent_id,
-            path_segments=full_path[: index + 1],
-            source_folder_id=source_folder_id,
-            metadata=metadata or {},
-        )
-        if disambiguated_name is not None:
-            warnings.append(
-                "OpenWebUI folder segment "
-                f"'{segment}' was disambiguated as '{disambiguated_name}' due to a global collection name collision."
+        if authority is None and coordinator.service.store._configured_user_id is not None:
+            raise ConflictError("native_import_folder_sync_unqualified", entity="conversations")
+        if authority is not None and authority.admission != admission:
+            raise ConflictError("native_owner_mismatch", entity="conversations")
+        with db.transaction(preserve_existing=True) as conn:
+            db.require_chat_write_admission(admission, conn=conn)
+        service = copy(coordinator.service)
+        service.store = service.store.for_chat_owner(db, authority or admission)
+        service.materializers = {
+            domain: replace(materializer, note_db=db)
+            if isinstance(materializer, NotesOrganizationMaterializer) else materializer
+            for domain, materializer in service.materializers.items()
+        }
+        try:
+            return _mirror_openwebui_folder_with_sync(
+                db, coordinator=replace(coordinator, service=service),
+                conversation_id=conversation_id, full_path=full_path, source_folder_id=source_folder_id,
+                metadata=metadata or {}, warnings=warnings,
             )
-        collection_ids.append(collection_id)
-        parent_id = collection_id
-        if created:
-            created_collections += 1
-        else:
-            reused_collections += 1
+        except SyncStoreError as exc:
+            cause: BaseException | None = exc
+            while cause is not None:
+                if isinstance(cause, SyncChatAuthorityError):
+                    raise ConflictError(cause.error_code, entity="conversations") from None
+                cause = cause.__cause__
+            # A stale owner may have been reported as a failed projection.
+            with db.transaction(preserve_existing=True) as conn:
+                db.require_chat_write_admission(admission, conn=conn)
+            raise
 
-    final_collection_id = collection_ids[-1] if collection_ids else None
-    if final_collection_id is None:
+    with db.transaction(preserve_existing=True) as conn:
+        db.require_chat_write_admission(admission, conn=conn)
+        collection_ids: list[int] = []
+        created_collections = 0
+        reused_collections = 0
+        parent_id: int | None = None
+        for index, segment in enumerate(full_path):
+            collection_id, created, disambiguated_name = _ensure_collection_segment(
+                db,
+                segment,
+                parent_id=parent_id,
+                path_segments=full_path[: index + 1],
+                source_folder_id=source_folder_id,
+                metadata=metadata or {},
+            )
+            if disambiguated_name is not None:
+                warnings.append(
+                    "OpenWebUI folder segment "
+                    f"'{segment}' was disambiguated as '{disambiguated_name}' due to a global collection name collision."
+                )
+            collection_ids.append(collection_id)
+            parent_id = collection_id
+            if created:
+                created_collections += 1
+            else:
+                reused_collections += 1
+
+        final_collection_id = collection_ids[-1] if collection_ids else None
+        if final_collection_id is None:
+            return OpenWebUIFolderMirrorResult(
+                final_collection_id=None,
+                warnings=warnings,
+            )
+
+        keyword_text = _keyword_text_for_path(collection_ids, full_path, source_folder_id, metadata or {})
+        keyword_id, _keyword_created = _get_or_create_keyword_id(db, keyword_text)
+        collection_keyword_linked = db.link_collection_to_keyword(final_collection_id, keyword_id)
+        conversation_keyword_linked = db.link_conversation_to_keyword(conversation_id, keyword_id)
+
         return OpenWebUIFolderMirrorResult(
-            final_collection_id=None,
+            final_collection_id=final_collection_id,
+            collection_ids=collection_ids,
+            keyword_id=keyword_id,
+            created_collections=created_collections,
+            reused_collections=reused_collections,
+            collection_keyword_linked=collection_keyword_linked,
+            conversation_keyword_linked=conversation_keyword_linked,
             warnings=warnings,
         )
-
-    keyword_text = _keyword_text_for_path(collection_ids, full_path, source_folder_id, metadata or {})
-    keyword_id, _keyword_created = _get_or_create_keyword_id(db, keyword_text)
-    collection_keyword_linked = db.link_collection_to_keyword(final_collection_id, keyword_id)
-    conversation_keyword_linked = db.link_conversation_to_keyword(conversation_id, keyword_id)
-
-    return OpenWebUIFolderMirrorResult(
-        final_collection_id=final_collection_id,
-        collection_ids=collection_ids,
-        keyword_id=keyword_id,
-        created_collections=created_collections,
-        reused_collections=reused_collections,
-        collection_keyword_linked=collection_keyword_linked,
-        conversation_keyword_linked=conversation_keyword_linked,
-        warnings=warnings,
-    )
 
 
 def _mirror_openwebui_folder_with_sync(
@@ -186,7 +218,8 @@ def _mirror_openwebui_folder_with_sync(
     )
     if replay is not None:
         capture_plan(coordinator, replay, source="openwebui-import", key=key)
-        return _load_sync_mirror_result(db, replay.steps, warnings=warnings)
+        with db.transaction(preserve_existing=True):
+            return _load_sync_mirror_result(db, replay.steps, warnings=warnings)
 
     steps: list[ServerOriginMutationStep] = []
     collection_sync_ids: list[str] = []
@@ -199,7 +232,8 @@ def _mirror_openwebui_folder_with_sync(
     for index, segment in enumerate(full_path):
         expected_parent_sync_id = parent_sync_id
         name = segment
-        existing = db.get_keyword_collection_by_name(name)
+        with db.transaction(preserve_existing=True):
+            existing = db.get_keyword_collection_by_name(name)
         same_parent = (
             not parent_is_planned
             and existing is not None
@@ -217,7 +251,8 @@ def _mirror_openwebui_folder_with_sync(
             )
             for suffix in (base_hash, *[f"{base_hash}-{counter}" for counter in range(1, 100)]):
                 candidate = f"{segment} (owui-{suffix})"
-                candidate_existing = db.get_keyword_collection_by_name(candidate)
+                with db.transaction(preserve_existing=True):
+                    candidate_existing = db.get_keyword_collection_by_name(candidate)
                 if (
                     not parent_is_planned
                     and candidate_existing is not None
@@ -284,7 +319,8 @@ def _mirror_openwebui_folder_with_sync(
         return OpenWebUIFolderMirrorResult(final_collection_id=None, warnings=warnings)
 
     keyword_text = _keyword_text_for_path([], full_path, source_folder_id, metadata)
-    keyword = db.get_keyword_by_text(keyword_text)
+    with db.transaction(preserve_existing=True):
+        keyword = db.get_keyword_by_text(keyword_text)
     if keyword is None:
         keyword_sync_id = stable_note_id("openwebui-keyword", key)
         steps.append(
@@ -337,7 +373,8 @@ def _mirror_openwebui_folder_with_sync(
         fingerprint,
     )
     capture_plan(coordinator, plan, source="openwebui-import", key=key)
-    return _load_sync_mirror_result(db, plan.steps, warnings=warnings)
+    with db.transaction(preserve_existing=True):
+        return _load_sync_mirror_result(db, plan.steps, warnings=warnings)
 
 
 def _load_sync_mirror_result(

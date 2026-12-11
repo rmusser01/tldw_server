@@ -19,6 +19,7 @@ from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
     ImportStatus,
 )
 from tldw_Server_API.app.core.Chatbooks.exceptions import JobError
+from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import NativeAdmission
 
 pytestmark = pytest.mark.unit
 
@@ -349,6 +350,8 @@ def test_import_openwebui_json_source_format_skips_archive_validation(monkeypatc
         raise AssertionError("OpenWebUI JSON import must not validate as a ZIP archive")
 
     monkeypatch.setattr(chatbooks_endpoints.ChatbookValidator, "validate_zip_file", _fail_zip_validation)
+    admission = NativeAdmission("1", 0, "a" * 32)
+    monkeypatch.setattr(chatbooks_endpoints, "capture_owner_chat_write_admission", AsyncMock(return_value=admission))
 
     files = {"file": ("openwebui.json", b"[]", "application/json")}
     data = {
@@ -367,6 +370,7 @@ def test_import_openwebui_json_source_format_skips_archive_validation(monkeypatc
     assert body["openwebui_result"]["imported_chats"] == 1
     assert service.called_kwargs["source_format"] == "openwebui_json"
     assert service.called_kwargs["source_filename"] == "openwebui.json"
+    assert service.called_kwargs["admission"] is admission
 
 
 @pytest.mark.parametrize(

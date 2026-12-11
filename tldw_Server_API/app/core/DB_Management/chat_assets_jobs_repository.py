@@ -18,6 +18,7 @@ class ChatJobsCopyError(ValueError, TransactionPassthroughError):
 
 
 FENCED = "native_jobs_chat_copy_fenced"
+LEASE_UNAVAILABLE = "native_jobs_chat_copy_lease_unavailable"
 UNQUALIFIED = "native_jobs_chat_copy_unqualified"
 EPOCH_CONFLICT = "native_jobs_chat_copy_epoch_conflict"
 REMAINING = "native_jobs_chat_copy_remaining"
@@ -607,6 +608,54 @@ class ChatJobsCopyRepository:
         )
         if attached.rowcount != 1:
             raise ChatJobsCopyError(UNQUALIFIED)
+
+    def read_registered_delivery(
+        self, job: dict[str, Any], authority: ChatCopyAuthority,
+    ) -> tuple[dict[str, Any], bool, bool]:
+        """Read only the exact registered delivery and its fence under the same Jobs lock."""
+        job_id = job.get("id")
+        job_uuid, domain, queue, job_type, key = (
+            job.get(name) for name in ("uuid", "domain", "queue", "job_type", "idempotency_key")
+        )
+        subject = authority.subject
+        if (
+            type(job_id) is not int
+            or not 1 <= job_id <= 2**63 - 1
+            or not all(isinstance(value, str) and value for value in (job_uuid, domain, queue, job_type, key))
+            or (domain, job_type) not in CHAT_COPY_SCOPES
+            or job.get("owner_user_id") != subject.client_id
+        ):
+            raise ChatJobsCopyError(UNQUALIFIED)
+        self._lock(subject.client_id)
+        marker = self.marker
+        scope = (job_uuid, job_id, subject.client_id, domain, queue, job_type, key)
+        scope_predicate = (
+            f"owner_user_id={marker} AND domain={marker} "
+            f"AND queue={marker} AND job_type={marker} AND idempotency_key={marker}"
+        )
+        identity = self.executor.execute(
+            f"SELECT 1 FROM job_chat_copy_identities WHERE job_uuid={marker} AND job_id={marker} "  # nosec B608
+            f"AND {scope_predicate} "
+            f"AND user_pool_id={marker} AND owner_namespace_id={marker} AND epoch={marker}",
+            (*scope, subject.user_pool_id, subject.owner_namespace_id, authority.admission.epoch),
+        ).fetchone()
+        if identity is None:
+            raise ChatJobsCopyError(UNQUALIFIED)
+        row_predicate = f"uuid={marker} AND id={marker} AND {scope_predicate}"
+        deliveries = self.executor.execute(
+            "SELECT payload, NULL AS payload_compressed, FALSE AS archived, status, lease_id, worker_id, leased_until "  # nosec B608
+            "FROM jobs "
+            f"WHERE {row_predicate} UNION ALL "
+            "SELECT payload, payload_compressed, TRUE AS archived, status, NULL, NULL, NULL FROM jobs_archive "
+            f"WHERE {row_predicate} LIMIT 2",
+            (*scope, *scope),
+        ).fetchall()
+        if len(deliveries) != 1:
+            raise ChatJobsCopyError(UNQUALIFIED)
+        row = dict(deliveries[0])
+        fence = self._fence(subject)
+        is_open = fence is not None and (fence["state"], fence["epoch"]) == ("open", authority.admission.epoch)
+        return row, bool(row["archived"]), is_open
 
     def allows_copy_publication(self, job: dict[str, Any]) -> bool:
         """Check the original authority before returning or adding a content copy."""

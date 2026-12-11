@@ -23,8 +23,9 @@ from tldw_Server_API.app.core.Character_Chat.constants import (
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management import sqlite_policy
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
-from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
+from tldw_Server_API.app.core.DB_Management.chacha.chat_copy_authority import ChatCopyAuthority
 from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import NativeAdmission
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.chacha.runtime import (
     _CHACHA_CORRUPTION_ERROR_DETAIL,
     _CHACHA_SHUTDOWN_INIT_ERROR_DETAIL,
@@ -508,6 +509,19 @@ async def capture_owner_chat_write_admission(owner_user_id: int, db: CharactersR
         admission = await asyncio.to_thread(chacha_operation(independent=True)(capture_verified))
     await native.bind_chat_store_namespace(user_pool_id=pool_id, owner_namespace_id=admission.owner_namespace_id)
     return admission
+
+
+async def resolve_chat_copy_authority(admission: NativeAdmission) -> ChatCopyAuthority:
+    """Resolve the retained AuthNZ subject for an original chat admission."""
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import AuthnzNativeStorageRepo
+
+    if type(admission) is not NativeAdmission:
+        raise ConflictError("native_owner_admission_required", entity="conversations")
+    subject = await AuthnzNativeStorageRepo(await get_db_pool()).resolve_original_chat_subject(
+        client_id=admission.client_id, owner_namespace_id=admission.owner_namespace_id,
+    )
+    return ChatCopyAuthority(subject, admission)
 
 
 async def warm_chacha_db_for_user(user_id: int, client_id: str | None = None) -> None:

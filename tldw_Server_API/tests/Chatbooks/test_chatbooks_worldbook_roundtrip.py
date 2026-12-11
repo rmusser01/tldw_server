@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -15,9 +16,11 @@ from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
     ImportStatus,
 )
 from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
+from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import encode_native_admission
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.tests.Chatbooks.test_chatbook_service import bind_test_chat_copy_identity
 
 pytestmark = pytest.mark.integration
 
@@ -61,6 +64,7 @@ async def test_public_worldbook_import_honors_entries_and_conflict_name(world_ar
         world.add_entry(existing, ["Keep"], "Keep destination facts.")
     okay, message, result = await service.import_chatbook(
         str(path),
+        admission=service.db.capture_chat_write_admission(),
         conflict_resolution=ConflictResolution.RENAME if mode == "rename" else ConflictResolution.SKIP,
         prefix_imported=mode == "prefix",
         async_mode=False,
@@ -90,7 +94,8 @@ async def test_partial_archive_failure_is_not_reported_as_complete(world_archive
 
     monkeypatch.setattr(WorldBookService, "import_world_book", refuse_world_write)
     okay, _message, result = await service.import_chatbook(
-        str(path), conflict_resolution=ConflictResolution.SKIP, prefix_imported=False, async_mode=False
+        str(path), conflict_resolution=ConflictResolution.SKIP, prefix_imported=False, async_mode=False,
+        admission=service.db.capture_chat_write_admission(),
     )
     assert not okay  # nosec B101 -- A failed selected item must not report complete.
     assert db.list_notes()[0]["content"] == "Keep this successful item."  # nosec B101 -- Partial writes remain explicit.
@@ -107,36 +112,32 @@ async def test_failed_import_jobs_retain_partial_counts_and_diagnostics(world_ar
         raise RuntimeError("Synthetic world-book storage failure")
 
     monkeypatch.setattr(WorldBookService, "import_world_book", refuse_world_write)
-    job = ImportJob(
-        job_id="partial-world-import",
-        user_id="2",
-        status=ImportStatus.PENDING,
-        chatbook_path=str(path),
+    authority = bind_test_chat_copy_identity(monkeypatch, service)
+    token = service._build_import_file_token(path)
+    job = service._accept_import_job(ImportJob(
+        job_id="partial-world-import", user_id="2", status=ImportStatus.PENDING, chatbook_path=token,
         warnings=["Queued archive warning"],
-        metadata={"source_format": "chatbook"},
-    )
-    service._save_import_job(job)
+        metadata={
+            "source_format": "chatbook",
+            "chat_write_admission": encode_native_admission(authority.admission),
+            "import_parameters": {
+                "file_token": token, "source_format": "chatbook", "content_selections": None,
+                "conflict_resolution": "merge" if lane == "core-refusal" else "skip",
+                "prefix_imported": False, "import_media": True, "import_embeddings": True,
+            },
+        },
+    ))
     if lane == "legacy":
         await service._import_chatbook_async(job.job_id, str(path), None, ConflictResolution.SKIP, False, True, True)
-    elif lane == "sdk":
-        with pytest.raises(jobs_worker.ChatbooksJobError) as error:
-            await jobs_worker._handle_import(service, {"file_token": str(path)}, job.job_id)
-        assert error.value.retryable is False  # nosec B101 -- Storage failure stays terminal until legitimate user retry.
     else:
-        stop = asyncio.Event()
         manager = JobManager()
         queued = manager.create_job(
-            domain="chatbooks",
-            queue="default",
-            job_type="chatbook_import",
-            owner_user_id="2",
-            payload={
-                "action": "import",
-                "chatbooks_job_id": job.job_id,
-                "file_token": str(path),
-                "conflict_resolution": "merge" if lane == "core-refusal" else "skip",
-            },
+            domain="chatbooks", queue="default", job_type="import", owner_user_id="2",
+            idempotency_key="chatbooks:import:partial-world-import",
+            chat_copy_admission=authority,
+            payload=service._import_delivery_payload(job.job_id, "import", authority.admission),
         )
+        stop = asyncio.Event()
 
         async def stop_when_terminal():
             try:
@@ -145,18 +146,32 @@ async def test_failed_import_jobs_retain_partial_counts_and_diagnostics(world_ar
             finally:
                 stop.set()
 
-        watcher = asyncio.create_task(stop_when_terminal())
-        try:
-            await asyncio.wait_for(core_jobs_worker.run_chatbooks_core_jobs_worker(stop), timeout=5)
-        finally:
-            watcher.cancel()
-            await asyncio.gather(watcher, return_exceptions=True)
+        if lane == "sdk":
+            from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
+
+            sdk = WorkerSDK(manager, WorkerConfig(domain="chatbooks", queue="default", worker_id="worldbook-test"))
+
+            async def consume():
+                async def stop_sdk():
+                    await stop.wait()
+                    sdk.stop()
+
+                async with asyncio.TaskGroup() as tasks:
+                    tasks.create_task(stop_sdk())
+                    tasks.create_task(sdk.run(handler=partial(jobs_worker._handle_job, jobs_manager=manager)))
+        else:
+            async def consume():
+                await core_jobs_worker.run_chatbooks_core_jobs_worker(stop)
+
+        async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+            tasks.create_task(stop_when_terminal())
+            tasks.create_task(consume())
         assert manager.get_job(queued["id"])["status"] == "failed"  # nosec B101 -- Real durable dispatcher outcome.
     saved = service._get_import_job(job.job_id)
     assert saved.status is ImportStatus.FAILED  # nosec B101 -- No false completed status.
     if lane == "core-refusal":
         assert "not supported yet" in saved.error_message  # nosec B101 -- Refusal must not read an unbound prior result.
-        assert saved.metadata == {"source_format": "chatbook"}  # nosec B101 -- No unrelated partial metadata.
+        assert "imported_items" not in saved.metadata  # nosec B101 -- No unrelated partial metadata.
         assert saved.processed_items == saved.successful_items == saved.failed_items == 0  # nosec B101 -- No import ran.
         return
     assert (saved.total_items, saved.processed_items, saved.successful_items, saved.failed_items) == (2, 2, 1, 1)  # nosec B101 -- Exact partial counters.

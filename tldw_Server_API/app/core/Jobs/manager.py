@@ -27,7 +27,10 @@ from tldw_Server_API.app.core.config_sections.jobs import (
 from tldw_Server_API.app.core.DB_Management.chat_assets_jobs_repository import (
     CHAT_COPY_DOMAINS,
     CHAT_COPY_SCOPES,
+    FENCED,
+    LEASE_UNAVAILABLE,
     STORE_UNAVAILABLE,
+    UNQUALIFIED,
     ChatJobsCopyError,
     ChatJobsCopyRepository,
     dependency_cancellation_reason_sql,
@@ -852,6 +855,28 @@ class JobManager:
     ) -> None:
         with self._chat_copy_transaction(subject) as copies:
             operation(copies, subject, closed_epoch=closed_epoch)
+
+    def verify_chat_copy_delivery(
+        self, job: dict[str, Any], authority: ChatCopyAuthority, *, require_live_lease: bool = False,
+    ) -> None:
+        """Verify that a replay or worker holds the original registered Jobs copy."""
+        with self._chat_copy_transaction(authority.subject) as copies:
+            row, archived, fence_open = copies.read_registered_delivery(job, authority)
+            normalize = self._normalize_archived_job_row if archived else self._normalize_active_job_row
+            payload = normalize(row).get("payload")
+            if type(payload) is not dict or normalize(job).get("payload") != payload:
+                raise ChatJobsCopyError(UNQUALIFIED)
+            if require_live_lease:
+                deadline = _as_utc_datetime(row["leased_until"])
+                now = _as_utc_datetime(self._clock.now_utc())
+                if (
+                    archived or row["status"] != "processing"
+                    or any(not row[field] or row[field] != job.get(field) for field in ("lease_id", "worker_id"))
+                    or deadline is None or now is None or deadline <= now
+                ):
+                    raise ChatJobsCopyError(LEASE_UNAVAILABLE)
+            if not fence_open:
+                raise ChatJobsCopyError(FENCED)
 
     async def close_owner_chat_copy_fence(self, subject: FrozenChatSubject, *, closed_epoch: int) -> None:
         """Close the configured Jobs admission gate for the frozen subject."""

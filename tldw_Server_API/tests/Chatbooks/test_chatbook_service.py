@@ -41,6 +41,9 @@ from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
 )
 from tldw_Server_API.app.core.Chatbooks.exceptions import JobError, QuotaExceededError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import (
+    NativeAdmission, encode_native_admission,
+)
 
 
 def manifest_to_dict(manifest):
@@ -77,9 +80,60 @@ def service(mock_db, tmp_path, monkeypatch):
     connection.execute = MagicMock()
     connection.close = MagicMock()
     mock_db.get_connection.return_value = connection
+    mock_db.client_id = mock_db.owner_user_id = "test_user"
+    mock_db.capture_chat_write_admission.return_value = NativeAdmission("test_user", 0, "a" * 32)
 
     service = ChatbookService(user_id="test_user", db=mock_db)
     return service
+
+
+def bind_test_chat_copy_identity(monkeypatch, service):
+    """Use a synthetic permanent subject while keeping real ChaCha and Jobs stores."""
+    from tldw_Server_API.app.api.v1.endpoints import chatbooks
+    from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject
+    from tldw_Server_API.app.core.Character_Chat import chacha_db_provider
+    from tldw_Server_API.app.core.Chatbooks.services import jobs_worker
+    from tldw_Server_API.app.core.DB_Management.chacha.chat_copy_authority import ChatCopyAuthority
+
+    original = service.db.capture_chat_write_admission()
+    user_id = int(service.user_id)
+    subject = FrozenChatSubject(user_id, f"test-pool-{user_id}", service.user_id, original.owner_namespace_id)
+
+    async def resolve(admission):
+        return ChatCopyAuthority(subject, admission)
+
+    async def capture(owner_id, db):
+        assert owner_id == user_id and db is service.db
+        return db.capture_chat_write_admission()
+
+    async def open_owned(owner_id, *, expected_owner_namespace_id):
+        assert owner_id == user_id
+        service.db.require_owner_namespace(expected_owner_namespace_id)
+        return service.db
+
+    monkeypatch.setattr(chacha_db_provider, "resolve_chat_copy_authority", resolve)
+    monkeypatch.setattr(chatbooks, "capture_owner_chat_write_admission", capture)
+    monkeypatch.setattr(chatbooks, "resolve_chat_copy_authority", resolve)
+    monkeypatch.setattr(jobs_worker, "resolve_chat_copy_authority", resolve)
+    monkeypatch.setattr(jobs_worker, "get_chacha_db_for_owner", open_owned)
+    return ChatCopyAuthority(subject, original)
+
+
+@pytest.fixture
+def managed_import_service(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
+    monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
+    monkeypatch.delenv("JOBS_DB_URL", raising=False)
+    db = CharactersRAGDB(tmp_path / "chat.db", client_id="101")
+    try:
+        service = ChatbookService("101", db)
+        service._core_jobs = JobManager(backend="sqlite", db_path=tmp_path / "jobs.db")
+        bind_test_chat_copy_identity(monkeypatch, service)
+        yield service
+    finally:
+        db.close_all_connections()
 
 
 @pytest.fixture
@@ -101,6 +155,38 @@ def sample_manifest():
         },
         metadata={"test": "data"}
     )
+
+
+@pytest.mark.parametrize("field,value", [
+    ("source_filename", "replacement.chatbook"),
+    ("import_parameters", {"file_token": "temp/replacement.chatbook"}),
+])
+def test_accepted_import_source_and_options_are_immutable(tmp_path, monkeypatch, field, value):
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    db = CharactersRAGDB(tmp_path / "imports.db", client_id="import-owner")
+    try:
+        service = ChatbookService(db.client_id, db)
+        admission = db.capture_chat_write_admission()
+        metadata = {
+            "chat_write_admission": encode_native_admission(admission),
+            "source_filename": "original.chatbook",
+            "import_parameters": {"file_token": "temp/original.chatbook"},
+        }
+        with db.transaction() as conn:
+            conn.execute(
+                """INSERT INTO import_jobs (job_id, user_id, status, chatbook_path, created_at, metadata)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                ("immutable-acceptance", db.client_id, "pending", "temp/original.chatbook",
+                 datetime.now(timezone.utc).isoformat(), json.dumps(metadata)),
+            )
+        job = service._get_import_job("immutable-acceptance")
+        before = service._get_import_job(job.job_id)
+        job.metadata[field] = value
+        with pytest.raises(ValueError, match="native_import_acceptance_immutable"):
+            service._save_import_job(job)
+        assert service._get_import_job(job.job_id) == before
+    finally:
+        db.close_connection()
 
 
 def test_conversation_pipeline_omits_and_distrusts_local_startup(service: ChatbookService, tmp_path: Path) -> None:
@@ -1147,6 +1233,7 @@ class TestChatbookService:
             new_callable=AsyncMock,
         ) as mock_to_thread:
             result = await service.import_chatbook(
+                admission=service.db.capture_chat_write_admission(),
                 file_path="sample.chatbook",
                 conflict_resolution="overwrite",
             )
@@ -1167,6 +1254,7 @@ class TestChatbookService:
             mock_to_thread.return_value = (True, "alias ok", None)
 
             await service.import_chatbook(
+                admission=service.db.capture_chat_write_admission(),
                 file_path=str(sample_path),
                 conflict_strategy="rename",
             )
@@ -1186,6 +1274,7 @@ class TestChatbookService:
             mock_to_thread.return_value = (True, "defaulted", None)
 
             await service.import_chatbook(
+                admission=service.db.capture_chat_write_admission(),
                 file_path=str(sample_path),
                 conflict_resolution="replace",
             )
@@ -1194,51 +1283,61 @@ class TestChatbookService:
         assert call_args[3] is ConflictResolution.SKIP
 
     @pytest.mark.asyncio
-    async def test_async_import_job_persists_source_format_metadata(self, service):
-        """Async import status keeps the source format needed by polling clients."""
-        sample_path = service.import_dir / "openwebui.json"
+    @pytest.mark.parametrize(
+        "source_format,filename",
+        [("openwebui_json", "chats.json"), ("chatbook", "backup.chatbook")],
+    )
+    async def test_async_import_job_persists_public_source_metadata(
+        self, managed_import_service, source_format, filename,
+    ):
+        """Polling sees the original source format and the basename the user supplied."""
+        service = managed_import_service
+        sample_path = service.import_dir / "staged"
         sample_path.write_text("[]", encoding="utf-8")
-        saved_jobs = []
-        service._save_import_job_with_quota = lambda job, _limits=None: saved_jobs.append(job)
-        service._core_jobs = MagicMock()
-        service._core_jobs.create_job.return_value = {"id": 1}
 
-        success, _message, job_id = await service.import_chatbook(
+        success, message, job_id = await service.import_chatbook(
             file_path=str(sample_path),
-            source_format="openwebui_json",
+            source_format=source_format,
+            source_filename=f"/Users/tester/{filename}",
             async_mode=True,
+            admission=service.db.capture_chat_write_admission(),
         )
 
-        assert success is True
-        assert job_id
-        assert saved_jobs[0].metadata["source_format"] == "openwebui_json"
+        assert success, message
+        stored = service.get_import_job(job_id)
+        assert stored.metadata["source_format"] == source_format
+        assert stored.metadata["source_filename"] == filename
 
     @pytest.mark.asyncio
-    async def test_async_import_job_stores_safe_source_filename(self, service):
-        """Async jobs retain a user-facing filename without persisting a client path."""
-        sample_path = service.import_dir / "import_0123456789abcdef0123456789abcdef_backup.chatbook"
-        sample_path.write_text("dummy")
-        captured: dict[str, ImportJob] = {}
+    async def test_import_submission_replays_after_a_lost_response(self, managed_import_service, monkeypatch):
+        service = managed_import_service
+        source = service.import_dir / "original.chatbook"
+        source.write_text("fixture", encoding="utf-8")
+        admission = service.db.capture_chat_write_admission()
+        create_job = service._core_jobs.create_job
 
-        class _CoreJobs:
-            def create_job(self, **_kwargs):
-                return {"id": 1}
+        def commit_then_disconnect(**kwargs):
+            create_job(**kwargs)
+            raise ConnectionError("lost response")
 
-        service._core_jobs = _CoreJobs()
-
-        def _capture_job(job: ImportJob, _limits: ChatbookJobLimits | None = None) -> None:
-            captured["job"] = job
-
-        with patch.object(service, "_save_import_job_with_quota", side_effect=_capture_job):
-            success, _message, _job_id = await service.import_chatbook(
-                file_path=str(sample_path),
-                async_mode=True,
-                source_filename="/Users/tester/backup.chatbook",
+        with monkeypatch.context() as missing_response:
+            missing_response.setattr(service._core_jobs, "create_job", commit_then_disconnect)
+            accepted = await service.import_chatbook(
+                str(source), async_mode=True, request_id="same-import",
+                source_filename="original.chatbook", admission=admission,
             )
+        source.unlink()
+        replayed = await service.import_chatbook(
+            str(service.import_dir / "replacement.chatbook"), async_mode=True,
+            request_id="same-import", source_filename="replacement.chatbook",
+            prefix_imported=True, admission=admission,
+        )
 
-        assert success is True
-        assert captured["job"].metadata["source_filename"] == "backup.chatbook"
-        assert "/Users/" not in captured["job"].metadata["source_filename"]
+        assert accepted == replayed and accepted[0]
+        job = service._get_import_job(accepted[2])
+        assert job.metadata["source_filename"] == "original.chatbook"
+        assert job.metadata["import_parameters"]["prefix_imported"] is False
+        assert len(service._core_jobs.list_jobs(domain="chatbooks", job_type="import")) == 1
 
     def test_delete_finished_jobs_removes_every_batch(self, service):
         """Bulk history removal is not limited to the first displayed page."""
@@ -1358,6 +1457,7 @@ class TestChatbookService:
     async def test_error_handling_during_import(self, service):
         """Test error handling during import."""
         result = await service.import_chatbook(
+            admission=service.db.capture_chat_write_admission(),
             file_path="/nonexistent/file.chatbook",
             conflict_resolution="skip"
         )

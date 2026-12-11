@@ -15,10 +15,14 @@ if TYPE_CHECKING:
 
 
 _UNQUALIFIED = "native_erasure_import_copy_unqualified"
+_EXTERNAL_UNQUALIFIED = "native_erasure_import_external_copy_unqualified"
+_ACTIVE_STATES = frozenset({"pending", "validating", "in_progress"})
 _TERMINAL_STATES = frozenset({"cancelled", "completed", "failed"})
 _RESIDUALS_SQL = (
     "FROM import_jobs WHERE user_id=? AND (metadata IS NULL OR metadata<>? OR error_message IS NOT NULL "
-    "OR COALESCE(conflicts, '[]') <> '[]' OR COALESCE(warnings, '[]') <> '[]')"
+    "OR COALESCE(conflicts, '[]') <> '[]' OR COALESCE(warnings, '[]') <> '[]' "
+    "OR status IS NULL OR status NOT IN ('cancelled','completed','failed') "
+    "OR substr(chatbook_path,1,5)='temp/' OR substr(chatbook_path,1,7)='import/')"
 )
 
 
@@ -47,37 +51,72 @@ def _import_table(db: CharactersRAGDB, subject: FrozenChatSubject, *, conn: Any)
     return True
 
 
+def _require_local_copy_scope(row: Any, metadata: dict[str, Any]) -> None:
+    """Qualify active local work without counting unproved external copies as erased."""
+    status = row["status"]
+    kind = metadata.get("acceptance_kind")
+    if kind is None and "import_parameters" in metadata:
+        kind = "import"
+    if kind is None and "hydration_parameters" in metadata:
+        kind = "openwebui_attachment_hydration"
+    unstarted = status == "pending" and row["started_at"] is None
+    if kind == "import":
+        parameters = metadata.get("import_parameters")
+        if not isinstance(parameters, dict) or parameters.get("source_format") not in (
+            "chatbook", "openwebui_json", "openwebui_db",
+        ):
+            raise ValueError(_UNQUALIFIED)
+        source = row["chatbook_path"]
+        if parameters.get("file_token") != source:
+            raise ValueError(_UNQUALIFIED)
+        if not unstarted and parameters["source_format"] == "chatbook" and parameters.get("import_media") is not False:
+            raise ValueError(_EXTERNAL_UNQUALIFIED)
+    elif kind == "openwebui_attachment_hydration":
+        if not unstarted:
+            raise ValueError(_EXTERNAL_UNQUALIFIED)
+    elif kind is not None or status not in _TERMINAL_STATES:
+        raise ValueError(_UNQUALIFIED)
+
+
 def redact_import_chat_payloads(
     db: CharactersRAGDB, subject: FrozenChatSubject, *, closed_epoch: int, limit: int, conn: Any,
 ) -> int:
-    """Erase only verified terminal import copies under the caller's closed owner lock."""
+    """Retire qualified local import copies under the caller's closed owner lock."""
     if type(limit) is not int or not 1 <= limit <= 1000 or type(closed_epoch) is not int or closed_epoch < 1:
         raise ValueError(_UNQUALIFIED)
     if not _import_table(db, subject, conn=conn):
         return 0
     terminal = execution_json({"chat_erasure_terminal": subject.owner_namespace_id})
     rows = conn.execute(
-        "SELECT job_id,status,metadata " + _RESIDUALS_SQL + " ORDER BY job_id LIMIT ?",  # nosec B608
+        "SELECT job_id,status,started_at,chatbook_path,metadata " + _RESIDUALS_SQL + " ORDER BY job_id LIMIT ?",  # nosec B608
         (subject.client_id, terminal, limit),
     ).fetchall()
     keys = []
     for row in rows:
+        source = row["chatbook_path"]
+        if isinstance(source, str) and source.startswith(("temp/", "import/")):
+            raise ValueError(_EXTERNAL_UNQUALIFIED)
         try:
-            metadata = row["metadata"]
-            if row["status"] not in _TERMINAL_STATES or type(metadata) is not str or len(metadata) > 65536:
+            raw = row["metadata"]
+            if row["status"] not in _ACTIVE_STATES | _TERMINAL_STATES or type(raw) is not str or len(raw) > 65536:
                 raise ValueError
+            metadata = json.loads(raw)
             original = decode_native_admission(
-                json.loads(metadata)["chat_write_admission"], expected_client_id=subject.client_id,
+                metadata["chat_write_admission"], expected_client_id=subject.client_id,
             )
             if original.owner_namespace_id != subject.owner_namespace_id or original.epoch >= closed_epoch:
                 raise ValueError
         except (ValueError, TypeError, KeyError, RecursionError):
             raise ValueError(_UNQUALIFIED) from None
-        keys.append((terminal, subject.client_id, row["job_id"], metadata))
+        _require_local_copy_scope(row, metadata)
+        status = "cancelled" if row["status"] in _ACTIVE_STATES else row["status"]
+        keys.append((status, terminal, subject.client_id, row["job_id"], raw, row["status"]))
     for key in keys:
         changed = conn.execute(
-            "UPDATE import_jobs SET metadata=?, error_message=NULL, conflicts='[]', warnings='[]' "
-            "WHERE user_id=? AND job_id=? AND metadata=? AND status IN ('cancelled','completed','failed')", key,
+            "UPDATE import_jobs SET completed_at=CASE WHEN status IN ('pending','validating','in_progress') "
+            "THEN COALESCE(completed_at,CURRENT_TIMESTAMP) ELSE completed_at END, status=?, metadata=?, "
+            "error_message=NULL, conflicts='[]', warnings='[]' "
+            "WHERE user_id=? AND job_id=? AND metadata=? AND status=?", key,
         ).rowcount
         if changed != 1:
             raise ValueError(_UNQUALIFIED)

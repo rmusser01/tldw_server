@@ -51,6 +51,12 @@ from tldw_Server_API.app.core.Character_Chat.chat_settings_validation import (
 from ..DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
+    ConflictError,
+)
+from ..DB_Management.chacha.chat_copy_authority import ChatCopyAuthority
+from ..DB_Management.chat_assets_jobs_repository import ChatJobsCopyError
+from ..DB_Management.chacha.native_ownership_types import (
+    ConversationWriteTarget, NativeAdmission, decode_native_admission, encode_native_admission,
 )
 from ..DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from ..DB_Management.db_path_utils import DatabasePaths
@@ -83,6 +89,7 @@ from .chatbook_models import (
     ImportJob,
     ImportStatus,
     ImportStatusData,
+    queued_import_content_selections,
     coerce_chatbook_export_version,
     evaluation_continuation_cursors,
 )
@@ -131,10 +138,11 @@ from .openwebui_hydration import (
     extract_openwebui_hydration_references,
     hydrate_image_reference,
     register_non_image_reference,
+    preflight_non_image_hydration,
     resolve_openwebui_file_path,
     validate_openwebui_data_root,
 )
-from .quota_manager import QuotaManager
+from .quota_manager import QuotaManager, count_import_quota_rows
 
 _CHATBOOK_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     ArchiveError,
@@ -810,8 +818,9 @@ class ChatbookService:
         except _CHATBOOK_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug(f"Chatbooks: core Jobs adapter unavailable: {exc}")
 
-        # Initialize job tracking tables
-        self._init_job_tables()
+        # Complete only this initializer unit; preserve caller-owned nesting.
+        with self.db.transaction(preserve_existing=True):
+            self._init_job_tables()
 
 
     # -------------------------------------------------------------------------
@@ -890,6 +899,31 @@ class ChatbookService:
     def _resolve_import_upload_path(self, file_ref: str | Path) -> Path:
         """Resolve an uploaded import file path within temp/import directories."""
         return self._resolve_import_archive_path(file_ref)
+
+    def cleanup_accepted_import_upload(self, job: ImportJob | None, *, owner_user_id: str) -> int:
+        """Remove only the exact source token on a matching durable import acceptance."""
+        if job is None:
+            return 0
+        try:
+            with self.db.transaction(preserve_existing=True):
+                current = self._read_import_job(job.job_id)
+                if current is None:
+                    return 0
+                self._require_same_import_acceptance(current, job)
+                if current.metadata.get("claim_lease_id") != job.metadata.get("claim_lease_id"):
+                    return 0
+                self.restore_import_admission(current, owner_user_id=owner_user_id, require_current=False)
+                reference = current.chatbook_path
+                if not isinstance(reference, str) or not reference.startswith(("temp/", "import/")):
+                    return 0
+                path = self._resolve_import_upload_path(reference)
+                if self._build_import_file_token(path) != reference or not path.is_file():
+                    return 0
+                path.unlink()
+                return 1
+        except (*_CHATBOOK_NONCRITICAL_EXCEPTIONS, CharactersRAGDBError):
+            logger.debug("Accepted import upload cleanup refused or unavailable")
+            return 0
 
     def _build_import_file_token(self, resolved_path: Path) -> str:
         """Return a tokenized relative path for import job payloads."""
@@ -1935,7 +1969,7 @@ class ChatbookService:
             if self._uses_postgres_backend():
                 cursor = self.db.execute_query(
                     """
-                    SELECT 1
+                    SELECT column_name
                     FROM information_schema.columns
                     WHERE table_schema = current_schema()
                       AND table_name = ? AND column_name = ?
@@ -1951,7 +1985,7 @@ class ChatbookService:
                 if isinstance(row, dict):
                     candidate = row.get("name") or row.get("column_name")
                 else:
-                    candidate = row[1] if len(row) > 1 else None
+                    candidate = row[0] if self._uses_postgres_backend() else (row[1] if len(row) > 1 else None)
                 if candidate == column_name:
                     return True
             return False
@@ -2003,10 +2037,12 @@ class ChatbookService:
                     skipped_items INTEGER DEFAULT 0,
                     conflicts TEXT,  -- JSON array
                     warnings TEXT,    -- JSON array
-                    metadata TEXT     -- JSON object
+                    metadata TEXT,    -- JSON object
+                    history_hidden BOOLEAN NOT NULL DEFAULT FALSE
                 )
             """)
             _ensure_job_table_column("import_jobs", "metadata", "metadata TEXT")
+            _ensure_job_table_column("import_jobs", "history_hidden", "history_hidden BOOLEAN NOT NULL DEFAULT FALSE")
         except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Error initializing job tables: {e}")
 
@@ -2987,6 +3023,133 @@ class ChatbookService:
             job.error_message = str(e)
             self._save_export_job(job)
 
+    def _import_acceptance_transaction_active(self) -> bool:
+        """Inspect entry state without completing caller work or changing connections."""
+        try:
+            self.db.require_idle_chat_write_connection()
+        except ConflictError:
+            return True
+        return False
+
+    def _require_import_admission(self, admission: NativeAdmission, *, conn: Any = None) -> None:
+        """Validate the original owner on the transaction that publishes the copy."""
+        if not isinstance(admission, NativeAdmission):
+            raise ConflictError("native_owner_admission_required", entity="conversations")
+        if (self.user_id != self.db.client_id or admission.client_id != self.user_id
+                or self.db.owner_user_id != self.user_id):
+            raise ConflictError("native_owner_mismatch", entity="conversations")
+        if conn is None:
+            with self.db.transaction(preserve_existing=True) as transaction:
+                self.db.require_chat_write_admission(admission, conn=transaction)
+        else:
+            self.db.require_chat_write_admission(admission, conn=conn)
+
+    def restore_import_admission(
+        self, job: ImportJob | None, *, owner_user_id: str, kind: str = "import",
+        require_current: bool = True,
+    ) -> NativeAdmission:
+        """Reconstruct only a matching server-owned durable acceptance record."""
+        if (
+            job is None or str(job.user_id) != str(owner_user_id) or self.user_id != str(owner_user_id)
+            or self.db.client_id != self.user_id or self.db.owner_user_id != self.user_id
+        ):
+            raise ValueError("native_import_owner_mismatch")
+        metadata = job.metadata if isinstance(job.metadata, dict) else {}
+        if "chat_erasure_terminal" in metadata:
+            raise ConflictError("native_import_erased", entity="import_jobs")
+        if metadata.get("acceptance_kind", "import") != kind:
+            raise ValueError("native_import_acceptance_kind_mismatch")
+        admission = decode_native_admission(metadata.get("chat_write_admission"), expected_client_id=str(job.user_id))
+        parameters = metadata.get("import_parameters")
+        if kind == "import" and parameters is not None and (
+            not isinstance(parameters, dict) or parameters.get("file_token") != job.chatbook_path
+        ):
+            raise ValueError("native_import_source_reference_mismatch")
+        if require_current:
+            self._require_import_admission(admission)
+        else:
+            self.db.require_owner_namespace(admission.owner_namespace_id)
+        return admission
+
+    def _require_import_delivery(
+        self, jobs_manager: Any, delivery: dict[str, Any], *,
+        lookup: dict[str, str], accepted: ImportJob, authority: ChatCopyAuthority,
+    ) -> None:
+        """Require an exact scoped Jobs receipt and the retained original copy identity."""
+        if (
+            not isinstance(delivery, dict)
+            or any(delivery.get(key) != value for key, value in lookup.items())
+            or delivery.get("payload") != self._import_delivery_payload(
+                accepted.job_id, lookup["job_type"], authority.admission,
+            )
+        ):
+            raise ConflictError("native_import_delivery_mismatch", entity="import_jobs")
+        try:
+            jobs_manager.verify_chat_copy_delivery(delivery, authority)
+        except ChatJobsCopyError as exc:
+            raise ConflictError(str(exc), entity="import_jobs") from None
+
+    @staticmethod
+    def _import_delivery_payload(job_id: str, kind: str, admission: NativeAdmission) -> dict[str, str]:
+        payload = {"chatbooks_job_id": job_id, "owner_namespace_ref": admission.owner_namespace_id}
+        if kind == "import":
+            payload["action"] = "import"
+        return payload
+
+    def _enqueue_import_delivery(
+        self, jobs_manager: Any, *, lookup: dict[str, str], accepted: ImportJob,
+        authority: ChatCopyAuthority, request_id: str | None,
+        allow_submission: bool,
+    ) -> tuple[dict[str, Any] | None, ImportJob]:
+        """Serialize submission and failure settlement for one durable acceptance."""
+        kind = lookup["job_type"]
+        with self.db.transaction(preserve_existing=True) as conn:
+            self._require_import_admission(authority.admission, conn=conn)
+            current = self._read_import_job(accepted.job_id, for_update=True)
+            if current is None:
+                raise ConflictError("native_import_acceptance_missing", entity="import_jobs")
+            self._require_same_import_acceptance(current, accepted)
+            if self.restore_import_admission(current, owner_user_id=self.user_id, kind=kind) != authority.admission:
+                raise ConflictError("native_import_delivery_mismatch", entity="import_jobs")
+            queued = jobs_manager.get_job_or_archived_by_idempotency_key(**lookup)
+            if queued is not None:
+                self._require_import_delivery(jobs_manager, queued, lookup=lookup, accepted=current, authority=authority)
+                return queued, current
+            if current.status == ImportStatus.FAILED:
+                return None, current
+            if current.status != ImportStatus.PENDING:
+                raise ConflictError("native_import_delivery_unavailable", entity="import_jobs")
+            if not allow_submission:
+                raise ValueError("native_import_independent_transaction_required")
+
+            try:
+                created = jobs_manager.create_job(
+                    **lookup, payload=self._import_delivery_payload(current.job_id, kind, authority.admission),
+                    priority=5, max_retries=3, request_id=request_id, chat_copy_admission=authority,
+                )
+            except ChatJobsCopyError as exc:
+                raise ConflictError(str(exc), entity="import_jobs") from None
+            except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
+                # A successful commit may have lost its response. A failed lookup
+                # leaves the acceptance pending so exact replay can reconcile it.
+                queued = jobs_manager.get_job_or_archived_by_idempotency_key(**lookup)
+                if queued is None:
+                    current.status = ImportStatus.FAILED
+                    current.completed_at = datetime.now(timezone.utc)
+                    current.error_message = "Failed to enqueue import job"
+                    self._save_import_job(current)
+                    return None, current
+            else:
+                # Jobs writes may return the raw backend payload representation.
+                queued = jobs_manager.get_job_or_archived_by_idempotency_key(**lookup)
+                if (
+                    not isinstance(created, dict) or not isinstance(queued, dict)
+                    or created.get("id") != queued.get("id") or created.get("uuid") != queued.get("uuid")
+                ):
+                    raise ConflictError("native_import_delivery_mismatch", entity="import_jobs")
+            self._require_import_delivery(jobs_manager, queued, lookup=lookup, accepted=current, authority=authority)
+            return queued, current
+
     async def import_chatbook(
         self,
         file_path: str,
@@ -3001,6 +3164,8 @@ class ChatbookService:
         source_format: str = "chatbook",
         selected_openwebui_user_id: str | None = None,
         source_filename: str | None = None,
+        *,
+        admission: NativeAdmission = ...,
     ) -> tuple[bool, str, str | dict[str, Any] | None]:
         """
         Import a chatbook.
@@ -3021,6 +3186,43 @@ class ChatbookService:
             - job_id (str) if async_mode=True
             - sync import result dict if async_mode=False
         """
+        if admission is Ellipsis:
+            if async_mode:
+                raise ConflictError("native_owner_admission_required", entity="import_jobs")
+            admission = self.db.capture_chat_write_admission()
+
+        from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import resolve_chat_copy_authority
+
+        if async_mode:
+            from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+            caller_transaction_active = self._import_acceptance_transaction_active()
+            if not hasattr(self, "_core_jobs"):
+                self._core_jobs = JobManager()
+            import_key = f"chatbooks:import:{request_id or uuid4()}"
+            job_id = str(uuid5(NAMESPACE_URL, f"{self.user_id}:{import_key}"))
+            import_lookup = {
+                "idempotency_key": import_key, "domain": "chatbooks", "queue": "default",
+                "job_type": "import", "owner_user_id": self.user_id,
+            }
+            accepted = self._get_import_job(job_id)
+            if accepted is None and self._core_jobs.get_job_or_archived_by_idempotency_key(**import_lookup) is not None:
+                raise ConflictError("native_import_acceptance_missing", entity="import_jobs")
+            if accepted is not None:
+                original = self.restore_import_admission(accepted, owner_user_id=self.user_id)
+                authority = await resolve_chat_copy_authority(original)
+                queued, accepted = self._enqueue_import_delivery(
+                    self._core_jobs, lookup=import_lookup, accepted=accepted, authority=authority,
+                    request_id=request_id, allow_submission=not caller_transaction_active,
+                )
+                if queued is None:
+                    return False, f"Import job failed to enqueue: {accepted.error_message}", accepted.job_id
+                return True, f"Import job started: {accepted.job_id}", accepted.job_id
+            if caller_transaction_active:
+                raise ValueError("native_import_independent_transaction_required")
+
+        self._require_import_admission(admission)
+
         # Handle both conflict_resolution and conflict_strategy (for test compatibility)
         if conflict_strategy and not conflict_resolution:
             conflict_resolution = conflict_strategy
@@ -3095,14 +3297,27 @@ class ChatbookService:
 
         if async_mode:
             # Create job and run asynchronously
-            job_id = str(uuid4())
+            parameters = {
+                "file_token": file_token, "source_format": source_format_value,
+                "selected_openwebui_user_id": selected_openwebui_user_id,
+                "selection_mode": "all" if content_selections is None else "allowlist",
+                "content_selections": None if content_selections is None else {
+                    k.value if hasattr(k, "value") else str(k): v for k, v in content_selections.items()
+                },
+                "conflict_resolution": conflict_resolution.value,
+                "prefix_imported": bool(prefix_imported),
+                "import_media": effective_import_media, "import_embeddings": effective_import_embeddings,
+            }
             job = ImportJob(
                 job_id=job_id,
                 user_id=self.user_id,
                 status=ImportStatus.PENDING,
                 chatbook_path=file_token,
                 metadata={
+                    "acceptance_kind": "import",
                     "source_format": source_format_value,
+                    "import_parameters": parameters,
+                    "chat_write_admission": encode_native_admission(admission),
                     **(
                         {"source_filename": safe_source_filename}
                         if safe_source_filename
@@ -3111,60 +3326,16 @@ class ChatbookService:
                 },
             )
 
-            # Store job in database after atomically reserving Chatbooks quota.
-            self._save_import_job_with_quota(job, job_limits)
-
-            # Start async task through core Jobs.
-            job_created = None
-            enqueue_error: str | None = None
-            try:
-                from tldw_Server_API.app.core.Jobs.manager import JobManager
-                if not hasattr(self, "_core_jobs"):
-                    self._core_jobs = JobManager()
-                payload = {
-                    "action": "import",
-                    "chatbooks_job_id": job_id,
-                    "file_token": file_token,
-                    "source_format": source_format_value,
-                    "selected_openwebui_user_id": selected_openwebui_user_id,
-                    "selection_mode": "all" if content_selections is None else "allowlist",
-                    "content_selections": (
-                        None
-                        if content_selections is None
-                        else {
-                            k.value if hasattr(k, 'value') else str(k): v
-                            for k, v in content_selections.items()
-                        }
-                    ),
-                    "conflict_resolution": conflict_resolution.value if hasattr(conflict_resolution, 'value') else str(conflict_resolution),
-                    "prefix_imported": bool(prefix_imported),
-                    "import_media": effective_import_media,
-                    "import_embeddings": effective_import_embeddings,
-                }
-                job_created = self._core_jobs.create_job(
-                    domain="chatbooks",
-                    queue="default",
-                    job_type="import",
-                    payload=payload,
-                    owner_user_id=self.user_id,
-                    priority=5,
-                    max_retries=3,
-                    request_id=request_id,
-                )
-            except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
-                enqueue_error = str(e)
-                logger.warning(f"Failed to enqueue import job into core Jobs: {e}")
-            if not job_created:
-                err_msg = enqueue_error or "Failed to enqueue import job"
-                job.status = ImportStatus.FAILED
-                job.completed_at = datetime.now(timezone.utc)
-                job.error_message = err_msg
-                try:
-                    self._save_import_job(job)
-                except _CHATBOOK_NONCRITICAL_EXCEPTIONS as save_err:
-                    logger.warning(f"Failed to persist failed import job state: {save_err}")
-                return False, f"Import job failed to enqueue: {err_msg}", job_id
-
+            # Commit the acceptance before publishing a delivery in the Jobs store.
+            accepted = self._accept_import_job(job, limits=job_limits)
+            original = self.restore_import_admission(accepted, owner_user_id=self.user_id)
+            authority = await resolve_chat_copy_authority(original)
+            queued, accepted = self._enqueue_import_delivery(
+                self._core_jobs, lookup=import_lookup, accepted=accepted, authority=authority,
+                request_id=request_id, allow_submission=True,
+            )
+            if queued is None:
+                return False, f"Import job failed to enqueue: {accepted.error_message}", job_id
             return True, f"Import job started: {job_id}", job_id
         else:
             if source_format_value == "openwebui_json":
@@ -3173,6 +3344,7 @@ class ChatbookService:
                     str(resolved_path),
                     conflict_resolution,
                     prefix_imported,
+                    admission=admission,
                 )
             if source_format_value == "openwebui_db":
                 return await asyncio.to_thread(
@@ -3181,6 +3353,9 @@ class ChatbookService:
                     selected_user_id=str(selected_openwebui_user_id),
                     conflict_resolution=conflict_resolution,
                     prefix_imported=prefix_imported,
+                    admission=admission,
+                    authority=(await resolve_chat_copy_authority(admission)
+                               if active_coordinator(self.db, user_id=self.user_id) is not None else None),
                 )
             # Run synchronously (wrapped in executor for async compatibility)
             # Return (success, message, structured sync import result)
@@ -3188,7 +3363,8 @@ class ChatbookService:
                 self._import_chatbook_sync,
                 str(resolved_path), content_selections,
                 conflict_resolution, prefix_imported,
-                effective_import_media, effective_import_embeddings
+                effective_import_media, effective_import_embeddings,
+                admission=admission,
             )
             return await self.finalize_account_restore(*sync_result)
 
@@ -3199,11 +3375,16 @@ class ChatbookService:
         conflict_resolution: ConflictResolution,
         prefix_imported: bool,
         import_media: bool,
-        import_embeddings: bool
+        import_embeddings: bool,
+        *,
+        admission: NativeAdmission = ...,
     ) -> tuple[bool, str, dict[str, Any] | None]:
         """
         Synchronously import a chatbook.
         """
+        if admission is Ellipsis:
+            admission = self.db.capture_chat_write_admission()
+
         extract_dir: Path | None = None
         try:
             try:
@@ -3502,6 +3683,7 @@ class ChatbookService:
                     character_id_map=character_id_map,
                     conversation_id_map=conversation_id_map,
                     message_id_map=message_id_map,
+                    admission=admission,
                 )
 
             # Import notes
@@ -3683,7 +3865,7 @@ class ChatbookService:
         conflict_resolution: ConflictResolution,
         prefix_imported: bool,
         import_media: bool,
-        import_embeddings: bool
+        import_embeddings: bool,
     ):
         """
         Asynchronously import a chatbook.
@@ -3693,18 +3875,38 @@ class ChatbookService:
         if not job:
             return
 
+        cleanup = False
         try:
-            # Update job status
-            job.status = ImportStatus.IN_PROGRESS
-            job.started_at = datetime.now(timezone.utc)
-            self._save_import_job(job)
+            admission = self.restore_import_admission(job, owner_user_id=self.user_id)
+            parameters = job.metadata.get("import_parameters")
+            if not isinstance(parameters, dict):
+                raise ValueError("native_import_parameters_required")
+            if parameters.get("source_format") != "chatbook":
+                raise ValueError("native_import_fallback_source_unqualified")
+            file_path = parameters.get("file_token")
+            if not file_path or file_path != job.chatbook_path:
+                raise ValueError("native_import_source_reference_mismatch")
+            if self._build_import_file_token(self._resolve_import_archive_path(file_path)) != file_path:
+                raise ValueError("native_import_source_reference_mismatch")
+            raw_selections = queued_import_content_selections(parameters)
+            content_selections = None if raw_selections is None else {
+                ContentType(key): value for key, value in raw_selections.items()
+            }
+            conflict_resolution = ConflictResolution(parameters["conflict_resolution"])
+            prefix_imported = bool(parameters["prefix_imported"])
+            import_media = bool(parameters["import_media"])
+            import_embeddings = bool(parameters["import_embeddings"])
+            if not self._claim_import_job(job.job_id, admission=admission, accepted=job):
+                return
+            cleanup = True
 
             # Import chatbook synchronously using thread pool
             success, message, result = await asyncio.to_thread(
                 self._import_chatbook_sync,
                 file_path, content_selections,
                 conflict_resolution, prefix_imported,
-                import_media, import_embeddings
+                import_media, import_embeddings,
+                admission=admission,
             )
             success, message, result = await self.finalize_account_restore(
                 success,
@@ -3753,19 +3955,18 @@ class ChatbookService:
             job.completed_at = datetime.now(timezone.utc)
             self._save_import_job(job)
 
-        except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
+        except ConflictError as exc:
+            if exc.args and exc.args[0] in {"native_owner_epoch_stale", "native_owner_admission_closed"}:
+                cleanup = True
+            raise
+        except (*_CHATBOOK_NONCRITICAL_EXCEPTIONS, CharactersRAGDBError) as e:
             job.status = ImportStatus.FAILED
             job.completed_at = datetime.now(timezone.utc)
             job.error_message = str(e)
             self._save_import_job(job)
         finally:
-            # Ensure original import archive is removed for async mode
-            try:
-                fp = self._resolve_import_archive_path(file_path)
-                if fp.exists() and fp.is_file():
-                    fp.unlink()
-            except _CHATBOOK_NONCRITICAL_EXCEPTIONS as _e:
-                logger.warning(f"Could not remove import archive (async) {file_path}: {_e}")
+            if cleanup:
+                self.cleanup_accepted_import_upload(job, owner_user_id=self.user_id)
 
     def _openwebui_duplicate_exists(self, external_ref: str) -> bool:
         """Return whether an OpenWebUI conversation was already imported for this client."""
@@ -3906,7 +4107,9 @@ class ChatbookService:
                 "source_user_id": source_user_id,
             }
         if import_scope_id:
-            for imported_scope in self.list_openwebui_import_scopes():
+            with self.db.transaction(preserve_existing=True):
+                scopes = self.list_openwebui_import_scopes()
+            for imported_scope in scopes:
                 if imported_scope["scope_id"] != import_scope_id:
                     continue
                 return {
@@ -4001,6 +4204,52 @@ class ChatbookService:
             "warnings": warnings,
         }
 
+    def enqueue_openwebui_attachment_hydration(
+        self, jobs_manager: Any, *, openwebui_data_root: str, scope: dict[str, Any],
+        process_supported_files: bool, authority: ChatCopyAuthority, request_id: str,
+    ) -> dict[str, Any]:
+        """Commit original hydration acceptance before its opaque Jobs delivery."""
+        from .openwebui_hydration_jobs import OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE
+
+        if not isinstance(authority, ChatCopyAuthority):
+            raise ConflictError("native_owner_admission_required", entity="import_jobs")
+        caller_transaction_active = self._import_acceptance_transaction_active()
+        kind = OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE
+        key = f"chatbooks:hydration:{request_id}"
+        lookup = {
+            "idempotency_key": key, "domain": "chatbooks", "queue": "default",
+            "job_type": kind, "owner_user_id": self.user_id,
+        }
+        job_id = str(uuid5(NAMESPACE_URL, f"{self.user_id}:{key}"))
+        accepted = self._get_import_job(job_id)
+        if accepted is None:
+            if jobs_manager.get_job_or_archived_by_idempotency_key(**lookup) is not None:
+                raise ConflictError("native_import_acceptance_missing", entity="import_jobs")
+            if caller_transaction_active:
+                raise ValueError("native_import_independent_transaction_required")
+            accepted = self._accept_import_job(ImportJob(
+                job_id=job_id, user_id=self.user_id, status=ImportStatus.PENDING, chatbook_path="",
+                metadata={
+                    "acceptance_kind": kind,
+                    "chat_write_admission": encode_native_admission(authority.admission),
+                    "hydration_parameters": {
+                        "openwebui_data_root": openwebui_data_root,
+                        "scope": scope,
+                        "process_supported_files": bool(process_supported_files),
+                    },
+                },
+            ))
+        original = self.restore_import_admission(accepted, owner_user_id=self.user_id, kind=kind)
+        if original != authority.admission:
+            raise ConflictError("native_import_delivery_mismatch", entity="import_jobs")
+        queued, accepted = self._enqueue_import_delivery(
+            jobs_manager, lookup=lookup, accepted=accepted, authority=authority, request_id=request_id,
+            allow_submission=not caller_transaction_active,
+        )
+        if queued is None:
+            raise JobError(accepted.error_message or "Failed to enqueue hydration job", job_id=accepted.job_id)
+        return queued
+
     def run_openwebui_attachment_hydration(
         self,
         *,
@@ -4008,17 +4257,23 @@ class ChatbookService:
         scope: dict[str, Any],
         process_supported_files: bool = False,
         job_id: str | None = None,
+        admission: NativeAdmission = ...,
     ) -> dict[str, Any]:
         """Hydrate OpenWebUI attachments into tldw message images and Media DB records."""
+        if admission is Ellipsis:
+            admission = self.db.capture_chat_write_admission()
+
         if self.user_id_int is None:
             raise ValueError("OpenWebUI attachment hydration requires a numeric user id.")
 
-        resolved_scope = self.resolve_openwebui_hydration_scope(scope)
+        with self.db.transaction(preserve_existing=True) as conn:
+            self._require_import_admission(admission, conn=conn)
+            resolved_scope = self.resolve_openwebui_hydration_scope(scope)
         source_user_id = resolved_scope.get("source_user_id")
         conversation_ids = tuple(resolved_scope.get("conversation_ids") or [])
         data_root = validate_openwebui_data_root(openwebui_data_root, require_uploads=True)
-        media_db = self._get_media_db()
-        storage_root = self._openwebui_attachment_storage_root()
+        media_db = None
+        storage_root = None
         run_dedupe_cache: dict[tuple[str, str], int] = {}
 
         items: list[dict[str, Any]] = []
@@ -4029,14 +4284,15 @@ class ChatbookService:
 
         with open_validated_openwebui_db(data_root.webui_db_path) as conn:
             validate_openwebui_file_schema(conn)
-            preview = extract_openwebui_hydration_references(
-                self.db,
-                OpenWebUIHydrationScope(
-                    conversation_ids=conversation_ids,
-                    openwebui_user_id=str(source_user_id).strip() if source_user_id else None,
-                ),
-                openwebui_conn=conn,
-            )
+            with self.db.transaction(preserve_existing=True):
+                preview = extract_openwebui_hydration_references(
+                    self.db,
+                    OpenWebUIHydrationScope(
+                        conversation_ids=conversation_ids,
+                        openwebui_user_id=str(source_user_id).strip() if source_user_id else None,
+                    ),
+                    openwebui_conn=conn,
+                )
             items.extend(self._openwebui_hydration_item_to_dict(item) for item in preview.items)
             warnings.extend(str(warning) for warning in preview.warnings)
 
@@ -4088,11 +4344,15 @@ class ChatbookService:
                         reference,
                         resolved,
                         job_id=job_id,
+                        admission=admission,
                     )
-                elif media_db is None:
+                else:
                     media_files += 1
-                    items.append(
-                        {
+                    preflight_non_image_hydration(self.db, admission)
+                    if media_db is None:
+                        media_db = self._get_media_db()
+                    if media_db is None:
+                        items.append({
                             "conversation_id": reference.conversation_id,
                             "message_id": reference.message_id,
                             "file_id": reference.file_id,
@@ -4100,13 +4360,10 @@ class ChatbookService:
                             "warning_code": "media_db_unavailable",
                             "raw_ref_index": reference.raw_ref_index,
                             "source": reference.source,
-                            "file_kind": resolved.file_kind,
-                            "mime_type": resolved.mime_type,
-                        }
-                    )
-                    continue
-                else:
-                    media_files += 1
+                        })
+                        continue
+                    if storage_root is None:
+                        storage_root = self._openwebui_attachment_storage_root()
                     item = register_non_image_reference(
                         self.db,
                         media_db,
@@ -4115,6 +4372,7 @@ class ChatbookService:
                         owner_user_id=self.user_id_int,
                         storage_root=storage_root,
                         job_id=job_id,
+                        admission=admission,
                         process_supported_files=bool(process_supported_files),
                         run_dedupe_cache=run_dedupe_cache,
                     )
@@ -4404,8 +4662,13 @@ class ChatbookService:
         chat: OpenWebUIConversationPlan,
         external_ref: str,
         extra_metadata: dict[str, Any] | None = None,
+        *,
+        admission: NativeAdmission = ...,
     ) -> bool:
         """Merge OpenWebUI import metadata into conversation settings."""
+        if admission is Ellipsis:
+            admission = self.db.capture_chat_write_admission()
+
         metadata = dict(chat.source_metadata)
         if extra_metadata:
             metadata.update(extra_metadata)
@@ -4425,6 +4688,7 @@ class ChatbookService:
             conversation_id,
             merge,
             operation="conversation metadata",
+            admission=admission,
         )
 
     def _persist_openwebui_settings_mutation(
@@ -4433,10 +4697,15 @@ class ChatbookService:
         merge: Callable[[dict[str, Any]], dict[str, Any] | None],
         *,
         operation: str,
+        admission: NativeAdmission = ...,
     ) -> bool:
         """Lock, validate, and CAS one OpenWebUI settings mutation."""
+        if admission is Ellipsis:
+            admission = self.db.capture_chat_write_admission()
+
         try:
-            with self.db.transaction() as conn:
+            with self.db.transaction(preserve_existing=True) as conn:
+                self.db.require_chat_write_admission(admission, conn=conn)
                 resume_state = self.db.conversation_resume_store.get_roleplay_resume_state(
                     conversation_id,
                     conn=conn,
@@ -4472,6 +4741,11 @@ class ChatbookService:
                         ),
                     )
                 )
+        except ConflictError as exc:
+            if str(exc).startswith("native_owner_"):
+                raise
+            logger.warning("OpenWebUI {} settings conflict for {}: {}", operation, conversation_id, exc)
+            return False
         except (CharactersRAGDBError, ValueError) as exc:
             logger.warning(
                 "OpenWebUI {} settings write failed for {}: {}",
@@ -4490,8 +4764,12 @@ class ChatbookService:
         source_user_id: str | None = None,
         source_user_label: str | None = None,
         imported_at: str | None = None,
+        admission: NativeAdmission = ...,
     ) -> bool:
         """Persist hydration-scope metadata for an imported OpenWebUI conversation."""
+        if admission is Ellipsis:
+            admission = self.db.capture_chat_write_admission()
+
         def merge(settings: dict[str, Any]) -> dict[str, Any] | None:
             openwebui_import = settings.get("openwebui_import")
             if not isinstance(openwebui_import, dict):
@@ -4516,11 +4794,15 @@ class ChatbookService:
             conversation_id,
             merge,
             operation="import mapping",
+            admission=admission,
         )
 
-    def _create_openwebui_conversation(self, fields: dict[str, Any]) -> tuple[str, str] | None:
+    def _create_openwebui_conversation(
+        self, fields: dict[str, Any], *, admission: NativeAdmission,
+    ) -> tuple[str, str] | None:
         """Capture the created chat incarnation on the insert's transaction."""
         with self.db.savepoint_transaction() as conn:
+            self._require_import_admission(admission, conn=conn)
             conversation_id = self.db.add_conversation(fields, conn=conn)
             if not conversation_id:
                 return None
@@ -4535,6 +4817,7 @@ class ChatbookService:
         created_chat: tuple[str, str],
         external_ref: str,
         warnings: list[str],
+        *, admission: NativeAdmission,
     ) -> None:
         """Remove the chat created for this import attempt."""
         conversation_id, incarnation_id = created_chat
@@ -4544,24 +4827,46 @@ class ChatbookService:
                     f"OpenWebUI chat {external_ref} failed after conversation creation; rollback is unavailable."
                 )
                 return
-            if not self.db.hard_delete_conversation(
-                conversation_id, expected_incarnation_id=incarnation_id, expected_scope=("global", None),
-            ):
-                warnings.append(
-                    f"OpenWebUI chat {external_ref} failed after conversation creation; partial conversation cleanup did not remove a row."
-                )
+            with self.db.transaction(preserve_existing=True) as conn:
+                self._require_import_admission(admission, conn=conn)
+                if not self.db.hard_delete_conversation(
+                    conversation_id, expected_incarnation_id=incarnation_id, expected_scope=("global", None),
+                ):
+                    warnings.append(
+                        f"OpenWebUI chat {external_ref} failed after conversation creation; partial conversation cleanup did not remove a row."
+                    )
         except (*_CHATBOOK_NONCRITICAL_EXCEPTIONS, CharactersRAGDBError) as exc:
             warnings.append(
                 f"OpenWebUI chat {external_ref} failed after conversation creation; rollback failed: {exc}"
             )
+
+    def _store_openwebui_message(
+        self, fields: dict[str, Any], extra: dict[str, Any], *,
+        created_chat: tuple[str, str], admission: NativeAdmission,
+    ) -> str:
+        """Publish one message and its source metadata against the same chat incarnation."""
+        with self.db.savepoint_transaction() as conn:
+            self._require_import_admission(admission, conn=conn)
+            self.db.conversation_store.require_write_target(ConversationWriteTarget(*created_chat), conn=conn)
+            message_id = self.db.add_message(fields, conn=conn)
+            if not message_id:
+                raise DatabaseError("OpenWebUI message could not be stored.")
+            if not self.db.set_message_metadata_extra(message_id, extra, merge=True, conn=conn):
+                raise DatabaseError("OpenWebUI message metadata was not stored.")
+            return str(message_id)
 
     def import_openwebui_json(
         self,
         file_path: str,
         conflict_resolution: ConflictResolution | str | None = None,
         prefix_imported: bool = False,
+        *,
+        admission: NativeAdmission = ...,
     ) -> tuple[bool, str, dict[str, Any] | None]:
         """Synchronously import an OpenWebUI chat export JSON file."""
+        if admission is Ellipsis:
+            admission = self.db.capture_chat_write_admission()
+
         if isinstance(conflict_resolution, str):
             try:
                 conflict_resolution = ConflictResolution(conflict_resolution)
@@ -4573,7 +4878,9 @@ class ChatbookService:
         if conflict_resolution not in {ConflictResolution.SKIP, ConflictResolution.RENAME}:
             return False, "OpenWebUI imports support only skip or rename conflict handling.", None
 
-        fallback_character_id = self._get_fallback_character_id()
+        with self.db.transaction(preserve_existing=True) as conn:
+            self._require_import_admission(admission, conn=conn)
+            fallback_character_id = self._get_fallback_character_id()
         if fallback_character_id is None:
             return False, "OpenWebUI import requires at least one fallback character.", None
 
@@ -4605,11 +4912,12 @@ class ChatbookService:
             chat_skipped_messages = 0
             chat_warnings: list[str] = []
             try:
-                existing = self.db.get_conversation_by_source_ref(
-                    "openwebui",
-                    import_external_ref,
-                    client_id=getattr(self.db, "client_id", None),
-                )
+                with self.db.transaction(preserve_existing=True):
+                    existing = self.db.get_conversation_by_source_ref(
+                        "openwebui",
+                        import_external_ref,
+                        client_id=getattr(self.db, "client_id", None),
+                    )
                 if existing:
                     result["duplicate_chats"] += 1
                     if conflict_resolution == ConflictResolution.SKIP:
@@ -4619,7 +4927,8 @@ class ChatbookService:
 
                 conversation_title = f"[Imported] {chat.title}" if prefix_imported else chat.title
                 if existing and conflict_resolution == ConflictResolution.RENAME:
-                    conversation_title = self._generate_openwebui_copy_title(conversation_title)
+                    with self.db.transaction(preserve_existing=True):
+                        conversation_title = self._generate_openwebui_copy_title(conversation_title)
 
                 ordered_messages, order_warnings = self._ordered_openwebui_messages(chat)
                 chat_warnings.extend(order_warnings)
@@ -4648,7 +4957,8 @@ class ChatbookService:
                         "source": "openwebui",
                         "external_ref": import_external_ref,
                         "client_id": getattr(self.db, "client_id", None),
-                    }
+                    },
+                    admission=admission,
                 )
                 if created_chat is None:
                     result["failed_chats"] += 1
@@ -4658,7 +4968,7 @@ class ChatbookService:
                     continue
                 conversation_id, _ = created_chat
 
-                if not self._store_openwebui_conversation_settings(conversation_id, chat, import_external_ref):
+                if not self._store_openwebui_conversation_settings(conversation_id, chat, import_external_ref, admission=admission):
                     raise DatabaseError(
                         f"OpenWebUI chat {chat.external_ref} conversation metadata was not stored."
                     )
@@ -4667,6 +4977,7 @@ class ChatbookService:
                     import_scope_id=import_scope_id,
                     source_format="openwebui_json",
                     imported_at=imported_at,
+                    admission=admission,
                 ):
                     raise DatabaseError(
                         f"OpenWebUI chat {chat.external_ref} import mapping was not stored."
@@ -4686,7 +4997,7 @@ class ChatbookService:
                     if timestamp_warning:
                         chat_warnings.append(f"{timestamp_warning} source_message_id={message.source_id}")
                     message_id = str(uuid5(NAMESPACE_URL, f"{namespace}:{message.source_id}"))
-                    inserted_message_id = self.db.add_message(
+                    stored_message_id = self._store_openwebui_message(
                         {
                             "id": message_id,
                             "conversation_id": conversation_id,
@@ -4695,26 +5006,15 @@ class ChatbookService:
                             "content": message.content,
                             "timestamp": timestamp,
                             "client_id": getattr(self.db, "client_id", None),
-                        }
+                        },
+                        self._openwebui_message_metadata(message),
+                        created_chat=created_chat, admission=admission,
                     )
-                    if not inserted_message_id:
-                        raise DatabaseError(
-                            f"OpenWebUI message {message.source_id} could not be stored."
-                        )
-                    stored_message_id = str(inserted_message_id)
                     message_id_map[message.source_id] = stored_message_id
                     chat_imported_messages += 1
-                    if not self.db.set_message_metadata_extra(
-                        stored_message_id,
-                        self._openwebui_message_metadata(message),
-                        merge=True,
-                    ):
-                        raise DatabaseError(
-                            f"OpenWebUI message {message.source_id} metadata was not stored."
-                        )
 
                 if chat_imported_messages == 0:
-                    self._rollback_openwebui_conversation(created_chat, chat.external_ref, chat_warnings)
+                    self._rollback_openwebui_conversation(created_chat, chat.external_ref, chat_warnings, admission=admission)
                     result["failed_chats"] += 1
                     result["skipped_messages"] += chat_skipped_messages
                     result["warnings"].extend(chat_warnings)
@@ -4727,9 +5027,11 @@ class ChatbookService:
                 result["skipped_messages"] += chat_skipped_messages
                 result["warnings"].extend(chat_warnings)
                 result["imported_chats"] += 1
-            except _CHATBOOK_NONCRITICAL_EXCEPTIONS as exc:
+            except (*_CHATBOOK_NONCRITICAL_EXCEPTIONS, CharactersRAGDBError) as exc:
+                if isinstance(exc, ConflictError) and str(exc).startswith(("native_owner_", "native_erasure_", "native_import_")):
+                    raise
                 if created_chat is not None:
-                    self._rollback_openwebui_conversation(created_chat, chat.external_ref, chat_warnings)
+                    self._rollback_openwebui_conversation(created_chat, chat.external_ref, chat_warnings, admission=admission)
                 result["failed_chats"] += 1
                 result["skipped_messages"] += chat_skipped_messages
                 result["warnings"].extend(chat_warnings)
@@ -4749,8 +5051,13 @@ class ChatbookService:
         selected_user_id: str,
         conflict_resolution: ConflictResolution | str | None = None,
         prefix_imported: bool = False,
+        admission: NativeAdmission = ...,
+        authority: ChatCopyAuthority | None = None,
     ) -> tuple[bool, str, dict[str, Any] | None]:
         """Synchronously import one selected user from an OpenWebUI SQLite database."""
+        if admission is Ellipsis:
+            admission = self.db.capture_chat_write_admission()
+
         if isinstance(conflict_resolution, str):
             try:
                 conflict_resolution = ConflictResolution(conflict_resolution)
@@ -4764,7 +5071,14 @@ class ChatbookService:
         if not (selected_user_id or "").strip():
             return False, "selected_user_id is required for OpenWebUI database imports.", None
 
-        fallback_character_id = self._get_fallback_character_id()
+        coordinator = active_coordinator(self.db, user_id=self.user_id)
+        if coordinator is not None and coordinator.service.store._configured_user_id is not None:
+            if authority is None or authority.admission != admission:
+                raise ConflictError("native_import_folder_sync_unqualified", entity="conversations")
+
+        with self.db.transaction(preserve_existing=True) as conn:
+            self._require_import_admission(admission, conn=conn)
+            fallback_character_id = self._get_fallback_character_id()
         if fallback_character_id is None:
             return False, "OpenWebUI import requires at least one fallback character.", None
 
@@ -4808,11 +5122,12 @@ class ChatbookService:
             chat_skipped_messages = 0
             chat_warnings: list[str] = []
             try:
-                existing = self.db.get_conversation_by_source_ref(
-                    "openwebui",
-                    import_external_ref,
-                    client_id=getattr(self.db, "client_id", None),
-                )
+                with self.db.transaction(preserve_existing=True):
+                    existing = self.db.get_conversation_by_source_ref(
+                        "openwebui",
+                        import_external_ref,
+                        client_id=getattr(self.db, "client_id", None),
+                    )
                 if existing:
                     result["duplicate_chats"] += 1
                     if conflict_resolution == ConflictResolution.SKIP:
@@ -4822,7 +5137,8 @@ class ChatbookService:
 
                 conversation_title = f"[Imported] {chat.title}" if prefix_imported else chat.title
                 if existing and conflict_resolution == ConflictResolution.RENAME:
-                    conversation_title = self._generate_openwebui_copy_title(conversation_title)
+                    with self.db.transaction(preserve_existing=True):
+                        conversation_title = self._generate_openwebui_copy_title(conversation_title)
 
                 ordered_messages, order_warnings = self._ordered_openwebui_messages(chat)
                 chat_warnings.extend(order_warnings)
@@ -4851,7 +5167,8 @@ class ChatbookService:
                         "source": "openwebui",
                         "external_ref": import_external_ref,
                         "client_id": getattr(self.db, "client_id", None),
-                    }
+                    },
+                    admission=admission,
                 )
                 if created_chat is None:
                     result["failed_chats"] += 1
@@ -4875,6 +5192,7 @@ class ChatbookService:
                     chat,
                     import_external_ref,
                     extra_metadata=folder_metadata,
+                    admission=admission,
                 ):
                     raise DatabaseError(
                         f"OpenWebUI chat {chat.external_ref} conversation metadata was not stored."
@@ -4886,6 +5204,7 @@ class ChatbookService:
                     source_user_id=extracted.selected_user_id,
                     source_user_label=extracted.selected_user_label,
                     imported_at=imported_at,
+                    admission=admission,
                 ):
                     raise DatabaseError(
                         f"OpenWebUI chat {chat.external_ref} import mapping was not stored."
@@ -4905,7 +5224,7 @@ class ChatbookService:
                     if timestamp_warning:
                         chat_warnings.append(f"{timestamp_warning} source_message_id={message.source_id}")
                     message_id = str(uuid5(NAMESPACE_URL, f"{namespace}:{message.source_id}"))
-                    inserted_message_id = self.db.add_message(
+                    stored_message_id = self._store_openwebui_message(
                         {
                             "id": message_id,
                             "conversation_id": conversation_id,
@@ -4914,26 +5233,15 @@ class ChatbookService:
                             "content": message.content,
                             "timestamp": timestamp,
                             "client_id": getattr(self.db, "client_id", None),
-                        }
+                        },
+                        self._openwebui_message_metadata(message),
+                        created_chat=created_chat, admission=admission,
                     )
-                    if not inserted_message_id:
-                        raise DatabaseError(
-                            f"OpenWebUI message {message.source_id} could not be stored."
-                        )
-                    stored_message_id = str(inserted_message_id)
                     message_id_map[message.source_id] = stored_message_id
                     chat_imported_messages += 1
-                    if not self.db.set_message_metadata_extra(
-                        stored_message_id,
-                        self._openwebui_message_metadata(message),
-                        merge=True,
-                    ):
-                        raise DatabaseError(
-                            f"OpenWebUI message {message.source_id} metadata was not stored."
-                        )
 
                 if chat_imported_messages == 0:
-                    self._rollback_openwebui_conversation(created_chat, chat.external_ref, chat_warnings)
+                    self._rollback_openwebui_conversation(created_chat, chat.external_ref, chat_warnings, admission=admission)
                     result["failed_chats"] += 1
                     result["skipped_messages"] += chat_skipped_messages
                     result["warnings"].extend(chat_warnings)
@@ -4959,6 +5267,8 @@ class ChatbookService:
                             "source_meta": source_meta,
                         },
                         owner_user_id=self.user_id,
+                        admission=admission,
+                        authority=authority,
                     )
                     if mirror_result.final_collection_id is not None:
                         mirrored_folder_ids.add(mirror_result.final_collection_id)
@@ -4966,6 +5276,12 @@ class ChatbookService:
                     if mirror_result.conversation_keyword_linked:
                         result["folder_links"] += 1
                     chat_warnings.extend(mirror_result.warnings)
+                except ConflictError as exc:
+                    if str(exc).startswith(("native_owner_", "native_erasure_", "native_import_")):
+                        raise
+                    chat_warnings.append(
+                        f"OpenWebUI chat {chat.external_ref} folder mirroring failed: {exc}"
+                    )
                 except _OPENWEBUI_FOLDER_MIRROR_EXCEPTIONS as exc:
                     chat_warnings.append(
                         f"OpenWebUI chat {chat.external_ref} folder mirroring failed: {exc}"
@@ -4975,9 +5291,11 @@ class ChatbookService:
                 result["skipped_messages"] += chat_skipped_messages
                 result["warnings"].extend(chat_warnings)
                 result["imported_chats"] += 1
-            except _CHATBOOK_NONCRITICAL_EXCEPTIONS as exc:
+            except (*_CHATBOOK_NONCRITICAL_EXCEPTIONS, CharactersRAGDBError) as exc:
+                if isinstance(exc, ConflictError) and str(exc).startswith(("native_owner_", "native_erasure_", "native_import_")):
+                    raise
                 if created_chat is not None:
-                    self._rollback_openwebui_conversation(created_chat, chat.external_ref, chat_warnings)
+                    self._rollback_openwebui_conversation(created_chat, chat.external_ref, chat_warnings, admission=admission)
                 result["failed_chats"] += 1
                 result["skipped_messages"] += chat_skipped_messages
                 result["warnings"].extend(chat_warnings)
@@ -5140,7 +5458,7 @@ class ChatbookService:
 
     def get_import_job(self, job_id: str) -> ImportJob | None:
         """Get import job status."""
-        job = self._get_import_job(job_id)
+        job = self._get_import_job(job_id, include_hidden=False)
         if job and getattr(self, "_jobs_adapter", None) is not None:
             with contextlib.suppress(_CHATBOOK_NONCRITICAL_EXCEPTIONS):
                 self._jobs_adapter.apply_import_status(job)
@@ -5324,7 +5642,7 @@ class ChatbookService:
                 offset = 0
 
             # Build query with optional status filter
-            query = "SELECT * FROM import_jobs WHERE user_id = ?"
+            query = "SELECT * FROM import_jobs WHERE user_id = ? AND NOT history_hidden"
             params: list = [self.user_id]
 
             if status:
@@ -5460,7 +5778,7 @@ class ChatbookService:
             logger.warning("count_import_jobs called with empty user_id")
             return 0
         try:
-            query = "SELECT COUNT(*) AS c FROM import_jobs WHERE user_id = ?"
+            query = "SELECT COUNT(*) AS c FROM import_jobs WHERE user_id = ? AND NOT history_hidden"
             params: list = [self.user_id]
             if status:
                 valid_statuses = {'pending', 'validating', 'in_progress', 'completed', 'failed', 'cancelled'}
@@ -5586,77 +5904,47 @@ class ChatbookService:
             cutoff -= timedelta(hours=age_threshold_hours)
             cutoff_str = cutoff.strftime("%Y-%m-%d %H:%M:%S.%f")
             deleted_count = 0
-            no_progress_batches = 0
 
-            # --- Phase 1: clean files for terminal-state jobs ---
-            terminal_statuses = (
-                ImportStatus.FAILED.value,
-                ImportStatus.CANCELLED.value,
-                ImportStatus.COMPLETED.value,
-            )
-            for status_val in terminal_statuses:
+            # A stale worker and orphan cleanup must agree which acceptance they observed.
+            for state in (ImportStatus.FAILED, ImportStatus.CANCELLED, ImportStatus.COMPLETED,
+                          ImportStatus.PENDING, ImportStatus.VALIDATING):
+                terminal = state in self._TERMINAL_IMPORT_STATUSES
                 offset = 0
                 while True:
                     cursor = self.db.execute_query(
-                        "SELECT job_id, chatbook_path FROM import_jobs "
-                        "WHERE user_id = ? AND status = ? AND created_at < ? "
-                        "LIMIT ? OFFSET ?",
-                        (self.user_id, status_val, cutoff_str, batch_size, offset),
+                        """SELECT job_id FROM import_jobs
+                           WHERE user_id = ? AND status = ? AND created_at < ?
+                           ORDER BY job_id LIMIT ? OFFSET ?""",
+                        (self.user_id, state.value, cutoff_str, batch_size, offset),
+                        read_only=True,
                     )
-                    results = self._fetch_results(cursor)
-                    if not results:
+                    rows = self._fetch_results(cursor)
+                    for row in rows:
+                        job_id = row[0] if isinstance(row, tuple) else row["job_id"]
+                        job = self._get_import_job(job_id)
+                        if (
+                            job is None or job.status != state or "chat_erasure_terminal" in job.metadata
+                            or job.created_at is None
+                            or self._normalize_timestamp_to_naive(job.created_at) >= cutoff
+                        ):
+                            continue
+                        if not terminal:
+                            job.status = ImportStatus.FAILED
+                            job.completed_at = datetime.now(timezone.utc)
+                            job.error_message = "Marked failed by orphan cleanup (stale job)"
+                            try:
+                                if not self._save_import_job(job, expected_status=state):
+                                    continue
+                            except (*_CHATBOOK_NONCRITICAL_EXCEPTIONS, CharactersRAGDBError):
+                                # The erasure owner lock owns settlement of stale accepted work.
+                                continue
+                        if "chat_write_admission" in job.metadata:
+                            deleted_count += self.cleanup_accepted_import_upload(job, owner_user_id=self.user_id)
+                        elif job.chatbook_path:
+                            deleted_count += self._try_delete_import_file(job.chatbook_path)
+                    if not terminal or len(rows) < batch_size:
                         break
-                    for row in results:
-                        if isinstance(row, dict):
-                            chatbook_path = row.get("chatbook_path")
-                        else:
-                            chatbook_path = row[1] if len(row) > 1 else None
-
-                        if chatbook_path:
-                            deleted_count += self._try_delete_import_file(chatbook_path)
-
-                    offset += len(results)
-                    if len(results) < batch_size:
-                        break
-
-            # --- Phase 2: mark stale pending/validating jobs as failed ---
-            stale_statuses = (
-                ImportStatus.PENDING.value,
-                ImportStatus.VALIDATING.value,
-            )
-            for status_val in stale_statuses:
-                cursor = self.db.execute_query(
-                    "SELECT job_id, chatbook_path FROM import_jobs "
-                    "WHERE user_id = ? AND status = ? AND created_at < ? "
-                    "LIMIT ?",
-                    (self.user_id, status_val, cutoff_str, batch_size),
-                )
-                results = self._fetch_results(cursor)
-                for row in (results or []):
-                    if isinstance(row, dict):
-                        job_id = row.get("job_id")
-                        chatbook_path = row.get("chatbook_path")
-                    else:
-                        job_id = row[0] if row else None
-                        chatbook_path = row[1] if len(row) > 1 else None
-
-                    if chatbook_path:
-                        deleted_count += self._try_delete_import_file(chatbook_path)
-
-                    if job_id:
-                        try:
-                            self.db.execute_query(
-                                "UPDATE import_jobs SET status = ?, error_message = ? "
-                                "WHERE job_id = ?",
-                                (
-                                    ImportStatus.FAILED.value,
-                                    "Marked failed by orphan cleanup (stale job)",
-                                    job_id,
-                                ),
-                                commit=True,
-                            )
-                        except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
-                            logger.warning(f"Failed to mark stale import job {job_id} as failed: {e}")
+                    offset += len(rows)
 
             # --- Phase 3: scan import_dir and temp_dir for untracked files ---
             for scan_dir in (self.import_dir, self.temp_dir):
@@ -5681,6 +5969,7 @@ class ChatbookService:
                         cursor = self.db.execute_query(
                             "SELECT 1 FROM import_jobs WHERE user_id = ? AND (chatbook_path = ? OR chatbook_path = ?) LIMIT 1",
                             (self.user_id, str(entry), token_ref),
+                            read_only=True,
                         )
                         refs = self._fetch_results(cursor)
                         if not refs:
@@ -6968,12 +7257,14 @@ class ChatbookService:
         local_conv_map: dict[str, str],
         local_msg_map: dict[tuple[str, str], str],
         status: ImportJob,
+        admission: NativeAdmission,
     ) -> None:
         """Resolve imported fork-tree root/parent/fork-message links across arbitrary archive order."""
         if not pending_lineage:
             return
         try:
-            with self.db.transaction() as tx_conn:
+            with self.db.transaction(preserve_existing=True) as tx_conn:
+                self.db.require_chat_write_admission(admission, conn=tx_conn)
                 for item in pending_lineage:
                     cid = item["new_conv_id"]
                     raw_parent = item["raw_parent_id"]
@@ -7112,9 +7403,13 @@ class ChatbookService:
         conversation_id_map: dict[str, str] | None = None,
         message_id_map: dict[tuple[str, str], str] | None = None,
         lossy_import_policy: str | None = None,
+        *,
+        admission: NativeAdmission = ...,
     ):
         """Import conversations from chatbook with declared-fidelity and fork-lineage handling."""
         from tldw_Server_API.app.core.Chat.retained_thinking import strip_run_bound_continuation
+        if admission is Ellipsis:
+            admission = self.db.capture_chat_write_admission()
 
         max_img_bytes = self._get_max_message_image_bytes()
         if manifest_path_index is None:
@@ -7190,50 +7485,51 @@ class ChatbookService:
                     conv_name, messages
                 )
                 canonical_id = str(conv_data.get("id") or conv_id or "").strip()
-                disposition, overwrite_target_id, conv_name = self._resolve_conversation_import_conflict(
-                    conv_name=conv_name,
-                    canonical_id=canonical_id,
-                    incoming_hash=incoming_hash,
-                    use_canonical_id_conflict=use_canonical_id_conflict,
-                    conflict_resolution=conflict_resolution,
-                    status=status,
-                )
-                if disposition == "skip":
-                    continue
+                with self.db.transaction(preserve_existing=True):
+                    disposition, overwrite_target_id, conv_name = self._resolve_conversation_import_conflict(
+                        conv_name=conv_name,
+                        canonical_id=canonical_id,
+                        incoming_hash=incoming_hash,
+                        use_canonical_id_conflict=use_canonical_id_conflict,
+                        conflict_resolution=conflict_resolution,
+                        status=status,
+                    )
+                    if disposition == "skip":
+                        continue
 
-                # Neutral fallback is restricted to explicit neutral_chat or v1.1+ character_id=None;
-                # v1 archives without neutral_chat still resolve default character via _resolve_import_character_id,
-                # and an explicit non-None unresolvable character_id fails cleanly.
-                raw_char_id = conv_data.get('character_id')
-                is_explicit_neutral = (
-                    conv_data.get("neutral_chat") is True
-                    or (
-                        use_canonical_id_conflict
-                        and "character_id" in conv_data
-                        and raw_char_id is None
+                    # Neutral fallback is restricted to explicit neutral_chat or v1.1+ character_id=None;
+                    # v1 archives without neutral_chat still resolve default character via _resolve_import_character_id,
+                    # and an explicit non-None unresolvable character_id fails cleanly.
+                    raw_char_id = conv_data.get('character_id')
+                    is_explicit_neutral = (
+                        conv_data.get("neutral_chat") is True
+                        or (
+                            use_canonical_id_conflict
+                            and "character_id" in conv_data
+                            and raw_char_id is None
+                        )
                     )
-                )
-                if is_explicit_neutral:
-                    resolved_char_id = None
-                else:
-                    resolved_char_id, warn = self._resolve_import_character_id(
-                        raw_char_id,
-                        character_id_map=character_id_map,
-                    )
-                    if warn:
-                        status.warnings.append(warn)
-                    if resolved_char_id is None:
-                        if raw_char_id is None:
-                            resolved_char_id = None
-                            status.warnings.append(
-                                f"Conversation {conv_id} imported as neutral conversation (no character card available)."
-                            )
-                        else:
-                            status.failed_items += 1
-                            status.warnings.append(
-                                f"Conversation {conv_id} references unavailable character_id {raw_char_id!r}; import failed."
-                            )
-                            continue
+                    if is_explicit_neutral:
+                        resolved_char_id = None
+                    else:
+                        resolved_char_id, warn = self._resolve_import_character_id(
+                            raw_char_id,
+                            character_id_map=character_id_map,
+                        )
+                        if warn:
+                            status.warnings.append(warn)
+                        if resolved_char_id is None:
+                            if raw_char_id is None:
+                                resolved_char_id = None
+                                status.warnings.append(
+                                    f"Conversation {conv_id} imported as neutral conversation (no character card available)."
+                                )
+                            else:
+                                status.failed_items += 1
+                                status.warnings.append(
+                                    f"Conversation {conv_id} references unavailable character_id {raw_char_id!r}; import failed."
+                                )
+                                continue
 
                 source_indexes: dict[str, int] = {}
                 for index, msg in enumerate(messages):
@@ -7250,7 +7546,8 @@ class ChatbookService:
                 }).static_order())
                 imported_messages: dict[str, str] = {}
 
-                with self.db.transaction() as tx_conn:
+                with self.db.transaction(preserve_existing=True) as tx_conn:
+                    self.db.require_chat_write_admission(admission, conn=tx_conn)
                     if overwrite_target_id:
                         now_iso = self.db._get_current_utc_timestamp_iso()
                         tx_conn.execute(
@@ -7343,6 +7640,11 @@ class ChatbookService:
                             }
                         )
 
+            except ConflictError as exc:
+                if str(exc).startswith(("native_owner_", "native_erasure_")):
+                    raise
+                status.failed_items += 1
+                status.warnings.append(f"Error importing conversation {conv_id}: {exc}")
             except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
                 status.failed_items += 1
                 status.warnings.append(f"Error importing conversation {conv_id}: {str(e)}")
@@ -7352,6 +7654,7 @@ class ChatbookService:
             local_conv_map=local_conv_map,
             local_msg_map=local_msg_map,
             status=status,
+            admission=admission,
         )
 
     def _import_notes(
@@ -8589,10 +8892,13 @@ class ChatbookService:
             )
         else:
             cursor = self.db.execute_query(
-                "SELECT COUNT(1) AS c FROM import_jobs WHERE user_id = ? AND created_at >= ?",
+                "SELECT metadata, chatbook_path FROM import_jobs "
+                "WHERE user_id = ? AND created_at >= ? AND history_hidden = FALSE",
                 (self.user_id, start),
             )
-        return self._cursor_count(cursor)
+        return self._cursor_count(cursor) if operation_type == "export" else count_import_quota_rows(
+            cursor, owner_user_id=self.user_id,
+        )
 
     def _count_active_jobs_for_quota(self) -> int:
         export_cursor = self.db.execute_query(
@@ -8600,7 +8906,7 @@ class ChatbookService:
             (self.user_id, ExportStatus.PENDING.value, ExportStatus.IN_PROGRESS.value),
         )
         import_cursor = self.db.execute_query(
-            "SELECT COUNT(1) AS c FROM import_jobs WHERE user_id = ? AND status IN (?, ?, ?)",
+            "SELECT metadata, chatbook_path FROM import_jobs WHERE user_id = ? AND status IN (?, ?, ?)",
             (
                 self.user_id,
                 ImportStatus.PENDING.value,
@@ -8608,7 +8914,7 @@ class ChatbookService:
                 ImportStatus.IN_PROGRESS.value,
             ),
         )
-        return self._cursor_count(export_cursor) + self._cursor_count(import_cursor)
+        return self._cursor_count(export_cursor) + count_import_quota_rows(import_cursor, owner_user_id=self.user_id)
 
     def _uses_postgres_backend(self) -> bool:
         backend_type = getattr(self.db, "backend_type", None)
@@ -8666,7 +8972,7 @@ class ChatbookService:
                 )
 
     def _check_chatbook_job_admission_with_lock(self, operation_type: str, limits: ChatbookJobLimits) -> None:
-        with self.db.transaction():
+        with self.db.transaction(preserve_existing=True):
             self._acquire_chatbook_quota_admission_lock()
             self._check_chatbook_job_admission(operation_type, limits)
 
@@ -8676,11 +8982,24 @@ class ChatbookService:
             self._check_chatbook_job_admission("export", limits)
             self._save_export_job(job, commit=False)
 
-    def _save_import_job_with_quota(self, job: ImportJob, limits: ChatbookJobLimits) -> None:
-        with self.db.transaction():
-            self._acquire_chatbook_quota_admission_lock()
-            self._check_chatbook_job_admission("import", limits)
-            self._save_import_job(job, commit=False)
+    def _accept_import_job(
+        self, job: ImportJob, *, limits: ChatbookJobLimits | None = None,
+    ) -> ImportJob:
+        """Insert the first acceptance under the owner lock and reserve quota once."""
+        kind = job.metadata.get("acceptance_kind", "import")
+        admission = decode_native_admission(job.metadata.get("chat_write_admission"), expected_client_id=self.user_id)
+        with self.db.transaction(preserve_existing=True) as conn:
+            self._require_import_admission(admission, conn=conn)
+            existing = self._read_import_job(job.job_id, for_update=True)
+            if existing is not None:
+                self.restore_import_admission(existing, owner_user_id=self.user_id, kind=kind)
+                return existing
+            if limits is not None:
+                self._acquire_chatbook_quota_admission_lock()
+                self._check_chatbook_job_admission("import", limits)
+            if not self._insert_import_job(job, conn=conn):
+                raise ValueError("native_import_acceptance_immutable")
+            return job
 
     def _save_export_job(self, job: ExportJob, *, commit: bool = True):
         """Save export job to database.
@@ -8764,38 +9083,40 @@ class ChatbookService:
             logger.error(f"Error claiming export job {job_id}: {e}")
             return False
 
-    def _claim_import_job(self, job_id: str) -> bool:
-        """
-        Atomically claim an import job by updating its status from PENDING to IN_PROGRESS.
-
-        This prevents race conditions where multiple workers could process the same job.
-
-        Args:
-            job_id: The import job ID to claim
-
-        Returns:
-            True if the job was successfully claimed, False if already claimed or not found
-        """
-        try:
-            started_at = self._serialize_job_timestamp(datetime.now(timezone.utc))
-            cursor = self.db.execute_query(
-                """UPDATE import_jobs
-                   SET status = ?, started_at = ?
-                   WHERE job_id = ? AND user_id = ? AND status = ?""",
-                (ImportStatus.IN_PROGRESS.value, started_at, job_id, self.user_id, ImportStatus.PENDING.value),
-                commit=True
-            )
-            # Check if any row was actually updated
-            rows_affected = cursor.rowcount if hasattr(cursor, 'rowcount') else 0
-            if rows_affected > 0:
-                logger.debug(f"Successfully claimed import job {job_id}")
-                return True
-            else:
-                logger.debug(f"Import job {job_id} was already claimed or not found")
+    def _claim_import_job(
+        self, job_id: str, *, admission: NativeAdmission, accepted: ImportJob,
+        lease_id: str | None = None, verify_lease: Callable[[], None] | None = None,
+    ) -> bool:
+        """Claim only the pending acceptance held by this worker's original authority."""
+        if lease_id is not None and (not isinstance(lease_id, str) or not lease_id or len(lease_id) > 128):
+            raise ValueError("native_import_claim_invalid")
+        with self.db.transaction(preserve_existing=True) as conn:
+            self._require_import_admission(admission, conn=conn)
+            job = self._read_import_job(job_id, for_update=True)
+            if job is None:
+                raise ConflictError("native_import_acceptance_missing", entity="import_jobs")
+            self._require_same_import_acceptance(job, accepted)
+            kind = job.metadata.get("acceptance_kind", "import")
+            if self.restore_import_admission(job, owner_user_id=self.user_id, kind=kind) != admission:
+                raise ConflictError("native_import_delivery_mismatch", entity="import_jobs")
+            if job.status != ImportStatus.PENDING:
                 return False
-        except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Error claiming import job {job_id}: {e}")
-            return False
+            if verify_lease is not None:
+                verify_lease()
+            started_at = datetime.now(timezone.utc)
+            if lease_id is not None:
+                job.metadata["claim_lease_id"] = lease_id
+            claimed = conn.execute(
+                """UPDATE import_jobs SET status = ?, started_at = ?, metadata = ?
+                   WHERE job_id = ? AND user_id = ? AND status = ?""",
+                (ImportStatus.IN_PROGRESS.value, self._serialize_job_timestamp(started_at), json.dumps(job.metadata),
+                 job_id, self.user_id, ImportStatus.PENDING.value),
+            ).rowcount == 1
+            if claimed:
+                accepted.started_at = started_at
+                accepted.status = ImportStatus.IN_PROGRESS
+                accepted.metadata = job.metadata
+            return claimed
 
     def _get_export_job(self, job_id: str) -> ExportJob | None:
         """Get export job from database."""
@@ -8874,61 +9195,117 @@ class ChatbookService:
             logger.error(f"Traceback: {traceback.format_exc()}")
             return None
 
-    def _save_import_job(self, job: ImportJob, *, commit: bool = True):
-        """Save import job to database.
+    _IMPORT_ACCEPTANCE_FIELDS = (
+        "chat_write_admission", "acceptance_kind", "source_format", "source_filename",
+        "import_parameters", "hydration_parameters",
+    )
+    _TERMINAL_IMPORT_STATUSES = frozenset({ImportStatus.CANCELLED, ImportStatus.COMPLETED, ImportStatus.FAILED})
 
-        Note: Uses execute_query with commit=True by default, which handles its own transaction.
-        Previous _with_transaction wrapper was removed because it created a separate
-        connection that didn't share the transaction with execute_query's connection.
-        """
-        try:
-            if job.status == ImportStatus.COMPLETED:
-                job.progress_percentage = 100
-                job.processed_items = job.total_items
-            self.db.execute_query("""
-                INSERT INTO import_jobs (
-                    job_id, user_id, status, chatbook_path,
-                    created_at, started_at, completed_at, error_message,
-                    progress_percentage, total_items, processed_items,
-                    successful_items, failed_items, skipped_items,
-                    conflicts, warnings, metadata
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(job_id) DO UPDATE SET
-                    user_id = excluded.user_id,
-                    status = excluded.status,
-                    chatbook_path = excluded.chatbook_path,
-                    created_at = excluded.created_at,
-                    started_at = excluded.started_at,
-                    completed_at = excluded.completed_at,
-                    error_message = excluded.error_message,
-                    progress_percentage = excluded.progress_percentage,
-                    total_items = excluded.total_items,
-                    processed_items = excluded.processed_items,
-                    successful_items = excluded.successful_items,
-                    failed_items = excluded.failed_items,
-                    skipped_items = excluded.skipped_items,
-                    conflicts = excluded.conflicts,
-                    warnings = excluded.warnings,
-                    metadata = excluded.metadata
-            """, (
-                job.job_id, job.user_id, job.status.value, job.chatbook_path,
-                self._serialize_job_timestamp(job.created_at),
-                self._serialize_job_timestamp(job.started_at),
-                self._serialize_job_timestamp(job.completed_at),
-                job.error_message, job.progress_percentage, job.total_items,
-                job.processed_items, job.successful_items, job.failed_items,
-                job.skipped_items, json.dumps(job.conflicts), json.dumps(job.warnings),
-                json.dumps(job.metadata or {}, ensure_ascii=False)
-            ), commit=commit)
-        except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Error saving import job: {e}")
-            raise
+    @classmethod
+    def _require_same_import_acceptance(cls, current: ImportJob, proposed: ImportJob) -> None:
+        """Keep ownership and every accepted request field immutable."""
+        if "chat_erasure_terminal" in current.metadata or "chat_erasure_terminal" in proposed.metadata:
+            raise ConflictError("native_import_erased", entity="import_jobs")
+        changed = (
+            str(current.user_id) != str(proposed.user_id)
+            or current.chatbook_path != proposed.chatbook_path
+            or cls._job_timestamp_for_api(current.created_at) != cls._job_timestamp_for_api(proposed.created_at)
+            or any(
+                (field in current.metadata) != (field in proposed.metadata)
+                or current.metadata.get(field) != proposed.metadata.get(field)
+                for field in cls._IMPORT_ACCEPTANCE_FIELDS
+            )
+        )
+        if changed:
+            raise ValueError("native_import_acceptance_immutable")
 
-    def _get_import_job(self, job_id: str) -> ImportJob | None:
-        """Get import job from database."""
+    def _import_job_values(self, job: ImportJob) -> tuple[Any, ...]:
+        if job.status == ImportStatus.COMPLETED:
+            job.progress_percentage = 100
+            job.processed_items = job.total_items
+        return (
+            job.job_id, job.user_id, job.status.value, job.chatbook_path,
+            self._serialize_job_timestamp(job.created_at),
+            self._serialize_job_timestamp(job.started_at),
+            self._serialize_job_timestamp(job.completed_at), job.error_message,
+            job.progress_percentage, job.total_items, job.processed_items,
+            job.successful_items, job.failed_items, job.skipped_items,
+            json.dumps(job.conflicts), json.dumps(job.warnings),
+            json.dumps(job.metadata, ensure_ascii=False),
+        )
+
+    def _insert_import_job(self, job: ImportJob, *, conn: Any) -> bool:
+        if str(job.user_id) != self.user_id:
+            raise ValueError("native_import_owner_mismatch")
+        return conn.execute(
+            """INSERT INTO import_jobs
+               (job_id, user_id, status, chatbook_path, created_at, started_at,
+                completed_at, error_message, progress_percentage, total_items,
+                processed_items, successful_items, failed_items, skipped_items,
+                conflicts, warnings, metadata)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(job_id) DO NOTHING""",
+            self._import_job_values(job),
+        ).rowcount == 1
+
+    def _save_import_job(
+        self, job: ImportJob, *, expected_status: ImportStatus | None = None, commit: bool = True,
+    ) -> bool:
+        """Update mutable state for the original acceptance without recreating its row."""
+        if str(job.user_id) != self.user_id:
+            raise ValueError("native_import_owner_mismatch")
+        metadata = job.metadata if isinstance(job.metadata, dict) else {}
+        if "chat_erasure_terminal" in metadata:
+            raise ConflictError("native_import_erased", entity="import_jobs")
+        if not commit and not self._import_acceptance_transaction_active():
+            raise ValueError("native_import_caller_transaction_required")
+        with self.db.transaction(preserve_existing=True) as conn:
+            qualified = "chat_write_admission" in metadata
+            if qualified:
+                admission = decode_native_admission(metadata["chat_write_admission"], expected_client_id=self.user_id)
+                self._require_import_admission(admission, conn=conn)
+            elif "acceptance_kind" in metadata or "import_parameters" in metadata or "hydration_parameters" in metadata:
+                raise ConflictError("native_owner_admission_required", entity="import_jobs")
+            elif expected_status is None and self._insert_import_job(job, conn=conn):
+                # Historical local jobs can still be stored without queue acceptance.
+                return True
+            current = self._read_import_job(job.job_id, for_update=True)
+            if current is None:
+                raise ConflictError("native_import_acceptance_missing", entity="import_jobs")
+            self._require_same_import_acceptance(current, job)
+            if current.metadata.get("claim_lease_id") != metadata.get("claim_lease_id"):
+                raise ConflictError("native_import_claim_changed", entity="import_jobs")
+            if current.status in self._TERMINAL_IMPORT_STATUSES or (
+                expected_status is not None and current.status != expected_status
+            ):
+                return False
+            values = self._import_job_values(job)
+            return conn.execute(
+                """UPDATE import_jobs SET status = ?, started_at = ?, completed_at = ?,
+                   error_message = ?, progress_percentage = ?, total_items = ?,
+                   processed_items = ?, successful_items = ?, failed_items = ?,
+                   skipped_items = ?, conflicts = ?, warnings = ?, metadata = ?
+                   WHERE job_id = ? AND user_id = ?""",
+                (values[2], *values[5:], job.job_id, self.user_id),
+            ).rowcount == 1
+
+    def _get_import_job(self, job_id: str, *, include_hidden: bool = True) -> ImportJob | None:
+        """Read durable acceptance without leaving an owned read transaction open."""
+        with self.db.transaction(preserve_existing=True):
+            return self._read_import_job(job_id, include_hidden=include_hidden)
+
+    def _read_import_job(
+        self, job_id: str, *, for_update: bool = False, include_hidden: bool = True,
+    ) -> ImportJob | None:
+        """Read the owner-scoped row on the current transaction."""
         try:
+            query = "SELECT * FROM import_jobs WHERE job_id = ? AND user_id = ?"
+            if not include_hidden:
+                query += " AND NOT history_hidden"
+            if for_update and self._uses_postgres_backend():
+                query += " FOR UPDATE"
             cursor = self.db.execute_query(
-                "SELECT * FROM import_jobs WHERE job_id = ? AND user_id = ?",
+                query,
                 (job_id, self.user_id)
             )
 
@@ -8988,7 +9365,7 @@ class ChatbookService:
                 skipped_items=row['skipped_items'] or 0,
                 conflicts=json.loads(row['conflicts']) if row['conflicts'] else [],
                 warnings=json.loads(row['warnings']) if row['warnings'] else [],
-                metadata=metadata,
+                metadata=metadata if isinstance(metadata, dict) else {},
             )
         except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Error getting import job: {e}")
@@ -9162,14 +9539,31 @@ class ChatbookService:
         return True
 
     def cancel_import_job(self, job_id: str) -> bool:
-        """Cancel an import job."""
-        job = self._get_import_job(job_id)
-        if not job:
+        """Cancel the visible acceptance and its queued delivery."""
+        accepted = self._get_import_job(job_id, include_hidden=False)
+        if accepted is None:
             raise JobError(f"Import job {job_id} not found", job_id=job_id)
-        if job.status in [ImportStatus.COMPLETED, ImportStatus.FAILED]:
+        if accepted.status in {ImportStatus.COMPLETED, ImportStatus.FAILED}:
             return False
-        job.status = ImportStatus.CANCELLED
-        self._save_import_job(job)
+        if accepted.status != ImportStatus.CANCELLED:
+            with self.db.transaction(preserve_existing=True) as conn:
+                # Take the owner lock before the receipt lock, as a worker claim does.
+                encoded = accepted.metadata.get("chat_write_admission")
+                if encoded is not None:
+                    admission = decode_native_admission(encoded, expected_client_id=self.user_id)
+                    self._require_import_admission(admission, conn=conn)
+                job = self._read_import_job(job_id, for_update=True, include_hidden=False)
+                if job is None:
+                    raise JobError(f"Import job {job_id} not found", job_id=job_id)
+                self._require_same_import_acceptance(job, accepted)
+                if job.status in {ImportStatus.COMPLETED, ImportStatus.FAILED}:
+                    return False
+                if job.status != ImportStatus.CANCELLED:
+                    original_status = job.status
+                    job.status = ImportStatus.CANCELLED
+                    if not self._save_import_job(job, expected_status=original_status):
+                        return False
+                accepted = job
         task = self._tasks.pop(job_id, None)
         if task:
             with contextlib.suppress(_CHATBOOK_NONCRITICAL_EXCEPTIONS):
@@ -9189,6 +9583,12 @@ class ChatbookService:
                         pass
         except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
             pass
+        if (
+            accepted.started_at is None
+            and accepted.metadata.get("claim_lease_id") is None
+            and not self._import_acceptance_transaction_active()
+        ):
+            self.cleanup_accepted_import_upload(accepted, owner_user_id=self.user_id)
         return True
 
     def delete_export_job(self, job_id: str, delete_file: bool = True) -> bool:
@@ -9242,29 +9642,20 @@ class ChatbookService:
         return True
 
     def delete_import_job(self, job_id: str) -> bool:
-        """Remove a completed/cancelled import job record."""
-        job = self._get_import_job(job_id)
-        if not job:
-            raise JobError(f"Import job {job_id} not found", job_id=job_id)
-
-        allowed_statuses = {ImportStatus.COMPLETED, ImportStatus.CANCELLED, ImportStatus.FAILED}
-        if job.status not in allowed_statuses:
-            return False
-
-        try:
-            self.db.execute_query(
-                "DELETE FROM import_jobs WHERE job_id = ? AND user_id = ?",
+        """Remove finished history while retaining original and legacy erasure evidence."""
+        with self.db.transaction(preserve_existing=True) as conn:
+            job = self._read_import_job(job_id, for_update=True, include_hidden=False)
+            if job is None:
+                raise JobError(f"Import job {job_id} not found", job_id=job_id)
+            if job.status not in self._TERMINAL_IMPORT_STATUSES:
+                return False
+            return conn.execute(
+                "UPDATE import_jobs SET history_hidden = TRUE WHERE job_id = ? AND user_id = ? AND NOT history_hidden",
                 (job_id, self.user_id),
-                commit=True,
-            )
-        except _CHATBOOK_NONCRITICAL_EXCEPTIONS as exc:
-            logger.error(f"Failed to delete import job {job_id}: {exc}")
-            raise
-
-        return True
+            ).rowcount == 1
 
     def delete_finished_jobs(self, batch_size: int = 100) -> dict[str, int]:
-        """Remove all terminal job records, including saved export archives."""
+        """Remove terminal jobs from visible history, including saved export archives."""
         batch_size = max(1, min(int(batch_size), 1000))
         export_jobs_removed = 0
         import_jobs_removed = 0
@@ -9323,7 +9714,9 @@ class ChatbookService:
             "import_jobs_removed": import_jobs_removed,
         }
 
-    def create_import_job(self, file_path: str, conflict_strategy: str = "skip") -> dict[str, Any]:
+    def create_import_job(
+        self, file_path: str, conflict_strategy: str = "skip", *, admission: NativeAdmission = ...,
+    ) -> dict[str, Any]:
         """
         Create an import job (synchronous wrapper for tests).
 
@@ -9334,6 +9727,9 @@ class ChatbookService:
         Returns:
             Job information dictionary
         """
+        if admission is Ellipsis:
+            admission = self.db.capture_chat_write_admission()
+        self._require_import_admission(admission)
         try:
             job_id = str(uuid4())
             job = ImportJob(
@@ -9341,10 +9737,11 @@ class ChatbookService:
                 user_id=self.user_id,
                 status=ImportStatus.PENDING,
                 chatbook_path=file_path,
-                created_at=datetime.now(timezone.utc)
+                created_at=datetime.now(timezone.utc),
+                metadata={"chat_write_admission": encode_native_admission(admission)},
             )
 
-            self._save_import_job(job)
+            self._accept_import_job(job)
 
             return {
                 "job_id": job_id,

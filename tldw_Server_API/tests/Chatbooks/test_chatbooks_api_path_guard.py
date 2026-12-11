@@ -9,14 +9,15 @@ import zipfile
 import pytest
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.app.main import app
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
-from tldw_Server_API.app.core.Chatbooks.chatbook_validators import ChatbookValidator
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import (
     close_all_chacha_db_instances,
     get_chacha_db_for_user,
 )
+from tldw_Server_API.app.api.v1.endpoints import chatbooks
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.core.Chatbooks.chatbook_validators import ChatbookValidator
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.main import app
 from tldw_Server_API.tests.Chatbooks.test_chatbook_security import (
     build_dangerous_file_archive_bytes,
     build_symlink_archive_bytes,
@@ -25,11 +26,11 @@ from tldw_Server_API.tests.Chatbooks.test_chatbook_security import (
 
 
 @pytest.fixture()
-def client(tmp_path_factory):
+def client(tmp_path_factory, monkeypatch):
     """Provide a TestClient with isolated ChaChaNotes DB + auth overrides."""
     tmp_dir = tmp_path_factory.mktemp("chatbooks_path_guard")
     db_path = tmp_dir / "ChaChaNotes.db"
-    db_instance = CharactersRAGDB(db_path=str(db_path), client_id="chatbooks-path-guard-test")
+    db_instance = CharactersRAGDB(db_path=str(db_path), client_id="1", owner_user_id="1")
 
     # Keep tests permissive by disabling rate limiting
     os.environ["TEST_MODE"] = "true"
@@ -40,6 +41,10 @@ def client(tmp_path_factory):
     def override_db():
         return db_instance
 
+    async def capture_admission(_owner, db):
+        return db.capture_chat_write_admission()
+
+    monkeypatch.setattr(chatbooks, "capture_owner_chat_write_admission", capture_admission)
     app.dependency_overrides[get_request_user] = override_user
     app.dependency_overrides[get_chacha_db_for_user] = override_db
 

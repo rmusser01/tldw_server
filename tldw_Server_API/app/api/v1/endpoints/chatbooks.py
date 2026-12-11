@@ -22,38 +22,44 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPExcepti
 from fastapi.responses import FileResponse
 from loguru import logger
 
+import tldw_Server_API.app.core.Metrics.metrics_manager as _metrics_manager
+
 # Unified audit service
 from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import get_audit_service_for_user
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_auth_principal, get_request_user, rbac_rate_limit
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
-from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal, is_single_user_principal
+from tldw_Server_API.app.api.v1.utils.download_headers import content_disposition
+from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.Audit.unified_audit_service import AuditContext, AuditEventType
+from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
+from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal, is_single_user_principal
+from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import (
+    capture_owner_chat_write_admission,
+    resolve_chat_copy_authority,
+)
 from tldw_Server_API.app.core.Chatbooks.openwebui_hydration_jobs import (
     OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE,
-    create_openwebui_hydration_job,
     get_openwebui_hydration_job,
 )
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, ensure_traceparent, get_ps_logger
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal, get_request_user, rbac_rate_limit, User
 
 from ....core.Chatbooks.chatbook_models import ContentType, ExportJob, ExportStatus, ImportJob
 from ....core.Chatbooks.chatbook_service import ChatbookService
 from ....core.Chatbooks.chatbook_validators import ChatbookValidator
 from ....core.Chatbooks.exceptions import ExportError, JobError, QuotaExceededError
 from ....core.Chatbooks.quota_manager import QuotaManager
-from ....core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from ....core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError, ConflictError
 from ....core.DB_Management.db_path_utils import DatabasePaths
 from ....core.Utils.path_utils import safe_join
-from tldw_Server_API.app.api.v1.utils.download_headers import content_disposition
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from ..API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user as get_chacha_db
 from ..schemas.chatbook_schemas import (
     CancelJobResponse,
     ChatbookAccountScopeResponse,
-    ChatbookManifestResponse,
     ChatbookImportSourceFormat,
+    ChatbookManifestResponse,
     CleanupExpiredExportsResponse,
-    ConflictResolution as APIConflictResolution,
     ContinueExportRequest,
     CreateChatbookRequest,
     CreateChatbookResponse,
@@ -63,11 +69,11 @@ from ..schemas.chatbook_schemas import (
     ImportJobResponse,
     ListExportJobsResponse,
     ListImportJobsResponse,
-    OpenWebUIImportScopesResponse,
     OpenWebUIHydrationJobRequest,
     OpenWebUIHydrationJobResponse,
     OpenWebUIHydrationPreviewRequest,
     OpenWebUIHydrationPreviewResponse,
+    OpenWebUIImportScopesResponse,
     PreviewChatbookResponse,
     RemoveFinishedJobsResponse,
     RemoveJobResponse,
@@ -75,8 +81,9 @@ from ..schemas.chatbook_schemas import (
 from ..schemas.chatbook_schemas import (
     ChatbookVersion as SchemaChatbookVersion,
 )
-from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
-import tldw_Server_API.app.core.Metrics.metrics_manager as _metrics_manager
+from ..schemas.chatbook_schemas import (
+    ConflictResolution as APIConflictResolution,
+)
 
 _CHATBOOKS_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -186,7 +193,17 @@ def _import_job_response(job: ImportJob) -> ImportJobResponse:
     metadata = job.metadata if isinstance(getattr(job, "metadata", None), dict) else {}
     source_filename = _safe_import_source_filename(job, metadata)
     chatbook_name = _safe_import_chatbook_name(metadata)
-    safe_metadata = _redact_server_path_values(metadata)
+    safe_metadata = _redact_server_path_values({
+        key: value for key, value in metadata.items()
+        if key not in {
+            "acceptance_kind",
+            "chat_erasure_terminal",
+            "chat_write_admission",
+            "claim_lease_id",
+            "hydration_parameters",
+            "import_parameters",
+        }
+    })
     if not isinstance(safe_metadata, dict):
         safe_metadata = {}
     if source_filename:
@@ -279,10 +296,14 @@ def _job_to_openwebui_hydration_response(job: dict) -> OpenWebUIHydrationJobResp
     """Convert a core Jobs row to the public OpenWebUI hydration job response."""
     job_id = str(job.get("id") or job.get("job_id") or "")
     result = _redact_hydration_value(job.get("result")) if isinstance(job.get("result"), dict) else None
+    status = str(job.get("status") or "unknown")
+    error = job.get("error")
+    if error is None and status in {"failed", "quarantined"}:
+        error = job.get("error_message") or job.get("last_error")
     return OpenWebUIHydrationJobResponse(
         job_id=job_id,
         job_uuid=str(job.get("uuid")) if job.get("uuid") is not None else None,
-        status=str(job.get("status") or "unknown"),
+        status=status,
         domain=str(job.get("domain") or "chatbooks"),
         queue=str(job.get("queue") or "default"),
         job_type=str(job.get("job_type") or OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE),
@@ -290,7 +311,7 @@ def _job_to_openwebui_hydration_response(job: dict) -> OpenWebUIHydrationJobResp
         created_at=job.get("created_at"),
         updated_at=job.get("updated_at"),
         result=result if isinstance(result, dict) else None,
-        error=_redact_hydration_warning(job.get("error")) if job.get("error") is not None else None,
+        error=_redact_hydration_warning(error) if error is not None else None,
     )
 
 
@@ -799,7 +820,8 @@ async def import_chatbook(
     Returns:
         ImportChatbookResponse with job ID (async) or import results (sync)
     """
-    temp_file: Optional[Path] = None  # Initialize for proper cleanup in finally
+    temp_file: Optional[Path] = None
+    handed_off = False
     try:
         source_format_value = source_format or import_request.source_format
         import_request.source_format = source_format_value
@@ -883,6 +905,8 @@ async def import_chatbook(
         if Path(safe_filename).name != safe_filename or "/" in safe_filename or "\\" in safe_filename:
             raise HTTPException(status_code=400, detail="Invalid file path")
 
+        admission = await capture_owner_chat_write_admission(user.id_int, service.db)
+
         # Check file size
         file.file.seek(0, 2)  # Seek to end
         file_size = file.file.tell()
@@ -923,8 +947,11 @@ async def import_chatbook(
         # Import chatbook
         rid = ensure_request_id(request)
         ensure_traceparent(request)
+        # A cancelled request can lose the response after durable submission.
+        handed_off = import_request.async_mode
         success, message, result = await service.import_chatbook(
             file_path=str(temp_file),
+            admission=admission,
             source_filename=safe_filename,
             content_selections=import_request.content_selections,
             conflict_resolution=import_request.conflict_resolution,
@@ -936,6 +963,14 @@ async def import_chatbook(
             source_format=import_request.source_format.value,
             selected_openwebui_user_id=import_request.selected_openwebui_user_id,
         )
+        handed_off = import_request.async_mode and success
+        if handed_off and isinstance(result, str):
+            try:
+                accepted = service._get_import_job(result)
+                if accepted is not None:
+                    handed_off = accepted.chatbook_path == service._build_import_file_token(temp_file)
+            except (*_CHATBOOKS_NONCRITICAL_EXCEPTIONS, CharactersRAGDBError):
+                logger.debug("Could not confirm whether the accepted import references the staged upload")
 
         if success:
             if import_request.async_mode:
@@ -1010,21 +1045,6 @@ async def import_chatbook(
         else:
             # For async jobs, return a failure response with job_id so clients can inspect status.
             if import_request.async_mode and result:
-                # Enqueue failed; cleanup temp file since no worker will consume it.
-                # lgtm[py/path-injection]: temp_file is resolved by _resolve_chatbook_temp_file.
-                if temp_file is not None and temp_file.exists():
-                    try:
-                        # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file.
-                        temp_file.unlink()
-                    except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as e:
-                        logger.warning(
-                            f"Cleanup of temp import file failed after enqueue failure: path={temp_file}, user={user.id}, error={e}"
-                        )
-                        _safe_increment_metric(
-                            "app_warning_events_total",
-                            labels={"component": "chatbooks", "event": "import_cleanup_failed"},
-                            error_context="chatbooks import_cleanup_failed",
-                        )
                 return ImportChatbookResponse(
                     success=False,
                     message=message,
@@ -1033,9 +1053,12 @@ async def import_chatbook(
                 )
             raise HTTPException(status_code=400, detail=message)
 
+    except ConflictError as exc:
+        raise map_db_error_to_http(exc) from exc
     except HTTPException:
         raise
     except QuotaExceededError as exc:
+        handed_off = False
         raise HTTPException(status_code=429, detail=str(exc)) from None
     except _CHATBOOKS_NONCRITICAL_EXCEPTIONS:
         get_ps_logger(
@@ -1046,9 +1069,8 @@ async def import_chatbook(
         ).exception(f"Error importing chatbook for user {user.id}")
         raise HTTPException(status_code=500, detail="An error occurred while importing the chatbook") from None
     finally:
-        # Cleanup uploaded file if not async
         # lgtm[py/path-injection]: temp_file is resolved by _resolve_chatbook_temp_file.
-        if temp_file is not None and not import_request.async_mode and temp_file.exists():
+        if temp_file is not None and not handed_off and temp_file.exists():
             try:
                 # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file.
                 temp_file.unlink()
@@ -1396,23 +1418,24 @@ async def create_openwebui_attachment_hydration_job(
     user: User = Depends(get_request_user),
     principal: AuthPrincipal = Depends(get_auth_principal),
     jobs_manager: JobManager = Depends(get_job_manager),
+    service: ChatbookService = Depends(get_chatbook_service),
 ):
     """Enqueue an OpenWebUI attachment hydration job."""
     _require_openwebui_hydration_access(principal)
-    payload = {
-        "user_id": str(user.id),
-        "openwebui_data_root": hydration_request.openwebui_data_root,
-        "scope": hydration_request.scope.model_dump(),
-        "process_supported_files": hydration_request.process_supported_files,
-    }
     try:
-        job = create_openwebui_hydration_job(
+        admission = await capture_owner_chat_write_admission(user.id_int, service.db)
+        authority = await resolve_chat_copy_authority(admission)
+        job = service.enqueue_openwebui_attachment_hydration(
             jobs_manager,
-            payload,
-            owner_user_id=str(user.id),
+            openwebui_data_root=hydration_request.openwebui_data_root,
+            scope=hydration_request.scope.model_dump(),
+            process_supported_files=hydration_request.process_supported_files,
+            authority=authority,
             request_id=ensure_request_id(request),
         )
         return _job_to_openwebui_hydration_response(job)
+    except ConflictError as exc:
+        raise map_db_error_to_http(exc) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     except _CHATBOOKS_NONCRITICAL_EXCEPTIONS:
@@ -1993,6 +2016,8 @@ async def cancel_import_job(
         raise
     except JobError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from None
+    except ConflictError as exc:
+        raise map_db_error_to_http(exc) from exc
     except _CHATBOOKS_NONCRITICAL_EXCEPTIONS:
         logger.error("Failed to cancel chatbook import job")
         raise HTTPException(

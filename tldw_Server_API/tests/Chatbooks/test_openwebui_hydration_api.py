@@ -12,9 +12,8 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal, ge
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
 from tldw_Server_API.app.api.v1.endpoints import chatbooks as chatbooks_mod
 from tldw_Server_API.app.api.v1.schemas import chatbook_schemas
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 
 pytestmark = pytest.mark.unit
 
@@ -261,36 +260,6 @@ def test_preview_rejects_multi_user_non_admin():
         resp = client.post("/api/v1/chatbooks/openwebui/hydration/preview", json=_hydration_payload())
 
     assert resp.status_code == 403, resp.text
-
-
-def test_hydration_job_creation_enqueues_core_job():
-    jobs = _FakeJobsManager()
-    app = _make_app(jobs=jobs, principal_override=_admin_flag_principal)
-
-    with TestClient(app) as client:
-        resp = client.post("/api/v1/chatbooks/openwebui/hydration/jobs", json=_hydration_payload())
-
-    assert resp.status_code == 200, resp.text
-    assert resp.json()["job_type"] == "openwebui_attachment_hydration"
-    assert jobs.created[0]["domain"] == "chatbooks"
-    assert jobs.created[0]["job_type"] == "openwebui_attachment_hydration"
-    assert jobs.created[0]["owner_user_id"] == "1"
-    assert jobs.created[0]["payload"]["scope"]["conversation_ids"] == ["conv-a"]
-
-
-def test_hydration_job_creation_preserves_import_scope_id():
-    jobs = _FakeJobsManager()
-    app = _make_app(jobs=jobs, principal_override=_admin_flag_principal)
-
-    with TestClient(app) as client:
-        resp = client.post("/api/v1/chatbooks/openwebui/hydration/jobs", json=_import_scope_payload())
-
-    assert resp.status_code == 200, resp.text
-    assert jobs.created[0]["payload"]["scope"] == {
-        "import_scope_id": "scope-user-a",
-        "conversation_ids": [],
-        "source_user_id": None,
-    }
 
 
 def test_hydration_job_status_rejects_multi_user_non_admin():

@@ -820,6 +820,7 @@ def start_new_chat_session(
     alternate_index: Optional[int] = None,
     *,
     source: str | None = None,
+    admission: NativeAdmission | None = None,
 ) -> tuple[
     Optional[str],
     Optional[dict[str, Any]],
@@ -937,6 +938,7 @@ def start_new_chat_session(
             greeting_strategy=greeting_strategy or "default",
             greeting_alternate_index=alternate_index,
             fallback_greeting=fallback_greeting,
+            admission=admission,
         )
 
         created_state = db.conversation_resume_store.get_roleplay_resume_state(conversation_id_val)

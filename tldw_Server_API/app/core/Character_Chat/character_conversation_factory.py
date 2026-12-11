@@ -21,8 +21,8 @@ from tldw_Server_API.app.core.Character_Chat.character_behavior_snapshot import 
 from tldw_Server_API.app.core.Character_Chat.chat_settings_validation import (
     PENDING_GREETING_SETTINGS_KEY,
     build_pending_greeting_record,
-    validate_pending_greeting_record,
     validate_chat_settings_storage,
+    validate_pending_greeting_record,
 )
 from tldw_Server_API.app.core.Character_Chat.modules.character_generation_presets import (
     resolve_character_generation_settings,
@@ -41,6 +41,7 @@ from tldw_Server_API.app.core.Chat.chat_service import is_model_known_for_provid
 from tldw_Server_API.app.core.DB_Management.chacha.conversation_resume_store import (
     build_materialized_behavior_settings,
 )
+from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import NativeAdmission
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import BackendType, InputError
 from tldw_Server_API.app.core.exceptions import CharacterBehaviorSourceDrift
 from tldw_Server_API.app.core.LLM_Calls.adapter_registry import get_registry
@@ -2424,6 +2425,7 @@ def create_character_conversation(
     conversation_settings: Mapping[str, Any] | None = None,
     max_snapshot_bytes: int = DEFAULT_MAX_SNAPSHOT_BYTES,
     create_request_fingerprint: str | None = None,
+    admission: NativeAdmission | None = None,
 ) -> str:
     """Create conversation, settings, messages, snapshot and trusted origin atomically.
 
@@ -2476,6 +2478,8 @@ def create_character_conversation(
     for attempt in range(2):
         try:
             with db.transaction() as conn:
+                if admission is not None:
+                    db.require_chat_write_admission(admission, conn=conn)
                 first = _materialize_behavior(
                     conn,
                     participant_character_ids=ordered_ids,

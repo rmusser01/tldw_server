@@ -1,0 +1,449 @@
+"""Original chat admission at the Chatbook HTTP and Jobs boundaries."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+from functools import partial
+
+import httpx
+import pytest
+import pytest_asyncio
+from fastapi import FastAPI
+
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal, get_request_user
+from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
+from tldw_Server_API.app.api.v1.endpoints import chatbooks
+from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
+from tldw_Server_API.app.core.Character_Chat import chacha_db_provider as provider
+from tldw_Server_API.app.core.Chatbooks.chatbook_models import ImportJob, ImportStatus
+from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
+from tldw_Server_API.app.core.Chatbooks.openwebui_hydration_jobs import (
+    OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE,
+)
+from tldw_Server_API.app.core.Chatbooks.services import jobs_worker
+from tldw_Server_API.app.core.DB_Management.chacha.runtime import ChaChaRuntimeManager
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.content_backend import clear_cached_backend
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerLeaseLost, WorkerSDK
+from tldw_Server_API.app.services import core_jobs_worker
+from tldw_Server_API.tests.Chatbooks.test_openwebui_hydration_service import (
+    PNG_BYTES,
+    _patch_allowed_roots,
+    _write_openwebui_hydration_db,
+)
+from tldw_Server_API.tests.DB_Management.test_native_erasure_epochs import (
+    sqlite_receipt_setup as sqlite_receipt_setup,
+)
+from tldw_Server_API.tests.helpers.authnz_seed import ensure_test_user
+
+pytestmark = pytest.mark.integration
+
+
+@pytest.fixture
+def jobs_manager(tmp_path, monkeypatch):
+    path = tmp_path / "import-delivery.sqlite"
+    monkeypatch.setenv("JOBS_DB_URL", f"sqlite:///{path}")
+    monkeypatch.setenv("JOBS_DB_PATH", str(path))
+    return JobManager(backend="sqlite", db_path=path)
+
+
+@pytest.fixture(autouse=True)
+def owner_runtime(monkeypatch):
+    runtime = ChaChaRuntimeManager()
+    monkeypatch.setattr(provider, "get_chacha_runtime", lambda: runtime)
+    try:
+        yield
+    finally:
+        runtime.close_all()
+        runtime.shutdown_executor()
+
+
+@pytest_asyncio.fixture
+async def postgres_import_setup(sqlite_receipt_setup, pg_database_config, monkeypatch):
+    """Use the official PostgreSQL database for the configured chat store."""
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "postgresql")
+    for key in ("host", "port", "user", "password", "database"):
+        monkeypatch.setenv("TLDW_CONTENT_PG_" + key.upper(), str(getattr(pg_database_config, "pg_" + key)))
+    monkeypatch.delenv("TLDW_CONTENT_PG_DSN", raising=False)
+    monkeypatch.delenv("POSTGRES_TEST_DSN", raising=False)
+    clear_cached_backend()
+    owner = await ensure_test_user(
+        sqlite_receipt_setup["pool"], "pg-chatbook-owner", "pg-chatbook-owner@example.test",
+    )
+    db = CharactersRAGDB(DatabasePaths.get_chacha_db_path(owner), str(owner), owner_user_id=str(owner))
+    try:
+        assert db.backend_type.value == "postgresql"
+        db.close_connection()
+        yield {"db": db, "user_id": owner}
+    finally:
+        db.close_all_connections()
+        provider.close_all_chacha_db_instances()
+        clear_cached_backend()
+
+
+def _app(service, user_id, manager):
+    app = FastAPI()
+    app.include_router(chatbooks.router, prefix="/api/v1")
+    app.dependency_overrides[get_request_user] = lambda: User(id=user_id, username="import-owner")
+    app.dependency_overrides[get_auth_principal] = lambda: AuthPrincipal(
+        kind="user", user_id=user_id, roles=["admin"], permissions=[]
+    )
+    app.dependency_overrides[get_job_manager] = lambda: manager
+    app.dependency_overrides[chatbooks.get_chatbook_service] = lambda: service
+    app.dependency_overrides[chatbooks.get_audit_service_for_user] = lambda: None
+    return app
+
+
+def _close_admission(db):
+    original = db.capture_chat_write_admission()
+    with db.transaction() as conn:
+        closed = db.native_owners.close_admission(db.client_id, expected_epoch=original.epoch, conn=conn)
+    return closed
+
+
+async def _reopen_jobs(manager, authority, closed):
+    """Advance the disposable Jobs catalog after stale deliveries have settled."""
+    await manager.close_owner_chat_copy_fence(authority.subject, closed_epoch=closed)
+    assert await manager.redact_owner_chat_payloads(authority.subject, closed_epoch=closed, limit=10) > 0
+    await manager.reopen_owner_chat_copy_fence(authority.subject, closed_epoch=closed)
+
+
+def _openwebui_json(chat_id):
+    return json.dumps([
+        {
+            "id": chat_id,
+            "title": "Imported chat",
+            "chat": {"history": {"messages": {
+                "message": {"id": "message", "role": "user", "content": "Imported chat content"},
+            }}},
+        },
+    ])
+
+
+async def _run_delivery(manager, consumer, monkeypatch):
+    loop = asyncio.get_running_loop()
+
+    def stop_after_settlement(settle, stop):
+        def wrapped(*args, **kwargs):
+            result = settle(*args, **kwargs)
+            loop.call_soon_threadsafe(stop)
+            return result
+
+        return wrapped
+
+    if consumer == "sdk":
+        sdk = WorkerSDK(manager, WorkerConfig(domain="chatbooks", queue="default", worker_id="import-test"))
+
+        async def stop_after_delivery(*_args):
+            sdk.stop()
+
+        with monkeypatch.context() as patch:
+            patch.setattr(manager, "finalize_cancelled", stop_after_settlement(manager.finalize_cancelled, sdk.stop))
+            await asyncio.wait_for(
+                sdk.run(
+                    handler=partial(jobs_worker._handle_job, jobs_manager=manager),
+                    on_failed=stop_after_delivery, on_completed=stop_after_delivery,
+                ),
+                timeout=45,
+            )
+        return
+
+    stop = asyncio.Event()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(core_jobs_worker, "JobManager", lambda: manager)
+        patch.setattr(manager, "fail_job", stop_after_settlement(manager.fail_job, stop.set))
+        patch.setattr(manager, "complete_job", stop_after_settlement(manager.complete_job, stop.set))
+        patch.setattr(manager, "finalize_cancelled", stop_after_settlement(manager.finalize_cancelled, stop.set))
+        patch.setattr(manager, "cancel_job", stop_after_settlement(manager.cancel_job, stop.set))
+        await asyncio.wait_for(core_jobs_worker.run_chatbooks_core_jobs_worker(stop), timeout=45)
+
+
+@pytest.mark.parametrize("kind", ["import", OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE])
+async def test_closed_owner_cannot_accept_http_import_or_hydration(sqlite_receipt_setup, jobs_manager, kind):
+    db = sqlite_receipt_setup["db"]
+    service = ChatbookService(db.client_id, db, user_id_int=sqlite_receipt_setup["user_id"])
+    _close_admission(db)
+    app = _app(service, sqlite_receipt_setup["user_id"], jobs_manager)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        if kind == "import":
+            response = await client.post(
+                "/api/v1/chatbooks/import",
+                data={"source_format": "openwebui_json", "async_mode": "true"},
+                files={"file": ("closed.json", _openwebui_json("closed"), "application/json")},
+            )
+        else:
+            response = await client.post(
+                "/api/v1/chatbooks/openwebui/hydration/jobs",
+                json={"openwebui_data_root": "/unused", "scope": {"conversation_ids": ["closed"]}},
+            )
+    assert response.status_code == 409, response.text
+    assert "native_owner_admission_closed" in response.text
+    assert not tuple(service.temp_dir.iterdir())
+    assert jobs_manager.acquire_next_job(
+        domain="chatbooks", queue="default", lease_seconds=60, worker_id="closed-owner-test",
+    ) is None
+
+
+@pytest.mark.parametrize("consumer", ["sdk", "core"])
+async def test_workers_refuse_legacy_import_delivery_without_touching_source(
+    sqlite_receipt_setup, jobs_manager, monkeypatch, consumer,
+):
+    db = sqlite_receipt_setup["db"]
+    db.add_character_card({"name": "Worker import"})
+    service = ChatbookService(db.client_id, db, user_id_int=sqlite_receipt_setup["user_id"])
+    source = service.temp_dir / "legacy.json"
+    source.write_text(_openwebui_json("legacy"))
+    accepted = ImportJob(
+        job_id="legacy-import", user_id=db.client_id, chatbook_path="temp/legacy.json", status=ImportStatus.PENDING,
+    )
+    service._save_import_job(accepted)
+    queued = jobs_manager.create_job(
+        domain="chatbooks", queue="default", job_type="import", owner_user_id=db.client_id,
+        payload={
+            "action": "import", "chatbooks_job_id": accepted.job_id, "source_format": "openwebui_json",
+            "file_token": accepted.chatbook_path,
+        },
+    )
+
+    await _run_delivery(jobs_manager, consumer, monkeypatch)
+
+    terminal = jobs_manager.get_job(queued["id"])
+    assert terminal["status"] == "failed", terminal
+    assert "native_import_namespace_reference_required" in (terminal["error_message"] or terminal["last_error"])
+    assert source.read_text() == _openwebui_json("legacy")
+    assert service._get_import_job(accepted.job_id).status is ImportStatus.PENDING
+
+
+async def test_http_hydration_persists_scope_outside_jobs_payload(sqlite_receipt_setup, jobs_manager):
+    db, owner = sqlite_receipt_setup["db"], sqlite_receipt_setup["user_id"]
+    service = ChatbookService(db.client_id, db, user_id_int=owner)
+    app = _app(service, owner, jobs_manager)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/chatbooks/openwebui/hydration/jobs",
+            json={"openwebui_data_root": "/unused", "scope": {"import_scope_id": "scope-user-a"}},
+        )
+    assert response.status_code == 200, response.text
+    assert response.json()["job_type"] == OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE
+    job = jobs_manager.get_job(int(response.json()["job_id"]))
+    assert set(job["payload"]) == {"chatbooks_job_id", "owner_namespace_ref"}
+    accepted = service._get_import_job(job["payload"]["chatbooks_job_id"])
+    assert accepted.metadata["hydration_parameters"]["scope"] == {
+        "import_scope_id": "scope-user-a", "conversation_ids": [], "source_user_id": None,
+    }
+
+
+async def test_claimed_hydration_with_missing_source_database_is_terminal(
+    sqlite_receipt_setup, jobs_manager, tmp_path, monkeypatch,
+):
+    db, owner = sqlite_receipt_setup["db"], sqlite_receipt_setup["user_id"]
+    service = ChatbookService(db.client_id, db, user_id_int=owner)
+    character = db.add_character_card({"name": "Hydration worker"})
+    conversation = db.add_conversation({"character_id": character, "title": "Hydration test"})
+    root = tmp_path / "openwebui"
+    (root / "uploads").mkdir(parents=True)
+    _patch_allowed_roots(monkeypatch, root.parent)
+    original = await provider.capture_owner_chat_write_admission(owner, db)
+    queued = service.enqueue_openwebui_attachment_hydration(
+        jobs_manager, openwebui_data_root=str(root), scope={"conversation_ids": [conversation]},
+        process_supported_files=False, authority=await provider.resolve_chat_copy_authority(original),
+        request_id="missing-hydration-db",
+    )
+
+    await _run_delivery(jobs_manager, "sdk", monkeypatch)
+
+    terminal = jobs_manager.get_job(queued["id"])
+    assert terminal["status"] == "failed", terminal
+    accepted = service._get_import_job(queued["payload"]["chatbooks_job_id"])
+    assert accepted.status is ImportStatus.FAILED
+    assert accepted.started_at is not None
+    assert "webui.db" in terminal["error_message"]
+    app = _app(service, owner, jobs_manager)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        public = await client.get(f"/api/v1/chatbooks/openwebui/hydration/jobs/{queued['id']}")
+    assert public.status_code == 200, public.text
+    assert public.json()["status"] == "failed"
+    assert "webui.db" in public.json()["error"]
+    assert str(root) not in public.json()["error"]
+
+
+def test_import_job_response_hides_original_authority_and_erasure_marker():
+    job = ImportJob(
+        job_id="test", user_id="1", chatbook_path="temp/archive.chatbook", status=ImportStatus.CANCELLED,
+        metadata={
+            "source_filename": "archive.chatbook",
+            "chat_write_admission": {"owner_namespace_id": "secret"},
+            "acceptance_kind": "import",
+            "import_parameters": {"file_token": "temp/archive.chatbook"},
+            "chat_erasure_terminal": {"owner_namespace_id": "secret"},
+            "claim_lease_id": "private-lease",
+        },
+    )
+    assert chatbooks._import_job_response(job).metadata == {"source_filename": "archive.chatbook"}
+
+
+async def _exercise_import_delivery(setup, manager, consumer, monkeypatch):
+    """Exercise the public upload route and the worker across owner epochs."""
+    db, owner = setup["db"], setup["user_id"]
+    db.add_character_card({"name": "Worker import"})
+    service = ChatbookService(db.client_id, db, user_id_int=owner)
+    service._core_jobs = manager
+    original = await provider.capture_owner_chat_write_admission(owner, db)
+    authority = await provider.resolve_chat_copy_authority(original)
+    app = _app(service, owner, manager)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async def submit(chat_id):
+            response = await client.post(
+                "/api/v1/chatbooks/import",
+                headers={"X-Request-ID": chat_id},
+                data={"source_format": "openwebui_json", "async_mode": "true"},
+                files={"file": (f"{chat_id}.json", _openwebui_json(chat_id), "application/json")},
+            )
+            assert response.status_code == 200, response.text
+            accepted_id = response.json()["job_id"]
+            job = manager.get_job_or_archived_by_idempotency_key(
+                idempotency_key=f"chatbooks:import:{chat_id}", domain="chatbooks", queue="default",
+                job_type="import", owner_user_id=db.client_id,
+            )
+            assert job["payload"] == {
+                "action": "import", "chatbooks_job_id": accepted_id, "owner_namespace_ref": original.owner_namespace_id,
+            }
+            accepted = service._get_import_job(accepted_id)
+            public = await client.get(f"/api/v1/chatbooks/import/jobs/{accepted_id}")
+            assert public.status_code == 200, public.text
+            assert public.json()["source_filename"] == f"{chat_id}.json"
+            assert {"chat_write_admission", "import_parameters"}.isdisjoint(public.json()["metadata"])
+            return job["id"], accepted, service._resolve_import_upload_path(accepted.chatbook_path)
+
+        old_job, old_accepted, old_path = await submit("held-chat")
+        replay_job, replay_accepted, replay_path = await submit("held-chat")
+        assert (replay_job, replay_accepted, replay_path) == (old_job, old_accepted, old_path)
+        assert list(service.temp_dir.iterdir()) == [old_path]
+        decoy = service.temp_dir / "unlinked.json"
+        decoy.write_text("keep")
+        closed = _close_admission(db)
+        with db.transaction() as conn:
+            db.native_owners.reopen_admission(db.client_id, closed_epoch=closed, conn=conn)
+        await _run_delivery(manager, consumer, monkeypatch)
+        terminal = manager.get_job(old_job)
+        assert terminal["status"] == "failed", terminal
+        assert "native_owner_epoch_stale" in (terminal["error_message"] or terminal["last_error"])
+        assert service._get_import_job(old_accepted.job_id) == old_accepted
+        assert not db.get_conversation_by_source_ref("openwebui", "held-chat", client_id=db.client_id)
+        assert not old_path.exists()
+        assert decoy.read_text() == "keep"
+
+        await _reopen_jobs(manager, authority, closed)
+        new_job, new_accepted, new_path = await submit("fresh-chat")
+        await _run_delivery(manager, consumer, monkeypatch)
+        terminal = manager.get_job(new_job)
+        assert terminal["status"] == "completed", terminal
+        accepted = service._get_import_job(new_accepted.job_id)
+        assert accepted.status is ImportStatus.COMPLETED
+        assert accepted.started_at is not None
+        assert db.get_conversation_by_source_ref("openwebui", "fresh-chat", client_id=db.client_id)
+        assert not new_path.exists()
+
+
+@pytest.mark.parametrize("consumer", ["sdk", "core"])
+async def test_configured_import_rejects_stale_delivery_and_accepts_fresh(
+    sqlite_receipt_setup, jobs_manager, consumer, monkeypatch,
+):
+    await _exercise_import_delivery(sqlite_receipt_setup, jobs_manager, consumer, monkeypatch)
+
+
+@pytest.mark.parametrize("consumer", ["sdk", "core"])
+async def test_postgres_import_rejects_stale_delivery_and_accepts_fresh(
+    postgres_import_setup, jobs_manager, consumer, monkeypatch,
+):
+    await _exercise_import_delivery(postgres_import_setup, jobs_manager, consumer, monkeypatch)
+
+
+@pytest.mark.parametrize("consumer", ["sdk", "core"])
+async def test_hydration_claim_is_durable_and_held_work_cannot_cross_epoch(
+    sqlite_receipt_setup, jobs_manager, consumer, tmp_path, monkeypatch,
+):
+    db, owner = sqlite_receipt_setup["db"], sqlite_receipt_setup["user_id"]
+    card = db.add_character_card({"name": "Hydration worker"})
+    conversation = db.add_conversation({"character_id": card, "title": "Hydration worker"})
+    message = db.add_message({"conversation_id": conversation, "sender": "user", "content": "Image"})
+    db.add_message_metadata(
+        message,
+        extra={"openwebui_import": {"source_message_id": "source-msg-a", "attachment_refs": [{"id": "file-image"}]}},
+    )
+    root = tmp_path / "allowed" / "openwebui"
+    (root / "uploads").mkdir(parents=True)
+    image = root / "uploads/file-image_image.png"
+    image.write_bytes(PNG_BYTES)
+    _write_openwebui_hydration_db(root)
+    _patch_allowed_roots(monkeypatch, root.parent)
+
+    service = ChatbookService(db.client_id, db, user_id_int=owner)
+    original = await provider.capture_owner_chat_write_admission(owner, db)
+    authority = await provider.resolve_chat_copy_authority(original)
+    app = _app(service, owner, jobs_manager)
+    scope = {"conversation_ids": [conversation], "source_user_id": "ow-user"}
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async def submit(key):
+            response = await client.post(
+                "/api/v1/chatbooks/openwebui/hydration/jobs",
+                headers={"X-Request-ID": key},
+                json={"openwebui_data_root": str(root), "scope": scope},
+            )
+            assert response.status_code == 200, response.text
+            job = jobs_manager.get_job(int(response.json()["job_id"]))
+            accepted = service._get_import_job(job["payload"]["chatbooks_job_id"])
+            assert job["payload"] == {
+                "chatbooks_job_id": accepted.job_id, "owner_namespace_ref": original.owner_namespace_id,
+            }
+            return job["id"], accepted.job_id
+
+        job_id, accepted_id = await submit("held-hydration")
+        started, release = threading.Event(), threading.Event()
+        actual_run = ChatbookService.run_openwebui_attachment_hydration
+
+        def hold(self, **kwargs):
+            started.set()
+            if not release.wait(10):
+                raise TimeoutError("hydration was not released")
+            return actual_run(self, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ChatbookService, "run_openwebui_attachment_hydration", hold)
+            pending = asyncio.create_task(_run_delivery(jobs_manager, consumer, patch))
+            try:
+                assert await asyncio.to_thread(started.wait, 10), "worker did not enter hydration"
+                in_progress = service._get_import_job(accepted_id)
+                assert in_progress.status is ImportStatus.IN_PROGRESS
+                earlier_delivery = jobs_manager.get_job(job_id)
+                assert in_progress.metadata["claim_lease_id"] == earlier_delivery["lease_id"]
+                with pytest.raises(WorkerLeaseLost):
+                    await jobs_worker._handle_job(earlier_delivery, jobs_manager=jobs_manager)
+                closed = _close_admission(db)
+                with db.transaction() as conn:
+                    db.native_owners.reopen_admission(db.client_id, closed_epoch=closed, conn=conn)
+            finally:
+                release.set()
+                await pending
+        terminal = jobs_manager.get_job(job_id)
+        assert terminal["status"] == "failed", terminal
+        assert "native_owner_epoch_stale" in (terminal["error_message"] or terminal["last_error"])
+        assert service._get_import_job(accepted_id) == in_progress
+        assert not db.get_message_images(message)
+
+        await _reopen_jobs(jobs_manager, authority, closed)
+        fresh, _ = await submit("fresh-hydration")
+        await _run_delivery(jobs_manager, consumer, monkeypatch)
+        completed = jobs_manager.get_job(fresh)
+        assert completed["status"] == "completed", completed
+        assert completed["result"]["hydrated_images"] == 1
+        assert len(db.get_message_images(message)) == 1
+        assert image.read_bytes() == PNG_BYTES
