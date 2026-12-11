@@ -94,6 +94,9 @@ Set `provide_feedback` to `true` for a short explanation in each result. Omittin
 - Recurring schedules
   - Service: tldw_Server_API/app/services/workflows_scheduler.py:1; DB: tldw_Server_API/app/core/DB_Management/Workflows_Scheduler_DB.py:1
   - Endpoints: `/api/v1/scheduler/workflows` provide CRUD + dry-run + run-now.
+  - Recurring schedules with `require_online` submit only after confirming an active session for the owner.
+    Schedule history records `skipped_offline` after a successful lookup with no live sessions and
+    `skipped_presence_unavailable` when the session store cannot be checked.
   - Presence gating, concurrency mode (skip vs queue), jitter, misfire/coalesce, next‑run persistence handled in service.
 - Security & RBAC
   - Endpoint gates: claim-first dependencies (`RequirePermission(...)`) plus token scope (`TokenScopeGuard("workflows", ...)`) on scheduler routes; per‑user scoping for definitions/runs.
