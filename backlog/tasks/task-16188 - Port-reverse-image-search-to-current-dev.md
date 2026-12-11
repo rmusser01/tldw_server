@@ -1,5 +1,5 @@
 ---
-id: TASK-16182
+id: TASK-16188
 title: Port reverse-image search to current dev
 status: Done
 references:
@@ -36,6 +36,7 @@ Limits: live paid Lens, Bing, and TinEye and real multi-instance staging-blob st
 Final unit smoke on the port passed all 760 tests with 422 deselected, matching the clean dev baseline. The initial moderation timing failure did not recur. The previously skipped contrib tracing test separately passed with OpenTelemetry instrumentation 0.66b1 in a temporary overlay. Its test explicitly enables its local in-memory SDK to override the repository test default. No application dependency or global telemetry setting changed.
 Draft follow-up: merged dev 6e2303f2e4 into the branch at 11c129dc81 with no conflicts. The full feature rerun with contrib installed reproduced a native telemetry test failure. FastAPI intentionally suppresses its native logger when it detects the contrib middleware in the active ASGI stack. The native test was invoking the helper that installs contrib, even though its assertions require native logs and request processors.
 The native telemetry tests now use the native exclusion helper directly. The separate contrib test still exercises actual contrib middleware. The runtime suite passed all 27 selected tests with both implementations installed and no production changes. Black, Ruff and scoped Bandit were clean. The merged branch passed 117 smoke tests and its pre-commit hooks. The only jobless push workflow failure also appears on the dev base with identical CI YAML.
+Renumbered from TASK-16182 on draft PR #4579 because the separate legacy CI repair, draft PR #4572, already uses that ID. Backlog.py checked origin/dev and open pull requests before the renumber.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
