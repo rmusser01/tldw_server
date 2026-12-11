@@ -642,7 +642,11 @@ async def bulk_delete_cards(
     "/cards/bulk-label",
     response_model=BulkLabelCardsResponse,
     summary="Bulk label cards",
-    description="Add and/or remove labels from multiple cards.",
+    description=(
+        "Apply labels to cards on one board in a single transaction. "
+        "A label requested for both removal and addition stays assigned. "
+        "Only cards whose labels change count toward updated_count."
+    ),
     dependencies=[Depends(kanban_rate_limit("kanban.cards.bulk"))]
 )
 async def bulk_label_cards(
