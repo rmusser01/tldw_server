@@ -141,8 +141,12 @@ async def test_shared_workflow_store_outage_keeps_all_execution_owners(private_s
         # Exercise the shared-store routing branch on a real SQLite store even
         # when the optional PostgreSQL fixture cannot provision its database.
         metadata = SimpleNamespace(config=SimpleNamespace(backend_type=BackendType.POSTGRESQL))
-        scheduler._db = SimpleNamespace(backend=metadata, list_all_schedules=shared.list_all_schedules,
-                                        set_history=shared.set_history)
+        scheduler._db = SimpleNamespace(
+            backend=metadata,
+            list_all_schedules=shared.list_all_schedules,
+            advance_dispatch_cursor=shared.advance_dispatch_cursor,
+            set_history=shared.set_history,
+        )
     seed_workflow(shared, "wf", 22)
     seed_workflow(shared, "acp", 33, acp=True)
     try:
