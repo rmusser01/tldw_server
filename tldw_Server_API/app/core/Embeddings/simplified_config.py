@@ -2,13 +2,15 @@
 # Simplified configuration system for embeddings module
 
 import copy
+import dataclasses
+import math
 import os
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
 from typing import Any, Optional
 
 import yaml
 from loguru import logger
+from pydantic import TypeAdapter, ValidationError
 
 from tldw_Server_API.app.core.config import get_config_section
 from tldw_Server_API.app.core.config_utils import (
@@ -240,6 +242,50 @@ def create_default_config() -> EmbeddingsConfig:
     )
 
 
+def _validate_explicit_preset(data: dict[str, Any]) -> None:
+    """Check the supplied YAML before higher-precedence overrides can hide an invalid value."""
+    sections = {
+        "cache": CacheConfig, "resources": ResourceConfig, "batching": BatchingConfig,
+        "security": SecurityConfig, "monitoring": MonitoringConfig,
+    }
+
+    positive_limits = {"max_models_in_memory", "max_memory_gb", "max_batch_size", "max_input_length"}
+
+    def check_fields(section: str, values: Any, model: type) -> None:
+        if not isinstance(values, dict):
+            raise ValueError(f"EMBEDDINGS_CONFIG_PATH requires a mapping for {section}")
+        types = {option.name: option.type for option in dataclasses.fields(model)}
+        for key, value in values.items():
+            if key not in types:
+                raise ValueError(f"EMBEDDINGS_CONFIG_PATH contains an unknown option in {section}")
+            try:
+                checked = TypeAdapter(types[key]).validate_python(value, strict=True)
+            except ValidationError:
+                raise ValueError(f"EMBEDDINGS_CONFIG_PATH has an invalid value for {section}.{key}") from None
+            if key in positive_limits and (checked <= 0 or (isinstance(checked, float) and not math.isfinite(checked))):
+                raise ValueError(f"EMBEDDINGS_CONFIG_PATH requires a finite positive {section}.{key}")
+
+    for name, model in sections.items():
+        if name in data:
+            check_fields(name, data[name], model)
+    check_fields("root", {k: v for k, v in data.items() if k not in sections and k != "providers"}, EmbeddingsConfig)
+    providers = data.get("providers", [])
+    if isinstance(providers, dict):
+        for name, options in providers.items():
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError("EMBEDDINGS_CONFIG_PATH requires named providers")
+            check_fields("providers", options, ProviderConfig)
+            if not options.get("name", name).strip():
+                raise ValueError("EMBEDDINGS_CONFIG_PATH requires named providers")
+    elif isinstance(providers, list):
+        for options in providers:
+            check_fields("providers", options, ProviderConfig)
+            if not options.get("name", "").strip():
+                raise ValueError("EMBEDDINGS_CONFIG_PATH requires a name for each provider")
+    else:
+        raise ValueError("EMBEDDINGS_CONFIG_PATH requires a list or mapping of providers")
+
+
 def load_config(path: Optional[str] = None) -> EmbeddingsConfig:
     """
     Load configuration from file or create default.
@@ -251,12 +297,11 @@ def load_config(path: Optional[str] = None) -> EmbeddingsConfig:
         EmbeddingsConfig instance
     """
     override_path = path or os.getenv("EMBEDDINGS_CONFIG_PATH")
-    if override_path:
-        override_obj = Path(override_path).expanduser()
-        if not override_obj.exists():
-            logger.warning(f"Embeddings config override not found: {override_obj}")
-
     yaml_config, yaml_path = load_module_yaml("embeddings", filename_override=override_path)
+    if override_path:
+        if not yaml_config:
+            raise ValueError("Check EMBEDDINGS_CONFIG_PATH for a readable, nonempty YAML mapping")
+        _validate_explicit_preset(yaml_config)
     if yaml_config:
         base_data = dict(yaml_config)
         base_source = "yaml"
