@@ -403,6 +403,7 @@ def validate_postgres_schema_catalog(db: Any, conn: Any) -> None:
         ):
             raise SchemaError(f"PostgreSQL runtime RLS policy authority drifted for {table}/{row['policyname']}")
     from tldw_Server_API.app.core.DB_Management.media_db.schema.backends.postgres_helpers import (
+        _SAFE_METADATA_FIELD_SQL,
         _SAFE_TRANSCRIPT_TEXT_FUNCTION_SQL,
     )
     from tldw_Server_API.app.core.DB_Management.media_db.schema.postgres_claims_json_helpers import (
@@ -413,6 +414,14 @@ def validate_postgres_schema_catalog(db: Any, conn: Any) -> None:
         (
             "public.tldw_try_extract_normalized_transcript_text(text)",
             _SAFE_TRANSCRIPT_TEXT_FUNCTION_SQL,
+            "text",
+            True,
+            "u",
+            ["search_path=pg_catalog"],
+        ),
+        (
+            "public.tldw_safe_metadata_field(text,text)",
+            _SAFE_METADATA_FIELD_SQL,
             "text",
             True,
             "u",

@@ -16,6 +16,40 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import 
 _MEDIA_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = MEDIA_NONCRITICAL_EXCEPTIONS
 
 
+# Resolve literal keys, including punctuation, in the document or the discovery
+# handoff's reserved provider_ids object. A top-level value takes precedence.
+_SQLITE_METADATA_FIELD = r"""(
+    SELECT CASE item.type
+        WHEN 'true' THEN 'true' WHEN 'false' THEN 'false'
+        WHEN 'text' THEN item.atom WHEN 'integer' THEN CAST(item.atom AS TEXT)
+        WHEN 'real' THEN CAST(item.atom AS TEXT) END
+    FROM (SELECT '$' AS path, 0 AS priority UNION ALL SELECT '$.provider_ids', 1) scope
+    CROSS JOIN json_each(CASE
+        WHEN NOT json_valid(dv.safe_metadata) THEN NULL
+        WHEN dv.safe_metadata GLOB '*\u[dD]*' THEN media_unicode_json(dv.safe_metadata)
+        ELSE dv.safe_metadata END, scope.path) item
+    WHERE item.key = ?
+    ORDER BY scope.priority, item.id DESC LIMIT 1
+)"""
+
+
+def _named_filter(is_postgres: bool, field: str, op: str, value: str) -> tuple[str, list[str]]:
+    """Compare a bound scalar field using literal substring and boundary operators."""
+    column = "public.tldw_safe_metadata_field(dv.safe_metadata, ?)" if is_postgres else _SQLITE_METADATA_FIELD
+    if op == "eq":
+        return f"{column} = ?", [field, value]
+    if not value:
+        return f"{column} IS NOT NULL", [field]
+    if op == "endswith":
+        suffix = f"right({column}, length(?))" if is_postgres else f"substr({column}, -length(?))"
+        return f"{suffix} = ?", [field, value, value]
+    position = "strpos" if is_postgres else "instr"
+    if op in {"contains", "startswith"}:
+        comparison = "= 1" if op == "startswith" else "> 0"
+        return f"{position}({column}, ?) {comparison}", [field, value]
+    return f"{position}(lower({column}), lower(?)) > 0", [field, value]
+
+
 def search_by_safe_metadata(
     self: Any,
     filters: list[dict[str, Any]] | None = None,
@@ -43,6 +77,7 @@ def search_by_safe_metadata(
         ]
         params: list[Any] = []
         join_ident = False
+        is_postgres = self.backend_type == BackendType.POSTGRESQL
 
         if media_ids_filter is not None:
             clean_media_ids = sorted(
@@ -81,29 +116,9 @@ def search_by_safe_metadata(
                     filter_exprs.append(sql_tpl)
                     params.append(xform(val))
                 else:
-                    if op == "eq":
-                        filter_exprs.append("(dv.safe_metadata LIKE ? OR dv.safe_metadata LIKE ?)")
-                        params.extend(
-                            [
-                                f'%"{field}":"{val}"%',
-                                f'%"{field}": "{val}"%',
-                            ]
-                        )
-                    elif op == "icontains":
-                        filter_exprs.append("LOWER(dv.safe_metadata) LIKE ?")
-                        params.append(f"%{str(val).lower()}%")
-                    else:
-                        filter_exprs.append("dv.safe_metadata LIKE ?")
-                        like_val = val
-                        if op == "contains":
-                            like_val = f"%{val}%"
-                        elif op == "startswith":
-                            like_val = f"{val}%"
-                        elif op == "endswith":
-                            like_val = f"%{val}"
-                        else:
-                            like_val = f"%{val}%"
-                        params.append(like_val)
+                    expression, values = _named_filter(is_postgres, field, op, str(val))
+                    filter_exprs.append(expression)
+                    params.extend(values)
 
         if filter_exprs:
             join_op = " AND " if match_all else " OR "
@@ -169,76 +184,44 @@ def search_by_safe_metadata(
             "m.id AS media_id, m.title, m.type, dv.version_number, dv.created_at, dv.safe_metadata"
         )
         normalized_sort_by = (sort_by or "").strip().lower()
-        is_postgres = self.backend_type == BackendType.POSTGRESQL
-        if normalized_sort_by == "date_desc":
-            order_clause = "ORDER BY dv.created_at DESC, m.id DESC"
-            pg_grouped_order_clause = (
-                "ORDER BY grouped_media.created_at DESC, grouped_media.media_id DESC"
-            )
-        elif normalized_sort_by == "date_asc":
-            order_clause = "ORDER BY dv.created_at ASC, m.id ASC"
-            pg_grouped_order_clause = (
-                "ORDER BY grouped_media.created_at ASC, grouped_media.media_id ASC"
-            )
-        elif normalized_sort_by == "title_asc":
-            if is_postgres:
-                order_clause = "ORDER BY LOWER(m.title) ASC, m.title ASC, m.id ASC"
-                pg_grouped_order_clause = (
-                    "ORDER BY LOWER(grouped_media.title) ASC, grouped_media.title ASC, "
-                    "grouped_media.media_id ASC"
-                )
-            else:
-                order_clause = "ORDER BY m.title COLLATE NOCASE ASC, m.id ASC"
-                pg_grouped_order_clause = order_clause
-        elif normalized_sort_by == "title_desc":
-            if is_postgres:
-                order_clause = "ORDER BY LOWER(m.title) DESC, m.title DESC, m.id DESC"
-                pg_grouped_order_clause = (
-                    "ORDER BY LOWER(grouped_media.title) DESC, grouped_media.title DESC, "
-                    "grouped_media.media_id DESC"
-                )
-            else:
-                order_clause = "ORDER BY m.title COLLATE NOCASE DESC, m.id DESC"
-                pg_grouped_order_clause = order_clause
+        prefix = "grouped_media" if group_by_media else "m"
+        media_id = "grouped_media.media_id" if group_by_media else "m.id"
+        if normalized_sort_by in {"date_asc", "date_desc"}:
+            direction = "ASC" if normalized_sort_by == "date_asc" else "DESC"
+            created = "grouped_media.created_at" if group_by_media else "dv.created_at"
+            order_clause = f"ORDER BY {created} {direction}, {media_id} {direction}"
+        elif normalized_sort_by in {"title_asc", "title_desc"}:
+            direction = "ASC" if normalized_sort_by == "title_asc" else "DESC"
+            title = f"{prefix}.title"
+            title_order = f"LOWER({title}) {direction}, {title}" if is_postgres else f"{title} COLLATE NOCASE"
+            order_clause = f"ORDER BY {title_order} {direction}, {media_id} {direction}"
         else:
-            order_clause = "ORDER BY m.last_modified DESC, m.id DESC"
-            pg_grouped_order_clause = (
-                "ORDER BY grouped_media.last_modified DESC, grouped_media.media_id DESC"
-            )
+            order_clause = f"ORDER BY {prefix}.last_modified DESC, {media_id} DESC"
 
+        matching_rows = f"{base_from} WHERE {' AND '.join(clauses)}"
         if group_by_media:
+            version_order = "dv.version_number DESC, dv.id DESC"
             if is_postgres:
-                # Internal column list, joins, and predicates only; all user values are bound parameters.
-                results_sql = (
-                    f"SELECT media_id, title, type, version_number, created_at, safe_metadata "  # nosec B608
-                    f"FROM ("
+                grouped = (
                     f"SELECT DISTINCT ON (m.id) {select_cols}, m.last_modified "
-                    f"{base_from} "
-                    f"WHERE {' AND '.join(clauses)} "
-                    f"ORDER BY m.id, dv.version_number DESC, dv.id DESC"
-                    f") grouped_media "
-                    f"{pg_grouped_order_clause} "
-                    f"LIMIT ? OFFSET ?"
+                    f"{matching_rows} ORDER BY m.id, {version_order}"
                 )
+                rank_filter = ""
             else:
-                results_sql = f"""
-                    SELECT {select_cols}
-                    {base_from}
-                    WHERE {' AND '.join(clauses)}
-                    GROUP BY m.id
-                    {order_clause}
-                    LIMIT ? OFFSET ?
-                """
-            res_params = tuple(params + [per_page, offset])
+                grouped = (
+                    f"SELECT {select_cols}, m.last_modified, "
+                    f"ROW_NUMBER() OVER (PARTITION BY m.id ORDER BY {version_order}) AS version_rank "
+                    f"{matching_rows}"
+                )
+                rank_filter = "WHERE grouped_media.version_rank = 1"
+            results_sql = (
+                # All query fragments are internal; keys and search terms are bound.
+                "SELECT media_id, title, type, version_number, created_at, safe_metadata "  # nosec B608
+                f"FROM ({grouped}) grouped_media {rank_filter} {order_clause} LIMIT ? OFFSET ?"
+            )
         else:
-            results_sql = f"""
-                SELECT {select_cols}
-                {base_from}
-                WHERE {' AND '.join(clauses)}
-                {order_clause}
-                LIMIT ? OFFSET ?
-            """
-            res_params = tuple(params + [per_page, offset])
+            results_sql = f"SELECT {select_cols} {matching_rows} {order_clause} LIMIT ? OFFSET ?"
+        res_params = tuple(params + [per_page, offset])
 
         cur = self.execute_query(results_sql, res_params)
         rows = [dict(r) for r in cur.fetchall()]
