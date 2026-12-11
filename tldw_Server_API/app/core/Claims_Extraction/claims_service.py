@@ -75,6 +75,7 @@ from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.db_path_utils import get_user_media_db_path
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_visibility import visible_cluster_members
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
 from tldw_Server_API.app.core.DB_Management.media_db.verification_counts import verification_ratios
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
@@ -1847,7 +1848,7 @@ def search_claims(
                 cluster_ids.append(int(cluster_id))
         cluster_map = {
             int(c.get("id")): c
-            for c in target_db.get_claim_clusters_by_ids(cluster_ids)
+            for c in target_db.get_claim_clusters_by_ids(cluster_ids, visible_only=True)
             if c.get("id") is not None
         }
         cluster_hits: dict[int, dict[str, Any]] = {}
@@ -2645,7 +2646,7 @@ async def review_claim(
         admin_required=not _principal_has_platform_admin_claims(principal),
         owner_filter=False,
     ) as (target_db, _owner_filter):
-        claim_row = target_db.get_claim_with_media(int(claim_id), include_deleted=True)
+        claim_row = target_db.get_claim_with_media(int(claim_id), include_deleted=True, require_active_source=True)
         if not claim_row:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Claim not found")
 
@@ -2825,7 +2826,7 @@ def bulk_review_claims(
         action_ip, action_user_agent = _extract_request_metadata(request)
         desired_status = str(payload.get("status")).lower()
         for cid in payload.get("claim_ids") or []:
-            claim_row = target_db.get_claim_with_media(int(cid), include_deleted=True)
+            claim_row = target_db.get_claim_with_media(int(cid), include_deleted=True, require_active_source=True)
             if not claim_row:
                 missing.append(int(cid))
                 continue
@@ -4070,11 +4071,12 @@ def get_claim_cluster(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cluster not found")
     if not _principal_has_platform_admin_claims(principal) and str(cluster.get("user_id")) != str(current_user.id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized")
+    members, filters = visible_cluster_members()
     count_row = db.execute_query(
-        "SELECT COUNT(*) AS total FROM claim_cluster_membership WHERE cluster_id = ?",
-        (int(cluster_id),),
+        f"SELECT COUNT(*) AS total FROM ({members}) visible_members WHERE cluster_id = ?",  # nosec B608
+        (*filters, int(cluster_id)),
     ).fetchone()
-    size = int(count_row[0]) if count_row else 0
+    size = int(count_row["total"]) if count_row else 0
     payload = dict(cluster)
     counts = _load_watchlist_cluster_counts(str(cluster.get("user_id") or current_user.id), [int(cluster_id)])
     if counts:
@@ -4261,11 +4263,13 @@ def claim_cluster_timeline(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized")
     normalized_limit = max(1, int(limit))
     normalized_offset = max(0, int(offset))
+    members, filters = visible_cluster_members()
     rows = db.execute_query(
-        "SELECT DATE(cluster_joined_at) AS day, COUNT(*) AS count "
-        "FROM claim_cluster_membership WHERE cluster_id = ? "
+        "SELECT DATE(cluster_joined_at) AS day, COUNT(*) AS count "  # nosec B608
+        f"FROM ({members}) visible_members WHERE cluster_id = ? "
         "GROUP BY day ORDER BY day ASC LIMIT ? OFFSET ?",
         (
+            *filters,
             int(cluster_id),
             normalized_limit + 1 if envelope else int(limit),
             normalized_offset if envelope else int(offset),
@@ -4369,18 +4373,9 @@ def list_claims_by_media(
         admin_required=True,
         owner_filter=False,
     ) as (target_db, _owner_filter):
-        claims = target_db.get_claims_by_media(media_id, limit=limit, offset=offset)
         if not envelope:
-            return claims
-        try:
-            cur = target_db.execute_query(
-                "SELECT COUNT(*) AS c FROM Claims WHERE media_id = ? AND deleted = 0",
-                (media_id,),
-            )
-            row = cur.fetchone()
-            total = int(row[0]) if row else 0
-        except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-            total = offset + len(claims)
+            return target_db.get_claims_by_media(media_id, limit=limit, offset=offset)
+        claims, total = target_db.get_claims_by_media(media_id, limit=limit, offset=offset, include_total=True)
         pagination = build_offset_pagination_meta(
             limit=int(limit),
             offset=int(offset),
@@ -4448,7 +4443,7 @@ async def update_claim_item(
         admin_required=True,
         owner_filter=False,
     ) as (target_db, _owner_filter):
-        claim_row = target_db.get_claim_with_media(int(claim_id), include_deleted=True)
+        claim_row = target_db.get_claim_with_media(int(claim_id), include_deleted=True, require_active_source=True)
         if not claim_row:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Claim not found")
 

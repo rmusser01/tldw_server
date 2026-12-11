@@ -122,3 +122,9 @@ tail replaces queued work. At EOF the stream allows 0.4 seconds for the final
 overlay and reports `claims_timeout` when that opportunity expires.
 Unavailable judgments remain unverified. The response releases credentials
 after any admitted provider work and its usage marking settle.
+
+### Source visibility
+
+Ordinary claim search, detail, lists and review queues require both an active claim and a source outside Trash. Restoring the source makes its active claims visible again, with the same IDs and review state. Cluster member lists, evidence and member counts follow the same rule. An ordinary cluster response hides the copied canonical label and representative ID while the representative is hidden. Labels with no representative and historical review records retain their own lifecycle.
+
+An explicit `include_deleted=true` on a supported Claims endpoint includes historical rows within the caller's existing scope. PostgreSQL row-level security still applies to a soft-deleted source. A physical media purge removes the source and its claims. Search always operates on active sources, including its substring fallback.
