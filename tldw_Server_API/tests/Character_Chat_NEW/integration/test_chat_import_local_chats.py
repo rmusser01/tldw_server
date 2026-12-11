@@ -1231,3 +1231,57 @@ def test_fork_source_must_be_a_message_of_the_parent(client: TestClient, db: Cha
     assert response.status_code == 422, response.text
     assert _error(response) == "invalid_fork_source"
     assert _counts(db) == before
+
+
+@pytest.mark.parametrize("player", [None, "Kit {{char}}"])
+def test_roleplay_import_freezes_card_and_continues_from_chosen_swipe(client, db, monkeypatch, player):
+    """A return visit sends the selected transcript path with the saved character."""
+    card = db.add_character_card({"name": "Rowan", "description": "Keeper of the beacon. Welcome, {{user}}."})
+    messages = [
+        _message("arrival", None, "user", 0),
+        _message("row_00000001", "arrival", "assistant", 2, content="Unchosen reply."),
+        _message("row_00000002", "arrival", "assistant", 2, content="  The beacon answers.\n"),
+    ]
+    setup = {"provider": "local-llm", "model": "local-test"}
+    if player:
+        setup["player_name"] = player
+    body = _body(messages, character_id=card, roleplay_setup=setup)
+    accepted = client.post(PATH, json=body)
+    assert accepted.status_code == 201, accepted.text
+    assert client.post(PATH, json=body).status_code == 200
+    assert client.post(PATH, json={**body, "roleplay_setup": {**setup, "model": "different"}}).status_code == 409
+    detail = client.get(f"{CHATS}{CHAT_ID}").json()
+    assert detail["resume_eligible"] is True
+    assert detail["tail"]["message_id"] == "row_00000002"
+    fence = {"version": 1, "snapshot_digest": detail["behavior_snapshot"]["digest"],
+             "settings_version": detail["settings_version"], "history_version": detail["history_version"], "tail": detail["tail"]}
+    appended = client.post(f"{CHATS}{CHAT_ID}/roleplay/messages", json={
+        "message_id": "next_input", "content": "I light the lantern.", "expected": fence,
+    })
+    assert appended.status_code == 201, appended.text
+    calls = []
+
+    def reply(**kwargs):
+        calls.append(kwargs)
+        return {"choices": [{"message": {"content": "The ship turns toward shore."}}]}
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", reply)
+    completed = client.post(f"{CHATS}{CHAT_ID}/complete-v2", json={"tldw_roleplay_resume_v1": {
+        "version": 1, "input_message_id": "next_input", "input_message_version": 1,
+        "assistant_message_id": "next_reply", "expected": appended.json()["fence"],
+    }})
+    assert completed.status_code == 200, completed.text
+    assert completed.json()["saved"] is True
+    context = str(calls[0]["messages_payload"])
+    assert "Keeper of the beacon" in context and "The beacon answers." in context
+    assert "Unchosen reply." not in context
+    assert "Welcome, " + (player or "User") + "." in context
+
+
+def test_roleplay_import_refuses_unusable_setup_without_writing(client, db):
+    card = db.add_character_card({"name": "Rowan", "description": "Keeper of the beacon."})
+    body = _simple(character_id=card, roleplay_setup={"provider": "missing-provider", "model": "unknown"})
+    response = client.post(PATH, json=body)
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"]["error_code"] == "roleplay_setup_unavailable"
+    assert db.get_conversation_by_id(CHAT_ID) is None

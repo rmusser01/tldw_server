@@ -12,9 +12,11 @@ import re
 from math import isfinite
 from typing import Any
 
+from .character_validation import portable_character_book
+
 
 def supports_saved_character_extensions(extensions: Any) -> bool:
-    """Accept only prompt presets and recognized generation metadata in saved context.
+    """Accept supported settings and inert embedded book metadata in saved context.
 
     Generation values are carried for provenance; normalized snapshot sampling
     remains authoritative and is never recomputed from this metadata.
@@ -29,7 +31,9 @@ def supports_saved_character_extensions(extensions: Any) -> bool:
         unknown keys or invalid carrier types. Generation values are not
         normalized or used to replace authoritative snapshot sampling.
     """
-    if not isinstance(extensions, dict) or set(extensions) - {"prompt_preset", "promptPreset", "tldw"}:
+    if not isinstance(extensions, dict) or set(extensions) - {"prompt_preset", "promptPreset", "tldw", "character_book"}:
+        return False
+    if "character_book" in extensions and portable_character_book(extensions["character_book"]) is None:
         return False
     tldw = extensions.get("tldw", {})
     if not isinstance(tldw, dict) or set(tldw) - {"prompt_preset", "promptPreset", "generation"}:
