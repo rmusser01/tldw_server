@@ -1271,58 +1271,63 @@ async def lifespan(app: FastAPI):
         None: Yields once to allow the application to run; when resumed performs orderly shutdown and resource cleanup.
     """
     _startup_trace("lifespan: entered")
-    from tldw_Server_API.app.core.Usage.llm_accounting import set_accounting_loop
+    from tldw_Server_API.app.core.Usage.llm_accounting import get_accounting_loop, set_accounting_loop
+    from tldw_Server_API.app.services.startup_rollback import on_startup_failure, rollback_failed_startup
 
-    set_accounting_loop(asyncio.get_running_loop())
-    from tldw_Server_API.app.core.Usage.llm_roots import ensure_llm_state_executor
+    async with rollback_failed_startup(lambda: _apply_shutdown_transition_gate(app, READINESS_STATE)):
+        previous_loop = get_accounting_loop()
+        set_accounting_loop(asyncio.get_running_loop())
+        on_startup_failure(set_accounting_loop, previous_loop)
+        from tldw_Server_API.app.core.Usage.llm_roots import ensure_llm_state_executor
 
-    ensure_llm_state_executor(asyncio.get_running_loop())
-    from tldw_Server_API.app.core.Utils.app_services import app_services
-    from tldw_Server_API.app.services.lifespan_worker_runtime_state import (
-        LifespanWorkerRuntimeState,
-    )
+        ensure_llm_state_executor(asyncio.get_running_loop())
+        from tldw_Server_API.app.core.Utils.app_services import app_services
+        from tldw_Server_API.app.services.lifespan_worker_runtime_state import (
+            LifespanWorkerRuntimeState,
+        )
 
-    worker_runtime = LifespanWorkerRuntimeState()
-    services = app_services()
-    app.state.services = services
-    # Fail fast if the assembled app contains duplicate method+path route registrations.
-    _fail_on_duplicate_route_method_pairs(app, context="lifespan startup")
-    from tldw_Server_API.app.services.lifespan_startup_sequence import (
-        run_lifespan_startup_sequence,
-    )
+        worker_runtime = LifespanWorkerRuntimeState()
+        services = app_services()
+        app.state.services = services
+        # Fail fast if the assembled app contains duplicate method+path route registrations.
+        _fail_on_duplicate_route_method_pairs(app, context="lifespan startup")
+        from tldw_Server_API.app.services.lifespan_startup_sequence import (
+            run_lifespan_startup_sequence,
+        )
 
-    startup_sequence_handles = await run_lifespan_startup_sequence(
-        app=app,
-        worker_runtime=worker_runtime,
-        module_file=__file__,
-        logger=logger,
-        readiness_state=READINESS_STATE,
-        shared_is_truthy=_shared_is_truthy,
-        route_enabled=route_enabled,
-        get_mcp_config=get_mcp_config,
-        validate_mcp_config=validate_mcp_config,
-        test_mode=_shared_is_explicit_pytest_runtime(),
-        run_pg_rls_auto_ensure=_run_pg_rls_auto_ensure,
-        register_owned_job_poller=_register_owned_job_poller,
-        replace_owned_job_poller_inventory=_replace_owned_job_poller_inventory,
-        startup_api_key_log_value=_startup_api_key_log_value,
-        startup_guard_exceptions=_STARTUP_GUARD_EXCEPTIONS,
-        import_exceptions=_IMPORT_EXCEPTIONS,
-    )
-    heavy_startup_handles = startup_sequence_handles.heavy_startup_handles
+        startup_sequence_handles = await run_lifespan_startup_sequence(
+            app=app,
+            worker_runtime=worker_runtime,
+            module_file=__file__,
+            logger=logger,
+            readiness_state=READINESS_STATE,
+            shared_is_truthy=_shared_is_truthy,
+            route_enabled=route_enabled,
+            get_mcp_config=get_mcp_config,
+            validate_mcp_config=validate_mcp_config,
+            test_mode=_shared_is_explicit_pytest_runtime(),
+            run_pg_rls_auto_ensure=_run_pg_rls_auto_ensure,
+            register_owned_job_poller=_register_owned_job_poller,
+            replace_owned_job_poller_inventory=_replace_owned_job_poller_inventory,
+            startup_api_key_log_value=_startup_api_key_log_value,
+            startup_guard_exceptions=_STARTUP_GUARD_EXCEPTIONS,
+            import_exceptions=_IMPORT_EXCEPTIONS,
+        )
+        heavy_startup_handles = startup_sequence_handles.heavy_startup_handles
 
-    # Note: Audit service now uses dependency injection
-    # No need to initialize globally - use get_audit_service_for_user dependency in endpoints
-    logger.info("App Startup: Audit service available via dependency injection")
+        # Note: Audit service now uses dependency injection
+        # No need to initialize globally - use get_audit_service_for_user dependency in endpoints
+        logger.info("App Startup: Audit service available via dependency injection")
 
-    _run_startup_config_validation()
+        _run_startup_config_validation()
 
-    try:
         from tldw_Server_API.app.services.startup_auth import refresh_provider_override_snapshot
         from tldw_Server_API.app.services.startup_openapi import warm_openapi_schema
 
         await warm_openapi_schema(app)
         await refresh_provider_override_snapshot(services.db_pool)
+
+    try:
         yield
     finally:
         # Forced ASGI shutdown cancels this suspended lifespan. Owned workers
