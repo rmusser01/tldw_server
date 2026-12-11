@@ -1968,7 +1968,7 @@ test.describe('/chat cockpit real-server parity', () => {
     await expect(sourceInventory).toBeVisible();
     await expect(
       sourceInventory.getByRole('listitem').filter({ hasText: 'Web search' })
-    ).toContainText('Selected for the next message.');
+    ).toContainText('On until you turn it off.');
 
     await closeSearchContextIfOpen(page);
     await contextRail.getByRole('button', { name: 'Add sources from Search & Context' }).click();
