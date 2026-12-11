@@ -5,11 +5,31 @@ No live cards, profiles, presets, lore, memory, or assets are loaded here.
 
 from __future__ import annotations
 
+import asyncio
+import base64
+import contextlib
+import os
+import re
 import stat
+import uuid as _uuid
 from copy import deepcopy
+from functools import partial
 from pathlib import Path
 from typing import Any
 
+import fastapi as _fastapi
+import loguru as _loguru
+
+import tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade as _Character_Chat_Lib_facade
+import tldw_Server_API.app.core.Character_Chat.constants as _constants
+import tldw_Server_API.app.core.Character_Chat.modules.character_utils as _character_utils
+import tldw_Server_API.app.core.Chat.chat_helpers as _chat_helpers
+import tldw_Server_API.app.core.Chat.chat_logging as _chat_logging
+import tldw_Server_API.app.core.Chat.history_selection as _history_selection
+import tldw_Server_API.app.core.Chat.knowledge_save as _knowledge_save
+import tldw_Server_API.app.core.Chat.message_utils as _message_utils
+import tldw_Server_API.app.core.Chat.persistence_service as _persistence_service
+import tldw_Server_API.app.core.Chat.prompt_template_manager as _prompt_template_manager
 from tldw_Server_API.app.core.Character_Chat.modules.character_generation_presets import (
     supports_saved_character_extensions,
 )
@@ -21,13 +41,6 @@ from tldw_Server_API.app.core.Character_Chat.modules.character_prompt_presets im
     build_saved_builtin_system_prompt,
 )
 from tldw_Server_API.app.core.Chat.history_selection import HistorySelectionError
-from functools import partial
-import asyncio
-import base64
-import contextlib
-import os
-import re
-import uuid as _uuid
 
 
 def selected_unanswered_text_question(
@@ -357,23 +370,30 @@ def require_history_skill_absence(base_path: Path, *, registry_may_be_visible: b
 
 def _resolve_history_window_params(request_data: Any) -> tuple[int, str, str]:
     """Return ``(history_limit, history_order, db_order)`` from request fields."""
+    from tldw_Server_API.app.core.Chat.chat_service import (
+        _CHAT_NONCRITICAL_EXCEPTIONS,
+        _MAX_HISTORY_MESSAGES,
+        DEFAULT_HISTORY_MESSAGE_LIMIT,
+        DEFAULT_HISTORY_MESSAGE_ORDER,
+    )
+
     requested_history_limit = getattr(request_data, "history_message_limit", None)
     if requested_history_limit is None:
-        history_limit = cs.DEFAULT_HISTORY_MESSAGE_LIMIT
+        history_limit = DEFAULT_HISTORY_MESSAGE_LIMIT
     else:
         try:
             history_limit = int(requested_history_limit)
-        except cs._CHAT_NONCRITICAL_EXCEPTIONS:
-            history_limit = cs.DEFAULT_HISTORY_MESSAGE_LIMIT
-        history_limit = max(0, min(cs._MAX_HISTORY_MESSAGES, history_limit))
+        except _CHAT_NONCRITICAL_EXCEPTIONS:
+            history_limit = DEFAULT_HISTORY_MESSAGE_LIMIT
+        history_limit = max(0, min(_MAX_HISTORY_MESSAGES, history_limit))
 
     requested_history_order = getattr(request_data, "history_message_order", None)
     if requested_history_order:
         history_order = str(requested_history_order).strip().lower()
         if history_order not in {"asc", "desc"}:
-            history_order = cs.DEFAULT_HISTORY_MESSAGE_ORDER
+            history_order = DEFAULT_HISTORY_MESSAGE_ORDER
     else:
-        history_order = cs.DEFAULT_HISTORY_MESSAGE_ORDER
+        history_order = DEFAULT_HISTORY_MESSAGE_ORDER
     db_order = "ASC" if history_order == "asc" else "DESC"
     return history_limit, history_order, db_order
 
@@ -397,6 +417,8 @@ def _apply_versioned_history_to_request(
     overlap_cut: int,
 ) -> tuple[int, str | None]:
     """Populate formatted versioned history and runtime_state admission fields."""
+    from tldw_Server_API.app.core.Chat.chat_service import _history_for_request
+
     if regenerate_reply_id is not None or continue_reply_id is not None:
         overlap_cut = len(request_messages)
     effective_target_provider = (
@@ -407,7 +429,7 @@ def _apply_versioned_history_to_request(
         (runtime_state or {}).get("resolved_target_model")
         or getattr(request_data, "model", None)
     )
-    formatted_history = cs._history_for_request(
+    formatted_history = _history_for_request(
         history_snapshot,
         selected_content,
         character_card,
@@ -449,16 +471,18 @@ async def build_context_and_messages(
 
     Returns (character_card, character_db_id, final_conversation_id, conversation_created, llm_payload_messages, should_persist)
     """
+    from tldw_Server_API.app.core.Chat.chat_service import _format_selected_history_messages
+
     request_metadata = getattr(request_data, "metadata", None)
     explicit_failed_retry = isinstance(request_metadata, dict) and request_metadata.get("tldw_retry_failed_turn") is True
     regenerate_reply_id = request_metadata.get("tldw_regenerate_from_message_id") if isinstance(request_metadata, dict) else None
     if regenerate_reply_id is not None:
         if not isinstance(regenerate_reply_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", regenerate_reply_id):
             # 400: the chat endpoint turns statuses outside its allow-list (422) into 500.
-            raise cs.HTTPException(status_code=400, detail="A valid saved reply ID is required for regeneration.")
+            raise _fastapi.HTTPException(status_code=400, detail="A valid saved reply ID is required for regeneration.")
         if (not final_conversation_id or explicit_failed_retry
                 or getattr(request_data, "tldw_continuation", None) is not None):
-            raise cs.HTTPException(status_code=409, detail="Regeneration requires an existing saved answered turn.")
+            raise _fastapi.HTTPException(status_code=409, detail="Regeneration requires an existing saved answered turn.")
     from tldw_Server_API.app.core.Chat.history_continuation import (
         continued_reply_prefix,
         parse_continue_reply_id,
@@ -476,11 +500,11 @@ async def build_context_and_messages(
     server_existing_input = getattr(request_data, "tldw_history_server_existing_input_v1", None)
     history_selection = getattr(request_data, "tldw_history_selection_v1", None) or server_existing_input
     if history_selection is not None and (explicit_failed_retry or (server_existing_input is not None and (regenerate_reply_id is not None or continue_reply_id is not None))):
-        raise cs.HTTPException(409, detail={"status": "unsupported_history_capability", "code": "unsupported_history_legacy_retry"})
+        raise _fastapi.HTTPException(409, detail={"status": "unsupported_history_capability", "code": "unsupported_history_legacy_retry"})
     versioned = history_selection is not None
     history_runtime = runtime_state or {}
     if versioned and (not final_conversation_id or not history_runtime.get("history_owner_key")):
-        raise cs.HTTPException(409, detail={"code": "missing_authenticated_history_binding"})
+        raise _fastapi.HTTPException(409, detail={"code": "missing_authenticated_history_binding"})
     selected_content = ()
     history_snapshot = None
     admission = None
@@ -490,8 +514,8 @@ async def build_context_and_messages(
             selected_unanswered_text_question,
         )
 
-        if getattr(request_data, "prompt_template_name", None) not in (None, "", cs.DEFAULT_RAW_PASSTHROUGH_TEMPLATE.name):
-            raise cs.HTTPException(409, detail={"status": "unsupported_history_capability", "code": "unsupported_history_context_prompt_template"})
+        if getattr(request_data, "prompt_template_name", None) not in (None, "", _prompt_template_manager.DEFAULT_RAW_PASSTHROUGH_TEMPLATE.name):
+            raise _fastapi.HTTPException(409, detail={"status": "unsupported_history_capability", "code": "unsupported_history_context_prompt_template"})
         selection = history_selection.model_dump(mode="json")
         edit_target = getattr(request_data, "tldw_history_edit_v1", None)
         edit_target = edit_target.model_dump(mode="json") if edit_target is not None else None
@@ -499,7 +523,7 @@ async def build_context_and_messages(
         continuation_holder: dict[str, str] = {}
 
         def accept_history() -> tuple[
-            cs.HistorySelectionSnapshotV1,
+            _history_selection.HistorySelectionSnapshotV1,
             tuple[dict[str, Any], ...],
             dict[str, Any] | None,
             dict[str, Any],
@@ -536,8 +560,8 @@ async def build_context_and_messages(
                                 else [message.model_dump(exclude_none=True) for message in request_data.messages]), dictionary_plan,
                         )
                     except InputError as exc:
-                        raise cs.HistorySelectionError("unsupported_history_context_dictionaries") from exc
-                cs._format_selected_history_messages(snap, content, context[0] or {})
+                        raise _history_selection.HistorySelectionError("unsupported_history_context_dictionaries") from exc
+                _format_selected_history_messages(snap, content, context[0] or {})
                 reused_reply_id = regenerate_reply_id if regenerate_reply_id is not None else continue_reply_id
                 unsupported_code = (
                     "unsupported_history_continuation" if continue_reply_id is not None
@@ -547,14 +571,14 @@ async def build_context_and_messages(
                     accepted = None
                 elif reused_reply_id is not None:
                     if getattr(request_data, "tldw_history_branch", None) is not True:
-                        raise cs.reply_action_refusal(unsupported_code, cs.REPLY_ACTION_REFUSED_REQUEST)
+                        raise _history_selection.reply_action_refusal(unsupported_code, _history_selection.REPLY_ACTION_REFUSED_REQUEST)
                     inputs = [
                         message.model_dump(exclude_none=True)
                         for message in request_data.messages
                         if message.role != "system"
                     ]
                     if len(inputs) != 1 or inputs[0].get("role") != "user":
-                        raise cs.HistorySelectionError("invalid_regeneration_input")
+                        raise _history_selection.HistorySelectionError("invalid_regeneration_input")
                     try:
                         accepted = chat_db.reuse_selected_history_admission(
                             final_conversation_id,
@@ -564,9 +588,9 @@ async def build_context_and_messages(
                             owner_key=owner,
                             conn=conn,
                         )
-                    except cs.HistorySelectionError as exc:
+                    except _history_selection.HistorySelectionError as exc:
                         if exc.code == "unsupported_history_regeneration":
-                            raise cs.HistorySelectionError(unsupported_code, details=exc.details) from exc
+                            raise _history_selection.HistorySelectionError(unsupported_code, details=exc.details) from exc
                         raise
                     original = next(item for item in content if item["id"] == accepted["input_message_id"])
                     extra = original.get("extra_metadata") or {}
@@ -575,8 +599,8 @@ async def build_context_and_messages(
                         or extra.get("function_call") is not None
                         or extra.get("tool_call_id") is not None
                     ):
-                        raise cs.reply_action_refusal(unsupported_code, cs.REPLY_ACTION_REFUSED_QUESTION)
-                    text = cs._saved_image_text(
+                        raise _history_selection.reply_action_refusal(unsupported_code, _history_selection.REPLY_ACTION_REFUSED_QUESTION)
+                    text = _saved_image_text(
                         {
                             "sender": "user",
                             "version": original["_message_version"],
@@ -585,19 +609,19 @@ async def build_context_and_messages(
                         },
                         extra,
                     )
-                    details = cs._saved_image_details(extra, len(original["images"]))
+                    details = _saved_image_details(extra, len(original["images"]))
                     parts = ([{"type": "text", "text": text}] if text else []) + [
                         {"type": "image_url", "image_url": {"url": image, "detail": detail}}
                         for image, detail in zip(original["images"], details)
                     ]
                     if (
-                        cs._retry_content_components(inputs[0].get("content")) != cs._retry_content_components(parts)
+                        _retry_content_components(inputs[0].get("content")) != _retry_content_components(parts)
                         or any(
                             inputs[0].get(key) is not None for key in ("tool_calls", "function_call", "tool_call_id")
                         )
                         or inputs[0].get("name") not in (None, extra.get("sender_name"))
                     ):
-                        raise cs.HistorySelectionError("regeneration_input_changed")
+                        raise _history_selection.HistorySelectionError("regeneration_input_changed")
                     if continue_reply_id is not None:
                         # Continue keeps the saved reply as the final context message.
                         continuation_holder["prefix"] = continued_reply_prefix(
@@ -620,14 +644,14 @@ async def build_context_and_messages(
 
         try:
             history_snapshot, selected_content, admission, existing_conversation, context = await asyncio.to_thread(accept_history)
-        except cs.HistorySelectionError as exc:
+        except _history_selection.HistorySelectionError as exc:
             failure = (
                 "unsupported_history_capability"
                 if (exc.code.startswith("unsupported_history_context")
                     or exc.code in {"unsupported_history_regeneration", "unsupported_history_continuation"})
                 else "stale_selection"
             )
-            raise cs.HTTPException(409, detail={"status": failure, "code": exc.code, **exc.details}) from exc
+            raise _fastapi.HTTPException(409, detail={"status": failure, "code": exc.code, **exc.details}) from exc
         continue_prefix = continuation_holder.get("prefix")
         character_card, character_db_id, assistant_context = context
         for field, value in assistant_context.pop("history_sampling", {}).items():
@@ -640,26 +664,26 @@ async def build_context_and_messages(
             character_db_id,
             existing_conversation,
             assistant_context,
-        ) = await cs._resolve_assistant_context_for_chat(
+        ) = await _resolve_assistant_context_for_chat(
             chat_db=chat_db,
             request_data=request_data,
             loop=loop,
             conversation_id=final_conversation_id,
         )
     if character_card:
-        cs.logger.debug(
+        _loguru.logger.debug(
             "Loaded assistant context name={} system_prompt_summary={}",
             character_card.get("name"),
-            cs.text_summary(character_card.get("system_prompt")),
+            _chat_logging.text_summary(character_card.get("system_prompt")),
         )
 
     if character_card and character_db_id is not None:
-        with contextlib.suppress(cs._CHAT_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
             metrics.track_character_access(character_id=str(request_data.character_id or "default"), cache_hit=False)
 
     if not character_card:
-        cs.logger.warning("No character context found; proceeding with ephemeral default context.")
-        character_card = {"name": cs.DEFAULT_CHARACTER_NAME, "system_prompt": cs._DEFAULT_ASSISTANT_SYSTEM_PROMPT}
+        _loguru.logger.warning("No character context found; proceeding with ephemeral default context.")
+        character_card = {"name": _constants.DEFAULT_CHARACTER_NAME, "system_prompt": _DEFAULT_ASSISTANT_SYSTEM_PROMPT}
         character_db_id = None
         assistant_context = {
             "assistant_kind": None,
@@ -707,7 +731,7 @@ async def build_context_and_messages(
     if should_persist and character_db_id is None and not (
         is_existing_persona_conversation or is_accepted_buddy_conversation or is_owned_neutral_conversation or versioned
     ):
-        cs.logger.warning(
+        _loguru.logger.warning(
             'Persistence requested but no compatible assistant identity is available; disabling persistence for conversation {}.',
             final_conversation_id or "<new>",
         )
@@ -718,20 +742,20 @@ async def build_context_and_messages(
                 or existing_conversation.get("client_id") != client_id_from_db
                 or not (is_existing_persona_conversation or is_accepted_buddy_conversation or is_owned_neutral_conversation or versioned
                         or existing_conversation.get("character_id") == character_db_id)):
-            raise cs.HTTPException(status_code=409, detail="Regeneration requires the existing saved assistant and conversation.")
+            raise _fastapi.HTTPException(status_code=409, detail="Regeneration requires the existing saved assistant and conversation.")
         # This operation can only reuse its existing target; it must never fork.
     elif should_persist:
         if (is_existing_persona_conversation or is_accepted_buddy_conversation or is_owned_neutral_conversation or versioned) and conv_id:
             conversation_created = False
         else:
-            conv_id, conversation_created = await cs.get_or_create_conversation(
+            conv_id, conversation_created = await _chat_helpers.get_or_create_conversation(
                 chat_db,
                 conv_id,
                 character_db_id,
                 character_card.get("name", "Chat"),
                 client_id_from_db,
                 loop,
-                first_user_message=cs.first_user_message_text(request_data.messages),
+                first_user_message=_chat_helpers.first_user_message_text(request_data.messages),
             )
     else:
         if not conv_id:
@@ -739,20 +763,20 @@ async def build_context_and_messages(
         conversation_created = False
 
     if conv_id:
-        with contextlib.suppress(cs._CHAT_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
             metrics.track_conversation(conv_id, conversation_created)
     if not conv_id:
-        raise cs.HTTPException(status_code=cs.status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to establish conversation context.")
+        raise _fastapi.HTTPException(status_code=_fastapi.status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to establish conversation context.")
 
-    continuation_spec = cs._extract_tldw_continuation_spec(request_data)
+    continuation_spec = _extract_tldw_continuation_spec(request_data)
     continuation_metadata: dict[str, Any] | None = None
     assistant_parent_message_id: str | None = None
     assistant_prefill: str | None = None
     if continuation_spec and not versioned:
         assistant_parent_message_id, _mode, assistant_prefill = continuation_spec
         if conversation_created:
-            raise cs.HTTPException(
-                status_code=cs.status.HTTP_404_NOT_FOUND,
+            raise _fastapi.HTTPException(
+                status_code=_fastapi.status.HTTP_404_NOT_FOUND,
                 detail="conversation_id is required for continuation and must reference an existing conversation.",
             )
 
@@ -766,13 +790,13 @@ async def build_context_and_messages(
     if conv_id and (not conversation_created) and not versioned:
         if continuation_spec:
             from_message_id, mode, assistant_prefill = continuation_spec
-            resolved_hist, continuation_metadata = await cs._resolve_tldw_continuation_history(
+            resolved_hist, continuation_metadata = await _resolve_tldw_continuation_history(
                 chat_db=chat_db,
                 loop=loop,
                 conversation_id=conv_id,
                 from_message_id=from_message_id,
                 mode=mode,
-                history_limit=(history_limit if history_limit > 0 else cs._MAX_HISTORY_MESSAGES),
+                history_limit=(history_limit if history_limit > 0 else _MAX_HISTORY_MESSAGES),
                 history_order=history_order,
             )
             if history_limit > 0:
@@ -787,9 +811,9 @@ async def build_context_and_messages(
         history_message_ids = [m.get("id") for m in raw_hist if m.get("id")]
         if history_message_ids:
             try:
-                metadata_map = await cs._message_metadata_map(chat_db, history_message_ids)
-            except cs._CHAT_NONCRITICAL_EXCEPTIONS as meta_err:
-                cs.logger.debug("Metadata map lookup failed for conversation {}: {}", conv_id, meta_err)
+                metadata_map = await _message_metadata_map(chat_db, history_message_ids)
+            except _CHAT_NONCRITICAL_EXCEPTIONS as meta_err:
+                _loguru.logger.debug("Metadata map lookup failed for conversation {}: {}", conv_id, meta_err)
         for db_msg in raw_hist:
             sender_val = str(db_msg.get("sender", "") or "")
             metadata = metadata_map.get(db_msg.get("id")) if db_msg.get("id") else None
@@ -804,19 +828,19 @@ async def build_context_and_messages(
             stored_role = extra_meta.get("sender_role")
             stored_name = extra_meta.get("sender_name")
 
-            role_initial = cs.map_sender_to_role(sender_val, character_card.get("name") if character_card else None)
+            role_initial = _character_utils.map_sender_to_role(sender_val, character_card.get("name") if character_card else None)
             role = stored_role if stored_role in {"user", "assistant", "system", "tool"} else role_initial
-            if not cs.should_persist_message_role(role):
+            if not _message_utils.should_persist_message_role(role):
                 continue
             char_name_hist = character_card.get("name", "Char") if character_card else "Char"
-            text_content = cs._saved_image_text(db_msg, metadata.get("extra") if isinstance(metadata, dict) else None)
+            text_content = _saved_image_text(db_msg, metadata.get("extra") if isinstance(metadata, dict) else None)
             if role == "assistant":
-                text_content = cs.strip_reasoning_blocks(text_content)
+                text_content = _knowledge_save.strip_reasoning_blocks(text_content)
             raw_user_text = text_content
             # Normal/persona Retry compares and sends the literal saved user input.
             preserve_literal_retry = reuse_saved_turn and role == "user" and (is_owned_neutral_conversation or is_existing_persona_conversation)
             if text_content and role != "tool" and not preserve_literal_retry:
-                text_content = cs.replace_placeholders(text_content, char_name_hist, "User")
+                text_content = _Character_Chat_Lib_facade.replace_placeholders(text_content, char_name_hist, "User")
             msg_parts = []
             if text_content:
                 msg_parts.append({"type": "text", "text": text_content})
@@ -828,7 +852,7 @@ async def build_context_and_messages(
                     "image_mime_type": db_msg.get("image_mime_type"),
                 }]
 
-            image_details = cs._saved_image_details(metadata.get("extra") if isinstance(metadata, dict) else None, len(raw_images))
+            image_details = _saved_image_details(metadata.get("extra") if isinstance(metadata, dict) else None, len(raw_images))
             for image_entry, image_detail in zip(raw_images, image_details):
                 try:
                     img_bytes = image_entry.get("image_data")
@@ -836,7 +860,7 @@ async def build_context_and_messages(
                         img_bytes = img_bytes.tobytes()
                     if not img_bytes:
                         if reuse_saved_turn:
-                            raise cs.HTTPException(status_code=409, detail="A saved chat attachment is incomplete. Reload after repairing the source message.")
+                            raise _fastapi.HTTPException(status_code=409, detail="A saved chat attachment is incomplete. Reload after repairing the source message.")
                         continue
                     img_mime = image_entry.get("image_mime_type") or db_msg.get("image_mime_type") or "image/png"
                     b64_img = await loop.run_in_executor(None, base64.b64encode, img_bytes)
@@ -845,15 +869,15 @@ async def build_context_and_messages(
                         "image_url": {"url": f"data:{img_mime};base64,{b64_img.decode('utf-8')}", "detail": image_detail}
                     }
                     if reuse_saved_turn:
-                        cs._retry_content_components([image_part])
+                        _retry_content_components([image_part])
                     msg_parts.append(image_part)
-                except cs._CHAT_NONCRITICAL_EXCEPTIONS as e:
+                except _CHAT_NONCRITICAL_EXCEPTIONS as e:
                     if reuse_saved_turn:
-                        raise cs.HTTPException(status_code=409, detail="A saved chat attachment could not be read completely.") from e
-                    cs.logger.warning(
+                        raise _fastapi.HTTPException(status_code=409, detail="A saved chat attachment could not be read completely.") from e
+                    _loguru.logger.warning(
                         "Error encoding DB image for history msg_id={} error={}",
                         db_msg.get("id"),
-                        cs.exception_summary(e),
+                        _chat_logging.exception_summary(e),
                     )
             if msg_parts or (role == "assistant" and (tool_calls_meta or function_call_meta)):
                 hist_entry = {"role": role}
@@ -861,11 +885,11 @@ async def build_context_and_messages(
                     hist_entry["content"] = msg_parts[0].get("text", "")
                 else:
                     hist_entry["content"] = msg_parts or None
-                cs._attach_saved_moonshot_reasoning(hist_entry, extra_meta)
+                _attach_saved_moonshot_reasoning(hist_entry, extra_meta)
                 if role == "assistant":
                     name_source = stored_name or (character_card.get("name") if character_card else None)
                     if name_source:
-                        name = cs.sanitize_sender_name(name_source)
+                        name = _character_utils.sanitize_sender_name(name_source)
                         if name:
                             hist_entry["name"] = name
 
@@ -873,7 +897,7 @@ async def build_context_and_messages(
                     hist_entry["tool_calls"] = tool_calls_meta
                 if function_call_meta and not hist_entry.get("tool_calls"):
                     hist_entry["function_call"] = function_call_meta
-                if role == "assistant" and cs.is_saved_call_placeholder(
+                if role == "assistant" and _persistence_service.is_saved_call_placeholder(
                     db_msg.get("content"), content_placeholder_reason, tool_calls_meta, function_call_meta
                 ):
                     hist_entry["content"] = None
@@ -888,9 +912,9 @@ async def build_context_and_messages(
                     hist_entry["tool_call_id"] = tool_call_id_meta
                     tool_name = extra_meta.get("tool_name")
                     if isinstance(tool_name, str) and tool_name:
-                        hist_entry["name"] = cs.sanitize_sender_name(tool_name)
+                        hist_entry["name"] = _character_utils.sanitize_sender_name(tool_name)
                 if role == "tool" and not tool_call_id_meta:
-                    cs.logger.debug(
+                    _loguru.logger.debug(
                         "Skipping tool message {} without tool_call_id metadata.",
                         db_msg.get("id"),
                     )
@@ -899,29 +923,29 @@ async def build_context_and_messages(
                     retry_history_content[id(hist_entry)] = ([{"type": "text", "text": raw_user_text}] if raw_user_text else []) + [part for part in msg_parts if part.get("type") == "image_url"]
                 historical_msgs.append(hist_entry)
                 historical_ids.append(db_msg.get("id"))
-        cs.logger.info(f"Loaded {len(historical_msgs)} historical messages for conv_id '{conv_id}'.")
+        _loguru.logger.info(f"Loaded {len(historical_msgs)} historical messages for conv_id '{conv_id}'.")
 
     # Keep failure diagnostics in saved history, but never send them as model
     # replies. Only a matching retry of the trailing failure can reuse its user
     # turn; ordinary repeated user messages retain their existing semantics.
     history_ended_with_error = bool(
         historical_msgs
-        and cs._is_saved_chat_error_envelope(historical_msgs[0 if history_order == "desc" else -1])
+        and _is_saved_chat_error_envelope(historical_msgs[0 if history_order == "desc" else -1])
     )
     visible_history = [(message, message_id) for message, message_id in zip(historical_msgs, historical_ids)
-                       if not cs._is_saved_chat_error_envelope(message)]
+                       if not _is_saved_chat_error_envelope(message)]
     historical_msgs = [message for message, _ in visible_history]
     historical_ids = [message_id for _, message_id in visible_history]
 
     # Process current turn messages (persist if needed)
     request_messages: list[dict[str, Any]] = []
     for msg_model in request_data.messages:
-        if not cs.should_persist_message_role(msg_model.role):
+        if not _message_utils.should_persist_message_role(msg_model.role):
             continue
         msg_dict = msg_model.model_dump(exclude_none=True)
         raw_name = msg_dict.get("name")
         if isinstance(raw_name, str) and raw_name.strip():
-            sanitized = cs.sanitize_sender_name(raw_name)
+            sanitized = _character_utils.sanitize_sender_name(raw_name)
             if sanitized:
                 msg_dict["name"] = sanitized
             else:
@@ -938,13 +962,13 @@ async def build_context_and_messages(
     legacy_regenerated_reply: dict[str, Any] | None = None
     if regenerate_reply_id and not versioned:
         if not request_messages:
-            raise cs.HTTPException(status_code=409, detail="Regeneration requires the saved user turn.")
+            raise _fastapi.HTTPException(status_code=409, detail="Regeneration requires the saved user turn.")
         if any(message.get("role") != "system" for message in request_messages[:-1]):
-            raise cs.HTTPException(status_code=409, detail="Regeneration uses saved history. Send only the original user turn and current system instructions.")
+            raise _fastapi.HTTPException(status_code=409, detail="Regeneration uses saved history. Send only the original user turn and current system instructions.")
         # System instructions still participate in prompt construction through
         # request_data. Neither they nor a supplied history prefix are new turns.
         request_messages = request_messages[-1:]
-        regenerated_user, legacy_regenerated_reply = await cs._resolve_saved_regeneration(
+        regenerated_user, legacy_regenerated_reply = await _resolve_saved_regeneration(
             chat_db, conv_id, regenerate_reply_id, request_messages[-1],
         )
         retry_user_message_id = str(regenerated_user["id"])
@@ -967,27 +991,27 @@ async def build_context_and_messages(
             tail_rows = [await asyncio.to_thread(partial(chat_db.get_message_by_id, message_id, strict_images=True))
                          for message_id in tail_ids]
             if any(row is None for row in tail_rows):
-                raise cs.HTTPException(status_code=409, detail="The failed turn changed. Reload before retrying.")
-        tail_metadata = await cs._message_metadata_map(chat_db, [row["id"] for row in tail_rows if row.get("id")])
+                raise _fastapi.HTTPException(status_code=409, detail="The failed turn changed. Reload before retrying.")
+        tail_metadata = await _message_metadata_map(chat_db, [row["id"] for row in tail_rows if row.get("id")])
         requested_user = request_messages[-1]
         if requested_user.get("role") != "user":
-            raise cs.HTTPException(status_code=409, detail="The failed turn changed. Reload the conversation before retrying.")
+            raise _fastapi.HTTPException(status_code=409, detail="The failed turn changed. Reload the conversation before retrying.")
 
         def matches_saved_user(row: dict[str, Any]) -> bool:
             if str(row.get("sender", "")).lower() != "user":
                 return False
             stored_metadata = tail_metadata.get(row["id"]) or {}
-            parts = cs._saved_user_content_parts(row, stored_metadata.get("extra"))
-            return cs._retry_content_components(requested_user.get("content")) == cs._retry_content_components(parts)
+            parts = _saved_user_content_parts(row, stored_metadata.get("extra"))
+            return _retry_content_components(requested_user.get("content")) == _retry_content_components(parts)
 
         if tail_rows:
             tail = tail_rows[0]
             if str(tail.get("sender", "")).lower() == "user":
                 if not matches_saved_user(tail):
-                    raise cs.HTTPException(status_code=409, detail="The unanswered turn changed. Reload the conversation before retrying.")
+                    raise _fastapi.HTTPException(status_code=409, detail="The unanswered turn changed. Reload the conversation before retrying.")
                 retry_user_message_id = str(tail["id"])
             elif len(tail_rows) > 1 and matches_saved_user(tail_rows[1]):
-                if cs._is_saved_chat_error_envelope({"role": "assistant", "content": tail.get("content", "")}):
+                if _is_saved_chat_error_envelope({"role": "assistant", "content": tail.get("content", "")}):
                     retry_user_message_id = str(tail_rows[1]["id"])
                 else:
                     saved_extra = (tail_metadata.get(tail_rows[1]["id"]) or {}).get("extra")
@@ -997,7 +1021,7 @@ async def build_context_and_messages(
                         and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", saved_client_id)
                     )
                     if not (client_message_id and saved_identity_is_valid and saved_client_id != client_message_id):
-                        raise cs.HTTPException(status_code=409, detail="This turn already has an answer. Reload the conversation before retrying.")
+                        raise _fastapi.HTTPException(status_code=409, detail="This turn already has an answer. Reload the conversation before retrying.")
 
     retry_system_messages: list[dict[str, Any]] = []
     if explicit_failed_retry and retry_user_message_id:
@@ -1017,12 +1041,12 @@ async def build_context_and_messages(
         def _msg_sig(msg: dict[str, Any]) -> bytes:
             payload = {
                 "role": msg.get("role"),
-                "content": (cs._retry_content_components(retry_history_content.get(id(msg), msg.get("content"))) if reuse_saved_turn and msg.get("role") == "user" else cs._normalize_history_overlap_content(msg.get("content"), assistant=msg.get("role") == "assistant")),
+                "content": (_retry_content_components(retry_history_content.get(id(msg), msg.get("content"))) if reuse_saved_turn and msg.get("role") == "user" else _normalize_history_overlap_content(msg.get("content"), assistant=msg.get("role") == "assistant")),
                 "tool_calls": msg.get("tool_calls"),
                 "function_call": msg.get("function_call"),
                 "tool_call_id": msg.get("tool_call_id"),
             }
-            return cs._hash_message_signature(payload)
+            return _hash_message_signature(payload)
 
         if has_non_user_role:
             # Overlap detection assumes chronological ordering for comparison.
@@ -1037,7 +1061,7 @@ async def build_context_and_messages(
             # an interrupted saved user. Only explicit Retry may reuse it.
             if request_messages[-1].get("role") == "user" and not retry_user_message_id:
                 req_sigs = req_sigs[:-1]
-            overlap_start, overlap_k = cs._find_history_tail_overlap(hist_sigs, req_sigs)
+            overlap_start, overlap_k = _find_history_tail_overlap(hist_sigs, req_sigs)
             if not overlap_k:
                 # A restored client can lag behind an interrupted canonical
                 # turn. Trim only its exact historical PREFIX, including an
@@ -1048,7 +1072,7 @@ async def build_context_and_messages(
                 for message in request_messages:
                     seen_assistant = seen_assistant or message.get("role") == "assistant"
                     prefix_has_assistant.append(seen_assistant)
-                prefix_k = cs._longest_request_prefix_in_history(
+                prefix_k = _longest_request_prefix_in_history(
                     hist_sigs, req_sigs,
                     has_assistant_prefix=prefix_has_assistant[:len(req_sigs)],
                 )
@@ -1058,7 +1082,7 @@ async def build_context_and_messages(
             if overlap_k and overlap_start is not None:
                 overlap_cut = overlap_start + overlap_k
                 if overlap_cut > 0:
-                    cs.logger.debug(
+                    _loguru.logger.debug(
                         'Trimmed {} request messages overlapping history for conv_id {}.',
                         overlap_cut,
                         conv_id,
@@ -1071,7 +1095,7 @@ async def build_context_and_messages(
                     "yes",
                     "on",
                 }
-            except cs._CHAT_NONCRITICAL_EXCEPTIONS:
+            except _CHAT_NONCRITICAL_EXCEPTIONS:
                 user_only_trim = False
             retrying_failed_turn = (history_ended_with_error or retry_user_message_id is not None) and len(request_messages) == 1
             if (user_only_trim or retrying_failed_turn) and all_user_roles:
@@ -1083,7 +1107,7 @@ async def build_context_and_messages(
                 if req_sigs and len(req_sigs) <= len(hist_sigs):
                     if hist_sigs[-len(req_sigs):] == req_sigs:
                         overlap_cut = len(req_sigs)
-                        cs.logger.debug(
+                        _loguru.logger.debug(
                             'Trimmed {} user-only request messages overlapping history for conv_id {}.',
                             overlap_cut,
                             conv_id,
@@ -1109,13 +1133,13 @@ async def build_context_and_messages(
         )
 
     if retry_user_message_id and any(message.get("role") == "user" for message in request_messages[overlap_cut:-1]):
-        raise cs.HTTPException(status_code=409, detail="This retry contains extra unsaved user messages. Resolve the local conversation before retrying.")
+        raise _fastapi.HTTPException(status_code=409, detail="This retry contains extra unsaved user messages. Resolve the local conversation before retrying.")
     if retry_user_message_id and client_message_id:
         saved_metadata = await asyncio.to_thread(chat_db.get_message_metadata, retry_user_message_id)
         saved_extra = (saved_metadata or {}).get("extra")
         saved_client_id = saved_extra.get("client_message_id") if isinstance(saved_extra, dict) else None
         if saved_client_id and saved_client_id != client_message_id:
-            raise cs.HTTPException(status_code=409, detail="The failed turn identity changed. Reload the conversation before retrying.")
+            raise _fastapi.HTTPException(status_code=409, detail="The failed turn identity changed. Reload the conversation before retrying.")
 
     if legacy_regenerated_reply is not None:
         from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError
@@ -1126,12 +1150,12 @@ async def build_context_and_messages(
                 {"parent_message_id": retry_user_message_id}, legacy_regenerated_reply["version"],
             )
         except ConflictError as exc:
-            raise cs.HTTPException(status_code=409, detail="The saved reply changed. Reload before regenerating.") from exc
+            raise _fastapi.HTTPException(status_code=409, detail="The saved reply changed. Reload before regenerating.") from exc
 
     persisted_user_message_id: str | None = assistant_parent_message_id if versioned else retry_user_message_id
     system_block_id = str(_uuid.uuid4())
     if (should_persist and retry_system_messages
-            and cs._extract_system_messages(retry_system_messages) != cs._extract_system_messages(saved_retry_system_messages)):
+            and _extract_system_messages(retry_system_messages) != _extract_system_messages(saved_retry_system_messages)):
         import sqlite3
 
         from tldw_Server_API.app.core.Buddy.publication import current_buddy_publication
@@ -1155,7 +1179,7 @@ async def build_context_and_messages(
         try:
             await asyncio.to_thread(persist_retry_instructions)
         except (CharactersRAGDBError, sqlite3.Error, BackendDatabaseError) as exc:
-            raise cs.HTTPException(
+            raise _fastapi.HTTPException(
                 status_code=503,
                 detail="Unable to save updated retry instructions. Try again.",
             ) from exc
@@ -1168,7 +1192,7 @@ async def build_context_and_messages(
             msg_for_db["system_instruction_block_id"] = system_block_id
         if role == "assistant" and character_card:
             # Persist assistant sender as sanitized character name
-            msg_for_db["name"] = cs.sanitize_sender_name(character_card.get("name", "Assistant"))
+            msg_for_db["name"] = _character_utils.sanitize_sender_name(character_card.get("name", "Assistant"))
         reused_retry = retry_user_message_id is not None and index == len(request_messages) - 1
         if should_persist and not reused_retry and not versioned:
             if role == "user" and index == len(request_messages) - 1 and client_message_id:
@@ -1180,7 +1204,7 @@ async def build_context_and_messages(
         if versioned and role == "user":
             msg_for_llm["content"] = next(dictionary_user_content, msg_for_llm.get("content"))
         if role == "assistant" and character_card and character_card.get("name"):
-            name = cs.sanitize_sender_name(character_card.get("name"))
+            name = _character_utils.sanitize_sender_name(character_card.get("name"))
             if name:
                 msg_for_llm["name"] = name
         if not reused_retry or retry_user_message_id not in historical_ids:
@@ -1198,7 +1222,7 @@ async def build_context_and_messages(
             "content": assistant_prefill,
         }
         if character_card and character_card.get("name"):
-            prefill_name = cs.sanitize_sender_name(character_card.get("name"))
+            prefill_name = _character_utils.sanitize_sender_name(character_card.get("name"))
             if prefill_name:
                 prefill_payload["name"] = prefill_name
         current_turn.append(prefill_payload)
@@ -1232,5 +1256,25 @@ async def build_context_and_messages(
     return character_card, character_db_id, conv_id, conversation_created, llm_payload_messages, should_persist
 
 
-# late imports: moved code reads these at call time (TASK-13950.25 R5)
-from tldw_Server_API.app.core.Chat import chat_service as cs
+# Import the helpers after defining the history entrypoint the public facade re-exports.
+from tldw_Server_API.app.core.Chat.chat_service import (  # noqa: E402
+    _CHAT_NONCRITICAL_EXCEPTIONS,
+    _DEFAULT_ASSISTANT_SYSTEM_PROMPT,
+    _MAX_HISTORY_MESSAGES,
+    _attach_saved_moonshot_reasoning,
+    _extract_system_messages,
+    _extract_tldw_continuation_spec,
+    _find_history_tail_overlap,
+    _hash_message_signature,
+    _is_saved_chat_error_envelope,
+    _longest_request_prefix_in_history,
+    _message_metadata_map,
+    _normalize_history_overlap_content,
+    _resolve_assistant_context_for_chat,
+    _resolve_saved_regeneration,
+    _resolve_tldw_continuation_history,
+    _retry_content_components,
+    _saved_image_details,
+    _saved_image_text,
+    _saved_user_content_parts,
+)

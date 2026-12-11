@@ -1997,7 +1997,13 @@ def test_strict_crossing_treats_anything_but_a_plain_rebind_as_crossing(tmp_path
 
 HANDLER_BASE = textwrap.dedent(
     '''\
+    import logging
     import os
+    import sys
+    import traceback
+    from concurrent.futures import Future
+
+    from loguru import logger
 
 
     def audit(*args):
@@ -2019,8 +2025,10 @@ SPAN_AWAIT = "        os.getenv('A')\n        await audit(2)\n        audit(3)\n
 NODE_ID = "tests/test_throw.py::test_throw_resumed"
 
 
-def handler_tree(tmp: Path, span: str, fail: str = "except ValueError", **mv_extra: object) -> Tree:
-    src = HANDLER_BASE.replace("FAIL_KEY", fail).replace("SPAN\n", span)
+def handler_tree(
+    tmp: Path, span: str, fail: str = "except ValueError", *, prefix: str = "", module_imports: str = "", **mv_extra: object
+) -> Tree:
+    src = module_imports + HANDLER_BASE.replace("FAIL_KEY", fail).replace("SPAN\n", prefix + span)
     first = row(src, span.strip().split("\n")[0].strip())
     mv = {"name": "step", "module": "stage_a", "span": [first, first + span.count("\n") - 1], **mv_extra}
     t = sib_tree(tmp, src, moves=[mv])
@@ -2061,14 +2069,116 @@ def test_v18_opt_out_on_a_span_that_does_not_need_it_is_stray(tmp_path: Path, ca
         ("        raise_detached_error(None)\n", "raise_detached_error"),
         ("        try:\n            audit(4)\n        except OSError:\n            raise RuntimeError('x')\n", "raise inside an inner except"),
         ("        logger.exception('x')\n", "ambient-exception read exception()"),
+        ("        logging.exception('x')\n", "ambient-exception read exception()"),
         ("        sys.exc_info()\n", "ambient-exception read exc_info()"),
+        ("        sys.exception()\n", "ambient-exception read exception()"),
         ("        traceback.format_exc()\n", "ambient-exception read format_exc()"),
+        ("        traceback.print_exc()\n", "ambient-exception read print_exc()"),
         ("        logger.opt(exception=True).error('x')\n", "ambient-exception read opt(exception=...)"),
     ],
 )
-def test_v18_opt_out_is_refused_when_a_raise_follows_the_await(tmp_path: Path, capsys: pytest.CaptureFixture, tail: str, what: str) -> None:
+def test_v18_opt_out_is_refused_when_a_hazard_follows_the_await(tmp_path: Path, capsys: pytest.CaptureFixture, tail: str, what: str) -> None:
     t = handler_tree(tmp_path, SPAN_AWAIT + tail, handler_await=NODE_ID)
-    assert t.run("apply") == 1 and what in capsys.readouterr().out
+    for command in ("apply", "verify"):
+        assert t.run(command) == 1
+        assert what in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("module_imports", "span_imports", "call", "reader"),
+    [
+        ("import logging as log\n", "", "log.exception('x')", "exception()"),
+        ("", "        import logging as log\n", "log.exception('x')", "exception()"),
+        ("from loguru import logger as log\n", "", "log.exception('x')", "exception()"),
+        ("import sys as system\n", "", "system.exception()", "exception()"),
+        ("from traceback import format_exc as describe\n", "", "describe()", "format_exc()"),
+        ("from logging import exception as report\n", "", "report('x')", "exception()"),
+        ("", "", "logging.getLogger().exception('x')", "exception()"),
+        ("from logging import getLogger as get_log\n", "", "get_log().exception('x')", "exception()"),
+        ("import loguru as log\n", "", "log.logger.exception('x')", "exception()"),
+        ("", "", "logger.bind(source='chat').exception('x')", "exception()"),
+    ],
+)
+def test_v18_opt_out_refuses_ambient_reads_through_imports_and_loggers(
+    tmp_path: Path, capsys: pytest.CaptureFixture, module_imports: str, span_imports: str, call: str, reader: str
+) -> None:
+    span = span_imports + SPAN_AWAIT + f"        {call}\n"
+    t = handler_tree(tmp_path, span, module_imports=module_imports, handler_await=NODE_ID)
+    for command in ("apply", "verify"):
+        assert t.run(command) == 1
+        assert f"ambient-exception read {reader}" in capsys.readouterr().out
+
+
+def test_v18_opt_out_retains_a_possible_ambient_binding_across_branches(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    span = (
+        "        if audit(4):\n"
+        "            import sys as reader\n"
+        "            await audit(2)\n"
+        "            reader.exception()\n"
+        "        else:\n"
+        "            import concurrent.futures as reader\n"
+        "            audit(reader)\n"
+    )
+    t = handler_tree(tmp_path, span, handler_await=NODE_ID)
+    for command in ("apply", "verify"):
+        assert t.run(command) == 1
+        assert "ambient-exception read exception()" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "hazard, what",
+    [
+        ("raise", "bare raise"),
+        ("raise_detached_error(None)", "raise_detached_error"),
+        ("sys.exception()", "ambient-exception read exception()"),
+    ],
+)
+def test_v18_opt_out_refuses_a_loop_carried_hazard(tmp_path: Path, capsys: pytest.CaptureFixture, hazard: str, what: str) -> None:
+    span = f"        while audit(4):\n            if audit(5):\n                {hazard}\n            await audit(2)\n"
+    t = handler_tree(tmp_path, span, handler_await=NODE_ID)
+    for command in ("apply", "verify"):
+        assert t.run(command) == 1
+        assert what in capsys.readouterr().out
+
+
+def test_v18_opt_out_allows_a_raise_in_a_loop_before_any_await(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    span = "        for item in audit(4):\n            if item:\n                raise\n" + SPAN_AWAIT
+    t = handler_tree(tmp_path, span, handler_await=NODE_ID)
+    assert t.run("apply") == 0, capsys.readouterr().out
+    assert t.run("verify") == 0, capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("module_imports", "receiver"), [("", "future"), ("import logging as log\n", "log")])
+def test_v18_opt_out_allows_inspecting_a_future_after_the_await(
+    tmp_path: Path, capsys: pytest.CaptureFixture, module_imports: str, receiver: str
+) -> None:
+    tail = f"        {receiver} = Future()\n        {receiver}.set_result(None)\n        {receiver}.exception()\n"
+    t = handler_tree(tmp_path, SPAN_AWAIT + tail, module_imports=module_imports, handler_await=NODE_ID)
+    assert t.run("apply") == 0, capsys.readouterr().out
+    assert t.run("verify") == 0, capsys.readouterr().out
+
+
+def test_v18_opt_out_refuses_an_ambient_read_moved_out_of_a_nested_handler(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    prefix = "        try:\n            audit(4)\n        except OSError:\n            audit(5)\n"
+    span = textwrap.indent(SPAN_AWAIT + "        sys.exception()\n", "    ")
+    t = handler_tree(tmp_path, span, prefix=prefix, handler_await=NODE_ID)
+    for command in ("apply", "verify"):
+        assert t.run(command) == 1
+        assert "ambient-exception read exception()" in capsys.readouterr().out
+
+
+def test_v18_opt_out_allows_an_ambient_read_in_a_wholly_moved_inner_handler(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    span = SPAN_AWAIT + "        try:\n            audit(4)\n        except OSError:\n            sys.exception()\n"
+    t = handler_tree(tmp_path, span, handler_await=NODE_ID)
+    assert t.run("apply") == 0, capsys.readouterr().out
+    assert t.run("verify") == 0, capsys.readouterr().out
+
+
+def test_v18_opt_out_ignores_hazards_in_a_nested_function(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    span = SPAN_AWAIT + "        def inner():\n            sys.exception()\n            raise\n        audit(inner)\n"
+    t = handler_tree(tmp_path, span, handler_await=NODE_ID)
+    assert t.run("apply") == 0, capsys.readouterr().out
+    assert t.run("verify") == 0, capsys.readouterr().out
 
 
 def test_v18_opt_out_names_an_existing_test_file(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:

@@ -19,6 +19,7 @@ from loguru import logger
 
 import tldw_Server_API.app.core.Chat.chat_service as _chat_service
 import tldw_Server_API.app.core.Chat.rate_limiter as _rate_limiter
+import tldw_Server_API.app.core.LLM_Calls.gateway as _gateway
 import tldw_Server_API.app.core.Moderation.moderation_service as _moderation_service
 import tldw_Server_API.app.core.Moderation.supervised_policy as _supervised_policy
 import tldw_Server_API.app.core.Persona.conversation_admission as _conversation_admission
@@ -36,9 +37,9 @@ from tldw_Server_API.app.core.Chat.chat_exceptions import ChatDatabaseError, Cha
 from tldw_Server_API.app.core.Chat.chat_service import (
     estimate_tokens_from_json,
     resolve_input_moderation_chat_type,
-    write_mandatory_moderation_audit,
 )
 from tldw_Server_API.app.core.Chat.chat_target_resolution import get_default_provider
+from tldw_Server_API.app.core.Chat.moderation_pipeline import write_mandatory_moderation_audit
 from tldw_Server_API.app.core.Chat_Macros.exceptions import MacroStorageError, MacroValidationError
 from tldw_Server_API.app.core.Chat_Macros.service import ChatMacroCatalogItem, ChatMacrosService
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config
@@ -826,7 +827,7 @@ async def _admit_chat_rate_limits(state: ChatCompletionCall, deps: Any) -> None:
         rate_limiter = _rate_limiter.get_rate_limiter()
         if (
             not _is_test_mode
-            and (isinstance(state.chat_db, Mock) or isinstance(_chat_service.perform_chat_api_call, Mock))
+            and (isinstance(state.chat_db, Mock) or isinstance(_gateway.perform_chat_api_call, Mock))
         ):
             rate_limiter = None
         # Ensure a limiter exists in TEST_MODE even if startup didn't init it

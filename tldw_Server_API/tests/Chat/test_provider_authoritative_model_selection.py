@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import tldw_Server_API.app.core.Chat.bounded_daemon as _bounded_daemon
 from tldw_Server_API.app.core.AuthNZ.byok_runtime import (
     ByokResolutionStatus,
     ResolvedByokCredentials,
@@ -565,7 +566,7 @@ async def test_async_audited_deadline_includes_discovery_dispatch_elapsed(
         clock[0] += 1
         return boundary.result
 
-    monkeypatch.setattr(chat_service, "await_bounded_sync_call", queued_dispatch)
+    monkeypatch.setattr(_bounded_daemon, "await_bounded_sync_call", queued_dispatch)
     monkeypatch.setattr(gateway, "await_bounded_sync_call", queued_dispatch)
     monkeypatch.setattr(chat_service, "discover_provider_models", discover)
     monkeypatch.setattr(gateway, "discover_provider_models", discover)
