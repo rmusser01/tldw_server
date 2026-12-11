@@ -186,10 +186,13 @@ INDEX (owner_id, state, seq)
 The order is 12A first, because it is the contract the rest builds on. Then 12B, 12C and 12D run in parallel worktrees off the wave branch. 12E starts after 12B merges, because both edit the delete hunks of `character_messages.py` and `character_chat_sessions.py`. Each lane writes its red tests first and has SQLite and Postgres tests.
 
 **Agreed interfaces,** so the parallel lanes compile against each other:
-- 12A's store:
-  - `db.sync_outbox.enqueue(conn, *, owner_id, domain, object_id, conversation_id=None, tombstone_payload=None)`. It is idempotent, and a tombstone upgrades a pending create.
-  - `list_pending(owner_id, limit)` in sequence order, skipping `failed`.
-  - `has_pending(owner_id)`, `delete(seqs)` and `record_attempt(seq, *, error_code, failed)`.
+- 12A's store (`BE/core/DB_Management/chacha/sync_outbox_store.py`, as built):
+  - `db.sync_outbox.enqueue(conn, *, owner_id, domain, object_id, conversation_id=None, tombstone_payload=None) -> bool`. It returns whether a row was written.
+    - It is idempotent. A tombstone upgrades a create in place: the row keeps its `seq`, so it stays behind its parent, and it is pending again with no attempts. That includes a `failed` create. A tombstone never goes back to a create, and the first tombstone payload stays.
+    - A `chat.message` row must name its `conversation_id`, tombstones too. An unknown domain, an empty id or a non-mapping payload raises `InputError` before any SQL, so the caller's transaction is still usable.
+  - `list_pending(owner_id, limit) -> list[SyncOutboxRow]` in sequence order, skipping `failed`. `SyncOutboxRow` is a `TypedDict` (dict access) with `seq`, `owner_id`, `domain`, `object_id`, `conversation_id`, `kind` (`create` or `tombstone`), `tombstone_payload` (a decoded dict, or `None`), `state`, `attempts`, `last_attempt_at`, `last_error_code` and `created_at`. The timestamps are ISO 8601 UTC text on both backends.
+  - `has_pending(owner_id) -> bool`, `delete(seqs, *, kind=None) -> int` (rows deleted) and `record_attempt(seq, *, error_code, failed, kind=None) -> bool` (row found). A retryable attempt leaves the row pending and doesn't reopen a `failed` one.
+  - **Added to the agreed interface: the optional `kind`.** A tombstone can upgrade a create between the drain's Sync commit and its outbox delete (the third commit). Then `delete(seqs)` would drop the tombstone. 12B should pass the kind it listed, e.g. `delete(create_seqs, kind="create")`, and the same for `record_attempt`. The kept row is then a tombstone whose object already has a live head, not a tombstone head. 12B has to tell the two apart, and not drop such a row as "already published".
 - 12B's drain: `drain_sync_outbox(db, *, user_id, sync_service, limit, source="sync_outbox") -> SyncOutboxDrainResult(published, dropped, failed, pending)`.
 
 **12A, schema and store (M).**
