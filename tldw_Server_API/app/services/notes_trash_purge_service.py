@@ -19,8 +19,7 @@ ran, in ``Databases/notes_trash_retention.json``, and keeps that date when the
 job is turned off and on again. Nothing is purged until the retention window has
 passed since then, so notes already in Trash at the upgrade get the full window
 from the first run; notes trashed later follow the normal rule. The record is
-server-level because ChaChaNotes has no per-owner settings table to hold it, and
-the AuthNZ ``admin_settings`` table exists only on SQLite; the ``Databases``
+server-level because ChaChaNotes has no per-owner settings table to hold it. The ``Databases``
 directory is persisted in every deployment, like the Admin ``system_ops.json``
 store kept there.
 """

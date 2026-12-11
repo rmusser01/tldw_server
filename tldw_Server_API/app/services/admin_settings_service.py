@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import HTTPException
@@ -13,6 +12,7 @@ from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
 )
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.config import settings as app_settings
+from tldw_Server_API.app.core.DB_Management import admin_settings_repository
 
 
 async def get_cleanup_settings() -> dict[str, Any]:
@@ -134,23 +134,22 @@ async def _ensure_admin_settings_table() -> Any:
     return await get_db_pool()
 
 
+def _decode_risk_weights(raw: str | None) -> dict[str, Any]:
+    """Validate persisted values before either reading or applying a partial edit."""
+    if not raw:
+        return _copy_default_risk_weights()
+    try:
+        return _validate_risk_weights(json.loads(raw))
+    except json.JSONDecodeError:
+        logger.warning("Failed to decode persisted risk weights; falling back to defaults")
+        return _copy_default_risk_weights()
+
+
 async def get_risk_weights() -> dict[str, Any]:
     """Return the current risk weight configuration."""
     try:
         pool = await _ensure_admin_settings_table()
-        row = await pool.fetchone(
-            "SELECT value_json FROM admin_settings WHERE setting_key = ?",
-            _RISK_WEIGHTS_SETTING_KEY,
-        )
-        raw_payload = row.get("value_json") if row else None
-        if not raw_payload:
-            return _copy_default_risk_weights()
-        try:
-            payload = json.loads(str(raw_payload))
-        except json.JSONDecodeError as exc:
-            logger.warning("Failed to decode persisted risk weights; falling back to defaults")
-            return _copy_default_risk_weights()
-        return _validate_risk_weights(payload)
+        return _decode_risk_weights(await admin_settings_repository.read_setting(pool, _RISK_WEIGHTS_SETTING_KEY))
     except HTTPException:
         raise
     except Exception as exc:
@@ -162,23 +161,17 @@ async def set_risk_weights(weights: dict[str, Any]) -> dict[str, Any]:
     """Update risk weight configuration."""
     try:
         pool = await _ensure_admin_settings_table()
-        existing = await get_risk_weights()
-        merged = dict(existing)
-        merged.update(weights if isinstance(weights, dict) else {})
-        validated = _validate_risk_weights(merged)
-        await pool.execute(
-            """
-            INSERT INTO admin_settings (setting_key, value_json, updated_at)
-            VALUES (?, ?, ?)
-            ON CONFLICT(setting_key) DO UPDATE SET
-                value_json = excluded.value_json,
-                updated_at = excluded.updated_at
-            """,
-            _RISK_WEIGHTS_SETTING_KEY,
-            json.dumps(validated, sort_keys=True),
-            datetime.now(timezone.utc).isoformat(),
-        )
-        return validated
+
+        def merge(raw: str | None) -> str:
+            existing = _decode_risk_weights(raw)
+            if isinstance(weights, dict):
+                for category, fields in weights.items():
+                    if category in existing and isinstance(fields, dict):
+                        existing[category].update(fields)
+            return json.dumps(_validate_risk_weights(existing), sort_keys=True)
+
+        updated = await admin_settings_repository.modify_setting(pool, _RISK_WEIGHTS_SETTING_KEY, merge)
+        return json.loads(updated)
     except HTTPException:
         raise
     except Exception as exc:
