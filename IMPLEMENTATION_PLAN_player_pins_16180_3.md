@@ -5,7 +5,7 @@ See Docs/Design/2026-12-11-player-persona-pins.md.
 **Goal**: Import and manage player profiles and resolve default precedence.
 **Success Criteria**: Two owners and two characters cannot override each other.
 **Tests**: Parser, profile lifecycle, fallback and scope.
-**Status**: In Progress
+**Status**: Complete
 
 ## Stage 2 · Server behavior
 **Goal**: Freeze player identity for native creation and explicit settings changes.
@@ -23,4 +23,4 @@ See Docs/Design/2026-12-11-player-persona-pins.md.
 **Goal**: Verify the combined experience and document it.
 **Success Criteria**: Verified changes committed with recorded limitations.
 **Tests**: Focused regression suites, OpenAPI, lint, Bandit and git checks.
-**Status**: Not Started
+**Status**: In Progress
