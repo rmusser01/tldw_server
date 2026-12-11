@@ -30,6 +30,8 @@ The lifecycle was already self-contained inside the client: one contiguous block
 config cache, its storage handles and the initialization counters, and the domain mixins reach
 it only through public methods. Its own dependencies never import the client at runtime.
 
+This carries out the workaround-removal half of ADR-069's Stage 3 follow-up.
+
 ## Alternatives considered
 
 | Option | Why rejected |

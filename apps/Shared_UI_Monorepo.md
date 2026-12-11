@@ -38,6 +38,7 @@ bun run --cwd tldw-frontend dev
 2. **Extension entries** → `packages/ui/src/entries/` (background, sidepanel, content scripts)
 3. **Web-only code** → `tldw-frontend/` (auth, Next.js pages, browser shims)
 4. **Always use `{ ssr: false }`** when importing shared routes in Next.js pages
+5. **Connection config in shared-bundle code** → `services/tldw/config-service.ts`. Do not statically import `services/tldw/TldwApiClient.ts` from modules that load with the app shell (stores, bootstrap): it brings every API domain with it. `tldw-frontend/scripts/check-ui-import-cycles.mjs` enforces this ([ADR-152](../Docs/ADR/152-frontend-config-service-below-api-client.md)).
 
 ## More Information
 
