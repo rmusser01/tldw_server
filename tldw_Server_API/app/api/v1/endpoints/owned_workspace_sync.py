@@ -1,9 +1,11 @@
 """Authenticated owned workspace exchange through the native ChaChaNotes database."""
 
+import base64
 from contextlib import contextmanager
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import Field
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, require_expected_user_if_present
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
@@ -12,20 +14,46 @@ from tldw_Server_API.app.api.v1.endpoints.reading_bookmark_sync import _ContentS
 from tldw_Server_API.app.core.Collections import reading_bookmark_exchange as bindings
 from tldw_Server_API.app.core.DB_Management import owned_workspace_exchange, research_chat_exchange
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError, NotFoundError
+from tldw_Server_API.app.core.Sync_Contracts.chat_files import MAX_FILES
+from tldw_Server_API.app.core.Sync_Contracts.research_chat import CHUNK_BYTES
 
 Database = Annotated[CharactersRAGDB, Depends(get_chacha_db_for_user)]
 ScopeId = Annotated[str, Query(min_length=1, max_length=255)]
+
+
+class _ResearchFile(_Enable):
+    workspace_id: str = Field(min_length=1, max_length=36)
+    conversation_id: str = Field(min_length=1, max_length=1024)
+    message_id: str = Field(min_length=1, max_length=1024)
+    position: int = Field(ge=0, lt=MAX_FILES)
+    index: int = Field(ge=0)
+
+
+class _UploadResearchFile(_ResearchFile):
+    descriptor: dict
+    mutation_id: str = Field(min_length=1, max_length=36)
+    expected_head: str | None = Field(min_length=1, max_length=256)
+    data_base64: str = Field(max_length=((CHUNK_BYTES + 2) // 3) * 4)
+
+
+class _DownloadResearchFile(_ResearchFile):
+    head: str = Field(min_length=1, max_length=256)
 
 
 def install(sync_router: APIRouter, get_service, user_id) -> None:
     """Register owner-bound workspace operations under the main sync router."""
     _install(sync_router, get_service, user_id, owned_workspace_exchange, "/owned-workspaces")
     _install(sync_router, get_service, user_id, research_chat_exchange, "/research-workspace-chat")
+    _install(
+        sync_router, get_service, user_id, research_chat_exchange, "/research-workspace-chat-details", details=True
+    )
 
 
-def _install(sync_router: APIRouter, get_service, user_id, store, prefix: str) -> None:
+def _install(sync_router: APIRouter, get_service, user_id, store, prefix: str, *, details=False) -> None:
     """Use the same personal account boundary for two independently enrolled owners."""
     chat = store is research_chat_exchange
+    options = {"details": True} if details else {}
+    name = "research_chat_details" if details else "research_chat"
     router = APIRouter(prefix=prefix, dependencies=[Depends(require_expected_user_if_present)])
 
     @contextmanager
@@ -42,7 +70,7 @@ def _install(sync_router: APIRouter, get_service, user_id, store, prefix: str) -
         except ValueError:
             raise HTTPException(422, "Invalid workspace exchange request.") from None
 
-    @router.get("/readiness", name="research_chat_readiness" if chat else None)
+    @router.get("/readiness", name=f"{name}_readiness" if chat else None)
     def owned_workspace_readiness(
         dataset_id: ScopeId,
         device_id: ScopeId,
@@ -51,25 +79,27 @@ def _install(sync_router: APIRouter, get_service, user_id, store, prefix: str) -
         service=Depends(get_service),
     ):
         with checked(service, db, user, dataset_id, device_id):
-            return store.selection(db, dataset_id, device_id)
+            return store.selection(db, dataset_id, device_id, **options)
 
-    @router.post("/enable", name="enable_research_chat" if chat else None)
+    @router.post("/enable", name=f"enable_{name}" if chat else None)
     def enable_owned_workspaces(
         request: _Enable, db: Database, user=Depends(get_request_user), service=Depends(get_service)
     ):
         with checked(service, db, user, request.dataset_id, request.device_id):
-            return store.selection(db, request.dataset_id, request.device_id, enable_epoch=request.owner_epoch)
+            return store.selection(
+                db, request.dataset_id, request.device_id, enable_epoch=request.owner_epoch, **options
+            )
 
-    @router.post("/scan", name="scan_research_chat" if chat else None)
+    @router.post("/scan", name=f"scan_{name}" if chat else None)
     def scan_owned_workspaces(
         request: _ContentScan, db: Database, user=Depends(get_request_user), service=Depends(get_service)
     ):
         with checked(service, db, user, request.dataset_id, request.device_id):
             return store.scan(
-                db, request.dataset_id, request.device_id, request.owner_epoch, request.after, request.limit
+                db, request.dataset_id, request.device_id, request.owner_epoch, request.after, request.limit, **options
             )
 
-    @router.post("/ancestry", name="check_research_chat_ancestry" if chat else None)
+    @router.post("/ancestry", name=f"check_{name}_ancestry" if chat else None)
     def check_owned_workspace_ancestry(
         request: _Ancestry, db: Database, user=Depends(get_request_user), service=Depends(get_service)
     ):
@@ -82,9 +112,10 @@ def _install(sync_router: APIRouter, get_service, user_id, store, prefix: str) -
                 request.id,
                 request.head,
                 request.ancestor,
+                **options,
             )
 
-    @router.put("/items/{workspace_id}", name="write_research_chat" if chat else None)
+    @router.put("/items/{workspace_id}", name=f"write_{name}" if chat else None)
     def write_owned_workspace(
         workspace_id: str, request: _Write, db: Database, user=Depends(get_request_user), service=Depends(get_service)
     ):
@@ -98,6 +129,29 @@ def _install(sync_router: APIRouter, get_service, user_id, store, prefix: str) -
                 request.mutation_id,
                 request.expected_head,
                 request.record,
+                **options,
             )
+
+    if details:
+
+        @router.post("/upload")
+        def upload_research_chat_file(
+            request: _UploadResearchFile, db: Database, user=Depends(get_request_user), service=Depends(get_service)
+        ):
+            with checked(service, db, user, request.dataset_id, request.device_id):
+                quota = service.settings.user_blob_quota_bytes
+                if quota is not None:
+                    usage = service.store.summarize_blob_quota(user_id(user))
+                    quota -= usage.used_blob_bytes + usage.reserved_blob_bytes
+                store.upload(db, **request.model_dump(), quota=quota)
+                return {"ok": True}
+
+        @router.post("/download")
+        def download_research_chat_file(
+            request: _DownloadResearchFile, db: Database, user=Depends(get_request_user), service=Depends(get_service)
+        ):
+            with checked(service, db, user, request.dataset_id, request.device_id):
+                payload = store.download(db, **request.model_dump())
+                return {"data_base64": base64.b64encode(payload).decode("ascii")}
 
     sync_router.include_router(router)

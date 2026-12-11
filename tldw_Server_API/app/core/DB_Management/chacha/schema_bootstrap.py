@@ -1109,6 +1109,17 @@ def _postgres_schema_is_current(
             from .research_chat_schema import verify_postgres as verify_research_chat
 
             verify_research_chat(ctx, conn)
+        if current_version >= 104:
+            from .research_chat_details_schema import verify_postgres as verify_research_chat_details
+
+            verify_research_chat_details(ctx, conn)
+            # A migrated runtime role has DML only. Verify the Chat sidecar table
+            # without invoking the metadata writer's lazy CREATE TABLE path.
+            ctx.backend.execute(
+                "SELECT message_id,tool_calls_json,extra_json,last_modified FROM message_metadata LIMIT 0",
+                connection=conn,
+            )
+            ctx.db._message_metadata_table_ready = True
     if current_version >= 97 and not study_pack_jobs.postgres_study_pack_job_receipts_ready(
         ctx, conn, repair=repair_receipts,
     ):

@@ -60,21 +60,28 @@ def descriptors(dataset_id: str, message_id: str, files: list[dict]) -> list[dic
     return validate_descriptors(dataset_id, message_id, result)
 
 
+def validate_descriptor(dataset_id: str, message_id: str, index: int, item: object) -> None:
+    """Check the identity and metadata of one ordered slot before staging its bytes."""
+    if type(index) is not int or not 0 <= index < MAX_FILES:
+        raise ValueError("Invalid Chat attachment position")
+    if not isinstance(item, dict) or item.keys() != _FIELDS:
+        raise ValueError("Invalid Chat attachment descriptor")
+    validate_file_info(item["mime_type"], item["display_name"], item["size_bytes"])
+    digest = item["sha256"]
+    if (
+        not isinstance(digest, str)
+        or not re.fullmatch("[0-9a-f]{64}", digest)
+        or item["attachment_id"] != attachment_id(dataset_id, message_id, index, digest)
+    ):
+        raise ValueError("Invalid Chat attachment identity")
+
+
 def validate_descriptors(dataset_id: str, message_id: str, value: object) -> list[dict]:
     if not isinstance(value, list) or not 1 <= len(value) <= MAX_FILES:
         raise ValueError("Invalid Chat attachment count")
     size = 0
     for index, item in enumerate(value):
-        if not isinstance(item, dict) or item.keys() != _FIELDS:
-            raise ValueError("Invalid Chat attachment descriptor")
-        validate_file_info(item["mime_type"], item["display_name"], item["size_bytes"])
-        digest = item["sha256"]
-        if (
-            not isinstance(digest, str)
-            or not re.fullmatch("[0-9a-f]{64}", digest)
-            or item["attachment_id"] != attachment_id(dataset_id, message_id, index, digest)
-        ):
-            raise ValueError("Invalid Chat attachment identity")
+        validate_descriptor(dataset_id, message_id, index, item)
         size += item["size_bytes"]
     if size > MAX_TOTAL_BYTES:
         raise ValueError("Chat attachments exceed the message byte limit")
