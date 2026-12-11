@@ -6,15 +6,20 @@ import {
 } from "@/services/flashcard-assets"
 
 interface ManagedMarkdownImageProps {
-  assetUuid: string
+  /** Cache key handed to `acquire`/`release` (flashcard asset UUID or note attachment path). */
+  assetKey: string
   alt?: string
   className?: string
+  acquire?: (key: string) => Promise<string>
+  release?: (key: string) => void
 }
 
 export const ManagedMarkdownImage: React.FC<ManagedMarkdownImageProps> = ({
-  assetUuid,
+  assetKey,
   alt,
-  className = "my-2 max-w-full rounded-md border border-border"
+  className = "my-2 max-w-full rounded-md border border-border",
+  acquire = acquireFlashcardAssetObjectUrl,
+  release = releaseFlashcardAssetObjectUrl
 }) => {
   const [src, setSrc] = React.useState<string | null>(null)
   const [error, setError] = React.useState<string | null>(null)
@@ -24,7 +29,7 @@ export const ManagedMarkdownImage: React.FC<ManagedMarkdownImageProps> = ({
     setSrc(null)
     setError(null)
 
-    void acquireFlashcardAssetObjectUrl(assetUuid)
+    void acquire(assetKey)
       .then((objectUrl) => {
         if (!mounted) return
         setSrc(objectUrl)
@@ -36,14 +41,14 @@ export const ManagedMarkdownImage: React.FC<ManagedMarkdownImageProps> = ({
 
     return () => {
       mounted = false
-      releaseFlashcardAssetObjectUrl(assetUuid)
+      release(assetKey)
     }
-  }, [assetUuid])
+  }, [assetKey, acquire, release])
 
   if (error) {
     return (
       <span className="inline-flex items-center gap-2 rounded-md border border-border bg-surface2 px-2 py-1 text-[11px] text-text-muted">
-        {`Image unavailable: ${alt || "Flashcard image"}`}
+        {`Image unavailable: ${alt || "image"}`}
       </span>
     )
   }
