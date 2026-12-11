@@ -2880,8 +2880,10 @@ async def delete_note(
 import os as _os
 
 from tldw_Server_API.app.core.Workspaces.pty_terminal_manager import (
+    HOST_PTY_UNAVAILABLE,
     PTYQuotaExceededError,
     PTYSessionManager,
+    host_pty_supported,
 )
 from tldw_Server_API.app.core.Workspaces.scratch_workspace_service import ScratchWorkspaceService
 from tldw_Server_API.app.core.Workspaces.subagent_worktree_service import (
@@ -2894,6 +2896,7 @@ from tldw_Server_API.app.core.Workspaces.turn_diff_service import (
 )
 
 _PTY_MANAGER = PTYSessionManager()
+_PTY_UNSUPPORTED_CODE = "workspace_pty_unsupported_platform"
 
 
 def _is_workspace_pty_enabled() -> bool:
@@ -2937,6 +2940,14 @@ def _require_workspace_pty_access(current_user: User) -> None:
             "message": "Workspace host PTY terminals require single-user mode or administrator privileges.",
         },
     )
+
+
+def _require_workspace_pty_platform() -> None:
+    if not host_pty_supported():
+        raise HTTPException(
+            status_code=status.HTTP_501_NOT_IMPLEMENTED,
+            detail={"code": _PTY_UNSUPPORTED_CODE, "message": HOST_PTY_UNAVAILABLE},
+        )
 
 
 def get_pty_session_manager() -> PTYSessionManager:
@@ -3303,6 +3314,7 @@ async def list_workspace_terminals(
 ) -> dict[str, Any]:
     _require_workspace_pty_access(current_user)
     _require_workspace(db, workspace_id)
+    _require_workspace_pty_platform()
     uid = _workspace_user_id_int(current_user)
     return {
         "workspace_id": workspace_id,
@@ -3325,6 +3337,7 @@ async def create_workspace_terminal(
     _require_workspace_pty_access(current_user)
     _require_workspace_open(db, workspace_id)
     root_dir = _resolve_workspace_root_path(db, workspace_id)
+    _require_workspace_pty_platform()
     uid = _workspace_user_id_int(current_user)
     try:
         return await run_in_threadpool(
@@ -3359,6 +3372,7 @@ async def close_workspace_terminal(
 ) -> dict[str, Any]:
     _require_workspace_pty_access(current_user)
     _require_workspace(db, workspace_id)
+    _require_workspace_pty_platform()
     uid = _workspace_user_id_int(current_user)
     try:
         return await run_in_threadpool(
@@ -3407,6 +3421,11 @@ async def stream_workspace_terminal(
     if not (is_single_user_mode() or _is_user_admin_principal(principal)):
         with contextlib.suppress(Exception):
             await websocket.close(code=4403)
+        return
+
+    if not host_pty_supported():
+        with contextlib.suppress(Exception):
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason=_PTY_UNSUPPORTED_CODE)
         return
 
     try:
