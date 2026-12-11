@@ -1,7 +1,9 @@
 import asyncio
-import pytest
-from tldw_Server_API.app.core.Resource_Governance import RedisResourceGovernor, RGRequest
+from contextlib import AsyncExitStack
 
+import pytest
+
+from tldw_Server_API.app.core.Resource_Governance import RedisResourceGovernor, RGRequest
 
 pytestmark = pytest.mark.rate_limit
 
@@ -241,3 +243,245 @@ async def test_real_redis_requests_retry_after_monotonic(real_redis, rg_unique_n
     d3, _ = await rg.reserve(req)
     ra2 = int(d3.retry_after or 0)
     assert 0 <= ra2 <= ra1
+
+
+@pytest.mark.parametrize("lost_script", [False, True], ids=["lua", "watch"])
+@pytest.mark.parametrize("bottleneck", ["requests", "tokens", "streams", "jobs"])
+async def test_mixed_reservations_compete_across_independent_clients(real_redis, rg_unique_ns, monkeypatch, bottleneck, lost_script):
+    from redis.asyncio import Redis
+
+    limits = {"requests": "rpm", "tokens": "per_min", "streams": "max_concurrent", "jobs": "max_concurrent"}
+    policy = {name: {field: 1 if name == bottleneck else 2} for name, field in limits.items()}
+    policy["scopes"] = ["global", "user"]
+
+    class Loader:
+        def get_policy(self, _policy_id):
+            return policy
+
+    gate = asyncio.Barrier(2)
+
+    def staged_check(check):
+        async def check_then_contend(req):
+            result = await check(req)
+            await asyncio.wait_for(gate.wait(), timeout=5)
+            return result
+        return check_then_contend
+
+    async with AsyncExitStack() as stack:
+        workers = [RedisResourceGovernor(policy_loader=Loader(), ns=rg_unique_ns) for _ in range(2)]
+        for worker in workers:
+            worker._client = await stack.enter_async_context(Redis.from_url(real_redis, decode_responses=True))
+            if lost_script:
+                worker._multi_lua_sha = "f" * 40
+            monkeypatch.setattr(worker, "check", staged_check(worker.check))
+        categories = {name: {"units": 1} for name in limits}
+        reqs = [RGRequest(entity=f"user:{i}", categories=categories, tags={"policy_id": "p"}) for i in range(2)]
+        results = await asyncio.gather(*(w.reserve(req, op_id=f"op-{i}") for i, (w, req) in enumerate(zip(workers, reqs))))
+        assert sorted((decision.allowed, bool(handle)) for decision, handle in results) == [(False, False), (True, True)]
+        client = workers[0]._client
+        for i, (decision, _) in enumerate(results):
+            if not decision.allowed:
+                assert decision.details["categories"][bottleneck]["allowed"] is False
+                assert decision.retry_after > 0
+            for name in limits:
+                make_key = workers[i]._keys.win if name in ("requests", "tokens") else workers[i]._keys.lease
+                assert await client.zcard(make_key("p", name, "global", "*")) == 1
+                assert await client.zcard(make_key("p", name, "user", str(i))) == int(decision.allowed)
+        for i, worker in enumerate(workers):
+            assert await worker.reserve(reqs[1 - i], op_id=f"op-{1 - i}") == results[1 - i]
+
+@pytest.mark.parametrize("lost_script", [False, True], ids=["lua", "watch"])
+async def test_quantized_tokens_charge_the_same_real_members(real_redis, rg_unique_ns, lost_script):
+    class Loader:
+        def get_policy(self, _policy_id):
+            return {"tokens": {"per_min": 1_000_000}, "scopes": ["user"]}
+
+    worker = RedisResourceGovernor(policy_loader=Loader(), ns=rg_unique_ns)
+    if lost_script:
+        worker._multi_lua_sha = "f" * 40
+    req = RGRequest(entity="user:quantum", categories={"tokens": {"units": 50_000}}, tags={"policy_id": "p"})
+    decision, handle = await worker.reserve(req)
+    assert decision.allowed and handle
+    client = await worker._client_get()
+    assert await client.zcard(worker._keys.win("p", "tokens", "user", "quantum")) == 50
+    assert worker._last_used_multi_lua is (not lost_script)
+
+
+@pytest.mark.parametrize("outcome", ["daily_denial", "cancel"])
+async def test_ungranted_daily_admission_restores_live_and_owned_charges(real_redis, rg_unique_ns, monkeypatch, outcome):
+    from tldw_Server_API.app.core.Resource_Governance import governor, governor_redis
+
+    class Loader:
+        def get_policy(self, _policy_id):
+            return {"requests": {"rpm": 2, "daily_cap": 10}, "jobs": {"max_concurrent": 1, "daily_cap": 1}}
+
+    gov = RedisResourceGovernor(policy_loader=Loader(), ns=rg_unique_ns)
+    writes = {}
+    pending = asyncio.Event()
+
+    async def precheck(**kwargs):
+        return True, 0, {}
+
+    async def spend(*, category, units, op_id, **kwargs):
+        if category == "requests":
+            writes[(op_id, "2026-12-10")] = units
+            return True, 0, {"daily_inserted": True, "daily_day_utc": "2026-12-10", "daily_entry_id": 1}
+        if outcome == "cancel":
+            pending.set()
+            await asyncio.Future()
+        return False, 60, {}
+
+    async def settle(*, units, op_id, day_utc, **kwargs):
+        assert writes.pop((op_id, day_utc)) == units
+        return True
+
+    monkeypatch.setattr(governor_redis, "check_daily_cap", precheck)
+    monkeypatch.setattr(governor, "consume_daily_cap", spend)
+    monkeypatch.setattr(governor, "discard_unpublished_daily_cap", settle)
+    req = RGRequest(entity="user:daily", categories={"requests": {"units": 1}, "jobs": {"units": 1}}, tags={"policy_id": "p"})
+    task = asyncio.create_task(gov.reserve(req, op_id="operation"))
+    if outcome == "cancel":
+        await asyncio.wait_for(pending.wait(), timeout=5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        decision, handle = await task
+        assert not decision.allowed and handle is None
+    client = await gov._client_get()
+    assert await client.zcard(gov._keys.win("p", "requests", "user", "daily")) == 0
+    assert await client.zcard(gov._keys.lease("p", "jobs", "user", "daily")) == 0
+    assert writes == {}
+
+
+@pytest.mark.parametrize("limit", [1, 2])
+async def test_overlapping_operation_retries_publish_one_handle(real_redis, rg_unique_ns, monkeypatch, limit):
+    from redis.asyncio import Redis
+
+    from tldw_Server_API.app.core.Resource_Governance import governor, governor_redis
+
+    class Loader:
+        def get_policy(self, _pid):
+            return {"jobs": {"max_concurrent": limit}, "minutes": {"daily_cap": 5}}
+
+    start = asyncio.Event()
+    finish = asyncio.Event()
+    duplicate_started = asyncio.Event()
+
+    async def precheck(**kwargs):
+        return True, 0, {}
+
+    async def spend(**kwargs):
+        start.set()
+        await finish.wait()
+        return True, 0, {}
+
+    monkeypatch.setattr(governor_redis, "check_daily_cap", precheck)
+    monkeypatch.setattr(governor_redis, "_RESERVE_CLAIM_TTL", 1)
+    monkeypatch.setattr(governor, "consume_daily_cap", spend)
+    req = RGRequest(entity="user:retry", categories={"jobs": {"units": 1}, "minutes": {"units": 1}}, tags={"policy_id": "p"})
+    async with AsyncExitStack() as stack:
+        a, b = [RedisResourceGovernor(policy_loader=Loader(), ns=rg_unique_ns) for _ in range(2)]
+        for worker in (a, b):
+            worker._client = await stack.enter_async_context(Redis.from_url(real_redis, decode_responses=True))
+
+        async def duplicate():
+            duplicate_started.set()
+            return await b.reserve(req, op_id="logical")
+
+        first = asyncio.create_task(a.reserve(req, op_id="logical"))
+        await asyncio.wait_for(start.wait(), timeout=5)
+        second = asyncio.create_task(duplicate())
+        await asyncio.wait_for(duplicate_started.wait(), timeout=5)
+        await asyncio.sleep(1.1)  # The owner must renew its claim while the ledger is still busy.
+        finish.set()
+        result, repeated = await asyncio.gather(first, second)
+        assert result[0].allowed and result[1]
+        assert repeated == result
+        assert await b.reserve(req, op_id="logical") == result
+        assert await b._client.zcard(b._keys.lease("p", "jobs", "user", "retry")) == 1
+
+
+@pytest.mark.parametrize("op_id", [None, "publish"])
+async def test_cancelled_handle_publication_returns_all_live_capacity(real_redis, rg_unique_ns, monkeypatch, ledger, op_id):
+    class Loader:
+        def get_policy(self, _pid):
+            return {"requests": {"rpm": 1, "daily_cap": 5}, "jobs": {"max_concurrent": 1}, "scopes": ["global", "user"]}
+
+    gov = RedisResourceGovernor(policy_loader=Loader(), ns=rg_unique_ns)
+    client = await gov._client_get()
+    written = asyncio.Event()
+
+    async def pause_handle(*args, **kwargs):
+        written.set()
+        await asyncio.Future()
+
+    req = RGRequest(entity="user:publish", categories={"requests": {"units": 1}, "jobs": {"units": 1}}, tags={"policy_id": "p"})
+    with monkeypatch.context() as patch:
+        patch.setattr(client, "hset", pause_handle)
+        task = asyncio.create_task(gov.reserve(req, op_id=op_id))
+        await asyncio.wait_for(written.wait(), timeout=5)
+        assert await ledger.total_for_day("user", "publish", "requests") == 1
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    for sc, ev in (("global", "*"), ("user", "publish")):
+        assert await client.zcard(gov._keys.win("p", "requests", sc, ev)) == 0
+        assert await client.zcard(gov._keys.lease("p", "jobs", sc, ev)) == 0
+    assert await ledger.total_for_day("user", "publish", "requests") == 0
+    retry, handle = await gov.reserve(req, op_id=op_id)
+    assert retry.allowed and handle
+    assert await ledger.total_for_day("user", "publish", "requests") == 1
+
+
+async def test_slow_ledger_starts_redis_lease_at_live_admission(real_redis, rg_unique_ns, ledger, monkeypatch):
+    from tldw_Server_API.app.core.Resource_Governance import governor
+
+    class Loader:
+        def get_policy(self, _pid):
+            return {"jobs": {"max_concurrent": 1, "ttl_sec": 2}, "minutes": {"daily_cap": 5}}
+
+    clock = [1000.0]
+    gov = RedisResourceGovernor(policy_loader=Loader(), ns=rg_unique_ns, time_source=lambda: clock[0])
+    spend = governor.consume_daily_cap
+
+    async def slow(**kwargs):
+        result = await spend(**kwargs)
+        clock[0] += 3
+        return result
+
+    monkeypatch.setattr(governor, "consume_daily_cap", slow)
+    req = RGRequest(entity="user:slow", categories={"minutes": {"units": 1}, "jobs": {"units": 1}}, tags={"policy_id": "p"})
+    decision, handle = await gov.reserve(req, op_id="slow")
+    assert decision.allowed and handle
+    job = RGRequest(entity="user:slow", categories={"jobs": {"units": 1}}, tags={"policy_id": "p"})
+    assert not (await gov.check(job)).allowed
+    clock[0] += 2
+    assert (await gov.check(job)).allowed
+
+
+async def test_durable_daily_charge_survives_missing_redis_receipt_and_memory_fallback(real_redis, rg_unique_ns, ledger):
+    from tldw_Server_API.app.core.Resource_Governance import MemoryResourceGovernor
+
+    policy = {"requests": {"rpm": 10, "daily_cap": 5}}
+
+    class Loader:
+        def get_policy(self, _pid):
+            return policy
+
+    req = RGRequest(entity="user:durable", categories={"requests": {"units": 1}}, tags={"policy_id": "p"})
+    first = RedisResourceGovernor(policy_loader=Loader(), ns=rg_unique_ns)
+    owner = await first.reserve(req, op_id="stable")
+    assert owner[0].allowed and owner[1]
+    await first.commit(owner[1])
+    client = await first._client_get()
+    await client.delete(first._keys.op(first._op_key("reserve", "stable")))
+
+    # Losing the Redis receipt loses its handle. Both a newly connected worker
+    # and its memory fallback can still recognize the charged durable identity.
+    second = RedisResourceGovernor(policy_loader=Loader(), ns=rg_unique_ns)
+    fallback = MemoryResourceGovernor(policies={"p": policy})
+    for worker in (second, fallback):
+        decision, handle = await worker.reserve(req, op_id="stable")
+        assert decision.allowed and handle
+        assert await ledger.total_for_day("user", "durable", "requests") == 1
