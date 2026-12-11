@@ -15,6 +15,7 @@ import NotesListPanel from '@/components/Notes/NotesListPanel'
 import CollapsibleSection from '@/components/Notes/CollapsibleSection'
 import NotesCollectionControls from '@/components/Notes/NotesCollectionControls'
 import NotesTagFilterSelect from '@/components/Notes/NotesTagFilterSelect'
+import NotesTagLimitNotice from '@/components/Notes/NotesTagLimitNotice'
 import type { NotesTagMatch } from '@/components/Notes/hooks/useNotesListManagement'
 import NotesListErrorMessage from '@/components/Notes/NotesListErrorMessage'
 import NotesSectionHelpButton from '@/components/Notes/NotesSectionHelpButton'
@@ -37,6 +38,8 @@ import {
   useNotesOffCanvasList,
 } from './hooks/useNotesOffCanvasList'
 import { focusActiveNotesListRow } from './notes-list-keyboard'
+import { CAPTURED_NOTE_KEYWORD } from '@/services/note-capture'
+import { NOTES_MAX_FILTER_TOKENS, limitNotesFilterTokens } from '@/services/notes-filter-tokens'
 
 // ---------------------------------------------------------------------------
 // Types
@@ -407,6 +410,14 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
     keywordTokens.length +
     (selectedNotebookId != null ? 1 : 0) +
     (queryInput.trim() ? 1 : 0)
+  // The search takes at most 20 tags, counting Inbox and the saved filter (W7-4).
+  const tagLimit = limitNotesFilterTokens({
+    required: [
+      ...(listViewMode === 'inbox' ? [CAPTURED_NOTE_KEYWORD] : []),
+      ...(selectedNotebook?.keywords ?? [])
+    ],
+    picked: keywordTokens
+  })
   // With no rows yet, "0 total" would be wrong while the first page loads (NL-16).
   // A refetch of a loaded empty list keeps its count.
   const isLoadingFirstRows = isFetching && filteredCount === 0 && (isPlaceholderData || !listLoaded)
@@ -927,6 +938,21 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                               'Save the picked tags as a saved filter. A saved filter shows notes that have all of its tags.'
                           })}
                     </Typography.Text>
+                    {selectedNotebook?.droppedKeywordCount ? (
+                      // An older filter trimmed to the search's 20 tags on load (W7-4).
+                      <Typography.Text
+                        type="secondary"
+                        className="block text-[11px] text-text-muted"
+                        data-testid="notes-notebook-trimmed-notice"
+                      >
+                        {t('option:notesSearch.notebookTrimmedNotice', {
+                          defaultValue:
+                            'This saved filter had {{total}} tags. Notes search takes at most {{max}}, so it uses the first {{max}}.',
+                          total: selectedNotebook.keywords.length + selectedNotebook.droppedKeywordCount,
+                          max: NOTES_MAX_FILTER_TOKENS
+                        })}
+                      </Typography.Text>
+                    ) : null}
                   </div>
                 )}
                 </CollapsibleSection>
@@ -969,18 +995,22 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         </Button>
                       </Popover>
                     </div>
-                    <NotesTagFilterSelect
-                      value={keywordTokens}
-                      options={keywordOptions}
-                      renderOptionLabel={(keyword) =>
-                        renderKeywordLabelWithFrequency(keyword, {
-                          includeCount: true,
-                          testIdPrefix: 'notes-keyword-filter-option-label'
-                        })
-                      }
-                      onSearch={handleKeywordFilterSearch}
-                      onChange={handleKeywordFilterChange}
-                    />
+                    <div>
+                      <NotesTagFilterSelect
+                        value={keywordTokens}
+                        options={keywordOptions}
+                        renderOptionLabel={(keyword) =>
+                          renderKeywordLabelWithFrequency(keyword, {
+                            includeCount: true,
+                            testIdPrefix: 'notes-keyword-filter-option-label'
+                          })
+                        }
+                        onSearch={handleKeywordFilterSearch}
+                        onChange={handleKeywordFilterChange}
+                        maxCount={keywordTokens.length + tagLimit.room}
+                      />
+                      <NotesTagLimitNotice limit={tagLimit} />
+                    </div>
                     {tagMatchApplies && onTagMatchChange ? (
                       <div
                         role="group"

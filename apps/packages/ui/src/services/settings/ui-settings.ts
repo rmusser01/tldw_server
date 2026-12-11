@@ -6,6 +6,7 @@ import {
   defineSetting
 } from "@/services/settings/registry"
 import { DEFAULT_SPLASH_CARD_NAMES } from "@/data/splash-card-names"
+import { capSavedFilterKeywords } from "@/services/notes-filter-tokens"
 import {
   normalizeMediaChatHandoffPayload,
   type MediaChatHandoffPayload
@@ -1051,6 +1052,8 @@ export type NotesNotebookSetting = {
   id: number
   name: string
   keywords: string[]
+  /** Tags an older saved filter lost when it was trimmed to the search's 20 (W7-4). */
+  droppedKeywordCount?: number
 }
 
 const coerceNotesNotebookSettings = (value: unknown): NotesNotebookSetting[] => {
@@ -1071,21 +1074,17 @@ const coerceNotesNotebookSettings = (value: unknown): NotesNotebookSetting[] => 
     const keywordsRaw = Array.isArray((entry as any).keywords)
       ? (entry as any).keywords
       : []
-    const keywordSeen = new Set<string>()
-    const keywords: string[] = []
-    for (const keyword of keywordsRaw) {
-      const normalizedKeyword = String(keyword || "").trim().toLowerCase()
-      if (!normalizedKeyword || keywordSeen.has(normalizedKeyword)) continue
-      keywordSeen.add(normalizedKeyword)
-      keywords.push(normalizedKeyword)
-      if (keywords.length >= 25) break
-    }
+    const { keywords, droppedKeywordCount } = capSavedFilterKeywords(
+      keywordsRaw,
+      (entry as any).droppedKeywordCount
+    )
     seenIds.add(id)
     seenNames.add(nameKey)
     out.push({
       id,
       name,
-      keywords
+      keywords,
+      ...(droppedKeywordCount > 0 ? { droppedKeywordCount } : {})
     })
     if (out.length >= 100) break
   }
