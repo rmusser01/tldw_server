@@ -53,6 +53,7 @@ class FailureOperation:
     streak_code: str
     outbox_enabled: bool
     hooks: FailureHooks
+    require_live_lease: bool = False
     post_commit_side_effects: list[tuple[Any, tuple[Any, ...], dict[str, Any]]] = field(default_factory=list)
     post_commit_cancel_uuid: str | None = None
     post_commit_cancel_reason: str | None = None
@@ -604,6 +605,8 @@ def _fail_postgres(manager: JobManager, op: FailureOperation, conn: Any) -> bool
                     return bool(
                         st in replay_states and op.completion_token and ct and str(ct) == str(op.completion_token)
                     )
+            if op.require_live_lease and not manager._locked_worker_lease_is_live(cur, op.job_id, op.lease_id):
+                return False
             if op.retryable:
                 retry_result = _retry_postgres(manager, op, conn, cur, mutation, elem)
                 if retry_result is not None:
@@ -1103,6 +1106,8 @@ def _fail_sqlite(manager: JobManager, op: FailureOperation, conn: Any) -> bool:
             if st in {"completed", "failed", "cancelled", "quarantined"}:
                 replay_states = {"failed", "quarantined"} if op.retryable else {"failed"}
                 return bool(st in replay_states and op.completion_token and ct and str(ct) == str(op.completion_token))
+        if op.require_live_lease and not manager._locked_worker_lease_is_live(conn.cursor(), op.job_id, op.lease_id):
+            return False
         retry_scheduled = False
         if op.retryable:
             retry_scheduled, replayed = _retry_sqlite(manager, op, conn, rowl)

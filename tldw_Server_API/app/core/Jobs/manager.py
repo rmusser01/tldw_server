@@ -7326,6 +7326,15 @@ class JobManager:
             f"AND lease_id = {placeholder} AND {deadline}"
         )
 
+    def _locked_worker_lease_is_live(self, cursor: Any, job_id: int, lease_id: str | None) -> bool:
+        """Check on database time after the caller has locked the Jobs row."""
+        placeholder = "%s" if self.backend == "postgres" else "?"
+        cursor.execute(
+            f"SELECT 1 FROM jobs WHERE id = {placeholder} AND {self._live_lease_condition(placeholder)}",  # nosec B608
+            (job_id, lease_id),
+        )
+        return cursor.fetchone() is not None
+
     def renew_live_lease(self, job_id: int, lease_id: str, *, seconds: int) -> bool:
         """Extend only an unexpired, uncancelled delivery, atomically on database time."""
         if not lease_id:
@@ -8133,6 +8142,7 @@ class JobManager:
         completion_token: str | None = None,
         expected_uuid: str | None = None,
         enforce: bool | None = None,
+        require_live_lease: bool = False,
     ) -> bool:
         """Mark a job as completed and clear the lease.
 
@@ -8204,6 +8214,8 @@ class JobManager:
                                 res_obj = self._maybe_encrypt_json(res_obj, str(base.get("domain")))
                         except _JOB_NONCRITICAL_EXCEPTIONS:
                             pass
+                        if require_live_lease and not self._locked_worker_lease_is_live(cur, job_id, lease_id):
+                            return False
                         completed_from_processing = False
                         completed_from_queued = False
                         ok = False
@@ -8484,6 +8496,8 @@ class JobManager:
                         res_obj = self._maybe_encrypt_json(res_obj, str(base.get("domain")))
                     except _JOB_NONCRITICAL_EXCEPTIONS:
                         pass
+                    if require_live_lease and not self._locked_worker_lease_is_live(conn.cursor(), job_id, lease_id):
+                        return False
                     completed_from_processing = False
                     completed_from_queued = False
                     ok = False
@@ -9045,6 +9059,7 @@ class JobManager:
         completion_token: str | None = None,
         quarantine: bool = True,
         expected_uuid: str | None = None,
+        require_live_lease: bool = False,
     ) -> bool:
         """Mark a job as failed; optionally reschedule with backoff if retryable.
 
@@ -9202,6 +9217,7 @@ class JobManager:
             completion_token=completion_token,
             quarantine=quarantine,
             expected_uuid=expected_uuid,
+            require_live_lease=require_live_lease,
             streak_code=str(error_code or error),
             outbox_enabled=JobManager._is_truthy(os.getenv("JOBS_EVENTS_OUTBOX", "")),
             hooks=FailureHooks(

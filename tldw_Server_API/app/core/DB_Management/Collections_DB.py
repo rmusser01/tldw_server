@@ -405,6 +405,10 @@ class ContentItemRow:
     content_changed: bool = False
 
 
+class AudiobookProjectOwnershipConflict(ValueError):
+    """Historical projects with ambiguous delivery ownership must remain untouched."""
+
+
 class QuickIngestPlanConflict(ValueError):
     """A stale source attempt or transport cannot change the current receipt."""
 
@@ -5945,6 +5949,7 @@ class CollectionsDatabase:
         retention_until: str | None = None,
         idempotency_key: str | None = None,
         disambiguate_title: bool = False,
+        connection: Any | None = None,
     ) -> CollectionsDatabase.OutputArtifactRow:
         now = _utcnow_iso()
         resolved_storage_path = self.resolve_output_storage_path(storage_path)
@@ -5977,13 +5982,13 @@ class CollectionsDatabase:
             result = self.backend.execute(
                 q + " RETURNING id, user_id, job_id, run_id, type, title, format, storage_path, metadata_json, "
                 "workspace_tag, created_at, media_item_id, chatbook_path, idempotency_key",
-                params,
+                params, connection=connection,
             )
             if result.first is not None:
                 return CollectionsDatabase.OutputArtifactRow(**result.first)
             if normalized_idempotency_key is None:
                 raise DatabaseError("Failed to create output artifact")
-            return self.get_output_artifact_by_idempotency_key(normalized_idempotency_key)
+            return self.get_output_artifact_by_idempotency_key(normalized_idempotency_key, connection=connection)
 
         try:
             return insert(title)
@@ -6002,6 +6007,7 @@ class CollectionsDatabase:
         idempotency_key: str,
         *,
         include_deleted: bool = False,
+        connection: Any | None = None,
     ) -> CollectionsDatabase.OutputArtifactRow:
         """Return the output created for a stable logical operation key."""
         key = str(idempotency_key or "").strip()
@@ -6012,7 +6018,7 @@ class CollectionsDatabase:
             "SELECT id, user_id, job_id, run_id, type, title, format, storage_path, "
             "metadata_json, workspace_tag, created_at, media_item_id, chatbook_path, idempotency_key "
             f"FROM outputs WHERE user_id = ? AND idempotency_key = ?{deleted_clause}",  # nosec B608
-            (self.user_id, key),
+            (self.user_id, key), connection=connection,
         ).first
         if not row:
             raise KeyError("output_not_found")
@@ -6075,9 +6081,24 @@ class CollectionsDatabase:
         return CollectionsDatabase.OutputArtifactRow(**row)
 
     def delete_output_artifact(self, output_id: int, *, hard: bool = False) -> bool:
+        with self.transaction() as conn:
+            return self._delete_output_in_transaction(output_id, hard=hard, connection=conn)
+
+    def _delete_output_in_transaction(self, output_id: int, *, hard: bool, connection: Any) -> bool:
+        candidate = self.backend.execute(
+            "SELECT type, deleted FROM outputs WHERE id = ? AND user_id = ?",
+            (output_id, self.user_id), connection=connection,
+        ).first
+        if not candidate:
+            return False
+        if not candidate["deleted"] and _is_audiobook_output_type(candidate["type"]):
+            self.lock_audiobook_usage(connection)
+        query = "SELECT id, type, metadata_json, storage_path, deleted FROM outputs WHERE id = ? AND user_id = ?"
+        if self.backend.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE"
         row = self.backend.execute(
-            "SELECT id, type, metadata_json, storage_path, deleted FROM outputs WHERE id = ? AND user_id = ?",
-            (output_id, self.user_id),
+            query,
+            (output_id, self.user_id), connection=connection,
         ).first
         if not row:
             return False
@@ -6094,19 +6115,16 @@ class CollectionsDatabase:
 
         if hard:
             q = "DELETE FROM outputs WHERE id = ? AND user_id = ? AND purge_state IS NULL"
-            res = self.backend.execute(q, (output_id, self.user_id))
+            res = self.backend.execute(q, (output_id, self.user_id), connection=connection)
         else:
             q = "UPDATE outputs SET deleted = 1, deleted_at = ? WHERE id = ? AND user_id = ? AND deleted = 0"
-            res = self.backend.execute(q, (_utcnow_iso(), output_id, self.user_id))
+            res = self.backend.execute(q, (_utcnow_iso(), output_id, self.user_id), connection=connection)
         ok = res.rowcount > 0
         if ok and should_decrement and size_bytes:
-            try:
-                self.update_audiobook_output_usage(-size_bytes)
-            except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
-                logger.warning("audiobook_quota: failed to decrement usage: {}", exc)
+            self.update_audiobook_output_usage(-size_bytes, connection=connection)
         return ok
 
-    def get_output_artifact_by_title(self, title: str, format_: str | None = None, include_deleted: bool = False) -> CollectionsDatabase.OutputArtifactRow:
+    def get_output_artifact_by_title(self, title: str, format_: str | None = None, include_deleted: bool = False, *, connection: Any | None = None) -> CollectionsDatabase.OutputArtifactRow:
         where = ["user_id = ?", "title = ?"]
         params: list[Any] = [self.user_id, title]
         if format_:
@@ -6118,7 +6136,7 @@ class CollectionsDatabase:
             "SELECT id, user_id, job_id, run_id, type, title, format, storage_path, metadata_json, workspace_tag, created_at, media_item_id, chatbook_path, idempotency_key "  # nosec B608
             f"FROM outputs WHERE {' AND '.join(where)} ORDER BY created_at DESC LIMIT 1"
         )
-        row = self.backend.execute(q, tuple(params)).first
+        row = self.backend.execute(q, tuple(params), connection=connection).first
         if not row:
             raise KeyError("output_not_found")
         return CollectionsDatabase.OutputArtifactRow(**row)
@@ -6390,32 +6408,112 @@ class CollectionsDatabase:
             return initial
         return int(row["used_bytes"] if isinstance(row, dict) else row[0] or 0)
 
-    def recompute_audiobook_output_usage(self) -> int:
-        try:
-            user_int = int(self.user_id)
-        except (TypeError, ValueError):
-            logger.warning("audiobook_quota: invalid user id for recompute: {}", self.user_id)
-            return 0
-        DatabasePaths.get_user_outputs_dir(user_int)
-        total_bytes = 0
-        offset = 0
-        limit = 200
+    def lock_audiobook_usage(self, connection: Any, *, recompute: bool = False) -> int:
+        """Serialize owner publications and reconstruct missing historical accounting."""
+        created = self.backend.execute(
+            "INSERT INTO audiobook_output_usage (user_id, used_bytes, updated_at) VALUES (?, 0, ?) "
+            "ON CONFLICT(user_id) DO NOTHING RETURNING used_bytes",
+            (self.user_id, _utcnow_iso()), connection=connection,
+        ).first
+        query = "SELECT used_bytes FROM audiobook_output_usage WHERE user_id = ?"
+        if self.backend.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE"
+        row = self.backend.execute(
+            query,
+            (self.user_id,), connection=connection,
+        ).first
+        if created is None and not recompute:
+            return int(row["used_bytes"])
+        total = 0
+        last_id = 0
         while True:
-            rows, total = self.list_output_artifacts_by_types(
-                types=["audiobook_audio", "audiobook_subtitle", "audiobook_alignment", "audiobook_package"],
-                limit=limit,
-                offset=offset,
-            )
-            for row in rows:
-                size = _extract_output_byte_size(row.metadata_json)
+            page = self.backend.execute(
+                "SELECT id, storage_path, metadata_json FROM outputs WHERE user_id = ? AND deleted = 0 "
+                "AND type IN ('audiobook_audio', 'audiobook_alignment', 'audiobook_subtitle', 'audiobook_package') "
+                "AND id > ? ORDER BY id LIMIT 200", (self.user_id, last_id), connection=connection,
+            ).rows
+            for output in page:
+                size = _extract_output_byte_size(output["metadata_json"])
                 if size is None:
-                    size = _resolve_output_size_bytes(self.user_id, row.storage_path)
-                if size:
-                    total_bytes += size
-            offset += len(rows)
-            if offset >= total or not rows:
+                    size = _resolve_output_size_bytes(self.user_id, output["storage_path"])
+                total += size or 0
+                last_id = output["id"]
+            if len(page) < 200:
                 break
-        return self.set_audiobook_output_usage(total_bytes)
+        self.backend.execute(
+            "UPDATE audiobook_output_usage SET used_bytes = ?, updated_at = ? WHERE user_id = ?",
+            (total, _utcnow_iso(), self.user_id), connection=connection,
+        )
+        return total
+
+    def recompute_audiobook_output_usage(self) -> int:
+        with self.transaction() as conn:
+            return self.lock_audiobook_usage(conn, recompute=True)
+
+    def find_audiobook_job_project(self, project_ref: str, job_id: int, job_uuid: str) -> AudiobookProjectRow | None:
+        """Find this delivery's project, including old projects with proven output ownership."""
+        rows = self.backend.execute(
+            "SELECT p.id, p.settings_json, EXISTS(SELECT 1 FROM audiobook_artifacts a "
+            "JOIN outputs o ON o.id = a.output_id WHERE a.project_id = p.id AND o.user_id = p.user_id "
+            "AND o.job_id = ?) AS owns_output, EXISTS(SELECT 1 FROM audiobook_artifacts a JOIN outputs o "
+            "ON o.id = a.output_id WHERE a.project_id = p.id AND o.user_id = p.user_id AND o.job_id IS NOT NULL) "
+            "AS bound_output FROM audiobook_projects p "
+            "WHERE p.user_id = ? AND p.project_id = ? ORDER BY p.id",
+            (job_id, self.user_id, project_ref),
+        ).rows
+        owned = []
+        unbound = []
+        for row in rows:
+            try:
+                settings = json.loads(row["settings_json"] or "{}")
+            except (TypeError, ValueError):
+                settings = {}
+            identity = settings.get("worker_job_uuid") if isinstance(settings, dict) else None
+            if identity == job_uuid:
+                return self.get_audiobook_project(row["id"])
+            if identity is None:
+                if row["owns_output"]:
+                    owned.append(row["id"])
+                elif not row["bound_output"]:
+                    unbound.append(row["id"])
+        if len(owned) == 1:
+            return self.get_audiobook_project(owned[0])
+        server_allocated = re.fullmatch(r"abk_[0-9a-f]{12}", project_ref) or project_ref == f"abk_{job_id}"
+        if not owned and len(unbound) == 1 and server_allocated:
+            # The mounted submission minted this opaque reference before enqueueing.
+            return self.get_audiobook_project(unbound[0])
+        if owned or unbound:
+            raise AudiobookProjectOwnershipConflict("ambiguous historical audiobook job project")
+        return None
+
+    def audiobook_job_output_ids(self, project_id: int, job_id: int) -> dict[str, int]:
+        """Use project links as replay receipts, including outputs since removed or renamed."""
+        rows = self.backend.execute(
+            "SELECT a.output_id, a.metadata_json, o.storage_path FROM audiobook_artifacts a "
+            "JOIN audiobook_projects p ON p.id = a.project_id "
+            "LEFT JOIN outputs o ON o.id = a.output_id AND o.user_id = p.user_id AND o.job_id = ? "
+            "WHERE p.id = ? AND p.user_id = ?", (job_id, project_id, self.user_id),
+        ).rows
+        result = {}
+        for row in rows:
+            try:
+                meta = json.loads(row["metadata_json"] or "{}")
+            except (TypeError, ValueError):
+                meta = {}
+            path = meta.get("worker_output_path") if isinstance(meta, dict) else None
+            if path or row["storage_path"]:
+                result[path or row["storage_path"]] = row["output_id"]
+        return result
+
+    def find_audiobook_output(self, job_id: int, storage_path: str, connection: Any) -> OutputArtifactRow | None:
+        """A job-allocated path also identifies active pre-idempotency-key outputs."""
+        records = self.backend.execute(
+            "SELECT id FROM outputs WHERE user_id = ? AND job_id = ? AND storage_path = ? AND deleted = 0 LIMIT 2",
+            (self.user_id, job_id, storage_path), connection=connection,
+        ).rows
+        if len(records) > 1:
+            raise AudiobookProjectOwnershipConflict("ambiguous historical audiobook output")
+        return self.get_output_artifact(records[0]["id"], connection=connection) if records else None
 
     def rename_output_artifact(self, output_id: int, new_title: str, new_storage_path: str | None = None) -> CollectionsDatabase.OutputArtifactRow:
         fields = ["title = ?"]
@@ -6534,7 +6632,15 @@ class CollectionsDatabase:
         voice_profile_id: str | None,
         speed: float | None,
         metadata_json: str | None,
+        reuse_existing: bool = False,
     ) -> AudiobookChapterRow:
+        if reuse_existing:
+            existing = self.backend.execute(
+                "SELECT id FROM audiobook_chapters WHERE project_id = ? AND chapter_index = ?",
+                (project_id, chapter_index),
+            ).first
+            if existing:
+                return self.get_audiobook_chapter(existing["id"])
         q = (
             "INSERT INTO audiobook_chapters (project_id, chapter_index, title, start_offset, end_offset, "
             "voice_profile_id, speed, metadata_json) "
@@ -6588,6 +6694,7 @@ class CollectionsDatabase:
         format_: str,
         output_id: int,
         metadata_json: str | None,
+        connection: Any | None = None,
     ) -> AudiobookArtifactRow:
         q = (
             "INSERT INTO audiobook_artifacts (project_id, artifact_type, format, output_id, metadata_json) "
@@ -6600,18 +6707,18 @@ class CollectionsDatabase:
             output_id,
             metadata_json,
         )
-        res = self._execute_insert(q, params)
+        res = self._execute_insert(q, params, connection=connection)
         artifact_id = self._extract_lastrowid(res)
         if artifact_id is None:
             raise DatabaseError("audiobook_artifact_insert_failed")
-        return self.get_audiobook_artifact(artifact_id)
+        return self.get_audiobook_artifact(artifact_id, connection=connection)
 
-    def get_audiobook_artifact(self, artifact_id: int) -> AudiobookArtifactRow:
+    def get_audiobook_artifact(self, artifact_id: int, *, connection: Any | None = None) -> AudiobookArtifactRow:
         q = (
             "SELECT id, project_id, artifact_type, format, output_id, metadata_json "
             "FROM audiobook_artifacts WHERE id = ?"
         )
-        row = self.backend.execute(q, (artifact_id,)).first
+        row = self.backend.execute(q, (artifact_id,), connection=connection).first
         if not row:
             raise KeyError("audiobook_artifact_not_found")
         return AudiobookArtifactRow(**row)
@@ -9214,7 +9321,7 @@ class CollectionsDatabase:
         last_local_day = date.fromordinal(min(cutoff.toordinal() + 1, date.max.toordinal())).isoformat()
         collation = '"C"' if backend.backend_type == BackendType.POSTGRESQL else "BINARY"
         query = (
-            f"SELECT id, storage_path, {column} AS deadline FROM outputs WHERE {scope} "  # nosec B608 - internal columns
+            f"SELECT id, storage_path, type, deleted, {column} AS deadline FROM outputs WHERE {scope} "  # nosec B608 - internal columns
             f"AND {column} IS NOT NULL AND (substr({column}, 5, 1) <> '-' OR substr({column}, 8, 1) <> '-' "
             f"OR substr({column}, 1, 10) COLLATE {collation} <= ?)"
         )
@@ -9248,17 +9355,30 @@ class CollectionsDatabase:
         column = "retention_until" if grace_days is None else "deleted_at"
         removed = 0
         with backend.transaction() as conn:
+            usage_locked = False
             for batch in self._due_output_batches(backend, now, grace_days, connection=conn):
+                if not usage_locked and any(not row["deleted"] and _is_audiobook_output_type(row["type"]) for row in batch):
+                    self.lock_audiobook_usage(conn)
+                    usage_locked = True
                 pairs = ", ".join(["(?, ?)"] * len(batch))
                 params = [self.user_id]
                 for row in batch:
                     params.extend((row["id"], row["deadline"]))
                 result = backend.execute(
-                    f"DELETE FROM outputs WHERE {scope} AND (id, {column}) IN (VALUES {pairs})",  # nosec B608
+                    f"DELETE FROM outputs WHERE {scope} AND (id, {column}) IN (VALUES {pairs}) RETURNING type, deleted, metadata_json, storage_path",  # nosec B608
                     params,
                     connection=conn,
                 )
-                removed += int(result.rowcount or 0)
+                removed += len(result.rows)
+                released = 0
+                for row in result.rows:
+                    if not row["deleted"] and _is_audiobook_output_type(row["type"]):
+                        size = _extract_output_byte_size(row["metadata_json"])
+                        if size is None:
+                            size = _resolve_output_size_bytes(self.user_id, row["storage_path"])
+                        released += size or 0
+                if released:
+                    self.update_audiobook_output_usage(-released, connection=conn)
         return removed
 
     def purge_expired_outputs(self) -> int:

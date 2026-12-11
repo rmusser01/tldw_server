@@ -105,3 +105,17 @@ def test_export_subtitles_from_alignment_output_cached(client_user_only):
     resp2 = _post_subtitles(client_user_only, payload)
     assert resp2.status_code == 200
     assert resp2.headers.get("X-Subtitle-Output-Id") == str(first_id)
+
+
+def test_persisted_subtitle_obeys_live_audiobook_quota(client_user_only, monkeypatch):
+    monkeypatch.setenv("AUDIOBOOK_ARTIFACT_QUOTA_MB", "0.000001")
+    payload = {
+        "format": "srt", "persist": True, "mode": "sentence", "variant": "wide",
+        "alignment": {"engine": "kokoro", "sample_rate": 24000,
+                      "words": [{"word": "Hi", "start_ms": 0, "end_ms": 180}]},
+    }
+    response = _post_subtitles(client_user_only, payload)
+    assert response.status_code == 413
+    db = CollectionsDatabase(1)
+    assert db.list_output_artifacts_by_types(types=["audiobook_subtitle"])[1] == 0
+    assert not list(DatabasePaths.get_user_outputs_dir(1).glob("subtitle_*.srt"))

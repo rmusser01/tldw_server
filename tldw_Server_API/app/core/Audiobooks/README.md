@@ -58,3 +58,13 @@ Audiobooks contains the text parsing, chapter/tag interpretation, subtitle gener
 - Sentence splitting can use spaCy when enabled in Audiobooks configuration; behavior can differ when the optional model is absent.
 - Subtitle persistence and cache lifetime depend on Audiobooks configuration.
 - Speed scaling changes alignment timing, so subtitle and artifact tests should be checked together when timing logic changes.
+
+## Generation recovery and storage accounting
+
+Audiobook workers renew the acquired Jobs lease during synthesis. Conversion runs in a private attempt directory. The worker checks the exact live lease when it commits a chapter checkpoint, publishes an output, or acknowledges the job. Cancellation retires the current delivery. Unfinished provider calls can run again after a crash. Completed chapter audio, alignment, provider route, and the source plan resume from the owner's transient output directory. Keep that directory available to replacement workers alongside the user's output files and Collections database.
+
+A retry uses the same Jobs UUID, project, chapter ordinals, and output IDs. A committed output has one owner quota charge and one project link. Retrying after a user removed an output preserves the removal. A prepared result also survives losing the Jobs acknowledgement. Active or archived Jobs state supplies the public project status if the final Collections status update was interrupted. Success or terminal failure releases the chapter checkpoints. A replacement attempt retires abandoned render directories for its job.
+
+The worker can recover one historical project with the owner and server-generated project reference, or use a historical link to the job's output. Ambiguous unbound historical projects require operator inspection. For an old output committed before its link, the worker preserves its existing file and metadata and reconciles usage while recreating the link. Historical projects without saved provider work can require synthesis again.
+
+The worker and persisted subtitle exports check the same live owner quota. An owner with no counter starts from active output metadata and falls back to the stored file size for older rows. Existing counters normally continue from their recorded value. To repair an existing inaccurate counter on a deployment with a positive audiobook storage cap, set `AUDIOBOOK_QUOTA_RECOMPUTE=1` for the next generation or persisted subtitle export. The Collections maintenance method `recompute_audiobook_output_usage()` is also available. Scheduled and manual expiry release the removed bytes once, including for older files without stored sizes.

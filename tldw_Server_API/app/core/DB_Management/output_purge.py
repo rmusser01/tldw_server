@@ -64,18 +64,20 @@ def pending(db: CollectionsDatabase) -> list[int]:
 
 
 @contextmanager
-def _locked(db: CollectionsDatabase, output_id: int) -> Iterator[tuple[Any, dict | None]]:
+def _locked(db: CollectionsDatabase, output_id: int, *, account_usage: bool = False) -> Iterator[tuple[Any, dict | None]]:
     with db.transaction() as connection:
         # Lock all retention decisions for the same owner filename in the same order.
         # SQLite's BEGIN IMMEDIATE already does this. PostgreSQL has independent row locks.
         before = db.backend.execute(
-            "SELECT storage_path FROM outputs WHERE user_id=? AND id=?",
+            "SELECT storage_path, type, deleted FROM outputs WHERE user_id=? AND id=?",
             (db.user_id, output_id),
             connection=connection,
         ).first
         if not before:
             yield connection, None
             return
+        if account_usage and not before["deleted"] and _is_audiobook_output_type(before["type"]):
+            db.lock_audiobook_usage(connection)
         query = (
             "SELECT id, storage_path, retention_until, deleted, deleted_at, metadata_json, type, purge_state, purge_keep_identity "
             "FROM outputs WHERE user_id = ? AND id = ?"
@@ -126,7 +128,7 @@ def admit(
     describe_file: Callable[[str], list[int] | str | None],
 ) -> PurgeState | None:
     """Freeze the winning request only if this owner's current row is still due."""
-    with _locked(db, output_id) as (connection, row):
+    with _locked(db, output_id, account_usage=True) as (connection, row):
         if not row:
             return None
         if row["purge_state"] is not None:
