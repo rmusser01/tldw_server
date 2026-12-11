@@ -98,7 +98,12 @@ singleton and change-notification tests fail when that behavior is removed.
 **Success Criteria**: no `import(` of `TldwApiClient` remains in the store; store suites green;
 Stage 1 boundary rule green.
 **Tests**: `packages/ui/src/store/__tests__/*`, the component/hook suites that mount the store.
-**Status**: Not Started
+**Status**: Complete. The store's 11 lazy client loads became direct service calls. Of 124
+store and store-consumer suites, 119 passed with no edit; the five that steered the store
+through client stubs now stub the service (64 + 15 + 9 + 3 + 15 tests, plus the 28 tests that
+share the edited form harness). Where a suite gated or counted `apiSend` to track the
+connection probe, that gate and count now exclude the knowledge read, which shares the seam.
+A new store test fails if anything loads the client module while the store loads.
 
 ## Stage 4 — Verification and PR
 **Goal**: Land as one reviewable PR against `dev`.
