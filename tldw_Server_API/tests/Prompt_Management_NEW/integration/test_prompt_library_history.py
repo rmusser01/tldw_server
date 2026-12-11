@@ -1,15 +1,17 @@
 """Real prompt-library history, sync and restore behavior."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Barrier
 
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from tldw_Server_API.app.api.v1.schemas.prompt_schemas import PromptVersionResponse
-from tldw_Server_API.app.core.DB_Management.Prompts_DB import PromptsDatabase
+from tldw_Server_API.app.core.DB_Management.Prompts_DB import ConflictError, PromptsDatabase
 
 from . import test_recipe_persistence_boundaries as boundaries
 
@@ -240,3 +242,218 @@ def test_recorded_membership_survives_mixed_usage_and_content_updates(actions):
                 assert actual["usage_count"] == uses
         finally:
             db.close_connection()
+
+
+@pytest.mark.parametrize("collisions, expected_name", [
+    ([], "Deleted-Title"),
+    (["Deleted-Title", "Deleted 2 - Title"], "Deleted 3 - Title"),
+])
+def test_legacy_delete_releases_name_with_one_durable_tombstone(history_client, collisions, expected_name):
+    client, db = history_client
+    for name in collisions:
+        db.add_prompt(name, None, "collision")
+    created = client.post("/api/v1/prompts/create", json={
+        "name": "Title", "content": "originaltoken", "keywords": ["Blue"],
+    })
+    assert created.status_code == 201, created.text
+    old_id = created.json()["prompt_id"]
+    old_uuid = db.get_prompt_by_id(old_id)["uuid"]
+    assert client.delete(f"/api/v1/prompts/{old_uuid}").status_code == 204
+    assert client.delete(f"/api/v1/prompts/{old_id}").status_code == 404
+    assert client.get("/api/v1/prompts/Title").status_code == 404
+
+    created_again = client.post("/api/v1/prompts/create", json={"name": "Title", "content": "replacementtoken"})
+    assert created_again.status_code == 201, created_again.text
+    new_id = created_again.json()["prompt_id"]
+    assert new_id != old_id
+    live = client.get("/api/v1/prompts/Title").json()
+    assert (live["id"], live["version"], live["details"]) == (new_id, 1, "replacementtoken")
+    assert live["uuid"] != old_uuid
+    assert _restore(client, old_id, 1).status_code == 409
+    assert db.add_prompt("Title", None, "replacementtoken", overwrite=True)[:2] == (new_id, live["uuid"])
+
+    # Read committed state from another connection, including the raw FTS postings.
+    db.close_connection()
+    tombstone = db.get_prompt_by_id(old_id, include_deleted=True)
+    assert (tombstone["uuid"], tombstone["name"], tombstone["deleted"], tombstone["version"]) == (
+        old_uuid, expected_name, 1, 2,
+    )
+    conn = db.get_connection()
+    assert conn.execute("SELECT 1 FROM PromptKeywordLinks WHERE prompt_id=?", (old_id,)).fetchone() is None
+    assert conn.execute("SELECT rowid FROM prompts_fts WHERE prompts_fts MATCH 'originaltoken'").fetchall() == []
+    assert [row[0] for row in conn.execute(
+        "SELECT rowid FROM prompts_fts WHERE prompts_fts MATCH 'replacementtoken'"
+    )] == [new_id]
+    events = db.get_sync_log_entries()
+    deletes = [event for event in events if event["entity_uuid"] == old_uuid and event["operation"] == "delete"]
+    assert len(deletes) == 1
+    deletion = deletes[0]
+    assert deletion["version"] == 2
+    assert deletion["payload"] == {key: tombstone[key] for key in (
+        "uuid", "name", "version", "last_modified", "client_id", "deleted",
+    )}
+    unlinks = [event for event in events if event["operation"] == "unlink"]
+    assert len(unlinks) == 1
+    assert unlinks[0]["payload"]["prompt_uuid"] == old_uuid
+    assert unlinks[0]["change_id"] > deletion["change_id"]
+    assert [db.get_prompt_by_name(name)["details"] for name in collisions] == ["collision"] * len(collisions)
+
+
+def test_explicit_restore_and_overwrite_keep_the_intended_identity_after_recreation(history_client):
+    client, db = history_client
+    first_id, first_uuid, _ = db.add_prompt("Title", None, "First", keywords=["Blue"])
+    assert db.soft_delete_prompt(first_id)
+    restored = _restore(client, first_id, 1)
+    assert restored.status_code == 200, restored.text
+    assert (restored.json()["uuid"], restored.json()["name"], restored.json()["keywords"]) == (
+        first_uuid, "Title", ["Blue"],
+    )
+    assert db.soft_delete_prompt(first_id)
+    second_id, second_uuid, _ = db.add_prompt("Title", None, "Second")
+    assert first_id != second_id
+    assert db.soft_delete_prompt(second_id)
+    # Clearing acknowledged sync history must not make overwrite revive the wrong row.
+    db.delete_sync_log_entries([event["change_id"] for event in db.get_sync_log_entries()])
+    assert db.add_prompt("Title", None, "Overwrite", overwrite=True)[:2] == (second_id, second_uuid)
+    assert db.get_prompt_by_name("Title")["uuid"] == second_uuid
+    assert db.get_prompt_by_id(first_id) is None
+
+
+@pytest.fixture
+def v7_client(history_client, tmp_path, monkeypatch):
+    client, _ = history_client
+    path = tmp_path / "legacy-v7.db"
+    with monkeypatch.context() as patch:
+        patch.setattr(PromptsDatabase, "_CURRENT_SCHEMA_VERSION", 7)
+        old = PromptsDatabase(path, client_id="v7")
+        try:
+            old.add_prompt("Deleted-Title", None, "Collision")
+            for authored, stored in [
+                ("Title", "Title"), ("Deleted-Confirmed", "Deleted-Confirmed"),
+                ("Other", "Deleted-Other"), ("Deleted 2 - Unknown", "Deleted 2 - Unknown"),
+                ("Deleted-Used", "Deleted-Used"),
+            ]:
+                row_id, uuid, _ = old.add_prompt(authored, None, "Old")
+                if authored == "Deleted-Used":
+                    old.record_prompt_usage(row_id)
+                with old.transaction() as conn:
+                    row = conn.execute("SELECT * FROM Prompts WHERE id=?", (row_id,)).fetchone()
+                    version = row["version"] + 1
+                    conn.execute("UPDATE Prompts SET name=?, deleted=1, version=? WHERE id=?", (stored, version, row_id))
+                    old._delete_fts_prompt(conn, row)
+                    old._log_sync_event(conn, "Prompts", uuid, "delete", version, {
+                        "uuid": uuid, "version": version, "deleted": 1,
+                    })
+                    if "Unknown" in stored:
+                        conn.execute("DELETE FROM sync_log WHERE entity_uuid=? AND version=1", (uuid,))
+        finally:
+            old.close()
+    db = PromptsDatabase(path, client_id="upgraded")
+    monkeypatch.setitem(client.app.dependency_overrides, boundaries.prompts.get_prompts_db_for_user, lambda: db)
+    try:
+        yield client, db
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("name, alias", [("Title", "Deleted 2 - Title"), ("Deleted-Confirmed", "Deleted-Deleted-Confirmed")])
+def test_v7_ordinary_create_releases_proven_legacy_name_once(v7_client, name, alias):
+    client, db = v7_client
+    old = db.get_prompt_by_name(name, include_deleted=True)
+    uuid, old_id = old["uuid"], old["id"]
+    before = db.get_sync_log_entries()
+    # Two writers racing for the released name can only create one replacement.
+    barrier = Barrier(2)
+
+    def create():
+        barrier.wait(timeout=10)
+        return client.post("/api/v1/prompts/create", json={"name": name, "content": "New"})
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = [future.result() for future in [pool.submit(create), pool.submit(create)]]
+    assert sorted(r.status_code for r in responses) == [201, 409]
+    new_id = next(r for r in responses if r.status_code == 201).json()["prompt_id"]
+    live = db.get_prompt_by_name(name)
+    assert live["id"] == new_id != old_id
+    assert (live["uuid"] != uuid, live["details"], live["version"]) == (True, "New", 1)
+    repaired = db.get_prompt_by_id(old_id, include_deleted=True)
+    assert (repaired["uuid"], repaired["name"], repaired["deleted"], repaired["version"]) == (uuid, alias, 1, 3)
+    events = db.get_sync_log_entries()
+    assert events[:len(before)] == before
+    assert [(e["operation"], e["entity_uuid"], e["version"]) for e in events[len(before):]] == [
+        ("update", uuid, 3), ("create", live["uuid"], 1),
+    ]
+    assert events[len(before)]["payload"] == {key: repaired[key] for key in (
+        "name", "uuid", "version", "deleted", "last_modified", "client_id",
+    )}
+    assert [v["version"] for v in _history(client, old_id)] == [1]
+    assert _restore(client, old_id, 1).status_code == 409
+    assert db.add_prompt(name, None, "Live overwrite", overwrite=True)[0] == new_id
+    db.update_prompt_by_id(new_id, {"name": "Moved replacement"})
+    db.delete_sync_log_entries([e["change_id"] for e in db.get_sync_log_entries()])
+    assert db.add_prompt(name, None, "Restored", overwrite=True)[:2] == (old_id, uuid)
+
+
+def test_v7_authored_alias_with_an_intervening_usage_update_can_be_recreated(v7_client):
+    client, db = v7_client
+    name = "Deleted-Used"
+    old = db.get_prompt_by_name(name, include_deleted=True)
+    result = client.post("/api/v1/prompts/create", json={"name": name})
+    assert result.status_code == 201, result.text
+    assert result.json()["prompt_id"] != old["id"]
+    repaired = db.get_prompt_by_id(old["id"], include_deleted=True)
+    assert (repaired["name"], repaired["version"], repaired["usage_count"]) == ("Deleted-Deleted-Used", 4, 1)
+
+
+@pytest.mark.parametrize("name", ["Deleted-Other", "Deleted 2 - Unknown"])
+def test_v7_ambiguous_or_previously_renamed_alias_is_reserved(v7_client, name):
+    client, db = v7_client
+    before = db.get_sync_log_entries()
+    old = db.get_prompt_by_name(name, include_deleted=True)
+    assert client.post("/api/v1/prompts/create", json={"name": name}).status_code == 409
+    with pytest.raises(ConflictError):
+        db.add_prompt(name, None, "Claim alias", overwrite=True)
+    assert db.get_prompt_by_id(old["id"], include_deleted=True) == old
+    assert db.get_sync_log_entries() == before
+
+
+def test_v7_failed_create_rolls_back_repair_and_explicit_overwrite_retains_identity(v7_client):
+    client, db = v7_client
+    old = db.get_prompt_by_name("Title", include_deleted=True)
+    before = db.get_sync_log_entries()
+    with db.transaction() as conn:
+        conn.execute("""CREATE TRIGGER fail_new_prompt BEFORE INSERT ON Prompts BEGIN
+            SELECT RAISE(ABORT, 'injected create failure');
+        END""")
+    response = client.post("/api/v1/prompts/create", json={"name": "Title"})
+    assert response.status_code == 500
+    assert db.get_prompt_by_id(old["id"], include_deleted=True) == old
+    assert db.get_sync_log_entries() == before
+    assert db.execute_query("SELECT 1 FROM PromptTombstoneNames").fetchone() is None
+    assert db.add_prompt("Title", None, "Restored", overwrite=True)[:2] == (old["id"], old["uuid"])
+    assert db.get_prompt_by_id(old["id"])["version"] == 3
+
+
+def test_delete_discards_a_residual_link_to_an_inactive_keyword(history_client):
+    _, db = history_client
+    prompt_id, _, _ = db.add_prompt("Dormant link", None, "Old", keywords=["Dormant"])
+    keyword_id = db.get_active_keyword_by_text("Dormant")["id"]
+    assert db.soft_delete_keyword("Dormant")
+    with db.transaction() as conn:
+        conn.execute("INSERT INTO PromptKeywordLinks(prompt_id, keyword_id) VALUES (?, ?)", (prompt_id, keyword_id))
+    assert db.soft_delete_prompt(prompt_id)
+    assert db.execute_query("SELECT 1 FROM PromptKeywordLinks WHERE prompt_id=?", (prompt_id,)).fetchone() is None
+
+
+def test_restore_by_id_keeps_verbatim_name_and_overwrite_cannot_claim_a_tombstone_alias(history_client):
+    _, db = history_client
+    name = "  Title "
+    row_id, uuid, _ = db.add_prompt(name, None, "Content")
+    assert db.soft_delete_prompt(row_id)
+    alias = db.get_prompt_by_id(row_id, include_deleted=True)["name"]
+    with pytest.raises(ConflictError):
+        db.add_prompt(alias, None, "Unrelated", overwrite=False)
+    with pytest.raises(ConflictError):
+        db.add_prompt(alias, None, "Unrelated", overwrite=True)
+    assert db.update_prompt_by_id(row_id, {})[0] == uuid
+    assert db.get_prompt_by_id(row_id)["name"] == name
