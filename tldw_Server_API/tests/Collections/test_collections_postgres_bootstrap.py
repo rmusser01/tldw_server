@@ -758,11 +758,19 @@ async def test_reading_import_job_records_and_replays_its_receipt_under_rls(owne
 
 
 @pytest.mark.asyncio
-async def test_export_job_failure_cleans_its_temp_file_under_rls(owner_background_env, monkeypatch):
+async def test_export_job_failure_cleans_its_temp_file_under_rls(
+    owner_background_env, fresh_services, monkeypatch, tmp_path
+):
     """A lost export race removes the temp file and leaves no cleanup row behind."""
+    from tldw_Server_API.app.core.AuthNZ.initialize import ensure_single_user_rbac_seed_if_needed
     from tldw_Server_API.app.core.DB_Management.Collections_DB import FileExportChanged
     from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
     from tldw_Server_API.app.core.File_Artifacts.jobs_worker import _handle_export_job
+
+    monkeypatch.setenv("AUTH_MODE", "single_user")
+    monkeypatch.setenv("SINGLE_USER_FIXED_ID", "2")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'authnz.db'}")
+    await ensure_single_user_rbac_seed_if_needed()
 
     _, serving = owner_background_env
     with scoped_context(user_id=2):
@@ -771,12 +779,17 @@ async def test_export_job_failure_cleans_its_temp_file_under_rls(owner_backgroun
             structured_json='{"columns": ["Name"], "rows": [["Ada"]]}',
         )
 
-    def lose_race(self, *args, **kwargs):
+    outputs = DatabasePaths.get_user_temp_outputs_dir(2)
+    staged_exports = []
+
+    def lose_race(self, file_id, *, export_storage_path, **kwargs):
+        staged_exports.append((file_id, (outputs / export_storage_path).read_text(encoding="utf-8").splitlines()))
         raise FileExportChanged("lost")
 
     monkeypatch.setattr(CollectionsDatabase, "update_file_artifact_export", lose_race)
     job = {"job_type": "file_artifact_export", "payload": {"file_id": row.id, "user_id": "2", "export_format": "csv"}}
     result = await _handle_export_job(job)
+    assert staged_exports == [(row.id, ["Name", "Ada"])]  # nosec B101
     assert result["skipped"] is True  # nosec B101
-    assert list(DatabasePaths.get_user_temp_outputs_dir(2).glob("file_*")) == []  # nosec B101
+    assert list(outputs.glob("file_*")) == []  # nosec B101
     assert _owner_rows("file_artifact_export_cleanup", 2, serving) == []  # nosec B101
