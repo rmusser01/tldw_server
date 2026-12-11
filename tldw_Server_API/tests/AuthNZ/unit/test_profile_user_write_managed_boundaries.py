@@ -955,9 +955,13 @@ async def test_postgres_bootstrap_executes_static_ddl_as_guarded_single_statemen
         def __init__(self) -> None:
             self._authnz_profile_user_guard_identity = self
 
-        async def fetchval(self, query: str) -> bool:
+        async def fetchval(self, query: str, *args: object) -> bool | None:
             from tldw_Server_API.app.core.AuthNZ.database import POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL
 
+            if query == "SELECT pg_advisory_xact_lock($1)":
+                assert args == (0x544C44575F505631,) and not executed
+                executed.append(query)
+                return None
             if query == POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL:
                 return True
             assert "table_schema = 'public'" in query
@@ -997,6 +1001,7 @@ async def test_postgres_bootstrap_executes_static_ddl_as_guarded_single_statemen
     assert candidate_repair_connections == readiness_connections
     assert candidate_validation_connections == readiness_connections
     assert len(executed) > 1
+    assert executed[0] == "SELECT pg_advisory_xact_lock($1)"
     assert all(statement.count(";") <= 1 for statement in executed)
     assert any(
         "CREATE TABLE IF NOT EXISTS public.users" in statement
@@ -1009,9 +1014,12 @@ async def test_postgres_bootstrap_propagates_sanitized_readiness_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     secret = "postgres://user:password@example.invalid/authnz"
+    readiness_reached = False
 
     async def _fail_readiness(connection: object) -> None:
         del connection
+        nonlocal readiness_reached
+        readiness_reached = True
         raise RuntimeError(secret)
 
     monkeypatch.setattr(
@@ -1028,9 +1036,20 @@ async def test_postgres_bootstrap_propagates_sanitized_readiness_failure(
             return False
 
     class _Connection:
-        async def fetchval(self, query: str) -> bool:
+        async def fetchval(self, query: str, *args: object) -> bool | None:
+            from tldw_Server_API.app.core.AuthNZ.database import POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL
+
+            if query == "SELECT pg_advisory_xact_lock($1)":
+                assert args == (0x544C44575F505631,)
+                return None
+            if query == POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL:
+                return True
             assert "table_schema = 'public'" in query
             return True
+
+        async def execute(self, query: object) -> str:
+            assert isinstance(query, str)
+            return "CREATE"
 
         def transaction(self) -> _Transaction:
             return _Transaction()
@@ -1058,3 +1077,4 @@ async def test_postgres_bootstrap_propagates_sanitized_readiness_failure(
 
     assert secret not in str(exc_info.value)
     assert exc_info.value.__cause__ is None
+    assert readiness_reached

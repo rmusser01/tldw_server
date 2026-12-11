@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import math
 import os
+import signal
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -42,6 +43,13 @@ _CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS = (
     UnicodeDecodeError,
     ValueError,
 )
+
+try:
+    from psycopg.errors import LockNotAvailable, QueryCanceled
+except ImportError:
+    _LEASE_RENEW_EXCEPTIONS = _CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS
+else:
+    _LEASE_RENEW_EXCEPTIONS = (*_CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS, LockNotAvailable, QueryCanceled)
 
 
 def _build_chacha_db_for_user(user_id: str) -> CharactersRAGDB:
@@ -203,6 +211,7 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
     """Shared background worker for Chatbooks when using core Jobs backend.
 
     Processes jobs for all users by acquiring next job from the global Jobs table.
+    Shutdown stops polling, not an in-flight claim or the job it returns.
     """
     logger.info("Starting Core Jobs worker for Chatbooks domain")
     jm = JobManager()
@@ -260,12 +269,11 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
             chatbooks_job_id = payload.get("chatbooks_job_id")
             async def _start_renewal(job_id: int, _lease_seconds=lease_seconds, _lease_id=lease_id, _renew_interval=renew_interval, _renew_jitter=renew_jitter):
                 async def _loop():
+                    # This job owns renewal until its terminalization or cleanup.
                     while True:
                         try:
-                            if stop_event and stop_event.is_set():
-                                return
                             jm.renew_job_lease(int(job_id), seconds=_lease_seconds, worker_id=worker_id, lease_id=str(_lease_id))
-                        except _CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS as e:
+                        except _LEASE_RENEW_EXCEPTIONS as e:
                             logger.debug(f"Core Jobs Worker: lease renew failed for job {job_id}: {e}")
                             try:
                                 get_metrics_registry().increment(
@@ -634,7 +642,7 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                 )
             except _CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS:
                 logger.debug("metrics increment failed for worker_loop_error")
-            await asyncio.sleep(poll_sleep)
+            await _wait_for_backoff_or_stop(stop_event, poll_sleep)
         finally:
             try:
                 job_scope.close()
@@ -646,6 +654,38 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                 )
 
 
+async def _run_standalone() -> None:
+    """Translate process signals into a cooperative worker drain."""
+    loop = asyncio.get_running_loop()
+    stop_requested = False
+    previous_acquire_gate = JobManager._ACQUIRE_GATE_ENABLED
+
+    class _StopEvent(asyncio.Event):
+        def is_set(self) -> bool:
+            return stop_requested or super().is_set()
+
+    stop_event = _StopEvent()
+
+    def request_stop(_signum: int, _frame: object) -> None:
+        nonlocal stop_requested
+        # A claim already queued on the executor still has to pass the Jobs gate.
+        JobManager.set_acquire_gate(True)
+        # Stop admission even during synchronous cleanup, and wake waiters on the loop.
+        stop_requested = True
+        loop.call_soon_threadsafe(stop_event.set)
+
+    previous_handlers = {}
+    try:
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            previous_handlers[sig] = signal.signal(sig, request_stop)
+        await run_chatbooks_core_jobs_worker(stop_event)
+    finally:
+        for sig, handler in previous_handlers.items():
+            signal.signal(sig, handler)
+        if stop_requested:
+            JobManager.set_acquire_gate(previous_acquire_gate)
+
+
 if __name__ == "__main__":
     with contextlib.suppress(KeyboardInterrupt):
-        asyncio.run(run_chatbooks_core_jobs_worker())
+        asyncio.run(_run_standalone())

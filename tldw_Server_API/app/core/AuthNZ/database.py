@@ -42,6 +42,7 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import (
 from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
 from tldw_Server_API.app.core.AuthNZ.postgres_profile_version_schema import (
     ensure_postgres_profile_version_on_connection,
+    lock_postgres_profile_version_migration,
     validate_postgres_profile_version_on_connection,
 )
 from tldw_Server_API.app.core.AuthNZ.profile_candidate_schema import (
@@ -1200,6 +1201,8 @@ class DatabasePool:
                         await validate_postgres_profile_candidate_schema(conn)
                         return
 
+                    # Index DDL must not lock organizations before the migration lock.
+                    await lock_postgres_profile_version_migration(conn)
                     if schema_available:
                         logger.info("Ensuring PostgreSQL schema...")
                         schema_sql = schema_file.read_text()
