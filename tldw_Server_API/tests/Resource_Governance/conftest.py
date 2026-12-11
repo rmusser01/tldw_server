@@ -37,3 +37,27 @@ def rg_test_purge_env(monkeypatch):
         db = os.getenv("TEST_DB_NAME") or os.getenv("POSTGRES_DB", "tldw_test")
         dsn = f"postgresql://{user}:{pwd}@{host}:{port}/{db}"
         monkeypatch.setenv("TEST_DATABASE_URL", dsn)
+
+
+@pytest.fixture
+async def ledger(tmp_path, monkeypatch):
+    """Use an owned SQLite pool without changing the process-wide pool."""
+    from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+    from tldw_Server_API.app.core.DB_Management.Resource_Daily_Ledger import ResourceDailyLedger
+    from tldw_Server_API.app.core.Resource_Governance import daily_caps
+
+    config = get_settings().model_copy(
+        update={
+            "AUTH_MODE": "single_user",
+            "DATABASE_URL": f"sqlite:///{tmp_path / 'reconciliation.db'}",
+        }
+    )
+    pool = DatabasePool(settings=config)
+    result = ResourceDailyLedger(db_pool=pool)
+    await result.initialize()
+    monkeypatch.setattr(daily_caps, "_daily_ledger", result)
+    try:
+        yield result
+    finally:
+        await pool.close()

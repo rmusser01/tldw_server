@@ -33,6 +33,7 @@ class DailyCapConsumeResult:
     allowed: bool
     used: int
     inserted: bool
+    entry_id: int | None = None
 
 
 class ResourceDailyLedger:
@@ -235,7 +236,7 @@ class ResourceDailyLedger:
                     "INSERT INTO resource_daily_ledger "
                     "(day_utc, entity_scope, entity_value, category, units, op_id, occurred_at, created_at) "
                     "VALUES ($1, $2, $3, $4, $5, $6, $7, NOW()) "
-                    "ON CONFLICT (day_utc, entity_scope, entity_value, category, op_id) DO NOTHING"
+                    "ON CONFLICT (day_utc, entity_scope, entity_value, category, op_id) DO NOTHING RETURNING id"
                 )
                 params = (day_param, entry.entity_scope, entry.entity_value, entry.category)
                 existing = await conn.fetchval(existing_q, *params, entry.op_id)
@@ -244,7 +245,7 @@ class ResourceDailyLedger:
                     return DailyCapConsumeResult(allowed=True, used=used, inserted=False)
                 if max(0, cap - used) < units:
                     return DailyCapConsumeResult(allowed=False, used=used, inserted=False)
-                result = await conn.execute(
+                entry_id = await conn.fetchval(
                     insert_q,
                     day_param,
                     entry.entity_scope,
@@ -254,9 +255,9 @@ class ResourceDailyLedger:
                     entry.op_id,
                     entry.occurred_at,
                 )
-                inserted = (self._affected_rows(result) or 0) > 0
+                inserted = entry_id is not None
                 used_after = used + units if inserted else int(await conn.fetchval(total_q, *params) or used)
-                return DailyCapConsumeResult(allowed=True, used=used_after, inserted=inserted)
+                return DailyCapConsumeResult(allowed=True, used=used_after, inserted=inserted, entry_id=entry_id)
 
             existing_q = (
                 "SELECT units FROM resource_daily_ledger "
@@ -290,7 +291,37 @@ class ResourceDailyLedger:
             )
             inserted = (self._affected_rows(result) or 0) > 0
             used_after = used + units if inserted else int(await self._fetchval_from_conn(conn, total_q, *params, is_pg=False) or used)
-            return DailyCapConsumeResult(allowed=True, used=used_after, inserted=inserted)
+            return DailyCapConsumeResult(allowed=True, used=used_after, inserted=inserted, entry_id=result.lastrowid if inserted else None)
+
+    async def discard_unpublished(self, entry: LedgerEntry, *, day_utc: str, entry_id: int) -> bool:
+        """Cancel the inserting attempt's still-unmodified charge before it publishes a handle.
+
+        Ordinary settlement retains zero-unit operation records. Only unpublished
+        admission needs to make the same logical operation chargeable on retry.
+        """
+        if not self._initialized:
+            await self.initialize()
+        is_pg = await self._using_postgres_backend()
+        async with cast(DatabasePool, self.db_pool).transaction() as conn:
+            if is_pg:
+                await conn.execute(
+                    "SELECT pg_advisory_xact_lock($1)",
+                    self._advisory_lock_key(day_utc, entry.entity_scope, entry.entity_value, entry.category),
+                )
+                query = (
+                    "DELETE FROM resource_daily_ledger WHERE day_utc=$1 AND entity_scope=$2 AND entity_value=$3 "
+                    "AND category=$4 AND op_id=$5 AND units=$6 AND id=$7"
+                )
+                day = date.fromisoformat(day_utc)
+            else:
+                query = (
+                    "DELETE FROM resource_daily_ledger WHERE day_utc=? AND entity_scope=? AND entity_value=? "
+                    "AND category=? AND op_id=? AND units=? AND id=?"
+                )
+                day = day_utc
+            result = await conn.execute(query, day, entry.entity_scope, entry.entity_value, entry.category,
+                                        entry.op_id, entry.units, entry_id)
+            return self._affected_rows(result) == 1
 
     async def adjust_downward(self, entry: LedgerEntry, *, day_utc: str | None = None) -> bool:
         """Set an existing operation's units to a non-negative, lower value.

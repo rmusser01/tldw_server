@@ -19,7 +19,7 @@ class FakeTime:
 
 
 @pytest.mark.asyncio
-async def test_concurrency_race_renew_and_ttl_expiry_behavior():
+async def test_concurrency_race_renew_and_ttl_expiry_behavior(monkeypatch):
     class _Loader:
         def get_policy(self, pid):
                      # Short TTL to exercise expiry without release
@@ -31,9 +31,20 @@ async def test_concurrency_race_renew_and_ttl_expiry_behavior():
     e = "user:cstub"
     req = RGRequest(entity=e, categories={"streams": {"units": 1}}, tags={"policy_id": "p"})
 
-    # First acquire succeeds
-    d1, h1 = await rg.reserve(req)
-    assert d1.allowed and h1
+    # Let both callers finish their advisory check before either reserves.
+    both_checked = asyncio.Barrier(2)
+    check = rg.check
+
+    async def simultaneous(request):
+        decision = await check(request)
+        await asyncio.wait_for(both_checked.wait(), timeout=5)
+        return decision
+
+    with monkeypatch.context() as patch:
+        patch.setattr(rg, "check", simultaneous)
+        results = await asyncio.gather(rg.reserve(req), rg.reserve(req))
+    assert sorted((decision.allowed, bool(handle)) for decision, handle in results) == [(False, False), (True, True)]
+    h1 = next(handle for _, handle in results if handle)
 
     # Parallel reserve while held must deny
     d2, h2 = await rg.reserve(req)
