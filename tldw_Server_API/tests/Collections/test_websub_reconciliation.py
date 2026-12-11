@@ -1,6 +1,7 @@
 """Exercise WebSub management, owner discovery and hub callbacks on real stores."""
 
 import asyncio
+import contextlib
 import hmac
 import sqlite3
 from threading import get_ident
@@ -14,6 +15,7 @@ from fastapi import FastAPI
 from tldw_Server_API.app.api.v1.endpoints import collections_websub as api
 from tldw_Server_API.app.core import http_client
 from tldw_Server_API.app.core.AuthNZ import blocked_owners
+from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 from tldw_Server_API.app.core.exceptions import NetworkError
@@ -448,3 +450,212 @@ async def test_real_outbound_forms_and_signed_push_do_not_postpone_recovery(stor
             assert forms[0]["hub.mode"] == [mode] and forms[0]["hub.callback"] == [callback]  # nosec B101
             assert forms[0]["hub.secret"] == [sub.secret] and forms[0]["hub.topic"] == [sub.topic_url]  # nosec B101
         assert sent["subscribe"][0]["hub.lease_seconds"] == ["7200"]  # nosec B101
+
+
+PUSH_XML = b"""<rss><channel>
+<item><guid>a</guid><title>One</title><link>https://example.org/a</link><description>shared</description></item>
+<item><guid>b</guid><title>Two</title><link>https://example.org/b</link><description>shared</description></item>
+<item><guid>c</guid><title>Three</title></item>
+<item><title>Four</title></item>
+</channel></rss>"""
+
+
+def push_headers(sub, data=PUSH_XML):
+    digest = hmac.digest(sub.secret.encode(), data, "sha256").hex()
+    return {"X-Hub-Signature": f"sha256={digest}"}
+
+
+def push_path(sub):
+    return urlsplit(websub.build_callback_url(sub.callback_token, sub.user_id)).path
+
+
+@pytest.mark.asyncio
+async def test_websub_push_committed_before_response_and_replay_after_disconnect(stores):
+    owner = 48
+    db, sub = seeded(owner, "durable")
+    app = FastAPI()
+    app.include_router(api.callback_router, prefix="/api/v1")
+    headers = [(k.lower().encode(), v.encode()) for k, v in push_headers(sub).items()]
+    scope = {"type": "http", "method": "POST", "path": push_path(sub), "query_string": b"", "headers": headers}
+
+    async def receive():
+        return {"type": "http.request", "body": PUSH_XML, "more_body": False}
+
+    class LostConnection(Exception):
+        pass
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            assert message["status"] == 200
+            raise LostConnection  # No work scheduled after response start will run.
+
+    with pytest.raises(LostConnection):
+        await app(scope, receive, send)
+
+    with contextlib.closing(CollectionsDatabase.for_user(owner)) as reopened:
+        rows, count = reopened.list_content_items(origin="feed")
+        assert count == 4
+        assert {r.title for r in rows} == {"One", "Two", "Three", "Four"}
+        assert {r.url for r in rows if r.url} == {"https://example.org/a", "https://example.org/b"}
+        assert {"a", "b", "c"} <= set(db.list_seen_item_keys(sub.source_id))
+        before = {r.id: r.updated_at for r in rows}
+
+    async with client(owner) as http:
+        response = await http.post(push_path(sub), content=PUSH_XML, headers=push_headers(sub))
+        assert (response.status_code, response.content) == (200, b"")
+        status = (await http.get(f"/api/v1/collections/feeds/{sub.source_id}/websub")).json()
+        assert status["last_push_at"] >= status["last_push_received_at"] > ""
+
+    with contextlib.closing(CollectionsDatabase.for_user(owner)) as reopened:
+        rows, count = reopened.list_content_items(origin="feed")
+        assert count == 4 and {r.id: r.updated_at for r in rows} == before
+
+
+@pytest.mark.asyncio
+async def test_websub_push_mid_batch_failure_retry_does_not_lose_or_duplicate_entries(stores, monkeypatch):
+    owner = 49
+    db, sub = seeded(owner, "retry")
+    upsert = CollectionsDatabase.upsert_content_item
+
+    def fail_second(self, **kwargs):
+        if kwargs["title"] == "Two":
+            raise RuntimeError("temporary failure")
+        return upsert(self, **kwargs)
+
+    async with client(owner) as http:
+        with monkeypatch.context() as patch:
+            patch.setattr(CollectionsDatabase, "upsert_content_item", fail_second)
+            failed = await http.post(push_path(sub), content=PUSH_XML, headers=push_headers(sub))
+        assert failed.status_code == 503 and int(failed.headers["Retry-After"]) > 0
+        assert "temporary failure" not in failed.text
+        assert not db.list_seen_item_keys(sub.source_id)
+        with contextlib.closing(CollectionsDatabase.for_user(owner)) as reopened:
+            assert reopened.list_content_items(origin="feed")[1] == 0
+        status = (await http.get(f"/api/v1/collections/feeds/{sub.source_id}/websub")).json()
+        assert status["last_push_received_at"] and status["last_push_at"] is None
+        for _ in range(2):
+            result = await http.post(push_path(sub), content=PUSH_XML, headers=push_headers(sub))
+            assert result.status_code == 200
+    assert db.get_websub_subscription(sub.id).last_push_at
+    with contextlib.closing(CollectionsDatabase.for_user(owner)) as reopened:
+        assert reopened.list_content_items(origin="feed")[1] == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("known", [True, False])
+async def test_websub_push_byte_limit_stops_reading_stream(stores, monkeypatch, known):
+    db, sub = seeded(50, "limit")
+    monkeypatch.setenv("WEBSUB_PUSH_MAX_BYTES", "8")
+    reads = []
+
+    async def stream():
+        for chunk in (b"12345678", b"9", b"stop"):
+            reads.append(chunk)
+            yield chunk
+
+    headers = push_headers(sub, b"123456789stop")
+    if known:
+        headers["Content-Length"] = "13"
+    async with client(50) as http:
+        result = await http.post(push_path(sub), content=stream(), headers=headers)
+    assert result.status_code == 413
+    assert reads == ([] if known else [b"12345678", b"9"])
+    assert db.get_websub_subscription(sub.id).last_push_at is None
+
+
+@pytest.mark.asyncio
+async def test_websub_push_authenticates_before_bounded_off_loop_parse(stores, monkeypatch):
+    db, sub = seeded(51, "parser")
+    threads = []
+    parse = websub.parse_push_items
+
+    def tracked(*args, **kwargs):
+        threads.append(get_ident())
+        return parse(*args, **kwargs)
+
+    monkeypatch.setattr(websub, "parse_push_items", tracked)
+    monkeypatch.setenv("WEBSUB_PUSH_MAX_ITEMS", "3")
+    async with client(51) as http:
+        invalid = await http.post(push_path(sub), content=PUSH_XML, headers=push_headers(sub, b"other"))
+        assert invalid.status_code == 403 and not threads
+        excess = await http.post(push_path(sub), content=PUSH_XML, headers=push_headers(sub))
+        assert excess.status_code == 413 and threads and get_ident() not in threads
+        assert not db.list_seen_item_keys(sub.source_id)
+        entity = b'<!DOCTYPE rss [<!ENTITY e "unsafe">]><rss><item><title>&e;</title></item></rss>'
+        malformed = await http.post(push_path(sub), content=entity, headers=push_headers(sub, entity))
+        assert malformed.status_code == 400 and not db.get_websub_subscription(sub.id).last_push_at
+        monkeypatch.setenv("WEBSUB_PUSH_MAX_ITEMS", "4")
+        payload = PUSH_XML.replace(b"shared", b"x" * 300_000)
+        monkeypatch.setenv("WEBSUB_PUSH_MAX_BYTES", str(len(payload)))
+
+        async def stream():
+            for offset in range(0, len(payload), 1011):
+                yield payload[offset : offset + 1011]
+
+        valid = await http.post(push_path(sub), content=stream(), headers=push_headers(sub, payload))
+        assert valid.status_code == 200 and get_ident() not in threads
+        assert len(db.list_seen_item_keys(sub.source_id)) == 4
+
+
+@pytest.mark.asyncio
+async def test_websub_push_on_legacy_schema_and_overlapping_redeliveries(stores):
+    owner = 52
+    db, sub = seeded(owner, "migration")
+    db.backend.execute("ALTER TABLE feed_websub_subscriptions DROP COLUMN last_push_received_at")
+    async with client(owner) as http:
+        first = await http.post(push_path(sub), content=b"", headers=push_headers(sub, b""))
+        assert first.status_code == 200
+        previous = db.get_websub_subscription(sub.id)
+        assert previous.last_push_at >= previous.last_push_received_at > ""
+        with contextlib.closing(CollectionsDatabase.for_user(owner)):
+            responses = await asyncio.gather(
+                *(http.post(push_path(sub), content=PUSH_XML, headers=push_headers(sub)) for _ in range(2))
+            )
+        assert [response.status_code for response in responses] == [200, 200]
+
+    with contextlib.closing(CollectionsDatabase.for_user(owner)) as reopened:
+        assert reopened.list_content_items(origin="feed")[1] == 4
+    assert len(db.list_seen_item_keys(sub.source_id)) == 4
+
+
+@pytest.mark.asyncio
+async def test_websub_push_cancelled_after_receipt_does_not_publish(stores, monkeypatch):
+    owner = 53
+    db, sub = seeded(owner, "cancel-during-preparation")
+    original = api._prepare_push_item
+
+    def cancel(source_id, item):
+        db.request_websub_cancellation(source_id, websub.retry_cutoff())
+        return original(source_id, item)
+
+    monkeypatch.setattr(api, "_prepare_push_item", cancel)
+    async with client(owner) as http:
+        result = await http.post(push_path(sub), content=PUSH_XML, headers=push_headers(sub))
+    assert result.status_code == 410
+    current = db.get_websub_subscription(sub.id)
+    assert current.last_push_received_at and current.last_push_at is None
+    assert not db.list_seen_item_keys(sub.source_id)
+    with contextlib.closing(CollectionsDatabase.for_user(owner)) as reopened:
+        assert reopened.list_content_items(origin="feed")[1] == 0
+
+
+@pytest.mark.parametrize("invalid", ["0", "-100", "invalid"])
+def test_websub_unusable_budget_never_disables_limit(monkeypatch, invalid):
+    monkeypatch.setenv("WEBSUB_PUSH_MAX_BYTES", invalid)
+    assert websub.push_byte_limit() == 4 * 1024 * 1024
+    monkeypatch.setenv("WEBSUB_PUSH_MAX_BYTES", "5")
+    with pytest.raises(websub.PushLimitExceeded):
+        websub.parse_push_items(PUSH_XML)
+
+
+@pytest.mark.parametrize("algorithm", ["sha1", "sha256", "sha384", "sha512"])
+def test_websub_incremental_signature_matches_direct_verification(algorithm):
+    signature = hmac.digest(b"signed", PUSH_XML, algorithm).hex()
+    header = f"{algorithm}={signature}"
+    verifier = websub.signature_verifier(header, "signed")
+    assert verifier is not None
+    mac, expected = verifier
+    for byte in PUSH_XML:
+        mac.update(bytes([byte]))
+    assert mac.hexdigest() == expected and websub.verify_hub_signature(PUSH_XML, header, "signed")
+    assert not websub.verify_hub_signature(PUSH_XML, f"{algorithm}=é", "signed")

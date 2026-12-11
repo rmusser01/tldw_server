@@ -75,13 +75,6 @@ def _assert_sanitized_warning_log(logger_stub: _LoggerStub, expected_message: st
         assert marker not in rendered
 
 
-def _assert_sanitized_debug_log(logger_stub: _LoggerStub, expected_message: str) -> None:
-    assert logger_stub.debugs == [(expected_message, (), {})]
-    rendered = repr(logger_stub.debugs)
-    for marker in _WEBSUB_SENSITIVE_MARKERS:
-        assert marker not in rendered
-
-
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
@@ -284,6 +277,7 @@ class _SubscribeRow:
     verified_at = None
     expires_at = None
     last_push_at = None
+    last_push_received_at = None
     created_at = "2025-01-01"
     callback_token = "callback-token"  # nosec B105
     secret = "secret"  # nosec B105
@@ -814,11 +808,9 @@ def test_push_notification_valid_signature(websub_app, monkeypatch):
             "tldw_Server_API.app.api.v1.endpoints.collections_websub._lookup_subscription_by_token"
         ) as mock_lookup, patch(
             "tldw_Server_API.app.api.v1.endpoints.collections_websub._process_push_items"
-        ) as mock_process, patch(
-            "tldw_Server_API.app.core.DB_Management.Watchlists_DB.WatchlistsDatabase.update_websub_subscription"
-        ):
+        ) as mock_process:
             mock_lookup.return_value = mock_sub
-            mock_process.return_value = 2
+            mock_process.return_value = True
 
             r = client.post(
                 "/api/v1/websub/callback/702/push-valid-token",
@@ -826,9 +818,12 @@ def test_push_notification_valid_signature(websub_app, monkeypatch):
                 headers={"X-Hub-Signature": f"sha256={digest}"},
             )
             assert r.status_code == 200
-            # _process_push_items is called via _process_and_record_push background task;
-            # TestClient runs background tasks synchronously before returning.
             mock_process.assert_called_once()
+            items = mock_process.call_args.args[1]
+            assert [(item["title"], item["url"], item["guid"]) for item in items] == [
+                ("New Post", "https://example.com/new-post", "urn:uuid:5678"),
+                ("Another Post", "https://example.com/another-post", "urn:uuid:9999"),
+            ]
 
 
 def test_push_notification_invalid_signature(websub_app, monkeypatch):
@@ -890,67 +885,35 @@ def test_push_notification_no_signature(websub_app, monkeypatch):
             assert r.status_code == 403
 
 
-def test_process_and_record_push_sanitizes_processing_failure_log(monkeypatch):
+@pytest.mark.parametrize("failure", ["processing", "upsert"])
+def test_push_sanitizes_failure_log_and_requests_retry(websub_app, monkeypatch, tmp_path, failure):
     from tldw_Server_API.app.api.v1.endpoints import collections_websub
+    from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+    from tldw_Server_API.app.core.Watchlists import websub
 
     logger_stub = _LoggerStub()
-
-    class _Sub:
-        user_id = 705
-        source_id = 99
-
-    def _raise_processing_failure(*args, **kwargs):
-        raise RuntimeError("websub processing leaked /private/websub-feed.xml")
-
     monkeypatch.setattr(collections_websub, "logger", logger_stub)
-    monkeypatch.setattr(collections_websub, "_process_push_items", _raise_processing_failure)
-    monkeypatch.setattr(collections_websub, "_record_push_timestamp", lambda sub: None)
 
-    collections_websub._process_and_record_push(_Sub(), [{"url": "https://private.example/item"}])
+    def fail(*args, **kwargs):
+        raise RuntimeError(f"websub {failure} leaked /private/websub-item.db")
 
+    if failure == "processing":
+        monkeypatch.setattr(collections_websub, "_process_push_items", fail)
+    else:
+        monkeypatch.setattr(CollectionsDatabase, "upsert_content_item", fail)
+
+    with _user_dbs_under(tmp_path, monkeypatch):
+        db, sub = _verified_subscription(707, token=websub.generate_callback_token(), secret=websub.generate_secret())
+        digest = hmac.new(sub.secret.encode(), ATOM_PUSH_XML, hashlib.sha256).hexdigest()
+        with TestClient(websub_app) as client:
+            result = client.post(
+                f"/api/v1/websub/callback/707/{sub.callback_token}",
+                content=ATOM_PUSH_XML,
+                headers={"X-Hub-Signature": f"sha256={digest}"},
+            )
+            assert result.status_code == 503 and result.json()["detail"] == "temporarily_unavailable"
+            assert not db.get_websub_subscription(sub.id).last_push_at
     _assert_sanitized_warning_log(logger_stub, "WebSub: error processing push items")
-
-
-def test_process_push_items_sanitizes_upsert_failure_log(monkeypatch):
-    from tldw_Server_API.app.api.v1.endpoints import collections_websub
-    from tldw_Server_API.app.core.DB_Management import Collections_DB as collections_db_module
-    from tldw_Server_API.app.core.DB_Management import Watchlists_DB as watchlists_db_module
-
-    logger_stub = _LoggerStub()
-
-    class _Sub:
-        user_id = 706
-        source_id = 100
-
-    class _FailingCollectionsDB:
-        def upsert_content_item(self, *args, **kwargs):
-            raise RuntimeError("websub upsert leaked /private/websub-item.db")
-
-    class _WatchlistsDB:
-        def __init__(self, user_id):
-            self.user_id = user_id
-
-        def has_seen_item(self, *args, **kwargs):
-            return False
-
-        def mark_seen_item(self, *args, **kwargs):
-            return None
-
-    monkeypatch.setattr(collections_websub, "logger", logger_stub)
-    monkeypatch.setattr(
-        collections_db_module.CollectionsDatabase,
-        "for_user",
-        staticmethod(lambda user_id: _FailingCollectionsDB()),
-    )
-    monkeypatch.setattr(watchlists_db_module, "WatchlistsDatabase", _WatchlistsDB)
-
-    count = collections_websub._process_push_items(
-        _Sub(),
-        [{"url": "https://private.example/item", "summary": "<p>body</p>", "guid": "guid-1"}],
-    )
-
-    assert count == 0
-    _assert_sanitized_debug_log(logger_stub, "WebSub: upsert failed")
 
 
 # ---------------------------------------------------------------------------
