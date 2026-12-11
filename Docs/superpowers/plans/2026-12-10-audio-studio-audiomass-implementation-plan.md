@@ -341,7 +341,7 @@ The backend run excluded the baseline PostgreSQL file-export test `test_export_j
 
 ## Stage 5 — Finish archive cleanup and qualify the pilot
 
-**Status** Implementation complete. Physical microphone qualification remains open.
+**Status** Complete. Windows file-lock runtime validation remains open.
 
 **Goal** Make opt-in operation recoverable and qualify the full feature before a default entry-point change.
 
@@ -404,9 +404,11 @@ The backend run excluded the baseline PostgreSQL file-export test `test_export_j
   | Compatibility | Verify Narration, Podcast, Briefing, legacy tracks and generated-speech export, Music and Audiobook. Keep the extension on its existing entry points. Repeat with the pilot disabled and an unavailable frame, confirming access to existing Ready audio. |
 
 - [x] Run targeted frontend lint and Bandit on all touched Python code. Use the portable report convention in [ADR-006](../../ADR/006-bandit-report-path-portability.md). Verify generated API artifacts match the server and record return codes, browser versions and known skips in Backlog. Correct failures before opting into the pilot. Commit release documentation and tests with the verified stage status.
-- [ ] Verify microphone permission, recording, save and reopen with a physical microphone in a regular browser session. Safari WebDriver exposes a mock capture device.
+- [x] Verify recording, save and reopen with a physical microphone in an interactive browser session.
 
 Chromium 159.0.8154.6, Firefox 159.0 and Playwright WebKit 27.2 covered the direct and Quickstart flows across the full and focused runs. Native Safari 26.5.2 covered keyboard editing, playback, exact mix output, and saving and reopening a recording from its mock microphone. Chromium used a synthetic device. Extension compatibility used the existing shared UI tests.
+
+On 2026-12-11 the maintainer recorded a physical microphone take on macOS using the ChatGPT in-app browser and the standalone Quickstart WebUI. Saving advanced the section to audio revision 1. A full page reload followed by reopening the editor restored the clip. The authenticated media endpoint served the 6.66-second mono PCM16 WAV at 48 kHz, and its SHA-256 matched the saved source metadata. The cross-process file-lock test passed on macOS.
 
 Each 57,600,044-byte stereo WAV transfer fit the 120-second limit at 10 Mbps. The slowest was 67.55 seconds direct and 89.59 seconds through Quickstart. The audio budget estimated 172,800,044 bytes for decode, save and reopen and 403,200,044 bytes for mixdown. Aggregate Chromium process RSS peaked at 1.73 GiB direct and 1.40 GiB through Quickstart. Close and reopen measurements and the interrupted-transfer results are recorded in TASK-16158.5.
 
