@@ -147,6 +147,53 @@ async def test_cancelled_provider_settles_its_batch_and_drain_processes_the_rest
 
 
 @pytest.mark.asyncio
+async def test_shutdown_hands_off_when_worker_exits_just_before_the_drain(batcher, monkeypatch):
+    """Close between the worker's exit and its normal done callback."""
+    first_started = asyncio.Event()
+    abort_first = asyncio.Event()
+    successor_started = asyncio.Event()
+    release_successor = asyncio.Event()
+    calls = []
+
+    async def provider(texts, *args, **kwargs):
+        calls.append(list(texts))
+        if texts == ["first"]:
+            first_started.set()
+            await abort_first.wait()
+            raise asyncio.CancelledError
+        successor_started.set()
+        await release_successor.wait()
+        return [[0.5] for _ in texts]
+
+    monkeypatch.setattr(Embeddings_Create, "run_embeddings_batch", provider)
+    first = submit(batcher, "first")
+    await asyncio.wait_for(first_started.wait(), timeout=1)
+    waiting = submit(batcher, "waiting")
+    await asyncio.sleep(0)
+
+    # The worker wakes before shutdown, then schedules its done callback behind it.
+    abort_first.set()
+    closing = asyncio.create_task(batcher.shutdown())
+    try:
+        await asyncio.wait_for(successor_started.wait(), timeout=1)
+        closing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+        release_successor.set()
+        await asyncio.wait_for(batcher.shutdown(), timeout=1)
+        assert first.cancelled()
+        assert await asyncio.wait_for(waiting, timeout=1) == [0.5]
+        assert calls == [["first"], ["waiting"]]
+        assert not batcher.processing_tasks
+        assert not batcher.queues
+    finally:
+        release_successor.set()
+        closing.cancel()
+        waiting.cancel()
+        await asyncio.gather(closing, first, waiting, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_shutdown_from_another_event_loop_drains_the_owner(batcher, monkeypatch):
     async def provider(texts, *args, **kwargs):
         return [[0.5] for _ in texts]
