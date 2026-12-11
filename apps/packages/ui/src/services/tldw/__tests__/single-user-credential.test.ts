@@ -15,6 +15,7 @@ import type { TldwConfig } from "@/services/tldw/TldwApiClient"
 import {
   MANUAL_SESSION_KEY,
   REFRESH_ROTATION_KEY,
+  REFRESH_SESSION_INVALIDATION_PREFIX,
   invalidateRefreshSessionIfCurrent,
   clearManualCredentials,
   hasNewerCurrentAccessToken,
@@ -66,6 +67,44 @@ const jwtForUser = (userId: string | number): string =>
   `header.${btoa(JSON.stringify({ sub: String(userId) }))}.signature`
 
 describe("terminal refresh session invalidation", () => {
+  it("invalidates the same refresh pair across equivalent base URL spellings", async () => {
+    const stored = { ...multiUserConfig, serverUrl: " HTTPS://API.EXAMPLE.TEST:443/v1/// " }
+    const persistent = new MemoryStorage()
+    await persistent.set("tldwConfig", stored)
+
+    await expect(invalidateRefreshSessionIfCurrent(persistent, multiUserConfig)).resolves.toBe(true)
+    await expect(resolveEffectiveTldwConfig({ persistent, session: new MemoryStorage() }))
+      .resolves.not.toHaveProperty("accessToken")
+  })
+
+  it.each([
+    { serverUrl: "https://api.example.test/V1" },
+    { serverUrl: "https://api.example.test:7443/v1" },
+    { serverUrl: "http://api.example.test/v1" },
+    { authMode: "single-user" },
+    { authSource: "cookie-session" },
+    { orgId: 8 },
+    { accessToken: "synthetic-new-access" },
+    { refreshToken: "synthetic-new-refresh" }
+  ] satisfies Partial<TldwConfig>[])("keeps the marker separate for a distinct scope %o", override => {
+    expect(refreshSessionInvalidationKey({ ...multiUserConfig, ...override }))
+      .not.toBe(refreshSessionInvalidationKey(multiUserConfig))
+  })
+
+  it("respects a marker saved before server URL canonicalization", async () => {
+    const stored = { ...multiUserConfig, serverUrl: " https://API.EXAMPLE.TEST:443/v1/ " }
+    const persistent = new MemoryStorage()
+    await persistent.set("tldwConfig", stored)
+    // Digest persisted by the previous client for this exact URL spelling.
+    await persistent.set(
+      REFRESH_SESSION_INVALIDATION_PREFIX + "0192d0f4d4327b27ab4e8703c28dc5da923f0bf31be34234c1110a84704e5afa",
+      true
+    )
+
+    await expect(resolveEffectiveTldwConfig({ persistent, session: new MemoryStorage() }))
+      .resolves.not.toHaveProperty("accessToken")
+  })
+
   it("does not mistake the raw pre-rotation JWT for a newer same-user login", async () => {
     const persistent = new MemoryStorage()
     const original = { ...multiUserConfig, accessToken: jwtForUser(42) }
