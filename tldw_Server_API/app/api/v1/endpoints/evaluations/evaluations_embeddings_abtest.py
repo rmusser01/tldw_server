@@ -33,14 +33,14 @@ from tldw_Server_API.app.api.v1.schemas.embeddings_abtest_schemas import (
     EmbeddingsABTestStatusResponse,
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import ABTestDefinitionConflict
+from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import ABTestDefinitionConflict
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_jobs import (
     ABTEST_JOBS_DOMAIN,
     ABTEST_JOBS_JOB_TYPE,
     abtest_jobs_idempotency_key,
     abtest_jobs_queue,
 )
-from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import SignificanceMetric
+from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import SignificanceMetric
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_service import (
     EmbeddingsABTestPolicyError,
     compute_significance,

@@ -30,7 +30,7 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import (
+from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import (
     EmbeddingsABTestConfig,
 )
 from tldw_Server_API.app.core.DB_Management.DB_Manager import get_content_backend_instance

@@ -29,7 +29,7 @@ from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_u
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository
-from tldw_Server_API.app.core.VN_Assets.constants import (
+from tldw_Server_API.app.core.DB_Management.vn_asset_constants import (
     ERROR_ITEM_LIMIT_EXCEEDED,
     ERROR_SLOT_VARIANT_LIMIT_EXCEEDED,
 )

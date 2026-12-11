@@ -15,14 +15,17 @@ from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.vn_asset_constants import (
+    DEFAULT_VN_ASSET_SLOT_VARIANT_LIMIT,
+    ERROR_ITEM_LIMIT_EXCEEDED,
+)
+from tldw_Server_API.app.core.DB_Management.vn_asset_contracts import VNAssetApprovalFile
+from tldw_Server_API.app.core.DB_Management.vn_asset_slot_state import derive_slot_status
 from tldw_Server_API.app.core.exceptions import (
     LegacyDisplayReconciliationError,
     VNAssetApprovalConflict,
     VNAssetGenerationError,
 )
-from tldw_Server_API.app.core.VN_Assets.constants import DEFAULT_VN_ASSET_SLOT_VARIANT_LIMIT, ERROR_ITEM_LIMIT_EXCEEDED
-from tldw_Server_API.app.core.VN_Assets.models import VNAssetApprovalFile
-from tldw_Server_API.app.core.VN_Assets.state import derive_slot_status
 
 LegacyActivityReader = Callable[
     [int, int, int, Mapping[int, str], set[tuple[int, int, str]], tuple[int, str] | None], tuple[bool, bool]

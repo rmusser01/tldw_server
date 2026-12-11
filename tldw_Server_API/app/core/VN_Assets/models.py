@@ -5,13 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from tldw_Server_API.app.core.VN_Assets.constants import (
+from tldw_Server_API.app.core.DB_Management.vn_asset_constants import (
     ITEM_REVIEW_STATUS_DRAFT,
     PACK_STATUS_DRAFT,
     SLOT_STATUS_PLANNED,
 )
-
-VNAssetApprovalFile = tuple[int, str | None]
 
 
 @dataclass(slots=True, kw_only=True)

@@ -64,12 +64,13 @@ from tldw_Server_API.app.api.v1.schemas.vn_asset_schemas import (
 from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import AuthnzGeneratedFilesRepo
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.vn_asset_constants import DEFAULT_VN_ASSET_UPLOAD_MAX_BYTES
+from tldw_Server_API.app.core.DB_Management.vn_asset_contracts import VNAssetApprovalFile
 from tldw_Server_API.app.core.exceptions import VNAssetApprovalConflict, VNAssetGenerationError
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
 from tldw_Server_API.app.core.VN_Assets.cleanup_audit import CleanupAudit, cleanup_audit_selection, cleanup_history
 from tldw_Server_API.app.core.VN_Assets.cleanup_blockers import VNAssetCleanupBlockerProvider
-from tldw_Server_API.app.core.VN_Assets.constants import DEFAULT_VN_ASSET_UPLOAD_MAX_BYTES
 from tldw_Server_API.app.core.VN_Assets.jobs import (
     VN_ASSETS_DOMAIN,
     VN_PACK_EXPORT_JOB_TYPE,
@@ -80,7 +81,6 @@ from tldw_Server_API.app.core.VN_Assets.jobs import (
     create_pack_import_preview_job,
 )
 from tldw_Server_API.app.core.VN_Assets.matrix import expand_starter_matrix
-from tldw_Server_API.app.core.VN_Assets.models import VNAssetApprovalFile
 from tldw_Server_API.app.core.VN_Assets.portability.archive import DEFAULT_MAX_ARCHIVE_SIZE_BYTES
 from tldw_Server_API.app.core.VN_Assets.portability.constants import VNPACK_EXTENSION
 from tldw_Server_API.app.core.VN_Assets.portability.recovery import ImportCleanupConflict, discard_import_checkpoint

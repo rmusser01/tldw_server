@@ -13,10 +13,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
-from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository
-from tldw_Server_API.app.core.exceptions import VNAssetGenerationError
-from tldw_Server_API.app.core.Storage import generated_file_helpers
-from tldw_Server_API.app.core.VN_Assets.constants import (
+from tldw_Server_API.app.core.DB_Management.vn_asset_constants import (
     ASSET_TYPE_BACKGROUND,
     ASSET_TYPE_DEPTH_COMPANION,
     DEFAULT_VN_ASSET_PACK_ITEM_LIMIT,
@@ -31,6 +28,11 @@ from tldw_Server_API.app.core.VN_Assets.constants import (
     SLOT_STATUS_SKIPPED,
     WARNING_DEPTH_UNAVAILABLE,
 )
+from tldw_Server_API.app.core.DB_Management.vn_asset_contracts import VNAssetApprovalFile
+from tldw_Server_API.app.core.DB_Management.vn_asset_slot_state import derive_slot_status
+from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository
+from tldw_Server_API.app.core.exceptions import VNAssetGenerationError
+from tldw_Server_API.app.core.Storage import generated_file_helpers
 from tldw_Server_API.app.core.VN_Assets.jobs import (
     VN_ASSETS_DOMAIN,
     build_legacy_activity_reader,
@@ -42,7 +44,6 @@ from tldw_Server_API.app.core.VN_Assets.manifest import build_manifest as build_
 from tldw_Server_API.app.core.VN_Assets.matrix import expand_starter_matrix
 from tldw_Server_API.app.core.VN_Assets.models import (
     SlotReadiness,
-    VNAssetApprovalFile,
     VNAssetItem,
     VNAssetPack,
     VNAssetSlot,
@@ -59,7 +60,7 @@ from tldw_Server_API.app.core.VN_Assets.runtime_integrity import (
     inspect_runtime_assets,
     manifest_runtime_references,
 )
-from tldw_Server_API.app.core.VN_Assets.state import derive_pack_readiness, derive_slot_status
+from tldw_Server_API.app.core.VN_Assets.state import derive_pack_readiness
 from tldw_Server_API.app.core.VN_Assets.storage import (
     detect_image_dimensions,
     generated_file_matches_vn_asset,
