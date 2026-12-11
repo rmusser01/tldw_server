@@ -1649,6 +1649,7 @@ class CharactersRAGDB:
             SharedWorkspaceChatStore,
         )
         from tldw_Server_API.app.core.DB_Management.chacha.study_assistant_store import StudyAssistantStore
+        from tldw_Server_API.app.core.DB_Management.chacha.sync_outbox_store import SyncOutboxStore
         from tldw_Server_API.app.core.DB_Management.chacha.task_store import TaskStore
         from tldw_Server_API.app.core.DB_Management.chacha.workspace_chat_startup_store import WorkspaceChatStartupStore
         from tldw_Server_API.app.core.DB_Management.chacha.workspace_store import WorkspaceStore
@@ -1683,6 +1684,7 @@ class CharactersRAGDB:
         self.quiz_store = QuizStore(self)
         self.study_assistant_store = StudyAssistantStore(self)
         self.note_clipper_store = NoteClipperStore(self)
+        self.sync_outbox = SyncOutboxStore(ctx)
 
         if self.backend_type != BackendType.SQLITE:
             self.is_memory_db = False

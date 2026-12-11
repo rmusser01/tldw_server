@@ -1,0 +1,241 @@
+"""The Sync v2 outbox in ChaChaNotes (#3182, decision 20; sync doc section 4.2).
+
+A row records, in the transaction that saved an object, that the object still
+has to be published to Sync v2. The Sync store is a different database, so the
+record lives here: it commits or rolls back with the row it describes. The
+drain (Sync v2 ``outbox.py``) lists an owner's pending rows in sequence order,
+publishes each as an applied capture, records the attempts that fail and
+deletes the rows it published.
+
+The object is the identity, one row per ``(owner_id, domain, object_id)``:
+
+- enqueueing an object again does nothing;
+- a tombstone upgrades a create in place, so it keeps its sequence (and its
+  place behind its parent) and is pending again with no attempts;
+- a tombstone is never turned back into a create, and the first tombstone
+  payload stays.
+
+``delete`` and ``record_attempt`` take an optional ``kind``: the kind of the
+row as the drain listed it. A tombstone can upgrade a create between the drain
+publishing it and deleting its row, and the guard keeps that tombstone pending
+for the next drain.
+
+PostgreSQL forces owner row-level security on the table; every query also
+filters on ``owner_id``.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable, Mapping
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
+
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import InputError
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.chacha.context import ChaChaContext
+
+SyncOutboxDomain = Literal["chat.conversation", "chat.message", "notes.note"]
+SyncOutboxKind = Literal["create", "tombstone"]
+SyncOutboxState = Literal["pending", "failed"]
+
+# The domains the outbox publishes. The table's CHECK constraint lists the same three.
+SYNC_OUTBOX_DOMAINS: tuple[str, ...] = ("chat.conversation", "chat.message", "notes.note")
+_KINDS: tuple[str, ...] = ("create", "tombstone")
+# Keeps each DELETE well under SQLite's bound-parameter limit.
+_DELETE_CHUNK = 500
+
+_ENQUEUE = """
+    INSERT INTO sync_outbox (owner_id, object_domain, object_id, conversation_id, kind, tombstone_payload_json, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT (owner_id, object_domain, object_id) DO UPDATE SET
+        kind = 'tombstone',
+        tombstone_payload_json = excluded.tombstone_payload_json,
+        conversation_id = COALESCE(sync_outbox.conversation_id, excluded.conversation_id),
+        state = 'pending',
+        attempts = 0,
+        last_attempt_at = NULL,
+        last_error_code = NULL
+    WHERE sync_outbox.kind = 'create' AND excluded.kind = 'tombstone'
+"""
+_LIST_PENDING = """
+    SELECT seq, owner_id, object_domain, object_id, conversation_id, kind, tombstone_payload_json,
+           state, attempts, last_attempt_at, last_error_code, created_at
+    FROM sync_outbox
+    WHERE owner_id = ? AND state = 'pending'
+    ORDER BY seq
+    LIMIT ?
+"""
+_HAS_PENDING = "SELECT 1 AS pending FROM sync_outbox WHERE owner_id = ? AND state = 'pending' LIMIT 1"
+_RECORD_RETRYABLE = "UPDATE sync_outbox SET attempts = attempts + 1, last_attempt_at = ?, last_error_code = ? WHERE seq = ?"
+_RECORD_FAILED = (
+    "UPDATE sync_outbox SET attempts = attempts + 1, last_attempt_at = ?, last_error_code = ?, state = 'failed' "
+    "WHERE seq = ?"
+)
+
+
+class SyncOutboxRow(TypedDict):
+    """One outbox row, as ``list_pending`` returns it.
+
+    The keys follow ``enqueue``'s arguments: ``domain`` is the
+    ``object_domain`` column, and ``tombstone_payload`` is the decoded
+    ``tombstone_payload_json`` (``None`` for a create). Timestamps are ISO 8601
+    UTC text on both backends.
+    """
+
+    seq: int
+    owner_id: str
+    domain: SyncOutboxDomain
+    object_id: str
+    conversation_id: str | None
+    kind: SyncOutboxKind
+    tombstone_payload: dict[str, Any] | None
+    state: SyncOutboxState
+    attempts: int
+    last_attempt_at: str | None
+    last_error_code: str | None
+    created_at: str
+
+
+def _require_text(name: str, value: object) -> str:
+    if not isinstance(value, str) or not value:
+        raise InputError(f"Sync outbox {name} must be a non-empty string.")  # noqa: TRY003
+    return value
+
+
+def _require_kind(kind: str | None) -> None:
+    if kind is not None and kind not in _KINDS:
+        raise InputError(f"Sync outbox kind must be one of {_KINDS}.")  # noqa: TRY003
+
+
+def _require_seq(seq: object) -> int:
+    if isinstance(seq, bool) or not isinstance(seq, int):
+        raise InputError("Sync outbox seq must be an integer.")  # noqa: TRY003
+    return seq
+
+
+def _decode_row(row: Any) -> SyncOutboxRow:
+    payload_json = row["tombstone_payload_json"]
+    return SyncOutboxRow(
+        seq=int(row["seq"]),
+        owner_id=row["owner_id"],
+        domain=row["object_domain"],
+        object_id=row["object_id"],
+        conversation_id=row["conversation_id"],
+        kind=row["kind"],
+        tombstone_payload=None if payload_json is None else json.loads(payload_json),
+        state=row["state"],
+        attempts=int(row["attempts"]),
+        last_attempt_at=row["last_attempt_at"],
+        last_error_code=row["last_error_code"],
+        created_at=row["created_at"],
+    )
+
+
+class SyncOutboxStore:
+    """Enqueue, list and settle the objects an owner still has to publish to Sync v2."""
+
+    def __init__(self, ctx: ChaChaContext) -> None:
+        self._ctx = ctx
+
+    def enqueue(
+        self,
+        conn: Any,
+        *,
+        owner_id: str,
+        domain: str,
+        object_id: str,
+        conversation_id: str | None = None,
+        tombstone_payload: Mapping[str, Any] | None = None,
+    ) -> bool:
+        """Record an object in the caller's transaction ``conn``; return whether a row was written.
+
+        A ``tombstone_payload`` (the id-only payload, never the content) makes
+        the row a tombstone. A ``chat.message`` row names its conversation.
+        Enqueueing the same object again does nothing, except that a tombstone
+        upgrades a create (see the module docstring). Every argument is checked
+        before any SQL runs, so a refusal leaves the caller's transaction usable.
+        """
+        if conn is None:
+            raise InputError("Sync outbox enqueue needs the caller's transaction connection.")  # noqa: TRY003
+        _require_text("owner_id", owner_id)
+        _require_text("object_id", object_id)
+        if domain not in SYNC_OUTBOX_DOMAINS:
+            raise InputError(f"Sync outbox domain must be one of {SYNC_OUTBOX_DOMAINS}.")  # noqa: TRY003
+        if conversation_id is not None:
+            _require_text("conversation_id", conversation_id)
+        elif domain == "chat.message":
+            raise InputError("A chat.message outbox row needs its conversation_id.")  # noqa: TRY003
+        if tombstone_payload is not None and not isinstance(tombstone_payload, Mapping):
+            raise InputError("Sync outbox tombstone_payload must be a mapping.")  # noqa: TRY003
+        payload_json = (
+            None
+            if tombstone_payload is None
+            else json.dumps(dict(tombstone_payload), sort_keys=True, separators=(",", ":"))
+        )
+        cursor = conn.execute(
+            _ENQUEUE,
+            (
+                owner_id,
+                domain,
+                object_id,
+                conversation_id,
+                "create" if payload_json is None else "tombstone",
+                payload_json,
+                self._ctx.utc_now_iso(),
+            ),
+        )
+        return cursor.rowcount > 0
+
+    def list_pending(self, owner_id: str, limit: int) -> list[SyncOutboxRow]:
+        """Return up to ``limit`` of the owner's pending rows in sequence order; failed rows are skipped."""
+        _require_text("owner_id", owner_id)
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise InputError("Sync outbox limit must be a positive integer.")  # noqa: TRY003
+        rows = self._ctx.execute_query(_LIST_PENDING, (owner_id, limit), read_only=True).fetchall()
+        return [_decode_row(row) for row in rows]
+
+    def has_pending(self, owner_id: str) -> bool:
+        """Return whether the owner has any pending row."""
+        _require_text("owner_id", owner_id)
+        return self._ctx.execute_query(_HAS_PENDING, (owner_id,), read_only=True).fetchone() is not None
+
+    def delete(self, seqs: Iterable[int], *, kind: str | None = None) -> int:
+        """Delete the rows with these sequences and return how many went.
+
+        With ``kind``, a row is deleted only while it still has that kind, so
+        a create the drain published is kept if a tombstone upgraded it since.
+        """
+        _require_kind(kind)
+        wanted = sorted({_require_seq(seq) for seq in seqs})
+        if not wanted:
+            return 0
+        deleted = 0
+        with self._ctx.transaction(preserve_existing=True) as conn:
+            for chunk in self._ctx.chunk_list(wanted, _DELETE_CHUNK):
+                marks = ", ".join("?" for _ in chunk)
+                query = f"DELETE FROM sync_outbox WHERE seq IN ({marks})"  # nosec B608 - placeholders only
+                params: tuple[Any, ...] = tuple(chunk)
+                if kind is not None:
+                    query += " AND kind = ?"
+                    params += (kind,)
+                deleted += max(conn.execute(query, params).rowcount, 0)
+        return deleted
+
+    def record_attempt(self, seq: int, *, error_code: str | None, failed: bool, kind: str | None = None) -> bool:
+        """Count one failed publication attempt; return whether the row was found.
+
+        A retryable failure (``failed=False``) leaves the row pending. A
+        non-retryable one marks it ``failed``, which ``list_pending`` skips; a
+        later retryable attempt does not reopen it. ``kind`` guards the update
+        as it does for ``delete``.
+        """
+        _require_seq(seq)
+        _require_kind(kind)
+        query = _RECORD_FAILED if failed else _RECORD_RETRYABLE
+        params: tuple[Any, ...] = (self._ctx.utc_now_iso(), error_code, seq)
+        if kind is not None:
+            query += " AND kind = ?"
+            params += (kind,)
+        with self._ctx.transaction(preserve_existing=True) as conn:
+            return conn.execute(query, params).rowcount > 0

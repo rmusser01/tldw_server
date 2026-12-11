@@ -1,0 +1,327 @@
+"""The Sync v2 outbox store (#3182, Wave 12 lane 12A).
+
+``db.sync_outbox`` records, in the caller's own transaction, that a saved row
+still has to be published to Sync v2. The drain (lane 12B) lists an owner's
+pending rows in sequence order, records failed attempts and deletes what it
+published. The object is the identity: enqueueing it again does nothing, and a
+tombstone upgrades a create that has not been published yet.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import pytest
+
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseBackend
+from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.chacha.sync_outbox_store import SYNC_OUTBOX_DOMAINS
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, InputError
+
+pytestmark = pytest.mark.integration
+
+OWNER = "940201"
+OTHER = "940202"
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def db_factory(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Callable[..., CharactersRAGDB]]:
+    """Open handles that share one database (one SQLite file, or one PostgreSQL database)."""
+    config = request.getfixturevalue("pg_database_config") if request.param == "postgres" else None
+    opened: list[CharactersRAGDB] = []
+    backends: list[DatabaseBackend] = []
+
+    def create(client_id: str = OWNER) -> CharactersRAGDB:
+        backend = DatabaseBackendFactory.create_backend(config) if config else None
+        if backend is not None:
+            backends.append(backend)
+        database = CharactersRAGDB(tmp_path / "outbox.db", client_id=client_id, backend=backend)
+        opened.append(database)
+        return database
+
+    try:
+        yield create
+    finally:
+        for database in opened:
+            database.close_all_connections()
+        for backend in backends:
+            backend.get_pool().close_all()
+
+
+def _enqueue(db: CharactersRAGDB, **kwargs: object) -> bool:
+    """Enqueue in a transaction of its own and return the store's result."""
+    kwargs.setdefault("owner_id", OWNER)
+    with db.transaction() as conn:
+        return db.sync_outbox.enqueue(conn, **kwargs)
+
+
+def _ids(db: CharactersRAGDB, owner_id: str = OWNER, limit: int = 50) -> list[str]:
+    return [row["object_id"] for row in db.sync_outbox.list_pending(owner_id, limit)]
+
+
+def _row(db: CharactersRAGDB, object_id: str) -> dict:
+    """Read one row whatever its state (``list_pending`` skips failed rows)."""
+    row = db.execute_query(
+        "SELECT seq, kind, tombstone_payload_json, state, attempts, last_attempt_at, last_error_code, "
+        "conversation_id FROM sync_outbox WHERE owner_id = ? AND object_id = ?",
+        (OWNER, object_id),
+    ).fetchone()
+    return dict(row)
+
+
+def test_the_store_accepts_exactly_the_published_domains() -> None:
+    assert SYNC_OUTBOX_DOMAINS == ("chat.conversation", "chat.message", "notes.note")
+
+
+def test_an_enqueue_commits_and_rolls_back_with_its_message(db_factory: Callable[..., CharactersRAGDB]) -> None:
+    db = db_factory()
+    conversation_id = db.add_conversation({"title": "Outbox chat"})
+
+    with pytest.raises(RuntimeError, match="provider failed"):
+        with db.transaction() as conn:
+            lost = db.add_message({"conversation_id": conversation_id, "sender": "user", "content": "hi"}, conn=conn)
+            db.sync_outbox.enqueue(
+                conn, owner_id=OWNER, domain="chat.message", object_id=lost, conversation_id=conversation_id
+            )
+            raise RuntimeError("provider failed")
+    assert db.get_message_by_id(lost) is None
+    assert db.sync_outbox.list_pending(OWNER, 10) == []
+    assert db.sync_outbox.has_pending(OWNER) is False
+
+    with db.transaction() as conn:
+        kept = db.add_message({"conversation_id": conversation_id, "sender": "user", "content": "hi"}, conn=conn)
+        assert db.sync_outbox.enqueue(
+            conn, owner_id=OWNER, domain="chat.message", object_id=kept, conversation_id=conversation_id
+        ) is True
+    assert db.get_message_by_id(kept) is not None
+    [row] = db.sync_outbox.list_pending(OWNER, 10)
+    assert isinstance(row["seq"], int)
+    assert isinstance(row["created_at"], str) and row["created_at"]
+    assert {key: value for key, value in row.items() if key not in ("seq", "created_at")} == {
+        "owner_id": OWNER,
+        "domain": "chat.message",
+        "object_id": kept,
+        "conversation_id": conversation_id,
+        "kind": "create",
+        "tombstone_payload": None,
+        "state": "pending",
+        "attempts": 0,
+        "last_attempt_at": None,
+        "last_error_code": None,
+    }
+    assert db.sync_outbox.has_pending(OWNER) is True
+
+
+def test_a_duplicate_enqueue_does_nothing(db_factory: Callable[..., CharactersRAGDB]) -> None:
+    db = db_factory()
+    assert _enqueue(db, domain="chat.conversation", object_id="chat-1") is True
+    [first] = db.sync_outbox.list_pending(OWNER, 10)
+
+    assert _enqueue(db, domain="chat.conversation", object_id="chat-1") is False
+    assert db.sync_outbox.list_pending(OWNER, 10) == [first]
+
+
+def test_pending_rows_list_in_sequence_order_and_skip_failed_rows(db_factory: Callable[..., CharactersRAGDB]) -> None:
+    db = db_factory()
+    _enqueue(db, domain="chat.conversation", object_id="chat-1")
+    _enqueue(db, domain="chat.message", object_id="message-1", conversation_id="chat-1")
+    _enqueue(db, domain="chat.message", object_id="message-2", conversation_id="chat-1")
+    _enqueue(db, domain="notes.note", object_id="note-1")
+    rows = db.sync_outbox.list_pending(OWNER, 10)
+    assert [row["seq"] for row in rows] == sorted(row["seq"] for row in rows)
+    assert _ids(db) == ["chat-1", "message-1", "message-2", "note-1"]
+
+    assert db.sync_outbox.record_attempt(rows[1]["seq"], error_code="client_private", failed=True) is True
+    assert _ids(db) == ["chat-1", "message-2", "note-1"]
+    assert _ids(db, limit=2) == ["chat-1", "message-2"]
+    assert _row(db, "message-1")["state"] == "failed"
+
+    db.sync_outbox.delete([row["seq"] for row in rows if row["object_id"] != "message-1"])
+    assert db.sync_outbox.list_pending(OWNER, 10) == []
+    assert db.sync_outbox.has_pending(OWNER) is False  # a failed row is not pending
+
+
+def test_a_tombstone_upgrades_a_create_in_place(db_factory: Callable[..., CharactersRAGDB]) -> None:
+    db = db_factory()
+    _enqueue(db, domain="chat.conversation", object_id="chat-1")
+    _enqueue(db, domain="chat.message", object_id="message-1", conversation_id="chat-1")
+    _enqueue(db, domain="notes.note", object_id="note-1")
+    create = _row(db, "message-1")
+    db.sync_outbox.record_attempt(create["seq"], error_code="dataset_blocked", failed=False)
+
+    tombstone = {"conversation_id": "chat-1", "tombstone_payload": {"id": "message-1"}}
+    assert _enqueue(db, domain="chat.message", object_id="message-1", **tombstone) is True
+    [conversation, message, note] = db.sync_outbox.list_pending(OWNER, 10)
+    assert message["seq"] == create["seq"]  # it keeps its place behind its conversation
+    assert (message["kind"], message["tombstone_payload"]) == ("tombstone", {"id": "message-1"})
+    assert message["conversation_id"] == "chat-1"
+    assert (message["state"], message["attempts"], message["last_error_code"], message["last_attempt_at"]) == (
+        "pending",
+        0,
+        None,
+        None,
+    )
+    assert [conversation["object_id"], note["object_id"]] == ["chat-1", "note-1"]
+
+    # A tombstone never goes back to a create, and the first tombstone payload stays.
+    assert _enqueue(db, domain="chat.message", object_id="message-1", conversation_id="chat-1") is False
+    assert _enqueue(
+        db, domain="chat.message", object_id="message-1", conversation_id="chat-1", tombstone_payload={"id": "other"}
+    ) is False
+    assert _row(db, "message-1")["kind"] == "tombstone"
+    assert db.sync_outbox.list_pending(OWNER, 10)[1]["tombstone_payload"] == {"id": "message-1"}
+
+
+def test_a_tombstone_reopens_a_failed_create(db_factory: Callable[..., CharactersRAGDB]) -> None:
+    db = db_factory()
+    _enqueue(db, domain="notes.note", object_id="note-1")
+    seq = _row(db, "note-1")["seq"]
+    db.sync_outbox.record_attempt(seq, error_code="adapter_rejected", failed=True)
+    assert db.sync_outbox.has_pending(OWNER) is False
+
+    assert _enqueue(db, domain="notes.note", object_id="note-1", tombstone_payload={"id": "note-1"}) is True
+    [row] = db.sync_outbox.list_pending(OWNER, 10)
+    assert (row["seq"], row["kind"], row["state"], row["attempts"]) == (seq, "tombstone", "pending", 0)
+
+
+def test_a_new_tombstone_row_needs_no_create_first(db_factory: Callable[..., CharactersRAGDB]) -> None:
+    db = db_factory()
+    payload = {"id": "message-9", "conversation_id": "chat-1", "deleted": True}
+    assert _enqueue(
+        db, domain="chat.message", object_id="message-9", conversation_id="chat-1", tombstone_payload=payload
+    ) is True
+    [row] = db.sync_outbox.list_pending(OWNER, 10)
+    assert (row["kind"], row["tombstone_payload"]) == ("tombstone", payload)
+
+
+def test_record_attempt_counts_retries_and_marks_failures(db_factory: Callable[..., CharactersRAGDB]) -> None:
+    db = db_factory()
+    _enqueue(db, domain="chat.conversation", object_id="chat-1")
+    seq = _row(db, "chat-1")["seq"]
+
+    assert db.sync_outbox.record_attempt(seq, error_code="dataset_blocked", failed=False) is True
+    assert db.sync_outbox.record_attempt(seq, error_code="fence_busy", failed=False) is True
+    row = _row(db, "chat-1")
+    assert (row["state"], row["attempts"], row["last_error_code"]) == ("pending", 2, "fence_busy")
+    assert isinstance(row["last_attempt_at"], str) and row["last_attempt_at"]
+
+    assert db.sync_outbox.record_attempt(seq, error_code="domain_not_enrolled", failed=True) is True
+    row = _row(db, "chat-1")
+    assert (row["state"], row["attempts"], row["last_error_code"]) == ("failed", 3, "domain_not_enrolled")
+    # A retryable attempt does not reopen a failed row.
+    db.sync_outbox.record_attempt(seq, error_code="fence_busy", failed=False)
+    assert _row(db, "chat-1")["state"] == "failed"
+
+    assert db.sync_outbox.record_attempt(seq + 1000, error_code="fence_busy", failed=False) is False
+
+
+def test_delete_removes_only_the_given_rows(db_factory: Callable[..., CharactersRAGDB]) -> None:
+    db = db_factory()
+    for index in range(3):
+        _enqueue(db, domain="notes.note", object_id=f"note-{index}")
+    seqs = [row["seq"] for row in db.sync_outbox.list_pending(OWNER, 10)]
+
+    assert db.sync_outbox.delete([]) == 0
+    assert db.sync_outbox.delete([seqs[0], seqs[2], seqs[2] + 1000]) == 2
+    assert _ids(db) == ["note-1"]
+    assert db.sync_outbox.delete([seqs[0]]) == 0  # deleting twice is harmless
+
+
+def test_the_kind_guard_keeps_a_row_a_tombstone_upgraded_meanwhile(
+    db_factory: Callable[..., CharactersRAGDB],
+) -> None:
+    """The drain publishes a create, then deletes its row in a later commit.
+
+    A tombstone enqueued in between upgrades that same row. Passing the kind
+    the drain saw keeps the tombstone, so the next drain still publishes it.
+    """
+    db = db_factory()
+    _enqueue(db, domain="chat.message", object_id="message-1", conversation_id="chat-1")
+    [seen] = db.sync_outbox.list_pending(OWNER, 10)
+    _enqueue(
+        db, domain="chat.message", object_id="message-1", conversation_id="chat-1", tombstone_payload={"id": "message-1"}
+    )
+
+    assert db.sync_outbox.record_attempt(seen["seq"], error_code="adapter_rejected", failed=True, kind="create") is False
+    assert db.sync_outbox.delete([seen["seq"]], kind="create") == 0
+    [row] = db.sync_outbox.list_pending(OWNER, 10)
+    assert (row["seq"], row["kind"], row["state"]) == (seen["seq"], "tombstone", "pending")
+
+    assert db.sync_outbox.delete([seen["seq"]], kind="tombstone") == 1
+    assert db.sync_outbox.list_pending(OWNER, 10) == []
+
+
+def test_owners_are_isolated(db_factory: Callable[..., CharactersRAGDB]) -> None:
+    db = db_factory(OWNER)
+    other = db_factory(OTHER)
+    _enqueue(db, domain="chat.conversation", object_id="chat-1")
+    with other.transaction() as conn:
+        assert other.sync_outbox.enqueue(conn, owner_id=OTHER, domain="chat.conversation", object_id="chat-1") is True
+        other.sync_outbox.enqueue(conn, owner_id=OTHER, domain="notes.note", object_id="note-9")
+
+    assert _ids(db, OWNER) == ["chat-1"]
+    assert _ids(other, OTHER) == ["chat-1", "note-9"]
+    assert {row["owner_id"] for row in other.sync_outbox.list_pending(OTHER, 10)} == {OTHER}
+
+    other.sync_outbox.delete([row["seq"] for row in other.sync_outbox.list_pending(OTHER, 10)])
+    assert db.sync_outbox.has_pending(OWNER) is True
+    assert other.sync_outbox.has_pending(OTHER) is False
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"domain": "chat.pin", "object_id": "x"}, "domain"),
+        ({"domain": "notes.note", "object_id": ""}, "object_id"),
+        ({"domain": "notes.note", "object_id": "x", "owner_id": ""}, "owner_id"),
+        ({"domain": "chat.message", "object_id": "x"}, "conversation_id"),
+        ({"domain": "notes.note", "object_id": "x", "tombstone_payload": ["x"]}, "tombstone_payload"),
+    ],
+)
+def test_enqueue_refuses_a_row_the_drain_could_not_publish(
+    db_factory: Callable[..., CharactersRAGDB], kwargs: dict, message: str
+) -> None:
+    db = db_factory()
+    with db.transaction() as conn:
+        with pytest.raises(InputError, match=message):
+            db.sync_outbox.enqueue(conn, **{"owner_id": OWNER, **kwargs})
+        # Validation runs before any SQL, so the caller's transaction is still usable.
+        db.sync_outbox.enqueue(conn, owner_id=OWNER, domain="notes.note", object_id="note-ok")
+    assert _ids(db) == ["note-ok"]
+
+
+def test_enqueue_needs_the_callers_transaction(db_factory: Callable[..., CharactersRAGDB]) -> None:
+    db = db_factory()
+    with pytest.raises(InputError, match="transaction"):
+        db.sync_outbox.enqueue(None, owner_id=OWNER, domain="notes.note", object_id="note-1")
+
+
+def test_list_pending_needs_a_positive_limit(db_factory: Callable[..., CharactersRAGDB]) -> None:
+    db = db_factory()
+    with pytest.raises(InputError, match="limit"):
+        db.sync_outbox.list_pending(OWNER, 0)
+
+
+@pytest.mark.postgres
+@pytest.mark.owner_isolation
+def test_postgres_store_cannot_reach_another_owners_rows_under_rls(pg_restricted_backend: DatabaseBackend) -> None:
+    """Under a role without BYPASSRLS, the forced policy hides and protects another owner's rows."""
+    db = CharactersRAGDB(":memory:", client_id=OWNER, owner_user_id=OWNER, backend=pg_restricted_backend)
+    other = CharactersRAGDB(":memory:", client_id=OTHER, owner_user_id=OTHER, backend=pg_restricted_backend)
+    try:
+        _enqueue(db, domain="chat.conversation", object_id="chat-1")
+        [row] = db.sync_outbox.list_pending(OWNER, 10)
+
+        assert other.sync_outbox.list_pending(OWNER, 10) == []
+        assert other.sync_outbox.has_pending(OWNER) is False
+        assert other.sync_outbox.delete([row["seq"]]) == 0
+        assert other.sync_outbox.record_attempt(row["seq"], error_code="fence_busy", failed=True) is False
+        with pytest.raises(Exception, match="row-level security"):
+            with other.transaction() as conn:
+                other.sync_outbox.enqueue(conn, owner_id=OWNER, domain="notes.note", object_id="note-1")
+
+        assert db.sync_outbox.list_pending(OWNER, 10) == [row]
+    finally:
+        db.close_all_connections()
+        other.close_all_connections()
