@@ -2714,6 +2714,22 @@ _LEGACY_ALIASES_DESCRIPTION = (
 )
 
 
+_NOTES_CONTENT_PREVIEW_MAX_CHARS = 10_000
+_CONTENT_PREVIEW_DESCRIPTION = (
+    "If set, each note's `content` holds at most this many characters of its body (0: an empty "
+    "string), for lists and pickers that don't need whole bodies. The body is cut, not summarized: "
+    "fetch the note to read or edit all of it. Omitted: whole bodies."
+)
+
+
+def _cut_note_bodies(notes_data: list[dict[str, Any]], max_chars: int | None) -> None:
+    """Cut each note's ``content`` to ``max_chars`` characters (W7-9c); ``None`` keeps it whole."""
+    if max_chars is None:
+        return
+    for note in notes_data:
+        note["content"] = str(note.get("content") or "")[:max_chars]
+
+
 def _attach_search_snippets(db: CharactersRAGDB, query_term: str, notes_data: list[dict[str, Any]]) -> None:
     """Attach each note's highlighted body excerpt for the query (NL-07); best effort."""
     if not notes_data:
@@ -2789,6 +2805,10 @@ async def list_notes(
                 )
             ),
         ] = False,
+        content_preview_chars: Annotated[
+            int | None,
+            Query(ge=0, le=_NOTES_CONTENT_PREVIEW_MAX_CHARS, description=_CONTENT_PREVIEW_DESCRIPTION),
+        ] = None,
         rate_limiter: RateLimiter = Depends(get_rate_limiter_dep),
         current_user: User = Depends(get_request_user),
         _: None = Depends(rbac_rate_limit("notes.list")),
@@ -2823,6 +2843,7 @@ async def list_notes(
             total = db.count_notes()
         except _NOTES_NONCRITICAL_EXCEPTIONS:
             total = None
+        _cut_note_bodies(notes_data, content_preview_chars)
         return _notes_list_payload(
             notes_data, limit=limit, offset=offset, total=total, legacy_aliases=legacy_aliases
         )
@@ -3317,6 +3338,10 @@ async def search_notes_endpoint(  # Renamed to avoid conflict with imported sear
                 ),
             ),
         ] = False,
+        content_preview_chars: Annotated[
+            int | None,
+            Query(ge=0, le=_NOTES_CONTENT_PREVIEW_MAX_CHARS, description=_CONTENT_PREVIEW_DESCRIPTION),
+        ] = None,
         rate_limiter: RateLimiter = Depends(get_rate_limiter_dep),
         current_user: User = Depends(get_request_user),
         _: None = Depends(rbac_rate_limit("notes.search")),
@@ -3395,6 +3420,8 @@ async def search_notes_endpoint(  # Renamed to avoid conflict with imported sear
                 _attach_keywords_bulk(db, notes_data)
             except _NOTES_NONCRITICAL_EXCEPTIONS as outer_err:
                 logger.warning(f"Attaching keywords for notes search failed: {outer_err}")
+        # Snippets above came from whole bodies; only the returned body is cut.
+        _cut_note_bodies(notes_data, content_preview_chars)
         return _notes_list_payload(
             notes_data, limit=limit, offset=offset, total=total, legacy_aliases=legacy_aliases
         )

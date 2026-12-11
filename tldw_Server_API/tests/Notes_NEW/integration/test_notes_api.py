@@ -510,6 +510,40 @@ def test_list_and_search_pagination_and_404s(client_with_notes_db: TestClient):
     assert del_no_header.status_code in (400, 422)
 
 
+
+def test_list_and_search_can_cut_note_bodies(client_with_notes_db: TestClient):
+    """content_preview_chars trims each body for lists and pickers (W7-9c); omitted keeps it whole."""
+    client = client_with_notes_db
+    body = "Opening line about previews\n" + "x" * 400
+    created = client.post("/api/v1/notes/", json={"title": "Preview note", "content": body}).json()
+    tag = client.post("/api/v1/notes/keywords/", json={"keyword": "previewtag"}).json()
+    assert client.post(f"/api/v1/notes/{created['id']}/keywords/{tag['id']}").status_code == 200
+
+    def contents(path: str, **params) -> list[str]:
+        response = client.get(path, params={"legacy_aliases": False, **params})
+        assert response.status_code == 200, response.text
+        return [item["content"] for item in response.json()["items"]]
+
+    # The default payload keeps whole bodies, for the list and every search path.
+    assert contents("/api/v1/notes/") == [body]
+    assert contents("/api/v1/notes/search/", query="previews") == [body]
+
+    assert contents("/api/v1/notes/", content_preview_chars=12) == [body[:12]]
+    assert contents("/api/v1/notes/", content_preview_chars=0) == [""]
+    assert contents("/api/v1/notes/search/", query="previews", content_preview_chars=7) == [body[:7]]
+    assert contents("/api/v1/notes/search/", tokens=["previewtag"], content_preview_chars=7) == [body[:7]]
+    assert contents(
+        "/api/v1/notes/search/", query="Preview", title_only=True, content_preview_chars=0
+    ) == [""]
+
+    # A cut body still gets its match excerpt, which comes from the whole body.
+    search = client.get(
+        "/api/v1/notes/search/", params={"query": "previews", "content_preview_chars": 0}
+    ).json()
+    assert search["items"][0]["snippet"]
+
+    assert client.get("/api/v1/notes/", params={"content_preview_chars": -1}).status_code == 422
+
 def test_create_note_invalid_links_404(client_with_notes_db: TestClient):
     client = client_with_notes_db
 
