@@ -192,3 +192,24 @@ def test_transcript_message_accepts_dialogue_roles():
 
     assert debate_message.role == "debate_llm"
     assert moderator_message.role == "moderator"
+
+
+@pytest.mark.parametrize(("raw", "expected"), [(None, None), ("   ", None), ("  draft  ", "draft")])
+def test_generate_draft_preserves_optional_text_normalization(raw, expected):
+    request = GenerateDraftRequest(goal="  Plan  ", base_question=raw)
+    assert (request.goal, request.base_question) == ("Plan", expected)
+
+
+def test_inline_draft_uses_the_same_step_positions_as_saved_templates():
+    request = StartRunRequest.model_validate(
+        {
+            "template_draft": {
+                "title": "Plan",
+                "steps": [
+                    {"id": "first", "step_index": 4, "base_question": "Why?"},
+                    {"id": "second", "step_index": 3, "base_question": "When?"},
+                ],
+            }
+        }
+    )
+    assert [(step.id, step.step_index) for step in request.template_draft.steps] == [("first", 0), ("second", 1)]
