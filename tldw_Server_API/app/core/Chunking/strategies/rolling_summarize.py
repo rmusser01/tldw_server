@@ -14,9 +14,7 @@ from tldw_Server_API.app.core.Context_Integrity.prompt_loader import load_prompt
 
 from ..base import BaseChunkingStrategy, ChunkMetadata, ChunkResult
 from ..exceptions import ProcessingError
-
-LLM_USAGE_TRACKER_KEY = "_provider_usage_tracker"
-LLM_USAGE_SUCCEEDED_KEY = "provider_succeeded"
+from .provider_call import LLM_USAGE_SUCCEEDED_KEY, LLM_USAGE_TRACKER_KEY, call_chunk_analyzer
 
 
 class RollingSummarizeStrategy(BaseChunkingStrategy):
@@ -105,42 +103,25 @@ class RollingSummarizeStrategy(BaseChunkingStrategy):
 
         return summarized_chunks
 
-    def _split_into_sentences(self, text: str) -> list[str]:
-        """Split text into sentences."""
-        # Simple sentence splitting - can be enhanced with pysbd
+    def _split_into_sentences_with_spans(self, text: str) -> list[tuple[str, int, int]]:
+        """Split at sentence boundaries without normalizing the source coordinates."""
         import re
 
-        # Handle common abbreviations
-        text = re.sub(r'\b(Mr|Mrs|Dr|Ms|Prof|Sr|Jr)\.\s*', r'\1<DOT> ', text)
-        text = re.sub(r'\b(Inc|Ltd|Corp|Co)\.\s*', r'\1<DOT> ', text)
-        text = re.sub(r'\b(i\.e|e\.g|etc|vs|viz)\.\s*', r'\1<DOT> ', text)
-
-        # Split on sentence endings
-        sentences = re.split(r'(?<=[.!?])\s+(?=[A-Z])', text)
-
-        # Restore dots
-        sentences = [s.replace('<DOT>', '.') for s in sentences]
-
-        # Filter out empty sentences
-        sentences = [s.strip() for s in sentences if s.strip()]
-
-        return sentences
-
-    def _split_into_sentences_with_spans(self, text: str) -> list[tuple[str, int, int]]:
-        """Split sentences and return spans via rolling forward search."""
-        sentences = self._split_into_sentences(text)
-        if not sentences:
-            return []
-        spans: list[tuple[str, int, int]] = []
-        pos = 0
-        n = len(text)
-        for s in sentences:
-            idx = text.find(s, pos)
-            if idx == -1:
-                idx = pos
-            end = min(idx + len(s), n)
-            spans.append((s, idx, end))
-            pos = end
+        # Mask only the final period, keeping every source code point in position.
+        boundaries = re.sub(
+            r"\b(?:Mr|Mrs|Dr|Ms|Prof|Sr|Jr|Inc|Ltd|Corp|Co|i\.e|e\.g|etc|vs|viz)\.",
+            lambda match: match[0][:-1] + " ",
+            text,
+        )
+        spans = []
+        start = len(text) - len(text.lstrip())
+        for boundary in re.finditer(r"(?<=[.!?])\s+(?=[A-Z])", boundaries):
+            end = boundary.start()
+            spans.append((text[start:end], start, end))
+            start = boundary.end()
+        end = len(text.rstrip())
+        if start < end:
+            spans.append((text[start:end], start, end))
         return spans
 
     def _build_segments_with_spans(
@@ -153,21 +134,14 @@ class RollingSummarizeStrategy(BaseChunkingStrategy):
         sentences_with_spans = self._split_into_sentences_with_spans(text)
         if not sentences_with_spans:
             return []
-        segments: list[tuple[str, int, int, int]] = []
-        current: list[tuple[str, int, int]] = []
-        for sent, start, end in sentences_with_spans:
-            current.append((sent, start, end))
-            if len(current) >= max_size:
-                seg_text = " ".join(s for s, _s0, _e0 in current)
-                seg_start = current[0][1]
-                seg_end = current[-1][2]
-                segments.append((seg_text, seg_start, seg_end, len(current)))
-                current = current[-overlap:] if overlap > 0 else []
-        if current:
-            seg_text = " ".join(s for s, _s0, _e0 in current)
-            seg_start = current[0][1]
-            seg_end = current[-1][2]
-            segments.append((seg_text, seg_start, seg_end, len(current)))
+        segments = []
+        step = max(1, max_size - overlap)
+        for start in range(0, len(sentences_with_spans), step):
+            window = sentences_with_spans[start:start + max_size]
+            segment = " ".join(sentence for sentence, _, _ in window)
+            segments.append((segment, window[0][1], window[-1][2], len(window)))
+            if start + len(window) == len(sentences_with_spans):
+                break
         return segments
 
     def _create_summarization_prompt(self,
@@ -236,33 +210,12 @@ Maintain continuity with the previous context."""
         provider_failed = False
         result: Any = None
         try:
-            # Prepare config for LLM call
-            config = self.llm_config.copy()
-            snapshot_kwargs = {}
-            if 'app_config' in config:
-                snapshot_kwargs['app_config'] = config['app_config']
-            if 'credentials_resolved' in config:
-                snapshot_kwargs['credentials_resolved'] = config['credentials_resolved']
-            if 'provider_credentials' in config:
-                snapshot_kwargs['provider_credentials'] = config['provider_credentials']
-            if config.get('model'):
-                snapshot_kwargs['model_override'] = config['model']
-
-            # Use the provided LLM function
-            # The analyze function signature: analyze(api_name, input_data, custom_prompt_arg, api_key, system_message, temp, ...)
-            result = self.llm_call_func(
-                config.get('api_name', 'openai'),  # api_name
-                prompt,  # input_data
-                None,  # custom_prompt_arg (use None since prompt already contains instructions)
-                config.get('api_key'),  # api_key
-                config.get('system_message', "You are a helpful assistant that creates concise, accurate summaries."),  # system_message
-                config.get('temp', 0.3),  # temp
-                False,  # streaming
-                False,  # recursive_summarization
-                False,  # chunked_summarization
-                None,  # chunk_options
-                **snapshot_kwargs,
-            )
+            config = self.llm_config
+            result = call_chunk_analyzer(self.llm_call_func, config, (
+                config.get("api_name", "openai"), prompt, None, config.get("api_key"),
+                config.get("system_message", "You are a helpful assistant that creates concise, accurate summaries."),
+                config.get("temp", 0.3), False, False, False, None,
+            ))
         except Exception:
             logger.error("Rolling summarization provider call failed")
             provider_failed = True
@@ -274,12 +227,8 @@ Maintain continuity with the previous context."""
                 operation="provider_call",
             )
 
-        summary = result[0] if isinstance(result, tuple) and result else result
-        if (
-            not isinstance(summary, str)
-            or not summary.strip()
-            or summary.lstrip().casefold().startswith("error:")
-        ):
+        summary = result
+        if summary is None:
             logger.warning("Rolling summarization provider returned an invalid response")
             raise ProcessingError(
                 "Rolling summarization provider returned an invalid response.",

@@ -36,8 +36,8 @@ class ChunkingMethod(Enum):
 class ChunkMetadata:
     """Metadata for a text chunk."""
     index: int
-    start_char: int
-    end_char: int
+    start_char: int | None
+    end_char: int | None
     word_count: int
     token_count: Optional[int] = None
     section: Optional[str] = None

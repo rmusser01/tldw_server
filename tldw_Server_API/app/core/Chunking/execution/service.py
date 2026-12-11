@@ -283,6 +283,8 @@ class ChunkExecutionService:
                     start_char = max(0, min(start_char, text_len))
                     end_char = max(start_char, min(end_char, text_len))
                     item.text = text[start_char:end_char]
+                    if method == "rolling_summarize":
+                        metadata.word_count = len(item.text.split())
                 except _CHUNKER_NONCRITICAL_EXCEPTIONS:
                     continue
         if getattr(self.context.config, "verbose_logging", False):
