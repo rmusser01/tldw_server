@@ -7753,5 +7753,8 @@
   },
   "quickIngest_web_lastReported": {
     "message": "Last reported: {{stage}}"
+  },
+  "promptSelect_savedPrompts": {
+    "message": "Saved prompts"
   }
 }
