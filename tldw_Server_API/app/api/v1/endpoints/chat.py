@@ -183,11 +183,6 @@ from tldw_Server_API.app.core.Chat.persistence_service import (
     call_display_placeholder,
 )
 
-# Backward-compatible re-exports for legacy tests patching these symbols on the endpoint module.
-from tldw_Server_API.app.core.Chat.prompt_template_manager import (  # noqa: F401
-    apply_template_to_string,
-    load_template,
-)
 from tldw_Server_API.app.core.Chat.streaming_utils import (
     PROVIDER_STREAM_ERROR_MESSAGES,  # noqa: F401 - test_chat_endpoint_simplified.py reads it from the endpoint
     StreamTaskCapacityError,
