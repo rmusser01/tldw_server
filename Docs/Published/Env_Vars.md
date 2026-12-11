@@ -756,9 +756,9 @@ Operator notes:
   - `OTEL_METRICS_EXPORTER`: Comma list of metrics exporters (`prometheus` by default).
   - `OTEL_TRACES_EXPORTER`: Comma list of traces exporters (`console` by default).
 
-- Prometheus (pull/endpoint exporter)
-  - `PROMETHEUS_HOST`: Bind host for Prometheus exporter (default `0.0.0.0`).
-  - `PROMETHEUS_PORT`: Bind port for Prometheus exporter (default `9090`).
+- Prometheus scraping
+  - The ASGI server serves `/metrics` and `/api/v1/metrics/text` on its configured host and port. Point the scraper at this address and provide credentials with the `system.logs` permission.
+  - `PROMETHEUS_HOST` and `PROMETHEUS_PORT` are legacy telemetry configuration values. Configure the app listener with the ASGI server's host and port options.
 
 - OTLP (push exporters for traces/metrics)
   - `OTEL_EXPORTER_OTLP_ENDPOINT`: e.g., `http://otel-collector:4317`.
@@ -768,7 +768,7 @@ Operator notes:
 
 Notes
 - Metrics/OTEL wiring is initialized in the server; see `tldw_Server_API/app/core/Metrics/telemetry.py` for defaults.
-- When `OTEL_METRICS_EXPORTER` includes `prometheus`, the server exposes a scrape endpoint consumed by Prometheus; the port/host are controlled by `PROMETHEUS_*` above.
+- Including `prometheus` in `OTEL_METRICS_EXPORTER` adds OpenTelemetry measurements to the existing scrape routes. The monitoring Compose configuration scrapes `app:8000` and exposes the Prometheus service on port `9090`.
 
 ### Quick Defaults
 
@@ -786,8 +786,8 @@ Notes
 | `METRICS_CUMULATIVE_SERIES_MAX_PER_METRIC` | `10000`   | Hard cap for cumulative label sets per metric |
 | `OTEL_METRICS_EXPORTER`         | `prometheus`        | Comma-separated exporters |
 | `OTEL_TRACES_EXPORTER`          | `console`           | Comma-separated exporters |
-| `PROMETHEUS_HOST`               | `0.0.0.0`           | Bind host for Prometheus exporter |
-| `PROMETHEUS_PORT`               | `9090`              | Bind port for Prometheus exporter |
+| `PROMETHEUS_HOST`               | `127.0.0.1`         | Legacy telemetry configuration value |
+| `PROMETHEUS_PORT`               | `9090`              | Legacy telemetry configuration value |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`   | (empty)             | e.g., `http://otel-collector:4317` |
 | `OTEL_EXPORTER_OTLP_PROTOCOL`   | `grpc`              | `grpc` or `http/protobuf` |
 | `OTEL_EXPORTER_OTLP_HEADERS`    | (empty)             | Optional headers string |

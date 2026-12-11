@@ -391,7 +391,7 @@ class TelemetryConfig:
             if exporter.strip()
         ]
 
-        # Prometheus Configuration
+        # Legacy config attributes. ASGI serves the Prometheus registry on its own listener.
         self.prometheus_port = _env_int("PROMETHEUS_PORT", 9090, minimum=1, maximum=65535)
         self.prometheus_host = os.getenv("PROMETHEUS_HOST", "127.0.0.1")
 
@@ -718,10 +718,7 @@ class TelemetryManager:
             if not PrometheusMetricReader:
                 logger.warning("Prometheus metric exporter not available")
                 return None
-            return PrometheusMetricReader(
-                host=self.config.prometheus_host,
-                port=self.config.prometheus_port
-            )
+            return PrometheusMetricReader()
 
         elif exporter_name == "otlp":
             if not self.config.otlp_endpoint:
