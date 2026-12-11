@@ -24,6 +24,7 @@ from ....Notes.organization_capture import (
     replace_keywords,
     stable_note_id,
 )
+from ....Notes.trash_purge import purge_sync_service_for_user, purge_trashed_note
 from ....Notes_Tasks import NotesTaskService, TaskActor
 from ....Notes_Tasks.service import TaskStoreScope, resolve_task_compatibility_scope
 from ....Utils.keyword_identity import normalize_keyword_identity
@@ -234,7 +235,10 @@ class NotesModule(BaseModule):
             ),
             create_tool_definition(
                 name="notes.delete",
-                description="Delete a note (soft delete by default; permanent delete requires admin).",
+                description=(
+                    "Delete a note: move it to Trash by default; permanent=true deletes a note already "
+                    "in Trash and requires admin."
+                ),
                 parameters={
                     "properties": {
                         "note_id": {"type": "string"},
@@ -2019,15 +2023,14 @@ class NotesModule(BaseModule):
         assert_identifier_in_scope(context, "note_id", note_id, label="Note")
         db = self._open_db(context)
         try:
+            if permanent:
+                return self._purge_note_from_trash(db, context, note_id, expected_version)
             row = db.get_note_by_id(note_id)
-            if not row and not permanent:
+            if not row:
                 raise ValueError(f"Note not found: {note_id}")
-            current_version = int(row.get("version") or 1) if row else None
-            ev = int(expected_version) if expected_version is not None else current_version
+            ev = int(expected_version) if expected_version is not None else int(row.get("version") or 1)
             coordinator = active_coordinator(db, user_id=getattr(context, "user_id", None))
             if coordinator is not None:
-                if permanent:
-                    raise ValueError("Permanent note delete is unavailable while Sync is active")
                 capture_note_tombstone(
                     coordinator,
                     note_id=note_id,
@@ -2035,19 +2038,50 @@ class NotesModule(BaseModule):
                     source="mcp-notes",
                 )
             else:
-                deleted = db.delete_note(note_id, expected_version=ev, hard_delete=permanent)
+                deleted = db.delete_note(note_id, expected_version=ev, hard_delete=False)
                 if not deleted:
                     raise ValueError(f"Note not found: {note_id}")
-            return {
-                "note_id": note_id,
-                "action": "permanently_deleted" if permanent else "soft_deleted",
-                "success": True,
-            }
+            return {"note_id": note_id, "action": "soft_deleted", "success": True}
         finally:
             try:
                 db.close_all_connections()
             except _NOTES_MODULE_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug("Failed to close ChaChaNotes DB connections after delete: {}", exc)
+
+    @staticmethod
+    def _purge_note_from_trash(
+        db: CharactersRAGDB,
+        context: Any | None,
+        note_id: str,
+        expected_version: Any,
+    ) -> dict[str, Any]:
+        """Permanently delete a note in Trash through the shared purge (NL-06, decision 28 of #3101).
+
+        Like the REST purge it requires the note in Trash at the expected version
+        (the current one when omitted), removes the rows that hang off it, and
+        publishes an id-only Sync v2 tombstone when the dataset needs one.
+        """
+        row = db.note_store.get_note_by_id(note_id, include_deleted=True)
+        if not row:
+            raise ValueError(f"Note not found: {note_id}")
+        ev = int(expected_version) if expected_version is not None else int(row.get("version") or 1)
+        owner = str(getattr(context, "user_id", None) or "").strip() or str(db.client_id)
+        result = purge_trashed_note(
+            db,
+            user_id=owner,
+            note_id=note_id,
+            expected_version=ev,
+            reason="user_purged",
+            sync_service=purge_sync_service_for_user(owner),
+        )
+        if not result.purged:
+            raise ValueError(f"Note not found: {note_id}")
+        return {
+            "note_id": note_id,
+            "action": "permanently_deleted",
+            "success": True,
+            "sync_tombstone_published": result.tombstone_published,
+        }
 
     def _tags_add_sync(self, context: Any | None, note_id: str, tags: Iterable[str]) -> dict[str, Any]:
         assert_identifier_in_scope(context, "note_id", note_id, label="Note")

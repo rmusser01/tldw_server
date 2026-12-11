@@ -309,6 +309,15 @@ These settings are environment-only (including values supplied through `.env`); 
 - `CHATBOOKS_TEMPLATE_LOCALE`: Optional default locale used for Chatbooks template rendering.
 - `CHATBOOKS_IMPORT_DICT_STRICT`: When true, skip dictionaries with fatal validation errors instead of importing with warnings.
 
+## Notes Trash Retention
+Notes in Trash are deleted permanently once they have stayed there past the retention window (ADR-142 §5, decision 28 of #3101). Each purge tells Sync v2 devices with an id-only tombstone when it needs one; a note whose tombstone Sync cannot take yet (a blocked dataset, a Sync failure) stays in Trash until a later pass. Settings are read by `core/config_sections/notes.py`.
+
+The first time the worker runs, the server records the date in `Databases/notes_trash_retention.json` and keeps it when the worker is turned off and on again. Nothing is purged until the retention window has passed since that date, so notes already in Trash at the upgrade get the full window from the first run. Removing the file restarts that grace period.
+- `NOTES_TRASH_PURGE_ENABLED`: Run the retention worker (`true|false`). Unset means on, except in test mode, where it is off like the storage cleanup worker.
+- `NOTES_TRASH_RETENTION_DAYS`: Days a note stays in Trash before the worker deletes it (default `30`). `0` or less turns the worker off, and `GET /api/v1/notes/trash` then reports `trash_retention_days: null`.
+- `NOTES_TRASH_PURGE_INTERVAL_SEC`: Seconds between passes (default `86400`, minimum `60`).
+- `NOTES_TRASH_PURGE_BATCH`: Notes purged per owner per query (default `200`, clamped to `1..1000`).
+
 ## Flashcards
 - `FLASHCARDS_IMPORT_MAX_BODY_BYTES`: Maximum HTTP request body size in bytes (including JSON framing or multipart headers/boundaries) for flashcard text imports (`/api/v1/flashcards/import` and `/api/v1/flashcards/import/json`, default `67108864` / 64 MiB; values below `1` clamp to `1`).
 

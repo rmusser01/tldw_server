@@ -107,6 +107,15 @@ class SyncServerOriginRestoreConflictError(SyncStoreError):
         self.error_code = "sync_server_origin_restore_conflict"
 
 
+class SyncServerOriginBaseChangedError(SyncStoreError):
+    """Raised when the object changed in the log after the caller read the state a capture must build on."""
+
+    def __init__(self, object_id: str) -> None:
+        super().__init__("The Sync object changed since its state was read.")
+        self.object_id = object_id
+        self.error_code = "sync_server_origin_base_changed"
+
+
 @dataclass(frozen=True, slots=True)
 class ServerOriginCaptureResult:
     """Result of accepting and materializing a server-origin mutation."""
@@ -127,6 +136,7 @@ def capture_server_origin_mutation(
     parent_id: str | None = None,
     stable_key: str | None = None,
     routing_metadata: Mapping[str, object] | None = None,
+    expected_base_server_cursor: int | None = None,
 ) -> ServerOriginCaptureResult:
     """Append and materialize one trusted server-origin Sync v2 mutation.
 
@@ -134,6 +144,12 @@ def capture_server_origin_mutation(
     object without Sync state (see ``SyncV2Service.settle_stranded_tombstones``)
     is unblocked first, and the append is tried once more. Every other
     unresolved conflict still refuses it.
+
+    ``expected_base_server_cursor`` pins the state the mutation builds on: unless
+    the dataset's object state is still at that cursor, nothing is appended and
+    ``SyncServerOriginBaseChangedError`` is raised. A change that lands between
+    that check and the insert is refused by the insert's head check
+    (``SyncHeadConflictError``).
     """
 
     dataset = _active_default_personal_dataset(service, user_id)
@@ -155,6 +171,7 @@ def capture_server_origin_mutation(
             parent_id=parent_id,
             stable_key=stable_key,
             routing_metadata=routing_metadata,
+            expected_base_server_cursor=expected_base_server_cursor,
         )
 
     try:
@@ -179,6 +196,7 @@ def _append_server_origin_mutation(
     parent_id: str | None,
     stable_key: str | None,
     routing_metadata: Mapping[str, object] | None,
+    expected_base_server_cursor: int | None = None,
 ) -> ServerOriginCaptureResult:
     """Append one server-origin envelope to ``dataset`` and require its projection."""
 
@@ -206,6 +224,10 @@ def _append_server_origin_mutation(
             return ServerOriginCaptureResult(dataset=dataset, envelope=accepted)
 
     state = service.store.get_object_state(dataset.dataset_id, domain, object_id)
+    if expected_base_server_cursor is not None and (
+        state is None or state.latest_server_cursor != expected_base_server_cursor
+    ):
+        raise SyncServerOriginBaseChangedError(object_id)
     object_revision = 1 if state is None else state.object_revision + 1
     now = service.clock() or None
     client_envelope_id = (
@@ -453,6 +475,8 @@ def delete_unenrolled_server_origin_objects(
     delete: Callable[[Sequence[tuple[SyncDomain, str]]], None],
     tombstones: Sequence[AppliedServerOriginObject] = (),
     source: str = "server_api",
+    published_out: list[tuple[SyncDomain, str]] | None = None,
+    refuse_while_blocked: bool = False,
 ) -> list[tuple[SyncDomain, str]]:
     """Delete, outside the log, the objects the dataset has never held, publish them by id, and return the rest.
 
@@ -496,6 +520,14 @@ def delete_unenrolled_server_origin_objects(
             ``parent_id`` and a payload with no content. An object without one,
             or that turns out to be enrolled, is not published here.
         source: Routing label for the published envelopes.
+        published_out: When given, receives the ``(domain, object_id)`` of each
+            id-only tombstone that was published and committed. It stays
+            unchanged when nothing was published (a blocked dataset, a row
+            another dataset holds, or a Sync transaction that rolled back).
+        refuse_while_blocked: For a caller that can come back later (the Notes
+            Trash retention job): while an unresolved conflict blocks the
+            dataset, objects without Sync history are refused too, before
+            any delete, instead of deleted directly with nothing published.
 
     Returns:
         The objects that have Sync history, in the given order. The caller
@@ -505,7 +537,8 @@ def delete_unenrolled_server_origin_objects(
         SyncServerOriginMutationNotSupportedError: The dataset policy does not
             allow server-origin writes. Raised before any delete.
         SyncMaterializationPredecessorError: An enrolled object needs a tombstone
-            and an unresolved projection conflict blocks the dataset. Raised
+            and an unresolved projection conflict blocks the dataset, or, with
+            ``refuse_while_blocked``, any object while it is blocked. Raised
             before any delete.
         SyncStoreError: The dataset, a domain or the fence is unavailable, or a
             tombstone is not an id-only delete of one of ``objects``. Raised
@@ -544,7 +577,7 @@ def delete_unenrolled_server_origin_objects(
                     or guarded.get_object_state(dataset.dataset_id, domain, object_id) is not None
                 )
                 (enrolled if has_history else unenrolled).append((domain, object_id))
-            if enrolled and blocker is not None:
+            if blocker is not None and (enrolled or (refuse_while_blocked and unenrolled)):
                 raise SyncMaterializationPredecessorError(
                     apply_status="conflict",
                     conflict_id=blocker.conflict_id,
@@ -621,7 +654,70 @@ def delete_unenrolled_server_origin_objects(
             dataset.dataset_id,
             published,
         )
+        if published_out is not None:
+            published_out.extend(published)
     return enrolled
+
+
+def default_dataset_object_state(
+    service: SyncV2Service,
+    *,
+    user_id: str,
+    domain: SyncDomain,
+    object_id: str,
+) -> SyncObjectState | None:
+    """Return the object state the owner's default personal dataset holds for one object.
+
+    Server-origin writes go to that dataset, so this is the state a server-origin
+    tombstone would build on. ``None`` means the dataset never applied an
+    envelope for the object.
+
+    Raises:
+        SyncStoreError: The default personal dataset is not found.
+    """
+
+    dataset = _active_default_personal_dataset(service, user_id)
+    return service.store.get_object_state(dataset.dataset_id, domain, object_id)
+
+
+def default_dataset_object_head(
+    service: SyncV2Service,
+    *,
+    user_id: str,
+    domain: SyncDomain,
+    object_id: str,
+) -> SyncEnvelope | None:
+    """Return the latest envelope the owner's default personal dataset accepted for one object.
+
+    The head runs ahead of :func:`default_dataset_object_state` while that
+    envelope is not applied: its projection is pending, or failed. A new
+    envelope must build on the head, so nothing can be appended for the object
+    until it applies.
+
+    Raises:
+        SyncStoreError: The default personal dataset is not found.
+    """
+
+    dataset = _active_default_personal_dataset(service, user_id)
+    return service.store.get_current_head(dataset.dataset_id, domain, object_id)
+
+
+def complete_server_origin_capture(service: SyncV2Service, envelope: SyncEnvelope) -> SyncEnvelope:
+    """Apply a server-origin envelope accepted earlier whose projection did not finish, and return it applied.
+
+    An envelope that applied meanwhile is returned as it is. Projection is
+    idempotent and runs under the dataset's projection lock, so a concurrent
+    caller completing the same envelope is safe.
+
+    Raises:
+        SyncServerOriginMaterializationError: It still does not apply, or it
+            conflicted.
+        SyncStoreError: The envelope is not a server-origin one.
+    """
+
+    if envelope.device_id != SERVER_ORIGIN_DEVICE_ID:
+        raise SyncStoreError("Only a server-origin envelope can be completed by the server")
+    return _require_capture_applied(service, envelope)
 
 
 def _require_publishable_tombstones(
@@ -889,6 +985,9 @@ __all__ = [
     "AppliedServerOriginObject",
     "ServerOriginCaptureResult",
     "CLIENT_PRIVATE_SERVER_FRONTEND_LIMITATION_CODE",
+    "SyncServerOriginBaseChangedError",
+    "complete_server_origin_capture",
+    "default_dataset_object_head",
     "SyncServerOriginMaterializationError",
     "SyncServerOriginMutationNotSupportedError",
     "SyncServerOriginRestoreConflictError",
@@ -898,6 +997,7 @@ __all__ = [
     "capture_applied_server_origin_write",
     "capture_server_origin_note_restore",
     "capture_server_origin_mutation",
+    "default_dataset_object_state",
     "delete_unenrolled_server_origin_objects",
     "get_active_server_origin_sync_service_for_user",
 ]
