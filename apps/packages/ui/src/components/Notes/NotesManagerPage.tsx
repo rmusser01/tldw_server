@@ -2983,10 +2983,17 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     }
     if (!notesGraphAuthorityScope || handledNewNoteRequestRef.current === newNoteRequestKey) return
     handledNewNoteRequestRef.current = newNoteRequestKey
+    // Already typing into an unsaved new note: that is the note asked for. Starting
+    // another would save the text away and empty the editor mid-sentence (R2-WRI-10).
+    // A restored offline draft is not dirty, so it still gets a fresh note.
+    if (ed.selectedId == null && ed.isDirty) {
+      onNewNoteRequestHandled?.(true)
+      return
+    }
     void startNewNote()
       .catch(() => false)
       .then((started) => onNewNoteRequestHandled?.(started))
-  }, [newNoteRequestKey, notesGraphAuthorityScope, onNewNoteRequestHandled, startNewNote])
+  }, [ed.isDirty, ed.selectedId, newNoteRequestKey, notesGraphAuthorityScope, onNewNoteRequestHandled, startNewNote])
 
   React.useEffect(() => {
     if (!isMobileViewport && !wasMobileViewportRef.current) {

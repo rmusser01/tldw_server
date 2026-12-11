@@ -408,6 +408,29 @@ describe("Notes addresses (XP-05)", { timeout: 60_000 }, () => {
     }
   })
 
+  it("keeps typing in the new note when /notes?new=1 is handled after the user started (R2-WRI-10)", async () => {
+    let releaseUser!: (user: { id: number; is_active: boolean }) => void
+    const pendingUser = new Promise<{ id: number; is_active: boolean }>((resolve) => {
+      releaseUser = resolve
+    })
+    mockGetCurrentUser.mockReturnValue(pendingUser)
+    renderNotesRoute(["/notes?new=1"])
+    await waitFor(() => expect(editor()).toBeEnabled())
+    fireEvent.change(editor(), { target: { value: "Typed before the owner was known" } })
+
+    await act(async () => {
+      releaseUser({ id: 7, is_active: true })
+      await pendingUser
+    })
+    await waitForNotesReady()
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    })
+
+    expect(editor()).toHaveValue("Typed before the owner was known")
+    await waitFor(() => expect(address()).toBe("/notes"))
+  })
+
   it("starts a new note at /notes?new=1 instead of reopening the last note (XP-06)", async () => {
     mockGetSetting.mockImplementation(async (setting: { key?: string }) => {
       const key = String(setting?.key || "")

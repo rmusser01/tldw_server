@@ -69,4 +69,22 @@ test.describe("Notes round 2", () => {
 
     await expect(authedPage.getByRole("button", { name: `+ Create note "${title}"` })).toBeVisible()
   })
+
+  test("R2-WRI-10: typing right after opening /notes?new=1 stays in the editor", async ({
+    authedPage,
+    serverInfo,
+    request,
+  }) => {
+    skipIfServerUnavailable(serverInfo)
+    await warmBackendOnce(createSeedApi(request))
+    const text = `${generateTestId("uxr-r2-capture")} first thought`
+
+    await authedPage.goto("/notes?new=1")
+    const editor = authedPage.getByPlaceholder(NOTE_EDITOR_PLACEHOLDER)
+    await editor.click()
+    await authedPage.keyboard.type(text, { delay: 30 })
+    await authedPage.waitForTimeout(4_000)
+
+    await expect(editor).toHaveValue(text)
+  })
 })
