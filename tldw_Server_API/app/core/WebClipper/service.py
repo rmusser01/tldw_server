@@ -510,7 +510,7 @@ class WebClipperService:
         return self._enrichment_response(payload, projected_update, int(result["version"]))
 
     def _locked_clip(self, clip_id: str, conn: Any) -> tuple[dict[str, Any], dict[str, Any]]:
-        state = self.db.lock_note_clipper_state(clip_id, conn=conn)
+        state = self.db.note_clipper_store.lock_note_clipper_state(clip_id, conn=conn)
         if state is None:
             raise ConflictError("Clip document not found.", entity="note_clipper_documents", entity_id=clip_id)
         return state
@@ -528,7 +528,7 @@ class WebClipperService:
     ) -> None:
         # Finalization can run after another capture or enrichment. Re-read the current
         # analysis under the canonical note's lock, and never restore an older header.
-        state = self.db.lock_note_clipper_state(request.clip_id, conn=conn)
+        state = self.db.note_clipper_store.lock_note_clipper_state(request.clip_id, conn=conn)
         document = state[1] if state else self._document_for_save(request.clip_id, conn=conn) or {}
         if document and document["note_id"] != note_id:
             raise _ClipIdCollisionError("Clip no longer maps to this note.", "notes", note_id)

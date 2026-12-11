@@ -110,7 +110,6 @@ from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (  # n
     ExternalConnection,
     chacha_operation,
     current_connection_state,
-    current_operation_holds_connection,
 )
 from tldw_Server_API.app.core.DB_Management.content_backend import get_content_backend  # noqa: E402
 from tldw_Server_API.app.core.DB_Management.db_errors import (
@@ -1622,6 +1621,7 @@ class CharactersRAGDB:
         from tldw_Server_API.app.core.DB_Management.chacha.note_attachment_store import (
             NoteAttachmentStore,
         )
+        from tldw_Server_API.app.core.DB_Management.chacha.note_clipper_store import NoteClipperStore
         from tldw_Server_API.app.core.DB_Management.chacha.note_graph_projection_store import (
             NoteGraphProjectionStore,
         )
@@ -1635,12 +1635,15 @@ class CharactersRAGDB:
         from tldw_Server_API.app.core.DB_Management.chacha.persona_state_store import (
             PersonaStateStore,
         )
+        from tldw_Server_API.app.core.DB_Management.chacha.quiz_store import QuizStore
         from tldw_Server_API.app.core.DB_Management.chacha.shared_workspace_chat_store import (
             SharedWorkspaceChatStore,
         )
+        from tldw_Server_API.app.core.DB_Management.chacha.study_assistant_store import StudyAssistantStore
         from tldw_Server_API.app.core.DB_Management.chacha.task_store import TaskStore
         from tldw_Server_API.app.core.DB_Management.chacha.workspace_chat_startup_store import WorkspaceChatStartupStore
         from tldw_Server_API.app.core.DB_Management.chacha.workspace_store import WorkspaceStore
+        from tldw_Server_API.app.core.DB_Management.chacha.writing_store import WritingStore
 
         ctx = self.ctx  # one context, built before the stores that share it
         self.character_store = CharacterStore(self)
@@ -1667,6 +1670,10 @@ class CharactersRAGDB:
         from tldw_Server_API.app.core.DB_Management.chacha.persona_transcript_store import PersonaTranscriptStore
         self.persona_transcript_store = PersonaTranscriptStore(self)
         self.shared_workspace_chat_store = SharedWorkspaceChatStore(self)
+        self.writing_store = WritingStore(self)
+        self.quiz_store = QuizStore(self)
+        self.study_assistant_store = StudyAssistantStore(self)
+        self.note_clipper_store = NoteClipperStore(self)
 
         if self.backend_type != BackendType.SQLITE:
             self.is_memory_db = False
@@ -1846,16 +1853,6 @@ class CharactersRAGDB:
     @property
     def backend_type(self) -> BackendType:
         return self.backend.backend_type
-
-    def backend_for_revision_read(self, *, for_worker: bool = False) -> DatabaseBackend | None:
-        """Use an initialized backend without refreshing or bootstrapping a target."""
-        if for_worker and self._uses_shared_content_backend and not current_operation_holds_connection(self):
-            # A legacy thread-local pin is not observable in the revision worker.
-            return None
-        pinned = self._get_pinned_backend()
-        if pinned is not None or self._uses_shared_content_backend:
-            return pinned
-        return self._backend
 
     @overload
     def _prepare_backend_statement(
@@ -2958,24 +2955,6 @@ class CharactersRAGDB:
             row,
             ["capture_metadata_json", "analysis_json", "content_budget_json"],
         ) if row else None
-
-    def lock_note_clipper_state(self, clip_id: str, *, conn: Any) -> tuple[dict, dict] | None:
-        """Lock the live owner note before its sidecar, as note delete/restore also do."""
-        postgres = self.backend_type == BackendType.POSTGRESQL
-        owner = "client_id = ? AND " if postgres else ""
-        params = (self.client_id,) if postgres else ()
-        lock = " FOR UPDATE" if postgres else ""
-        query = (
-            f"SELECT * FROM notes WHERE {owner}deleted = ? AND id = "  # nosec B608 - fixed owner predicate and lock
-            f"(SELECT note_id FROM note_clipper_documents WHERE {owner}clip_id = ? AND deleted = ?){lock}"
-        )
-        note = conn.execute(query, (*params, False, *params, clip_id, False)).fetchone()
-        if note is None:
-            return None
-        document = self._fetch_note_clipper_document_row(column="clip_id", value=clip_id, conn=conn)
-        if document is None or document["note_id"] != note["id"]:
-            return None
-        return dict(note), document
 
     def get_note_clipper_document_by_clip_id(self, clip_id: str) -> dict[str, Any] | None:
         """Return the active clipper document for a clip id."""
@@ -8590,27 +8569,6 @@ class CharactersRAGDB:
         except sqlite3.Error as e:
             raise CharactersRAGDBError(f"Failed to delete quiz: {e}") from e  # noqa: TRY003
 
-    def create_quiz_with_questions(
-        self,
-        quiz_data: dict[str, Any],
-        questions: Sequence[dict[str, Any]],
-    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-        """Publish a generated quiz, its ordered questions and final count in one transaction."""
-        try:
-            with self.transaction() as conn:
-                quiz_id = self.create_quiz(**quiz_data)
-                for index, question in enumerate(questions):
-                    self._insert_question_row(conn, quiz_id=quiz_id, order_index=index, **question)
-                if questions:
-                    self._recount_quiz_questions(conn, quiz_id, version_increment=len(questions))
-                quiz = self.get_quiz(quiz_id)
-                if quiz is None:
-                    raise CharactersRAGDBError("Failed to load generated quiz")
-                items = self.list_questions(quiz_id, include_answers=True, limit=None)["items"]
-                return quiz, items
-        except (sqlite3.Error, BackendDatabaseError) as exc:
-            raise CharactersRAGDBError(f"Failed to create generated quiz: {exc}") from exc
-
     def create_question(
         self,
         quiz_id: int,
@@ -8635,7 +8593,7 @@ class CharactersRAGDB:
                 quiz_row = self._get_quiz_row_for_mutation(conn, quiz_id)
                 if not quiz_row or str(quiz_row["activity_type"]) != "questions":
                     raise self._quiz_not_found(quiz_id)
-                question_id = self._insert_question_row(
+                question_id = self.quiz_store.insert_question_row(
                     conn, quiz_id=quiz_id, question_type=question_type, question_text=question_text,
                     correct_answer=correct_answer, options=options, explanation=explanation,
                     hint=hint, hint_penalty_points=hint_penalty_points, source_citations=source_citations,
@@ -8648,74 +8606,6 @@ class CharactersRAGDB:
             raise CharactersRAGDBError(f"Failed to create question: {e}") from e  # noqa: TRY003
         except BackendDatabaseError as exc:
             raise CharactersRAGDBError(f"Failed to create question: {exc}") from exc  # noqa: TRY003
-
-    def _insert_question_row(
-        self,
-        conn: Any,
-        *,
-        quiz_id: int,
-        question_type: str,
-        question_text: str,
-        correct_answer: int | str | list[int] | dict[str, str],
-        options: list[str] | None = None,
-        explanation: str | None = None,
-        hint: str | None = None,
-        hint_penalty_points: int = 0,
-        source_citations: list[dict[str, Any]] | None = None,
-        points: int = 1,
-        order_index: int = 0,
-        tags: list[str] | None = None,
-        client_id: str = "unknown",
-        group_id: str | None = None,
-        group_prompt: str | None = None,
-    ) -> int:
-        """Insert a question on the caller’s transaction."""
-        now = self._get_current_utc_timestamp_iso()
-        norm_correct = self._normalize_quiz_correct_answer(question_type, correct_answer)
-        options_json = self._ensure_json_string(options)
-        tags_json = self._ensure_json_string(tags)
-        source_citations_json = self._ensure_json_string(source_citations)
-        normalized_hint = (hint or "").strip() or None
-        normalized_hint_penalty = max(0, int(hint_penalty_points or 0))
-        insert_sql = (
-            "INSERT INTO quiz_questions(quiz_id, question_type, question_text, group_id, group_prompt, options, correct_answer, "
-            "explanation, hint, hint_penalty_points, source_citations_json, points, order_index, tags_json, deleted, client_id, "
-            "version, created_at, last_modified) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-        )
-        params = (
-            quiz_id,
-            question_type,
-            question_text,
-            group_id,
-            group_prompt,
-            options_json,
-            norm_correct,
-            explanation,
-            normalized_hint,
-            normalized_hint_penalty,
-            source_citations_json,
-            points,
-            order_index,
-            tags_json,
-            False,
-            self.client_id
-            if self.backend_type == BackendType.POSTGRESQL
-            else client_id or self.client_id,
-            1,
-            now,
-            now,
-        )
-        if self.backend_type == BackendType.POSTGRESQL:
-            cursor = conn.execute(insert_sql + " RETURNING id", params)
-            row = cursor.fetchone()
-            question_id = int(row["id"]) if row else None
-        else:
-            cursor = conn.execute(insert_sql, params)
-            question_id = cursor.lastrowid
-        if question_id is None:
-            raise CharactersRAGDBError("Failed to determine question ID after insert")  # noqa: TRY003
-        return int(question_id)
 
     def get_question(
         self,
@@ -9930,69 +9820,6 @@ class CharactersRAGDB:
             items.reverse()
         return items
 
-    def append_study_assistant_turn(
-        self,
-        *,
-        thread_id: int,
-        action: str,
-        input_modality: str,
-        user_content: str,
-        context_snapshot: dict[str, Any],
-        provider: str | None,
-        model: str | None,
-        expected_thread_version: int | None,
-        reply: Mapping[str, Any],
-    ) -> dict[str, Any]:
-        """Publish a generated pair and its thread version together after inference."""
-        structured_payload = reply.get("structured_payload") or {}
-        try:
-            with self.transaction(preserve_existing=True) as conn:
-                # A caller can catch a failed turn and continue its own transaction.
-                conn.execute("SAVEPOINT study_assistant_turn")
-                try:
-                    user_message = self.append_study_assistant_message(
-                        thread_id=thread_id,
-                        role="user",
-                        action_type=action,
-                        input_modality=input_modality,
-                        content=user_content,
-                        structured_payload={"action": action},
-                        context_snapshot=context_snapshot,
-                        provider=provider,
-                        model=model,
-                        expected_thread_version=expected_thread_version,
-                    )
-                    assistant_message = self.append_study_assistant_message(
-                        thread_id=thread_id,
-                        role="assistant",
-                        action_type=action,
-                        input_modality="text",
-                        content=str(reply.get("assistant_text") or "").strip(),
-                        structured_payload=structured_payload,
-                        context_snapshot=context_snapshot,
-                        provider=str(reply.get("provider") or provider or "default"),
-                        model=reply.get("model") or model,
-                    )
-                    thread = self.get_study_assistant_thread(thread_id)
-                    if thread is None:
-                        raise ConflictError(
-                            "Study assistant thread not found", entity="study_assistant_threads", identifier=thread_id
-                        )
-                except BaseException:
-                    conn.execute("ROLLBACK TO SAVEPOINT study_assistant_turn")
-                    raise
-                finally:
-                    conn.execute("RELEASE SAVEPOINT study_assistant_turn")
-        except (sqlite3.Error, BackendDatabaseError) as exc:
-            raise CharactersRAGDBError("Failed to save study assistant turn") from exc
-        return {
-            "thread": thread,
-            "user_message": user_message,
-            "assistant_message": assistant_message,
-            "structured_payload": structured_payload,
-            "context_snapshot": context_snapshot,
-        }
-
     def append_study_assistant_message(
         self,
         *,
@@ -10456,33 +10283,6 @@ class CharactersRAGDB:
             item["payload"] = item.pop("payload_json", None)
             return item  # noqa: TRY300
         except CharactersRAGDBError:  # noqa: TRY203
-            raise
-
-    def get_writing_sessions_by_ids(self, session_ids: list[str]) -> list[dict[str, Any]]:
-        """Fetch many writing sessions in batched queries (absent ids omitted).
-
-        Mirrors ``get_writing_session`` row handling (payload_json deserialized).
-        """
-        unique_ids = list(dict.fromkeys(session_ids))
-        if not unique_ids:
-            return []
-        try:
-            items: list[dict[str, Any]] = []
-            for chunk_start in range(0, len(unique_ids), 500):
-                chunk = unique_ids[chunk_start:chunk_start + 500]
-                placeholders = ",".join("?" * len(chunk))
-                query = (
-                    "SELECT * FROM writing_sessions WHERE id IN (" + placeholders + ") AND deleted = 0"  # nosec B608 - placeholders only; values bound
-                )
-                cursor = self.execute_query(query, tuple(chunk))
-                for row in cursor.fetchall():
-                    item = self._deserialize_row_fields(row, ["payload_json"])
-                    if item:
-                        item["payload"] = item.pop("payload_json", None)
-                        items.append(item)
-            return items
-        except CharactersRAGDBError as exc:
-            logger.error(f"Database error batch-fetching writing sessions: {exc}")
             raise
 
     def list_writing_sessions(self, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:

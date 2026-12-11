@@ -1864,7 +1864,7 @@ def _persist_generated_quiz(
     workspace_id: str | None,
     workspace_tag: str | None,
 ) -> dict[str, Any]:
-    quiz, items = db.create_quiz_with_questions(
+    quiz, items = db.quiz_store.create_quiz_with_questions(
         {
             "name": f"Quiz: {quiz_title}" if quiz_title else "Quiz: Mixed Sources",
             "description": quiz_description,
