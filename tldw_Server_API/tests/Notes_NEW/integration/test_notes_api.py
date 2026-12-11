@@ -545,6 +545,30 @@ def test_keywords_only_update_bumps_version(client_with_notes_db: TestClient):
     assert reread.get("version") == original_version + 1
 
 
+
+def test_keyword_link_and_unlink_routes_bump_version(client_with_notes_db: TestClient):
+    """Linking or unlinking one tag is an edit, like a tags-only PATCH (#3157, W5-6)."""
+    client = client_with_notes_db
+
+    created = client.post("/api/v1/notes/", json={"title": "L", "content": "V"}).json()
+    note_id = created["id"]
+    original_version = created["version"]
+    keyword_id = client.post("/api/v1/notes/keywords/", json={"keyword": "linked"}).json()["id"]
+
+    def version() -> int:
+        return client.get(f"/api/v1/notes/{note_id}").json()["version"]
+
+    assert client.post(f"/api/v1/notes/{note_id}/keywords/{keyword_id}").status_code == 200
+    assert version() == original_version + 1
+    # Linking again changes nothing, so the version stays.
+    assert client.post(f"/api/v1/notes/{note_id}/keywords/{keyword_id}").status_code == 200
+    assert version() == original_version + 1
+
+    assert client.delete(f"/api/v1/notes/{note_id}/keywords/{keyword_id}").status_code == 200
+    assert version() == original_version + 2
+    assert client.delete(f"/api/v1/notes/{note_id}/keywords/{keyword_id}").status_code == 200
+    assert version() == original_version + 2
+
 def test_bulk_create_reports_missing_note_fetch(client_with_bulk_stub: TestClient):
     client = client_with_bulk_stub
 

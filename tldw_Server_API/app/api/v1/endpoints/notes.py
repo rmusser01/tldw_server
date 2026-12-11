@@ -2065,6 +2065,34 @@ def _sync_note_organization(
     return summary
 
 
+def _relink_one_note_keyword(
+    db: CharactersRAGDB,
+    *,
+    note_id: str,
+    keyword_id: int,
+    link: bool,
+) -> bool:
+    """Link or unlink one tag; when the link set changed, advance the note's version.
+
+    A tag change is an edit, so other clients' expected-version must see it, as with a
+    tags-only PATCH (#3157, W5-6). These routes take no expected-version, so the bump
+    starts from the current version in the relink's transaction, and a lost race rolls
+    the relink back. Only the routes' non-Sync path calls this: under Sync v2 a note's
+    version is its ``notes.note`` revision, and those routes capture a
+    ``notes.keyword_link`` relationship instead.
+    """
+    with db.transaction():
+        if link:
+            changed = db.link_note_to_keyword(note_id=note_id, keyword_id=keyword_id)
+        else:
+            changed = db.unlink_note_from_keyword(note_id=note_id, keyword_id=keyword_id)
+        if changed:
+            note = db.note_store.get_note_by_id(note_id)
+            if note is not None:
+                db.note_store.bump_note_version(note_id, int(note["version"]))
+    return changed
+
+
 def _build_import_note_companion_event(
     *,
     db: CharactersRAGDB,
@@ -9047,7 +9075,7 @@ async def link_note_to_keyword_endpoint(
                 message="Note linked to keyword successfully.",
             )
 
-        success = db.link_note_to_keyword(note_id=note_id, keyword_id=keyword_id)
+        success = _relink_one_note_keyword(db, note_id=note_id, keyword_id=keyword_id, link=True)
         msg = "Note linked to keyword successfully." if success else "Link already exists or was created."
         return NoteKeywordLinkResponse(success=True, message=msg)  # True even if already exists
     except HTTPException:
@@ -9111,7 +9139,7 @@ async def unlink_note_from_keyword_endpoint(
                 success=not bool(present),
                 message="Note unlinked from keyword successfully.",
             )
-        success = db.unlink_note_from_keyword(note_id=note_id, keyword_id=keyword_id)
+        success = _relink_one_note_keyword(db, note_id=note_id, keyword_id=keyword_id, link=False)
         msg = "Note unlinked from keyword successfully." if success else "Link not found or no action taken."
         return NoteKeywordLinkResponse(success=success, message=msg)
     except HTTPException:

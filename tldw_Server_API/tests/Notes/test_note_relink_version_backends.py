@@ -128,3 +128,21 @@ def test_relink_creates_new_tags_before_its_transaction_opens(tmp_path, monkeypa
         assert _tags(database, note_id) == ["Delta"]
     finally:
         database.close_all_connections()
+
+
+def test_linking_or_unlinking_one_keyword_advances_the_version_when_the_links_change(
+    db: CharactersRAGDB,
+) -> None:
+    """The single-tag routes are edits too (W5-6), and a no-op leaves the version alone."""
+    note_id = db.add_note(title="Tagged", content="Body")
+    keyword_id = db.add_keyword("Alpha")
+
+    assert notes_endpoint._relink_one_note_keyword(db, note_id=note_id, keyword_id=keyword_id, link=True)
+    assert (_tags(db, note_id), _version(db, note_id)) == (["Alpha"], 2)
+    assert not notes_endpoint._relink_one_note_keyword(db, note_id=note_id, keyword_id=keyword_id, link=True)
+    assert _version(db, note_id) == 2
+
+    assert notes_endpoint._relink_one_note_keyword(db, note_id=note_id, keyword_id=keyword_id, link=False)
+    assert (_tags(db, note_id), _version(db, note_id)) == ([], 3)
+    assert not notes_endpoint._relink_one_note_keyword(db, note_id=note_id, keyword_id=keyword_id, link=False)
+    assert _version(db, note_id) == 3
