@@ -18,6 +18,21 @@ def _workflow(name: str) -> dict:
     return yaml.safe_load(Path(f".github/workflows/{name}.yml").read_text())
 
 
+@BASH_REQUIRED
+@pytest.mark.parametrize(("size", "expected_exit"), ((512_000, 0), (512_001, 1)))
+def test_legacy_workflow_size_gate(tmp_path, size: int, expected_exit: int) -> None:
+    steps = _workflow("actionlint")["jobs"]["actionlint"]["steps"]
+    step = next(step for step in steps if step.get("name") == "Check legacy CI workflow size")
+    workflow = tmp_path / ".github/workflows/ci.yml"
+    workflow.parent.mkdir(parents=True)
+    workflow.write_bytes(b"#" * size)
+
+    result = subprocess.run(  # nosec B603, B607 -- Execute the checked-in size check on a test file.
+        ["bash", "-c", step["run"]], cwd=tmp_path, capture_output=True, text=True
+    )
+    assert result.returncode == expected_exit, result.stdout + result.stderr  # nosec B101
+
+
 @pytest.fixture(scope="module")
 def native_shard_jobs() -> dict:
     """Read the checked-in matrices once for all native ownership controls."""
