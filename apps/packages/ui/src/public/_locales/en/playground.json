@@ -818,6 +818,12 @@
   "composer_moreTools": {
     "message": "More tools"
   },
+  "composer_webSearchFailedTitle": {
+    "message": "Web search failed"
+  },
+  "composer_webSearchFailedBody": {
+    "message": "This answer doesn't use web results. Check Settings › Web search, then regenerate the answer."
+  },
   "composer_openuiMode": {
     "message": "Interactive response"
   },

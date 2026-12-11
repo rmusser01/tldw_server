@@ -69,8 +69,10 @@ type SettingsSelectionState = {
 // Declared local sources have acknowledged rows/profile; only the table engine is doubled.
 vi.mock("@/db/dexie/schema", async () => ({ db: (await import("@/hooks/chat/__tests__/local-history-fixture")).memory }))
 import { seedLocalFork } from "@/hooks/chat/__tests__/local-history-fixture"
+import { WEB_SEARCH_FAILED_EVENT } from "@/utils/web-search-events"
 
 const queuedDocumentPreparation = vi.hoisted(() => vi.fn())
+const notificationWarning = vi.hoisted(() => vi.fn())
 vi.mock("@/services/chat-document-processing", async original => ({
   ...await original<typeof import("@/services/chat-document-processing")>(),
   prepareChatDocumentAttachmentsForSend: queuedDocumentPreparation
@@ -1719,7 +1721,7 @@ vi.mock("@/hooks/useAntdNotification", () => ({
   useAntdNotification: () => ({
     success: vi.fn(),
     error: nativeSetupFixture.error,
-    warning: vi.fn(),
+    warning: notificationWarning,
     info: vi.fn()
   })
 }))
@@ -7478,6 +7480,19 @@ describe("PlaygroundForm role-play starter", () => {
     await user.click(screen.getByRole("button", { name: "Clear selected system prompt" }))
 
     expect(chatModelSettingsState.updateSetting).not.toHaveBeenCalled()
+  })
+
+  it("warns when web search fails", () => {
+    notificationWarning.mockClear()
+    render(<PlaygroundForm droppedFiles={[]} />)
+
+    act(() => {
+      window.dispatchEvent(new Event(WEB_SEARCH_FAILED_EVENT))
+    })
+
+    expect(notificationWarning).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "Web search failed" })
+    )
   })
 
   it("does not crash role-play state derivation when document context is null", () => {
