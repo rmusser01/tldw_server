@@ -3,7 +3,6 @@
 import asyncio
 import base64
 import json
-from contextlib import nullcontext
 from uuid import uuid4
 
 import pytest
@@ -42,6 +41,8 @@ def service(tmp_path, monkeypatch):
 
 
 async def run_startup(service, payload, monkeypatch, *, job_type="import", cancel_after=None, core_status="processing"):
+    from contextlib import nullcontext
+
     stop = asyncio.Event()
     outcomes = []
     reads = 0
