@@ -7,8 +7,8 @@ import hashlib
 import os
 import stat
 import sys
-from collections.abc import Callable
-from contextlib import ExitStack
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import BinaryIO
 
@@ -19,6 +19,7 @@ from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubjec
 from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import AuthnzNativeStorageRepo, NativeStorageUnavailable
 from tldw_Server_API.app.core.Storage.native_storage_authority import NativeStorageAuthority, managed_native_root
 from tldw_Server_API.app.core.Sync.v2.blob_store import (
+    _lock_file_at,
     _open_directory_chain,
     _open_target_at,
     _require_native_storage_capabilities,
@@ -97,16 +98,23 @@ class _PinnedTree:
             self._stack.enter_context(_open_directory_chain(parent, (name,), create=False)), parent, name,
         )
 
-    def create_marker(self, parent: int) -> int:
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
-        fd = os.open("authority.json", flags, 0o600, dir_fd=parent)
+    def create_file(self, parent: int, name: str) -> int:
+        """Create a private new file and retain its binding until the tree is closed."""
+        flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+        fd = os.open(name, flags, 0o600, dir_fd=parent)
         self._stack.callback(os.close, fd)
-        return self._pin(fd, parent, "authority.json")
+        return self._pin(fd, parent, name)
 
-    def open_marker(self, parent: int) -> BinaryIO:
-        handle = self._stack.enter_context(_open_target_at(parent, "authority.json"))
-        self._pin(handle.fileno(), parent, "authority.json")
+    def open_file(self, parent: int, name: str) -> BinaryIO:
+        """Open a regular file without following links or blocking on special files."""
+        handle = self._stack.enter_context(_open_target_at(parent, name))
+        self._pin(handle.fileno(), parent, name)
         return handle
+
+    def lock_existing(self, parent: int, name: str) -> int:
+        """Keep the same candidate lock used by the existing byte adapter."""
+        fd = self._stack.enter_context(_lock_file_at(parent, name, timeout=10, create=False))
+        return self._pin(fd, parent, name)
 
     def recheck(self) -> None:
         for fd, parent, name, facts in self._bound:
@@ -186,7 +194,7 @@ def _create_native_storage_root(
             filesystem = _qualified_filesystem(root, root_device)
             _require_contents(root_fd)
             children = _open_permanent_directories(tree, root_fd, create=True)
-            marker = tree.create_marker(children[".native"])
+            marker = tree.create_file(children[".native"], "authority.json")
             identities = tuple(
                 (path, *_identity(children[path], root_device, directory=True)) for path in _DIRECTORIES
             ) + ((_MARKER, *_identity(marker, root_device, directory=False)),)
@@ -216,33 +224,67 @@ def _create_native_storage_root(
         raise NativeStorageUnavailable(_IDENTITY_MISMATCH) from None
 
 
-def verify_native_storage_root(authority: NativeStorageAuthority) -> None:
-    """Reopen the exact enrolled marker and original layout without creating paths."""
-    _require_supported_root()
+@contextmanager
+def _physical_errors() -> Iterator[None]:
+    """Normalize filesystem failures without intercepting caller admission or commit errors."""
     try:
-        if tuple(name for name, _, _ in authority.permanent_identities) != _PERMANENT:
-            raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
-        root = authority.root
-        with ExitStack() as stack:
-            tree = _PinnedTree(stack, root.parent)
-            root_fd = tree.directory(tree.parent, root.name)
-            if (
-                _identity(root_fd, authority.root_device, directory=True) != (authority.root_device, authority.root_inode)
-                or _qualified_filesystem(root, authority.root_device) != authority.filesystem_type
-            ):
-                raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
-            children = _open_permanent_directories(tree, root_fd, create=False)
-            marker = tree.open_marker(children[".native"])
-            for path, device, inode in authority.permanent_identities:
-                fd = marker.fileno() if path == _MARKER else children[path]
-                if _identity(fd, authority.root_device, directory=path != _MARKER) != (device, inode):
-                    raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
-            expected = _marker_bytes(authority)
-            if marker.read(len(expected) + 1) != expected:
-                raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
-            tree.recheck()
+        yield
     except (OSError, ValueError, psutil.Error):
         raise NativeStorageUnavailable(_IDENTITY_MISMATCH) from None
+
+
+@contextmanager
+def _open_verified_native_storage_root(
+    authority: NativeStorageAuthority,
+) -> Iterator[tuple[_PinnedTree, dict[str, int], Callable[[], None]]]:
+    """Pin the original authority and expose a fresh check of its marker and every binding."""
+    _require_supported_root()
+    with ExitStack() as stack:
+        with _physical_errors():
+            if tuple(name for name, _, _ in authority.permanent_identities) != _PERMANENT:
+                raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
+            root = authority.root
+            tree = _PinnedTree(stack, root.parent)
+            root_fd = tree.directory(tree.parent, root.name)
+
+            def check_root() -> None:
+                _require_owned(os.fstat(tree.parent), directory=True)
+                if _identity(root_fd, authority.root_device, directory=True) != (
+                    authority.root_device, authority.root_inode,
+                ):
+                    raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
+                try:
+                    filesystem = _qualified_filesystem(root, authority.root_device)
+                except NativeStorageUnavailable:
+                    # This root already qualified at enrollment. Losing that
+                    # topology invalidates its recorded physical identity.
+                    raise NativeStorageUnavailable(_IDENTITY_MISMATCH) from None
+                if filesystem != authority.filesystem_type:
+                    raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
+
+            check_root()
+            children = _open_permanent_directories(tree, root_fd, create=False)
+            marker = tree.open_file(children[".native"], "authority.json").fileno()
+            expected = _marker_bytes(authority)
+
+            def check() -> None:
+                check_root()
+                for path, device, inode in authority.permanent_identities:
+                    fd = marker if path == _MARKER else children[path]
+                    if _identity(fd, authority.root_device, directory=path != _MARKER) != (device, inode):
+                        raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
+                if os.pread(marker, len(expected) + 1, 0) != expected:
+                    raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
+                tree.recheck()
+
+            check()
+        yield tree, children, check
+
+
+def verify_native_storage_root(authority: NativeStorageAuthority) -> None:
+    """Reopen the exact enrolled marker and original layout without creating paths."""
+    with _open_verified_native_storage_root(authority):
+        pass
 
 
 async def _create_after_intent(

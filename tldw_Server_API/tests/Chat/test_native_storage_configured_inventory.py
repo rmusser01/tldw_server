@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
+import sys
 from contextlib import closing
 
 import pytest
@@ -289,6 +291,151 @@ async def test_configured_sqlite_inventory_reads_original_registry_from_postgres
         if chat is not None:
             chat.close_all_connections()
         await pool.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform != "darwin", reason="native root physical qualification covers local Darwin APFS")
+async def test_configured_postgres_seals_original_retention_candidate(
+    pg_database_config, pg_restricted_backend, pg_secondary_database_config, tmp_path, monkeypatch,
+):
+    from psycopg.conninfo import make_conninfo
+
+    from tldw_Server_API.app.api.v1.schemas.native_fork_schemas import NativeScopeV1
+    from tldw_Server_API.app.core.Chat.native_chat_assets import NativeChatAssetIO
+    from tldw_Server_API.app.core.Chat.native_fork_projection import AuthorizedNativeOwner
+    from tldw_Server_API.app.core.Chat.native_storage_provisioning import provision_native_storage
+    from tldw_Server_API.app.core.config import load_comprehensive_config
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+    from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
+    from tldw_Server_API.app.core.DB_Management.content_backend import get_content_backend
+    from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import NativeQuotaOwner
+    from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService
+    from tldw_Server_API.tests.Chat.test_native_asset_quota_erasure import _postgres_quota_pool
+    from tldw_Server_API.tests.DB_Management.test_native_catalog_inventory import configured_pg_inventory_role
+    from tldw_Server_API.tests.DB_Management.test_native_retention_receipts import payload, request
+
+    config = pg_restricted_backend.config
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "postgresql")
+    monkeypatch.setenv("TLDW_CONTENT_PG_DSN", make_conninfo(
+        host=config.pg_host, port=config.pg_port, dbname=config.pg_database,
+        user=config.pg_user, password=config.pg_password,
+    ))
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "owner-stores"))
+    monkeypatch.setenv("TLDW_DB_ALLOWED_BASE_DIRS", str(tmp_path))
+    content = get_content_backend(load_comprehensive_config())
+    auth = _postgres_quota_pool(pg_secondary_database_config)
+    admin = DatabaseBackendFactory.create_backend(pg_database_config)
+    db = None
+    try:
+        await auth.initialize()
+        user = await ensure_test_user(auth, "retention-original", "retention-original@example.test")
+        with chacha_operation(independent=True):
+            db = CharactersRAGDB(
+                DatabasePaths.get_chacha_db_path(user), client_id=str(user), owner_user_id=str(user), backend=content,
+            )
+            admission = db.capture_chat_write_admission()
+        native = AuthnzNativeStorageRepo(auth)
+        pool_id = await native.subject_pool_identity(user)
+        await native.bind_chat_store_namespace(user_pool_id=pool_id, owner_namespace_id=admission.owner_namespace_id)
+        subject = await native.resolve_original_chat_subject(
+            client_id=admission.client_id, owner_namespace_id=admission.owner_namespace_id,
+        )
+        with configured_pg_inventory_role(admin, pg_restricted_backend, monkeypatch) as inventory_role:
+            ready = await provision_native_storage(
+                subject=subject, host_id=HOST, native=native, confirm_drained=True, inventory_role=inventory_role,
+            )
+
+        owner = AuthorizedNativeOwner(str(user), f"native:{user}", NativeScopeV1(kind="global"))
+        user_uuid = await auth.fetchval("SELECT uuid FROM users WHERE id=?", user)
+        quota_owner = NativeQuotaOwner(user, owner.owner_key, str(user_uuid))
+        quota = StorageQuotaService(auth)
+        adapter = NativeChatAssetIO(db, user_id=user)
+        with chacha_operation(independent=True), db.transaction() as conn:
+            source = db.add_conversation({"character_id": None, "title": "Reviewed source"}, conn=conn)
+            revision = db.native_forks.read_retention_source_revision(owner, source, conn=conn)
+            value = request(payload(source) | {"owner_key": owner.owner_key, "expected_asset_manifest_revision": revision})
+            attempt = db.native_forks.claim_retention_attempt(owner, value, admission=admission, conn=conn)
+
+        async def register():
+            return await adapter.register_retention_candidate(
+                owner, value, attempt.generation, reference_id="ref-a", candidate_id="candidate-one",
+                namespace_id="a" * 32, upload_id="upload-one", size_bytes=17, mime_type="image/png",
+                quota_owner=quota_owner, native=native, host_id=HOST,
+            )
+
+        async def seal():
+            return await adapter.seal_retention_candidate(
+                owner, value, attempt.generation, "candidate-one", quota_owner=quota_owner,
+                quota_service=quota, host_id=HOST,
+            )
+
+        def transfer_and_intent():
+            with chacha_operation(independent=True), db.transaction() as conn:
+                transfer = dict(conn.execute("SELECT * FROM native_chat_transfers").fetchone())
+                intent = dict(conn.execute("SELECT * FROM native_chat_quota_intents").fetchone())
+                return transfer, intent
+
+        registered = await register()
+        assert registered.state == "reserved"
+        pending = transfer_and_intent()
+        assert pending[0]["reserve_ack_json"] is None and pending[0]["physical_registration_json"] is None
+        assert pending[1]["state"] == "pending"
+
+        async def require_refusal(checkout):
+            assert checkout.info.user == config.pg_user
+            assert checkout.info.transaction_status.name == "IDLE"
+            for call in (register, seal):
+                with pytest.raises(ValueError, match="native_assets_outermost_required"):
+                    await call()
+                assert checkout.info.transaction_status.name == "IDLE"
+
+        with chacha_operation():
+            ambient = db.get_connection()._connection
+            await require_refusal(ambient)
+            assert db._connection_state().conn is ambient
+        legacy = db.get_connection()._connection
+        try:
+            await require_refusal(legacy)
+            assert db._connection_state().conn is legacy
+            with chacha_operation():
+                await require_refusal(legacy)
+                assert db._connection_state().conn is None
+            assert db._connection_state().conn is legacy
+        finally:
+            db.close_connection()
+        assert not quota._initialized
+        assert await quota.native_usage(user) == {"bytes": 0, "count": 0}
+        assert transfer_and_intent() == pending
+
+        locks = ready.root / "_locks" / "native-candidates"
+        upload = ready.root / "_uploads" / "upload-one"
+        namespace = ready.root / "blobs" / "v2" / ("a" * 32)
+        receipt = upload / ".native-registration.json"
+        assert not list(locks.iterdir()) and not upload.exists() and not namespace.exists()
+
+        assert await seal() == registered
+        sealed = transfer_and_intent()
+        assert sealed[1]["state"] == "confirmed" and sealed[0]["reserve_ack_json"]
+        assert sealed[0]["physical_registration_json"] == receipt.read_text()
+        assert sealed[0]["physical_registration_digest"] == hashlib.sha256(receipt.read_bytes()).hexdigest()
+        (guard,) = locks.iterdir()
+        assert list(upload.iterdir()) == [receipt] and not list(namespace.iterdir())
+        paths = (guard, upload, namespace, receipt)
+        inodes = tuple(path.stat().st_ino for path in paths)
+
+        assert await register() == registered
+        assert await seal() == registered
+        assert transfer_and_intent() == sealed
+        assert set(locks.iterdir()) == {guard}
+        assert tuple(path.stat().st_ino for path in paths) == inodes
+        assert await quota.native_usage(user) == {"bytes": 17, "count": 1}
+    finally:
+        if db is not None:
+            db.close_connection()
+        if content is not None:
+            content.get_pool().close_all()
+        admin.get_pool().close_all()
+        await auth.close()
 
 
 @pytest.mark.asyncio

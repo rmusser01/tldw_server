@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import os
 import re
 import shutil
@@ -13,18 +12,24 @@ import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from functools import partial
 from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
 
 from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject
-from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import AuthnzNativeStorageRepo
+from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import AuthnzNativeStorageRepo, NativeStorageUnavailable
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.chacha.native_chat_asset_store import (
     NativeQuotaReleasePendingError,
     NativeRetentionStorage,
 )
 from tldw_Server_API.app.core.DB_Management.chacha.native_erasure_types import ErasedAssetIdentity
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (
+    chacha_operation,
+    current_operation_holds_connection,
+    outside_chacha_operation,
+)
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Sync.v2.blob_store import (
     STREAM_CHUNK_SIZE,
@@ -72,6 +77,26 @@ async def _read_native_upload(upload: Any, limit: int) -> bytes:
                 await close()
             elif callable(close):
                 close()
+
+
+async def _run_candidate_worker(operation: Callable[[threading.Event], NativeCandidate]) -> NativeCandidate:
+    """Drain the guarded worker on cancellation before returning control to the caller."""
+    cancelled = threading.Event()
+    work = asyncio.create_task(asyncio.to_thread(operation, cancelled))
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        cancelled.set()
+        while not work.done():
+            try:
+                await asyncio.wait({work})
+            except asyncio.CancelledError:
+                continue
+        if not work.cancelled() and (error := work.exception()) is not None:
+            from loguru import logger
+
+            logger.debug("Cancelled native candidate worker settled (error_type={})", type(error).__name__)
+        raise
 
 
 class NativeChatAssetIO:
@@ -259,18 +284,29 @@ class NativeChatAssetIO:
         if nested:
             raise ValueError("native_assets_outermost_required")
 
+    def _require_retention_outermost(self, owner: AuthorizedNativeOwner) -> None:
+        """Cross-store registration cannot borrow a caller's PostgreSQL checkout."""
+        self._require_outermost(owner)
+        backend = self._db._get_pinned_backend() or self._db._backend
+        if backend.backend_type != BackendType.POSTGRESQL:
+            return
+        if current_operation_holds_connection(self._db):
+            raise ValueError("native_assets_outermost_required")
+        with outside_chacha_operation():
+            if getattr(self._db._connection_state(), "conn", None) is not None:
+                raise ValueError("native_assets_outermost_required")
+
     @contextmanager
     def _guard(
         self, owner: AuthorizedNativeOwner, candidate_id: str, *, create: bool = True, durable: bool = False,
     ) -> Iterator[tuple[int, Callable[[], tuple[int, int]]]]:
+        from .native_storage_candidate import candidate_guard_name
+
         self._require_outermost(owner)
         if not isinstance(candidate_id, str) or not 1 <= len(candidate_id) <= 256:
             raise ValueError("invalid_candidate_identity")
         _require_native_storage_capabilities()
-        name = (
-            hashlib.sha256(json.dumps([owner.client_id, candidate_id], separators=(",", ":")).encode()).hexdigest()
-            + ".lock"
-        )
+        name = candidate_guard_name(owner.client_id, candidate_id)
         with (
             _open_directory_chain(self._user_root.parent, (), create=False) as parent,
             _open_directory_chain(parent, (self._user_root.name,), create=False) as user,
@@ -493,19 +529,36 @@ class NativeChatAssetIO:
         host_id: str,
     ) -> NativeCandidate:
         """Freeze verified root metadata before physical registration or quota allocation."""
-        from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import NativeStorageUnavailable
+        from .native_storage_provisioning import require_ready_native_storage_root
+
+        storage = await self._resolve_retention_storage(owner, quota_owner, native, host_id)
+        await require_ready_native_storage_root(native, storage.subject, storage.authority)
+        self._require_retention_outermost(owner)
+        with chacha_operation(independent=True):
+            self._require_retention_configuration(storage)
+            with self._db.transaction() as conn:
+                return self._db.native_assets.reserve_retention_candidate(
+                    owner, request, generation,
+                    reference_id=reference_id, candidate_id=candidate_id, namespace_id=namespace_id,
+                    upload_id=upload_id, size_bytes=size_bytes, mime_type=mime_type, conn=conn,
+                    storage=storage,
+                )
+
+    async def _resolve_retention_storage(
+        self, owner: AuthorizedNativeOwner, quota_owner: NativeQuotaOwner, native: AuthnzNativeStorageRepo, host_id: str,
+    ) -> NativeRetentionStorage:
+        """Resolve the original account, configured catalog and enrolled root snapshot."""
         from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import _verify_configured_owner
         from tldw_Server_API.app.core.Storage.native_storage_authority import managed_native_root
 
-        from .native_storage_provisioning import require_ready_native_storage_root
-
-        self._require_outermost(owner)
+        self._require_retention_outermost(owner)
         self._db.native_assets._quota_identity(owner, quota_owner)
-        _verify_configured_owner(self._db, quota_owner.user_id)
         root = managed_native_root(quota_owner.user_id)
         if root != self._user_root / "chat_assets":
             raise NativeStorageUnavailable("native_storage_identity_mismatch")
-        admission = self._db.capture_chat_write_admission()
+        with chacha_operation(independent=True):
+            _verify_configured_owner(self._db, quota_owner.user_id)
+            admission = self._db.capture_chat_write_admission()
         subject = await native.resolve_original_chat_subject(
             client_id=admission.client_id, owner_namespace_id=admission.owner_namespace_id,
         )
@@ -517,18 +570,134 @@ class NativeChatAssetIO:
         authority = await native.read_ready_authority(
             host_id=host_id, canonical_root=str(root), subject=subject,
         )
-        await require_ready_native_storage_root(native, subject, authority)
-        self._require_outermost(owner)
-        _verify_configured_owner(self._db, quota_owner.user_id, admission.owner_namespace_id)
-        if managed_native_root(quota_owner.user_id) != root:
+        return NativeRetentionStorage(subject, authority, quota_owner)
+
+    def _require_retention_configuration(self, storage: NativeRetentionStorage) -> None:
+        from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import _verify_configured_owner
+        from tldw_Server_API.app.core.Storage.native_storage_authority import managed_native_root
+
+        subject = storage.subject
+        _verify_configured_owner(self._db, subject.user_id, subject.owner_namespace_id)
+        if managed_native_root(subject.user_id) != storage.authority.root:
             raise NativeStorageUnavailable("native_storage_identity_mismatch")
-        with self._db.transaction() as conn:
-            return self._db.native_assets.reserve_retention_candidate(
-                owner, request, generation,
-                reference_id=reference_id, candidate_id=candidate_id, namespace_id=namespace_id,
-                upload_id=upload_id, size_bytes=size_bytes, mime_type=mime_type, conn=conn,
-                storage=NativeRetentionStorage(subject, authority, quota_owner),
+
+    async def seal_retention_candidate(
+        self, owner: AuthorizedNativeOwner, request: NativeAssetRetentionRequestV1, generation: int,
+        candidate_id: str, *, quota_owner: NativeQuotaOwner, quota_service: StorageQuotaService, host_id: str,
+    ) -> NativeCandidate:
+        """Confirm the original quota and pin this transfer's empty physical staging layout."""
+        from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+        from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import NativeQuotaReservationStore
+
+        from .native_storage_candidate import open_native_candidate_registration
+        from .native_storage_provisioning import require_ready_native_storage_root
+
+        self._require_retention_outermost(owner)
+        await quota_service.initialize()
+        if not isinstance(quota_service.db_pool, DatabasePool):
+            raise ValueError("native_quota_requires_committed_authority")
+        native = AuthnzNativeStorageRepo(quota_service.db_pool)
+        storage = await self._resolve_retention_storage(owner, quota_owner, native, host_id)
+        assets = self._db.native_assets
+
+        def read_transfer() -> dict[str, Any]:
+            with chacha_operation(independent=True):
+                self._require_retention_configuration(storage)
+                with self._db.transaction() as conn:
+                    return assets.read_registered_retention_transfer(
+                        owner, request, generation, candidate_id, storage, conn=conn,
+                    )
+
+        self._require_retention_outermost(owner)
+        read_transfer()
+        await require_ready_native_storage_root(native, storage.subject, storage.authority)
+        self._require_retention_outermost(owner)
+        pending = read_transfer()
+        if pending["reserve_ack_json"] is None:
+            await quota_service.reserve_native_bytes(
+                quota_owner, candidate_id, pending["expected_size_bytes"], chat_subject=storage.subject,
             )
+        original = await NativeQuotaReservationStore(native.db_pool).resolve_registered(
+            quota_owner, candidate_id, storage.subject,
+        )
+        if original is None:
+            raise ValueError("quota_reservation_unconfirmed")
+        reservation, stamp = original
+        await native.bind_chat_store_namespace(
+            user_pool_id=storage.subject.user_pool_id,
+            owner_namespace_id=storage.subject.owner_namespace_id,
+            expected_user_uuid=quota_owner.user_uuid,
+        )
+        self._require_retention_outermost(owner)
+        with chacha_operation(independent=True):
+            self._require_retention_configuration(storage)
+            with self._db.transaction() as conn:
+                confirmed = assets.confirm_registered_retention_quota(
+                    owner, request, generation, candidate_id, storage, reservation, stamp, conn=conn,
+                )
+
+        def finish(cancelled: threading.Event) -> NativeCandidate:
+            observed_proof = confirmed["physical_registration_digest"]
+
+            def require_active() -> None:
+                if cancelled.is_set():
+                    raise ValueError("native_registration_cancelled")
+
+            def checked_transfer() -> dict[str, Any]:
+                require_active()
+                current = read_transfer()
+                if (
+                    current["transfer_digest"] != confirmed["transfer_digest"]
+                    or current["reserve_ack_json"] != confirmed["reserve_ack_json"]
+                ):
+                    raise ValueError("native_transfer_conflict")
+                return current
+
+            def read_recorded() -> str | None:
+                nonlocal observed_proof
+                current = checked_transfer()
+                observed_proof = current["physical_registration_digest"]
+                recorded = current["physical_registration_json"]
+                if recorded is None and current["blocker_code"] is not None:
+                    raise NativeStorageUnavailable(current["blocker_code"])
+                return recorded
+
+            def admit() -> None:
+                if checked_transfer()["physical_registration_digest"] != observed_proof:
+                    raise ValueError("native_transfer_conflict")
+
+            def block_mismatch() -> None:
+                with chacha_operation(independent=True):
+                    self._require_retention_configuration(storage)
+                    with self._db.transaction() as conn:
+                        assets.block_registered_retention_storage(
+                            owner.client_id, candidate_id, generation, confirmed["transfer_digest"],
+                            "native_storage_identity_mismatch", observed_physical_digest=observed_proof, conn=conn,
+                        )
+
+            require_active()
+            with open_native_candidate_registration(
+                storage.authority, client_id=owner.client_id, candidate_id=candidate_id,
+                namespace_id=confirmed["storage_namespace_id"], upload_id=confirmed["upload_id"],
+                transfer_digest=confirmed["transfer_digest"], read_recorded=read_recorded, admit=admit,
+                on_mismatch=block_mismatch,
+            ) as proof:
+                with chacha_operation(independent=True):
+                    self._require_retention_configuration(storage)
+                    with self._db.transaction() as conn:
+                        require_active()
+                        candidate = assets.seal_registered_retention_storage(
+                            owner, request, generation, candidate_id, storage,
+                            transfer_digest=confirmed["transfer_digest"], proof=proof, conn=conn,
+                        )
+                observed_proof = hashlib.sha256(proof.encode("utf-8")).hexdigest()
+                return candidate
+
+        try:
+            return await _run_candidate_worker(finish)
+        except NativeStorageUnavailable:
+            await require_ready_native_storage_root(native, storage.subject, storage.authority)
+            raise
 
     async def prepare_retention_upload(
         self,
@@ -613,25 +782,10 @@ class NativeChatAssetIO:
         self._upload_policy(row, filename, validator)
         payload = await _read_native_upload(upload, row["expected_size_bytes"])
         self._require_outermost(owner)
-        cancelled = threading.Event()
-        work = asyncio.create_task(asyncio.to_thread(
-            self._prepare_upload, owner, kind, operation_id, request_digest,
-            generation, candidate_id, payload, filename, row, validator, cancelled,
+        return await _run_candidate_worker(partial(
+            self._prepare_upload, owner, kind, operation_id, request_digest, generation,
+            candidate_id, payload, filename, row, validator,
         ))
-        try:
-            return await asyncio.shield(work)
-        except asyncio.CancelledError:
-            cancelled.set()
-            # Keep the writer's lifetime inside the request even under repeated cancellation.
-            while not work.done():
-                try:
-                    await asyncio.wait({work})
-                except asyncio.CancelledError:
-                    continue
-            if not work.cancelled() and work.exception() is not None:
-                from loguru import logger
-                logger.debug("Cancelled native upload worker settled (error_type={})", type(work.exception()).__name__)
-            raise
 
     def _prepare_upload(
         self, owner: AuthorizedNativeOwner, kind: str, operation_id: str, digest: str,

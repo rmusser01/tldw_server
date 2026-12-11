@@ -66,6 +66,170 @@ async def exercise_registration(db, adapter, native, owner, value, admission, kw
             for table in ('native_chat_asset_candidates', 'native_chat_transfers', 'native_chat_quota_intents')
         )
 
+    async def exercise_candidate_seal():
+        first = await register()
+        seal = adapter.seal_retention_candidate
+
+        async def seal_candidate(host_id=host, quota=service):
+            return await seal(
+                owner, value, attempt.generation, candidate['candidate_id'],
+                quota_owner=quota_owner, quota_service=quota, host_id=host_id,
+            )
+
+        locks = root / '_locks' / 'native-candidates'
+        staging = root / '_uploads' / candidate['upload_id']
+        namespace = root / 'blobs' / 'v2' / candidate['namespace_id']
+        receipt_file = staging / '.native-registration.json'
+
+        def assert_before_physical():
+            assert not list(locks.iterdir()) and not staging.exists() and not namespace.exists()
+            assert rows()[1][0]['physical_registration_json'] is None
+
+        def original_inodes():
+            (guard,) = locks.iterdir()
+            return tuple(path.stat().st_ino for path in (guard, staging, namespace, receipt_file))
+
+        assert_before_physical()
+        if case == 'registration_seal_wrong_host':
+            with pytest.raises(NativeStorageUnavailable):
+                await seal_candidate('different-host')
+            assert_before_physical()
+            assert (await service.native_usage(quota_owner.user_id))['bytes'] == 0
+            return
+
+        if case == 'registration_seal_verification_expired':
+            verify = provisioning.require_ready_native_storage_root
+
+            async def verify_and_expire(*args, **options):
+                await verify(*args, **options)
+                with db.transaction() as conn:
+                    conn.execute(
+                        'UPDATE native_chat_operations SET lease_expires_at = ?',
+                        ((datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(),),
+                    )
+
+            with patch.object(provisioning, 'require_ready_native_storage_root', verify_and_expire):
+                with pytest.raises(ValueError, match='stale_attempt'):
+                    await seal_candidate()
+            assert_before_physical()
+            assert (await service.native_usage(quota_owner.user_id))['bytes'] == 0
+            return
+
+        if case == 'registration_seal_released':
+            key = candidate['candidate_id']
+            await service.reserve_native_bytes(quota_owner, key, len(content), chat_subject=subject)
+            assert (await service.release_native_bytes(quota_owner, key)).state == 'released'
+            with pytest.raises(ValueError, match='quota_reservation_unconfirmed'):
+                await seal_candidate()
+            assert_before_physical()
+            assert rows()[1][0]['reserve_ack_json'] is None
+            return
+
+        if case == 'registration_seal_incomplete':
+            mkdir = os.mkdir
+
+            def stop_before_namespace(name, *args, **options):
+                if name == candidate['namespace_id'] and options.get('dir_fd') is not None:
+                    raise OSError('simulated registration interruption')
+                return mkdir(name, *args, **options)
+
+            with patch.object(os, 'mkdir', stop_before_namespace):
+                with pytest.raises(NativeStorageUnavailable, match='native_storage_identity_mismatch'):
+                    await seal_candidate()
+            (partial_guard,) = locks.iterdir()
+            partial_guard.rename(root.parent / 'held-original-guard.lock')
+            staging.rename(root.parent / 'held-original-staging')
+            with pytest.raises(NativeStorageUnavailable, match='native_storage_identity_mismatch'):
+                await seal_candidate()
+            assert_before_physical()
+            assert rows()[1][0]['blocker_code'] == 'native_storage_identity_mismatch'
+            assert (await service.native_usage(quota_owner.user_id))['bytes'] == len(content)
+            return
+
+        if case in {'registration_seal_lost_quota', 'registration_seal_expired'}:
+            reserve = service.reserve_native_bytes
+
+            async def interrupt_reserve(*args, **options):
+                receipt = await reserve(*args, **options)
+                if case == 'registration_seal_lost_quota':
+                    raise RuntimeError('lost reserve reply')
+                with db.transaction() as conn:
+                    conn.execute(
+                        'UPDATE native_chat_operations SET lease_expires_at = ?',
+                        ((datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(),),
+                    )
+                return receipt
+
+            with patch.object(service, 'reserve_native_bytes', interrupt_reserve):
+                if case == 'registration_seal_lost_quota':
+                    with pytest.raises(RuntimeError, match='lost reserve reply'):
+                        await seal_candidate()
+                else:
+                    with pytest.raises(ValueError, match='stale_attempt'):
+                        await seal_candidate()
+            assert_before_physical()
+            assert rows()[1][0]['reserve_ack_json'] is None and rows()[2][0]['state'] == 'pending'
+            assert (await service.native_usage(quota_owner.user_id))['bytes'] == len(content)
+            if case == 'registration_seal_expired':
+                return
+
+        if case == 'registration_seal_lost_commit':
+            with patch.object(db.native_assets, 'seal_registered_retention_storage',
+                              side_effect=ValueError('seal commit interrupted')):
+                with pytest.raises(ValueError, match='seal commit interrupted'):
+                    await seal_candidate()
+            assert rows()[1][0]['physical_registration_json'] is None
+            assert rows()[1][0]['reserve_ack_json'] is not None and rows()[2][0]['state'] == 'confirmed'
+            before_replay = original_inodes()
+            assert await seal_candidate() == first
+            assert original_inodes() == before_replay
+        elif case == 'registration_seal_lazy_service':
+            uninitialized = StorageQuotaService()
+            assert uninitialized.db_pool is None
+            assert await seal_candidate(quota=uninitialized) == first
+        else:
+            assert await seal_candidate() == first
+
+        before = rows()
+        stored = before[1][0]
+        seal_json = stored['physical_registration_json']
+        assert seal_json == receipt_file.read_text()
+        assert hashlib.sha256(seal_json.encode()).hexdigest() == stored['physical_registration_digest']
+        assert stored['reserve_ack_json'] is not None and before[2][0]['state'] == 'confirmed'
+        assert json.loads(stored['reserve_ack_json'])['original_quota_json'] == original_quota_json(
+            subject.owner_namespace_id, subject.user_pool_id, (subject.user_pool_id,),
+        )
+        assert before[0][0]['state'] == 'reserved'
+        assert set(staging.iterdir()) == {receipt_file} and not list(namespace.iterdir())
+        assert (await service.native_usage(quota_owner.user_id))['bytes'] == len(content)
+
+        if case == 'registration_seal_replaced':
+            staging.rename(staging.with_name('original-upload'))
+            staging.mkdir(mode=0o700)
+            with pytest.raises(NativeStorageUnavailable, match='native_storage_identity_mismatch'):
+                await seal_candidate()
+            assert not list(staging.iterdir())
+            stored = rows()[1][0]
+            assert stored['physical_registration_json'] == seal_json
+            assert stored['blocker_code'] == 'native_storage_identity_mismatch'
+            assert (await service.native_usage(quota_owner.user_id))['bytes'] == len(content)
+            return
+
+        old_inodes = original_inodes()
+        with patch.object(service, 'reserve_native_bytes', side_effect=AssertionError('replay tried to allocate')):
+            assert await seal_candidate() == first
+            if case == 'registration_seal_success':
+                from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import NativeQuotaReservationStore
+
+                with patch.object(NativeQuotaReservationStore, 'resolve_registered', return_value=None):
+                    with pytest.raises(ValueError, match='quota_reservation_unconfirmed'):
+                        await seal_candidate()
+        assert await register() == first
+        assert original_inodes() == old_inodes and rows() == before
+        op = (owner, value.operation_kind, value.operation_id, value.request_digest)
+        with pytest.raises(ValueError, match='native_physical_registration_unsealed'):
+            adapter.publish(*op, attempt.generation, first.candidate_id, chunk_indexes=[0])
+
     if case == 'registration_missing':
         attempt = claim_attempt()
         with pytest.raises(NativeStorageUnavailable):
@@ -147,6 +311,18 @@ async def exercise_registration(db, adapter, native, owner, value, admission, kw
         assert await native.db_pool.fetchval(
             'SELECT state FROM native_storage_authorities WHERE authority_id=?', authority_id,
         ) == 'blocked'
+        return
+
+    if case == 'registration_seal_filename_bound':
+        candidate['upload_id'] = 'a' * 256
+        with pytest.raises(ValueError, match='invalid_native_upload_identity'):
+            await register()
+        assert rows() == ([], [], [])
+        assert (await service.native_usage(quota_owner.user_id))['bytes'] == 0
+        return
+
+    if case.startswith('registration_seal_'):
+        await exercise_candidate_seal()
         return
 
     storage = NativeRetentionStorage(subject, authority, quota_owner)
@@ -522,4 +698,17 @@ def _run_retention_runtime(tmp_path, request, backend, case):
 def test_retention_registration_freezes_ready_root_before_legacy_io(tmp_path, request, backend, case):
     if case != "registration_missing" and sys.platform != "darwin":
         pytest.skip("native root physical qualification covers local Darwin APFS")
+    assert _run_retention_runtime(tmp_path, request, backend, case) == {"case": case}
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(sys.platform != "darwin", reason="native root qualification covers local Darwin APFS")
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+@pytest.mark.parametrize("case", (
+    "registration_seal_success", "registration_seal_lost_quota", "registration_seal_lost_commit",
+    "registration_seal_wrong_host", "registration_seal_expired", "registration_seal_replaced",
+    "registration_seal_released", "registration_seal_verification_expired",
+    "registration_seal_lazy_service", "registration_seal_filename_bound", "registration_seal_incomplete",
+))
+def test_retention_seal_binds_original_quota_and_filesystem(tmp_path, request, backend, case):
     assert _run_retention_runtime(tmp_path, request, backend, case) == {"case": case}

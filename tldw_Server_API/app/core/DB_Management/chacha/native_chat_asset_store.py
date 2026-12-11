@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
@@ -23,7 +24,10 @@ if TYPE_CHECKING:
         NativeAssetRetentionRequestV1,
     )
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
-    from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import NativeQuotaOwner
+    from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import (
+        NativeQuotaOwner,
+        NativeQuotaReservation,
+    )
     from tldw_Server_API.app.core.Storage.native_storage_authority import NativeStorageAuthority
 
 
@@ -278,6 +282,41 @@ class NativeChatAssetStore:
         row: Any, created: bool, storage: NativeRetentionStorage, *, conn: Any,
     ) -> None:
         """Atomically bind the fresh candidate and pending quota intent to the ready snapshot."""
+        if row["state"] != "reserved":
+            raise ValueError("candidate_state_conflict")
+        binding = self._retention_transfer_binding(owner, owner_namespace_id, row, request.request_digest, storage)
+        candidate_id, generation = row["candidate_id"], row["attempt_generation"]
+        if not created:
+            original = self._registered_transfer_row(owner.client_id, candidate_id, generation, conn=conn)
+            if original is None or any(original[key] != value for key, value in binding.items()):
+                raise ValueError("native_transfer_conflict")
+            self._require_registered_reserve_intent(owner, row, original, storage, conn=conn)
+            return
+        self.record_quota_reservation_intent(
+            owner, request.operation_kind, request.operation_id, request.request_digest, candidate_id, generation,
+            storage.quota_owner, conn=conn,
+        )
+        conn.execute(
+            """INSERT INTO native_chat_transfers (
+                client_id,candidate_id,attempt_generation,quota_user_id,quota_user_pool_id,
+                physical_authority_id,root_generation,host_id,storage_namespace_id,upload_id,storage_key,
+                quota_reservation_key,transfer_json,transfer_digest,authority_snapshot_json,authority_snapshot_digest,
+                updated_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                binding["client_id"], candidate_id, generation, binding["quota_user_id"], binding["quota_user_pool_id"],
+                binding["physical_authority_id"], binding["root_generation"], binding["host_id"],
+                binding["storage_namespace_id"], binding["upload_id"], binding["storage_key"],
+                binding["quota_reservation_key"], binding["transfer_json"], binding["transfer_digest"],
+                binding["authority_snapshot_json"], binding["authority_snapshot_digest"],
+                self._db.ctx.utc_now_iso(),
+            ),
+        )
+
+    def _retention_transfer_binding(
+        self, owner: Any, owner_namespace_id: str, row: Any, request_digest: str, storage: NativeRetentionStorage,
+    ) -> dict[str, Any]:
+        """Recompute immutable transfer fields from the same original candidate and authority."""
         from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject, execution_json
         from tldw_Server_API.app.core.Storage.native_storage_authority import (
             NativeStorageAuthority,
@@ -287,7 +326,6 @@ class NativeChatAssetStore:
         if not isinstance(storage, NativeRetentionStorage):
             raise ValueError("native_storage_identity_mismatch")
         subject, authority = storage.subject, storage.authority
-        quota_json = self._quota_identity(owner, storage.quota_owner)
         if (
             not isinstance(subject, FrozenChatSubject)
             or not isinstance(authority, NativeStorageAuthority)
@@ -295,11 +333,9 @@ class NativeChatAssetStore:
             or (subject.user_id, subject.user_pool_id) != (authority.user_id, authority.user_pool_id)
         ):
             raise ValueError("native_storage_identity_mismatch")
-        if row["state"] != "reserved":
-            raise ValueError("candidate_state_conflict")
         candidate_id, generation = row["candidate_id"], row["attempt_generation"]
         namespace_id, upload_id = row["storage_namespace_id"], row["upload_id"]
-        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,255}", upload_id):
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,254}", upload_id):
             raise ValueError("invalid_native_upload_identity")
         storage_key = namespace_storage_key(namespace_id, "sha256:" + row["expected_hash"])
         authority_json = native_authority_snapshot_json(authority)
@@ -322,9 +358,9 @@ class NativeChatAssetStore:
             **transfer,
             "version": 1,
             "owner_namespace_id": owner_namespace_id,
-            "operation_kind": request.operation_kind,
-            "operation_id": request.operation_id,
-            "request_digest": request.request_digest,
+            "operation_kind": row["operation_kind"],
+            "operation_id": row["operation_id"],
+            "request_digest": request_digest,
             "expected_hash": row["expected_hash"],
             "expected_size_bytes": row["expected_size_bytes"],
             "mime_type": row["mime_type"],
@@ -332,47 +368,175 @@ class NativeChatAssetStore:
             "authority_snapshot_digest": authority_digest,
         })
         transfer_digest = hashlib.sha256(transfer_json.encode("utf-8")).hexdigest()
-        binding = {
+        return {
             **transfer,
             "transfer_json": transfer_json,
             "transfer_digest": transfer_digest,
             "authority_snapshot_json": authority_json,
             "authority_snapshot_digest": authority_digest,
         }
-        if not created:
-            original = conn.execute(
-                "SELECT * FROM native_chat_transfers WHERE client_id=? AND candidate_id=? AND attempt_generation=?",
-                (owner.client_id, candidate_id, generation),
-            ).fetchone()
-            quota = conn.execute(
-                "SELECT owner_key,size_bytes,state,quota_owner_json FROM native_chat_quota_intents "
-                "WHERE client_id=? AND candidate_id=? AND intent_kind='reserve'",
-                (owner.client_id, candidate_id),
-            ).fetchone()
-            if (
-                original is None or any(original[key] != value for key, value in binding.items())
-                or quota is None or (quota["owner_key"], quota["size_bytes"], quota["state"], quota["quota_owner_json"])
-                != (owner.owner_key, row["expected_size_bytes"], "pending", quota_json)
-            ):
-                raise ValueError("native_transfer_conflict")
-            return
-        self.record_quota_reservation_intent(
-            owner, request.operation_kind, request.operation_id, request.request_digest, candidate_id, generation,
-            storage.quota_owner, conn=conn,
+
+    def _registered_transfer_row(self, client_id: str, candidate_id: str, generation: int, *, conn: Any) -> Any:
+        lock = " FOR UPDATE" if self._db.backend_type == BackendType.POSTGRESQL else ""
+        return conn.execute(
+            "SELECT * FROM native_chat_transfers WHERE client_id=? AND candidate_id=? AND attempt_generation=?"
+            + lock,  # nosec B608 - fixed backend-only lock suffix.
+            (client_id, candidate_id, generation),
+        ).fetchone()
+
+    @staticmethod
+    def _registered_reserve_ack(transfer_digest: str, reservation: NativeQuotaReservation, stamp: str) -> str:
+        from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import execution_json
+
+        return execution_json({
+            "version": 1, "transfer_digest": transfer_digest, **asdict(reservation), "original_quota_json": stamp,
+        })
+
+    def _require_registered_reserve_intent(
+        self, owner: Any, candidate: Any, transfer: Any, storage: NativeRetentionStorage, *, conn: Any,
+    ) -> None:
+        from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import (
+            NativeQuotaConflictError,
+            NativeQuotaReservation,
+            NativeQuotaReservationStore,
         )
+
+        quota_owner = storage.quota_owner
+        identity = self._quota_identity(owner, quota_owner)
+        candidate_id, size = candidate["candidate_id"], candidate["expected_size_bytes"]
+        intents = list(conn.execute(
+            "SELECT intent_kind,owner_key,size_bytes,state,quota_owner_json FROM native_chat_quota_intents "
+            "WHERE client_id=? AND candidate_id=?",
+            (owner.client_id, candidate_id),
+        ).fetchall())
+        ack = transfer["reserve_ack_json"]
+        state = "pending" if ack is None else "confirmed"
+        if len(intents) != 1 or tuple(intents[0][field] for field in (
+            "intent_kind", "owner_key", "size_bytes", "state", "quota_owner_json",
+        )) != ("reserve", owner.owner_key, size, state, identity):
+            raise ValueError("quota_intent_mismatch")
+        if ack is None:
+            return
+        try:
+            if len(ack) > 4096:
+                raise ValueError
+            stamp = json.loads(ack)["original_quota_json"]
+            NativeQuotaReservationStore.require_registration_stamp(quota_owner, storage.subject, stamp)
+        except (TypeError, ValueError, KeyError, NativeQuotaConflictError):
+            raise ValueError("quota_intent_mismatch") from None
+        expected = NativeQuotaReservation(quota_owner, candidate_id, size, "active")
+        if ack != self._registered_reserve_ack(transfer["transfer_digest"], expected, stamp):
+            raise ValueError("quota_intent_mismatch")
+
+    def read_registered_retention_transfer(
+        self, owner: Any, request: NativeAssetRetentionRequestV1, generation: int,
+        candidate_id: str, storage: NativeRetentionStorage, *, conn: Any,
+    ) -> dict[str, Any]:
+        """Read exact registered authority while fencing the original live attempt."""
+        from .native_storage_schema import require_native_storage_catalog
+
+        self._db.native_forks._require_active_transaction(conn)
+        require_native_storage_catalog(conn, postgres=self._db.backend_type == BackendType.POSTGRESQL, settled=True)
+        kind, operation_id, digest = request.operation_kind, request.operation_id, request.request_digest
+        self._require_live_attempt(owner, kind, operation_id, digest, generation, datetime.now(timezone.utc), conn=conn)
+        operation, candidate = self._locked_candidate_for_operation(owner, kind, operation_id, digest, candidate_id, conn=conn)
+        if candidate["state"] != "reserved" or candidate["attempt_generation"] != generation:
+            raise ValueError("stale_candidate")
+        binding = self._retention_transfer_binding(owner, operation["admission_namespace_id"], candidate, digest, storage)
+        self._require_exclusive_paths(
+            owner.client_id, candidate_id, binding["storage_namespace_id"], binding["upload_id"], conn=conn,
+        )
+        transfer = self._registered_transfer_row(owner.client_id, candidate_id, generation, conn=conn)
+        if transfer is None or any(transfer[field] != value for field, value in binding.items()):
+            raise ValueError("native_transfer_conflict")
+        self._require_registered_reserve_intent(owner, candidate, transfer, storage, conn=conn)
+        proof = transfer["physical_registration_json"]
+        if proof is not None and self._physical_registration_digest(proof) != transfer["physical_registration_digest"]:
+            raise ValueError("native_transfer_conflict")
+        self._require_live_attempt(owner, kind, operation_id, digest, generation, datetime.now(timezone.utc), conn=conn)
+        return {**dict(transfer), "expected_size_bytes": candidate["expected_size_bytes"]}
+
+    def confirm_registered_retention_quota(
+        self, owner: Any, request: NativeAssetRetentionRequestV1, generation: int,
+        candidate_id: str, storage: NativeRetentionStorage, reservation: NativeQuotaReservation, stamp: str, *, conn: Any,
+    ) -> dict[str, Any]:
+        """Confirm the original ledger response and its intent in the same transaction."""
+        from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import (
+            NativeQuotaConflictError,
+            NativeQuotaReservation,
+            NativeQuotaReservationStore,
+        )
+
+        transfer = self.read_registered_retention_transfer(owner, request, generation, candidate_id, storage, conn=conn)
+        expected = NativeQuotaReservation(storage.quota_owner, candidate_id, transfer["expected_size_bytes"], "active")
+        if not isinstance(reservation, NativeQuotaReservation) or reservation != expected:
+            raise ValueError("quota_reservation_unconfirmed")
+        try:
+            NativeQuotaReservationStore.require_registration_stamp(storage.quota_owner, storage.subject, stamp)
+        except NativeQuotaConflictError:
+            raise ValueError("quota_intent_mismatch") from None
+        ack = self._registered_reserve_ack(transfer["transfer_digest"], reservation, stamp)
+        if transfer["reserve_ack_json"] not in (None, ack):
+            raise ValueError("quota_intent_mismatch")
+        if transfer["reserve_ack_json"] is None:
+            stamp = self._db.ctx.utc_now_iso()
+            conn.execute(
+                "UPDATE native_chat_transfers SET reserve_ack_json=?,updated_at=? "
+                "WHERE client_id=? AND candidate_id=? AND attempt_generation=?",
+                (ack, stamp, owner.client_id, candidate_id, generation),
+            )
+            conn.execute(
+                "UPDATE native_chat_quota_intents SET state='confirmed',updated_at=? "
+                "WHERE client_id=? AND candidate_id=? AND intent_kind='reserve'",
+                (stamp, owner.client_id, candidate_id),
+            )
+            transfer["reserve_ack_json"] = ack
+        return transfer
+
+    @staticmethod
+    def _physical_registration_digest(proof: str) -> str:
+        if not isinstance(proof, str) or not 1 <= len(proof) <= 4096:
+            raise ValueError("invalid_native_physical_registration")
+        data = proof.encode("utf-8")
+        if len(data) > 4096:
+            raise ValueError("invalid_native_physical_registration")
+        return hashlib.sha256(data).hexdigest()
+
+    def seal_registered_retention_storage(
+        self, owner: Any, request: NativeAssetRetentionRequestV1, generation: int,
+        candidate_id: str, storage: NativeRetentionStorage, *,
+        transfer_digest: str, proof: str, conn: Any,
+    ) -> NativeCandidate:
+        """Accept only a newly verified proof of the same locked physical transfer."""
+        transfer = self.read_registered_retention_transfer(owner, request, generation, candidate_id, storage, conn=conn)
+        original = transfer["physical_registration_json"]
+        if transfer["transfer_digest"] != transfer_digest or original not in (None, proof):
+            raise ValueError("native_transfer_conflict")
+        if transfer["reserve_ack_json"] is None:
+            raise ValueError("quota_reservation_unconfirmed")
+        if original is None or transfer["blocker_code"] is not None:
+            conn.execute(
+                "UPDATE native_chat_transfers SET physical_registration_json=?,physical_registration_digest=?,"
+                "blocker_code=NULL,updated_at=? WHERE client_id=? AND candidate_id=? AND attempt_generation=?",
+                (proof, self._physical_registration_digest(proof), self._db.ctx.utc_now_iso(),
+                 owner.client_id, candidate_id, generation),
+            )
+        return NativeCandidate(candidate_id, generation, "reserved")
+
+    def block_registered_retention_storage(
+        self, client_id: str, candidate_id: str, generation: int, transfer_digest: str, code: str, *,
+        observed_physical_digest: str | None, conn: Any,
+    ) -> None:
+        """Retain a physical refusal on precisely the original candidate transfer."""
+        self._db.native_forks._require_active_transaction(conn)
+        if client_id != self._db.client_id:
+            raise ValueError("operation_owner_mismatch")
         conn.execute(
-            """INSERT INTO native_chat_transfers (
-                client_id,candidate_id,attempt_generation,quota_user_id,quota_user_pool_id,
-                physical_authority_id,root_generation,host_id,storage_namespace_id,upload_id,storage_key,
-                quota_reservation_key,transfer_json,transfer_digest,authority_snapshot_json,authority_snapshot_digest,
-                updated_at
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (
-                owner.client_id, candidate_id, generation, subject.user_id, subject.user_pool_id,
-                authority.authority_id, authority.root_generation, authority.host_id, namespace_id, upload_id, storage_key,
-                candidate_id, transfer_json, transfer_digest, authority_json, authority_digest,
-                self._db._get_current_utc_timestamp_iso(),
-            ),
+            "UPDATE native_chat_transfers SET blocker_code=?,updated_at=? "
+            "WHERE client_id=? AND candidate_id=? AND attempt_generation=? AND transfer_digest=? "
+            "AND COALESCE(physical_registration_digest,'')=?",
+            (code, self._db.ctx.utc_now_iso(), client_id, candidate_id, generation,
+             transfer_digest, observed_physical_digest or ""),
         )
 
     @staticmethod

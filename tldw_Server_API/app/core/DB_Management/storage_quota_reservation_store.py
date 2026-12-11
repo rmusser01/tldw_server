@@ -170,6 +170,12 @@ class NativeQuotaReservationStore:
 
     async def resolve(self, owner: NativeQuotaOwner, candidate_key: str) -> NativeQuotaReservation | None:
         """Resolve only the exact key; differing frozen scope is a conflict."""
+        row = await self._reservation_row(owner, candidate_key)
+        if row is None:
+            return None
+        return NativeQuotaReservation(owner, candidate_key, int(row["size_bytes"]), row["state"])
+
+    async def _reservation_row(self, owner: NativeQuotaOwner, candidate_key: str) -> dict[str, Any] | None:
         self.require_key(candidate_key)
         row = await self.db_pool.fetchone(
             "SELECT r.*,e.user_id IS NOT NULL AS erased FROM (SELECT 1) AS singleton "
@@ -193,7 +199,35 @@ class NativeQuotaReservationStore:
             or row["workspace_id"] != owner.workspace_id
         ):
             raise NativeQuotaConflictError("native_quota_identity_conflict")
-        return NativeQuotaReservation(owner, candidate_key, int(row["size_bytes"]), row["state"])
+        return row
+
+    @staticmethod
+    def require_registration_stamp(owner: NativeQuotaOwner, subject: FrozenChatSubject, stamp: str) -> None:
+        """Verify the canonical original pool list retained for a registered transfer."""
+        try:
+            if not isinstance(stamp, str) or len(stamp) > 1024 or owner.user_id != subject.user_id:
+                raise ValueError
+            pools = json.loads(stamp)["pool_ids"]
+            if (
+                not isinstance(pools, list) or len(pools) != 1 + (owner.org_id is not None) + (owner.team_id is not None)
+                or any(not isinstance(pool, str) or not 1 <= len(pool) <= 128 for pool in pools)
+                or len(set(pools)) != len(pools) or pools[0] != subject.user_pool_id
+                or stamp != original_quota_json(subject.owner_namespace_id, subject.user_pool_id, tuple(pools))
+            ):
+                raise ValueError
+        except (ValueError, TypeError, KeyError):
+            raise NativeQuotaConflictError("native_quota_original_identity_mismatch") from None
+
+    async def resolve_registered(
+        self, owner: NativeQuotaOwner, candidate_key: str, subject: FrozenChatSubject,
+    ) -> tuple[NativeQuotaReservation, str] | None:
+        """Read allocation and original pool stamp together without creating a replacement."""
+        row = await self._reservation_row(owner, candidate_key)
+        if row is None:
+            return None
+        stamp = row["original_quota_json"]
+        self.require_registration_stamp(owner, subject, stamp)
+        return NativeQuotaReservation(owner, candidate_key, int(row["size_bytes"]), row["state"]), stamp
 
     async def require_not_erased(self, user_id: int, candidate_key: str) -> None:
         """Reject burned original keys even before current account locks or checks."""
