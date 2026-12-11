@@ -307,8 +307,7 @@ def test_markdown_formatting_failure_cleans_archive_and_creates_no_plaintext(dat
     db = database("writer")
     _add(db, "a", "first body")
     _add(db, "b", "second body")
-    keywords = iter((["tag"], [None]))
-    monkeypatch.setattr(db, "fetch_keywords_for_prompt", lambda *args, **kwargs: next(keywords))
+    monkeypatch.setattr(db, "fetch_keywords_for_prompts", lambda ids: {ids[0]: ["tag"], ids[1]: [None]})
     result, path = export_prompts_formatted(db, "markdown")
     assert path == "None", result
     assert list(export_folder.iterdir()) == []
