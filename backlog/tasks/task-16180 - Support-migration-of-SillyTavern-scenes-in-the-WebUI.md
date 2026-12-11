@@ -1,0 +1,40 @@
+---
+id: TASK-16180
+title: Support migration of SillyTavern scenes in the WebUI
+status: In Progress
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Implement the approved migration review in the roleplay picker, character workspace, World Books importer and scene review. Preserve conversation continuity using the existing import and history contracts. Coordinate by leaving the chat menu layout untouched.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Review imported rules and embedded lore before activation
+- [ ] #2 Preview and import supported conversation history with explicit player and AI mapping
+- [ ] #3 Make migration discoverable in roleplay and disclose prompt placement and scope
+- [ ] #4 Verify workflow, document limitations and record regression checks
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Design baseline dev 2c529961e2. ADR-138 governs declared fidelity and branching. No new persistence format or public API proposed.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+<!-- SECTION:FINAL_SUMMARY:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [ ] #1 Acceptance criteria completed
+- [ ] #2 Tests or verification recorded
+- [ ] #3 Documentation updated when relevant
+- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [ ] #5 Final summary added
+- [ ] #6 Known skips or blockers documented
+<!-- DOD:END -->
