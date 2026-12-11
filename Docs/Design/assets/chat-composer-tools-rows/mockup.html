@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tools panel redesign mockup</title>
+<style>
+  :root {
+    --bg:#0f1113; --surface:#171a1f; --surface2:#1d2128; --border:#2b313b; --border2:#3b4350;
+    --text:#e7e9ee; --muted:#b3bac6; --subtle:#9098a6; --primary:#5c8dff; --ptext:#7ea4ff;
+    --focus:#4fd1b0; --warn:#f5b454;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+  svg.i { width:16px; height:16px; flex:none; stroke:currentColor; fill:none; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+  .frame { width:1360px; padding:28px 32px 32px; }
+  .frame-title { font-size:13px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--subtle); margin:0 0 12px; }
+  .frame-title b { color:var(--text); letter-spacing:0; text-transform:none; font-size:18px; margin-right:10px; }
+  .caption { color:var(--muted); font-size:13px; margin:12px 2px 0; display:flex; gap:22px; flex-wrap:wrap; }
+  .caption span::before { content:"→ "; color:var(--focus); }
+
+  /* composer */
+  .composer { border:1.5px solid var(--focus); border-radius:14px; background:var(--surface); padding:16px 14px 10px; }
+  .draft { padding:6px 16px 14px; font-size:16px; color:var(--text); }
+  .strip { display:flex; gap:8px; flex-wrap:wrap; padding:0 12px 12px; }
+  .chip { display:inline-flex; align-items:center; gap:6px; border:1px solid var(--border2); background:var(--surface2); border-radius:999px; padding:3px 6px 3px 10px; font-size:12.5px; color:var(--text); }
+  .chip .k { color:var(--subtle); }
+  .chip .x { display:inline-flex; width:18px; height:18px; border-radius:999px; align-items:center; justify-content:center; color:var(--subtle); }
+  .chip .x svg { width:12px; height:12px; }
+  .chip.on { border-color:rgba(92,141,255,.45); background:rgba(92,141,255,.10); }
+
+  .panel { border-top:1px solid var(--border); border-bottom:1px solid var(--border); padding:16px 8px 14px; display:grid; grid-template-columns: 1fr 1fr 0.95fr; column-gap:0; }
+  .group-h { display:flex; align-items:baseline; justify-content:space-between; padding:0 10px 8px; }
+  .group-h h2 { margin:0; font-size:12px; font-weight:700; letter-spacing:.07em; text-transform:uppercase; color:var(--muted); }
+  .group-h small { color:var(--subtle); font-size:12px; }
+  .chat-rows { grid-column: 1 / span 2; padding-right:16px; border-right:1px solid var(--border); }
+  .rows2 { display:grid; grid-template-columns:1fr 1fr; column-gap:10px; }
+  .msg-rows { padding-left:16px; }
+  .row { display:flex; align-items:center; gap:12px; padding:9px 10px; border-radius:9px; min-height:54px; }
+  .row:hover, .row.hover { background:var(--surface2); }
+  .row .ic { width:30px; height:30px; border-radius:8px; background:var(--surface2); display:flex; align-items:center; justify-content:center; color:var(--muted); flex:none; }
+  .row.hover .ic { background:var(--border); }
+  .row .lbl { flex:1; min-width:0; }
+  .row .lbl .n { font-weight:600; font-size:14px; }
+  .row .lbl .v { color:var(--muted); font-size:12.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .row .lbl .v.on { color:var(--ptext); }
+  .row .end { display:flex; align-items:center; gap:6px; color:var(--subtle); }
+  .switch { width:36px; height:20px; border-radius:999px; background:var(--border2); position:relative; flex:none; }
+  .switch::after { content:""; position:absolute; top:2px; left:2px; width:16px; height:16px; border-radius:999px; background:#c9ced8; }
+  .switch.on { background:var(--primary); }
+  .switch.on::after { left:18px; background:#fff; }
+  .seg { display:inline-flex; border:1px solid var(--border2); border-radius:8px; overflow:hidden; font-size:12.5px; }
+  .seg span { padding:4px 10px; color:var(--muted); }
+  .seg span + span { border-left:1px solid var(--border2); }
+  .seg span.sel { background:rgba(92,141,255,.16); color:var(--ptext); font-weight:600; }
+  .pill { display:inline-flex; align-items:center; gap:4px; border:1px solid var(--border2); border-radius:8px; padding:3px 8px; font-size:12.5px; color:var(--text); }
+  .linkrow { display:flex; align-items:center; gap:10px; padding:9px 10px; border-radius:9px; color:var(--text); }
+  .linkrow .v { color:var(--subtle); font-size:12.5px; }
+  .sep { height:1px; background:var(--border); margin:8px 10px; }
+
+  .bar { display:flex; align-items:center; gap:8px; padding:10px 4px 0; color:var(--muted); }
+  .btn { display:inline-flex; align-items:center; gap:7px; border-radius:9px; padding:7px 11px; color:var(--muted); font-size:14px; }
+  .btn.box { border:1px solid var(--border2); }
+  .btn.active { background:var(--surface2); color:var(--text); }
+  .btn.primary { background:rgba(92,141,255,.14); color:var(--ptext); border:1px solid rgba(92,141,255,.4); }
+  .btn.model { background:#232016; color:var(--text); }
+  .split { display:inline-flex; border:1px solid var(--border2); border-radius:9px; }
+  .split .btn + .btn { border-left:1px solid var(--border2); border-radius:0 9px 9px 0; }
+  .hint { color:var(--subtle); font-size:13.5px; }
+  .spacer { flex:1; }
+  .new { position:relative; }
+  .new::after { content:"NEW"; position:absolute; top:-9px; right:-6px; font-size:9px; font-weight:700; letter-spacing:.05em; background:var(--focus); color:#062019; border-radius:4px; padding:1px 4px; }
+
+  .today { border:1px dashed var(--border2); border-radius:12px; padding:10px; margin-bottom:18px; }
+  .today img { width:100%; display:block; border-radius:8px; opacity:.92; }
+  .tag { display:inline-block; font-size:11px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; padding:2px 7px; border-radius:5px; margin-bottom:8px; }
+  .tag.old { background:var(--surface2); color:var(--subtle); }
+  .tag.newt { background:rgba(79,209,176,.15); color:var(--focus); }
+
+  /* sheets */
+  .sheet { border:1px solid var(--border2); background:var(--surface); border-radius:14px; box-shadow:0 20px 50px -20px #000; }
+  .sheet-h { display:flex; align-items:center; justify-content:space-between; padding:16px 20px; border-bottom:1px solid var(--border); }
+  .sheet-h h3 { margin:0; font-size:16px; }
+  .sheet-b { padding:16px 20px; }
+  .sheet-f { display:flex; align-items:center; gap:8px; padding:12px 20px; border-top:1px solid var(--border); }
+  .source { display:flex; align-items:center; gap:10px; background:var(--surface2); border:1px solid var(--border); border-radius:10px; padding:9px 12px; font-size:13px; }
+  .source .badge { font-size:11px; font-weight:700; letter-spacing:.05em; text-transform:uppercase; color:var(--ptext); background:rgba(92,141,255,.14); border-radius:5px; padding:2px 6px; }
+  textarea { width:100%; height:128px; margin-top:10px; background:var(--bg); color:var(--text); border:1px solid var(--border2); border-radius:10px; padding:10px 12px; font:13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; resize:none; }
+  .also { margin-top:8px; font-size:12.5px; color:var(--subtle); display:flex; align-items:center; gap:6px; }
+  .also a { color:var(--ptext); text-decoration:none; }
+  .tabs { display:flex; gap:4px; margin:16px 0 10px; border-bottom:1px solid var(--border); }
+  .tabs span { padding:7px 12px; font-size:13px; color:var(--muted); border-bottom:2px solid transparent; margin-bottom:-1px; }
+  .tabs span.sel { color:var(--text); border-color:var(--primary); font-weight:600; }
+  .tabs .search { margin-left:auto; border:1px solid var(--border2); border-radius:8px; padding:4px 10px; color:var(--subtle); font-size:12.5px; display:flex; gap:6px; align-items:center; margin-bottom:6px; }
+  .li { display:flex; align-items:center; gap:12px; padding:9px 10px; border-radius:9px; }
+  .li + .li { border-top:1px solid var(--border); border-radius:0; }
+  .li .t { flex:1; }
+  .li .t b { font-weight:600; font-size:13.5px; }
+  .li .t div { color:var(--subtle); font-size:12.5px; }
+  .use { border:1px solid var(--border2); border-radius:7px; padding:3px 12px; font-size:12.5px; color:var(--text); }
+  .inuse { font-size:11.5px; color:var(--focus); font-weight:600; display:flex; align-items:center; gap:4px; }
+
+  .cards { display:grid; grid-template-columns: 1fr 1fr 1.35fr; gap:22px; align-items:start; }
+  .menu { border:1px solid var(--border2); background:var(--surface); border-radius:12px; padding:6px; box-shadow:0 16px 40px -18px #000; }
+  .mi { display:flex; align-items:center; gap:10px; padding:8px 10px; border-radius:8px; font-size:13.5px; }
+  .mi.hl { background:var(--surface2); }
+  .mi .kbd { margin-left:auto; color:var(--subtle); font-size:12px; font-family:ui-monospace, Menlo, monospace; }
+  .mi .ck { margin-left:auto; color:var(--ptext); }
+  .mh { font-size:11.5px; color:var(--subtle); letter-spacing:.06em; text-transform:uppercase; padding:6px 10px 4px; font-weight:700; }
+  .anchor { margin-top:8px; display:flex; }
+  .cardlabel { font-size:12.5px; color:var(--subtle); margin:0 0 8px 2px; }
+  .answer { border:1px solid var(--border); background:var(--surface); border-radius:12px; padding:14px 16px; }
+  .answer p { margin:0 0 10px; color:var(--text); font-size:13.5px; }
+  .meta { display:flex; align-items:center; gap:7px; font-size:12.5px; padding-top:10px; border-top:1px solid var(--border); }
+  .meta.ok { color:var(--muted); }
+  .meta.bad { color:var(--warn); }
+  .meta a { color:var(--ptext); text-decoration:none; margin-left:6px; }
+
+  .two { display:grid; grid-template-columns: 1.15fr 1fr; gap:28px; align-items:start; }
+  .field { border:1px solid var(--border2); border-radius:9px; padding:8px 12px; display:flex; align-items:center; gap:8px; font-size:13.5px; }
+  .sec { padding:14px 0; border-top:1px solid var(--border); }
+  .sec:first-child { border-top:0; padding-top:0; }
+  .sec h4 { margin:0 0 8px; font-size:12px; letter-spacing:.07em; text-transform:uppercase; color:var(--muted); display:flex; justify-content:space-between; align-items:center; }
+  .note { font-size:12.5px; color:var(--subtle); margin-top:6px; display:flex; gap:6px; align-items:center; }
+  .avatar { width:40px; height:40px; border-radius:10px; background:linear-gradient(135deg,#6a5acd,#4fd1b0); flex:none; }
+  .removed { margin-top:10px; font-size:12.5px; color:var(--subtle); }
+  .removed s { color:var(--subtle); }
+</style>
+</head>
+<body>
+
+<!-- FRAME 1 -->
+<section class="frame" id="f1">
+  <p class="frame-title"><b>1 · Tools panel</b>rows that say what is set and how long it lasts</p>
+
+  <div class="today">
+    <span class="tag old">Today</span>
+    <img src="0-today.png" alt="">
+  </div>
+
+  <span class="tag newt">Proposed</span>
+  <div class="composer">
+    <div class="draft">Compare the methods in the two attached papers and flag anything that contradicts my notes</div>
+    <div class="strip">
+      <span class="chip on"><i data-i="globe"></i><span class="k">Web search</span> this chat <span class="x"><i data-i="x"></i></span></span>
+      <span class="chip"><i data-i="search"></i><span class="k">Sources</span> 2 files <span class="x"><i data-i="x"></i></span></span>
+      <span class="chip"><i data-i="user"></i><span class="k">Character</span> Ada · scene on <span class="x"><i data-i="x"></i></span></span>
+      <span class="chip on"><i data-i="layout"></i><span class="k">Interactive</span> next message <span class="x"><i data-i="x"></i></span></span>
+    </div>
+
+    <div class="panel">
+      <div class="chat-rows">
+        <div class="group-h"><h2>This chat</h2><small>Saved with this conversation</small></div>
+        <div class="rows2">
+          <div class="row hover"><span class="ic"><i data-i="search"></i></span><div class="lbl"><div class="n">Sources</div><div class="v">2 files pinned · not limited to sources</div></div><span class="end"><i data-i="chev"></i></span></div>
+          <div class="row"><span class="ic"><i data-i="user"></i></span><div class="lbl"><div class="n">Character</div><div class="v">Ada Lovelace · scene on</div></div><span class="end"><i data-i="chev"></i></span></div>
+          <div class="row"><span class="ic"><i data-i="globe"></i></span><div class="lbl"><div class="n">Web search</div><div class="v on">Searches the web before each answer</div></div><span class="end"><span class="switch on"></span></span></div>
+          <div class="row"><span class="ic"><i data-i="dial"></i></span><div class="lbl"><div class="n">Style</div><div class="v">Temperature 0.7 · top-p 0.9</div></div><span class="end"><span class="seg"><span>Creative</span><span class="sel">Balanced</span><span>Precise</span></span></span></div>
+          <div class="row"><span class="ic"><i data-i="file"></i></span><div class="lbl"><div class="n">Instructions</div><div class="v">Template: Research assistant (edited)</div></div><span class="end"><i data-i="chev"></i></span></div>
+          <div class="row"><span class="ic"><i data-i="wrench"></i></span><div class="lbl"><div class="n">Model tools</div><div class="v">12 MCP tools available</div></div><span class="end"><span class="pill">Off <i data-i="down"></i></span></span></div>
+        </div>
+      </div>
+      <div class="msg-rows">
+        <div class="group-h"><h2>Next message only</h2><small>Turns off after you send</small></div>
+        <div class="row"><span class="ic"><i data-i="layout"></i></span><div class="lbl"><div class="n">Interactive response</div><div class="v on">Answer with an interactive view (OpenUI)</div></div><span class="end"><span class="switch on"></span></span></div>
+        <div class="sep"></div>
+        <div class="linkrow"><i data-i="sliders"></i><div style="flex:1"><div>Advanced model settings</div><div class="v">Context window, sampling, request overrides</div></div><i data-i="chev"></i></div>
+        <div class="linkrow"><i data-i="gear"></i><div style="flex:1"><div>Defaults for new chats</div><div class="v">Markdown formatting, web search default · Settings</div></div><i data-i="chev"></i></div>
+      </div>
+    </div>
+
+    <div class="bar">
+      <span class="split"><span class="btn"><i data-i="clip"></i></span><span class="btn"><i data-i="down"></i></span></span>
+      <span class="btn active"><i data-i="sliders"></i>Tools <i data-i="up"></i></span>
+      <span class="hint">/ commands · @ mentions</span>
+      <span class="spacer"></span>
+      <span class="btn"><i data-i="history"></i>History on</span>
+      <span class="btn"><i data-i="mic"></i></span>
+      <span class="btn model"><i data-i="cpu"></i>qwen2.5:14b <i data-i="down"></i></span>
+      <span class="btn box new"><i data-i="sparkles"></i>Improve</span>
+      <span class="split"><span class="btn"><i data-i="send"></i>Send</span><span class="btn"><i data-i="down"></i></span></span>
+    </div>
+  </div>
+  <div class="caption">
+    <span>Every row shows its current value; nothing to open just to find out what's on</span>
+    <span>Two lifetimes, labelled: this chat vs next message only</span>
+    <span>Improve sits by Send, only when there's a draft</span>
+    <span>Every chip has an ×, and its body opens the row it names</span>
+  </div>
+  <div class="removed">Gone from the panel: <s>Modes</s> · <s>Prompt</s> + <s>System prompts</s> (now Instructions) · <s>Avatar</s> + <s>Role-play setup</s> (now Character) · <s>Generation style</s> window (now inline Style) · <s>Formatting guide</s> (Settings) · <s>Compare</s> (model picker) · token/cost readouts (meter)</div>
+</section>
+
+<!-- FRAME 2 -->
+<section class="frame" id="f2">
+  <p class="frame-title"><b>2 · Instructions</b>one place for the system prompt, showing what is actually sent</p>
+  <div class="two">
+    <div class="sheet">
+      <div class="sheet-h"><h3>Instructions for this chat</h3><i data-i="x"></i></div>
+      <div class="sheet-b">
+        <div class="source"><span class="badge">In use</span> Template · <b>Research assistant</b> <span style="color:var(--subtle)">(edited)</span><span class="spacer"></span><span style="color:var(--ptext)">Revert to template</span></div>
+        <textarea>You are a careful research assistant. Cite the source for every claim, quote exact passages when comparing papers, and say plainly when the sources disagree or don't cover the question.
+
+Prefer the attached files over general knowledge.</textarea>
+        <div class="also"><i data-i="info"></i>Also sent: Markdown formatting guide · <a>change in Settings</a></div>
+        <div class="tabs"><span class="sel">Templates · 16</span><span>My library · 8</span><span class="search"><i data-i="search"></i>Search instructions</span></div>
+        <div class="li"><div class="t"><b>Research assistant</b><div>Cites sources, flags disagreements</div></div><span class="inuse"><i data-i="check"></i>In use</span></div>
+        <div class="li"><div class="t"><b>Socratic tutor</b><div>Guides with questions instead of answers</div></div><span class="use">Use</span></div>
+        <div class="li"><div class="t"><b>Code reviewer</b><div>Finds bugs, explains fixes, no rewrites</div></div><span class="use">Use</span></div>
+      </div>
+      <div class="sheet-f"><span class="btn box"><i data-i="sparkles"></i>Improve instructions</span><span class="spacer"></span><span class="btn">Cancel</span><span class="btn primary">Save</span></div>
+    </div>
+    <div>
+      <p class="cardlabel">Replaces five places that write the system prompt today</p>
+      <div class="menu" style="padding:12px 14px; font-size:13.5px; line-height:2">
+        <div><s style="color:var(--subtle)">Prompt picker</s> (system prompts) → <b>My library</b> tab</div>
+        <div><s style="color:var(--subtle)">System prompts</s> window → <b>Templates</b> tab</div>
+        <div><s style="color:var(--subtle)">Chat settings › Model default system prompt</s> → link here</div>
+        <div><s style="color:var(--subtle)">Role-play setup › Behavior</s> → link here</div>
+        <div><s style="color:var(--subtle)">Formatting guide</s> toggle → shown as "Also sent"</div>
+      </div>
+      <p class="cardlabel" style="margin-top:18px">What it fixes</p>
+      <div class="menu" style="padding:12px 14px; font-size:13.5px; line-height:1.9; color:var(--muted)">
+        <div>• The box always shows the prompt that's actually sent; today it's empty while a library prompt is active</div>
+        <div>• The source is named; today a library prompt shows as "Custom"</div>
+        <div>• Use buttons are always visible; today they only appear on hover</div>
+        <div>• Inserting a message prompt can't wipe this any more</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- FRAME 3 -->
+<section class="frame" id="f3">
+  <p class="frame-title"><b>3 · Moved out of the panel</b>things that act on this message, and web search results you can see</p>
+  <div class="cards">
+    <div>
+      <p class="cardlabel">Paperclip ▾ · things that go into this message</p>
+      <div class="menu">
+        <div class="mi"><i data-i="clip"></i>Attach files…</div>
+        <div class="mi hl new" style="position:relative"><i data-i="book"></i>Insert saved prompt…<span class="kbd">/prompt</span></div>
+        <div class="mi"><i data-i="search"></i>Manage sources…</div>
+      </div>
+      <div class="anchor"><span class="split"><span class="btn"><i data-i="clip"></i></span><span class="btn active"><i data-i="down"></i></span></span></div>
+    </div>
+    <div>
+      <p class="cardlabel">Model picker · Compare lives with the model</p>
+      <div class="menu">
+        <div class="mh">Local</div>
+        <div class="mi"><i data-i="cpu"></i>qwen2.5:14b<span class="ck"><i data-i="check"></i></span></div>
+        <div class="mi"><i data-i="cpu"></i>llama3.1:8b</div>
+        <div class="sep" style="margin:6px 4px"></div>
+        <div class="mi hl"><i data-i="columns"></i>Compare with another model…</div>
+      </div>
+      <div class="anchor" style="justify-content:flex-end"><span class="btn model"><i data-i="cpu"></i>qwen2.5:14b <i data-i="up"></i></span></div>
+    </div>
+    <div>
+      <p class="cardlabel">Every answer says whether web search ran</p>
+      <div class="answer">
+        <p>Both papers fine-tune on the same corpus, but Paper B filters duplicates first, which explains most of the gap in Table 3…</p>
+        <div class="meta ok"><i data-i="globe"></i>Searched the web · 5 results<a>Show sources</a></div>
+      </div>
+      <div class="answer" style="margin-top:12px">
+        <p>Paper A reports 71.2% on the benchmark; I couldn't check newer results…</p>
+        <div class="meta bad"><i data-i="alert"></i>Web search failed, answered without it<a>Retry with search</a></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- FRAME 4 -->
+<section class="frame" id="f4">
+  <p class="frame-title"><b>4 · Character</b>character, scene and avatar in one sheet; replaces Avatar, Role-play setup and Modes</p>
+  <div class="two">
+    <div class="sheet">
+      <div class="sheet-h"><h3>Character &amp; scene</h3><i data-i="x"></i></div>
+      <div class="sheet-b">
+        <div class="sec">
+          <h4>Character</h4>
+          <div class="field"><i data-i="user"></i>Ada Lovelace<span class="spacer"></span><i data-i="down"></i></div>
+          <div class="menu" style="margin-top:6px">
+            <div class="mi"><i data-i="x"></i>No character</div>
+            <div class="mi hl"><i data-i="user"></i>Ada Lovelace<span class="ck"><i data-i="check"></i></span></div>
+            <div class="mi"><i data-i="user"></i>Captain Reyes<span class="kbd" style="font-family:inherit">Starts a new chat</span></div>
+          </div>
+          <div class="note"><i data-i="info"></i>Switching character starts a new chat. This one stays in History, and your draft comes with you.</div>
+        </div>
+        <div class="sec">
+          <h4>Scene <span class="switch on"></span></h4>
+          <div class="field" style="color:var(--muted)">A Victorian salon, evening. Babbage has just left.</div>
+        </div>
+        <div class="sec">
+          <h4>Avatar</h4>
+          <div style="display:flex; align-items:center; gap:12px"><span class="avatar"></span><div style="flex:1"><div>Clockwork owl</div><div class="note" style="margin:0">Decoration only; doesn't change the conversation</div></div><span class="use">Change</span></div>
+        </div>
+        <div class="sec">
+          <h4>Behavior</h4>
+          <div class="linkrow" style="padding:0"><i data-i="file"></i><div style="flex:1">Research assistant (edited)</div><span style="color:var(--ptext)">Edit in Instructions</span><i data-i="chev"></i></div>
+        </div>
+      </div>
+      <div class="sheet-f"><span class="btn">Saved setups</span><span class="spacer"></span><span class="btn">Cancel</span><span class="btn primary">Apply</span></div>
+    </div>
+    <div>
+      <p class="cardlabel">What changes</p>
+      <div class="menu" style="padding:12px 14px; font-size:13.5px; line-height:1.9; color:var(--muted)">
+        <div>• "No character" is a real option; today the only way out is the chip's ×</div>
+        <div>• The new-chat side effect is said before you pick, not after</div>
+        <div>• Scene has one name and one home; today it has five entry points under three names</div>
+        <div>• Avatar is hidden when offline; today the button silently does nothing</div>
+        <div>• Behavior links to Instructions instead of a second copy of the 16 templates</div>
+        <div>• Style isn't repeated here; it's the inline row in Tools</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<script>
+const P = {
+  search:'<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  globe:'<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
+  file:'<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M16 13H8"/><path d="M16 17H8"/>',
+  user:'<circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/>',
+  sliders:'<path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4"/>',
+  dial:'<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>',
+  wrench:'<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>',
+  sparkles:'<path d="M9.94 15.5A2 2 0 0 0 8.5 14.06l-6.14-1.58a.5.5 0 0 1 0-.96L8.5 9.94A2 2 0 0 0 9.94 8.5l1.58-6.14a.5.5 0 0 1 .96 0L14.06 8.5A2 2 0 0 0 15.5 9.94l6.14 1.58a.5.5 0 0 1 0 .96L15.5 14.06a2 2 0 0 0-1.44 1.44l-1.58 6.14a.5.5 0 0 1-.96 0z"/>',
+  layout:'<rect width="18" height="7" x="3" y="3" rx="1"/><rect width="9" height="7" x="3" y="14" rx="1"/><rect width="5" height="7" x="16" y="14" rx="1"/>',
+  clip:'<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
+  down:'<path d="m6 9 6 6 6-6"/>', up:'<path d="m18 15-6-6-6 6"/>', chev:'<path d="m9 18 6-6-6-6"/>',
+  x:'<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  mic:'<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3"/>',
+  send:'<path d="m9 10-5 5 5 5"/><path d="M20 4v7a4 4 0 0 1-4 4H4"/>',
+  cpu:'<rect width="16" height="16" x="4" y="4" rx="2"/><rect width="6" height="6" x="9" y="9" rx="1"/><path d="M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2"/>',
+  history:'<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>',
+  book:'<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>',
+  columns:'<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/>',
+  check:'<path d="M20 6 9 17l-5-5"/>',
+  alert:'<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+  info:'<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
+  gear:'<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>'
+};
+for (const el of document.querySelectorAll('i[data-i]')) {
+  el.outerHTML = `<svg class="i" viewBox="0 0 24 24">${P[el.dataset.i] || ''}</svg>`;
+}
+</script>
+</body>
+</html>
