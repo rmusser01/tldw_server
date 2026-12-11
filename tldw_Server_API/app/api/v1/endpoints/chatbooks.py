@@ -49,6 +49,7 @@ from tldw_Server_API.app.core.Chatbooks.openwebui_hydration_jobs import (
     OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE,
     get_openwebui_hydration_job,
 )
+from tldw_Server_API.app.core.Chatbooks.openwebui_media_inventory import OPENWEBUI_MEDIA_INVENTORY_KEY
 from tldw_Server_API.app.core.DB_Management.chacha.native_import_residuals import discard_unaccepted_import_upload
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, ensure_traceparent, get_ps_logger
@@ -211,6 +212,7 @@ def _import_job_response(job: ImportJob) -> ImportJobResponse:
             "hydration_parameters",
             "import_parameters",
             MANAGED_UPLOAD_KEY,
+            OPENWEBUI_MEDIA_INVENTORY_KEY,
             RETIRED_UPLOAD_ROOT_KEY,
         }
     })

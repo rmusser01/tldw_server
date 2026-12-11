@@ -154,6 +154,7 @@ from .openwebui_hydration import (
     resolve_openwebui_file_path,
     validate_openwebui_data_root,
 )
+from .openwebui_media_inventory import OpenWebUIHydrationMediaInventory
 from .quota_manager import QuotaManager, count_import_quota_rows
 
 _CHATBOOK_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
@@ -4291,6 +4292,7 @@ class ChatbookService:
         process_supported_files: bool = False,
         job_id: str | None = None,
         admission: NativeAdmission = ...,
+        media_inventory: OpenWebUIHydrationMediaInventory | None = None,
     ) -> dict[str, Any]:
         """Hydrate OpenWebUI attachments into tldw message images and Media DB records."""
         if admission is Ellipsis:
@@ -4408,6 +4410,7 @@ class ChatbookService:
                         admission=admission,
                         process_supported_files=bool(process_supported_files),
                         run_dedupe_cache=run_dedupe_cache,
+                        media_inventory=media_inventory,
                     )
                 items.append(self._openwebui_hydration_item_to_dict(item))
 
@@ -4428,6 +4431,8 @@ class ChatbookService:
         returned_items, omitted_items = self._cap_openwebui_hydration_items(items)
         summary["returned_items"] = len(returned_items)
         summary["omitted_items"] = omitted_items
+        if media_inventory is not None:
+            media_inventory.finished = True
         return {
             "scope": resolved_scope,
             "process_supported_files": bool(process_supported_files),

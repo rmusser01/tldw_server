@@ -66,6 +66,10 @@ from tldw_Server_API.app.core.Chatbooks.managed_import_uploads import (
 from tldw_Server_API.app.core.Chatbooks.openwebui_hydration_jobs import (
     OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE,
 )
+from tldw_Server_API.app.core.Chatbooks.openwebui_media_inventory import (
+    OPENWEBUI_MEDIA_INVENTORY_KEY,
+    OpenWebUIHydrationMediaInventory,
+)
 from tldw_Server_API.app.core.DB_Management.chacha.chat_copy_authority import ChatCopyAuthority
 from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import NativeAdmission
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation, owns_chacha_checkouts
@@ -226,6 +230,7 @@ async def _handle_openwebui_attachment_hydration(
     job: dict[str, Any],
     *,
     admission: NativeAdmission,
+    media_inventory: OpenWebUIHydrationMediaInventory,
 ) -> dict[str, Any]:
     """Run one OpenWebUI attachment hydration job."""
     openwebui_data_root = str(parameters.get("openwebui_data_root") or "").strip()
@@ -244,6 +249,7 @@ async def _handle_openwebui_attachment_hydration(
         process_supported_files=bool(parameters.get("process_supported_files", False)),
         job_id=_hydration_job_id(job),
         admission=admission,
+        media_inventory=media_inventory,
     )
     return _openwebui_hydration_job_summary(result)
 
@@ -612,9 +618,15 @@ async def _handle_accepted_job(
             raise WorkerLeaseLost("Another worker or cancellation settled this import claim")
 
         if kind == OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE:
+            media_inventory = OpenWebUIHydrationMediaInventory()
             result = await _handle_openwebui_attachment_hydration(
                 service, parameters, job, admission=authority.admission,
+                media_inventory=media_inventory,
             )
+            if media_inventory.finished:
+                accepted.metadata[OPENWEBUI_MEDIA_INVENTORY_KEY] = media_inventory.to_metadata(
+                    job_id=accepted.job_id, admission=authority.admission, lease_id=lease_id,
+                )
             ok, message = True, None
         else:
             source_format, ok, message, result = await _handle_import(

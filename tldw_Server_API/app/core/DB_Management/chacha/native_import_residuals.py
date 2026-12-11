@@ -17,6 +17,7 @@ from tldw_Server_API.app.core.Chatbooks.managed_import_uploads import (
     ManagedImportUpload,
     managed_import_directory,
 )
+from tldw_Server_API.app.core.Chatbooks.openwebui_media_inventory import proves_local_hydration
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 
 from .native_ownership_types import NativeAdmission, decode_native_admission, encode_native_admission
@@ -218,7 +219,9 @@ def cleanup_stale_import_uploads(db: CharactersRAGDB, *, cutoff: str, limit: int
     return removed
 
 
-def _require_local_copy_scope(row: Any, metadata: dict[str, Any], *, managed: bool) -> None:
+def _require_local_copy_scope(
+    row: Any, metadata: dict[str, Any], admission: NativeAdmission, *, managed: bool,
+) -> None:
     """Qualify active local work without counting unproved external copies as erased."""
     status = row["status"]
     kind = metadata.get("acceptance_kind")
@@ -241,7 +244,12 @@ def _require_local_copy_scope(row: Any, metadata: dict[str, Any], *, managed: bo
         if not unstarted and parameters["source_format"] == "chatbook" and parameters.get("import_media") is not False:
             raise ValueError(_EXTERNAL_UNQUALIFIED)
     elif kind == "openwebui_attachment_hydration":
-        if not unstarted:
+        local_completion = (
+            status == "completed" and row["started_at"] is not None
+            and metadata.get("acceptance_kind") == kind
+            and proves_local_hydration(metadata, job_id=row["job_id"], admission=admission)
+        )
+        if not unstarted and not local_completion:
             raise ValueError(_EXTERNAL_UNQUALIFIED)
     elif kind is not None or status not in _TERMINAL_STATES:
         raise ValueError(_UNQUALIFIED)
@@ -304,7 +312,7 @@ def _redact_import_rows(
         except (ValueError, TypeError, KeyError, RecursionError):
             raise ValueError(_UNQUALIFIED) from None
         if not staging:
-            _require_local_copy_scope(row, metadata, managed=managed)
+            _require_local_copy_scope(row, metadata, original, managed=managed)
         status = "cancelled" if staging or row["status"] in _ACTIVE_STATES else row["status"]
         staged = None
         if managed:

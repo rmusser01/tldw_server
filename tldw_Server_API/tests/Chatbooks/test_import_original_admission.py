@@ -7,6 +7,7 @@ import json
 import threading
 from functools import partial
 from pathlib import Path
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -25,17 +26,27 @@ from tldw_Server_API.app.core.Chatbooks.openwebui_hydration_jobs import (
     OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE,
 )
 from tldw_Server_API.app.core.Chatbooks.services import jobs_worker
+from tldw_Server_API.app.core.DB_Management.chacha.native_import_residuals import (
+    redact_import_chat_payloads,
+    verify_import_chat_payloads_erased,
+)
 from tldw_Server_API.app.core.DB_Management.chacha.runtime import ChaChaRuntimeManager
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 from tldw_Server_API.app.core.DB_Management.content_backend import clear_cached_backend
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.media_db.api import check_media_exists, get_document_version
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerLeaseLost, WorkerSDK
 from tldw_Server_API.app.services import core_jobs_worker
 from tldw_Server_API.tests.Chatbooks.test_openwebui_hydration_service import (
+    PDF_BYTES,
     PNG_BYTES,
     _patch_allowed_roots,
     _write_openwebui_hydration_db,
+)
+from tldw_Server_API.tests.DB_Management.test_native_erasure_epochs import (
+    persisted_receipt,
 )
 from tldw_Server_API.tests.DB_Management.test_native_erasure_epochs import (
     sqlite_receipt_setup as sqlite_receipt_setup,
@@ -335,6 +346,7 @@ def test_import_job_response_hides_original_authority_and_erasure_marker():
             "import_parameters": {"file_token": "temp/archive.chatbook"},
             "chat_erasure_terminal": {"owner_namespace_id": "secret"},
             "claim_lease_id": "private-lease",
+            "openwebui_media_inventory_v1": {"media_uuid": "private-media"},
         },
     )
     assert chatbooks._import_job_response(job).metadata == {"source_filename": "archive.chatbook"}
@@ -502,3 +514,132 @@ async def test_hydration_claim_is_durable_and_held_work_cannot_cross_epoch(
         assert completed["result"]["hydrated_images"] == 1
         assert len(db.get_message_images(message)) == 1
         assert image.read_bytes() == PNG_BYTES
+
+
+async def _exercise_hydration_media_inventory(
+    setup, receipt_setup, manager, scenario, consumer, tmp_path, monkeypatch,
+):
+    db, owner = setup["db"], setup["user_id"]
+    service = ChatbookService(db.client_id, db, user_id_int=owner)
+    character = db.add_character_card({"name": "Media inventory"})
+    conversation = db.add_conversation({"character_id": character, "title": "Imported attachments"})
+    message = db.add_message({"conversation_id": conversation, "sender": "user", "content": "See attached."})
+    image_only = scenario in {"image", "wrong_claim"}
+    data_root = tmp_path / "allowed" / "openwebui"
+    filename, contents = ("image.png", PNG_BYTES) if image_only else ("notes.pdf", PDF_BYTES)
+    source = data_root / "uploads" / filename
+    source.parent.mkdir(parents=True)
+    source.write_bytes(contents)
+    _patch_allowed_roots(monkeypatch, data_root.parent)
+    _write_openwebui_hydration_db(data_root, files=[{
+        "id": "file-one", "filename": filename, "path": f"uploads/{filename}", "user_id": "ow-user",
+        "hash": None,
+    }])
+    db.add_message_metadata(
+        message,
+        extra={"openwebui_import": {"source_message_id": "source-msg-a", "attachment_refs": [{"id": "file-one"}]}},
+    )
+    storage = tmp_path / "owned"
+    monkeypatch.setenv("OPENWEBUI_HYDRATION_MEDIA_STORAGE_PATH", str(storage))
+    media_db = service._get_media_db() if not image_only else None
+    url = f"openwebui://user/{owner}/file/file-one"
+    if scenario == "reuse":
+        media_id, _, _ = media_db.add_media_with_keywords(
+            url=url, title="Independent item", content="Separate library content",
+            media_type="pdf", owner_user_id=owner, visibility="personal",
+        )
+    elif scenario == "partial":
+        def unavailable(*args, **kwargs):
+            raise DatabaseError("Original registration failed")
+
+        monkeypatch.setattr(type(media_db), "insert_media_file", unavailable)
+    elif scenario == "unconfirmed":
+        # PostgreSQL can roll back a failed sync write while insert returns its allocated UUID.
+        monkeypatch.setattr(type(media_db), "insert_media_file", lambda *args, **kwargs: str(uuid4()))
+
+    app = _app(service, owner, manager)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/chatbooks/openwebui/hydration/jobs",
+            json={
+                "openwebui_data_root": str(data_root),
+                "scope": {"conversation_ids": [conversation], "source_user_id": "ow-user"},
+            },
+        )
+        assert response.status_code == 200, response.text
+        job_id = int(response.json()["job_id"])
+        await _run_delivery(manager, consumer, monkeypatch)
+        public = await client.get(f"/api/v1/chatbooks/openwebui/hydration/jobs/{job_id}")
+        assert public.status_code == 200, public.text
+
+    job = manager.get_job(job_id)
+    assert job["status"] == "completed", job
+    accepted = service._get_import_job(job["payload"]["chatbooks_job_id"])
+    assert accepted.status is ImportStatus.COMPLETED
+    inventory = accepted.metadata["openwebui_media_inventory_v1"]
+    assert inventory["job_id"] == accepted.job_id
+    assert inventory["claim_lease_id"] == accepted.metadata["claim_lease_id"]
+    assert inventory["admission"] == accepted.metadata["chat_write_admission"]
+    assert "openwebui_media_inventory_v1" not in public.text
+    assert str(storage) not in json.dumps(inventory)
+    assert filename not in json.dumps(inventory)
+    assert inventory["unqualified"] is (scenario in {"partial", "reuse", "unconfirmed"})
+
+    if image_only or scenario == "reuse":
+        assert inventory["created"] == []
+    else:
+        target_id = check_media_exists(media_db, url=url)
+        media = media_db.get_media_by_id(target_id)
+        initial = get_document_version(media_db, target_id, version_number=1, include_content=False)
+        original = media_db.get_media_file(target_id)
+        assert inventory["created"] == [{
+            "media_uuid": media["uuid"],
+            "initial_version_uuid": initial["uuid"],
+            "original_file_uuid": original["uuid"] if original is not None else None,
+        }]
+        if scenario == "fresh":
+            assert (storage / original["storage_path"]).read_bytes() == contents
+        else:
+            assert original is None
+
+    if scenario == "reuse":
+        assert media_db.get_media_by_id(media_id)["content"] == "Separate library content"
+    if scenario == "wrong_claim":
+        inventory["claim_lease_id"] = "another-claim"
+        with db.transaction() as conn:
+            conn.execute(
+                "UPDATE import_jobs SET metadata=? WHERE job_id=? AND user_id=?",
+                (json.dumps(accepted.metadata), accepted.job_id, db.client_id),
+            )
+
+    receipt = await persisted_receipt({**receipt_setup, "user_id": owner}, db, f"hydration-inventory-{scenario}")
+    closed = _close_admission(db)
+    with db.transaction() as conn:
+        if scenario == "image":
+            assert redact_import_chat_payloads(db, receipt.subject, closed_epoch=closed, limit=4, conn=conn) == 1
+            verify_import_chat_payloads_erased(db, receipt.subject, conn=conn)
+        else:
+            with pytest.raises(ValueError, match="native_erasure_import_external_copy_unqualified"):
+                redact_import_chat_payloads(db, receipt.subject, closed_epoch=closed, limit=4, conn=conn)
+    assert source.read_bytes() == contents
+
+
+@pytest.mark.parametrize(("scenario", "consumer"), [
+    ("image", "sdk"), ("wrong_claim", "sdk"), ("fresh", "core"), ("reuse", "sdk"), ("partial", "sdk"),
+    ("unconfirmed", "core"),
+])
+async def test_hydration_media_inventory(
+    sqlite_receipt_setup, jobs_manager, scenario, consumer, tmp_path, monkeypatch,
+):
+    await _exercise_hydration_media_inventory(
+        sqlite_receipt_setup, sqlite_receipt_setup, jobs_manager, scenario, consumer, tmp_path, monkeypatch,
+    )
+
+
+@pytest.mark.parametrize("scenario", ["fresh", "image"])
+async def test_postgres_hydration_media_inventory(
+    postgres_import_setup, sqlite_receipt_setup, jobs_manager, scenario, tmp_path, monkeypatch,
+):
+    await _exercise_hydration_media_inventory(
+        postgres_import_setup, sqlite_receipt_setup, jobs_manager, scenario, "sdk", tmp_path, monkeypatch,
+    )

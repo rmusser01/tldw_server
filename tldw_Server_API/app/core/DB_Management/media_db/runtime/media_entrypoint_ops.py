@@ -66,6 +66,7 @@ def run_add_media_with_keywords(
     visibility: str | None = None,
     owner_user_id: int | None = None,
     touch_existing: bool = True,
+    initial_version_uuid: str | None = None,
 ) -> tuple[int | None, str | None, str]:
     """Forward media ingest through the repository compatibility seam."""
     return MediaRepository.from_legacy_db(self).add_media_with_keywords(
@@ -87,6 +88,7 @@ def run_add_media_with_keywords(
         visibility=visibility,
         owner_user_id=owner_user_id,
         touch_existing=touch_existing,
+        **({"initial_version_uuid": initial_version_uuid} if initial_version_uuid is not None else {}),
     )
 
 
