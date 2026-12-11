@@ -12,6 +12,8 @@ pytest_plugins = [
     # Opt-in `reset_embeddings_singletons` fixture (not autouse).
     "tldw_Server_API.tests._plugins.singleton_reset_fixtures",
     "tldw_Server_API.tests._plugins.app_services_fixtures",
+    # Clears the config caches after each item's teardown (TASK-15687).
+    "tldw_Server_API.tests._plugins.settings_cache_teardown",
 ]
 
 from collections.abc import Callable
