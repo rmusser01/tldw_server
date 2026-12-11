@@ -992,5 +992,5 @@ existing drift.
 | 7 | Landed (#3559, 2026-11-22) |
 | 8 | Landed (#3611, 2026-11-30); the rest moved to Waves 9–12 |
 | 9 | Landed (#3953, 2026-12-04) |
-| 10 | In progress: backend lanes first [30]; scope in `2026-11-12-ux-burndown/wave10-notes-scope.md` |
+| 10 | Backend: PR #4529. Frontend (10C–10E) waits for the #3132 drafts [30]. Scope in `2026-11-12-ux-burndown/wave10-notes-scope.md` |
 | 11–12 | Planned (see "Waves 9–12") |
