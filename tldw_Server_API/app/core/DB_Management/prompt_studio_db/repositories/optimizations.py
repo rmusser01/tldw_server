@@ -29,7 +29,6 @@ _PUBLIC_COLUMNS = (
     "bootstrap_samples, status, error_message, total_tokens, total_cost, client_id, started_at, completed_at, "
     "created_at, deleted"
 )
-_ITERATION_OBJECT_FIELDS = frozenset({"prompt_variant", "metrics"})
 _JSON_FIELDS = frozenset({"optimization_config", "initial_metrics", "final_metrics", "test_case_ids"})
 # Column names are interpolated into UPDATE, so only these may be set.
 _UPDATABLE_FIELDS = _JSON_FIELDS | {
@@ -37,6 +36,7 @@ _UPDATABLE_FIELDS = _JSON_FIELDS | {
     "iterations_completed", "max_iterations", "bootstrap_samples", "status", "error_message",
     "total_tokens", "total_cost", "client_id", "uuid",
 }
+_ITERATION_OBJECT_FIELDS = frozenset({"prompt_variant", "metrics"})
 
 
 def _paged(page: int, per_page: int) -> None:
