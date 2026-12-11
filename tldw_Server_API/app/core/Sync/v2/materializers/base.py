@@ -21,6 +21,8 @@ class MaterializationResult:
     error_code: str | None = None
     message: str | None = None
     metadata: dict[str, object] = field(default_factory=dict)
+    # A resolver can release its first reservation on a proved pre-write refusal or product rollback.
+    product_unchanged: bool = False
 
 
 class SyncMaterializer(Protocol):
