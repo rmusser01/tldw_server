@@ -53,6 +53,10 @@ class InvalidTransitionError(ValueError):
     """Raised when a task state transition is not allowed."""
 
 
+class OrchestrationConflictError(InvalidTransitionError):
+    """Raised when another operation already owns or changed this task state."""
+
+
 class CanonicalWorkspaceBridgeConflictError(ValueError):
     """Raised when a canonical workspace bridge would create an ambiguous link."""
 
@@ -1274,28 +1278,37 @@ class OrchestrationDB:
     def transition_task(self, task_id: int, new_status: TaskStatus) -> AgentTask:
         self._ensure_schema()
         conn = self._get_conn()
+        row = self._owned_task_row(conn, task_id)
+        with conn:
+            updated = self._update_task_status(conn, row, new_status)
+        return self._row_to_task(updated)
+
+    def _owned_task_row(self, conn: sqlite3.Connection, task_id: int) -> sqlite3.Row:
+        """Read an owned task using the caller's connection."""
         row = conn.execute(
             "SELECT * FROM tasks WHERE id = ? AND user_id = ?",
             (task_id, self._user_id),
         ).fetchone()
         if row is None:
             raise OrchestrationNotFoundError(f"Task {task_id} not found")
+        return row
 
+    def _update_task_status(
+        self, conn: sqlite3.Connection, row: sqlite3.Row, new_status: TaskStatus
+    ) -> sqlite3.Row:
+        """Apply the edge to the state that was validated and return this write's row."""
         current = TaskStatus(row["status"])
         if not is_valid_transition(current, new_status):
             raise InvalidTransitionError(f"Invalid transition from {current.value} to {new_status.value}")
 
-        now = _now_iso()
-        conn.execute(
-            "UPDATE tasks SET status = ?, updated_at = ? WHERE id = ? AND user_id = ?",
-            (new_status.value, now, task_id, self._user_id),
-        )
-        conn.commit()
         updated = conn.execute(
-            "SELECT * FROM tasks WHERE id = ? AND user_id = ?",
-            (task_id, self._user_id),
+            "UPDATE tasks SET status = ?, updated_at = ? "
+            "WHERE id = ? AND user_id = ? AND status = ? AND review_count = ? RETURNING *",
+            (new_status.value, _now_iso(), row["id"], self._user_id, current.value, row["review_count"]),
         ).fetchone()
-        return self._row_to_task(updated)
+        if updated is None:
+            raise OrchestrationConflictError(f"Task {row['id']} changed before its transition could be recorded")
+        return updated
 
     def check_dependency_ready(self, task_id: int) -> bool:
         self._ensure_schema()
@@ -1363,17 +1376,51 @@ class OrchestrationDB:
         """Return whether the current user's task already has an active run."""
         self._ensure_schema()
         conn = self._get_conn()
-        task_row = conn.execute(
-            "SELECT 1 FROM tasks WHERE id = ? AND user_id = ?",
-            (task_id, self._user_id),
-        ).fetchone()
-        if task_row is None:
-            raise OrchestrationNotFoundError(f"Task {task_id} not found")
-        active = conn.execute(
+        self._owned_task_row(conn, task_id)
+        return self._has_active_run(conn, task_id)
+
+    @staticmethod
+    def _has_active_run(conn: sqlite3.Connection, task_id: int) -> bool:
+        return conn.execute(
             "SELECT 1 FROM runs WHERE task_id = ? AND status = ?",
             (task_id, RunStatus.RUNNING.value),
-        ).fetchone()
-        return active is not None
+        ).fetchone() is not None
+
+    def begin_dispatch(self, task_id: int, *, agent_type: str | None = None) -> tuple[AgentTask, AgentRun]:
+        """Claim one dispatch and its task transition before opening the runner session."""
+        self._ensure_schema()
+        conn = self._get_conn()
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            task = self._owned_task_row(conn, task_id)
+            if self._has_active_run(conn, task_id):
+                raise OrchestrationConflictError("Task already has a running run")
+            if TaskStatus(task["status"]) == TaskStatus.IN_PROGRESS:
+                revision = conn.execute(
+                    "SELECT approved FROM reviews WHERE task_id = ? ORDER BY id DESC LIMIT 1",
+                    (task_id,),
+                ).fetchone()
+                completed = conn.execute(
+                    "SELECT 1 FROM runs WHERE task_id = ? AND status = ? LIMIT 1",
+                    (task_id, RunStatus.COMPLETED.value),
+                ).fetchone()
+                if revision is None or revision["approved"] or completed is None:
+                    raise OrchestrationConflictError("Task has no reviewed revision ready for dispatch")
+            else:
+                task = self._update_task_status(conn, task, TaskStatus.IN_PROGRESS)
+            run = self._insert_run(conn, task_id, agent_type or task["agent_type"], None)
+            return self._row_to_task(task), run
+
+    def begin_review(self, task_id: int, *, review_count: int, agent_type: str) -> AgentRun:
+        """Claim the current review before opening its automated reviewer session."""
+        self._ensure_schema()
+        conn = self._get_conn()
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = self._owned_task_row(conn, task_id)
+            if row["status"] != TaskStatus.REVIEW.value or row["review_count"] != review_count:
+                raise OrchestrationConflictError(f"Task {task_id} no longer has that review pending")
+            return self._insert_run(conn, task_id, agent_type, None)
 
     def create_run(
         self,
@@ -1383,37 +1430,33 @@ class OrchestrationDB:
     ) -> AgentRun:
         self._ensure_schema()
         conn = self._get_conn()
-        task_row = conn.execute(
-            "SELECT * FROM tasks WHERE id = ? AND user_id = ?",
-            (task_id, self._user_id),
-        ).fetchone()
-        if task_row is None:
-            raise OrchestrationNotFoundError(f"Task {task_id} not found")
-        active = conn.execute(
-            "SELECT 1 FROM runs WHERE task_id = ? AND status = ?",
-            (task_id, RunStatus.RUNNING.value),
-        ).fetchone()
-        if active is not None:
+        task_row = self._owned_task_row(conn, task_id)
+        if self._has_active_run(conn, task_id):
             raise InvalidTransitionError(f"Task {task_id} already has a running run")
 
+        with conn:
+            return self._insert_run(conn, task_id, agent_type or task_row["agent_type"], session_id)
+
+    @staticmethod
+    def _insert_run(
+        conn: sqlite3.Connection, task_id: int, agent_type: str | None, session_id: str | None
+    ) -> AgentRun:
         now = _now_iso()
-        resolved_agent_type = agent_type or task_row["agent_type"]
         try:
-            with conn:
-                cur = conn.execute(
-                    "INSERT INTO runs (task_id, session_id, status, agent_type, started_at) " "VALUES (?, ?, ?, ?, ?)",
-                    (task_id, session_id, RunStatus.RUNNING.value, resolved_agent_type, now),
-                )
+            cur = conn.execute(
+                "INSERT INTO runs (task_id, session_id, status, agent_type, started_at) VALUES (?, ?, ?, ?, ?)",
+                (task_id, session_id, RunStatus.RUNNING.value, agent_type, now),
+            )
         except sqlite3.IntegrityError as exc:
             if "unique" in str(exc).lower():
-                raise InvalidTransitionError(f"Task {task_id} already has a running run") from exc
+                raise OrchestrationConflictError(f"Task {task_id} already has a running run") from exc
             raise
         return AgentRun(
             id=cur.lastrowid,
             task_id=task_id,
             session_id=session_id,
             status=RunStatus.RUNNING,
-            agent_type=resolved_agent_type,
+            agent_type=agent_type,
             started_at=now,
         )
 
@@ -1447,69 +1490,79 @@ class OrchestrationDB:
     ) -> AgentRun:
         self._ensure_schema()
         conn = self._get_conn()
-        row = self._get_owned_run_row(conn, run_id)
-        if row is None:
-            raise OrchestrationNotFoundError(f"Run {run_id} not found")
-        self._validate_run_transition(RunStatus(row["status"]), RunStatus.COMPLETED)
-        now = _now_iso()
         with conn:
-            cur = conn.execute(
-                "UPDATE runs "
-                "SET status = ?, completed_at = ?, result_summary = ?, token_usage = ? "
-                "WHERE id = ? AND status = ? "
-                "AND EXISTS ("
-                "    SELECT 1 FROM tasks t "
-                "    WHERE t.id = runs.task_id AND t.user_id = ?"
-                ")",
-                (
-                    RunStatus.COMPLETED.value,
-                    now,
-                    result_summary,
-                    json.dumps(token_usage or {}),
-                    run_id,
-                    row["status"],
-                    self._user_id,
-                ),
+            updated = self._settle_run(
+                conn, run_id, RunStatus.COMPLETED, result_summary=result_summary, token_usage=token_usage
             )
-            if cur.rowcount == 0:
-                raise InvalidTransitionError(f"Run {run_id} changed status before completion could be recorded")
-        updated = self._get_owned_run_row(conn, run_id)
-        if updated is None:
-            raise OrchestrationNotFoundError(f"Run {run_id} not found")
         return self._row_to_run(updated)
 
     def fail_run(self, run_id: int, error: str = "") -> AgentRun:
         self._ensure_schema()
         conn = self._get_conn()
+        with conn:
+            updated = self._settle_run(conn, run_id, RunStatus.FAILED, error=error)
+        return self._row_to_run(updated)
+
+    def finish_dispatch(
+        self, run_id: int, *,
+        result_summary: str = "", token_usage: dict[str, Any] | None = None, error: str | None = None,
+        discard_unbound: bool = False,
+    ) -> AgentTask:
+        """Settle a producer run and make review or triage visible in the same commit."""
+        self._ensure_schema()
+        conn = self._get_conn()
+        with conn:
+            if error is None:
+                run = self._settle_run(
+                    conn, run_id, RunStatus.COMPLETED, result_summary=result_summary, token_usage=token_usage
+                )
+                next_status = TaskStatus.REVIEW
+            else:
+                run = None
+                if discard_unbound:
+                    # An unsuccessful session opening only held a provisional claim.
+                    run = conn.execute(
+                        "DELETE FROM runs WHERE id = ? AND status = ? AND session_id IS NULL "
+                        "AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = runs.task_id AND t.user_id = ?) "
+                        "RETURNING task_id",
+                        (run_id, RunStatus.RUNNING.value, self._user_id),
+                    ).fetchone()
+                if run is None:
+                    run = self._settle_run(conn, run_id, RunStatus.FAILED, error=error)
+                next_status = TaskStatus.TRIAGE
+            task = self._owned_task_row(conn, run["task_id"])
+            updated = self._update_task_status(conn, task, next_status)
+        return self._row_to_task(updated)
+
+    def _settle_run(
+        self, conn: sqlite3.Connection, run_id: int, target: RunStatus, *,
+        result_summary: str = "", token_usage: dict[str, Any] | None = None, error: str = "",
+    ) -> sqlite3.Row:
+        """Write the terminal state under the caller's transaction."""
         row = self._get_owned_run_row(conn, run_id)
         if row is None:
             raise OrchestrationNotFoundError(f"Run {run_id} not found")
-        self._validate_run_transition(RunStatus(row["status"]), RunStatus.FAILED)
-        now = _now_iso()
-        with conn:
-            cur = conn.execute(
+        self._validate_run_transition(RunStatus(row["status"]), target)
+        identity = (run_id, row["status"], self._user_id)
+        if target == RunStatus.COMPLETED:
+            updated = conn.execute(
                 "UPDATE runs "
-                "SET status = ?, completed_at = ?, error = ? "
+                "SET status = ?, completed_at = ?, result_summary = ?, token_usage = ? "
                 "WHERE id = ? AND status = ? "
-                "AND EXISTS ("
-                "    SELECT 1 FROM tasks t "
-                "    WHERE t.id = runs.task_id AND t.user_id = ?"
-                ")",
-                (
-                    RunStatus.FAILED.value,
-                    now,
-                    error,
-                    run_id,
-                    row["status"],
-                    self._user_id,
-                ),
-            )
-            if cur.rowcount == 0:
-                raise InvalidTransitionError(f"Run {run_id} changed status before failure could be recorded")
-        updated = self._get_owned_run_row(conn, run_id)
+                "AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = runs.task_id AND t.user_id = ?) RETURNING *",
+                (target.value, _now_iso(), result_summary, json.dumps(token_usage or {}), *identity),
+            ).fetchone()
+        else:
+            updated = conn.execute(
+                "UPDATE runs SET status = ?, completed_at = ?, error = ? "
+                "WHERE id = ? AND status = ? "
+                "AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = runs.task_id AND t.user_id = ?) RETURNING *",
+                (target.value, _now_iso(), error, *identity),
+            ).fetchone()
         if updated is None:
-            raise OrchestrationNotFoundError(f"Run {run_id} not found")
-        return self._row_to_run(updated)
+            operation = "completion" if target == RunStatus.COMPLETED else "failure"
+            raise OrchestrationConflictError(f"Run {run_id} changed status before {operation} could be recorded")
+        return updated
 
     def list_runs(self, task_id: int) -> list[AgentRun]:
         self._ensure_schema()
@@ -1533,15 +1586,16 @@ class OrchestrationDB:
         approved: bool,
         feedback: str = "",
         reviewer: str | None = None,
+        *,
+        expected_review_count: int | None = None,
     ) -> AgentTask:
         self._ensure_schema()
         conn = self._get_conn()
-        row = conn.execute(
-            "SELECT * FROM tasks WHERE id = ? AND user_id = ?",
-            (task_id, self._user_id),
-        ).fetchone()
-        if row is None:
-            raise OrchestrationNotFoundError(f"Task {task_id} not found")
+        row = self._owned_task_row(conn, task_id)
+        if expected_review_count is not None and (
+            row["review_count"] != expected_review_count or row["status"] != TaskStatus.REVIEW.value
+        ):
+            raise OrchestrationConflictError(f"Task {task_id} no longer has that review pending")
         if TaskStatus(row["status"]) != TaskStatus.REVIEW:
             raise InvalidTransitionError(f"Task {task_id} is not in review status")
 
@@ -1556,19 +1610,22 @@ class OrchestrationDB:
         else:
             new_status = TaskStatus.IN_PROGRESS
 
-        conn.execute(
-            "UPDATE tasks SET status = ?, review_count = ?, updated_at = ? " "WHERE id = ? AND user_id = ?",
-            (new_status.value, new_review_count, now, task_id, self._user_id),
-        )
-        conn.execute(
-            "INSERT INTO reviews (task_id, approved, feedback, reviewer, created_at) " "VALUES (?, ?, ?, ?, ?)",
-            (task_id, int(approved), feedback, reviewer, now),
-        )
-        conn.commit()
-        updated = conn.execute(
-            "SELECT * FROM tasks WHERE id = ? AND user_id = ?",
-            (task_id, self._user_id),
-        ).fetchone()
+        with conn:
+            updated = conn.execute(
+                "UPDATE tasks SET status = ?, review_count = ?, updated_at = ? "
+                "WHERE id = ? AND user_id = ? AND status = ? AND review_count = ? "
+                "AND NOT EXISTS (SELECT 1 FROM runs WHERE task_id = tasks.id AND status = ?) RETURNING *",
+                (
+                    new_status.value, new_review_count, now, task_id, self._user_id,
+                    TaskStatus.REVIEW.value, row["review_count"], RunStatus.RUNNING.value,
+                ),
+            ).fetchone()
+            if updated is None:
+                raise OrchestrationConflictError(f"Task {task_id} changed or its reviewer is still running")
+            conn.execute(
+                "INSERT INTO reviews (task_id, approved, feedback, reviewer, created_at) VALUES (?, ?, ?, ?, ?)",
+                (task_id, int(approved), feedback, reviewer, now),
+            )
         return self._row_to_task(updated)
 
     def list_reviews(self, task_id: int) -> list[dict[str, Any]]:
@@ -1578,7 +1635,7 @@ class OrchestrationDB:
             "SELECT r.* FROM reviews r "
             "JOIN tasks t ON t.id = r.task_id "
             "WHERE r.task_id = ? AND t.user_id = ? "
-            "ORDER BY r.created_at",
+            "ORDER BY r.id",
             (task_id, self._user_id),
         ).fetchall()
         return [

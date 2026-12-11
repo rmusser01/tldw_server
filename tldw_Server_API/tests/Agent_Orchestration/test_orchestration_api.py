@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from threading import Barrier
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from httpx import ASGITransport, AsyncClient
 
 from tldw_Server_API.app.core.Agent_Orchestration.models import TaskStatus
 from tldw_Server_API.app.core.Agent_Orchestration.orchestration_service import (
     OrchestrationService,
 )
+from tldw_Server_API.app.core.DB_Management import Orchestration_DB
 from tldw_Server_API.app.core.DB_Management.Orchestration_DB import OrchestrationDB
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -1033,6 +1037,205 @@ async def _build_dispatch_task(tmp_path):
     project = db.create_project(name="P1")
     task = db.create_task(project.id, title="T1", description="Dispatch me", agent_type="codex")
     return db, task
+
+
+@pytest.fixture
+async def mounted_orchestration(monkeypatch, tmp_path):
+    from tldw_Server_API.app.api.v1.endpoints import agent_orchestration as orch_mod
+
+    db = OrchestrationDB(user_id=1, db_dir=tmp_path)
+    app = FastAPI()
+    app.include_router(orch_mod.router)
+    app.dependency_overrides[orch_mod.get_request_user] = _TestUser
+    app.dependency_overrides[orch_mod.get_chacha_db_for_user] = lambda: None
+    monkeypatch.setattr(orch_mod._db_factory, "get_orchestration_db", lambda _owner: db)
+
+    async def session_store():
+        return _NoopSessionStore()
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store", session_store
+    )
+    _clear_acp_audit_events()
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+            yield db, http
+    finally:
+        db.close()
+        _clear_acp_audit_events()
+
+
+def _finished_producer_for_manual_review(db, task_id):
+    """Store a completed production run in the review gate."""
+    task = db.get_task(task_id)
+    if task.status != TaskStatus.IN_PROGRESS:
+        db.transition_task(task_id, TaskStatus.IN_PROGRESS)
+    run = db.create_run(task_id, session_id="existing-producer")
+    db.complete_run(run.id, result_summary="Ready for manual review")
+    db.transition_task(task_id, TaskStatus.REVIEW)
+
+
+async def test_mounted_concurrent_review_returns_one_conflict_and_one_audit_row(
+    mounted_orchestration, monkeypatch,
+):
+    db, http = mounted_orchestration
+    project = db.create_project("Project")
+    task = db.create_task(project.id, "Task")
+    _finished_producer_for_manual_review(db, task.id)
+    ready = Barrier(2, timeout=5)
+    now_iso = Orchestration_DB._now_iso
+
+    def before_write():
+        ready.wait()
+        return now_iso()
+
+    url = f"/agent-orchestration/tasks/{task.id}/review"
+    with monkeypatch.context() as staged:
+        staged.setattr(Orchestration_DB, "_now_iso", before_write)
+        responses = await asyncio.gather(
+            http.post(url, json={"approved": True, "feedback": "Ready"}),
+            http.post(url, json={"approved": False, "feedback": "Revise"}),
+        )
+    assert sorted(response.status_code for response in responses) == [200, 409]  # nosec B101
+    winner = next(response.json() for response in responses if response.status_code == 200)
+    assert winner["review_count"] == 1  # nosec B101
+    history = db.list_reviews(task.id)
+    assert len(history) == 1 and history[0] == winner["reviews"][0]  # nosec B101
+    decisions = [
+        event for event in _acp_audit_events_for_task(task.id)
+        if event["action"] == "orchestration_review_decision"
+    ]
+    assert len(decisions) == 1 and decisions[0]["metadata"]["approved"] == history[0]["approved"]  # nosec B101
+
+    other = db.create_task(project.id, "Independent task")
+    _finished_producer_for_manual_review(db, other.id)
+    assert db.submit_review(other.id, True).status == TaskStatus.COMPLETE  # nosec B101
+
+
+async def test_mounted_dispatch_fences_competitor_while_opening_session(mounted_orchestration, monkeypatch):
+    db, http = mounted_orchestration
+    project = db.create_project("Project")
+    task = db.create_task(project.id, "Task", agent_type="codex")
+    entered, resume = asyncio.Event(), asyncio.Event()
+
+    class StagedClient(_WorkspaceSessionCaptureClient):
+        async def create_session(self, *args, **kwargs):
+            result = await super().create_session(*args, **kwargs)
+            if len(self.create_session_calls) == 1:
+                entered.set()
+                await resume.wait()
+            return result
+
+    client = StagedClient()
+
+    async def get_client():
+        return client
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client.get_runner_client", get_client
+    )
+    url = f"/agent-orchestration/tasks/{task.id}/run"
+    first = asyncio.create_task(http.post(url, json={}))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        second = await asyncio.wait_for(http.post(url, json={}), 5)
+    finally:
+        resume.set()
+        accepted = await first
+
+    assert (accepted.status_code, second.status_code) == (200, 409)  # nosec B101
+    assert len(client.create_session_calls) == len(db.list_runs(task.id)) == 1  # nosec B101
+
+
+async def test_mounted_manual_vote_cannot_overtake_an_opening_review_session(mounted_orchestration, monkeypatch):
+    db, http = mounted_orchestration
+    project = db.create_project("Project")
+    task = db.create_task(project.id, "Task", agent_type="codex", reviewer_agent_type="reviewer")
+    entered, resume = asyncio.Event(), asyncio.Event()
+
+    class StagedReviewer(_ReviewerDecisionClient):
+        async def create_session(self, *args, **kwargs):
+            session_id = await super().create_session(*args, **kwargs)
+            if len(self.create_session_calls) == 2:
+                entered.set()
+                await resume.wait()
+            return session_id
+
+    client = StagedReviewer({"approved": True, "feedback": "Ready"})
+
+    async def get_client():
+        return client
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client.get_runner_client", get_client
+    )
+    url = f"/agent-orchestration/tasks/{task.id}"
+    dispatch = asyncio.create_task(http.post(url + "/run", json={}))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        manual = await http.post(url + "/review", json={"approved": False, "feedback": "Revise"})
+    finally:
+        resume.set()
+        automatic = await dispatch
+
+    assert (manual.status_code, automatic.status_code) == (409, 200)  # nosec B101
+    assert [r["feedback"] for r in db.list_reviews(task.id)] == ["Ready"]  # nosec B101
+
+
+async def test_cancelled_session_open_releases_the_claim(mounted_orchestration, monkeypatch):
+    db, http = mounted_orchestration
+    project = db.create_project("Project")
+    task = db.create_task(project.id, "Task", agent_type="codex")
+    entered = asyncio.Event()
+
+    class OpeningClient(_WorkspaceSessionCaptureClient):
+        async def create_session(self, *args, **kwargs):
+            entered.set()
+            await asyncio.Future()
+
+    async def get_client():
+        return OpeningClient()
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client.get_runner_client", get_client
+    )
+    url = f"/agent-orchestration/tasks/{task.id}/run"
+    request = asyncio.create_task(http.post(url, json={}))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        assert db.has_running_run(task.id)  # nosec B101
+    finally:
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+
+    assert db.get_task(task.id).status == TaskStatus.TRIAGE  # nosec B101
+    assert db.list_runs(task.id) == []  # nosec B101
+
+
+async def test_mounted_manual_rejection_requeues_the_completed_attempt(mounted_orchestration, monkeypatch):
+    db, http = mounted_orchestration
+    project = db.create_project("Project")
+    task = db.create_task(project.id, "Task", agent_type="codex", reviewer_agent_type="reviewer")
+    _finished_producer_for_manual_review(db, task.id)
+    url = f"/agent-orchestration/tasks/{task.id}"
+    rejected = await http.post(url + "/review", json={"approved": False, "feedback": "Try again"})
+    assert rejected.status_code == 200 and rejected.json()["status"] == TaskStatus.IN_PROGRESS  # nosec B101
+
+    async def get_client():
+        return _ReviewerDecisionClient({"approved": True, "feedback": "Ready now"})
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client.get_runner_client", get_client
+    )
+    accepted = await http.post(url + "/run", json={})
+
+    assert accepted.status_code == 200 and accepted.json()["status"] == TaskStatus.COMPLETE  # nosec B101
+    assert [row["feedback"] for row in db.list_reviews(task.id)] == ["Try again", "Ready now"]  # nosec B101
+    assert [run.status.value for run in db.list_runs(task.id)] == ["completed"] * 3  # nosec B101
+    assert sum(  # nosec B101
+        e["action"] == "orchestration_task_requeued" for e in _acp_audit_events_for_task(task.id)
+    ) == 1
 
 
 async def test_task_completion_signal_rejects_multiple_markers():

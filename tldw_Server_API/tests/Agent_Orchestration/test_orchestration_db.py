@@ -2,10 +2,14 @@
 
 import sqlite3
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from threading import Barrier, Event, current_thread
 
 import pytest
 
 from tldw_Server_API.app.core.Agent_Orchestration.models import RunStatus, TaskStatus
+from tldw_Server_API.app.core.DB_Management import Orchestration_DB
 from tldw_Server_API.app.core.DB_Management.Orchestration_DB import (
     InvalidTransitionError,
     OrchestrationDB,
@@ -19,6 +23,102 @@ def db():
         instance = OrchestrationDB(user_id=1, db_dir=tmp)
         yield instance
         instance.close()
+
+
+def test_stale_retriage_cannot_overwrite_dispatch(tmp_path, monkeypatch):
+    with closing(OrchestrationDB(1, tmp_path)) as owner:
+        project = owner.create_project("Project")
+        task = owner.create_task(project.id, "Task")
+        owner.transition_task(task.id, TaskStatus.IN_PROGRESS)
+        owner.transition_task(task.id, TaskStatus.TRIAGE)
+
+        ready = Barrier(2, timeout=5)
+        dispatched = Event()
+        now_iso = Orchestration_DB._now_iso
+
+        def before_write():
+            ready.wait()
+            if current_thread().name.startswith("retriage"):
+                assert dispatched.wait(5)  # nosec B101
+            return now_iso()
+
+        def transition(target):
+            with closing(OrchestrationDB(1, tmp_path)) as worker:
+                return worker.transition_task(task.id, target)
+
+        monkeypatch.setattr(Orchestration_DB, "_now_iso", before_write)
+        with (
+            ThreadPoolExecutor(max_workers=1, thread_name_prefix="dispatch") as dispatch_pool,
+            ThreadPoolExecutor(max_workers=1, thread_name_prefix="retriage") as triage_pool,
+        ):
+            dispatch = dispatch_pool.submit(transition, TaskStatus.IN_PROGRESS)
+            retriage = triage_pool.submit(transition, TaskStatus.TODO)
+            try:
+                assert dispatch.result(timeout=8).status == TaskStatus.IN_PROGRESS  # nosec B101
+            finally:
+                dispatched.set()
+            with pytest.raises(InvalidTransitionError):
+                retriage.result(timeout=8)
+
+        assert owner.get_task(task.id).status == TaskStatus.IN_PROGRESS  # nosec B101
+
+
+def test_review_rollback_keeps_task_eligible_for_another_vote(db):
+    project = db.create_project("Project")
+    task = db.create_task(project.id, "Task")
+    db.transition_task(task.id, TaskStatus.IN_PROGRESS)
+    db.transition_task(task.id, TaskStatus.REVIEW)
+    with closing(sqlite3.connect(db._db_path)) as conn:
+        conn.execute(
+            "CREATE TRIGGER reject_review BEFORE INSERT ON reviews "
+            "BEGIN SELECT RAISE(ABORT, 'injected review write failure'); END"
+        )
+        conn.commit()
+        with pytest.raises(sqlite3.IntegrityError, match="injected review write failure"):
+            db.submit_review(task.id, True)
+        with closing(OrchestrationDB(1, db._db_dir)) as observer:
+            saved = observer.get_task(task.id)
+            assert (saved.status, saved.review_count, observer.list_reviews(task.id)) == (  # nosec B101
+                TaskStatus.REVIEW, 0, [],
+            )
+        assert not db._get_conn().in_transaction  # nosec B101
+        conn.execute("DROP TRIGGER reject_review")
+        conn.commit()
+
+    assert db.submit_review(task.id, True).status == TaskStatus.COMPLETE  # nosec B101
+
+
+def test_failed_review_transition_keeps_the_producer_run_active(db):
+    project = db.create_project("Project")
+    task = db.create_task(project.id, "Task")
+    _, run = db.begin_dispatch(task.id)
+    db.update_run_session_id(run.id, "producer")
+    with closing(sqlite3.connect(db._db_path)) as conn:
+        conn.execute(
+            "CREATE TRIGGER reject_task_status BEFORE UPDATE OF status ON tasks "
+            "WHEN NEW.status = 'review' BEGIN SELECT RAISE(ABORT, 'injected task write failure'); END"
+        )
+        conn.commit()
+        with pytest.raises(sqlite3.IntegrityError, match="injected task write failure"):
+            db.finish_dispatch(run.id, result_summary="Ready")
+        with closing(OrchestrationDB(1, db._db_dir)) as observer:
+            assert observer.has_running_run(task.id)  # nosec B101
+            assert observer.get_task(task.id).status == TaskStatus.IN_PROGRESS  # nosec B101
+        conn.execute("DROP TRIGGER reject_task_status")
+        conn.commit()
+
+    assert db.finish_dispatch(run.id, result_summary="Ready").status == TaskStatus.REVIEW  # nosec B101
+    assert db.list_runs(task.id)[0].status == RunStatus.COMPLETED  # nosec B101
+
+
+def test_in_progress_task_without_rejected_review_cannot_be_redispatched(db):
+    project = db.create_project("Project")
+    task = db.create_task(project.id, "Task")
+    db.transition_task(task.id, TaskStatus.IN_PROGRESS)
+
+    with pytest.raises(InvalidTransitionError, match="no reviewed revision"):
+        db.begin_dispatch(task.id)
+    assert db.list_runs(task.id) == []  # nosec B101
 
 
 class TestProjectCRUD:
