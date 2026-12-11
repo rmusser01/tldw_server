@@ -4533,6 +4533,10 @@ def _ensure_study_pack_schema_sqlite(ctx, conn: sqlite3.Connection) -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_suggestion_snapshots_anchor ON suggestion_snapshots(anchor_type, anchor_id)"
         )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_suggestion_latest_active "
+            "ON suggestion_snapshots(anchor_type, anchor_id, status, id DESC) WHERE deleted = 0"
+        )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_suggestion_snapshots_status ON suggestion_snapshots(status)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_suggestion_snapshots_deleted ON suggestion_snapshots(deleted)")
         conn.execute(

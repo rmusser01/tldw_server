@@ -1514,6 +1514,28 @@ def ensure_jobs_tables(db_path: Path | None = None) -> Path:
             from .operations.sqlite.resource import ensure_resource_schema
 
             ensure_resource_schema(conn)
+            from .study_anchors import CANDIDATE_INDEX_SQL, INDEX_SQL
+
+            if "study_anchor_key" not in columns:
+                conn.execute("ALTER TABLE jobs ADD COLUMN study_anchor_key TEXT")
+            conn.execute(INDEX_SQL)
+            conn.execute(CANDIDATE_INDEX_SQL)
+            # The anchor is derived metadata. Repairing it must not make an old
+            # failure or pending refresh appear newer than a ready snapshot.
+            activity_columns = ", ".join(
+                '"' + row[1].replace('"', '""') + '"' for row in conn.execute("PRAGMA table_info(jobs)")
+                if row[1] != "study_anchor_key"
+            )
+            trigger = (
+                f"CREATE TRIGGER trg_jobs_updated_at AFTER UPDATE OF {activity_columns} ON jobs "  # nosec B608
+                "FOR EACH ROW BEGIN UPDATE jobs SET updated_at = DATETIME('now') WHERE id = NEW.id; END"
+            )
+            current = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='trg_jobs_updated_at'"
+            ).fetchone()
+            if not current or current[0] != trigger:
+                conn.execute("DROP TRIGGER IF EXISTS trg_jobs_updated_at")
+                conn.execute(trigger)
             _upgrade_legacy_admin_webhook_archives_sqlite(conn)
             _ensure_sqlite_dependency_snapshot_columns(conn)
             try:

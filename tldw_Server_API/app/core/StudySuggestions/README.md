@@ -65,3 +65,9 @@ A saved follow-up opens using its frozen snapshot key and normalization version.
 - Snapshot quality depends on stable quiz and flashcard anchors; adapter changes should preserve enough evidence for the UI and tests.
 - Topic aliasing happens before deduplication, so alias rules can merge suggestions that originally came from different sources.
 - Refresh jobs are often triggered from adjacent study modules, so enqueue failures should be handled without breaking the original quiz or flashcard operation.
+
+## Refresh status
+
+Polling checks the authenticated owner's Jobs queue for the newest processing refresh, then the newest queued refresh. A failed refresh can supersede a ready snapshot when it targets that snapshot or has newer activity. The snapshot lookup reads the newest active ID and creation time.
+
+Jobs indexes new refreshes at admission and updates their lookup identity on payload replacement. The first poll after an upgrade classifies existing eligible rows for that owner and queue in transactions of up to 128 rows. It preserves job activity timestamps and producer batch receipts. Rows written by an older process enter the same repair path. Encrypted legacy payloads use the configured primary and secondary read keys. When neither can decrypt a row, the next key configuration can retry it.

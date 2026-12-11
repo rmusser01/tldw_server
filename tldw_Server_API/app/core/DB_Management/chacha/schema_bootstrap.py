@@ -1106,6 +1106,13 @@ def _postgres_schema_is_current(
             raise SchemaError("Notes PostgreSQL runtime migration-version authority is unsafe.")  # noqa: TRY003
     else:
         require_moodboard_migration_complete(postgres_schema._postgres_v61_progress_row(ctx, conn, "migration"))
+    if not ctx.backend.execute(
+        "SELECT to_regclass(format('%I.idx_suggestion_latest_active', current_schema())) IS NOT NULL",
+        connection=conn,
+    ).scalar:
+        if not has_owner_authority:
+            raise SchemaError("The study snapshot lookup index requires schema-owner repair")
+        ctx.backend.execute(postgres_schema.STUDY_LATEST_ACTIVE_INDEX, connection=conn)
     for alias, source_table, columns in schema_sql._FTS_CONFIG:
         table = ctx.map_table(source_table)
         if not postgres_fts_catalog_is_current(ctx.backend, conn, alias, table, columns):

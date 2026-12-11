@@ -3866,6 +3866,17 @@ class FlashcardStore:
         except BackendDatabaseError as exc:
             raise CharactersRAGDBError(f"Failed to create suggestion snapshot: {exc}") from exc  # noqa: TRY003
 
+    def latest_active_suggestion_snapshot_for_anchor(self, anchor_type: str, anchor_id: int) -> dict[str, Any] | None:
+        """Return the newest live snapshot identity and age without loading frozen evidence."""
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
+        cursor = self._ctx.execute_query(
+            "SELECT id, created_at FROM suggestion_snapshots WHERE anchor_type = ? AND anchor_id = ? "
+            f"AND status = 'active' AND deleted = 0{owner_clause} ORDER BY id DESC LIMIT 1",  # nosec B608
+            (anchor_type, anchor_id, *owner_params), read_only=True,
+        )
+        row = cursor.fetchone()
+        return dict(row) if row is not None else None
+
     def get_suggestion_snapshot(self, snapshot_id: int) -> dict[str, Any] | None:
         """Fetch a single active suggestion snapshot by id."""
         owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)

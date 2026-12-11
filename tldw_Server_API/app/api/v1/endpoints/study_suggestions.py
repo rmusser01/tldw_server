@@ -491,13 +491,11 @@ def get_suggestion_status(
     current_user: User = Depends(get_request_user),
     jm: JobManager = Depends(get_job_manager),
 ) -> SuggestionStatusResponse:
-    status_payload = snapshot_service.get_anchor_status(
-        note_db=db,
-        job_manager=jm,
-        anchor_type=anchor_type,
-        anchor_id=anchor_id,
-        owner_user_id=str(current_user.id),
-    )
+    owner = str(current_user.id)
+    with JobManager.scoped_rls_context(is_admin=False, domain_allowlist=STUDY_SUGGESTIONS_DOMAIN, owner_user_id=owner):
+        status_payload = snapshot_service.get_anchor_status(
+            note_db=db, job_manager=jm, anchor_type=anchor_type, anchor_id=anchor_id, owner_user_id=owner,
+        )
     return SuggestionStatusResponse.model_validate(status_payload)
 
 

@@ -13,11 +13,7 @@ from tldw_Server_API.app.core.Jobs.manager import JobManager
 
 from .actions import remap_unicode_snapshot_selection
 from .flashcard_adapter import build_flashcard_suggestion_context, extract_flashcard_suggestion_evidence
-from .jobs import (
-    STUDY_SUGGESTIONS_DOMAIN,
-    STUDY_SUGGESTIONS_REFRESH_JOB_TYPE,
-    study_suggestions_jobs_queue,
-)
+from .jobs import study_suggestions_jobs_queue
 from .quiz_adapter import build_quiz_suggestion_context, extract_quiz_suggestion_evidence
 from .topic_aliases import DEFAULT_NAMESPACE, NORMALIZATION_VERSION, topic_key_for
 from .topic_pipeline import rank_suggestion_topics, resolve_topic_candidates
@@ -249,14 +245,6 @@ def _build_snapshot_payload(note_db: CharactersRAGDB, anchor_type: str, anchor_i
     raise ValueError("unsupported_study_suggestions_anchor_type")
 
 
-def _job_matches_anchor(job: Mapping[str, Any], *, anchor_type: str, anchor_id: int) -> bool:
-    payload = job.get("payload") or {}
-    return (
-        str(payload.get("anchor_type") or "").strip().lower() == str(anchor_type or "").strip().lower()
-        and int(payload.get("anchor_id") or 0) == int(anchor_id)
-    )
-
-
 def _parse_job_created_at(value: Any) -> datetime | None:
     if isinstance(value, datetime):
         return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
@@ -315,44 +303,6 @@ def _job_is_newer_than_snapshot(
     return job_created_at > snapshot_created_at
 
 
-def _find_matching_job(
-    *,
-    job_manager: JobManager,
-    anchor_type: str,
-    anchor_id: int,
-    statuses: Iterable[str],
-    owner_user_id: str | None = None,
-) -> dict[str, Any] | None:
-    page_size = 100
-    for status in statuses:
-        created_before = None
-        before_id = None
-        while True:
-            jobs = job_manager.list_jobs(
-                domain=STUDY_SUGGESTIONS_DOMAIN,
-                queue=study_suggestions_jobs_queue(),
-                status=status,
-                owner_user_id=owner_user_id,
-                job_type=STUDY_SUGGESTIONS_REFRESH_JOB_TYPE,
-                created_before=created_before,
-                before_id=before_id,
-                limit=page_size,
-            )
-            if not jobs:
-                break
-            for job in jobs:
-                if _job_matches_anchor(job, anchor_type=anchor_type, anchor_id=anchor_id):
-                    return job
-            if len(jobs) < page_size:
-                break
-            last_job = jobs[-1]
-            created_before = _parse_job_created_at(last_job.get("created_at"))
-            if created_before is None:
-                break
-            before_id = int(last_job["id"])
-    return None
-
-
 def get_anchor_status(
     *,
     note_db: CharactersRAGDB,
@@ -364,14 +314,9 @@ def get_anchor_status(
     """Resolve the current suggestion status for a concrete anchor."""
 
     anchor_id = int(anchor_id)
-    snapshots = note_db.flashcard_store.list_suggestion_snapshots_for_anchor(anchor_type, anchor_id)
-    active_snapshot = next((row for row in snapshots if str(row.get("status") or "").strip().lower() == "active"), None)
-    pending_job = _find_matching_job(
-        job_manager=job_manager,
-        anchor_type=anchor_type,
-        anchor_id=anchor_id,
-        statuses=("processing", "queued"),
-        owner_user_id=owner_user_id,
+    active_snapshot = note_db.flashcard_store.latest_active_suggestion_snapshot_for_anchor(anchor_type, anchor_id)
+    pending_job, failed_job = job_manager.study_anchor_status_jobs(
+        owner=owner_user_id, queue=study_suggestions_jobs_queue(), anchor_type=anchor_type, anchor_id=anchor_id,
     )
     if pending_job and _job_is_newer_than_snapshot(pending_job, active_snapshot):
         return {
@@ -382,13 +327,6 @@ def get_anchor_status(
             "snapshot_id": None,
         }
 
-    failed_job = _find_matching_job(
-        job_manager=job_manager,
-        anchor_type=anchor_type,
-        anchor_id=anchor_id,
-        statuses=("failed",),
-        owner_user_id=owner_user_id,
-    )
     if failed_job and _job_is_newer_than_snapshot(failed_job, active_snapshot):
         return {
             "anchor_type": anchor_type,

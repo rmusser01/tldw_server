@@ -4696,6 +4696,12 @@ def _dedupe_suggestion_generation_links_postgres(ctx, conn) -> None:
     )
 
 
+STUDY_LATEST_ACTIVE_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_suggestion_latest_active "
+    "ON suggestion_snapshots(client_id, anchor_type, anchor_id, id DESC) WHERE status = 'active' AND deleted = FALSE"
+)
+
+
 def _ensure_study_pack_schema_postgres(ctx, conn) -> None:
     """Ensure study pack tables exist for PostgreSQL."""
     statements = [
@@ -4794,6 +4800,7 @@ def _ensure_study_pack_schema_postgres(ctx, conn) -> None:
         "CREATE INDEX IF NOT EXISTS idx_flashcard_citations_ordinal ON flashcard_citations(flashcard_uuid, ordinal)",
         "CREATE INDEX IF NOT EXISTS idx_flashcard_citations_deleted ON flashcard_citations(deleted)",
         "CREATE INDEX IF NOT EXISTS idx_suggestion_snapshots_anchor ON suggestion_snapshots(anchor_type, anchor_id)",
+        STUDY_LATEST_ACTIVE_INDEX,
         "CREATE INDEX IF NOT EXISTS idx_suggestion_snapshots_status ON suggestion_snapshots(status)",
         "CREATE INDEX IF NOT EXISTS idx_suggestion_snapshots_deleted ON suggestion_snapshots(deleted)",
         "CREATE INDEX IF NOT EXISTS idx_suggestion_generation_links_snapshot_id ON suggestion_generation_links(snapshot_id)",

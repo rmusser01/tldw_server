@@ -5480,10 +5480,13 @@ class JobManager:
                             job_type=str(row["job_type"]),
                         )
                         self._validate_resource_payload_replacement(dict(row), serialized)
+                        from .study_anchors import stored_anchor_key
+
+                        key = stored_anchor_key(row["domain"], row["job_type"], serialized)
                         cur.execute(
-                            "UPDATE jobs SET payload = %s::jsonb, "
+                            "UPDATE jobs SET payload = %s::jsonb, study_anchor_key = %s, "
                             f"updated_at = NOW() WHERE {where_sql}",  # nosec B608
-                            (serialized, *guards),
+                            (serialized, key, *guards),
                         )
                         return cur.rowcount == 1
 
@@ -5526,10 +5529,13 @@ class JobManager:
                     job_type=str(row["job_type"]),
                 )
                 self._validate_resource_payload_replacement(dict(row), serialized)
+                from .study_anchors import stored_anchor_key
+
+                key = stored_anchor_key(row["domain"], row["job_type"], serialized)
                 cursor = conn.execute(
-                    "UPDATE jobs SET payload = ?, updated_at = DATETIME('now') "
+                    "UPDATE jobs SET payload = ?, study_anchor_key = ?, updated_at = DATETIME('now') "
                     f"WHERE {where_sql}",  # nosec B608
-                    (serialized, *guards),
+                    (serialized, key, *guards),
                 )
                 return cursor.rowcount == 1
         finally:
@@ -6254,6 +6260,48 @@ class JobManager:
                 return out
         finally:
             conn.close()
+
+    def study_anchor_status_jobs(
+        self, *, owner: str | None, queue: str, anchor_type: str, anchor_id: int,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """Fetch the newest pending and failed refresh summaries in the caller's scope."""
+        from .study_anchors import SCOPE, anchor_key, legacy_page
+
+        pg = self.backend == "postgres"
+        marker = "%s" if pg else "?"
+        with contextlib.closing(self._connect()) as conn:
+            def cursor():
+                return self._pg_cursor(conn) if pg else contextlib.closing(conn.cursor())
+
+            with cursor() as cur:
+                through_id = legacy_page(cur, pg=pg, queue=queue, owner=owner)
+            after_id = 0
+            while after_id < through_id:
+                if not pg:
+                    conn.execute("BEGIN IMMEDIATE")
+                with cursor() as cur:
+                    after_id = legacy_page(cur, pg=pg, queue=queue, owner=owner,
+                                           after_id=after_id, through_id=through_id)
+                conn.commit()
+
+            owner_clause = f" AND owner_user_id = {marker}" if owner is not None else ""
+            params = (queue, owner) if owner is not None else (queue,)
+            query = (
+                "SELECT id, payload, created_at, updated_at, completed_at, cancelled_at, acquired_at, started_at "  # nosec B608
+                f"FROM jobs WHERE {SCOPE} AND queue = {marker}{owner_clause} AND study_anchor_key = {marker} "
+                f"AND status = {marker} ORDER BY created_at DESC, id DESC LIMIT 1"
+            )  # nosec B608 - fixed predicates and native placeholders
+            with cursor() as cur:
+                def newest(status: str) -> dict[str, Any] | None:
+                    cur.execute(query, (*params, anchor_key(anchor_type, anchor_id), status))
+                    row = cur.fetchone()
+                    if row is None:
+                        return None
+                    job = dict(row)
+                    job["payload"] = self._maybe_decrypt_json(self._parse_json_value(job["payload"]))
+                    return job
+
+                return newest("processing") or newest("queued"), newest("failed")
 
     def count_jobs(
         self,
