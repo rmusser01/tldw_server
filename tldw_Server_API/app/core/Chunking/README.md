@@ -252,6 +252,16 @@ XML text chunks contain decoded element text and tails in document order. The ch
 
 JSON and XML offsets index the Unicode string passed to the strategy. The `Chunker` facade and ingestion wrapper both apply the existing input sanitizer first. It uses NFC when normalization preserves total string length. Explicitly aligned text and its offsets use that same buffer, whose indices can differ from the uploaded text even when their total lengths agree.
 
+### LLM chunk results
+
+Rolling summarization returns one generated summary per sentence window. In JSON and file responses, `metadata.start_index` and `metadata.end_index` identify the half-open character range of the input segment. Use that range to read its source excerpt. The same sanitized Unicode buffer described above supplies the coordinates. A flat template that changes the text in preprocessing reports `offsets_valid: false` and omits original-source coordinates.
+
+The ingestion helper and embedding index keep the generated summary as chunk text. A Python caller can explicitly set `align_text_to_source=True` in `improved_chunking_process` or `chunk_text_with_metadata` to return the source excerpt as text. Extractive methods such as `words` retain their source-slice defaults. Template filters and one-to-one formatting retain the source range. Postprocessing that combines summaries can mark the resulting offsets unavailable.
+
+The JSON, file and saved-template routes resolve the provider and model on the server. Each rolling window and each explicitly requested LLM proposition window receives the selected model, temperature and output token limit. JSON and templates accept `llm_options_for_internal_steps.max_tokens_per_step` and `temperature`. Multipart uploads accept `llm_step_max_tokens` and `llm_step_temperature`. Select `proposition_engine="llm"` for generated propositions. A rewritten proposition has no exact source coordinates. Both named `chunk_text` requests and `/chunking/templates/apply` accept saved `chunking.config` and `chunking.params`. When both contain the same strategy option, `params` takes precedence. Explicit request options take precedence over saved options, including the `engine` and `proposition_engine` aliases. Per-request LLM suggestions can set temperature, system prompt and output budget.
+
+A missing rolling provider or an invalid provider response fails the operation. The HTTP routes also fail when an explicitly requested LLM proposition window fails. Direct proposition strategy callers can use their existing heuristic fallback if no generated claims are available. Metadata labels that engine as `heuristic`. Legacy analyzer callbacks retain their positional calling convention and receive additional model and limit keywords when their signatures support them.
+
 ### Strategies (Built-in)
 - `words`, `sentences`, `paragraphs`, `fixed_size`, `tokens`, `semantic`, `json`, `xml`, `ebook_chapters`, `propositions`, `rolling_summarize`, `structure_aware`, `code` (Python AST / heuristic based on `code_mode`), `code_ast` (force AST).
   - See `strategies/` submodules for implementation and method-specific options.
