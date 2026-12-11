@@ -186,7 +186,7 @@ from tldw_Server_API.app.api.v1.schemas.world_book_schemas import (
     WorldBookWithEntries,
     validate_bulk_entry_operation,
 )
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user, require_expected_user_if_present
 from tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade import (
     create_new_character_from_data,
     delete_character_from_db,
@@ -195,6 +195,7 @@ from tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade import (
     update_existing_character_details,
 )
 from tldw_Server_API.app.core.Character_Chat.constants import MAX_RECURSIVE_DEPTH
+from tldw_Server_API.app.core.Character_Chat.modules.character_validation import portable_character_book
 from tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_selector import (
     PersonaExemplarSelectorConfig,
 )
@@ -766,6 +767,7 @@ def _search_character_exemplars_hybrid_best_effort(
 
 @router.post("/import", response_model=CharacterImportResponse,
              summary="Import character card", tags=["characters"],
+             dependencies=[Depends(require_expected_user_if_present)],
              status_code=status.HTTP_201_CREATED)
 async def import_character_endpoint(
         character_file: UploadFile = File(
@@ -3036,6 +3038,10 @@ def _export_card_fields(character: dict[str, Any]) -> dict[str, Any]:
         return [str(item) for item in value if item is not None] if isinstance(value, list) else []
 
     extensions = character.get("extensions")
+    extensions = dict(extensions) if isinstance(extensions, dict) else {}
+    book = portable_character_book(extensions.get("character_book"))
+    if book is not None:
+        del extensions["character_book"]
     return {
         "name": text("name"),
         "description": text("description"),
@@ -3050,7 +3056,8 @@ def _export_card_fields(character: dict[str, Any]) -> dict[str, Any]:
         "tags": strings("tags"),
         "creator": text("creator"),
         "character_version": text("character_version", "1.0"),
-        "extensions": dict(extensions) if isinstance(extensions, dict) else {},
+        "extensions": extensions,
+        **({"character_book": book} if book is not None else {}),
     }
 
 

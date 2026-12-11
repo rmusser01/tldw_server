@@ -7,7 +7,7 @@ import json
 import math
 import os
 import random
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
@@ -32,6 +32,8 @@ from tldw_Server_API.app.core.Character_Chat.modules.character_prompt_presets im
     get_builtin_presets,
     resolve_character_prompt_preset,
 )
+from tldw_Server_API.app.core.Character_Chat.modules.character_validation import portable_character_book
+from tldw_Server_API.app.core.Character_Chat.roleplay_player_name import validate_roleplay_player_name
 from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     _resolve_author_note_position,
 )
@@ -132,6 +134,7 @@ PROMPT_COMPLETION_SETTING_CLASSIFICATION = dict.fromkeys(
         "promptPreset",
         "prompt_preset",
         "provider",
+        "roleplayPlayerName",
         "summary",
         "turnTakingMode",
         "useCharacterDefault",
@@ -402,6 +405,8 @@ def build_materialized_behavior_controls(
         for key in sorted(RESUMABLE_BEHAVIOR_SETTING_KEYS)
         if key in settings
     }
+    if "roleplayPlayerName" in settings:
+        applied_overrides["roleplayPlayerName"] = validate_roleplay_player_name(settings["roleplayPlayerName"])
     prompt_context = {
         key: _safe_json(settings[key])
         for key in (
@@ -1239,10 +1244,14 @@ def _materialize_behavior(
         )
         if primary_character is None:
             primary_character = character
-        extensions = _safe_json(character.get("extensions") or {})
+        extensions = character.get("extensions") or {}
+        if isinstance(extensions, dict) and portable_character_book(extensions.get("character_book")) is not None:
+            # Only attached books enter the frozen prompt. A card can also retain
+            # a large portable book for later review and explicit attachment.
+            extensions = {k: v for k, v in extensions.items() if k != "character_book"}
         prompt_extensions: dict[str, Any] = {"prompt_preset": _safe_json(preset)}
         if isinstance(extensions, dict):
-            prompt_extensions["character_extensions"] = extensions
+            prompt_extensions["character_extensions"] = _safe_json(extensions)
         memory = memory_by_character_id.get(str(character_id))
         persona_memory_entries = _load_persona_memory_entries(
             conn,
@@ -2424,6 +2433,7 @@ def create_character_conversation(
     conversation_settings: Mapping[str, Any] | None = None,
     max_snapshot_bytes: int = DEFAULT_MAX_SNAPSHOT_BYTES,
     create_request_fingerprint: str | None = None,
+    initialize_history: Callable[[Any], None] | None = None,
 ) -> str:
     """Create conversation, settings, messages, snapshot and trusted origin atomically.
 
@@ -2431,7 +2441,8 @@ def create_character_conversation(
     World-book schema preflight must stay outside the creation transaction.
     ``create_request_fingerprint`` marks a client-id create (D7 P3) and is
     written by the conversation INSERT; a taken id raises ``ConflictError``
-    and rolls the whole creation back.
+    and rolls the whole creation back. An import can initialize and validate its
+    message graph using the same transaction after snapshot creation.
     """
     owner_user_id = str(getattr(db, "client_id", "") or "").strip()
     if not owner_user_id:
@@ -2613,6 +2624,8 @@ def create_character_conversation(
                     current.snapshot,
                     conn=conn,
                 )
+                if initialize_history is not None:
+                    initialize_history(conn)
                 return conversation_id
         except CharacterBehaviorSourceDrift:
             if attempt == 1:

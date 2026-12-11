@@ -23,6 +23,7 @@ Implement the approved migration review in the roleplay picker, character worksp
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Design baseline dev 2c529961e2. ADR-138 governs declared fidelity and branching. No new persistence format or public API proposed.
 World Info import now requires review of changed matching behavior and preserves inactive rules. Reviewed SQLite persistence and the World Books regression suites. The transcript flow uses an optional native setup on the existing import request, including the player name. No new database schema is required.
+Native continuation now retains the player name and selected reply on reopen and fork. The final SQLite import suite passed 138 tests. Python 3.12 reproduced the previous exact OpenAPI fingerprint, isolated three migration-specific schema changes, and passed the current drift gate. The canonical path union incorporates seven unrelated routes already present on dev. Production Bandit had zero findings; two existing fixture-only B105 findings predate this change.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

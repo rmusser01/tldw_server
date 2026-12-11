@@ -17,6 +17,9 @@ DEFAULT_CHARACTER_NAME = "Character"
 DEFAULT_USER_NAME = "User"
 
 
+_NAME_PLACEHOLDERS = re.compile(r"\{\{(?:char|user|random_user)\}\}|<USER>|<CHAR>")
+
+
 def replace_placeholders(text: Optional[str], char_name: Optional[str], user_name: Optional[str]) -> str:
     """Replaces predefined placeholders in a text string.
 
@@ -46,10 +49,12 @@ def replace_placeholders(text: Optional[str], char_name: Optional[str], user_nam
         '<USER>': user_name_actual,
         '<CHAR>': char_name_actual,
     }
-    processed_text = text
+    if _NAME_PLACEHOLDERS.search(user_name_actual):
+        # Treat a literal name from a transcript as data, even if it looks like a macro.
+        return _NAME_PLACEHOLDERS.sub(lambda match: replacements[match.group()], text)
     for placeholder, value in replacements.items():
-        processed_text = processed_text.replace(placeholder, value)
-    return processed_text
+        text = text.replace(placeholder, value)
+    return text
 
 
 def replace_user_placeholder(history: list[tuple[Optional[str], Optional[str]]], user_name: Optional[str]) -> list[

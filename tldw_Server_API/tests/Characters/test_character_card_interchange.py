@@ -3,6 +3,7 @@
 import base64
 import io
 import json
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -45,6 +46,24 @@ def _client(db):
     return TestClient(app, raise_server_exceptions=False)
 
 
+def test_import_refuses_changed_player_account(database, monkeypatch):
+    """A file reviewed under one account cannot be saved to a different account."""
+    from tldw_Server_API.app.api.v1.API_Deps import auth_deps
+
+    async def other_principal(request):
+        return SimpleNamespace(user_id=21)
+
+    monkeypatch.setattr(auth_deps, "get_auth_principal", other_principal)
+    with _client(database) as client:
+        response = client.post(
+            PREFIX + "/import",
+            headers={"X-TLDW-Expected-User-ID": "22"},
+            files={"character_file": ("test.json", json.dumps({"name": "Keeper", "description": "Keeps the light", "personality": "Quiet", "scenario": "Night", "first_mes": "Welcome", "mes_example": "Hello"}).encode(), "application/json")},
+        )
+    assert response.status_code == 412  # nosec B101 - pytest assertion
+    assert response.json()["detail"]["code"] == "request_config_scope_changed"  # nosec B101 - pytest assertion
+
+
 def _image(format="PNG"):
     buffer = io.BytesIO()
     with Image.new("RGB", (3, 2), (24, 72, 162)) as image:
@@ -68,6 +87,133 @@ def _embedded(content):
     with Image.open(io.BytesIO(content)) as image:
         image.load()
         return json.loads(base64.b64decode(image.info["chara"]))
+
+
+@pytest.mark.parametrize("version", [2, 3])
+@pytest.mark.parametrize("carrier", ["json", "png"])
+def test_sillytavern_embedded_book_survives_import_export_and_chat_return(database, tmp_path, version, carrier):
+    from PIL.PngImagePlugin import PngInfo
+
+    from tldw_Server_API.app.core.Character_Chat.character_conversation_factory import create_character_conversation
+    from tldw_Server_API.app.core.Chat.history_context import project_history_context
+
+    book = {
+        "name": "Beacon notes", "_parse_stats": {"author_annotation": True}, "optional_source_hint": None,
+        "entries": [{
+            "keys": ["beacon"], "secondary_keys": ["fog"], "selective": True,
+            "content": "The beacon sleeps.", "enabled": True, "insertion_order": 17,
+            "extensions": {"scene_hint": 4}, "use_regex": False,
+        }],
+    }
+    card = {
+        "spec": f"chara_card_v{version}", "spec_version": f"{version}.0",
+        "data": {
+            "name": "Beacon keeper", "description": "Tends the lights.", "personality": "", "scenario": "",
+            "first_mes": "Light the lamps.", "alternate_greetings": ["A storm?"],
+            "system_prompt": "Speak quietly.", "mes_example": "Look west.", "post_history_instructions": "Stay calm.",
+            "character_book": book,
+        },
+    }
+    content = json.dumps(card).encode()
+    mime = "application/json"
+    if carrier == "png":
+        metadata = PngInfo()
+        if version == 3:
+            # Dual-carrier V3 PNGs also contain a legacy card with fewer fields.
+            legacy = {"spec": "chara_card_v2", "spec_version": "2.0", "data": dict(card["data"])}
+            del legacy["data"]["character_book"]
+            metadata.add_text("chara", base64.b64encode(json.dumps(legacy).encode()).decode())
+        metadata.add_text("ccv3" if version == 3 else "chara", base64.b64encode(content).decode())
+        buf = io.BytesIO()
+        with Image.new("RGB", (2, 2)) as image:
+            image.save(buf, format="PNG", pnginfo=metadata)
+        content = buf.getvalue()
+        mime = "image/png"
+
+    with _client(database) as client:
+        cid = _import(client, content, f"keeper.{carrier}", mime)
+        row = client.get(f"{PREFIX}/{cid}").json()
+        assert row["extensions"].get("character_book") == book  # nosec B101
+        assert row["alternate_greetings"] == ["A storm?"]  # nosec B101
+        assert WorldBookService(database).get_character_world_books(cid) == []  # nosec B101
+        exported = client.get(f"{PREFIX}/{cid}/export", params={"format": f"v{version}"})
+        assert exported.json()["data"]["character_book"] == book  # nosec B101
+
+    fresh = CharactersRAGDB(tmp_path / "reimported.db", client_id="21", owner_user_id="21")
+    try:
+        with _client(fresh) as after:
+            imported_copy = _import(after, exported.content)
+            assert after.get(f"{PREFIX}/{imported_copy}").json()["extensions"]["character_book"] == book  # nosec B101
+    finally:
+        fresh.close_all_connections()
+
+    conversation_id = create_character_conversation(
+        database, conversation_data={"character_id": cid, "title": "Beacon watch"},
+        provider="local-llm", model="local-test",
+    )
+    saved = database.conversation_resume_store.get_roleplay_resume_state(conversation_id)
+    participant = saved["behavior_snapshot"]["payload"]["participants"][0]
+    assert saved["resume_eligible"] is True  # nosec B101
+    assert participant["world_books"] == []  # nosec B101
+    assert "character_book" not in participant["prompt"]["prompt_relevant_extensions"]["character_extensions"]  # nosec B101
+    character, _, context = project_history_context(saved)
+    assert "The beacon sleeps." not in character["system_prompt"]  # nosec B101
+    assert "history_world_book_plan" not in context  # nosec B101
+
+
+def test_legacy_normalized_book_can_be_reimported_as_portable_world_info(database):
+    from tldw_Server_API.app.core.Character_Chat.modules.character_validation import parse_character_book
+
+    old_book = parse_character_book({
+        "name": "Old atlas", "entries": [{"keys": ["seas"], "content": "blue", "enabled": True, "insertion_order": 9}]
+    })
+    cid = database.add_character_card({"name": "Older keeper", "extensions": {"character_book": old_book}})
+    with _client(database) as client:
+        exported = client.get(f"{PREFIX}/{cid}/export").json()
+        book = exported["data"]["character_book"]
+        assert book["entries"][0]["content"] == "blue"  # nosec B101
+        assert "_parse_stats" not in book  # nosec B101
+        assert validate_v3_card(exported) == (True, [])  # nosec B101
+
+
+def test_unrelated_extension_named_character_book_stays_opaque(database):
+    extensions = {"character_book": {"entries": [{"id": {"opaque": 1}}]}}
+    cid = database.add_character_card({"name": "Unrelated plugin", "extensions": extensions})
+    with _client(database) as client:
+        exported = client.get(f"{PREFIX}/{cid}/export").json()
+        assert exported["data"]["extensions"] == extensions  # nosec B101
+        assert "character_book" not in exported["data"]  # nosec B101
+
+
+def test_unrelated_ccv3_metadata_does_not_hide_a_valid_png_card(database):
+    from PIL.PngImagePlugin import PngInfo
+
+    metadata = PngInfo()
+    metadata.add_text("ccv3", '{"camera": "test"}')
+    card = {"spec": "chara_card_v3", "spec_version": "3.0", "data": {
+        "name": "Keeper", "description": "", "first_mes": "Welcome",
+    }}
+    metadata.add_text("chara", json.dumps(card))
+    buf = io.BytesIO()
+    with Image.new("RGB", (2, 2)) as image:
+        image.save(buf, format="PNG", pnginfo=metadata)
+    with _client(database) as client:
+        cid = _import(client, buf.getvalue(), "keeper.png", "image/png")
+        assert client.get(f"{PREFIX}/{cid}").json()["name"] == "Keeper"  # nosec B101
+
+
+@pytest.mark.parametrize("version", [2, 3])
+def test_conflicting_extension_and_embedded_book_fail_without_overwriting_either(database, version):
+    card = {
+        "spec": f"chara_card_v{version}", "spec_version": f"{version}.0", "data": {
+            "name": "Ambiguous book", "description": "", "personality": "", "scenario": "", "first_mes": "",
+            "character_book": {"entries": []}, "extensions": {"character_book": {"custom_script": "plugin"}},
+        }
+    }
+    with _client(database) as client:
+        response = client.post(PREFIX + "/import", files={"character_file": ("card.json", json.dumps(card), "application/json")})
+        assert 400 <= response.status_code < 500  # nosec B101
+        assert "extensions.character_book" in response.text  # nosec B101
 
 
 @pytest.mark.parametrize("rich", [False, True])

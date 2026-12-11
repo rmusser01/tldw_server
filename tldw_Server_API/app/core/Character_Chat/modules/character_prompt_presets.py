@@ -140,6 +140,9 @@ _TOKEN_FIELD_MAP: dict[str, str] = {
 }
 
 
+_TEMPLATE_TOKENS = re.compile("|".join(re.escape(token) for token in PRESET_TEMPLATE_TOKENS))
+
+
 def build_custom_system_prompt(
     character: dict[str, Any],
     char_name: str | None,
@@ -157,14 +160,19 @@ def build_custom_system_prompt(
         if not template:
             continue
 
-        # Replace {{char}} and {{user}} first
-        rendered = template.replace("{{char}}", resolved_char).replace("{{user}}", resolved_user)
-
-        # Replace field tokens with character data
-        for token, field_name in _TOKEN_FIELD_MAP.items():
-            if token in rendered:
-                value = _safe_replace(character.get(field_name), resolved_char, resolved_user)
-                rendered = rendered.replace(token, value)
+        if _TEMPLATE_TOKENS.search(resolved_user):
+            # A literal player name can include the spelling of a field token.
+            values = {
+                marker: _safe_replace(character.get(field), resolved_char, resolved_user)
+                for marker, field in _TOKEN_FIELD_MAP.items()
+            }
+            values.update({"{{char}}": resolved_char, "{{user}}": resolved_user})
+            rendered = _TEMPLATE_TOKENS.sub(lambda match: values[match.group()], template)
+        else:
+            rendered = template.replace("{{char}}", resolved_char).replace("{{user}}", resolved_user)
+            for marker, field in _TOKEN_FIELD_MAP.items():
+                if marker in rendered:
+                    rendered = rendered.replace(marker, _safe_replace(character.get(field), resolved_char, resolved_user))
 
         rendered = rendered.strip()
         if rendered:

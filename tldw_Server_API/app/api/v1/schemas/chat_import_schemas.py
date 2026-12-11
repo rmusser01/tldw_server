@@ -123,6 +123,24 @@ class ChatImportMessage(BaseModel):
     )
 
 
+class ImportedRoleplaySetup(BaseModel):
+    """Save a new character snapshot using the chosen completion provider and model."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    provider: str = Field(min_length=1, max_length=128)
+    model: str = Field(min_length=1, max_length=512)
+    player_name: str | None = Field(None, description="Player display name for the saved character prompt.")
+
+    @field_validator("player_name", mode="before")
+    @classmethod
+    def _validate_player_name(cls, value: Any) -> str | None:
+        """Apply the same Unicode and length rules used by native role-play settings."""
+        from tldw_Server_API.app.core.Character_Chat.roleplay_player_name import validate_roleplay_player_name
+
+        return None if value is None else validate_roleplay_player_name(value)
+
+
 class ChatImportRequest(BaseModel):
     """A local chat to save to the signed-in account, with its whole message graph."""
 
@@ -190,6 +208,9 @@ class ChatImportRequest(BaseModel):
         None,
         description="Message of the parent chat where this fork begins",
     )
+    roleplay_setup: ImportedRoleplaySetup | None = Field(
+        None, description="Freeze this character and completion model for native role-play continuation."
+    )
     messages: list[ChatImportMessage] = Field(
         ...,
         min_length=1,
@@ -224,6 +245,10 @@ class ChatImportRequest(BaseModel):
     @model_validator(mode="after")
     def _normalize_binding_and_lineage(self) -> ChatImportRequest:
         """Normalize the assistant binding the way chat creation does, and require a fork's parent."""
+        if self.roleplay_setup and not (
+            self.character_id is not None or self.assistant_kind == "character"
+        ):
+            raise ValueError("Role-play import requires a character.")
         if self.forked_from_message_id is not None and self.parent_conversation_id is None:
             raise ValueError("forked_from_message_id requires parent_conversation_id")
 

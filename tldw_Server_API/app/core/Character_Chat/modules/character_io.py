@@ -344,14 +344,22 @@ def extract_json_from_image_file(image_file_input: Union[str, bytes, io.BytesIO]
     def _extract_from_metadata_items(items: list[tuple[Any, Any]], source_label: str) -> Optional[str]:
         if not items:
             return None
-        preferred_keys = {"chara", "character"}
+        # V3 PNGs can carry both the full ccv3 card and a legacy chara fallback.
+        items = sorted(items, key=lambda item: _normalize_key(item[0]) != "ccv3")
+        preferred_keys = {"ccv3", "chara", "character"}
         attempted_keys: set[str] = set()
         for key, value in items:
             normalized_key = _normalize_key(key)
             if normalized_key not in preferred_keys:
                 continue
-            attempted_keys.add(normalized_key)
             decoded = _decode_candidate_value(value, context_label=normalized_key)
+            if decoded and normalized_key == "ccv3":
+                card = json.loads(decoded)
+                if not isinstance(card, dict) or not (
+                    card.get("spec") == "chara_card_v3" or str(card.get("spec_version", "")).startswith("3.")
+                ):
+                    continue
+            attempted_keys.add(normalized_key)
             if decoded:
                 logger.info(
                     f"Successfully extracted 'chara' JSON from '{file_name_for_log}' (key: {key}, source: {source_label})."
@@ -616,6 +624,19 @@ def import_character_card_from_json_string(
         card_data_dict = json.loads(json_content_str.strip())
 
         parsed_card: Optional[dict[str, Any]] = None
+
+        # The database uses the extension carrier for portable book data. Fail
+        # explicitly if saving it would overwrite a different extension.
+        data = card_data_dict.get("data", card_data_dict)
+        if isinstance(data, dict) and isinstance(data.get("character_book"), dict):
+            extensions = data.get("extensions")
+            if (
+                isinstance(extensions, dict)
+                and "character_book" in extensions
+                and extensions["character_book"] != data["character_book"]
+            ):
+                validation_errors.append("The embedded book conflicts with extensions.character_book.")
+                return _return(None)
 
         # Enhanced format detection supporting more character card formats
         # Check for various format indicators
