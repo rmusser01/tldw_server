@@ -410,6 +410,126 @@ async def exercise_registration(db, adapter, native, owner, value, admission, kw
             assert saved['prepared_proof_json'] == sealed_after['prepared_proof_json']
             assert final.stat().st_ino == replacement and final.read_bytes() == content
 
+    async def exercise_registered_reclamation():
+        key = candidate['candidate_id']
+        await register()
+        options = dict(quota_owner=quota_owner, quota_service=service, host_id=host)
+        await adapter.seal_retention_candidate(owner, value, attempt.generation, key, **options)
+        sealed = rows()[1][0]
+        final = root / sealed['storage_key']
+        staging = root / '_uploads' / sealed['upload_id']
+        removal = staging / '.native-removal.json'
+        closed_owner = case == 'registration_reclaim_closed'
+        if not closed_owner:
+            await adapter.publish_registered_retention_upload(
+                owner, value, attempt.generation, key,
+                upload=UploadFile(file=io.BytesIO(content), filename='reviewed.txt'),
+                **options,
+            )
+            assert final.read_bytes() == content
+
+        async def reclaim():
+            return await adapter.reclaim_registered_retention_candidate(
+                owner, value, attempt.generation, key, **options,
+            )
+
+        assert not await reclaim()
+        assert not removal.exists()
+        charged = (await service.native_usage(quota_owner.user_id))['bytes']
+        assert charged == len(content)
+        with db.transaction() as conn:
+            conn.execute(
+                'UPDATE native_chat_operations SET lease_expires_at = ? WHERE operation_id = ?',
+                ((datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(), value.operation_id),
+            )
+            if closed_owner:
+                db.native_owners.close_admission(owner.client_id, expected_epoch=admission.epoch, conn=conn)
+
+        if case == 'registration_reclaim_foreign_file':
+            original = root.parent / 'held-original-published'
+            final.rename(original)
+            final.write_bytes(content)
+            foreign = final.stat().st_ino
+            with patch.object(service, 'release_verified_native_bytes', side_effect=AssertionError('released unknown bytes')):
+                with pytest.raises(NativeStorageUnavailable, match='native_storage_identity_mismatch'):
+                    await reclaim()
+            transfer = rows()[1][0]
+            assert transfer['removal_proof_json'] is transfer['release_ack_json'] is None
+            assert transfer['blocker_code'] == 'native_storage_identity_mismatch'
+            assert final.stat().st_ino == foreign and final.read_bytes() == original.read_bytes()
+            assert (await service.native_usage(quota_owner.user_id))['bytes'] == charged
+            return
+
+        if case == 'registration_reclaim_missing_allocation':
+            from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import NativeQuotaReservationStore
+
+            with patch.object(NativeQuotaReservationStore, 'resolve_registered', return_value=None):
+                with pytest.raises(ValueError, match='quota_release_unconfirmed'):
+                    await reclaim()
+            assert final.read_bytes() == content and not removal.exists()
+            assert rows()[1][0]['removal_proof_json'] is None
+            assert (await service.native_usage(quota_owner.user_id))['bytes'] == charged
+
+        if case == 'registration_reclaim_lost_removal':
+            record = db.native_assets.record_registered_retention_removal
+
+            def lose_removal(*args, **kwargs):
+                record(*args, **kwargs)
+                raise RuntimeError('lost ChaCha removal transaction')
+
+            with patch.object(db.native_assets, 'record_registered_retention_removal', lose_removal):
+                with pytest.raises(RuntimeError, match='lost ChaCha removal transaction'):
+                    await reclaim()
+            assert not final.exists() and removal.exists()
+            assert rows()[0][0]['state'] == 'reclaiming' and rows()[1][0]['removal_proof_json'] is None
+            assert (await service.native_usage(quota_owner.user_id))['bytes'] == charged
+
+        if case == 'registration_reclaim_lost_release':
+            release = service.release_verified_native_bytes
+
+            async def lose_release(*args, **kwargs):
+                assert not db._connection_state().conn.in_transaction
+                assert not final.exists()
+                assert rows()[1][0]['removal_proof_json'] is not None
+                intents = {row['intent_kind']: row['state'] for row in rows()[2]}
+                assert intents == {'reserve': 'confirmed', 'release': 'pending'}
+                assert (await release(*args, **kwargs)).state == 'released'
+                raise RuntimeError('lost original release reply')
+
+            with patch.object(service, 'release_verified_native_bytes', lose_release):
+                with pytest.raises(RuntimeError, match='lost original release reply'):
+                    await reclaim()
+            assert rows()[0][0]['state'] == 'reclaiming' and rows()[1][0]['release_ack_json'] is None
+            assert (await service.native_usage(quota_owner.user_id))['bytes'] == 0
+
+        original_removal = removal.stat().st_ino if removal.exists() else None
+        if case == 'registration_reclaim_concurrent':
+            assert sorted(await asyncio.gather(reclaim(), reclaim())) == [False, True]
+        else:
+            assert await reclaim()
+        assert not final.exists() and removal.exists()
+        if original_removal is not None:
+            assert removal.stat().st_ino == original_removal
+        saved = rows()
+        assert saved[0][0]['state'] == 'discarded'
+        proof, released = (json.loads(saved[1][0][field]) for field in ('removal_proof_json', 'release_ack_json'))
+        assert proof['transfer_digest'] == sealed['transfer_digest']
+        assert proof['physical_registration_digest'] == sealed['physical_registration_digest']
+        assert released['state'] == 'released' and released['pool_ids'] == [pool_id]
+        assert (await service.native_usage(quota_owner.user_id))['bytes'] == 0
+        ledger = await native.db_pool.fetch(
+            'SELECT candidate_key,state,original_quota_json FROM native_chat_quota_reservations WHERE user_id=?',
+            quota_owner.user_id,
+        )
+        assert [dict(row) for row in ledger] == [{
+            'candidate_key': key,
+            'state': 'released',
+            'original_quota_json': original_quota_json(subject.owner_namespace_id, pool_id, (pool_id,)),
+        }]
+        with patch.object(service, 'release_verified_native_bytes', side_effect=AssertionError('discarded candidate re-released')):
+            assert not await reclaim()
+        assert rows() == saved
+
     if case == 'registration_missing':
         attempt = claim_attempt()
         with pytest.raises(NativeStorageUnavailable):
@@ -507,6 +627,10 @@ async def exercise_registration(db, adapter, native, owner, value, admission, kw
 
     if case.startswith('registration_publish_'):
         await exercise_registered_publication()
+        return
+
+    if case.startswith('registration_reclaim_'):
+        await exercise_registered_reclamation()
         return
 
     storage = NativeRetentionStorage(subject, authority, quota_owner)
@@ -914,4 +1038,17 @@ def test_retention_seal_binds_original_quota_and_filesystem(tmp_path, request, b
     "registration_publish_empty_text", "registration_publish_empty_pdf",
 ))
 def test_registered_retention_publishes_only_original_allocated_bytes(tmp_path, request, backend, case):
+    assert _run_retention_runtime(tmp_path, request, backend, case) == {"case": case}
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(sys.platform != "darwin", reason="native root qualification covers local Darwin APFS")
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+@pytest.mark.parametrize("case", (
+    "registration_reclaim_complete", "registration_reclaim_closed",
+    "registration_reclaim_foreign_file", "registration_reclaim_missing_allocation",
+    "registration_reclaim_lost_removal", "registration_reclaim_lost_release",
+    "registration_reclaim_concurrent",
+))
+def test_registered_retention_reclaims_only_original_verified_bytes(tmp_path, request, backend, case):
     assert _run_retention_runtime(tmp_path, request, backend, case) == {"case": case}

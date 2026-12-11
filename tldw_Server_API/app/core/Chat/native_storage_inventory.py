@@ -7,9 +7,11 @@ import json
 import os
 import stat
 import sys
+import time
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from configparser import Error as ConfigError
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -27,11 +29,18 @@ from tldw_Server_API.app.core.DB_Management.content_backend import (
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_vector_publication import journal_path
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SYNC_DB_FILENAME
-from tldw_Server_API.app.core.Storage.native_storage_authority import NativeCatalogDescriptor, managed_native_root
+from tldw_Server_API.app.core.Storage.native_storage_authority import (
+    NativeCatalogDescriptor,
+    NativeStorageAuthority,
+    managed_native_root,
+)
+
+from .native_storage_inventory_evidence import _verify_root_contents, prove_other_root_inventory
 
 _UNPROVEN = "native_authority_inventory_unproven"
 _MAX_FILES = 10000
 _MAX_CATALOGS_PER_BACKEND = 1024
+_MAX_SNAPSHOT_SECONDS = 30
 _SQLITE_HEADER = b"SQLite format 3\0".hex()
 # Deployment-wide default used by DocumentUploadDraftStore.
 _SHARED_DOCUMENT_DRAFTS = "document_upload_drafts.db"
@@ -64,6 +73,15 @@ _MANAGED_CATALOGS = frozenset((
     Path("chat_videos") / "chat_videos_durable.db",
 ))
 CatalogBindings = dict[Path, set[tuple[int | None, str | None]]]
+
+
+@dataclass(frozen=True)
+class _InventoryWitness:
+    require_configuration: Callable[[], None]
+    recheck: Callable[[NativeStorageAuthority], Awaitable[None]]
+
+    def __call__(self) -> None:
+        self.require_configuration()
 
 
 def _catalog_routes(
@@ -219,12 +237,13 @@ def _file_identity(info: os.stat_result) -> tuple[int, int, int, int]:
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
 
 
-def _catalog_files(base: Path) -> list[tuple[Path, tuple[int, int, int, int]]]:
+def _catalog_files(base: Path) -> tuple[list[tuple[Path, tuple[int, int, int, int]]], set[Path]]:
     """Distinguish SQLite catalogs by header before any SQLite handle touches sidecars."""
     initial = base.lstat()
     pending = [(base, initial.st_dev, initial.st_ino)]
     entries = 0
     files = []
+    roots = set()
     while pending:
         directory, device, inode = pending.pop()
         fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -232,6 +251,8 @@ def _catalog_files(base: Path) -> list[tuple[Path, tuple[int, int, int, int]]]:
             opened = os.fstat(fd)
             if (opened.st_dev, opened.st_ino) != (device, inode):
                 raise ValueError(_UNPROVEN)
+            if directory.name == "chat_assets" and directory.parent.parent == base:
+                roots.add(directory)
             with os.scandir(fd) as scan:
                 for entry in scan:
                     entries += 1
@@ -267,7 +288,7 @@ def _catalog_files(base: Path) -> list[tuple[Path, tuple[int, int, int, int]]]:
             raise ValueError(_UNPROVEN)
     if len(catalogs) > _MAX_CATALOGS_PER_BACKEND:
         raise ValueError(_UNPROVEN)
-    return sorted(catalogs)
+    return sorted(catalogs), roots
 
 
 def _inspect_configured_catalogs(
@@ -280,12 +301,13 @@ def _inspect_configured_catalogs(
     inventory_role: str | None,
     target_sqlite: Path,
     expected_owner: tuple[str, str],
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], set[Path]]:
     with chacha_operation(independent=True):
-        files = _catalog_files(base)
+        files, roots = _catalog_files(base)
         if not required_sqlite.issubset(path for path, _ in files):
             raise ValueError(_UNPROVEN)
         inspections = []
+        budget = native_catalog_inventory.CatalogChainBudget()
         for path, expected in files:
             before = path.lstat()
             if not stat.S_ISREG(before.st_mode) or _file_identity(before) != expected:
@@ -303,6 +325,7 @@ def _inspect_configured_catalogs(
             descriptor = NativeCatalogDescriptor(str(path), "sqlite", user, pool)
             inspection = native_catalog_inventory._inspect_sqlite_catalog(
                 path, descriptor, expected_owner=expected_owner if backend is None and path == target_sqlite else None,
+                budget=budget, allow_prepared=backend is None,
             )
             if shared and inspection["native_table_counts"]:
                 raise ValueError(_UNPROVEN)
@@ -312,7 +335,7 @@ def _inspect_configured_catalogs(
             inspections.append(inspection)
         if backend is not None:
             postgres = native_catalog_inventory._inspect_postgres_catalogs(
-                backend, inventory_role=inventory_role, expected_owner=expected_owner,
+                backend, inventory_role=inventory_role, expected_owner=expected_owner, budget=budget,
             )
             seen = {item["descriptor"]["catalog_identity"] for item in postgres}
             if not postgres or len(postgres) > _MAX_CATALOGS_PER_BACKEND or not required_postgres.issubset(seen):
@@ -320,25 +343,26 @@ def _inspect_configured_catalogs(
             inspections.extend(postgres)
         elif required_postgres:
             raise ValueError(_UNPROVEN)
-    return inspections
+    return inspections, roots
 
 
 def _summarize(
     inspections: list[dict[str, Any]],
+    other_proofs: list[list[dict[str, Any]]],
     native: AuthnzNativeStorageRepo,
     *,
     subject: FrozenChatSubject,
     host_id: str,
     canonical_root: str,
 ) -> str:
-    """Encode only the file-free catalog evidence supported by the current inspector."""
+    """Encode exact catalog counts and only independently verified other-root chains."""
     catalogs = []
-    for inspection in inspections:
+    for inspection, proofs in zip(inspections, other_proofs, strict=True):
         if set(inspection) != {"descriptor", "native_table_counts", "unqualified_file_count", "non_file_count", "chains"}:
             raise ValueError(_UNPROVEN)
         unknown = inspection["unqualified_file_count"]
         chains = inspection["chains"]
-        if type(unknown) is not int or unknown != 0 or type(chains) is not list or chains:
+        if type(unknown) is not int or unknown != 0 or type(chains) is not list or len(chains) != len(proofs):
             raise ValueError(_UNPROVEN)
         catalogs.append({
             "descriptor": inspection["descriptor"],
@@ -346,7 +370,7 @@ def _summarize(
             "target_count": 0,
             "unknown_count": 0,
             "non_file_count": inspection["non_file_count"],
-            "proven_other": [],
+            "proven_other": proofs,
         })
     catalogs.sort(key=lambda item: (item["descriptor"]["backend"], item["descriptor"]["catalog_identity"]))
     encoded = execution_json({
@@ -363,7 +387,7 @@ def _summarize(
 
 async def inventory_native_catalogs_for_provisioning(
     *, subject: FrozenChatSubject, host_id: str, native: AuthnzNativeStorageRepo, inventory_role: str | None = None,
-) -> tuple[str, Callable[[], None]]:
+) -> tuple[str, _InventoryWitness]:
     """Read drained catalogs and retain a recheck for the exact configuration inspected."""
     try:
         base = DatabasePaths.resolve_user_db_base_dir()
@@ -405,6 +429,7 @@ async def inventory_native_catalogs_for_provisioning(
         directories, recorded_sqlite, required_sqlite, required_postgres = _catalog_routes(
             base, routing, host_id=host_id, postgres=postgres,
         )
+        other_locations = tuple(row for row in routing["authority_locations"] if row["canonical_root"] != canonical_root)
         target_sqlite = root.parent / DatabasePaths.CHACHA_DB_NAME
         if not postgres:
             required_sqlite.add(target_sqlite)
@@ -418,16 +443,54 @@ async def inventory_native_catalogs_for_provisioning(
                         raise ValueError(_UNPROVEN)
                 elif not _catalog_bindings(Path(db.db_path).resolve(), directories, recorded_sqlite):
                     raise ValueError(_UNPROVEN)
-        inspections = await asyncio.to_thread(
-            _inspect_configured_catalogs, base, directories, recorded_sqlite, required_sqlite, required_postgres,
-            backend, inventory_role, target_sqlite, (subject.client_id, subject.owner_namespace_id),
-        )
-        encoded = _summarize(
-            inspections, native, subject=subject, host_id=host_id, canonical_root=canonical_root,
-        )
-        if await native.read_native_catalog_owner_inventory() != routing:
-            raise ValueError(_UNPROVEN)
-        require_current_configuration()
-        return encoded, require_current_configuration
+        async def capture(expected_routing: dict[str, tuple[dict[str, Any], ...]]) -> tuple[str, dict[str, tuple[str, ...]]]:
+            require_current_configuration()
+            deadline = time.monotonic() + _MAX_SNAPSHOT_SECONDS
+            async with asyncio.timeout(_MAX_SNAPSHOT_SECONDS):
+                inspections, roots = await asyncio.to_thread(
+                    _inspect_configured_catalogs, base, directories, recorded_sqlite, required_sqlite, required_postgres,
+                    backend, inventory_role, target_sqlite, (subject.client_id, subject.owner_namespace_id),
+                )
+                proofs, evidence = await prove_other_root_inventory(
+                    inspections, roots - {root}, other_locations, native=native, host_id=host_id,
+                    deadline=deadline,
+                )
+                encoded = _summarize(
+                    inspections, proofs, native, subject=subject, host_id=host_id, canonical_root=canonical_root,
+                )
+                if await native.read_native_catalog_owner_inventory() != expected_routing:
+                    raise ValueError(_UNPROVEN)
+            require_current_configuration()
+            return encoded, evidence
+
+        original = await capture(routing)
+
+        async def recheck(created: NativeStorageAuthority) -> None:
+            try:
+                current = await native.read_native_catalog_owner_inventory()
+                prior = tuple(
+                    row for row in current["authority_locations"] if row["authority_id"] != created.authority_id
+                )
+                if current["owners"] != routing["owners"] or prior != routing["authority_locations"]:
+                    raise ValueError(_UNPROVEN)
+                (target,) = (row for row in current["authority_locations"] if row["authority_id"] == created.authority_id)
+                if (
+                    target["state"], target["root_generation"], target["inventory_digest"], target["host_id"],
+                    target["canonical_root"], target["user_id"], target["user_pool_id"], target["owner_namespace_id"],
+                ) != (
+                    "provisioning", created.root_generation, created.inventory_digest, host_id, canonical_root,
+                    subject.user_id, subject.user_pool_id, subject.owner_namespace_id,
+                ):
+                    raise ValueError(_UNPROVEN)
+                if await capture(current) != original:
+                    raise ValueError(_UNPROVEN)
+                await asyncio.to_thread(
+                    _verify_root_contents, created, [], deadline=time.monotonic() + _MAX_SNAPSHOT_SECONDS,
+                )
+                require_current_configuration()
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, NativeStorageUnavailable):
+                raise NativeStorageUnavailable(_UNPROVEN) from None
+
+        return original[0], _InventoryWitness(require_current_configuration, recheck)
     except (ConfigError, OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, NativeStorageUnavailable):
         raise NativeStorageUnavailable(_UNPROVEN) from None

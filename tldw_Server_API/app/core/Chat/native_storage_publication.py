@@ -14,7 +14,6 @@ from dataclasses import dataclass
 
 from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import execution_json
 from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import NativeStorageUnavailable
-from tldw_Server_API.app.core.Infrastructure.distributed_lock import _release_platform_file_lock
 from tldw_Server_API.app.core.Storage.native_storage_authority import NativeStorageAuthority
 from tldw_Server_API.app.core.Sync.v2.blob_store import STREAM_CHUNK_SIZE, _same_inode
 from tldw_Server_API.app.core.Sync_Contracts.blob_keys import namespace_storage_key
@@ -22,21 +21,15 @@ from tldw_Server_API.app.core.Sync_Contracts.blob_keys import namespace_storage_
 from .native_storage_candidate import (
     _MAX_RECEIPT_BYTES,
     _RECEIPT_NAME,
-    _candidate_guard,
-    _candidate_registration_proof,
     _check_candidate_storage,
     _flush,
-    _lock_registration_directory,
+    _open_sealed_native_candidate,
     _require_candidate_ids,
-    _require_registration_receipt,
-    _require_unerased_namespace,
-    candidate_guard_name,
 )
 from .native_storage_provisioning import (
     _IDENTITY_MISMATCH,
     _UNAVAILABLE,
     _identity,
-    _open_verified_native_storage_root,
     _PinnedTree,
     _require_contents,
     _require_owned,
@@ -140,8 +133,7 @@ def _has_final(namespace: int, record: _Publication) -> bool:
 
 def _payload_size(fd: int, parent: int, name: str, record: _Publication) -> int:
     """Inspect only the regular file still bound to its recorded inode and path."""
-    opened = os.fstat(fd)
-    _require_owned(opened, directory=False)
+    opened = _require_owned(fd, directory=False)
     if (opened.st_dev, opened.st_ino) != record.identity or not _same_inode(
         opened, os.stat(name, dir_fd=parent, follow_symlinks=False),
     ):
@@ -215,17 +207,26 @@ def _resume_scratch(
     _flush(fd)
 
 
-def _verify_exact_payload(fd: int, parent: int, name: str, record: _Publication, expected_hash: str) -> None:
+def _verify_exact_payload(
+    fd: int, parent: int, name: str, record: _Publication, expected_hash: str,
+    *, check: Callable[[], None] | None = None,
+) -> None:
     """Verify the complete bounded file and recheck its named inode."""
+    if check is not None:
+        check()
     if _payload_size(fd, parent, name, record) != record.size:
         raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
     digest = hashlib.sha256()
     for offset in range(0, record.size, STREAM_CHUNK_SIZE):
+        if check is not None:
+            check()
         length = min(STREAM_CHUNK_SIZE, record.size - offset)
         chunk = os.pread(fd, length, offset)
         if len(chunk) != length:
             raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
         digest.update(chunk)
+    if check is not None:
+        check()
     if digest.hexdigest() != expected_hash or _payload_size(fd, parent, name, record) != record.size:
         raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
 
@@ -255,45 +256,18 @@ def publish_sealed_native_candidate(
         raise ValueError("native_asset_content_mismatch")
     if storage_key != namespace_storage_key(namespace_id, "sha256:" + expected_hash):
         raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
-    name = candidate_guard_name(client_id, candidate_id)
-    device = authority.root_device
-    with _open_verified_native_storage_root(authority) as (tree, directories, check_root), ExitStack() as files:
-        locks = directories["_locks/native-candidates"]
-        # A missing original guard is a layout failure. Serialize that observation
-        # with registration, then let independent candidates publish concurrently.
-        _lock_registration_directory(locks)
-        try:
-            with _check_candidate_storage(on_mismatch):
-                guard, _ = _candidate_guard(
-                    tree, directories, name, upload_id=upload_id, namespace_id=namespace_id,
-                    device=device, allow_new=False,
-                )
-        finally:
-            _release_platform_file_lock(locks)
-
-        sealed, prepared = read_recorded()
-        with _check_candidate_storage(on_mismatch):
-            upload = tree.directory(directories["_uploads"], upload_id)
-            namespace = tree.directory(directories["blobs/v2"], namespace_id)
-            registration = tree.open_file(upload, _RECEIPT_NAME).fileno()
-
-            def check_seal() -> None:
-                check_root()
-                _require_unerased_namespace(directories[""], namespace_id)
-                proof = _candidate_registration_proof(
-                    authority, transfer_digest, guard=(f"_locks/native-candidates/{name}", guard),
-                    upload=(f"_uploads/{upload_id}", upload), namespace=(f"blobs/v2/{namespace_id}", namespace),
-                    receipt=registration,
-                )
-                if type(sealed) is not str or proof != sealed:
-                    raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
-                _require_registration_receipt(guard, registration, proof.encode("utf-8"))
-
-            check_seal()
+    with _open_sealed_native_candidate(
+        authority, client_id=client_id, candidate_id=candidate_id, namespace_id=namespace_id,
+        upload_id=upload_id, transfer_digest=transfer_digest, on_mismatch=on_mismatch, read_recorded=read_recorded,
+    ) as (layout, (_, prepared)), ExitStack() as files:
+        device = authority.root_device
+        tree, directories = layout.tree, layout.directories
+        upload, namespace = layout.upload, layout.namespace
+        check_seal = layout.check_seal
         admit()
         with _check_candidate_storage(on_mismatch):
             check_seal()
-            registration_digest = hashlib.sha256(sealed.encode("utf-8")).hexdigest()
+            registration_digest = layout.registration_digest
             record = _read_publication(
                 tree, upload, namespace_id=namespace_id, device=device,
                 transfer_digest=transfer_digest, registration_digest=registration_digest,

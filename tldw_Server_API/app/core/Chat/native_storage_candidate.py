@@ -1,4 +1,4 @@
-"""Seal the original staging and namespace directories for a quota-confirmed candidate."""
+"""Seal and reopen the original storage layout of a quota-confirmed candidate."""
 
 from __future__ import annotations
 
@@ -9,10 +9,16 @@ import re
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
+from typing import TypeVar
 
 from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import execution_json
 from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import NativeStorageUnavailable
-from tldw_Server_API.app.core.Infrastructure.distributed_lock import LockAcquisitionError, _acquire_platform_file_lock
+from tldw_Server_API.app.core.Infrastructure.distributed_lock import (
+    LockAcquisitionError,
+    _acquire_platform_file_lock,
+    _release_platform_file_lock,
+)
 from tldw_Server_API.app.core.Storage.native_storage_authority import (
     NativeStorageAuthority,
     native_authority_snapshot_digest,
@@ -31,6 +37,7 @@ from .native_storage_provisioning import (
 
 _RECEIPT_NAME = ".native-registration.json"
 _MAX_RECEIPT_BYTES = 4096
+_RecordedProofs = TypeVar("_RecordedProofs", bound=tuple[str | None, ...])
 
 
 def candidate_guard_name(client_id: str, candidate_id: str) -> str:
@@ -155,6 +162,66 @@ def _require_registration_receipt(guard: int, receipt: int, expected: bytes) -> 
         or os.pread(receipt, len(expected) + 1, 0) != expected
     ):
         raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
+
+
+@dataclass(frozen=True, slots=True)
+class _SealedCandidate:
+    """Pinned layout and verification function for a previously committed seal."""
+
+    tree: _PinnedTree
+    directories: dict[str, int]
+    upload: int
+    namespace: int
+    registration_digest: str
+    check_seal: Callable[[], None]
+
+
+@contextmanager
+def _open_sealed_native_candidate(
+    authority: NativeStorageAuthority, *, client_id: str, candidate_id: str, namespace_id: str,
+    upload_id: str, transfer_digest: str, on_mismatch: Callable[[], None],
+    read_recorded: Callable[[], _RecordedProofs],
+) -> Iterator[tuple[_SealedCandidate, _RecordedProofs]]:
+    """Open existing paths and check the latest committed seal under the candidate guard."""
+    _require_candidate_ids(authority, client_id, candidate_id, namespace_id, upload_id, transfer_digest)
+    name = candidate_guard_name(client_id, candidate_id)
+    with _open_verified_native_storage_root(authority) as (tree, directories, check_root):
+        locks = directories["_locks/native-candidates"]
+        # Serialize any missing-guard observation with registration.
+        _lock_registration_directory(locks)
+        try:
+            with _check_candidate_storage(on_mismatch):
+                guard, _ = _candidate_guard(
+                    tree, directories, name, upload_id=upload_id, namespace_id=namespace_id,
+                    device=authority.root_device, allow_new=False,
+                )
+        finally:
+            _release_platform_file_lock(locks)
+
+        recorded = read_recorded()
+        sealed = recorded[0]
+        with _check_candidate_storage(on_mismatch):
+            if type(sealed) is not str:
+                raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
+            upload = tree.directory(directories["_uploads"], upload_id)
+            namespace = tree.directory(directories["blobs/v2"], namespace_id)
+            registration = tree.open_file(upload, _RECEIPT_NAME).fileno()
+
+            def check_seal() -> None:
+                check_root()
+                _require_unerased_namespace(directories[""], namespace_id)
+                proof = _candidate_registration_proof(
+                    authority, transfer_digest, guard=(f"_locks/native-candidates/{name}", guard),
+                    upload=(f"_uploads/{upload_id}", upload), namespace=(f"blobs/v2/{namespace_id}", namespace),
+                    receipt=registration,
+                )
+                if proof != sealed:
+                    raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
+                _require_registration_receipt(guard, registration, proof.encode("utf-8"))
+
+            check_seal()
+        digest = hashlib.sha256(sealed.encode("utf-8")).hexdigest()
+        yield _SealedCandidate(tree, directories, upload, namespace, digest, check_seal), recorded
 
 
 @contextmanager

@@ -8,11 +8,12 @@ import re
 import sqlite3
 import stat
 import time
+from collections import defaultdict
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import execution_json
 from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import NativeStorageUnavailable
@@ -33,6 +34,9 @@ from .native_storage_schema import (
     native_storage_schema_statements,
 )
 
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Chat.native_fork_schemas import NativeScopeV1
+
 _UNPROVEN = "native_authority_inventory_unproven"
 _MAX_ROWS = 10_000
 _MAX_SCHEMAS = 1_024
@@ -46,6 +50,9 @@ _FILE_TABLES = frozenset((
     "native_chat_quota_intents", "native_chat_transfers", "native_chat_erasure_settlements",
 ))
 _OPERATIONS = "native_chat_operations"
+_CANDIDATES = "native_chat_asset_candidates"
+_TRANSFERS = "native_chat_transfers"
+_INTENTS = "native_chat_quota_intents"
 _LIFECYCLE = "native_chat_owner_lifecycle"
 _WORK = "native_chat_cleanup_work"
 _STARTUP = "workspace_chat_startup_receipts"
@@ -54,6 +61,41 @@ _OPERATION_TEXT_FIELDS = (
     "source_conversation_id", "child_conversation_id", "request_digest", "projection_version", "state",
     "admission_namespace_id", "canonical_request_json", "result_json",
 )
+_CHAIN_FIELDS = {
+    _CANDIDATES: (
+        "client_id", "candidate_id", "operation_kind", "operation_id", "owner_key", "attempt_generation",
+        "storage_namespace_id", "upload_id", "expected_hash", "expected_size_bytes", "mime_type",
+        "representation", "state", "storage_key",
+    ),
+    _TRANSFERS: (
+        "client_id", "candidate_id", "attempt_generation", "quota_user_id", "quota_user_pool_id",
+        "physical_authority_id", "root_generation", "host_id", "storage_namespace_id", "upload_id",
+        "storage_key", "quota_reservation_key", "transfer_json", "transfer_digest", "authority_snapshot_json",
+        "authority_snapshot_digest", "physical_registration_json", "physical_registration_digest",
+        "journal_frame_count", "journal_head_digest", "reserve_ack_json", "prepared_proof_json",
+        "removal_proof_json", "release_ack_json", "blocker_code",
+    ),
+    _INTENTS: ("client_id", "candidate_id", "intent_kind", "owner_key", "size_bytes", "state", "quota_owner_json"),
+}
+
+
+@dataclass
+class CatalogChainBudget:
+    """Bound retained chain metadata across the configured catalog scan."""
+
+    remaining: int = _MAX_OPERATION_JSON
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedCatalogChain:
+    """Catalog facts that still require original AuthNZ and physical verification."""
+
+    owner_namespace_id: str
+    request_digest: str
+    scope: NativeScopeV1
+    candidate: dict[str, Any]
+    transfer: dict[str, Any]
+    intent: dict[str, Any]
 
 
 def _remaining(deadline: float) -> float:
@@ -126,10 +168,8 @@ def _owner_matches(conn: Any, schema: str | None, client_id: str, namespace_id: 
     return len(owners) == 1 and owners[0]["owner_namespace_id"] == namespace_id
 
 
-def _operation_is_non_file(
-    conn: Any, row: Any, *, schema: str | None, inventory_role: str | None, inspect_inline: bool, deadline: float,
-) -> bool:
-    """Require a valid original request and prove any embedded bytes are held by messages."""
+def _inventory_request(row: Any) -> Any | None:
+    """Validate the canonical original operation shared by both inventory paths."""
     from tldw_Server_API.app.core.Chat.native_fork_projection import (
         native_asset_retention_request_digest,
         native_fork_request_digest,
@@ -139,12 +179,10 @@ def _operation_is_non_file(
     from .native_fork_store import NativeForkStore
 
     try:
-        if row["file_bound"]:
-            return False
         NativeAdmission(row["client_id"], row["admission_epoch"], row["admission_namespace_id"])
         fork = row["operation_kind"] == "native_fork_v1"
         if not fork and row["operation_kind"] != "native_asset_retention_v1":
-            return False
+            return None
         request_type = NativeForkRequestV1 if fork else NativeAssetRetentionRequestV1
         request = request_type.model_validate_json(row["canonical_request_json"])
         request_digest = native_fork_request_digest if fork else native_asset_retention_request_digest
@@ -160,14 +198,23 @@ def _operation_is_non_file(
             or row["attempt_generation"] < 0
             or execution_json(request.model_dump(mode="json")) != row["canonical_request_json"]
         ):
-            return False
+            return None
         NativeForkStore._result(dict(row))  # Validates existing committed receipts as well.
-        retained = [entry for entry in request.asset_manifest if entry.fidelity_disposition == "retained"]
+        return request
     except (ValueError, TypeError, RecursionError):
+        return None
+
+
+def _operation_is_non_file(
+    conn: Any, row: Any, *, schema: str | None, inventory_role: str | None, inspect_inline: bool, deadline: float,
+) -> bool:
+    """Require a valid original request and prove any embedded bytes are held by messages."""
+    if row["file_bound"] or (request := _inventory_request(row)) is None:
         return False
+    retained = [entry for entry in request.asset_manifest if entry.fidelity_disposition == "retained"]
     if not retained:
         return True
-    if not fork or not inspect_inline or any(
+    if row["operation_kind"] != "native_fork_v1" or not inspect_inline or any(
         entry.representation != "embedded_image_v1" or entry.role != "message_image" for entry in retained
     ):
         return False
@@ -241,9 +288,93 @@ def _inline_manifest_matches(
     return True
 
 
+def _read_chain_rows(
+    conn: Any, table: str, count: int, *, schema: str | None, deadline: float, budget: CatalogChainBudget,
+) -> dict[tuple[str, str], dict[str, Any]]:
+    fields = _CHAIN_FIELDS[table]
+    relation = _relation_name(table, schema)
+    length = "octet_length" if schema is not None else "length"
+    cast = "TEXT" if schema is not None else "BLOB"
+    size = " + ".join(f"COALESCE({length}(CAST({field} AS {cast})),0)" for field in fields)
+    _before_query(conn, deadline, postgres=schema is not None)
+    consumed = conn.execute(
+        f"SELECT COALESCE(SUM({size}),0) AS n FROM {relation}",  # nosec B608 # Fixed fields and quoted relation.
+    ).fetchone()["n"]
+    if consumed > budget.remaining:
+        raise ValueError(_UNPROVEN)
+    budget.remaining -= consumed
+    _before_query(conn, deadline, postgres=schema is not None)
+    rows = conn.execute(
+        f"SELECT {', '.join(fields)} FROM {relation}",  # nosec B608 # Fixed fields and quoted relation.
+    ).fetchall()
+    keyed = {(row["client_id"], row["candidate_id"]): dict(row) for row in rows}
+    if len(rows) != count or len(keyed) != count:
+        raise ValueError(_UNPROVEN)
+    return keyed
+
+
+def _prepared_rows(
+    conn: Any, counts: dict[str, int], *, schema: str | None, deadline: float, budget: CatalogChainBudget,
+) -> dict[tuple[str, str, str], list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]]]:
+    count = counts.get(_CANDIDATES, 0)
+    if not count or any(counts.get(name) != count for name in (_TRANSFERS, _INTENTS)):
+        return {}
+    candidates, transfers, intents = (
+        _read_chain_rows(conn, name, count, schema=schema, deadline=deadline, budget=budget) for name in _CHAIN_FIELDS
+    )
+    if candidates.keys() != transfers.keys() or candidates.keys() != intents.keys():
+        return {}
+    grouped = defaultdict(list)
+    for key, candidate in candidates.items():
+        _remaining(deadline)
+        transfer, intent = transfers[key], intents[key]
+        if (
+            candidate["state"] != "prepared"
+            or candidate["attempt_generation"] != transfer["attempt_generation"]
+            or not all(transfer[field] for field in (
+                "physical_registration_json", "physical_registration_digest", "reserve_ack_json", "prepared_proof_json",
+            ))
+            or any(transfer[field] is not None for field in (
+                "blocker_code", "journal_frame_count", "journal_head_digest", "removal_proof_json", "release_ack_json",
+            ))
+            or (intent["intent_kind"], intent["state"], intent["owner_key"], intent["size_bytes"])
+            != ("reserve", "confirmed", candidate["owner_key"], candidate["expected_size_bytes"])
+        ):
+            return {}
+        grouped[(candidate["client_id"], candidate["operation_kind"], candidate["operation_id"])].append(
+            (candidate, transfer, intent),
+        )
+    return grouped
+
+
+def _prepared_operation_chains(
+    conn: Any, operation: Any, rows: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]],
+    *, schema: str | None, deadline: float,
+) -> list[PreparedCatalogChain]:
+    if (
+        operation["operation_kind"] != "native_asset_retention_v1" or operation["state"] != "preparing"
+        or (request := _inventory_request(operation)) is None
+        or not _owner_matches(conn, schema, operation["client_id"], operation["admission_namespace_id"], deadline=deadline)
+    ):
+        return []
+    retained = {
+        (entry.hash, entry.representation) for entry in request.asset_manifest if entry.fidelity_disposition == "retained"
+    }
+    return [
+        PreparedCatalogChain(
+            operation["admission_namespace_id"], operation["request_digest"], request.scope, candidate, transfer, intent,
+        )
+        for candidate, transfer, intent in rows
+        if (candidate["expected_hash"], candidate["representation"]) in retained
+        and (candidate["owner_key"], candidate["attempt_generation"])
+        == (operation["owner_key"], operation["attempt_generation"])
+    ]
+
+
 def _summarize(
     conn: Any, descriptor: NativeCatalogDescriptor, names: set[str], *, schema: str | None,
-    expected_owner: tuple[str, str] | None, deadline: float, inventory_role: str | None = None,
+    expected_owner: tuple[str, str] | None, deadline: float, budget: CatalogChainBudget, allow_prepared: bool,
+    inventory_role: str | None = None,
 ) -> dict[str, Any]:
     _remaining(deadline)
     postgres = schema is not None
@@ -257,8 +388,6 @@ def _summarize(
             raise ValueError(_UNPROVEN)
 
     counts = _inventory_counts(conn, names, schema=schema, deadline=deadline)
-    # This version has no production producer/verifier for registered physical
-    # proofs. Each physical-evidence row stays unknown, including orphan rows.
     unknown = sum(counts.get(name, 0) for name in _FILE_TABLES)
     if counts.get(_WORK):
         work = _relation_name(_WORK, schema)
@@ -267,7 +396,14 @@ def _summarize(
             f"SELECT COUNT(*) AS n FROM {work} WHERE kind<>'epoch_phase' OR candidate_id IS NOT NULL"  # nosec B608 # Quoted fixed table.
         ).fetchone()["n"]
 
+    chains = []
+    prepared_operations = 0
     non_file = 0
+    prepared = (
+        _prepared_rows(conn, counts, schema=schema, deadline=deadline, budget=budget)
+        if names == _CURRENT and allow_prepared else {}
+    )
+    inspect_inline = unknown == 3 * sum(map(len, prepared.values()))
     if names == _CURRENT and counts.get(_OPERATIONS):
         operations = _relation_name(_OPERATIONS, schema)
         candidates = _relation_name("native_chat_asset_candidates", schema)
@@ -295,17 +431,25 @@ def _summarize(
             if row is None:
                 raise ValueError(_UNPROVEN)
             _remaining(deadline)
+            key = (row["client_id"], row["operation_kind"], row["operation_id"])
+            if candidates_for_operation := prepared.get(key):
+                verified = _prepared_operation_chains(conn, row, candidates_for_operation, schema=schema, deadline=deadline)
+                chains.extend(verified)
+                if len(verified) == len(candidates_for_operation):
+                    prepared_operations += 1
+                continue
             non_file += _operation_is_non_file(
-                conn, row, schema=schema, inventory_role=inventory_role, inspect_inline=not unknown, deadline=deadline,
+                conn, row, schema=schema, inventory_role=inventory_role,
+                inspect_inline=inspect_inline, deadline=deadline,
             )
-    unknown += counts.get(_OPERATIONS, 0) - non_file
+    unknown += counts.get(_OPERATIONS, 0) - non_file - prepared_operations - 3 * len(chains)
     _remaining(deadline)
     return {
         "descriptor": asdict(descriptor),
         "native_table_counts": counts,
         "unqualified_file_count": unknown,
         "non_file_count": non_file,
-        "chains": [],
+        "chains": sorted(chains, key=lambda chain: (chain.candidate["client_id"], chain.candidate["candidate_id"])),
     }
 
 
@@ -330,6 +474,7 @@ def _sqlite_identity(path: Path) -> tuple[int, int, int, int] | None:
 
 def _inspect_sqlite_catalog(
     path: Path, descriptor: NativeCatalogDescriptor, *, expected_owner: tuple[str, str] | None = None,
+    budget: CatalogChainBudget | None = None, allow_prepared: bool = True,
 ) -> dict[str, Any]:
     """Own a read-only snapshot of one exact local catalog without applying migrations."""
     deadline = time.monotonic() + _MAX_SECONDS
@@ -375,7 +520,10 @@ def _inspect_sqlite_catalog(
                     _remaining(deadline)
                     actual = {(row["name"], row["type"]) for row in conn.execute("SELECT * FROM pragma_table_xinfo(?)", (name,))}
                     _validate_columns(actual, expected[name], name)
-            result = _summarize(conn, descriptor, names, schema=None, expected_owner=expected_owner, deadline=deadline)
+            result = _summarize(
+                conn, descriptor, names, schema=None, expected_owner=expected_owner, deadline=deadline,
+                budget=budget if budget is not None else CatalogChainBudget(), allow_prepared=allow_prepared,
+            )
         after = tuple(map(_sqlite_identity, files))
         if before != after:
             raise ValueError(_UNPROVEN)
@@ -568,12 +716,15 @@ def _postgres_schema(conn: Any, schema: str, inventory_role: str, *, deadline: f
 
 def _inspect_postgres_catalogs(
     backend: Any, *, inventory_role: str | None = None, expected_owner: tuple[str, str] | None = None,
+    budget: CatalogChainBudget | None = None,
 ) -> list[dict[str, Any]]:
     """Read every bounded configured PostgreSQL schema using the explicit exact inventory role."""
     from psycopg import Error
 
     if type(inventory_role) is not str or inventory_role not in _configured_inventory_roles():
         raise NativeStorageUnavailable(_UNPROVEN)
+    if budget is None:
+        budget = CatalogChainBudget()
     try:
         if backend.backend_type != BackendType.POSTGRESQL:
             raise ValueError(_UNPROVEN)
@@ -597,7 +748,7 @@ def _inspect_postgres_catalogs(
                 catalogs.append(_summarize(
                     conn, _pg_route_descriptor(conn, schema, database=database), names, schema=schema,
                     expected_owner=expected_owner if schema == configured_schema else None, deadline=deadline,
-                    inventory_role=inventory_role,
+                    inventory_role=inventory_role, budget=budget, allow_prepared=schema == configured_schema,
                 ))
         _remaining(deadline)
         return catalogs

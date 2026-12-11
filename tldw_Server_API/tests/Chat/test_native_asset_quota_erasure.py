@@ -18,7 +18,11 @@ from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
 from tldw_Server_API.app.core.AuthNZ.migrations import apply_authnz_migrations
 from tldw_Server_API.app.core.AuthNZ.native_quota_erasure_schema import require_native_quota_erasure_catalog
-from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import AuthnzNativeStorageRepo, NativeStorageUnavailable
+from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import (
+    AuthnzNativeStorageRepo,
+    NativeStorageUnavailable,
+    original_quota_json,
+)
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.DB_Management.chacha.native_erasure_types import ErasedAssetIdentity, ErasedAssetReceipt
 from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import (
@@ -86,6 +90,53 @@ async def test_sqlite_existing_ledger_refuses_to_serve_without_terminal_guards(s
             await pool.initialize()
     finally:
         await pool.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_registered_quota_read_refuses_missing_guard(sqlite_receipt_setup):
+    pool = sqlite_receipt_setup["pool"]
+    subject = await AuthnzNativeStorageRepo(pool).resolve_original_chat_subject(
+        client_id=str(sqlite_receipt_setup["user_id"]),
+        owner_namespace_id=sqlite_receipt_setup["db"].capture_chat_write_admission().owner_namespace_id,
+    )
+
+    async def remove_guard():
+        with closing(sqlite3.connect(pool.db_path)) as conn, conn:
+            conn.execute("DROP TRIGGER native_quota_erased_delete")
+
+    await _assert_registered_quota_read_requires_guard(pool, subject, remove_guard)
+
+
+@pytest.mark.asyncio
+async def test_postgres_registered_quota_read_refuses_missing_guard(pg_database_config):
+    pool = _postgres_quota_pool(pg_database_config)
+    try:
+        await pool.initialize()
+        subject, _ = await _postgres_quota_identity(pool)
+
+        async def remove_guard():
+            async with unmanaged_authnz_pg_connection(pg_database_config.pg_database) as conn:
+                await conn.execute("DROP TRIGGER native_quota_erased_delete ON public.native_chat_quota_erased_reservations")
+
+        await _assert_registered_quota_read_requires_guard(pool, subject, remove_guard)
+    finally:
+        await pool.close()
+
+
+async def _assert_registered_quota_read_requires_guard(pool, subject, remove_guard):
+    user_uuid = await pool.fetchval("SELECT uuid FROM users WHERE id = ?", subject.user_id)
+    owner = NativeQuotaOwner(subject.user_id, "native:original", str(user_uuid))
+    key = "candidate-one"
+    original = await StorageQuotaService(pool).reserve_native_bytes(owner, key, 13, chat_subject=subject)
+    ledger = NativeQuotaReservationStore(pool)
+    stamp = original_quota_json(subject.owner_namespace_id, subject.user_pool_id, (subject.user_pool_id,))
+    assert await ledger.resolve_registered(owner, key, subject) == (original, stamp)
+
+    # Damage the already-initialized disposable catalog after the original allocation exists.
+    await remove_guard()
+    with pytest.raises(NativeStorageUnavailable, match="native_quota_erasure_catalog_unqualified"):
+        await ledger.resolve_registered(owner, key, subject)
+    assert await ledger.resolve(owner, key) == original
 
 
 @pytest.mark.asyncio
@@ -225,6 +276,7 @@ async def _assert_verified_release_before_reserve(pool, subject, identity):
     owner = NativeQuotaOwner(subject.user_id, "native:original", str(user_uuid))
     key = identity.quota_reservation_key
     physical_ack = ErasedAssetReceipt(identity, physical_erased=True, quota_erased=False)
+    expected_stamp = original_quota_json(subject.owner_namespace_id, subject.user_pool_id, identity.pool_ids)
     assert await quota.release_native_bytes(owner, key) is None
 
     with pytest.raises(NativeStorageUnavailable, match="native_physical_erasure_unconfirmed"):
@@ -237,12 +289,18 @@ async def _assert_verified_release_before_reserve(pool, subject, identity):
         await quota.release_verified_native_bytes(
             owner, 13, false_pool, physical_ack=replace(physical_ack, identity=false_pool),
         )
+    with pytest.raises(NativeQuotaConflictError, match="native_quota_original_identity_mismatch"):
+        await quota.release_verified_native_bytes(
+            owner, 13, identity, physical_ack=physical_ack, expected_stamp=expected_stamp,
+        )
     assert await quota.resolve_native_reservation(owner, key) is None
 
     released = await quota.release_verified_native_bytes(owner, 13, identity, physical_ack=physical_ack)
     assert released.state == "released"
     assert await quota.reserve_native_bytes(owner, key, 13, chat_subject=subject) == released
-    assert await quota.release_verified_native_bytes(owner, 13, identity, physical_ack=physical_ack) == released
+    assert await quota.release_verified_native_bytes(
+        owner, 13, identity, physical_ack=physical_ack, expected_stamp=expected_stamp,
+    ) == released
     assert await quota.native_usage(subject.user_id) == {"bytes": 0, "count": 0}
     settled = await quota.erase_released_reservation(identity, physical_ack=physical_ack)
     assert settled == ErasedAssetReceipt(identity, physical_erased=True, quota_erased=True)

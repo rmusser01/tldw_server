@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
+import errno
 import hashlib
 import os
 import stat
 import sys
-from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import ExitStack, asynccontextmanager, contextmanager
+from functools import cache
 from pathlib import Path
 from typing import BinaryIO
 
 import psutil
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ.database import await_cancellation_safe_cleanup
 from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject, execution_json
 from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import AuthnzNativeStorageRepo, NativeStorageUnavailable
 from tldw_Server_API.app.core.Storage.native_storage_authority import NativeStorageAuthority, managed_native_root
@@ -32,19 +36,104 @@ _INVENTORY_UNPROVEN = "native_authority_inventory_unproven"
 _MARKER = ".native/authority.json"
 _DIRECTORIES = (".native", "_locks", "_locks/native-candidates", "_uploads", "blobs", "blobs/v2")
 _PERMANENT = (*_DIRECTORIES, _MARKER)
+_ACL_TYPE_EXTENDED = 0x00000100
+_ACL_EXTENDED_DENY = 2
+_ACL_FIRST_ENTRY = 0
+_ACL_NEXT_ENTRY = -1
+_ACL_MAX_ENTRIES = 128
+_ATTR_VOL_MOUNTFLAGS = 0x00004000
+_ATTR_VOL_INFO = 0x80000000
+_MNT_IGNORE_OWNERSHIP = 0x00200000
+
+
+class _DarwinAttrList(ctypes.Structure):
+    """LP64 Darwin attribute request layout from sys/attr.h."""
+
+    _fields_ = [
+        ("bitmapcount", ctypes.c_uint16),
+        ("reserved", ctypes.c_uint16),
+        ("commonattr", ctypes.c_uint32),
+        ("volattr", ctypes.c_uint32),
+        ("dirattr", ctypes.c_uint32),
+        ("fileattr", ctypes.c_uint32),
+        ("forkattr", ctypes.c_uint32),
+    ]
+
+
+@cache
+def _darwin_storage_api() -> ctypes.CDLL:
+    """Bind the native read-only permission queries for the qualified host."""
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.acl_get_fd_np.argtypes = (ctypes.c_int, ctypes.c_uint)
+        libc.acl_get_fd_np.restype = ctypes.c_void_p
+        libc.acl_valid.argtypes = (ctypes.c_void_p,)
+        libc.acl_get_entry.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))
+        libc.acl_get_tag_type.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint))
+        libc.acl_free.argtypes = (ctypes.c_void_p,)
+        libc.fgetattrlist.argtypes = (
+            ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint,
+        )
+    except (AttributeError, OSError):
+        raise NativeStorageUnavailable(_UNAVAILABLE) from None
+    return libc
+
+
+def _darwin_mount_flags(fd: int) -> int:
+    """Read the actual volume's kernel mount flags from an anchored descriptor."""
+    request = _DarwinAttrList(bitmapcount=5, volattr=_ATTR_VOL_INFO | _ATTR_VOL_MOUNTFLAGS)
+    result = (ctypes.c_uint32 * 2)()
+    size = ctypes.sizeof(result)
+    if _darwin_storage_api().fgetattrlist(fd, ctypes.byref(request), result, size, 0) != 0 or result[0] != size:
+        raise NativeStorageUnavailable(_UNAVAILABLE)
+    return result[1]
+
+
+def _require_private_acl(fd: int) -> None:
+    """Allow an absent or deny-only Darwin extended ACL."""
+    libc = _darwin_storage_api()
+    ctypes.set_errno(0)
+    acl = libc.acl_get_fd_np(fd, _ACL_TYPE_EXTENDED)
+    if not acl:
+        # Darwin filesec_get_property reports an absent ACL as ENOENT.
+        if ctypes.get_errno() == errno.ENOENT:
+            return
+        raise NativeStorageUnavailable(_UNAVAILABLE)
+    try:
+        if libc.acl_valid(acl) != 0:
+            raise NativeStorageUnavailable(_UNAVAILABLE)
+        index = _ACL_FIRST_ENTRY
+        for _ in range(_ACL_MAX_ENTRIES + 1):
+            entry = ctypes.c_void_p()
+            ctypes.set_errno(0)
+            status = libc.acl_get_entry(acl, index, ctypes.byref(entry))
+            # Darwin uses EINVAL to end iteration on a valid ACL.
+            if status == -1 and ctypes.get_errno() == errno.EINVAL:
+                return
+            tag = ctypes.c_uint()
+            if status != 0 or not entry or libc.acl_get_tag_type(entry, ctypes.byref(tag)) != 0:
+                raise NativeStorageUnavailable(_UNAVAILABLE)
+            if tag.value != _ACL_EXTENDED_DENY:
+                raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
+            index = _ACL_NEXT_ENTRY
+        raise NativeStorageUnavailable(_UNAVAILABLE)
+    finally:
+        libc.acl_free(acl)
 
 
 def _require_supported_root() -> None:
     """Use the locally qualified filesystem and descriptor primitives."""
-    if sys.platform != "darwin" or os.scandir not in os.supports_fd:
+    if sys.platform != "darwin" or ctypes.sizeof(ctypes.c_void_p) != 8 or os.scandir not in os.supports_fd:
         raise NativeStorageUnavailable(_UNAVAILABLE)
     try:
         _require_native_storage_capabilities()
     except ValueError as exc:
         raise NativeStorageUnavailable(_UNAVAILABLE) from exc
+    _darwin_storage_api()
 
 
-def _qualified_filesystem(path: Path, device: int) -> str:
+def _qualified_filesystem(path: Path, fd: int) -> str:
+    """Require the original local APFS volume to enforce ownership."""
     partitions = psutil.disk_partitions(all=True)
     if any(Path(p.mountpoint) != path and Path(p.mountpoint).is_relative_to(path) for p in partitions):
         raise NativeStorageUnavailable(_UNAVAILABLE)
@@ -58,19 +147,24 @@ def _qualified_filesystem(path: Path, device: int) -> str:
     mount = closest[0]
     if (
         mount.fstype != "apfs" or "local" not in mount.opts.split(",")
-        or os.stat(mount.mountpoint, follow_symlinks=False).st_dev != device
+        or os.stat(mount.mountpoint, follow_symlinks=False).st_dev != os.fstat(fd).st_dev
+        or _darwin_mount_flags(fd) & _MNT_IGNORE_OWNERSHIP
     ):
         raise NativeStorageUnavailable(_UNAVAILABLE)
     return mount.fstype
 
 
-def _require_owned(node: os.stat_result, *, directory: bool) -> None:
+def _require_owned(fd: int, *, directory: bool) -> os.stat_result:
+    """Check the mode and extended ACL of an original managed descriptor."""
+    node = os.fstat(fd)
     kind = stat.S_ISDIR if directory else stat.S_ISREG
     if (
         node.st_uid != os.geteuid() or node.st_mode & 0o022
         or not kind(node.st_mode) or (not directory and node.st_nlink != 1)
     ):
         raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
+    _require_private_acl(fd)
+    return node
 
 
 class _PinnedTree:
@@ -151,8 +245,7 @@ def _require_contents(directory: int, *names: str) -> None:
 
 
 def _identity(fd: int, root_device: int, *, directory: bool) -> tuple[int, int]:
-    opened = os.fstat(fd)
-    _require_owned(opened, directory=directory)
+    opened = _require_owned(fd, directory=directory)
     if opened.st_dev != root_device:
         raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
     return opened.st_dev, opened.st_ino
@@ -182,16 +275,15 @@ def _create_native_storage_root(
     try:
         with ExitStack() as stack:
             tree = _PinnedTree(stack, root.parent)
-            parent = os.fstat(tree.parent)
-            _require_owned(parent, directory=True)
-            _qualified_filesystem(root.parent, parent.st_dev)
+            parent = _require_owned(tree.parent, directory=True)
+            _qualified_filesystem(root.parent, tree.parent)
             try:
                 os.mkdir(root.name, 0o700, dir_fd=tree.parent)
             except FileExistsError:
                 pass
             root_fd = tree.directory(tree.parent, root.name)
             root_device, root_inode = _identity(root_fd, parent.st_dev, directory=True)
-            filesystem = _qualified_filesystem(root, root_device)
+            filesystem = _qualified_filesystem(root, root_fd)
             _require_contents(root_fd)
             children = _open_permanent_directories(tree, root_fd, create=True)
             marker = tree.create_file(children[".native"], "authority.json")
@@ -248,13 +340,13 @@ def _open_verified_native_storage_root(
             root_fd = tree.directory(tree.parent, root.name)
 
             def check_root() -> None:
-                _require_owned(os.fstat(tree.parent), directory=True)
+                _require_owned(tree.parent, directory=True)
                 if _identity(root_fd, authority.root_device, directory=True) != (
                     authority.root_device, authority.root_inode,
                 ):
                     raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
                 try:
-                    filesystem = _qualified_filesystem(root, authority.root_device)
+                    filesystem = _qualified_filesystem(root, root_fd)
                 except NativeStorageUnavailable:
                     # This root already qualified at enrollment. Losing that
                     # topology invalidates its recorded physical identity.
@@ -352,33 +444,60 @@ async def provision_native_storage(
     _require_supported_root()
     from .native_storage_inventory import inventory_native_catalogs_for_provisioning
 
-    inventory, require_current_configuration = await inventory_native_catalogs_for_provisioning(
+    inventory, witness = await inventory_native_catalogs_for_provisioning(
         subject=subject, host_id=host_id, native=native, inventory_role=inventory_role,
     )
     # Only the transaction that inserts the original intent can create files.
-    require_current_configuration()
+    witness()
     authority_id, generation = await native.begin_authority_provisioning(
         host_id=host_id, canonical_root=str(root), subject=subject, inventory_json=inventory, require_new=True,
     )
-    try:
-        created = await _create_after_intent(
-            root, subject, host_id, authority_id, generation, hashlib.sha256(inventory.encode("utf-8")).hexdigest(),
-            require_current_configuration,
-        )
-        require_current_configuration()
-        if managed_native_root(subject.user_id) != root:
-            raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
-        ready = await native.finish_authority_provisioning(
-            subject=subject, authority_id=authority_id, root_generation=generation,
-            filesystem_type=created.filesystem_type, root_device=created.root_device, root_inode=created.root_inode,
-            permanent_identities=created.permanent_identities,
-        )
+
+    @asynccontextmanager
+    async def block_on_failed_verification() -> AsyncIterator[None]:
+        try:
+            yield
+        except NativeStorageUnavailable as exc:
+            code = _INVENTORY_UNPROVEN if str(exc) == _INVENTORY_UNPROVEN else _IDENTITY_MISMATCH
+            await await_cancellation_safe_cleanup(
+                native.block_authority(subject=subject, authority_id=authority_id, code=code),
+            )
+            raise
+
+    def verify_ready_seal(ready: NativeStorageAuthority) -> None:
         if ready != created:
             raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
-        await asyncio.to_thread(verify_native_storage_root, ready)
-        require_current_configuration()
+        witness()
+
+    async def reconcile_cancelled_seal() -> None:
+        async with block_on_failed_verification():
+            # Commit can succeed before the driver's cancelled call returns.
+            current = await native.read_native_catalog_owner_inventory()
+            target = next((row for row in current["authority_locations"] if row["authority_id"] == authority_id), None)
+            if target is None:
+                raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
+            if target["state"] == "ready":
+                ready = await native.read_ready_authority(host_id=host_id, canonical_root=str(root), subject=subject)
+                verify_ready_seal(ready)
+
+    async with block_on_failed_verification():
+        created = await _create_after_intent(
+            root, subject, host_id, authority_id, generation, hashlib.sha256(inventory.encode("utf-8")).hexdigest(),
+            witness,
+        )
+        await witness.recheck(created)
+        witness()
+        try:
+            ready = await native.finish_authority_provisioning(
+                subject=subject, authority_id=authority_id, root_generation=generation,
+                filesystem_type=created.filesystem_type, root_device=created.root_device, root_inode=created.root_inode,
+                permanent_identities=created.permanent_identities,
+            )
+        except asyncio.CancelledError:
+            try:
+                await await_cancellation_safe_cleanup(reconcile_cancelled_seal())
+            except NativeStorageUnavailable as exc:
+                logger.debug("Cancelled native ready seal settled (error_type={})", type(exc).__name__)
+            raise
+        verify_ready_seal(ready)
         return ready
-    except NativeStorageUnavailable as exc:
-        code = _INVENTORY_UNPROVEN if str(exc) == _INVENTORY_UNPROVEN else _IDENTITY_MISMATCH
-        await native.block_authority(subject=subject, authority_id=authority_id, code=code)
-        raise

@@ -12,11 +12,17 @@ from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject
-from tldw_Server_API.app.core.AuthNZ.exceptions import StorageError
+from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError, StorageError
 from tldw_Server_API.app.core.AuthNZ.native_quota_erasure_schema import require_native_quota_erasure_catalog
-from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import NativeReservationErased, original_quota_json
+from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import (
+    NativeReservationErased,
+    NativeStorageUnavailable,
+    original_quota_json,
+)
+from tldw_Server_API.app.core.AuthNZ.transaction_bound_pool import TransactionBoundPool
 from tldw_Server_API.app.core.DB_Management.chacha.native_erasure_types import ErasedAssetIdentity
 from tldw_Server_API.app.core.DB_Management.vn_generated_files_queries import VNGeneratedFilesQueries
+from tldw_Server_API.app.core.exceptions import SchemaReadinessError
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
@@ -221,8 +227,18 @@ class NativeQuotaReservationStore:
     async def resolve_registered(
         self, owner: NativeQuotaOwner, candidate_key: str, subject: FrozenChatSubject,
     ) -> tuple[NativeQuotaReservation, str] | None:
-        """Read allocation and original pool stamp together without creating a replacement."""
-        row = await self._reservation_row(owner, candidate_key)
+        """Verify the quota catalog and read the original allocation on the same snapshot."""
+        self.require_key(candidate_key)
+        if isinstance(self.db_pool, TransactionBoundPool):
+            raise NativeQuotaConflictError("native_quota_requires_committed_authority")
+        try:
+            async with self.db_pool.transaction(read_only=True) as conn:
+                postgres = self.db_pool.pool is not None
+                await require_native_quota_erasure_catalog(conn, postgres=postgres)
+                bound = NativeQuotaReservationStore(TransactionBoundPool(conn, postgres=postgres))
+                row = await bound._reservation_row(owner, candidate_key)
+        except (DatabaseError, SchemaReadinessError):
+            raise NativeStorageUnavailable("native_quota_erasure_catalog_unqualified") from None
         if row is None:
             return None
         stamp = row["original_quota_json"]
@@ -324,6 +340,7 @@ class NativeQuotaReservationStore:
 
     async def release_verified_original(
         self, owner: NativeQuotaOwner, identity: ErasedAssetIdentity, size_bytes: int,
+        *, expected_stamp: str | None = None,
     ) -> NativeQuotaReservation:
         """Release or create a released row for a candidate already proved physically removed."""
         from tldw_Server_API.app.core.AuthNZ.dsr_execution_schema import require_chat_pool_catalog
@@ -361,8 +378,12 @@ class NativeQuotaReservationStore:
 
         key = identity.quota_reservation_key
         original = original_quota_json(identity.owner_namespace_id, identity.user_pool_id, identity.pool_ids)
+        if expected_stamp is not None and expected_stamp != original:
+            raise NativeQuotaConflictError(mismatch)
         existing = await self.resolve(owner, key)
         if existing is None:
+            if expected_stamp is not None:
+                raise NativeQuotaConflictError(mismatch)
             return await self._insert(owner, key, size_bytes, original_json=original, state="released")
         stamped = await self.db_pool.fetchone(
             "SELECT original_quota_json FROM native_chat_quota_reservations WHERE user_id=? AND candidate_key=?",

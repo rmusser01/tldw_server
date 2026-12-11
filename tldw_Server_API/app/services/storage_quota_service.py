@@ -251,9 +251,9 @@ class StorageQuotaService:
 
     async def release_verified_native_bytes(
         self, owner: NativeQuotaOwner, size_bytes: int, identity: ErasedAssetIdentity, *,
-        physical_ack: ErasedAssetReceipt,
+        physical_ack: ErasedAssetReceipt, expected_stamp: str | None = None,
     ) -> NativeQuotaReservation:
-        """Settle a persisted original cleanup intent after exact physical erasure."""
+        """Settle verified removal, requiring an existing allocation when a stamp was confirmed."""
         if isinstance(self.db_pool, _TransactionBoundPool):
             raise NativeQuotaConflictError("native_quota_requires_committed_authority")
         if (
@@ -268,7 +268,7 @@ class StorageQuotaService:
         if not self._initialized:
             await self.initialize()
         async with NativeQuotaReservationStore(self.db_pool).transaction(owner, candidate_key=key) as store:
-            return await store.release_verified_original(owner, identity, size_bytes)
+            return await store.release_verified_original(owner, identity, size_bytes, expected_stamp=expected_stamp)
 
     async def erase_released_reservation(
         self, identity: ErasedAssetIdentity, *, physical_ack: ErasedAssetReceipt,
