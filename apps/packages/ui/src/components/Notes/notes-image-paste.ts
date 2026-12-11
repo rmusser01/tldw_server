@@ -61,3 +61,26 @@ export const replacePlaceholder = (
   }
   return content.replace(placeholder, () => replacement)
 }
+
+/**
+ * Where a caret at `caret` in `before` belongs in `after`, when `after` is
+ * `before` with one contiguous region replaced. A caret before the region
+ * stays put, one inside it goes to the end of the new text, and one after it
+ * shifts by the length change. Setting a textarea's value from script, or
+ * re-rendering the rich editor, otherwise moves the caret.
+ */
+export const remapCaretAfterEdit = (before: string, after: string, caret: number): number => {
+  const max = Math.min(before.length, after.length)
+  let prefix = 0
+  while (prefix < max && before[prefix] === after[prefix]) prefix += 1
+  let suffix = 0
+  while (
+    suffix < max - prefix &&
+    before[before.length - 1 - suffix] === after[after.length - 1 - suffix]
+  ) {
+    suffix += 1
+  }
+  if (caret <= prefix) return caret
+  if (caret >= before.length - suffix) return caret + (after.length - before.length)
+  return after.length - suffix
+}
