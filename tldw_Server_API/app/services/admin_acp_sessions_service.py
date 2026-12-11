@@ -762,6 +762,10 @@ class ACPSessionStore:
 
     # -- Aggregation --------------------------------------------------------
 
+    async def get_realtime_stats(self) -> dict[str, Any]:
+        """Fetch the dashboard counters without loading historical sessions or pricing."""
+        return await asyncio.to_thread(self._db.get_realtime_stats)
+
     async def get_agent_metrics(self) -> list[dict[str, Any]]:
         """Aggregate session metrics per agent type.
 
