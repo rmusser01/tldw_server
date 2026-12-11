@@ -6,6 +6,7 @@ references:
 - Docs/ADR/152-reverse-image-search-authority-and-storage.md
 - Docs/Design/2026-09-05-reverse-image-search-tools-design.md
 - Docs/Development/REVERSE_IMAGE_SEARCH.md
+- https://github.com/rmusser01/tldw_server/pull/4579
 ---
 
 ## Description
