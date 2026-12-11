@@ -1157,3 +1157,27 @@ def test_nonowner_document_schema_reopen_rejects_catalog_drift(migrated_runtime,
     with pytest.raises(CharactersRAGDBError, match="Document generator PostgreSQL") as exc:
         CharactersRAGDB(":memory:", client_id="101", backend=f.backend)
     assert isinstance(exc.value.__cause__, SchemaError)  # nosec B101
+
+
+@pytest.mark.parametrize("migrated_runtime", [False], indirect=True)
+def test_metadata_search_helper_upgrades_and_serves_restricted_role(migrated_runtime):
+    """Older content schemas gain safe extraction through the normal owner reopen."""
+    from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+
+    f = migrated_runtime
+    f.admin.execute("DROP FUNCTION public.tldw_safe_metadata_field(text, text)")
+    with pytest.raises(DatabaseError, match="schema-owner|catalog"):
+        MediaDatabase(":memory:", client_id="101", backend=f.backend)
+    owner_backend = DatabaseBackendFactory.create_backend(f.owner.config)
+    try:
+        owner = MediaDatabase(":memory:", client_id="101", backend=owner_backend)
+        owner.close_connection()
+    finally:
+        owner_backend.get_pool().close_all()
+    db = MediaDatabase(":memory:", client_id="101", backend=f.backend)
+    try:
+        db.create_document_version(f.source_id, "edition", safe_metadata='{"journal":"Blue Atlas"}')
+        rows, total = db.search_by_safe_metadata(filters=[{"field": "journal", "op": "endswith", "value": "Atlas"}])
+        assert (total, [row["media_id"] for row in rows]) == (1, [f.source_id])
+    finally:
+        db.close_connection()
