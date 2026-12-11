@@ -341,7 +341,7 @@ The backend run excluded the baseline PostgreSQL file-export test `test_export_j
 
 ## Stage 5 — Finish archive cleanup and qualify the pilot
 
-**Status** Complete. Windows file-lock runtime validation remains open.
+**Status** Complete.
 
 **Goal** Make opt-in operation recoverable and qualify the full feature before a default entry-point change.
 
@@ -409,6 +409,8 @@ The backend run excluded the baseline PostgreSQL file-export test `test_export_j
 Chromium 159.0.8154.6, Firefox 159.0 and Playwright WebKit 27.2 covered the direct and Quickstart flows across the full and focused runs. Native Safari 26.5.2 covered keyboard editing, playback, exact mix output, and saving and reopening a recording from its mock microphone. Chromium used a synthetic device. Extension compatibility used the existing shared UI tests.
 
 On 2026-12-11 the maintainer recorded a physical microphone take on macOS using the ChatGPT in-app browser and the standalone Quickstart WebUI. Saving advanced the section to audio revision 1. A full page reload followed by reopening the editor restored the clip. The authenticated media endpoint served the 6.66-second mono PCM16 WAV at 48 kHz, and its SHA-256 matched the saved source metadata. The cross-process file-lock test passed on macOS.
+
+The same committed guard passed a cross-process check on Windows Server 2025 x64 with Python 3.12.10. Shared readers overlapped, exclusive locks rejected competing access, and both lock modes succeeded after release. The check verified the guard's source hash after normalizing checkout line endings. [Windows qualification run](https://github.com/rmusser01/tldw_server/actions/runs/48843756255)
 
 Each 57,600,044-byte stereo WAV transfer fit the 120-second limit at 10 Mbps. The slowest was 67.55 seconds direct and 89.59 seconds through Quickstart. The audio budget estimated 172,800,044 bytes for decode, save and reopen and 403,200,044 bytes for mixdown. Aggregate Chromium process RSS peaked at 1.73 GiB direct and 1.40 GiB through Quickstart. Close and reopen measurements and the interrupted-transfer results are recorded in TASK-16158.5.
 
