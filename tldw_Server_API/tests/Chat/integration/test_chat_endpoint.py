@@ -255,6 +255,7 @@ def mock_media_db():
 
 
 @pytest.mark.unit
+@pytest.mark.usefixtures("openai_credential_snapshot")
 @patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test_key"}))
 @patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call')
 @patch("tldw_Server_API.app.core.Chat.chat_service.load_template")
@@ -289,15 +290,9 @@ def test_create_chat_completion_no_template(
     # The endpoint will try to load DEFAULT_RAW_PASSTHROUGH_TEMPLATE.name.
 
     auth_headers = get_auth_headers(valid_auth_token)
-    print(f"DEBUG: Using auth headers: {auth_headers}")
-    print(f"DEBUG: app.dependency_overrides at request time: {app.dependency_overrides}")
     response = client.post_with_csrf("/api/v1/chat/completions", json=request_data_dict, headers=auth_headers)
 
-    if response.status_code != status.HTTP_200_OK:
-        print(f"Response status: {response.status_code}")
-        print(f"Response body: {response.text}")
-        print(f"Response headers: {response.headers}")
-    assert response.status_code == status.HTTP_200_OK
+    assert response.status_code == status.HTTP_200_OK, response.text
     assert (
         response.json()["choices"][0]["message"]["content"] == mock_response_data["choices"][0]["message"]["content"]
     )  # Check relevant part
@@ -401,6 +396,7 @@ def test_create_chat_completion_success_streaming(  # Added default_chat_request
 
 
 @pytest.mark.unit
+@pytest.mark.usefixtures("openai_credential_snapshot")
 @patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test_key"}))
 @patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call')
 @patch("tldw_Server_API.app.core.Chat.chat_service.load_template")
@@ -427,9 +423,10 @@ def test_system_message_extraction(
     # Use the specific Pydantic models from your schema
     request_data_obj = ChatCompletionRequest(model="test-model", messages=messages_with_system)
 
-    client.post_with_csrf(
+    response = client.post_with_csrf(
         "/api/v1/chat/completions", json=request_data_obj.model_dump(), headers={"Authorization": valid_auth_token}
     )
+    assert response.status_code == status.HTTP_200_OK, response.text
 
     mock_chat_api_call.assert_called_once()
     call_args = mock_chat_api_call.call_args.kwargs
@@ -444,6 +441,7 @@ def test_system_message_extraction(
 
 
 @pytest.mark.unit
+@pytest.mark.usefixtures("openai_credential_snapshot")
 @patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test_key"}))
 @patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call')
 @patch("tldw_Server_API.app.core.Chat.chat_service.load_template")
@@ -475,9 +473,10 @@ def test_no_system_message_in_payload(
     app.dependency_overrides[get_media_db_for_user] = lambda: mock_media_db
     app.dependency_overrides[get_chacha_db_for_user] = lambda: mock_chat_db
 
-    client.post_with_csrf(
+    response = client.post_with_csrf(
         "/api/v1/chat/completions", json=default_chat_request_data.model_dump(), headers={"Authorization": valid_auth_token}
     )
+    assert response.status_code == status.HTTP_200_OK, response.text
 
     mock_chat_api_call.assert_called_once()
     # This line was missing:
@@ -724,6 +723,7 @@ def test_keyless_provider_proceeds_without_key(  # Added default_chat_request_da
 
 
 @pytest.mark.unit
+@pytest.mark.usefixtures("openai_credential_snapshot")
 @patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test_key"}))
 @patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call')  # Corrected patch target
 @patch("tldw_Server_API.app.core.Chat.chat_service.load_template")
@@ -826,7 +826,8 @@ def test_chat_api_call_exception_handling_unit(
         headers={"Authorization": valid_auth_token},  # Ensure correct header name
     )
 
-    assert response.status_code == expected_status
+    mock_perform_chat_api_call.assert_called_once()
+    assert response.status_code == expected_status, response.text
 
     response_json = response.json()
     assert "detail" in response_json, "Response JSON should contain a 'detail' field"
@@ -869,6 +870,7 @@ def test_chat_api_call_exception_handling_unit(
 
 
 @pytest.mark.unit
+@pytest.mark.usefixtures("openai_credential_snapshot")
 @patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test_key"}))
 @patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call')
 @patch("tldw_Server_API.app.core.Chat.chat_service.load_template")
@@ -900,7 +902,8 @@ def test_non_iterable_stream_generator_from_shim(
         "/api/v1/chat/completions", json=streaming_request_data.model_dump(), headers={"Authorization": valid_auth_token}
     )
 
-    assert response.status_code == status.HTTP_502_BAD_GATEWAY
+    mock_chat_api_call.assert_called_once()
+    assert response.status_code == status.HTTP_502_BAD_GATEWAY, response.text
     assert response.json()["detail"] == "Provider did not return a valid stream."
 
     # Clean up only the overrides we added (not the auth override from fixture)
@@ -1323,6 +1326,7 @@ def test_save_to_db_not_passed_to_chat_api_call(
 
 
 @pytest.mark.unit
+@pytest.mark.usefixtures("openai_credential_snapshot")
 @patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test_key"}))
 @patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call')
 @patch("tldw_Server_API.app.core.Chat.chat_service.load_template")  # Mock this
@@ -1365,9 +1369,10 @@ def test_create_chat_completion_character_not_found_uses_defaults(
     # If some_template_that_uses_char_vars is mocked by mock_load_template to use {char_name}
     # And char_name is not found, it will use the default "Character" from template_data initialization.
 
-    client.post_with_csrf(
+    response = client.post_with_csrf(
         "/api/v1/chat/completions", json=request_with_char.model_dump(), headers={"Authorization": valid_auth_token}
     )
+    assert response.status_code == status.HTTP_200_OK, response.text
 
     mock_chat_api_call_shim.assert_called_once()
     called_args_to_shim = mock_chat_api_call_shim.call_args.kwargs

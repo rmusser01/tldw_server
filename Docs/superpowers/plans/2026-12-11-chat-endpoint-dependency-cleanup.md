@@ -34,6 +34,8 @@
 
 ## Stage 4: Verify the Chat Slice
 
-**Status:** In Progress
+**Status:** Complete (Chat only)
 
-- [ ] Run affected handler, executor, template, import, and CI contract tests; check whitespace, Ruff, and Bandit. Record the Chat results and explicitly leave the Persona part of TASK-13950.214 open.
+- [x] Local executor run before rebase: 1,444 passed; 65 skipped because the PostgreSQL fixture could not connect; one live-stream test deselected by the workflow's selection.
+- [x] On dev `6aa66903be`: 159 structure and boundary checks passed. The focused behavior run passed 304 cases; its two template fixture failures passed in the final full endpoint run (22 passed, 3 existing skips). The final rerun also repaired the other mocked OpenAI cases that still relied on the old credential lookup.
+- [x] Whitespace and Python compilation checks passed, and Bandit found zero production findings. Unrelated repo-wide static guard failures and the invalid-JSON legacy retry failure were present on the base. TASK-13950.214 remains open for the Persona proxy.
