@@ -50,6 +50,7 @@ from tldw_Server_API.app.core.testing import (
 )
 from tldw_Server_API.app.core.Utils.jobs_errors import JobPayloadDecryptionError
 
+from .audio_stages import AudioStageSuccessor
 from .audit_bridge import submit_job_audit_event
 from .event_stream import emit_job_event, observe_job_event
 from .fair_share import FairShareScheduler
@@ -8137,6 +8138,41 @@ class JobManager:
         finally:
             conn.close()
 
+    def complete_audio_stage(
+        self,
+        job: dict[str, Any],
+        *,
+        worker_id: str,
+        next_type: str,
+        queue: str,
+        payload: dict[str, Any],
+        result: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """Complete a live source and admit its successor, or replay the accepted lease's child."""
+        source_uuid = job.get("uuid")
+        owner = job.get("owner_user_id")
+        lease = job.get("lease_id")
+        if not (source_uuid and owner and lease and worker_id):
+            return None
+        successor = AudioStageSuccessor(queue=queue, job_type=next_type, payload=payload, owner=str(owner))
+        applied = self._complete_job(
+            int(job["id"]),
+            result=result,
+            worker_id=worker_id,
+            lease_id=str(lease),
+            completion_token=str(lease),
+            expected_uuid=str(source_uuid),
+            enforce=True,
+            successor=successor,
+        )
+        if not applied:
+            return None
+        if successor.admission is not None:
+            self._emit_create_side_effects(
+                successor.admission, backend=self.backend, idempotency_key=f"audio-stage:{source_uuid}"
+            )
+        return successor.row
+
     def complete_job(
         self,
         job_id: int,
@@ -8153,6 +8189,28 @@ class JobManager:
         See `renew_job_lease` for enforcement semantics.
         When supplied, `expected_uuid` must match the locked row's identity.
         """
+        return self._complete_job(
+            job_id,
+            result=result,
+            worker_id=worker_id,
+            lease_id=lease_id,
+            completion_token=completion_token,
+            expected_uuid=expected_uuid,
+            enforce=enforce,
+        )
+
+    def _complete_job(
+        self,
+        job_id: int,
+        *,
+        result: dict[str, Any] | None = None,
+        worker_id: str | None = None,
+        lease_id: str | None = None,
+        completion_token: str | None = None,
+        expected_uuid: str | None = None,
+        enforce: bool | None = None,
+        successor: AudioStageSuccessor | None = None,
+    ) -> bool:
         # Strong exactly-once finalize (optional): require a completion_token when enabled
         if (
             JobManager._is_truthy(os.getenv("JOBS_REQUIRE_COMPLETION_TOKEN", ""))
@@ -8162,7 +8220,9 @@ class JobManager:
         if enforce is None:
             enforce = self._should_enforce_ack()
         outbox_enabled = JobManager._is_truthy(os.getenv("JOBS_EVENTS_OUTBOX", ""))
-        res_obj = _bounded_completion_result(result)
+        res_obj = _bounded_completion_result(result) if successor is None else None
+        # For continuations the SQL CAS also checks the database clock, even when
+        # a stale worker still possesses the unreclaimed source lease token.
         res_ok = False
         post_commit_side_effects: list[
             tuple[Any, tuple[Any, ...], dict[str, Any]]
@@ -8187,7 +8247,7 @@ class JobManager:
                         cur.execute(
                             "SELECT id, uuid, status, completion_token, worker_id, lease_id, "
                             "domain, queue, job_type, available_at, started_at, acquired_at, "
-                            "trace_id, request_id, owner_user_id FROM jobs WHERE id = %s "
+                            "trace_id, request_id, owner_user_id, batch_group, created_at FROM jobs WHERE id = %s "
                             f"AND ({mutation.where}) FOR UPDATE",  # nosec B608 - closed resource identity predicate; values bound.
                             (int(job_id), *mutation.params),
                         )
@@ -8206,12 +8266,17 @@ class JobManager:
                         ct = base.get("completion_token")
                         if st in {"completed", "failed", "cancelled", "quarantined"}:
                             # A token only replays the operation that produced its state.
-                            return bool(
+                            replay = bool(
                                 st == "completed"
                                 and completion_token
                                 and ct
                                 and str(ct) == str(completion_token)
                             )
+                            if replay and successor is not None:
+                                successor.resolve(self, conn, cur, dict(base), replay=True)
+                            return replay
+                        if successor is not None:
+                            res_obj = _bounded_completion_result(result)
                         # Apply encryption if configured (domain available from base)
                         try:
                             if base:
@@ -8226,7 +8291,8 @@ class JobManager:
                             cur.execute(
                                 (
                                     "UPDATE jobs SET status = 'completed', result = %s::jsonb, completed_at = NOW(), completion_token = %s, "
-                                    "leased_until = NULL, worker_id = NULL, lease_id = NULL WHERE id = %s AND uuid IS NOT DISTINCT FROM %s AND status = 'processing' AND worker_id = %s AND lease_id = %s AND (completion_token IS NULL OR completion_token = %s)"
+                                    "leased_until = NULL, worker_id = NULL, lease_id = NULL WHERE id = %s AND uuid IS NOT DISTINCT FROM %s AND status = 'processing' AND worker_id = %s AND lease_id = %s AND (completion_token IS NULL OR completion_token = %s) "
+                                    "AND (NOT %s OR (cancel_requested_at IS NULL AND leased_until > clock_timestamp()))"
                                 ),
                                 (
                                     result_json,
@@ -8236,6 +8302,7 @@ class JobManager:
                                     worker_id,
                                     lease_id,
                                     completion_token,
+                                    successor is not None,
                                 ),
                             )
                             ok = cur.rowcount > 0
@@ -8275,6 +8342,8 @@ class JobManager:
                                 )
                                 completed_from_queued = cur.rowcount > 0
                                 ok = completed_from_queued
+                        if ok and successor is not None:
+                            successor.resolve(self, conn, cur, dict(base), replay=False)
                         if not ok and completion_token:
                             cur.execute(
                                 "SELECT completion_token, status FROM jobs "
@@ -8470,7 +8539,7 @@ class JobManager:
                     row = conn.execute(
                         "SELECT id, uuid, status, completion_token, worker_id, lease_id, "
                         "domain, queue, job_type, available_at, started_at, acquired_at, "
-                        "trace_id, request_id, owner_user_id FROM jobs WHERE id = ?",
+                        "trace_id, request_id, owner_user_id, batch_group, created_at FROM jobs WHERE id = ?",
                         (job_id,),
                     ).fetchone()
                     if row is None:
@@ -8487,12 +8556,17 @@ class JobManager:
                     st = str(base.get("status"))
                     ct = base.get("completion_token")
                     if st in {"completed", "failed", "cancelled", "quarantined"}:
-                        return bool(
+                        replay = bool(
                             st == "completed"
                             and completion_token
                             and ct
                             and str(ct) == str(completion_token)
                         )
+                        if replay and successor is not None:
+                            successor.resolve(self, conn, conn, dict(base), replay=True)
+                        return replay
+                    if successor is not None:
+                        res_obj = _bounded_completion_result(result)
                     # Apply encryption if configured
                     try:
                         res_obj = self._maybe_encrypt_json(res_obj, str(base.get("domain")))
@@ -8506,7 +8580,8 @@ class JobManager:
                         conn.execute(
                             (
                                 "UPDATE jobs SET status = 'completed', result = ?, completed_at = DATETIME('now'), completion_token = ?, "
-                                "leased_until = NULL, worker_id = NULL, lease_id = NULL WHERE id = ? AND uuid IS ? AND status = 'processing' AND worker_id = ? AND lease_id = ? AND (completion_token IS NULL OR completion_token = ?)"
+                                "leased_until = NULL, worker_id = NULL, lease_id = NULL WHERE id = ? AND uuid IS ? AND status = 'processing' AND worker_id = ? AND lease_id = ? AND (completion_token IS NULL OR completion_token = ?) "
+                                "AND (NOT ? OR (cancel_requested_at IS NULL AND julianday(leased_until) > julianday('now')))"
                             ),
                             (
                                 result_json,
@@ -8516,6 +8591,7 @@ class JobManager:
                                 worker_id,
                                 lease_id,
                                 completion_token,
+                                successor is not None,
                             ),
                         )
                         cur = conn.execute("SELECT changes()")
@@ -8564,6 +8640,8 @@ class JobManager:
                             cur2 = conn.execute("SELECT changes()")
                             completed_from_queued = (cur2.fetchone()[0] or 0) > 0
                             ok = completed_from_queued
+                    if ok and successor is not None:
+                        successor.resolve(self, conn, conn, dict(base), replay=False)
                     if not ok and completion_token:
                         chk = conn.execute(
                             "SELECT completion_token, status FROM jobs "

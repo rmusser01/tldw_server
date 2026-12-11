@@ -499,10 +499,7 @@ async def test_audio_gpu_worker_sanitizes_owner_slot_release_log(monkeypatch):
                 "payload": {"wav_path": "/tmp/private/audio.wav"},
             }
 
-        def complete_job(self, *args, **kwargs):
-            return True
-
-        def create_job(self, *args, **kwargs):
+        def complete_audio_stage(self, *args, **kwargs):
             return {"id": 104}
 
     async def _fake_can_start_job(user_id: int):
@@ -1225,7 +1222,7 @@ async def test_audio_pipeline_transcribes_in_process_by_default(pipeline_worker)
     transcribe = _jobs_of(jm, "audio_transcribe")
     assert [j["queue"] for j in transcribe] == ["default"]
     # The key that lets a re-run stage reuse the next stage it already queued.
-    assert transcribe[0]["idempotency_key"] == f"audio-stage:{convert_id}:audio_transcribe"
+    assert transcribe[0]["idempotency_key"] == f"audio-stage:{jm.get_job(convert_id)['uuid']}"
     assert [j["status"] for j in _jobs_of(jm, "audio_store")] == ["completed"]
     assert len(stt_calls) == 1
 
@@ -1278,14 +1275,14 @@ async def test_a_hand_off_that_keeps_failing_retries_the_stage(pipeline_worker, 
 
     worker, jm, stt_calls = pipeline_worker
     monkeypatch.setattr(worker, "_ENQUEUE_RETRY_DELAYS", (0.0, 0.0), raising=True)
-    original_create = JobManager.create_job
+    original_handoff = JobManager.complete_audio_stage
 
-    def _flaky_create(self, **kwargs):
-        if kwargs.get("job_type") == "audio_transcribe":
+    def _flaky_handoff(self, job, **kwargs):
+        if kwargs.get("next_type") == "audio_transcribe":
             raise RuntimeError("database is locked")
-        return original_create(self, **kwargs)
+        return original_handoff(self, job, **kwargs)
 
-    monkeypatch.setattr(JobManager, "create_job", _flaky_create)
+    monkeypatch.setattr(JobManager, "complete_audio_stage", _flaky_handoff)
     convert_id = _convert_job(jm)
     await _run_worker_until(worker, lambda: int((jm.get_job(convert_id) or {}).get("retry_count") or 0) >= 1)
     job = jm.get_job(convert_id) or {}
@@ -1648,16 +1645,16 @@ async def test_a_transient_enqueue_error_is_retried_without_running_the_stage_ag
     monkeypatch.setattr(worker, "_ENQUEUE_RETRY_DELAYS", (0.0, 0.0), raising=True)
     logger_capture = _CaptureLogger()
     monkeypatch.setattr(worker, "logger", logger_capture)
-    original_create = JobManager.create_job
+    original_handoff = JobManager.complete_audio_stage
     failed_once = []
 
-    def _flaky_create(self, **kwargs):
-        if kwargs.get("job_type") == "audio_store" and not failed_once:
+    def _flaky_handoff(self, job, **kwargs):
+        if kwargs.get("next_type") == "audio_store" and not failed_once:
             failed_once.append(True)
             raise RuntimeError("connection to server at db.internal (10.0.0.5) failed")
-        return original_create(self, **kwargs)
+        return original_handoff(self, job, **kwargs)
 
-    monkeypatch.setattr(JobManager, "create_job", _flaky_create)
+    monkeypatch.setattr(JobManager, "complete_audio_stage", _flaky_handoff)
     _convert_job(jm)
     await _run_worker_until(worker, lambda: _store_completed(jm))
     assert [(j["status"], j["retry_count"]) for j in _jobs_of(jm, "audio_transcribe")] == [("completed", 0)]
@@ -1669,50 +1666,27 @@ async def test_a_transient_enqueue_error_is_retried_without_running_the_stage_ag
 
 
 @pytest.mark.unit
-async def test_a_transient_complete_error_after_the_hand_off_is_retried_in_place(pipeline_worker, monkeypatch):
+async def test_lost_handoff_response_replays_in_place(pipeline_worker, monkeypatch):
     from tldw_Server_API.app.core.Jobs.manager import JobManager
 
     worker, jm, stt_calls = pipeline_worker
     monkeypatch.setattr(worker, "_ENQUEUE_RETRY_DELAYS", (0.0, 0.0), raising=True)
-    original_complete = JobManager.complete_job
-    failed_once = []
+    original_handoff = JobManager.complete_audio_stage
+    lost_response = []
 
-    def _flaky_complete(self, job_id, **kwargs):
-        if (self.get_job(job_id) or {}).get("job_type") == "audio_transcribe" and not failed_once:
-            failed_once.append(True)
-            raise RuntimeError("database is locked")
-        return original_complete(self, job_id, **kwargs)
+    def _lose_response(self, job, **kwargs):
+        child = original_handoff(self, job, **kwargs)
+        if job["job_type"] == "audio_transcribe" and not lost_response:
+            lost_response.append(child["id"])
+            raise RuntimeError("connection closed after commit")
+        return child
 
-    monkeypatch.setattr(JobManager, "complete_job", _flaky_complete)
+    monkeypatch.setattr(JobManager, "complete_audio_stage", _lose_response)
     _convert_job(jm)
     await _run_worker_until(worker, lambda: _store_completed(jm))
-    # Before: the error escaped hand_off and left the stage processing, to be run again once its lease ran out.
+    assert lost_response == [j["id"] for j in _jobs_of(jm, "audio_store")]
     assert [(j["status"], j["retry_count"]) for j in _jobs_of(jm, "audio_transcribe")] == [("completed", 0)]
     assert len(stt_calls) == 1
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("broken", ["get_job", "cancel_job"])
-async def test_an_error_checking_for_a_cancel_after_the_hand_off_is_logged_not_raised(monkeypatch, broken):
-    import tldw_Server_API.app.services.audio_jobs_worker as worker
-
-    def _fails(*args, **kwargs):
-        raise RuntimeError("connection to server at db.internal (10.0.0.5) failed")
-
-    jm = SimpleNamespace(
-        create_job=lambda **kwargs: {"id": 2},
-        complete_job=lambda *args, **kwargs: False,  # the stage was cancelled while it ran
-        get_job=lambda job_id: {"status": "cancelled"},
-        cancel_job=lambda *args, **kwargs: True,
-    )
-    setattr(jm, broken, _fails)
-    logger_capture = _CaptureLogger()
-    monkeypatch.setattr(worker, "logger", logger_capture)
-    job = {"id": 1, "owner_user_id": "7", "lease_id": "lease"}
-    assert await worker.hand_off(jm, job, "audio_store", {}, worker_id="w") is None
-    rendered_logs = _render_log_records(logger_capture.records)
-    assert "RuntimeError" in rendered_logs
-    assert "db.internal" not in rendered_logs
 
 
 @pytest.mark.unit
@@ -1844,10 +1818,10 @@ async def test_cancelling_a_running_stage_stops_the_stages_after_it(pipeline_wor
     monkeypatch.setattr(atlib, "run_stt_job_via_registry", _stt_cancelled_while_running)
     _convert_job(jm)
     await _run_worker_until(
-        worker, lambda: any(j["status"] not in {"queued", "processing"} for j in _jobs_of(jm, "audio_store"))
+        worker, lambda: any(j["status"] == "cancelled" for j in _jobs_of(jm, "audio_transcribe"))
     )
     assert [j["status"] for j in _jobs_of(jm, "audio_transcribe")] == ["cancelled"]
-    assert [j["status"] for j in _jobs_of(jm, "audio_store")] == ["cancelled"]
+    assert _jobs_of(jm, "audio_store") == []
 
 
 @pytest.mark.unit

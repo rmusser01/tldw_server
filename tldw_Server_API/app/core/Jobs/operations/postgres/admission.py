@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from datetime import datetime, timezone
 from typing import Any
 
@@ -346,6 +346,7 @@ def create_job_admission(
     max_queued_quota: int,
     submits_per_minute_quota: int,
     counters_enabled: bool,
+    join_transaction: bool = False,
     advisory_xact_lock_key: int | None = None,
     replay_only_error: ValueError | None = None,
     pre_admission_lookup: Callable[[Any], dict[str, Any] | None] | None = None,
@@ -366,7 +367,8 @@ def create_job_admission(
     available_at = _future_available_at(command.available_at, now=now)
     quota_enabled = bool(command.owner_user_id and (max_queued_quota or submits_per_minute_quota))
 
-    with _read_committed_quota_transaction(conn, enabled=quota_enabled or resource_request is not None or replay_only_error is not None), conn:
+    transaction = nullcontext() if join_transaction else conn
+    with _read_committed_quota_transaction(conn, enabled=quota_enabled or resource_request is not None or replay_only_error is not None), transaction:
         with cursor_factory(conn) as cur:
             if resource_request is not None:
                 cur.execute("SAVEPOINT jobs_resource_admission")
