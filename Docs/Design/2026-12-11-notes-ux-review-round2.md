@@ -1,0 +1,227 @@
+# /notes UX review, round 2: did ADR-142 deliver?
+
+**Date:** 2026-12-11
+**Base:** `origin/dev` 61000a9261 (contains PR #4401 merge 7298ce5032; does **not** contain TASK-16052.1, which is still open as PR #4623)
+**Branch:** `feat/notes-ux-round2`
+**Holds the UI to:** [ADR-142](../ADR/142-notes-workspace-ia-calm-writing-and-lifecycle-boundaries.md) (incl. the 2026-12-10 amendment), ADR-031/037/038/039/040/065
+**Issues file:** [`2026-12-11-notes-ux-review-round2.issues.json`](2026-12-11-notes-ux-review-round2.issues.json)
+
+This is the first committed baseline for `/notes`. The 2026-12-05 audit and `IMPLEMENTATION_PLAN_notes_ux_remediation.md` were never committed, so "baseline" below means the numbers quoted in ADR-142's Context section and TASK-16052's acceptance criteria.
+
+---
+
+## 1. Scope and provenance
+
+| Area | How it was inspected | Limits |
+|---|---|---|
+| Stack | FastAPI (Python 3.12 venv) on :8010 (lived-in) and :8011 (empty), single-user; Next.js dev on :8090 (8080 was held by another session); real Chromium via Playwright 1.65 scripts | Dev build. First page compile took 36.8 s, so load time is not a finding. |
+| Data | Seeded **through the API only**: 600 notes, 81 tags (80 + `captured`), 12 Collections (2 Smart Rule), 3 legacy saved filters, 50 wikilink-dense notes with dangling links, 25 checklist notes (108 tasks, 20 with due/priority), 5 notes with attachments, 1 Studio document, a ~10k-word note, 10 trashed notes, long/CJK/RTL/emoji titles. A separate empty account on :8011. | All notes share one creation day, so Timeline grouping was not stress-tested. Sync v2 is inactive (local-only), so Sync-active copy was checked in code, not live. |
+| Viewports and themes | 1440×900 Light + Dark (all surfaces); 1024×768 and 390×844 Light (canvas matrix, capture, find, lifecycle) | 1024/390 Dark was spot-checked only through the shared tokens. |
+| Accessibility | `@axe-core/playwright` (wcag2a/aa, 21a/aa, 22aa) on default view, editor + inspector, Tasks, Trash, Graph, Collection, Studio, both themes. Keyboard-only pass of capture, find, link and lifecycle. | No screen-reader run. |
+| Code | Full read of the new surfaces (`NotesInspectorRail`, `NotesTasksWorkspace`, `NotesAttachmentsPanel`, `NotesConflictDiffModal`, `NotesToolbar`, `NotesSectionHelpButton`, `notes-trash.ts`, Smart Rules editor) and NotesDock, with file:line citations below. | — |
+| Not exercised live | Save-to-Notes from `/chat` (needs an LLM answer), `/reading` and Document Workspace page notes (need ingested media), Flashcards/Study Pack handoff, Graph AI suggestions, saved-filter → Smart Collection migration, tab-return (not on `dev`). | Findings for these are `[Verified in code]` or omitted. |
+
+Evidence tags: `[Observed live]`, `[Verified in code]` (file:line under `apps/packages/ui/src/`), `[Backend-UI gap]`, `[Hypothesis]`. Screenshots, JSON measurements and drivers live in `ux-audit/notes-round2/` (gitignored).
+
+---
+
+## 2. Executive summary
+
+ADR-142 paid down real debt. Dark-paper Studio works, the inline Undo / offline queue / conflict bar are honest and calm, the sidebar naming inversion is gone, and the empty draft hides most secondary chrome. But the remediation shipped one big PR's worth of new surface without the polish pass it needed. Two of its headline claims do not hold in the running app, and the Rich editor still corrupts notes.
+
+**Top 5 findings**
+
+1. **R2-WRI-01 (P0)**: editing any note in **Rich** mode rewrites its whole Markdown through a lossy converter. One keystroke inserted blank lines between table rows (the table breaks), inserted blank lines into a fenced code block and stripped trailing spaces inside it, turned a hard line break into a paragraph break, and re-indented a nested list. This predates #4401, but ADR-142 consequence 4 claims a lossless Rich bridge (ADR-031).
+2. **R2-TSK-01 (P1)**: the `/notes?view=tasks` deep link never opens Tasks. The URL is stripped to `/notes` on first render, on both the empty and the lived-in account. It is an effect race in `NotesManagerPage.tsx:2994-3009`.
+3. **R2-LNK-01 (P1)**: Rich-mode `[[` suggestions search only the ~20 notes on the current list page. `[[Long` offers only "+ Create note "Long"" while "Long-form manuscript…" exists, which invites duplicates. Markdown mode has the opposite gap: it never offers "+ Create note" for a missing title.
+4. **R2-SAF-01/02 (P1)**: the permanent-delete and Empty Trash dialogs still promise "cloud backup history remains governed by your sync retention policy". The ADR-142 amendment removed that guarantee: synced devices now delete their copies. Separately, Trash never mentions the 30-day automatic purge, even though `GET /notes/trash` reports `trash_retention_days`.
+5. **R2-WRI-02 (P1)**: the canvas is **still squeezed at 1024×768**. Split gives 220 px (28.6% of the viewport) against the ~200 px baseline; Edit gives 280 px, the `min-h` floor. The header wraps to 3 rows, "Keyboard shortcuts" takes a row of its own, Formatting + Assist take 2 more, and the Inspector opens by default on every note. On an ordinary note it shows "Note tasks 0 · Reconcile now" and a Sync jargon block.
+
+---
+
+## 3. ADR-142 claim scorecard (before Phase 2)
+
+| # | Claim | Status | Evidence and measurement |
+|---|---|---|---|
+| 1 | 4-concept organization; naming inversion gone; Inbox orthogonal | **Partial** | Inversion gone: moodboards render as "Collection" and `/notes/collections` as "Saved filter" (`NotesSidebar.tsx:776,836`). The default sidebar still exposes **20 interactive controls** and about 10 organizing concepts at the top level (Notes/Trash, List, Timeline, Inbox, Collection, Graph, Tasks, Saved filter, Tags, Recent, Pinned), against a baseline of 9. **Inbox is still a mutually exclusive view:** picking Timeline turns Inbox off (`aria-pressed` read live). There are also four names for one concept: "Smart Collection", "smart rules", "Auto-matched", "Notebook". `[Observed live]` |
+| 2a | Zero-click blank draft; secondary chrome hidden until content | **Partial** | `+`, Alt+N and `?new=1` all land focus in Title (0 extra clicks). A cold load shows the draft but focus stays on `<body>` (1 click). NotesDock needs 3 (open, "New note", click title). The first keystroke reveals Save & new, Generate title, Create study pack and the Assist row, so the canvas jumps 92 px at 1024 and 28 px at 1440 mid-typing. `[Observed live]` |
+| 2b | Canvas no longer squeezed (baseline ~200 px @1024 Split, ~131 px @390) | **Partial: Not delivered at 1024** | See table 3a. 1024 Split = 220 px (28.6%), 1024 Edit = 280 px (36.5%, floor). 390 = 280 px (33.2%), improved. 1440 normal note: 399 px Edit (44.3%), 369 px Split. With the inspector, a 1440 note has 36 controls above the canvas (26 at 1024). `[Observed live]` |
+| 2c | Collapsible Right Inspector, test IDs and a11y kept | **Partial** | Toggle has `aria-pressed` and keyboard works. The rail's own close button drops focus to `<body>`. Open/closed state is not remembered (`useState(true)`, `NotesEditorPane.tsx:598`): it reopens on reload and on every Graph/Tasks round trip. Tabs have no tabpanel/`aria-controls` (`NotesInspectorRail.tsx:89-103`). Below 1280 px it stacks under the editor. Empty sections still render: "Note tasks 0" with Reconcile, an empty Sources box (`NotesEditorPane.tsx:2355`). `[Observed live]` |
+| 3 | Dark-Paper Studio, Light-Paper preview, literal `@page` | **Delivered** | Dark sheet `#1d2128` / ink `#e7e9ee` (≈13:1). Light preview `#fbfaf7` / `#1f2328`; the toggle flips to "Match app theme" with `aria-pressed=true`. `@page` exists in the Print / Save-as-PDF document (`export-utils.ts:334`). Minor: browser Ctrl+P on the page prints the sidebar and inspector (checked under `emulateMedia print`). `[Observed live]` |
+| 4 | Rich placeholder + `[[wikilink]]` combobox parity, ADR-031 lossless | **Not delivered** | Placeholder works. Rich `[[` searches only the loaded page (`NotesEditorPane.tsx:634-650`). Markdown never offers "+ Create note" (`:739-740`). The list is pinned to the editor's bottom edge, not the caret: at 1440 it sat ~260 px below the caret line. **Lossless fails:** the byte-compare after a one-character Rich edit shows 6 hunks (table, code fence, hard break, nested list, final newline). `[Observed live]` |
+| 5 | Permanent Delete / Empty Trash behind `confirmDanger`, Sync-aware copy | **Partial** | `confirmDanger` is used, Escape returns focus to the trigger, and the server message carries skipped/failed counts. The copy contradicts the 2026-12-10 amendment (`NotesManagerPage.tsx:1563,1584,1607,1628`). No retention notice: `trash_retention_days` is unused in the UI. `[Observed live]` `[Backend-UI gap]` |
+| 6 | `/notes?view=tasks` with metadata, reconcile, drift review | **Partial** | The workspace works from the sidebar "Tasks" button and the inspector's "Open all tasks": filters, metadata badges, add form. **The deep link is broken.** A failed task fetch renders "No tasks match the current filters" (`NotesTasksWorkspace.tsx:73-76,498-513`). Every row shows "Reconcile". The empty-state copy contains literal backticks. `[Observed live]` `[Verified in code]` |
+| + | Conflict Diff (409) | **Partial** | The bar is clear: "Your edits are still here: keep your version, use theirs, or copy your text." The diff is positional (`NotesConflictDiffModal.tsx:24-43`): one inserted line marked every later line as changed. Accept buttons stay enabled while the server copy loads or fails (`:122-145`). `[Observed live]` |
+| + | Attachment Manager, calm when sync is inactive | **Partial** | No raw error code, but every note's inspector says "Canonical attachment registry requires Sync-backed attachment storage. Inline file uploads still work from the editor toolbar." (`NotesAttachmentsPanel.tsx:263`). `[Observed live]` |
+| + | Graph upgrades | **Partial** | Dark theme renders correctly. With 600 notes, "All notes" is disabled (500 cap) and the default focus is the most recently edited note, often a single unlinked node. The toolbar wraps to 3 rows at 1440. `[Observed live]` |
+| + | Tab-return preservation (16052.1) | **Not on `dev`** | Lives in open PR #4623; not retested here. |
+
+### 3a. Writing-canvas measurements (editable region, visible px / % of viewport height)
+
+| Viewport | Note | Edit · MD | Split · MD | Split · Rich | Preview |
+|---|---|---|---|---|---|
+| 1440×900 | blank draft, before / after first key | 496 (55.1%) / 468 (52.0%) | — | — | — |
+| 1440×900 | normal note (tags + inspector) | 399 (44.3%) | 369 (41.0%) | 351 (39.0%) | 478 (53.1%) |
+| 1024×768 | blank draft, before / after first key | 328 (42.7%) / 280 (36.5%) | — | — | — |
+| 1024×768 | normal note | **280 (36.5%)** | **220 (28.6%)** | 320 (41.7%) | 408 (53.1%) |
+| 390×844 | normal note (view toggles move into ⋯) | 280 (33.2%) | n/a | n/a | n/a |
+| 390×844 | checklist note, Rich | 398 (47.2%) | n/a | n/a | n/a |
+
+Controls above the canvas, normal note: 36 at 1440 (incl. inspector), 26 at 1024. Header rows: 2 at 1440, 3 at 1024. Formatting + Assist: 2 rows once a note has content.
+
+---
+
+## 4. Journeys
+
+| # | Journey | 1440 (L/D) | 1024 | 390 | Keyboard-only | Friction |
+|---|---|---|---|---|---|---|
+| 1 | Quick capture | Cold: 1 click to type. `+`: 1 click. Alt+N: 1 chord. `?new=1`: 0. Empty state: same, plus a redundant "Create note" CTA beside an already-open draft. | same; 92 px jump on first key | Cold: 1 tap | Alt+N → Title focused ✓ | Chrome appears at the first character (R2-WRI-03). Dock: 3 clicks. |
+| 2 | Find and reopen 1 of 600 | Search: 2 clicks + 10 keys. Tag: 1 click + ~12 keys → 17 notes with a filter summary. Collection: 4 clicks (view → select → card). | — | "Browse notes" (focus lands in search ✓) + type + tap = 2 taps | ArrowDown/Enter in the search box do nothing, though the hint says "use the arrow keys"; Tab is needed | R2-ORG-05 |
+| 3 | Link `[[New idea]]` → create → backlink → Graph → back | Markdown: suggestions for existing titles ✓, **no create option**. Rich: create offered even when a match exists. Graph: 1 click; "Back to notes": 1 click. | — | — | Enter applies the suggestion. Escape with no list open ejects focus to the notes list. | R2-LNK-01/02/03, R2-WRI-06 |
+| 4 | Organize (saved filter → Smart Collection, add/remove) | Not driven live. Organize is collapsed by default; "Convert to Smart Collection" at `NotesSidebar.tsx:906`. Card "Remove" is a 54×21 target. | — | — | — | R2-ORG-03/04, R2-VIS-01 |
+| 5 | Tasks round trip | Inspector "Open all tasks" or sidebar "Tasks": 1 click. **Deep link fails.** "Edit" per row; due date is free text. | — | — | — | R2-TSK-01..04 |
+| 6 | Study (Studio → print → flashcards) | Studio dark ✓, print preview ✓ (1 click). Four separate study entries (header "Create study pack"; overflow "Notes Studio", "Generate flashcards", "Generate quiz"). | — | — | — | R2-TSK-06 |
+| 7 | Lifecycle | Delete: 2 clicks, no confirm, focus moves to inline Undo ✓. Undo: 1 click ✓. Trash: 1. Delete permanently: 2. Empty Trash: 2. | — | Delete via ⋯ (15-item menu) | Undo focus ✓, Escape returns focus to trigger ✓ | R2-SAF-01/02/05 |
+| 8 | Resilience | Leave guard fires on a dirty draft ✓. Offline: "Saved on this device. It will sync when the server is reachable." plus "1 draft(s) pending sync"; synced on reconnect ✓. Two-tab conflict detected ✓. After leaving a dirty draft, `?note=<id>` opened the recovered draft ("Note 302daae4-…") instead of the requested note (2 repros). | — | — | — | R2-SAF-03/04, R2-WRI-07 |
+| 9 | Cross-surface | NotesDock: "Open in Notes" with an unsaved dock edit → no guard; /notes shows the older saved body. Chat / reading / Document Workspace not driven. | — | Dock is desktop-only | — | R2-XS-01/02 |
+
+---
+
+## 5. Strengths worth protecting
+
+1. **Honest save states.** "Saved on this device. It will sync when the server is reachable.", the queued-draft count, and automatic sync on reconnect. The conflict bar says what happened and what you can do, in plain words.
+2. **Inline Undo for delete.** No modal; focus moves to Undo; restore reinstates the URL.
+3. **Dark-Paper Studio** with a real light print preview and an `aria-pressed` toggle; ink contrast is ≈13:1.
+4. **Addressable notes.** `?note=`, `?new=1` and Alt+N all land in the Title field; the leave guard protects dirty drafts.
+5. **Calm blank draft on first paint.** The empty draft shows 19 controls and a 55% canvas at 1440 before typing.
+
+---
+
+## 6. Findings
+
+Severity: P0 blocks a task or loses data · P1 major friction or WCAG 2.2 AA failure · P2 minor friction · P3 polish. Baseline: New / Regressed / Unchanged / Resolved against ADR-142 consequences and TASK-16052 ACs.
+
+### Organization
+
+**R2-ORG-01. Inbox is still a view, not a scope.** P2 · M · `[Observed live]` sidebar view buttons · Baseline: Unchanged (ADR-142 consequence 1).
+Picking Timeline, Collection or Graph silently drops the Inbox filter, so "what's in my inbox on a timeline" can't be expressed. *Consistency and standards; PKM user.* **Fix:** move Inbox beside Notes/Trash as a scope toggle that persists across List/Timeline/Graph. decision: none.
+
+**R2-ORG-02. The sidebar still offers ~10 organizing concepts and 20 controls by default; overlays occlude controls.** P2 · M · `[Observed live]` · Unchanged.
+The "Views" grid gives 8 equal-weight toggles. At 1024–1440 the "More filters below" hint sits on top of the Graph/Tasks buttons and the Filters header, and the "20 / page" selector is clipped at the sidebar edge. In Trash, the irrelevant view buttons stay visible. *Aesthetic and minimalist design; Hick's law; first-time user.* **Fix:** group as Scope (Notes · Inbox · Trash) / View (List · Timeline · Graph) / Go to (Collections · Tasks); hide views in Trash; fix the overlay and pagination width. decision: owner (layout of the 4-concept model).
+
+**R2-ORG-03. One concept, many names; "Collections" clashes with the app's reading-list Collections.** P2 · S · `[Verified in code]` `NotesCollectionControls.tsx:243-286`, `NotesSidebar.tsx:906,1355-1358`, `notes-manager-utils.ts:1551`, `routes/route-registry.tsx:406` · New.
+Smart Collection / smart rules / Auto-matched / Notebook / preset all appear, and `/collections` is a different feature. *Match between system and real world.* **Fix:** one term ("Smart collection" and "Matches automatically"); rename notes Collections if the owner wants to keep `/collections`. decision: owner.
+
+**R2-ORG-04. A failed Smart Rule save collapses the editor and discards the edits.** P2 · S · `[Verified in code]` `hooks/useNotesListManagement.tsx:969-976` swallows the error; `NotesCollectionControls.tsx:98-102` then runs `setRulesOpen(false)` · New.
+*Error recovery; PKM user.* **Fix:** return success from the hook and keep the form open on failure. decision: none.
+
+**R2-ORG-05. Arrow keys from the search box don't reach results, despite the hint.** P2 · S · `[Observed live]` · New.
+*Keyboard user.* **Fix:** ArrowDown in search focuses the first result. decision: none.
+
+### Writing
+
+**R2-WRI-01. Rich edits corrupt Markdown (tables, code fences, hard breaks, nested lists).** **P0** · S (guard) / L (converter) · `[Observed live]` byte-compare (`ux-audit/notes-round2/specs/08-lossless.spec.ts`); `[Verified in code]` `notes-manager-utils.ts:1783-1802` re-serializes every block and joins with `\n\n`; `NotesManagerPage.tsx:2374-2384` runs it on every Rich input · Unchanged (pre-dates #4401; contradicts ADR-142 consequence 4 and ADR-031).
+*Error prevention; trust; long-form writer, student.* **Fix (now):** only allow Rich editing when `wysiwygHtmlToMarkdown(markdownToWysiwygHtml(md))` reproduces the note; otherwise stay in Markdown and say why. **Fix (later):** make the converter round-trip tables, fences and breaks (ADR-142 Horizon 2 gate). decision: none (enforces ADR-031).
+
+**R2-WRI-02. The canvas is still squeezed at 1024×768, and the header and toolbars wrap.** P1 · M · `[Observed live]` table 3a · Unchanged at 1024 (ADR-142 consequence 2).
+"Keyboard shortcuts" takes a full row under the title (`NotesEditorPane.tsx:1124-1140`) even though `?` and the help modal exist. Assist wraps to its own row. The header wraps to 3 rows. *Aesthetic and minimalist design; long-form writer on a laptop.* **Fix:** drop the standalone shortcuts row (keep `?` and the ⋯ entry); fold Assist into one menu below 1280 px; keep the header to one row by moving "Create study pack" into ⋯ as on mobile. decision: none.
+
+**R2-WRI-03. Secondary chrome appears on the first character and shifts the canvas mid-typing.** P2 · S · `[Observed live]` 92 px at 1024, 28 px at 1440 · New.
+*Progressive disclosure done abruptly; quick-capture user.* **Fix:** reveal it after the first save or on blur, or reserve the space. decision: owner (ADR-142 says "until title or content is entered").
+
+**R2-WRI-04. The Inspector opens on every note, forgets that you closed it, and shows empty or jargon sections.** P1 · S · `[Observed live]` · Regressed (new chrome from #4401).
+It takes ~320 px at 1440 (editor 906 → 570 px). For an ordinary note it shows "Note tasks 0 · Reconcile now · Open all tasks", the attachment-registry jargon, and an empty Sources box. *Calm writing; recognition over recall.* **Fix:** remember open/closed; hide Reconcile when there are no tasks; hide the empty Sources box; plain-language attachments copy. decision: none.
+
+**R2-WRI-05. "Editing: Manual" footer on every note, including blank drafts.** P3 · S · `[Observed live]` `hooks/useNotesEditorState.tsx:3333` · New.
+Provenance jargon where there is no provenance. **Fix:** show the provenance footer only when the note has a source. decision: none.
+
+**R2-WRI-06. Escape in the editor throws focus to the notes list.** P2 · S · `[Observed live]` · Unknown baseline.
+*Keyboard user.* **Fix:** Escape in the editor only closes popups. decision: none.
+
+**R2-WRI-07. Untitled saved notes show "Note <uuid>" as the heading; a dirty-draft recovery can hijack `?note=`.** P2 · S/M · `[Observed live]` `NotesEditorHeader.tsx:142` · New.
+**Fix:** show "Untitled note"; honour an explicit `?note=` over draft recovery. decision: none.
+
+**R2-WRI-08. Mobile formatting toolbar overflows with no affordance; "Keyboard shortcuts" is shown on touch.** P3 · S · `[Observed live]` (code button at x=474 on a 390 viewport) · New.
+
+### Safety and lifecycle
+
+**R2-SAF-01. Purge and Empty Trash copy promises cloud history that no longer exists.** P1 · S · `[Verified in code]` `NotesManagerPage.tsx:1563,1584,1607,1628`; `[Observed live]` dialog text · Regressed by the 2026-12-10 amendment (the UI was not updated).
+Under the amendment, purge publishes id-only tombstones and devices delete their copies. Telling users "cloud backup history remains" invites them to rely on a backup that won't exist. *Error prevention; trust.* **Fix:** "This permanently deletes the note. Synced devices remove their copies too. This can't be undone." decision: none.
+
+**R2-SAF-02. Trash never says notes are purged after 30 days.** P1 · S · `[Backend-UI gap]` `GET /api/v1/notes/trash` → `trash_retention_days`; not referenced anywhere in `apps/packages/ui/src` · New.
+"Deleted notes wait here" implies forever. *Visibility of system status.* **Fix:** "Notes in Trash are deleted permanently after N days." when the value is non-null. decision: none.
+
+**R2-SAF-03. Conflict diff is positional; accept buttons are live while loading or failed.** P2 · S/M · `[Observed live]` `NotesConflictDiffModal.tsx:24-43,122-145` · New.
+**Fix:** LCS line diff; disable accept until the server copy has loaded. decision: none.
+
+**R2-SAF-04. Every Trash row carries a red "Delete permanently" at equal weight to Restore; Empty Trash doesn't say how many.** P3 · S · `[Observed live]` · New. decision: none.
+
+**R2-SAF-05. Attachment delete has no undo toast** (recoverable only via the "Deleted" filter). P3 · S · `[Verified in code]` `NotesAttachmentsPanel.tsx:115,383-391` · New. decision: none.
+
+### Linking and Graph
+
+**R2-LNK-01. Rich `[[` suggestions only search the loaded page and offer "+ Create" for titles that exist.** P1 · S · `[Observed live]`; `[Verified in code]` `NotesEditorPane.tsx:637` (`pool = wikilinkCandidates.length > 0 ? wikilinkCandidates : wikilinkSuggestions`) · Regressed against the "parity" claim.
+*Error prevention (duplicates); PKM user.* **Fix:** use the server-backed suggestions, as Markdown does. decision: none.
+
+**R2-LNK-02. Markdown `[[` never offers "+ Create note".** P2 · S · `[Observed live]`; `NotesEditorPane.tsx:739-740` requires `suggestions.length > 0` · Partial delivery of the TASK-16052 AC. **Fix:** open the list when a create option exists. decision: none.
+
+**R2-LNK-03. Suggestions are pinned to the editor's bottom edge, not the caret.** P2 · M · `[Observed live]` (list at y=664, caret line ~y=404) · Partial ("caret-anchored" AC). decision: none.
+
+**R2-LNK-04. Graph at 600 notes opens on a single node; "All notes" capped at 500; toolbar wraps to 3 rows.** P2 · M · `[Observed live]` · New. **Fix:** default to the most-linked neighbourhood; collapse the toolbar. decision: none.
+
+### Tasks and Studio
+
+**R2-TSK-01. `/notes?view=tasks` deep link is stripped on load.** P1 · S · `[Observed live]` both accounts; `[Verified in code]` `NotesManagerPage.tsx:2994-3009`: the mount-time `onViewModeChange('list')` runs before the route-driven `setListViewMode('tasks')` lands, so the route hook removes `view=tasks` and the sync effect reverts to List · Regressed (consequence 6). decision: none.
+
+**R2-TSK-02. A failed task fetch looks like "No tasks match the current filters".** P1 · S · `[Verified in code]` `NotesTasksWorkspace.tsx:73-76,498-513` (no error branch, `retry:false`) · New.
+*Visibility of system status.* **Fix:** an error state with Retry. decision: none.
+
+**R2-TSK-03. Task jargon: "Reconcile" on every row, "Projection drifts", raw `projection_status` and `reason_code`.** P2 · S/M · `[Observed live]`; `NotesTasksWorkspace.tsx:286,312,493,617,651-659,706-747` · New.
+**Fix:** move Reconcile into row overflow as "Re-check note"; human labels for states; translate drift reasons. decision: none.
+
+**R2-TSK-04. The Add-task form is a permanent 4-row block; due date is free text; the target-note picker lists only the current page.** P2 · S/M · `[Observed live]`; `NotesManagerPage.tsx:3320` · New. **Fix:** collapse behind "Add task"; `<input type="date">`; server note search. decision: none.
+
+**R2-TSK-05. Empty-state copy shows literal backticks ("Add checkboxes (`- [ ]`)").** P3 · S · `[Verified in code]` `NotesTasksWorkspace.tsx:511` · New.
+
+**R2-TSK-06. Four separate study entry points; browser print includes app chrome.** P3 · S · `[Observed live]` · Unchanged. decision: owner (study IA).
+
+### Visual, accessibility and responsive
+
+**R2-VIS-01. WCAG 2.2 AA failures from axe.** P1 · S · `[Observed live]` · New (new surfaces).
+(a) Dark: Inspector "All" tab and attachments "Active" filter, white on `#5c8dff`, 3.13:1 (`NotesInspectorRail.tsx:97`, `NotesAttachmentsPanel.tsx:227`, also `NotesTasksWorkspace.tsx:362`: `bg-primary text-white`). (b) Light: Collection "Delete" danger button, 4.11:1. (c) Collection card "Remove" target 54×21 px (2.5.8). **Fix:** use the existing `primary-foreground` token, the AA-safe danger text token, and a ≥24 px target. decision: none.
+
+**R2-VIS-02. Closing the Inspector with its own button drops focus to `<body>`.** P1 · S · `[Observed live]`; `NotesEditorPane.tsx:1937` · New. **Fix:** return focus to the header toggle. decision: none.
+
+**R2-VIS-03. NotesDock uses undefined `text-warning`/`bg-warning`.** P2 · S · `[Verified in code]` `NotesDockPanel.tsx:1291,1305,1383`; the defined token is `warn` (`tailwind.config.js:22`) · New.
+"Unsaved changes" gets no warning colour and the unsaved-tab dot is invisible. decision: none.
+
+**R2-VIS-04. Dark-mode list checkboxes render as bright white squares.** P3 · S · `[Observed live]` · Unchanged.
+
+**R2-VIS-05. `NotesToolbar.tsx` is dead code** (no importers; only a comment in `e2e/utils/page-objects/NotesPage.ts:5`). P3 · S · `[Verified in code]` · New. **Fix:** delete it.
+
+### Cross-surface
+
+**R2-XS-01. NotesDock "Open in Notes" bypasses the unsaved-changes guard.** P1 · S · `[Observed live]`; `NotesDockPanel.tsx:1039-1041` calls `setOpen(false); navigate(…)` while Close goes through `handleRequestClose` (`:387-396`) · New.
+/notes opened the older saved body with no warning; the dock edit survives only in memory until a refresh. *Error prevention.* **Fix:** route through the same guard. decision: none.
+
+**R2-XS-02. Dock and /notes disagree.** P2 · M · `[Verified in code]` · New.
+Differences: 409 is a toast in the dock (`:705-711`) vs a diff bar in /notes. No wikilink autocomplete in the dock. "Keywords (comma-separated)" vs "Tags". "Note title..." vs "Title". The dock is not zero-click. "Untitled Note" vs "Untitled". Underscore locale keys (`option:notesSearch_taskIncompleteReconciliationWarning`, `:749,794,1307`) can never resolve. decision: none.
+
+---
+
+## 7. Ranked improvement plan
+
+**Horizon 0 (quick wins, all `decision: none`, S):** R2-WRI-01 guard → R2-TSK-01 → R2-LNK-01/02 → R2-SAF-01/02 → R2-XS-01 + R2-VIS-03 → R2-TSK-02 → R2-VIS-01/02 → R2-WRI-04 → R2-WRI-02 (shortcuts row) → R2-ORG-04 → R2-WRI-05/07 → R2-TSK-05 → R2-VIS-05.
+
+**Horizon 1 (structural):** R2-WRI-01 converter that round-trips tables, fences and breaks (unblocks Rich for those notes); R2-ORG-01 Inbox as scope; R2-ORG-02 sidebar regrouping; R2-LNK-03 caret-anchored suggestions; R2-SAF-03 LCS diff; R2-TSK-03/04 task language and form; R2-XS-02 dock parity (shared conflict and wikilink components); R2-LNK-04 graph default focus.
+
+---
+
+## 8. Owner decisions
+
+1. **Name for curated note groups** (R2-ORG-03). *Recommended:* keep "Collections" in /notes, use "Smart collection / Matches automatically" everywhere, and rename the reading-list `/collections` page "Reading lists" (it is the newer, narrower feature).
+2. **Sidebar grouping** (R2-ORG-02). *Recommended:* three labelled rows: Scope (Notes · Inbox · Trash), View (List · Timeline · Graph), Go to (Collections · Tasks); saved filters move into the tag filter's menu.
+3. **When secondary chrome appears on a new draft** (R2-WRI-03). *Recommended:* after the first successful save, not the first character.
+4. **Inspector default for new users** (R2-WRI-04). *Recommended:* closed by default; it opens automatically only when the note has tasks, links or files.
+5. **Rich mode for notes with tables or code** (R2-WRI-01, Horizon 1). *Recommended:* keep the guard until the converter passes a round-trip corpus test; then lift it note type by note type.
+6. **Study entry points** (R2-TSK-06). *Recommended:* one "Study ▾" menu (Studio, Flashcards, Quiz, Study pack).
