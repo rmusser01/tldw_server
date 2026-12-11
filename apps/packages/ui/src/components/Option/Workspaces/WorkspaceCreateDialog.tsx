@@ -9,11 +9,7 @@ type WorkspaceCreateDialogProps = {
   submitting?: boolean
   error?: string | null
   onClose: () => void
-  onSubmit: (
-    name: string,
-    profile: WorkspaceProfile,
-    description: string
-  ) => Promise<void> | void
+  onSubmit: (name: string, description: string) => Promise<void> | void
 }
 
 const profileTitle: Record<WorkspaceProfile, string> = {
@@ -60,7 +56,7 @@ export const WorkspaceCreateDialog = ({
         onSubmit={(event) => {
           event.preventDefault()
           if (!trimmedName || submitting) return
-          void onSubmit(trimmedName, profile, description)
+          void onSubmit(trimmedName, description)
         }}
       >
         <div className="space-y-1">
@@ -74,6 +70,7 @@ export const WorkspaceCreateDialog = ({
           idPrefix="workspace-create"
           name={name}
           description={description}
+          disabled={submitting}
           onNameChange={setName}
           onDescriptionChange={setDescription}
         />

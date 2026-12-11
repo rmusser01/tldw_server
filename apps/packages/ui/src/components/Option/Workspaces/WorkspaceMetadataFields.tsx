@@ -4,6 +4,7 @@ type WorkspaceMetadataFieldsProps = {
   idPrefix: string
   name: string
   description: string
+  disabled: boolean
   onNameChange: (value: string) => void
   onDescriptionChange: (value: string) => void
 }
@@ -18,6 +19,7 @@ export const WorkspaceMetadataFields = ({
   idPrefix,
   name,
   description,
+  disabled,
   onNameChange,
   onDescriptionChange
 }: WorkspaceMetadataFieldsProps) => (
@@ -29,6 +31,7 @@ export const WorkspaceMetadataFields = ({
       id={`${idPrefix}-name`}
       className={fieldClass}
       value={name}
+      disabled={disabled}
       onChange={(event) => onNameChange(event.target.value)}
       autoFocus
     />
@@ -40,6 +43,7 @@ export const WorkspaceMetadataFields = ({
       className={fieldClass}
       rows={3}
       value={description}
+      disabled={disabled}
       onChange={(event) => onDescriptionChange(event.target.value)}
     />
   </>

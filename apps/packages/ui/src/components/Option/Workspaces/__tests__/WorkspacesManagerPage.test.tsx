@@ -136,6 +136,7 @@ describe("WorkspacesManagerPage", () => {
         workspace({
           id,
           name: String(payload.name ?? id),
+          description: payload.description,
           workspace_profile: payload.workspace_profile ?? "research"
         })
     )
@@ -381,6 +382,45 @@ describe("WorkspacesManagerPage", () => {
     })
   })
 
+  it("keeps an unacknowledged create description in the editor and retries on the created workspace", async () => {
+    const created = workspace({ id: "test-workspace-id", name: "Survey map", version: 1 })
+    apiMocks.upsertWorkspace.mockResolvedValueOnce(created)
+    apiMocks.patchWorkspace.mockResolvedValueOnce({ ...created, description: "Spring survey", version: 2 })
+    const user = userEvent.setup()
+    renderManager()
+    await user.click(await screen.findByRole("button", { name: "New Project Workspace" }))
+    await user.type(screen.getByLabelText("Workspace name"), "Survey map")
+    await user.type(screen.getByLabelText("Description (optional)"), "Spring survey")
+    await user.click(screen.getByRole("button", { name: "Create Workspace" }))
+
+    const editor = await screen.findByRole("dialog", { name: "Edit Workspace" })
+    expect(within(editor).getByRole("alert")).toHaveTextContent(/server did not save the description/i)
+    expect(within(editor).getByLabelText("Description (optional)")).toHaveValue("Spring survey")
+    const row = screen.getByRole("row", { name: /Survey map/ })
+    expect(within(row).queryByText("Spring survey")).not.toBeInTheDocument()
+    await user.click(within(editor).getByRole("button", { name: "Save metadata" }))
+    expect(await within(row).findByText("Spring survey")).toBeVisible()
+    expect(apiMocks.upsertWorkspace).toHaveBeenCalledTimes(1)
+    expect(apiMocks.patchWorkspace).toHaveBeenCalledWith(created.id, {
+      description: "Spring survey", version: 1
+    })
+  })
+
+  it("reuses the create ID if the server's first reply is lost", async () => {
+    const randomUUID = vi.fn().mockReturnValueOnce("first-workspace").mockReturnValueOnce("second-workspace")
+    vi.stubGlobal("crypto", { randomUUID })
+    apiMocks.upsertWorkspace.mockRejectedValueOnce(new Error("Response interrupted"))
+    const user = userEvent.setup()
+    renderManager()
+    await user.click(await screen.findByRole("button", { name: "New Research Workspace" }))
+    await user.type(screen.getByLabelText("Workspace name"), "After the storm")
+    await user.click(screen.getByRole("button", { name: "Create Workspace" }))
+    expect(await screen.findByText("Response interrupted")).toBeVisible()
+    await user.click(screen.getByRole("button", { name: "Create Workspace" }))
+    expect(await screen.findByRole("row", { name: /After the storm/ })).toBeVisible()
+    expect(apiMocks.upsertWorkspace.mock.calls.map(([id]) => id)).toEqual(["first-workspace", "first-workspace"])
+  })
+
   it("uses getRandomValues fallback for workspace creation IDs", async () => {
     vi.stubGlobal("crypto", {
       getRandomValues: (values: Uint32Array) => {
@@ -517,6 +557,34 @@ describe("WorkspacesManagerPage", () => {
       description: "", version: 5
     })
   })
+
+  it.each([{}, { description: "Still stored" }])(
+    "retains an unacknowledged cleared description and retries against the returned revision (%j)",
+    async returned => {
+      const original = workspace({ description: "Original detail" })
+      apiMocks.listWorkspaces.mockResolvedValueOnce({ items: [original], total: 1 })
+      apiMocks.patchWorkspace
+        .mockResolvedValueOnce(workspace({ name: "Survey", version: 5, ...returned }))
+        .mockResolvedValueOnce(workspace({ name: "Survey", version: 6, description: null }))
+      const user = userEvent.setup()
+      renderManager()
+      await user.click(await screen.findByRole("button", { name: "Edit Climate Review" }))
+      await user.clear(screen.getByLabelText("Workspace name"))
+      await user.type(screen.getByLabelText("Workspace name"), "Survey")
+      await user.clear(screen.getByLabelText("Description (optional)"))
+      await user.click(screen.getByRole("button", { name: "Save metadata" }))
+
+      expect(await screen.findByText(/server did not save the description/i)).toBeVisible()
+      const editor = screen.getByRole("dialog", { name: "Edit Workspace" })
+      expect(within(editor).getByLabelText("Description (optional)")).toHaveValue("")
+      expect(within(editor).getByLabelText("Workspace name")).toHaveValue("Survey")
+      await user.click(within(editor).getByRole("button", { name: "Save metadata" }))
+      expect(apiMocks.patchWorkspace).toHaveBeenLastCalledWith(original.id, {
+        description: "", version: 5
+      })
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    }
+  )
 
   it("preserves the last known description when the rename response omits it", async () => {
     const original = workspace({ description: "Keep this account history" })

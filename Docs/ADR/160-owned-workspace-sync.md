@@ -1,4 +1,6 @@
-# Owned named workspaces in personal sync
+# ADR-160 — Owned named workspaces in personal sync
+
+Accepted December 11, 2026 for TASK-12464.16. Chatbook's corresponding decision is ADR-382. [Research workspace ownership](../Design/Research_Workspace_Shared_Workspace_Model_Contract_2026_05.md)
 
 The owner can enroll named workspaces in the personal home dataset. This includes an owner's workspaces shared with other people. Writes target the original workspace so authorized collaborators see the owner's current changes through the server's existing sharing surface. Recipient handles, invitations, grants and independent clones keep their existing owners. Each request uses the authenticated owner's product database. The workspace-scoped M3 dataset continues to enforce its own membership rules.
 
