@@ -24,7 +24,7 @@ Research implements deep research run orchestration and provider-backed collecti
 - Write source registries, evidence notes, summaries, outlines, claims, reports, and bundles as versioned artifacts.
 - Synthesize claims with citation, trust, contradiction, and support metadata.
 - Stream reconnect-safe run events through persisted research run events.
-- Package final research output and optionally deliver chat handoff content.
+- Package final research output and optionally deliver chat handoff content. The bundle applies approved source removals and ordering. The source registry keeps the original collection for review.
 
 ## Module Map
 
