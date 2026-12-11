@@ -2025,8 +2025,10 @@ SPAN_AWAIT = "        os.getenv('A')\n        await audit(2)\n        audit(3)\n
 NODE_ID = "tests/test_throw.py::test_throw_resumed"
 
 
-def handler_tree(tmp: Path, span: str, fail: str = "except ValueError", *, prefix: str = "", **mv_extra: object) -> Tree:
-    src = HANDLER_BASE.replace("FAIL_KEY", fail).replace("SPAN\n", prefix + span)
+def handler_tree(
+    tmp: Path, span: str, fail: str = "except ValueError", *, prefix: str = "", module_imports: str = "", **mv_extra: object
+) -> Tree:
+    src = module_imports + HANDLER_BASE.replace("FAIL_KEY", fail).replace("SPAN\n", prefix + span)
     first = row(src, span.strip().split("\n")[0].strip())
     mv = {"name": "step", "module": "stage_a", "span": [first, first + span.count("\n") - 1], **mv_extra}
     t = sib_tree(tmp, src, moves=[mv])
@@ -2083,6 +2085,27 @@ def test_v18_opt_out_is_refused_when_a_hazard_follows_the_await(tmp_path: Path, 
 
 
 @pytest.mark.parametrize(
+    ("module_imports", "span_imports", "call", "reader"),
+    [
+        ("import logging as log\n", "", "log.exception('x')", "exception()"),
+        ("", "        import logging as log\n", "log.exception('x')", "exception()"),
+        ("from loguru import logger as log\n", "", "log.exception('x')", "exception()"),
+        ("import sys as system\n", "", "system.exception()", "exception()"),
+        ("from traceback import format_exc as describe\n", "", "describe()", "format_exc()"),
+        ("from logging import exception as report\n", "", "report('x')", "exception()"),
+    ],
+)
+def test_v18_opt_out_refuses_aliased_ambient_reads(
+    tmp_path: Path, capsys: pytest.CaptureFixture, module_imports: str, span_imports: str, call: str, reader: str
+) -> None:
+    span = span_imports + SPAN_AWAIT + f"        {call}\n"
+    t = handler_tree(tmp_path, span, module_imports=module_imports, handler_await=NODE_ID)
+    for command in ("apply", "verify"):
+        assert t.run(command) == 1
+        assert f"ambient-exception read {reader}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
     "hazard, what",
     [
         ("raise", "bare raise"),
@@ -2105,9 +2128,12 @@ def test_v18_opt_out_allows_a_raise_in_a_loop_before_any_await(tmp_path: Path, c
     assert t.run("verify") == 0, capsys.readouterr().out
 
 
-def test_v18_opt_out_allows_inspecting_a_future_after_the_await(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
-    tail = "        future = Future()\n        future.set_result(None)\n        future.exception()\n"
-    t = handler_tree(tmp_path, SPAN_AWAIT + tail, handler_await=NODE_ID)
+@pytest.mark.parametrize(("module_imports", "receiver"), [("", "future"), ("import logging as log\n", "log")])
+def test_v18_opt_out_allows_inspecting_a_future_after_the_await(
+    tmp_path: Path, capsys: pytest.CaptureFixture, module_imports: str, receiver: str
+) -> None:
+    tail = f"        {receiver} = Future()\n        {receiver}.set_result(None)\n        {receiver}.exception()\n"
+    t = handler_tree(tmp_path, SPAN_AWAIT + tail, module_imports=module_imports, handler_await=NODE_ID)
     assert t.run("apply") == 0, capsys.readouterr().out
     assert t.run("verify") == 0, capsys.readouterr().out
 

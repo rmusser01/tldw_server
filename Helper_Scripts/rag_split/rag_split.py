@@ -366,7 +366,7 @@ def walk_module(nodes: list[ast.stmt]) -> Iterator[ast.AST]:
                 yield from walk_module(b)
 
 
-def import_infos(tree: ast.Module) -> dict[str, Info]:
+def import_infos(tree: ast.Module | ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, Info]:
     out: dict[str, Info] = {}
     for n in walk_module(tree.body):
         if isinstance(n, ast.Import):
@@ -732,8 +732,19 @@ def handler_kind(fn: Any, block: list[ast.stmt]) -> str | None:
     return walk(fn.body, None)[1]
 
 
-def ambient_reads(members: list[ast.stmt]) -> Iterator[tuple[ast.Call, str]]:
+def ambient_reads(members: list[ast.stmt], src: Src) -> Iterator[tuple[ast.Call, str]]:
     """Calls that read the exception being handled (sys.exc_info(), logger.exception(), format_exc(), ...) outside an inner handler of the span."""
+    local_imports = import_infos(src.fn)
+
+    def imported(name: ast.Name) -> Info | None:
+        if is_f(name, None):
+            binding = src.infos.get(name.id)
+        elif is_f(name, src.key):
+            binding = local_imports.get(name.id)
+        else:
+            return None
+        return binding if binding and binding.level == 0 else None
+
     todo: list[ast.AST] = list(members)
     while todo:
         n = todo.pop()
@@ -745,7 +756,17 @@ def ambient_reads(members: list[ast.stmt]) -> Iterator[tuple[ast.Call, str]]:
             f = n.func
             attr = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
             noarg = not n.args and not n.keywords
-            receiver = f.value.id if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) else None
+            receiver = None
+            if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name):
+                receiver = f.value.id
+                if binding := imported(f.value):
+                    if binding.kind == "import" and binding.module in ("sys", "logging"):
+                        receiver = binding.module
+                    elif binding.module == "loguru" and binding.name == "logger":
+                        receiver = binding.name
+            elif isinstance(f, ast.Name) and (binding := imported(f)):
+                if binding.kind == "from" and binding.module in ("sys", "logging", "traceback"):
+                    attr = binding.name
             ambient_exception = attr == "exception" and (isinstance(f, ast.Name) or receiver in ("sys", "logger", "logging"))
             if ambient_exception or attr in ("exc_info", "format_exc", "print_exc") or (attr in ("print_exception", "format_exception") and noarg):
                 yield n, f"{attr}()"
@@ -754,14 +775,14 @@ def ambient_reads(members: list[ast.stmt]) -> Iterator[tuple[ast.Call, str]]:
         todo.extend(ast.iter_child_nodes(n))
 
 
-def check_handler_await(mv: Move, fn: Any) -> list[str]:
+def check_handler_await(mv: Move, src: Src) -> list[str]:
     """V18: a span inside an ``except``/``finally`` body of the function that awaits becomes an awaited coroutine, and a Task
     that resumes it by *throwing* (an awaited Future failed, a callee swallowed it) leaves the caller's handled exception out of
     the coroutine's exception state: a bare ``raise`` after the await raises ``RuntimeError: No active exception to reraise``, and
     an exception the moved frame raises itself (``raise_detached_error``, a ``raise`` in an inner ``except``) gets the caller's
     handled exception re-attached as ``__context__``. Refused unless the move names ``handler_await``, a test that drives the span
     with a throw-resumed suspension, and then only when no such raise or ambient read can follow an await."""
-    kind = handler_kind(fn, mv.block)
+    kind = handler_kind(src.fn, mv.block)
     own_nodes = list(walk_own(mv.members))
     awaits = {n for n in own_nodes if isinstance(n, (ast.Await, ast.AsyncFor, ast.AsyncWith))}
     if not (kind and awaits):
@@ -810,7 +831,7 @@ def check_handler_await(mv: Move, fn: Any) -> list[str]:
             errs.append(f"V18: {mv.name}: handler_await does not cover raise_detached_error at line {n.lineno}, {when}")
     errs += [
         f"V18: {mv.name}: handler_await does not cover the ambient-exception read {what} at line {n.lineno}, {when}"
-        for n, what in ambient_reads(mv.members)
+        for n, what in ambient_reads(mv.members, src)
         if (when := after_await(n))
     ]
     return errs
@@ -1736,7 +1757,7 @@ def build(m: dict, src: Src, lines: list[str], notes: list[str] | None = None) -
     for mv in moves:
         out.errors += check_span(mv, notes)
         if is_sibling(m):  # V18 is for the chat layout; RAG-layout manifests are not checked (see the module docstring)
-            out.errors += check_handler_await(mv, fn)
+            out.errors += check_handler_await(mv, src)
         out.errors += check_args(mv, fn, key, ctx_names(m), {lf.name for lf in lifts})
     if out.errors:
         return out
