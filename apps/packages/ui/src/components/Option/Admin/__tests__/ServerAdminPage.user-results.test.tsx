@@ -7,10 +7,13 @@ import ServerAdminRoute from "@/routes/option-admin-server"
 import { getAdminQueryClient } from "../AdminQueryProvider"
 
 const api = vi.hoisted(() => ({
-  getConfig: vi.fn(), getSystemStats: vi.fn(), listAdminUsers: vi.fn(), createAdminUser: vi.fn(),
+  getSystemStats: vi.fn(), listAdminUsers: vi.fn(), createAdminUser: vi.fn(),
   listAdminRoles: vi.fn(), createAdminRole: vi.fn(), deleteAdminRole: vi.fn()
 }))
 vi.mock("@/services/tldw/TldwApiClient", () => ({ tldwClient: api }))
+vi.mock("@/hooks/useCanonicalConnectionConfig", () => ({
+  useCanonicalConnectionConfig: () => ({ config, loading: false, authorityLoading: false })
+}))
 vi.mock("~/components/Layouts/Layout", () => ({ default: ({ children }: React.PropsWithChildren) => children }))
 vi.mock("../AdminAudioInstallerCard", () => ({ AdminAudioInstallerCard: () => null }))
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (_key: string, fallback: string) => fallback }) }))
@@ -42,7 +45,6 @@ const selectFilter = async (current: string, option: string) => {
 
 beforeEach(() => {
   vi.resetAllMocks()
-  api.getConfig.mockResolvedValue(config)
   api.getSystemStats.mockResolvedValue({ users: {}, storage: {}, sessions: {} })
   api.listAdminUsers.mockResolvedValue(userPage("Original"))
   api.listAdminRoles.mockResolvedValue([role])
