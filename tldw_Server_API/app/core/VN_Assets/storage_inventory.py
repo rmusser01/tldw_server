@@ -19,7 +19,7 @@ from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import (
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository
 from tldw_Server_API.app.core.VN_Assets.cleanup_blockers import VNAssetCleanupBlockerProvider
-from tldw_Server_API.app.core.VN_Assets.constants import ITEM_REVIEW_STATUS_HIDDEN, ITEM_REVIEW_STATUS_REJECTED
+from tldw_Server_API.app.core.DB_Management.vn_asset_constants import ITEM_REVIEW_STATUS_HIDDEN, ITEM_REVIEW_STATUS_REJECTED
 from tldw_Server_API.app.core.VN_Assets.jobs import VN_ASSETS_DOMAIN, VN_PACK_EXPORT_JOB_TYPE, VN_PACK_IMPORT_COMMIT_JOB_TYPE
 from tldw_Server_API.app.core.VN_Assets.storage import generated_file_matches_vn_asset, generated_file_size_bytes
 from tldw_Server_API.app.core.VN_Assets.vn_asset_schemas import (

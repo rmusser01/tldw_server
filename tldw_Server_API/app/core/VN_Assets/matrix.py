@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from tldw_Server_API.app.core.VN_Assets.constants import (
+from tldw_Server_API.app.core.DB_Management.vn_asset_constants import (
     ASSET_TYPE_BACKGROUND,
     ASSET_TYPE_CG,
     ASSET_TYPE_DEPTH_COMPANION,
