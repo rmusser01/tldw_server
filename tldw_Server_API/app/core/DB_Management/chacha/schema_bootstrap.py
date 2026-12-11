@@ -1120,6 +1120,10 @@ def _postgres_schema_is_current(
                 connection=conn,
             )
             ctx.db._message_metadata_table_ready = True
+        if current_version >= 105:
+            from .research_studio_schema import verify_postgres as verify_research_studio
+
+            verify_research_studio(ctx, conn)
     if current_version >= 97 and not study_pack_jobs.postgres_study_pack_job_receipts_ready(
         ctx, conn, repair=repair_receipts,
     ):

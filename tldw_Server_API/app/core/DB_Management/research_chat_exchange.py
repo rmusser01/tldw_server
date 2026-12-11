@@ -77,20 +77,6 @@ def selection(
         )
 
 
-def _workspace(db, conn, workspace):
-    postgres = db.backend_type == BackendType.POSTGRESQL
-    tenant = " AND w.client_id=i.owner_id" if postgres else ""
-    lock = " FOR UPDATE OF w" if postgres else ""
-    row = conn.execute(
-        f"""SELECT w.id FROM owned_workspace_items i JOIN workspaces w ON w.id=i.native_id {tenant}
-            WHERE i.owner_id=? AND i.portable_id=? AND {parents._ELIGIBLE}{lock}""",  # nosec B608
-        (db.owner_user_id, workspace),
-    ).fetchone()
-    if not row:
-        raise BookmarkConflict
-    return row["id"]
-
-
 def _reserve(db, conn, cid=None):
     """Assign stable page positions without reading private message data."""
     tenant = " AND w.client_id=i.owner_id" if db.backend_type == BackendType.POSTGRESQL else ""
@@ -334,7 +320,7 @@ def scan(
                 following = _cursor(scope, last, upper, details)
                 break
             try:
-                ws = _workspace(db, conn, link["portable_workspace"])
+                ws = parents._workspace(db, conn, link["portable_workspace"])
                 item, _, _ = _read(db, conn, link, ws, details=details)
             except BookmarkConflict:
                 held += 1
@@ -371,7 +357,7 @@ def ancestry(
         ).fetchone()
         if not link:
             raise BookmarkConflict
-        ws = _workspace(db, conn, link["portable_workspace"])
+        ws = parents._workspace(db, conn, link["portable_workspace"])
         current, _, _ = _read(db, conn, link, ws, details=details)
         if head != current["head"]:
             raise BookmarkConflict
@@ -392,7 +378,7 @@ def require_message(
            WHERE r.owner_id=? AND m.id=? AND NOT m.deleted""",
         (db.owner_user_id, message_id),
     ).fetchone()
-    if not link or workspace_id != _workspace(db, conn, link["portable_workspace"]):
+    if not link or workspace_id != parents._workspace(db, conn, link["portable_workspace"]):
         raise BookmarkConflict
     item, _, _ = _read(
         db, conn, link, workspace_id, details=_details_selected(conn, (db.owner_user_id, dataset_id, device))
@@ -493,7 +479,7 @@ def _apply_messages(db, conn, before, versions, record, key, epoch, expected_hea
 def _apply(db, conn, receipt_key, epoch, uid, expected_head, record, details):
     owner, dataset, device, _ = receipt_key
     cid, workspace = record["id"], record["workspace_id"]
-    ws = _workspace(db, conn, workspace)
+    ws = parents._workspace(db, conn, workspace)
     key = (owner, cid)
     query = "SELECT * FROM research_chat_items WHERE owner_id=? AND conversation_id=?"
     link = conn.execute(query, key).fetchone()
@@ -599,7 +585,7 @@ def put(
 
 def _file_parent(db, conn, dataset, device, workspace, cid, head):
     """Resolve an observed conditional parent or a collision-free first-link identity."""
-    ws = _workspace(db, conn, workspace)
+    ws = parents._workspace(db, conn, workspace)
     owner = db.owner_user_id
     link = conn.execute(
         "SELECT * FROM research_chat_items WHERE owner_id=? AND conversation_id=?", (owner, cid)

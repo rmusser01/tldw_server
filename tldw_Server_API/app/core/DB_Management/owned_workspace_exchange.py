@@ -107,15 +107,35 @@ def selection(db: CharactersRAGDB, dataset: str, device: str, *, enable_epoch: s
         return {**scope, "selected": selected}
 
 
-def _map_new(db, conn):
-    # Reserve local IDs without reading names or descriptions. An insertion during
-    # the bounded pass receives a fresh scan key on the following scan.
-    uid = (
+def _workspace(db, conn, workspace):
+    """Lock an eligible workspace in the authenticated library for a child operation."""
+    postgres = db.backend_type == BackendType.POSTGRESQL
+    tenant = " AND w.client_id=i.owner_id" if postgres else ""
+    lock = " FOR UPDATE OF w" if postgres else ""
+    row = conn.execute(
+        f"""SELECT w.id FROM owned_workspace_items i JOIN workspaces w ON w.id=i.native_id {tenant}
+            WHERE i.owner_id=? AND i.portable_id=? AND {_ELIGIBLE}{lock}""",  # nosec B608
+        (db.owner_user_id, workspace),
+    ).fetchone()
+    if not row:
+        raise BookmarkConflict
+    return row["id"]
+
+
+def _portable_uuid_sql(db) -> str:
+    """Generate a fresh portable identity per row in a native backfill."""
+    return (
         "gen_random_uuid()::text"
         if db.backend_type == BackendType.POSTGRESQL
         else "lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-4'||substr(hex(randomblob(2)),2)"
         "||'-a'||substr(hex(randomblob(2)),2)||'-'||hex(randomblob(6)))"
     )
+
+
+def _map_new(db, conn):
+    # Reserve local IDs without reading names or descriptions. An insertion during
+    # the bounded pass receives a fresh scan key on the following scan.
+    uid = _portable_uuid_sql(db)
     owner_filter = "AND w.client_id=?" if db.backend_type == BackendType.POSTGRESQL else ""
     params = (
         (db.owner_user_id, db.owner_user_id, db.owner_user_id) if owner_filter else (db.owner_user_id, db.owner_user_id)
