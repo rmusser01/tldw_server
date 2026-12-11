@@ -6,6 +6,7 @@ import type { WorkspaceManagerItem } from "./workspace-manager-models"
 
 type WorkspaceMetadataDialogProps = {
   item: WorkspaceManagerItem | null
+  descriptionDraft?: string
   submitting?: boolean
   error?: string | null
   onClose: () => void
@@ -17,6 +18,7 @@ type WorkspaceMetadataDialogProps = {
 
 export const WorkspaceMetadataDialog = ({
   item,
+  descriptionDraft,
   submitting = false,
   error,
   onClose,
@@ -27,8 +29,8 @@ export const WorkspaceMetadataDialog = ({
 
   React.useEffect(() => {
     setName(item?.name ?? "")
-    setDescription(item?.description ?? "")
-  }, [item])
+    setDescription(descriptionDraft ?? item?.description ?? "")
+  }, [item, descriptionDraft])
 
   if (!item) return null
 
@@ -62,11 +64,12 @@ export const WorkspaceMetadataDialog = ({
           idPrefix="workspace-metadata"
           name={name}
           description={description}
+          disabled={submitting}
           onNameChange={setName}
           onDescriptionChange={setDescription}
         />
 
-        {error && <p className="mt-3 text-sm text-danger">{error}</p>}
+        {error && <p role="alert" className="mt-3 text-sm text-danger">{error}</p>}
 
         <div className="mt-5 flex justify-end gap-2">
           <Button variant="ghost" onClick={onClose} disabled={submitting}>
