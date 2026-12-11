@@ -3,13 +3,11 @@ import type {
   RoleplayResumeUserAppendRequest,
   RoleplayResumeUserAppendReceipt
 } from "./roleplay-resume"
-import type { InitialChatSetupAttempt } from "@/utils/settings-return"
 import type { LlamacppRequestOptions } from "./domains/models-audio"
 import { knowledgeNoteWriteFields, retainKnowledgeNoteProvenance } from "@/utils/knowledge-note-provenance"
 import { BoundedTtlCache } from "./bounded-ttl-cache"
 import type { HistoryAdmissionV1 } from "@/types/history-selection"
 import type { ChatScope } from "@/types/chat-scope"
-import { clearFlashcardsGenerateHandoffs } from "@/services/tldw/flashcards-generate-handoff"
 import { toChatScopeParams } from "@/types/chat-scope"
 import type {
   LlamacppSnapshotSlotsResponse,
@@ -34,19 +32,15 @@ import type {
   LlamacppValidationRequest,
   LlamacppValidationResponse
 } from "@/types/llamacpp-admin"
-import { Storage } from "@plasmohq/storage"
-import { createSafeStorage, safeStorageSerde } from "@/utils/safe-storage"
 import { bgRequest, bgStream, bgUpload } from "@/services/background-proxy"
 import { captureDocumentGetSignal } from "@/services/document-get-scope"
 import { requestOwnedPrompt } from "@/services/prompt-owner-request"
-import { isPlaceholderApiKey } from "@/utils/api-key"
 import { normalizeChatRole } from "@/utils/normalize-chat-role"
 import { createJsonResponseLike } from "@/services/tldw/json-response-like"
 import type { AllowedPath, PathOrUrl } from "@/services/tldw/openapi-guard"
 import { tldwRequest } from "@/services/tldw/request-core"
-import { createServicePromptScopeChangedError, isRequestConfigScopeChangedError, servicePromptTargetsMatch } from "@/services/tldw/service-prompt-scope-error"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import { connectionAuthoritiesMatch } from "@/services/chat-surface-scope"
-import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import { getAuthConnectionRevision } from "./auth-connection-target"
 import { appendPathQuery } from "@/services/tldw/path-utils"
 import { inferUploadMediaTypeFromUrl } from "@/services/tldw/media-routing"
@@ -54,11 +48,12 @@ import {
   captureChatRequestDebugSnapshot,
   type ChatRequestDebugMetadata
 } from "@/services/tldw/chat-request-debug"
-import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
 import {
-  cancelRuntimeAuthBootstrapRecovery,
-  recoverRuntimeAuthBootstrap
-} from "./runtime-bootstrap-recovery"
+  TldwConfigService,
+  tldwConfigService,
+  type SaveManualSingleUserCredentialInput,
+  type TldwConfig
+} from "./config-service"
 
 import { getNormalizedTldwModels } from "@/services/tldw/model-normalization"
 import { getTldwTTSModel, getTldwTTSVoice } from "@/services/tts"
@@ -67,37 +62,7 @@ import {
   normalizeDefaultCharacterPreferenceId
 } from "@/utils/default-character-preference"
 import type { PersonaBuddySummary } from "@/types/persona-buddy"
-import {
-  COOKIE_SESSION_CONFIG_KEY,
-  isCookieSessionBrowserTransport,
-  resolveWebUiQuickstartServerUrl,
-  type BrowserSurface
-} from "@/services/tldw/browser-networking"
-import {
-  getRuntimeSingleUserApiKeyOverride,
-  invalidateCookieSessionConfig,
-  isCookieSessionConfigInvalidated
-} from "@/services/tldw/runtime-auth-override"
-import type {
-  ApiKeyPersistence,
-  CredentialSource,
-  ManualSessionCredential
-} from "@/services/tldw/single-user-credential"
-import {
-  clearManualCredentials,
-  getBuildTimeApiKey,
-  hasNewerCurrentAccessToken,
-  hasInvalidatedRefreshSession,
-  invalidateRefreshSessionIfCurrent,
-  isCompleteDeviceCredential,
-  MANUAL_SESSION_KEY,
-  REFRESH_ROTATION_KEY,
-  normalizeServerOrigin,
-  resolveEffectiveTldwConfig,
-  resolveManualCredential,
-  storeRefreshRotationIfCurrent,
-  toPersistedTldwConfig
-} from "@/services/tldw/single-user-credential"
+import { getCurrentBrowserSurface, getQuickstartWebUiServerUrl } from "@/services/tldw/browser-networking"
 import {
   type TldwProvidersResponse
 } from "@/services/tldw/model-provider-availability"
@@ -180,7 +145,6 @@ export {
   normalizePersonaProfile
 } from "./persona-normalizers"
 
-const DEFAULT_SERVER_URL = "http://127.0.0.1:8000"
 const CHARACTER_CACHE_TTL_MS = 5 * 60 * 1000
 const CHAT_MESSAGES_CACHE_TTL_MS = 60 * 1000
 const RAG_QUERY_MAX_LENGTH = 20000
@@ -188,17 +152,6 @@ const RAG_QUERY_MAX_LENGTH = 20000
 // (e.g. long passages on local Kokoro), so give it a generous default that
 // callers can still override.
 const TTS_REQUEST_TIMEOUT_MS = 120000
-const MANUAL_SESSION_CREDENTIAL_LOCK = "tldw:manual-session-credential"
-
-const hasManualSessionCredentialLock = (): boolean =>
-  typeof navigator !== "undefined" && Boolean(navigator.locks?.request)
-
-const withManualSessionCredentialLock = async <T>(
-  operation: () => Promise<T>
-): Promise<T> => {
-  if (!hasManualSessionCredentialLock()) return await operation()
-  return await navigator.locks.request(MANUAL_SESSION_CREDENTIAL_LOCK, operation)
-}
 
 const toRecordOrNull = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === "object" && !Array.isArray(value)
@@ -232,19 +185,7 @@ const toOptionalNumber = (value: unknown): number | null => {
   return null
 }
 
-export interface TldwConfig {
-  serverUrl: string
-  apiKey?: string
-  apiBearer?: string
-  accessToken?: string
-  refreshToken?: string
-  orgId?: number
-  authMode: 'single-user' | 'multi-user'
-  authSource?: "manual" | "cookie-session"
-  credentialSource?: CredentialSource
-  apiKeyPersistence?: ApiKeyPersistence
-  apiKeyServerOrigin?: string
-}
+export type { TldwConfig } from "./config-service"
 
 export type ServicePromptTargetConfig = Readonly<
   Pick<
@@ -432,41 +373,6 @@ export type OpenWebUIImportScopesResponse = {
   scopes: OpenWebUIImportScopeSummary[]
 }
 
-const getCurrentBrowserSurface = (): BrowserSurface => {
-  if (typeof window === "undefined") {
-    return "extension"
-  }
-
-  try {
-    const protocol = String(window.location?.protocol || "").trim().toLowerCase()
-    if (protocol === "chrome-extension:" || protocol === "moz-extension:") {
-      return "extension"
-    }
-    if (protocol === "http:" || protocol === "https:") {
-      return "webui-page"
-    }
-  } catch {
-    // Fall through to the browser-app default.
-  }
-
-  return "browser-app"
-}
-
-const getQuickstartWebUiServerUrl = (
-): string | null => {
-  try {
-    return resolveWebUiQuickstartServerUrl({
-      surface: getCurrentBrowserSurface(),
-      deploymentMode: process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE,
-      pageOrigin:
-        typeof window === "undefined" ? null : String(window.location?.origin || "").trim(),
-      apiOrigin: process.env.NEXT_PUBLIC_API_URL
-    })
-  } catch {
-    return null
-  }
-}
-
 export const isQuickstartWebUiSameOriginServerUrl = (serverUrl: string): boolean => {
   const quickstartUrl = getQuickstartWebUiServerUrl()
   if (!quickstartUrl) return false
@@ -480,21 +386,7 @@ export const isQuickstartWebUiSameOriginServerUrl = (serverUrl: string): boolean
   }
 }
 
-export const isActiveCookieSessionConfig = (
-  config: TldwConfig | null | undefined,
-  quickstartWebUiServerUrl = getQuickstartWebUiServerUrl()
-): boolean =>
-  Boolean(
-    quickstartWebUiServerUrl &&
-      config?.serverUrl === quickstartWebUiServerUrl &&
-      isCookieSessionBrowserTransport({
-        authMode: config?.authMode,
-        authSource: config?.authSource,
-        transportMode: "quickstart",
-        transportKind: "same-origin",
-        pageOrigin: quickstartWebUiServerUrl
-      })
-  )
+export { isActiveCookieSessionConfig } from "@/services/tldw/browser-networking"
 
 export type PresentationStudioSlide = {
   order: number
@@ -1794,13 +1686,7 @@ const getProvidersStatusCached = async (): Promise<TldwProvidersStatus> => {
 }
 
 export class TldwApiClientBase {
-  private storage: Storage
-  private sessionStorage: Storage
-  private config: TldwConfig | null = null
-  private configInitialization = 0
-  private completedConfigInitialization = 0
-  private baseUrl: string = ''
-  private headers: HeadersInit = {}
+  readonly configService: TldwConfigService
   characterCache = new BoundedTtlCache<any>()
   characterInFlight = new Map<string, Promise<any>>()
   // Keys are `${chatId}${query}` (see getChatMessagesCacheKey), so the query
@@ -1819,92 +1705,13 @@ export class TldwApiClientBase {
     resolvedPaths: Map<string, string>
   } = { resolvedPaths: new Map() }
 
-  constructor() {
-    this.storage = createSafeStorage({
-      area: "local",
-      serde: safeStorageSerde
-    })
-    this.sessionStorage = createSafeStorage({
-      area: "session",
-      serde: safeStorageSerde
-    })
-  }
-
-  private applyConfigState(): void {
-    const config = this.config
-    const quickstartWebUiServerUrl = getQuickstartWebUiServerUrl()
-    const hostedMode = isHostedTldwDeployment()
-    const nextBaseUrl = hostedMode
-      ? String(config?.serverUrl || "").replace(/\/$/, "")
-      : (isActiveCookieSessionConfig(config, quickstartWebUiServerUrl)
-          ? quickstartWebUiServerUrl
-          : config?.serverUrl || DEFAULT_SERVER_URL
-        ).replace(/\/$/, "")
-    if (this.baseUrl && this.baseUrl !== nextBaseUrl) {
+  constructor(configService: TldwConfigService = new TldwConfigService()) {
+    this.configService = configService
+    configService.attachHost(this)
+    configService.onBaseUrlChange(() => {
       // Readers already in flight finish against their original cache.
       this.openApiCache = { resolvedPaths: new Map() }
-    }
-    this.baseUrl = nextBaseUrl
-
-    this.headers = { "Content-Type": "application/json" }
-    const runtimeApiKey = !hostedMode
-      ? getRuntimeSingleUserApiKeyOverride()
-      : null
-    const cookieSession = isActiveCookieSessionConfig(
-      config,
-      quickstartWebUiServerUrl
-    )
-    if (!cookieSession) {
-      if (runtimeApiKey) {
-        this.headers["X-API-KEY"] = runtimeApiKey
-      } else if (
-        !hostedMode &&
-        config?.authMode === "single-user" &&
-        config.apiKey
-      ) {
-        const key = String(config.apiKey).trim()
-        if (key) this.headers["X-API-KEY"] = key
-      } else if (
-        !hostedMode &&
-        config?.authMode === "multi-user" &&
-        config.accessToken
-      ) {
-        this.headers["Authorization"] = `Bearer ${config.accessToken}`
-      }
-    }
-    if (config?.orgId) {
-      this.headers["X-TLDW-Org-Id"] = String(config.orgId)
-    }
-  }
-
-  private publishConfigUpdated(
-    previousConfig: TldwConfig | null,
-    onlyIfAuthorityChanged = false,
-    initialSetupToken?: object,
-    firstConnection = false
-  ): void {
-    const authorityChanged = !connectionAuthoritiesMatch(this.config, previousConfig)
-    if (onlyIfAuthorityChanged && !authorityChanged) return
-    if (authorityChanged) {
-      if (typeof window !== "undefined") {
-        try {
-          window.sessionStorage.removeItem("tldw-h1-playground-reference")
-        } catch {
-          // Owner validation still fences old references when storage is blocked.
-          console.warn("Could not retire the automatic Chat handoff after the account or server changed.")
-        }
-      }
-      void clearFlashcardsGenerateHandoffs().catch(() => console.warn("Could not clear private Flashcards transfers after the account or server changed."))
-    }
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new CustomEvent("tldw:config-updated", {
-        detail: {
-          authorityChanged,
-          ...(initialSetupToken ? { initialSetupToken } : {}),
-          ...(firstConnection ? { firstConnection } : {})
-        }
-      }))
-    }
+    })
   }
 
   private isDevMode(): boolean {
@@ -1913,34 +1720,6 @@ export class TldwApiClientBase {
       return Boolean(env?.DEV) || env?.MODE === "development"
     } catch {
       return false
-    }
-  }
-
-  private getMissingApiKeyMessage(): string {
-    return "tldw server API key is missing. Open Settings → tldw server and configure an API key before continuing."
-  }
-
-  private async syncConnectionServerUrl(serverUrl: unknown): Promise<void> {
-    const normalized =
-      typeof serverUrl === "string" ? serverUrl.trim().replace(/\/$/, "") : ""
-    if (!normalized) {
-      await this.storage.remove("tldwServerUrl").catch(() => undefined)
-      if (typeof window === "undefined") return
-      try {
-        window.localStorage?.removeItem("tldw-api-host")
-      } catch {
-        // Best-effort compatibility mirror for the WebUI bootstrap.
-      }
-      return
-    }
-
-    await this.storage.set("tldwServerUrl", normalized).catch(() => undefined)
-
-    if (typeof window === "undefined") return
-    try {
-      window.localStorage?.setItem("tldw-api-host", normalized)
-    } catch {
-      // Best-effort compatibility mirror for the WebUI bootstrap.
     }
   }
 
@@ -1978,10 +1757,10 @@ export class TldwApiClientBase {
     try {
       // getConfig alone may retain a previous server or API-key connection.
       await this.initialize()
-      const initializedConfig = this.config
+      const initializedConfig = this.configService.current
       const config = await this.ensureConfigForRequest(true, initializedConfig)
       if (accountRevision !== getAuthConnectionRevision() ||
-          !connectionAuthoritiesMatch(initializedConfig, this.config)) {
+          !connectionAuthoritiesMatch(initializedConfig, this.configService.current)) {
         throw createServicePromptScopeChangedError()
       }
       if (this.domainCacheAccountRevision !== accountRevision ||
@@ -2028,88 +1807,62 @@ export class TldwApiClientBase {
     }
   }
 
-  private getPlaceholderApiKeyMessage(): string {
-    return "tldw server API key is still set to a placeholder value. Replace it with your real API key in Settings → tldw server before continuing."
-  }
-
   async ensureConfigForRequest(
     requireAuth: boolean,
     resolvedConfig?: TldwConfig | null
   ): Promise<TldwConfig> {
-    const cfg = (resolvedConfig === undefined ? await this.getConfig() : resolvedConfig) || null
-    const hostedMode = isHostedTldwDeployment()
-    const runtimeApiKey = !hostedMode
-      ? getRuntimeSingleUserApiKeyOverride()
-      : null
-    const cookieSession = isActiveCookieSessionConfig(cfg)
-    if ((!cfg || !cfg.serverUrl) && !hostedMode && !runtimeApiKey) {
-      const location = getCurrentBrowserSurface() === "extension"
-        ? "Settings → tldw server in the extension"
-        : "Settings → tldw server"
-      const msg = `tldw server is not configured. Open ${location} and set the server URL and API key.`
-      // eslint-disable-next-line no-console
-      console.warn(msg)
-      throw new Error(msg)
-    }
+    return await this.configService.ensureConfigForRequest(requireAuth, resolvedConfig)
+  }
 
-    if (hostedMode) {
-      return {
-        serverUrl: String(cfg?.serverUrl || ""),
-        apiKey: cfg?.apiKey,
-        accessToken: cfg?.accessToken,
-        refreshToken: cfg?.refreshToken,
-        orgId: cfg?.orgId,
-        authMode: cfg?.authMode || "multi-user",
-        authSource: cfg?.authSource
-      }
-    }
+  async initialize(): Promise<void> {
+    await this.configService.initialize()
+  }
 
-    if (!requireAuth) {
-      return cfg
-    }
+  async saveManualSingleUserCredential(
+    input: SaveManualSingleUserCredentialInput
+  ): Promise<"device" | "session" | "memory"> {
+    return await this.configService.saveManualSingleUserCredential(input)
+  }
 
-    if (cookieSession) {
-      return cfg
-    }
+  async hydrateManualSingleUserCredential(): Promise<TldwConfig | null> {
+    return await this.configService.hydrateManualSingleUserCredential()
+  }
 
-    if (runtimeApiKey) {
-      return {
-        ...(cfg || {}),
-        serverUrl: String(
-          cfg?.serverUrl || getQuickstartWebUiServerUrl() || DEFAULT_SERVER_URL
-        ),
-        authMode: "single-user",
-        apiKey: runtimeApiKey
-      }
-    }
+  async clearManualSingleUserCredentials(): Promise<void> {
+    await this.configService.clearManualSingleUserCredentials()
+  }
 
-    if (cfg.authMode === "multi-user") {
-      const token = (cfg.accessToken || "").trim()
-      if (!token) {
-        const msg =
-          "Not authenticated. Please log in under Settings → tldw server before continuing."
-        // eslint-disable-next-line no-console
-        console.warn(msg)
-        throw new Error(msg)
-      }
-      return cfg
-    }
+  async clearCookieSingleUserSession(): Promise<void> {
+    await this.configService.clearCookieSingleUserSession()
+  }
 
-    // single-user auth
-    const key = (cfg.apiKey || "").trim()
-    if (!key) {
-      const msg = this.getMissingApiKeyMessage()
-      // eslint-disable-next-line no-console
-      console.warn(msg)
-      throw new Error(msg)
-    }
-    if (isPlaceholderApiKey(key)) {
-      const msg = this.getPlaceholderApiKeyMessage()
-      // eslint-disable-next-line no-console
-      console.warn(msg)
-      throw new Error(msg)
-    }
-    return cfg
+  async hasNoWebUiConnectionConfiguration(): Promise<boolean> {
+    return await this.configService.hasNoWebUiConnectionConfiguration()
+  }
+
+  async getConfig(): Promise<TldwConfig | null> {
+    return await this.configService.getConfig()
+  }
+
+  async invalidateRefreshSession(checked: TldwConfig): Promise<boolean> {
+    return await this.configService.invalidateRefreshSession(checked)
+  }
+
+  async commitTokenRefresh(
+    checked: TldwConfig,
+    expectedRefreshToken: string,
+    tokens: Readonly<{ accessToken: string; refreshToken: string }>
+  ): Promise<boolean> {
+    return await this.configService.commitTokenRefresh(checked, expectedRefreshToken, tokens)
+  }
+
+  async updateConfig(
+    config: Partial<TldwConfig>,
+    assertCurrent?: (current: Partial<TldwConfig>) => void,
+    assertCommitted?: (current: Partial<TldwConfig>) => void,
+    initialSetupToken?: object
+  ): Promise<void> {
+    return await this.configService.updateConfig(config, assertCurrent, assertCommitted, initialSetupToken)
   }
 
   async request<T = any>(init: any, requireAuth = true): Promise<T> {
@@ -2259,574 +2012,6 @@ export class TldwApiClientBase {
     for await (const line of bgStream(init)) {
       yield line as string
     }
-  }
-
-  async initialize(): Promise<void> {
-    await recoverRuntimeAuthBootstrap()
-    const initialization = ++this.configInitialization
-    let storedManual = await this.storage.get<TldwConfig>("tldwConfig")
-    if (!storedManual) {
-      try {
-        const legacySyncStore = createSafeStorage({
-          area: "sync",
-          serde: safeStorageSerde
-        })
-        const legacySyncConfig = await legacySyncStore.get<TldwConfig>("tldwConfig")
-        if (legacySyncConfig) {
-          storedManual = legacySyncConfig
-          await this.storage.set("tldwConfig", legacySyncConfig)
-          await legacySyncStore.remove("tldwConfig").catch(() => undefined)
-        }
-      } catch {
-        // ignore migration failures
-      }
-    }
-    const quickstartWebUiServerUrl = getQuickstartWebUiServerUrl()
-    const envApiKey = quickstartWebUiServerUrl ? null : getBuildTimeApiKey()
-    const storedCookieSession =
-      quickstartWebUiServerUrl && !isCookieSessionConfigInvalidated()
-        ? await this.storage
-            .get<TldwConfig>(COOKIE_SESSION_CONFIG_KEY)
-            .catch(() => null)
-        : null
-    const activeCookieSession = isActiveCookieSessionConfig(
-      storedCookieSession,
-      quickstartWebUiServerUrl
-    )
-      ? storedCookieSession
-      : null
-    if (storedManual) {
-      const origin = normalizeServerOrigin(storedManual.serverUrl)
-      const hasOwn = (key: keyof TldwConfig) =>
-        Object.prototype.hasOwnProperty.call(storedManual, key)
-      const hasNoCredentialMetadata =
-        !hasOwn("credentialSource") &&
-        !hasOwn("apiKeyPersistence") &&
-        !hasOwn("apiKeyServerOrigin")
-      const hasLegacyAuthSource =
-        !hasOwn("authSource") || storedManual.authSource === "manual"
-      const hasLegacyManualKey =
-        !isHostedTldwDeployment() &&
-        !quickstartWebUiServerUrl &&
-        storedManual.authMode === "single-user" &&
-        hasLegacyAuthSource &&
-        typeof storedManual.apiKey === "string" &&
-        Boolean(storedManual.apiKey.trim()) &&
-        !isPlaceholderApiKey(storedManual.apiKey) &&
-        hasNoCredentialMetadata &&
-        Boolean(origin) &&
-        !activeCookieSession &&
-        !envApiKey &&
-        !getRuntimeSingleUserApiKeyOverride()
-
-      let persistedManual = storedManual
-      if (hasLegacyManualKey && origin) {
-        persistedManual = {
-          ...storedManual,
-          authSource: "manual",
-          credentialSource: "manual",
-          apiKeyPersistence: "device",
-          apiKeyServerOrigin: origin
-        }
-      } else if (
-        storedManual.apiKey &&
-        !isCompleteDeviceCredential(storedManual)
-      ) {
-        persistedManual = toPersistedTldwConfig(storedManual)
-      }
-
-      if (persistedManual !== storedManual) {
-        await this.storage
-          .set("tldwConfig", persistedManual)
-          .catch(() => undefined)
-      }
-      storedManual = persistedManual
-    }
-    if (storedManual?.apiKeyPersistence === "session") {
-      const manualApiKey = await resolveManualCredential(storedManual, {
-        session: this.sessionStorage
-      })
-      if (!manualApiKey && hasManualSessionCredentialLock()) {
-        await withManualSessionCredentialLock(async () => {
-          const currentConfig = await this.storage
-            .get<TldwConfig>("tldwConfig")
-            .catch(() => null)
-          const currentManualApiKey = currentConfig
-            ? await resolveManualCredential(currentConfig, {
-                session: this.sessionStorage
-              })
-            : null
-          if (!currentManualApiKey) {
-            await this.sessionStorage
-              .remove(MANUAL_SESSION_KEY)
-              .catch(() => undefined)
-          }
-        })
-      }
-    }
-    const stored = await resolveEffectiveTldwConfig(
-      {
-        persistent: {
-          get: async <T>(key: string) =>
-            key === "tldwConfig"
-              ? (storedManual as T | null | undefined)
-              : await this.storage.get<T>(key),
-          set: <T>(key: string, value: T) => this.storage.set(key, value),
-          remove: (key: string) => this.storage.remove(key)
-        },
-        session: this.sessionStorage
-      },
-      activeCookieSession
-        ? {
-            cookieSession: activeCookieSession,
-            expectedCookieOrigin: quickstartWebUiServerUrl
-          }
-        : undefined
-    )
-    let config: TldwConfig | null
-    if (!stored) {
-      // True first-run without quickstart auth material: leave config null so
-      // callers can distinguish unconfigured from misconfigured/unreachable.
-      config = null
-    } else {
-      const hydrated: TldwConfig = {
-        ...stored,
-        // Default authMode but do not silently inject a server URL if none
-        // has been configured yet.
-        authMode: stored.authMode || "single-user",
-        serverUrl: activeCookieSession
-          ? quickstartWebUiServerUrl || ""
-          : stored.serverUrl || ""
-      }
-      if (activeCookieSession) {
-        delete hydrated.apiKey
-      } else if (!hydrated.apiKey && envApiKey) {
-        hydrated.apiKey = envApiKey
-      }
-      config = hydrated
-    }
-    // An older storage read must not overwrite a newer owner's config or token.
-    if (initialization < this.completedConfigInitialization) {
-      if (!connectionAuthoritiesMatch(config, this.config)) {
-        throw createServicePromptScopeChangedError()
-      }
-      return
-    }
-    this.completedConfigInitialization = initialization
-    this.config = config
-    this.applyConfigState()
-  }
-
-  private async activateManualConfig(
-    config: TldwConfig,
-    previousConfig: TldwConfig | null,
-    firstConnection: boolean,
-    initialSetup?: InitialChatSetupAttempt
-  ): Promise<void> {
-    this.config = config
-    this.applyConfigState()
-    this.publishConfigUpdated(previousConfig, true, initialSetup?.token, firstConnection)
-    initialSetup?.afterBoundary(config)
-    await this.syncConnectionServerUrl(config.serverUrl)
-    this.publishConfigUpdated(config, false, initialSetup?.token)
-  }
-
-  private async writeSessionOrMemoryUnlocked(
-    input: { serverUrl: string; apiKey: string },
-    serverOrigin: string,
-    assertCurrent?: () => void
-  ): Promise<{ persistence: "session" | "memory"; config: TldwConfig }> {
-    const persisted: TldwConfig = {
-      authMode: "single-user",
-      authSource: "manual",
-      serverUrl: input.serverUrl,
-      credentialSource: "manual",
-      apiKeyPersistence: "session",
-      apiKeyServerOrigin: serverOrigin
-    }
-    const record: ManualSessionCredential = {
-      credentialSource: "manual",
-      apiKeyPersistence: "session",
-      apiKeyServerOrigin: serverOrigin,
-      apiKey: input.apiKey
-    }
-    const hydrated = { ...persisted, apiKey: input.apiKey }
-
-    try {
-      assertCurrent?.()
-      await this.storage.set("tldwConfig", persisted)
-      assertCurrent?.()
-      await this.sessionStorage.set(MANUAL_SESSION_KEY, record)
-      assertCurrent?.()
-      return { persistence: "session", config: hydrated }
-    } catch (error) {
-      if (isRequestConfigScopeChangedError(error)) throw error
-      await clearManualCredentials(this.storage, this.sessionStorage).catch(
-        async () => {
-          await this.sessionStorage
-            .remove(MANUAL_SESSION_KEY)
-            .catch(() => undefined)
-        }
-      )
-      return { persistence: "memory", config: hydrated }
-    }
-  }
-
-  private async clearManualSingleUserCredentialsUnlocked(): Promise<TldwConfig | null> {
-    await clearManualCredentials(this.storage, this.sessionStorage)
-    return (
-      (await this.storage.get<TldwConfig>("tldwConfig").catch(() => null)) ||
-      null
-    )
-  }
-
-  async saveManualSingleUserCredential(input: {
-    serverUrl: string
-    apiKey: string
-    persistence: ApiKeyPersistence
-    assertCurrent?: (current: TldwConfig | null) => void
-    initialSetup?: InitialChatSetupAttempt
-  }): Promise<"device" | "session" | "memory"> {
-    const serverUrl = String(input.serverUrl || "").trim()
-    const apiKey = String(input.apiKey || "").trim()
-    const serverOrigin = normalizeServerOrigin(serverUrl)
-    if (!serverOrigin) throw new Error("Invalid server URL")
-    if (!apiKey) throw new Error("API key is required")
-
-    cancelRuntimeAuthBootstrapRecovery()
-    const initialSetup = input.initialSetup
-    if (initialSetup) {
-      initialSetup.assertCurrent()
-      if (!hasManualSessionCredentialLock() || !(await this.hasNoWebUiConnectionConfiguration())) throw createServicePromptScopeChangedError()
-      initialSetup.assertCurrent()
-    }
-    const previousConfig = await this.getConfig()
-    input.assertCurrent?.(previousConfig)
-    let qualifiedInitialSetup = initialSetup
-    let firstConnection = false
-    const saved = await withManualSessionCredentialLock(async () => {
-      if (initialSetup) {
-        initialSetup.assertCurrent()
-        if (!(await this.hasNoWebUiConnectionConfiguration())) throw createServicePromptScopeChangedError()
-        initialSetup.assertCurrent()
-      }
-      firstConnection = previousConfig === null &&
-        (Boolean(initialSetup) || await this.hasNoWebUiConnectionConfiguration())
-      if (input.assertCurrent) {
-        // Initialization can acquire this same credential lock for session cleanup.
-        const current = await resolveEffectiveTldwConfig({ persistent: this.storage, session: this.sessionStorage },
-          this.config?.authSource === "cookie-session"
-            ? { cookieSession: this.config, expectedCookieOrigin: getQuickstartWebUiServerUrl() }
-            : undefined)
-        input.assertCurrent(current)
-      }
-      // Strict first configuration has no previous credentials to clear.
-      if (!initialSetup) await this.clearManualSingleUserCredentialsUnlocked()
-      let saved: { persistence: ApiKeyPersistence | "memory"; config: TldwConfig }
-      if (input.persistence !== "device") {
-        saved = await this.writeSessionOrMemoryUnlocked(
-          { serverUrl, apiKey }, serverOrigin, initialSetup?.assertCurrent
-        )
-      } else {
-        const deviceConfig: TldwConfig = {
-          authMode: "single-user",
-          authSource: "manual",
-          serverUrl,
-          apiKey,
-          credentialSource: "manual",
-          apiKeyPersistence: "device",
-          apiKeyServerOrigin: serverOrigin
-        }
-        try {
-          initialSetup?.assertCurrent()
-          await this.storage.set("tldwConfig", deviceConfig)
-          initialSetup?.assertCurrent()
-          await this.sessionStorage
-            .remove(MANUAL_SESSION_KEY)
-            .catch(() => undefined)
-          initialSetup?.assertCurrent()
-          saved = { persistence: "device", config: deviceConfig }
-        } catch (error) {
-          if (isRequestConfigScopeChangedError(error)) throw error
-          qualifiedInitialSetup?.cancel()
-          qualifiedInitialSetup = undefined
-          saved = await this.writeSessionOrMemoryUnlocked({ serverUrl, apiKey }, serverOrigin)
-        }
-      }
-      if (qualifiedInitialSetup) {
-        if (saved.persistence === "memory") {
-          qualifiedInitialSetup.cancel()
-          qualifiedInitialSetup = undefined
-        } else {
-          qualifiedInitialSetup.assertCurrent()
-          if (!(await this.verifyInitialWebUiConfiguration(saved.config))) throw createServicePromptScopeChangedError()
-          qualifiedInitialSetup.assertCurrent()
-          await this.activateManualConfig(saved.config, previousConfig, firstConnection, qualifiedInitialSetup)
-        }
-      }
-      return saved
-    })
-    if (!qualifiedInitialSetup) await this.activateManualConfig(saved.config, previousConfig, firstConnection)
-    return saved.persistence
-  }
-
-  async hydrateManualSingleUserCredential(): Promise<TldwConfig | null> {
-    await this.initialize()
-    return this.config?.credentialSource === "manual" ? this.config : null
-  }
-
-  async clearManualSingleUserCredentials(): Promise<void> {
-    cancelRuntimeAuthBootstrapRecovery()
-    const stored = await withManualSessionCredentialLock(async () =>
-      await this.clearManualSingleUserCredentialsUnlocked()
-    )
-    if (this.config?.authSource !== "cookie-session") {
-      this.config = stored
-      this.applyConfigState()
-    }
-  }
-
-  async clearCookieSingleUserSession(): Promise<void> {
-    cancelRuntimeAuthBootstrapRecovery()
-    invalidateCookieSessionConfig()
-    const previousConfig = this.config
-    let failure: unknown
-    try {
-      await this.storage.remove(COOKIE_SESSION_CONFIG_KEY)
-    } catch (error) {
-      failure = error
-    }
-    this.config = null
-    this.applyConfigState()
-    this.publishConfigUpdated(previousConfig, true)
-    try {
-      await this.initialize()
-    } catch (error) {
-      failure ??= error
-    }
-    this.publishConfigUpdated(null)
-    if (failure) throw failure
-  }
-
-  /** Strict admission for an explicit initial WebUI Save; never initializes or migrates. */
-  async hasNoWebUiConnectionConfiguration(): Promise<boolean> {
-    return this.verifyInitialWebUiConfiguration()
-  }
-
-  private async verifyInitialWebUiConfiguration(expected?: TldwConfig): Promise<boolean> {
-    try {
-      const persisted = expected ? toPersistedTldwConfig(expected) : undefined
-      const session = expected?.apiKeyPersistence === "session" ? {
-        credentialSource: "manual", apiKeyPersistence: "session", apiKeyServerOrigin: expected.apiKeyServerOrigin, apiKey: expected.apiKey
-      } : undefined
-      const sync = createSafeStorage({ area: "sync", serde: safeStorageSerde })
-      const rawAbsent = () => {
-        const env = (import.meta as unknown as { env?: Record<string, unknown> }).env || {}
-        const processEnv: Record<string, string | undefined> = typeof process === "undefined" ? {} : process.env
-        if (getCurrentBrowserSurface() !== "webui-page" ||
-          (this.config !== null && (!expected || !connectionAuthoritiesMatch(this.config, expected))) ||
-          isHostedTldwDeployment() || getRuntimeSingleUserApiKeyOverride() ||
-          getQuickstartWebUiServerUrl() ||
-          [env.VITE_TLDW_API_KEY, env.VITE_TLDW_DEFAULT_API_KEY,
-            processEnv.VITE_TLDW_API_KEY, processEnv.VITE_TLDW_DEFAULT_API_KEY,
-            processEnv.NEXT_PUBLIC_X_API_KEY, processEnv.NEXT_PUBLIC_API_BEARER]
-            .some(value => value !== undefined && value !== "") ||
-          (window as Window & { __tldwRuntimeApiKey?: unknown }).__tldwRuntimeApiKey != null) return false
-        // The WebUI shim may fall back to memory; that cannot prove disk absence.
-        if ((this.storage as Storage & { hasPersistentBackend?: boolean }).hasPersistentBackend === false ||
-          (sync as Storage & { hasPersistentBackend?: boolean }).hasPersistentBackend === false) return false
-        return window.localStorage.getItem("tldwConfig") === (persisted ? JSON.stringify(persisted) : null) &&
-          [COOKIE_SESSION_CONFIG_KEY, REFRESH_ROTATION_KEY,
-          "plasmo-sync:tldwConfig", "apiKey", "accessToken", "access_token",
-          "tldwRuntimeSessionSingleUserApiKey", "tldwRuntimeAuthMetadata"]
-          .every(key => window.localStorage.getItem(key) === null) &&
-          window.sessionStorage.getItem(MANUAL_SESSION_KEY) === (session ? JSON.stringify(session) : null)
-      }
-      if (!rawAbsent()) return false
-      const values = await Promise.all([
-        this.storage.get("tldwConfig"), sync.get("tldwConfig"),
-        this.storage.get(COOKIE_SESSION_CONFIG_KEY), this.storage.get(REFRESH_ROTATION_KEY),
-        this.sessionStorage.get(MANUAL_SESSION_KEY)
-      ])
-      return JSON.stringify(values[0]) === JSON.stringify(persisted) &&
-        values.slice(1, 4).every(value => value === undefined) &&
-        JSON.stringify(values[4]) === JSON.stringify(session) && rawAbsent()
-    } catch {
-      // Failure or malformed authority retires only the initial-input exception.
-      return false
-    }
-  }
-
-  async getConfig(): Promise<TldwConfig | null> {
-    if (
-      isCookieSessionConfigInvalidated() &&
-      this.config?.authSource === "cookie-session"
-    ) {
-      this.config = null
-    }
-    const cachedConfig = this.config
-    const hasNewerAccessToken = Boolean(
-      cachedConfig?.authMode === "multi-user" &&
-      cachedConfig.accessToken &&
-      await hasNewerCurrentAccessToken(
-        this.storage,
-        cachedConfig,
-        cachedConfig.accessToken
-      ).catch(() => false)
-    )
-    const sessionInvalidated = Boolean(cachedConfig &&
-      await hasInvalidatedRefreshSession(this.storage, cachedConfig).catch(() => false))
-    if (this.config === null || hasNewerAccessToken || sessionInvalidated) {
-      await this.initialize().catch(() => null)
-    }
-    return this.config
-  }
-
-  async invalidateRefreshSession(checked: TldwConfig): Promise<boolean> {
-    const invalidated = await invalidateRefreshSessionIfCurrent(this.storage, checked)
-    await this.getConfig()
-    return invalidated
-  }
-
-  async commitTokenRefresh(
-    checked: TldwConfig,
-    expectedRefreshToken: string,
-    tokens: Readonly<{ accessToken: string; refreshToken: string }>
-  ): Promise<boolean> {
-    const stored = await storeRefreshRotationIfCurrent(
-      this.storage,
-      checked,
-      expectedRefreshToken,
-      tokens
-    )
-    this.config = null
-    await this.initialize().catch(() => null)
-    const current = this.config
-    return Boolean(
-      stored &&
-      current &&
-      current.authMode === "multi-user" &&
-      servicePromptTargetsMatch(current, checked) &&
-      String(current.accessToken || "").trim() === tokens.accessToken &&
-      String(current.refreshToken || "").trim() === tokens.refreshToken
-    )
-  }
-
-  async updateConfig(
-    config: Partial<TldwConfig>,
-    assertCurrent?: (current: Partial<TldwConfig>) => void,
-    assertCommitted?: (current: Partial<TldwConfig>) => void,
-    initialSetupToken?: object
-  ): Promise<void> {
-    cancelRuntimeAuthBootstrapRecovery()
-    await this.initialize()
-    let currentConfig = (await this.getConfig()) || ({} as TldwConfig)
-    assertCurrent?.(currentConfig)
-    const previousConfig = currentConfig
-    const targetAuthMode = config.authMode || currentConfig.authMode
-    const submittedApiKey = Object.prototype.hasOwnProperty.call(config, "apiKey")
-      ? String(config.apiKey || "").trim()
-      : null
-    if (
-      submittedApiKey &&
-      targetAuthMode === "single-user" &&
-      (config.serverUrl || currentConfig.serverUrl)
-    ) {
-      await this.saveManualSingleUserCredential({
-        serverUrl: config.serverUrl || currentConfig.serverUrl,
-        apiKey: submittedApiKey,
-        persistence: config.apiKeyPersistence || "device",
-        ...(assertCurrent ? { assertCurrent: (current: TldwConfig | null) => assertCurrent(current || {}) } : {})
-      })
-      assertCommitted?.((await this.getConfig()) || {})
-      return
-    }
-
-    const authModeChanged = Boolean(
-      config.authMode && config.authMode !== currentConfig.authMode
-    )
-    const originChanged = Object.prototype.hasOwnProperty.call(
-      config,
-      "serverUrl"
-    )
-      ? normalizeServerOrigin(config.serverUrl || "") !==
-        normalizeServerOrigin(currentConfig.serverUrl || "")
-      : false
-    if (authModeChanged || originChanged || submittedApiKey === "") {
-      await this.clearManualSingleUserCredentials()
-      currentConfig =
-        (await this.storage.get<TldwConfig>("tldwConfig").catch(() => null)) ||
-        ({} as TldwConfig)
-    }
-
-    // The auth attempt may have expired while configuration reads were pending.
-    assertCurrent?.(currentConfig)
-    const newConfig = { ...currentConfig }
-    if (originChanged || authModeChanged) {
-      // Only an explicit login for the destination can supply its session.
-      delete newConfig.accessToken
-      delete newConfig.refreshToken
-      delete newConfig.apiBearer
-      delete newConfig.authSource
-      delete newConfig.orgId
-    }
-    Object.assign(newConfig, config)
-    const persisted = toPersistedTldwConfig(newConfig)
-    if (assertCurrent) {
-      // Observe the write as well as its verification: either await can cross
-      // an account boundary, including a switch away and back to this account.
-      let invalidated = false
-      let revision = 0
-      const unwatch = watchChatAccountChanges((changed, current) => {
-        if (current) {
-          revision += 1
-          if (!connectionAuthoritiesMatch(current, persisted)) invalidated = true
-        } else if (changed) invalidated = true
-      })
-      let committed: TldwConfig | null | undefined
-      try {
-        await this.storage.set("tldwConfig", persisted)
-        let readRevision: number
-        do {
-          readRevision = revision
-          committed = await this.storage.get<TldwConfig>("tldwConfig")
-          if (invalidated) throw createServicePromptScopeChangedError()
-          if (!committed || !connectionAuthoritiesMatch(committed, persisted)) {
-            this.config = committed || null
-            this.applyConfigState()
-            throw createServicePromptScopeChangedError()
-          }
-          // A delayed own notification may be older or newer than this read.
-          // Read again instead of treating the notification as authoritative.
-        } while (readRevision !== revision)
-        const hydrated = committed.apiKeyPersistence === "session" && committed.credentialSource === "manual"
-          ? { ...committed, apiKey: await resolveManualCredential(committed, { session: this.sessionStorage }) || undefined }
-          : committed
-        if (invalidated || !connectionAuthoritiesMatch(hydrated, newConfig)) throw createServicePromptScopeChangedError()
-        try {
-          assertCommitted?.(hydrated)
-        } catch (error) {
-          this.config = null
-          throw error
-        }
-        this.config = hydrated
-        this.applyConfigState()
-      } finally {
-        unwatch()
-      }
-      this.publishConfigUpdated(previousConfig, true, initialSetupToken)
-      this.publishConfigUpdated(this.config, false, initialSetupToken)
-      return
-    }
-    await this.storage.set("tldwConfig", persisted)
-    this.config = newConfig
-    this.applyConfigState()
-    this.publishConfigUpdated(previousConfig, true)
-    if (Object.prototype.hasOwnProperty.call(config, "serverUrl")) {
-      await this.syncConnectionServerUrl(config.serverUrl)
-    }
-    await this.initialize().catch(() => null)
-    this.publishConfigUpdated(newConfig)
   }
 
   async healthCheck(): Promise<boolean> {
@@ -5614,5 +4799,6 @@ Object.assign(TldwApiClient.prototype, {
 // Also expose core helpers that domain files reference via `this`
 export type TldwApiClientCore = TldwApiClient
 
-// Singleton instance
-export const tldwClient = new TldwApiClient()
+// Singleton instance. It shares the exported config service with the modules that reach
+// connection config without loading this client (ADR-152).
+export const tldwClient = new TldwApiClient(tldwConfigService)
