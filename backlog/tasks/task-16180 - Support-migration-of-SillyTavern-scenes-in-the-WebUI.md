@@ -22,6 +22,7 @@ Implement the approved migration review in the roleplay picker, character worksp
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Design baseline dev 2c529961e2. ADR-138 governs declared fidelity and branching. No new persistence format or public API proposed.
+World Info import now requires review of changed matching behavior and preserves inactive rules. Reviewed SQLite persistence and the World Books regression suites. The transcript flow uses an optional native setup on the existing import request, including the player name. No new database schema is required.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

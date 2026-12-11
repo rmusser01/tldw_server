@@ -200,6 +200,8 @@ describe("WorldBooksManager import/export stage-3 external format conversion", (
     expect(scoped.getByText("Kobold World Info")).toBeInTheDocument()
     expect(scoped.getByText("Conversion warnings:")).toBeInTheDocument()
 
+    expect(scoped.getByRole("button", { name: "Import" })).toBeDisabled()
+    await user.click(scoped.getByRole("checkbox", { name: /reviewed/i }))
     await user.click(scoped.getByRole("button", { name: "Import" }))
 
     await waitFor(() => {
