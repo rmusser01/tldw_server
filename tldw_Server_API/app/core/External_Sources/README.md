@@ -86,7 +86,9 @@
   - Pagination and cursor-based delta sync are used for large sources
   - During import, the worker compares the strongest marker available on both copies of an item. It checks content hash first, then provider version, then modification time. A difference triggers ingestion. First-seen items and items with no comparable markers are ingested.
 - Error Handling:
-  - Consistent HTTP 4xx/5xx; policy evaluation yields 403 with reason; token refresh envelope helpers covered by tests
+  - A provider request that returns HTTP 401 retries once after the connector refreshes its credentials and the new tokens are stored.
+  - Outside Gmail's mailbox retry schedule, transport failures and HTTP 408, 429, and 5xx use the existing Jobs retry budget. Other HTTP client errors end the attempt. The source retains its last committed cursor and only the live Jobs attempt can settle its provider failure.
+  - Cancellation releases the live attempt for another worker without consuming a retry. The worker closes its media handle on every exit.
   - The worker imports PDF text after the parser reports success or a warning with a text result. A completed blank PDF is valid. Extraction errors retain the previous revision and cursor so the failed file can be retried.
   - Failed upstream revisions keep the last good local version active and mark the binding `degraded`
 - Security:

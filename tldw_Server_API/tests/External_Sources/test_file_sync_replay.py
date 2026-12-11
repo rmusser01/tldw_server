@@ -206,6 +206,12 @@ async def file_sync(request, tmp_path, monkeypatch, file_provider):
         pg_backend.get_pool().close_all()
 
 
+async def assert_cancelled_attempt_released(file_sync, job_id):
+    job = JobManager(file_sync.local.jobs).get_job(job_id)
+    assert job["status"] == "queued" and job["lease_id"] is None and job["retry_count"] == 0
+    assert (await file_sync.state())["active_job_id"] is None
+
+
 @pytest.mark.parametrize("cursor", ["start", None], ids=["incremental", "bootstrap"])
 async def test_failed_unbound_transfer_restarts_without_remote_mutation(file_sync, cursor):
     f = file_sync
@@ -277,8 +283,7 @@ async def test_interrupted_after_native_media_commit_resumes_the_same_effect(fil
     assert (await f.state())["cursor"] == "start"
     before = [("drive://one", "one old")] if initial else []
     assert f.versions() == before + [("drive://one", "one a")]
-    f.abandon_lease(job)
-    f.advance_retry(job)
+    await assert_cancelled_attempt_released(f, job)
     assert (await f.run_once(job))["status"] == "completed"
     assert f.versions() == [("drive://later", "later a"), *before, ("drive://one", "one a")]
     async with f.local.transaction() as db:
@@ -397,8 +402,7 @@ async def test_interrupted_bootstrap_resumes_after_media_before_binding(file_syn
     assert not (await f.state())["last_bootstrap_at"]
     before = [("drive://one", "one old")] if initial else []
     assert f.versions() == before + [("drive://one", "one a")]
-    f.abandon_lease(job)
-    f.advance_retry(job)
+    await assert_cancelled_attempt_released(f, job)
     assert (await f.run_once(job))["status"] == "completed"
     assert f.versions() == before + [("drive://one", "one a")]
     assert (await f.state())["last_bootstrap_at"]
@@ -568,8 +572,9 @@ async def test_interrupted_receipt_retains_pending_restore(file_sync, monkeypatc
         )
     assert binding["sync_status"] == "archived_upstream_removed"
     if cancel:
-        f.abandon_lease(job)
-    f.advance_retry(job)
+        await assert_cancelled_attempt_released(f, job)
+    else:
+        f.advance_retry(job)
     assert (await f.run_once(job))["status"] == "completed"
     assert f.versions() == [("drive://one", "one a")]
     async with f.local.transaction() as db:
