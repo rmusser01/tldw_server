@@ -17,8 +17,6 @@ Central data stores and database abstractions for content, prompts, notes, evalu
   - Per-user database layout and helpers (paths, structure validation, backups).
   - Media DB v2 with soft-deletes, versioning, sync logs, FTS5, chunking support, claims, templates, and scope columns (org/team).
   - ChaChaNotes DB for chat, characters, messages, and note-taking.
-  - Manuscript scene edits update counts on their chapter, part and project in the same transaction. Moving a chapter transfers its count between parts. Deleting a part or chapter tombstones its descendants, and trash restoration restores one entity at a time.
-  - ChaCha initialization reconciles historical manuscript totals once under a backend-specific schema marker. It publishes corrected totals and fresh tombstones for historical cascades that reused a visible revision. A ChaCha SQLite-to-PostgreSQL import preserves copied sync history and reconciles manuscript counts before committing.
   - Prompt Studio DB (projects, prompts, iterations, tests) + FTS and indices.
   - Evaluations DB for unified evaluation flows and metrics.
   - Workflows DB for job orchestration and scheduler state.
@@ -70,6 +68,8 @@ Central data stores and database abstractions for content, prompts, notes, evalu
   - Each Collections opener reconciles that user's catalog templates and pending legacy audiobook settings. Reconciliation preserves user-edited or locked templates and records the examined audiobook revision. Changing a project's settings makes an unresolved identifier eligible for repair again.
   - FTS: SQLite FTS5 with translator; Postgres FTS/ranking via backend support.
   - PostgreSQL provisioning checks the vector column, GIN index and maintenance trigger. Healthy mappings retain the same trigger and existing row versions. When indexed columns change, the owner installs the new trigger before backfilling historical vectors. An explicit ChaCha or Claims rebuild refreshes each indexed source row once.
+  - Manuscript scene edits update counts on their chapter, part and project in the same transaction. Moving a chapter transfers its count between parts. Deleting a part or chapter tombstones its descendants, and trash restoration restores one entity at a time.
+  - ChaCha initialization reconciles historical manuscript totals once under a backend-specific schema marker. It publishes corrected totals and fresh tombstones for historical cascades that reused a visible revision. A ChaCha SQLite-to-PostgreSQL import preserves copied sync history and reconciles manuscript counts before committing.
 - Error Handling & Security:
   - Custom `DatabaseError`/`ConflictError`/`InputError` in content DBs; exceptions surface as HTTP errors in endpoints.
   - Parameterized queries throughout; strict path handling in `db_path_utils`; row-level scope (`scope_context`) feeds RLS.
