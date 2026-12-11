@@ -225,6 +225,10 @@ describe("Horizon 3.7 Zone 4 Agent Workbench Tabs & Route Consolidation", () => 
       />
     )
 
+    expect(screen.getByTestId("workbench-fleet-panel")).toHaveClass("text-caption")
+    expect(screen.getByText("Subagent Fleet & Worktrees")).toHaveClass("text-body")
+    expect(screen.getByText("+new line")).toHaveClass("font-mono", "leading-normal")
+
     // Unknown cost (never $0.00!)
     expect(screen.getByTestId("workbench-fleet-cost").textContent).toBe("Unknown")
 
