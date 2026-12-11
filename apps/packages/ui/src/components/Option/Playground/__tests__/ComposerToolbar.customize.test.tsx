@@ -111,7 +111,7 @@ const props = (overrides: Partial<Props> = {}): Props => ({
   mcpControl: <button type="button">MCP tools</button>,
   sendControl: <button type="button">Send</button>,
   attachmentButton: <button type="button">Attach</button>,
-  toolsButton: <button type="button">Tools</button>,
+  toolsButton: <button type="button">More tools</button>,
   voiceChatButton: <button type="button">Voice chat</button>,
   modelUsageBadge: null,
   selectedSystemPrompt: undefined,
@@ -204,12 +204,13 @@ describe("Casual task-based customization", () => {
   it("returns focus to Tools if its focused controls become hidden", async () => {
     mount()
     const region = await openCustomize()
-    within(region).getByRole("button", { name: "Tools" }).focus()
+    const generationStyle = within(region).getByRole("button", {
+      name: "Generation style"
+    })
+    generationStyle.focus()
     fireEvent.click(customize())
     await waitFor(() => expect(customize()).toHaveFocus())
-    expect(
-      within(region).getByRole("button", { name: "Tools", hidden: true })
-    ).not.toBeVisible()
+    expect(generationStyle).not.toBeVisible()
   })
 
   it("puts existing editors in the three task groups behind one disclosure", async () => {
@@ -227,7 +228,6 @@ describe("Casual task-based customization", () => {
     expect(
       within(region).getByRole("button", { name: "System prompts" })
     ).toBeVisible()
-    expect(within(region).getByRole("button", { name: "Tools" })).toBeVisible()
   })
 
   it("keeps a focused common control mounted across mode changes", async () => {
@@ -527,7 +527,7 @@ describe("Casual task-based customization", () => {
     async (layout) => {
       mount(props(layout))
       await waitFor(() => expect(customize()).toBeEnabled())
-      for (const name of ["Choose model", "Attach", "Start dictation", "Send"])
+      for (const name of ["Choose model", "Attach", "More tools", "Start dictation", "Send"])
         expect(screen.getByRole("button", { name })).toBeVisible()
       for (const name of [
         "MCP tools",
@@ -554,9 +554,6 @@ describe("Casual task-based customization", () => {
       })
       expect(
         within(research).getByRole("button", { name: "MCP tools" })
-      ).toBeVisible()
-      expect(
-        within(region).getByRole("button", { name: "Tools" })
       ).toBeVisible()
       expect(
         within(character).getByRole("button", {

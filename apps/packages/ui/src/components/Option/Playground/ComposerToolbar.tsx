@@ -889,7 +889,6 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
                   )}
                 </button>
                 {openUIRequestButton}
-                {toolsButton}
                 {messages.length > 0 && modelUsageBadge}
                 {isProMode && messages.length > 0 && (
                   <SessionCostEstimation
@@ -992,21 +991,24 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
         <div
           className={`flex min-w-0 flex-wrap items-center gap-2 ${isMobile ? "w-full justify-between" : "flex-1 justify-end"} ${shortRowOpen ? "" : SHORT_VIEWPORT_INLINE_GROUP}`}
         >
-          <Tooltip title={persistenceTooltip}>
-            <span className={`text-xs ${shortHidden}`}>
-              <button
-                type="button"
-                onClick={() => onToggleTemporaryChat(!temporaryChat)}
-                disabled={privateChatLocked || isFireFoxPrivateMode}
-                aria-pressed={!temporaryChat}
-                aria-label={persistenceControlLabel}
-                data-testid="composer-persistence"
-                className={`${COMPOSER_TOOLBAR_TOKENS.textControl} whitespace-nowrap transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed ${temporaryChat ? "bg-warn/10 text-text" : "text-text-muted"}`}
-              >
-                {persistenceLabel}
-              </button>
-            </span>
-          </Tooltip>
+          <div className={`flex shrink-0 items-center gap-2 ${shortHidden}`}>
+            {toolsButton}
+            <Tooltip title={persistenceTooltip}>
+              <span className="text-xs">
+                <button
+                  type="button"
+                  onClick={() => onToggleTemporaryChat(!temporaryChat)}
+                  disabled={privateChatLocked || isFireFoxPrivateMode}
+                  aria-pressed={!temporaryChat}
+                  aria-label={persistenceControlLabel}
+                  data-testid="composer-persistence"
+                  className={`${COMPOSER_TOOLBAR_TOKENS.textControl} whitespace-nowrap transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed ${temporaryChat ? "bg-warn/10 text-text" : "text-text-muted"}`}
+                >
+                  {persistenceLabel}
+                </button>
+              </span>
+            </Tooltip>
+          </div>
           {dictationControl ? (
             <span className={`shrink-0 ${shortHidden}`}>{dictationControl}</span>
           ) : null}
