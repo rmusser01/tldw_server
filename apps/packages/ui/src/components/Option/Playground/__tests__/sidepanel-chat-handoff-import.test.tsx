@@ -459,14 +459,25 @@ describe("sidepanel chat handoff import", () => {
     expect(displayed.importedContext).toBe(importedPageContext)
   })
 
-  it("removes the unchanged current imported context", async () => {
+  it("removes imported context from the banner and keeps the copied draft", async () => {
+    const user = userEvent.setup()
     let displayed!: ReturnType<typeof useSidepanelChatHandoffImport>
     renderWithRoute(<HookHarness onImportChange={value => { displayed = value }} />)
     fireEvent.click(await screen.findByRole("button", { name: "Insert" }))
     await waitFor(() => expect(displayed.importedContext).toBe(importedPageContext))
-    act(() => displayed.removeImportedContext())
+
+    const banner = screen.getByRole("region", { name: "Imported sidepanel context" })
+    expect(banner).toHaveClass("text-caption")
+    expect(screen.getByText("Imported article")).toHaveClass("text-body")
+    const remove = screen.getByRole("button", {
+      name: "Remove imported context from Imported article",
+    })
+    remove.focus()
+    await user.keyboard("{Enter}")
+
     expect(displayed.importedContext).toBeNull()
-    expect(screen.queryByRole("button", { name: "Remove imported context from Imported article" })).not.toBeInTheDocument()
+    expect(banner).not.toBeInTheDocument()
+    expect(screen.getByLabelText("Composer")).toHaveValue("Imported draft")
   })
 
   const fragmentRoute = (draft: string, route: "hash" | "query" = "hash") => {
