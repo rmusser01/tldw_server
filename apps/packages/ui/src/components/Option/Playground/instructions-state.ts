@@ -1,0 +1,93 @@
+import { normalizeSystemPromptOverrideValue } from "@/components/Common/system-prompt-utils"
+
+export type InstructionsSourceKind = "template" | "library" | "typed" | "default" | "none"
+
+export type InstructionsPromptRef = { id: string; title: string; content: string }
+
+export type DescribeInstructionsInput = {
+  typedText: string | null | undefined
+  template: InstructionsPromptRef | null
+  /** The selected prompt as sending resolves it: system_prompt ?? content. */
+  library: InstructionsPromptRef | null
+  defaultText: string | null | undefined
+}
+
+export type InstructionsSummary = {
+  kind: InstructionsSourceKind
+  title: string | null
+  edited: boolean
+  /** What the box shows: the instructions sent, excluding the default. */
+  text: string
+  revertText: string | null
+  defaultSentFirst: boolean
+}
+
+export type InstructionsDraft = {
+  text: string
+  templateId: string | null
+  libraryId: string | null
+}
+
+export type InstructionsWrite = {
+  selectedSystemPrompt: string | null
+  systemPrompt: string
+  systemPromptTemplateId: string | null
+}
+
+// Mirrors normalChatMode: the default is sent only when no library prompt
+// resolves, and typed text wins over the library prompt's own text.
+export function describeInstructions({
+  typedText,
+  template,
+  library,
+  defaultText
+}: DescribeInstructionsInput): InstructionsSummary {
+  const typed = typeof typedText === "string" ? typedText : ""
+  const hasDefault = Boolean(defaultText?.trim())
+  const summary = (
+    kind: InstructionsSourceKind,
+    text: string,
+    base: InstructionsPromptRef | null
+  ): InstructionsSummary => {
+    const edited = base !== null && text !== base.content
+    return {
+      kind,
+      title: base?.title ?? null,
+      edited,
+      text,
+      revertText: edited && base ? base.content : null,
+      defaultSentFirst: hasDefault && !library && kind !== "default"
+    }
+  }
+  if (typed.trim()) {
+    if (template) return summary("template", typed, template)
+    if (library) return summary("library", typed, library)
+    return summary("typed", typed, null)
+  }
+  if (library) return summary("library", library.content, library)
+  return summary(hasDefault ? "default" : "none", "", null)
+}
+
+export function resolveInstructionsSave(
+  draft: InstructionsDraft,
+  library: InstructionsPromptRef | null
+): InstructionsWrite {
+  if (!draft.text.trim()) {
+    return { selectedSystemPrompt: null, systemPrompt: "", systemPromptTemplateId: null }
+  }
+  if (draft.libraryId && library) {
+    return {
+      selectedSystemPrompt: draft.libraryId,
+      systemPrompt: normalizeSystemPromptOverrideValue({
+        draft: draft.text,
+        templateContent: library.content
+      }),
+      systemPromptTemplateId: null
+    }
+  }
+  return {
+    selectedSystemPrompt: null,
+    systemPrompt: draft.text,
+    systemPromptTemplateId: draft.templateId
+  }
+}
