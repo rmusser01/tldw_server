@@ -9,7 +9,7 @@ import os
 import re
 import wave
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -20,11 +20,13 @@ from filelock import FileLock, Timeout
 from loguru import logger
 
 from tldw_Server_API.app.api.v1.schemas.audio_studio_schemas import ReadyAudioProvenance
+from tldw_Server_API.app.core.Audio_Studio.artifact_read_guard import audio_studio_artifact_read_lock
 from tldw_Server_API.app.core.Audio_Studio.artifact_storage import (
     AudioStudioArtifactPathError,
     resolve_owned_audio_studio_artifact_path,
 )
 from tldw_Server_API.app.core.Audio_Studio.section_audio_storage import (
+    SECTION_AUDIO_ARTIFACT_TYPES,
     SECTION_AUDIO_WAV_MIMES,
     ReadyExportPaths,
     _publish_file,
@@ -171,6 +173,25 @@ def _bounded_hash(source: BinaryIO, size: int, *, copy_to: BinaryIO | None = Non
 def _copy_verified_source(
     db: CollectionsDatabase, artifact: AudioStudioArtifactRow, output: Path,
 ) -> _Part:
+    if artifact.artifact_type not in SECTION_AUDIO_ARTIFACT_TYPES:
+        return _copy_pinned_wav(db, artifact, output)
+
+    root = DatabasePaths.resolve_audio_studio_section_audio_dir(db.user_id)
+    allocation = (artifact.storage_path or "").removesuffix(".wav")
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(audio_studio_artifact_read_lock(root, allocation))
+        except (BlockingIOError, ValueError) as exc:
+            raise _ReadyExportError("source_changed", artifact.source_resource_id) from exc
+        rows = db.list_audio_studio_artifacts(
+            project_row_id=artifact.project_row_id, artifact_id=artifact.artifact_id, limit=1,
+        )
+        if not rows:
+            raise _ReadyExportError("source_missing", artifact.source_resource_id)
+        return _copy_pinned_wav(db, artifact, output)
+
+
+def _copy_pinned_wav(db: CollectionsDatabase, artifact: AudioStudioArtifactRow, output: Path) -> _Part:
     section_id = artifact.source_resource_id
     try:
         source = resolve_owned_audio_studio_artifact_path(collections_db=db, user_id=db.user_id, artifact=artifact)
@@ -322,14 +343,22 @@ def _completed(artifact: AudioStudioArtifactRow) -> dict[str, Any]:
 
 def _check_previous_output(db: CollectionsDatabase, artifact: AudioStudioArtifactRow) -> None:
     try:
-        path = resolve_owned_audio_studio_artifact_path(collections_db=db, user_id=db.user_id, artifact=artifact)
-        size = artifact.size_bytes
-        if type(size) is not int or not 44 <= size <= _RIFF_LIMIT + 8 or path.stat().st_size != size:
-            raise _ReadyExportError("artifact_unavailable")
-        with path.open("rb") as source:
-            if _bounded_hash(source, size) != artifact.content_hash.lower():
+        root = DatabasePaths.resolve_audio_studio_section_audio_dir(db.user_id)
+        allocation = (artifact.storage_path or "").removesuffix(".wav")
+        with audio_studio_artifact_read_lock(root, allocation):
+            rows = db.list_audio_studio_artifacts(
+                project_row_id=artifact.project_row_id, artifact_id=artifact.artifact_id, limit=1,
+            )
+            if not rows:
                 raise _ReadyExportError("artifact_unavailable")
-    except (AudioStudioArtifactPathError, FileNotFoundError) as exc:
+            path = resolve_owned_audio_studio_artifact_path(collections_db=db, user_id=db.user_id, artifact=artifact)
+            size = artifact.size_bytes
+            if type(size) is not int or not 44 <= size <= _RIFF_LIMIT + 8 or path.stat().st_size != size:
+                raise _ReadyExportError("artifact_unavailable")
+            with path.open("rb") as source:
+                if _bounded_hash(source, size) != artifact.content_hash.lower():
+                    raise _ReadyExportError("artifact_unavailable")
+    except (FileNotFoundError, BlockingIOError, ValueError) as exc:
         raise _ReadyExportError("artifact_unavailable") from exc
 
 

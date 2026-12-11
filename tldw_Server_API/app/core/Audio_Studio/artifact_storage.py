@@ -50,6 +50,18 @@ def _hash_file(path: Path) -> str:
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
+def resolve_audio_studio_artifact_allocation(user_id: int | str, storage_path: str | None) -> tuple[Path, str]:
+    """Get the owner root and allocation ID before accessing a pilot audio file."""
+    key = str(storage_path or "").strip()
+    if re.fullmatch(r"[0-9a-f]{32}\.wav", key) is None:
+        raise AudioStudioArtifactPathError(400, "invalid_audio_studio_artifact_path")
+    try:
+        root = DatabasePaths.resolve_audio_studio_section_audio_dir(user_id).resolve()
+    except (OSError, StoragePathValidationError) as exc:
+        raise AudioStudioArtifactPathError(400, "invalid_audio_studio_artifact_path") from exc
+    return root, key.removesuffix(".wav")
+
+
 def resolve_owned_audio_studio_artifact_path(
     *, collections_db: CollectionsDatabase, user_id: int | str, artifact: AudioStudioArtifactRow,
 ) -> Path:
@@ -58,13 +70,12 @@ def resolve_owned_audio_studio_artifact_path(
     if not key or "://" in key:
         raise AudioStudioArtifactPathError(400, "invalid_audio_studio_artifact_path")
     if artifact.artifact_type in SECTION_AUDIO_ARTIFACT_TYPES:
-        if re.fullmatch(r"[0-9a-f]{32}\.wav", key) is None:
+        root, allocation_id = resolve_audio_studio_artifact_allocation(user_id, artifact.storage_path)
+        candidate = root / f"{allocation_id}.wav"
+        path = _contained_file(candidate, [root])
+        if path != candidate:
             raise AudioStudioArtifactPathError(400, "invalid_audio_studio_artifact_path")
-        try:
-            root = DatabasePaths.resolve_audio_studio_section_audio_dir(user_id)
-        except (OSError, StoragePathValidationError) as exc:
-            raise AudioStudioArtifactPathError(400, "invalid_audio_studio_artifact_path") from exc
-        return _contained_file(root / key, [root])
+        return path
 
     roots = [DatabasePaths.get_user_base_directory(user_id) / "outputs", DatabasePaths.get_user_temp_outputs_dir(user_id)]
     path = Path(key)

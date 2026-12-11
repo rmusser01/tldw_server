@@ -16,7 +16,7 @@ export function ReadyExportJobStatus({ job, sections = [] }: {
   const sectionId = typeof job.result?.section_id === 'string' ? job.result.section_id : undefined;
   const title = sections.find((section) => section.section_id === sectionId)?.title || sectionId;
   return <>
-    <p>Ready export · {job.status}</p>
+    <p>Ready export · {job.result?.status === 'purged' ? 'audio removed' : job.status}</p>
     <p className="break-all">{job.job_id}</p>
     {['failed', 'quarantined', 'skipped'].includes(job.status) && <p role="alert">
       {title ? `Export stopped at ${title}. Check its Ready audio before reviewing again.`

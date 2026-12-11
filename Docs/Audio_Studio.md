@@ -87,6 +87,27 @@ API clients use `PUT /projects/{project_id}/sections/{section_id}/editor/ready` 
 
 For PostgreSQL, run the Collections schema migration as the schema owner and provide the normal serving grants on `audio_studio_section_audio`, `audio_studio_section_audio_stages`, `audio_studio_section_source_pins`, and `audio_studio_ready_export_attempts` before starting the restricted serving role. The migration installs owner policies on these tables even when editor writes are disabled.
 
+## Archived Audio Cleanup
+
+Archiving a project keeps its section audio and Ready exports on disk and charged to the owner. Before cleanup, open **Archived projects** in Audio Studio, select the project, and download any audio you want to retain.
+
+Run the operator command with the API server's configuration and artifact volume. Use the project ID from the Audio Studio URL and its owner's numeric user ID. The first command reports how many pilot artifacts and allocations are eligible and how many bytes are still reserved. Add `--apply` after reviewing that report.
+
+```bash
+python -m Helper_Scripts.purge_audio_studio_section_audio --user-id 1 --project-id example-archived-project
+python -m Helper_Scripts.purge_audio_studio_section_audio --user-id 1 --project-id example-archived-project --apply
+```
+
+Applying cleanup permanently retires this archived project's saved section edits, imported or recorded sources, rendered mixes, and Ready export WAVs. Generated takes and legacy exports keep their files and return to their ordinary archive access rules. New downloads of purged audio stop immediately, including through previously issued media tickets. Downloads already streaming can finish.
+
+The command returns JSON with the artifact count, pending allocations and remaining reserved bytes. An apply exits with status 0 when cleanup is complete, 2 when files or quota reconciliation remain pending, and 1 on an error or ineligible project. Run the same command again to continue a partial cleanup. With the storage cleanup service enabled, its normal sweep also retries retired allocations. Quota remains charged until the files have been removed.
+
+## Enable the Section Editor Pilot
+
+Set `TLDW_AUDIO_STUDIO_SECTION_EDITOR_ENABLED=1` on the API server after applying the Collections migration and deploying the Ready export handler to every Audio Studio worker. The API, workers and cleanup command need the same artifact volume and the volume must support cross-process file locks. Configure a per-user retained-byte quota through the existing usage quota settings, or use a bounded pilot volume. The 256 MiB staging budget covers uncommitted uploads. Retained sources, mixes and exports use the installation's storage quota.
+
+The pilot edits one section of up to five minutes at a time. Set the flag back to `0` to close the editor to new writes while keeping access to saved and Ready audio.
+
 ## Roadmap Alignment
 
 The accepted remaining-work roadmap is `Docs/superpowers/specs/2026-06-24-audio-studio-remaining-roadmap-design.md`. It supersedes the earlier MVP timing for first-class music generation and ACE-Step while preserving the adapter-pattern, external HTTP provider, allowlisting, and secret-handling requirements.

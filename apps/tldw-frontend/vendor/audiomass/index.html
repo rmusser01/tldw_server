@@ -26,15 +26,15 @@
         <button type="button" id="compress" data-needs-clip disabled>Compress</button>
         <button type="button" id="delete-clip" data-needs-clip disabled>Delete clip</button>
       </div>
-      <form id="clip-settings" class="tldw-audio-controls" aria-label="Clip position and trim" hidden>
+      <div id="clip-settings" class="tldw-audio-controls" role="group" aria-label="Clip position and trim" hidden>
         <label>Channel <select id="clip-channel" data-needs-clip disabled></select></label>
         <label>Position (s) <input type="number" id="clip-start" step="any" min="0" max="300" data-needs-clip required disabled></label>
         <label>Source in (s) <input type="number" id="source-in" step="any" min="0" data-needs-clip required disabled></label>
         <label>Source out (s) <input type="number" id="source-out" step="any" min="0" data-needs-clip required disabled></label>
         <label>Fade in (s) <input type="number" id="fade-in" step="any" min="0" max="300" data-needs-clip required disabled></label>
         <label>Fade out (s) <input type="number" id="fade-out" step="any" min="0" max="300" data-needs-clip required disabled></label>
-        <button type="submit" data-needs-clip disabled>Apply clip settings</button>
-      </form>
+        <button type="button" id="apply-clip-settings" data-needs-clip disabled>Apply clip settings</button>
+      </div>
       <output id="playback" role="status">No audio loaded</output>
     </div>
   </main>

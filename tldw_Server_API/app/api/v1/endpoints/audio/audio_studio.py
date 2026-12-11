@@ -6,22 +6,27 @@ Audio Studio provider execution, rendering, exporting, and migration.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import mimetypes
 import re
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Generator
+from contextlib import ExitStack
 from datetime import datetime, timedelta
 from pathlib import Path as FileSystemPath
-from typing import Annotated, Any
+from typing import Annotated, Any, TypeVar
 from uuid import uuid4
 
+from anyio import CancelScope
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
 from starlette import status
 from starlette.concurrency import run_in_threadpool
+from starlette.types import Receive, Scope, Send
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
+from tldw_Server_API.app.core.AuthNZ.database import await_cancellation_safe_cleanup
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
 from tldw_Server_API.app.api.v1.schemas.audio_studio_schemas import (
@@ -71,8 +76,10 @@ from tldw_Server_API.app.api.v1.schemas.audio_studio_schemas import (
     StageAudioRequest,
     WavInfo,
 )
+from tldw_Server_API.app.core.Audio_Studio.artifact_read_guard import audio_studio_artifact_read_lock
 from tldw_Server_API.app.core.Audio_Studio.artifact_storage import (
     AudioStudioArtifactPathError,
+    resolve_audio_studio_artifact_allocation,
     resolve_owned_audio_studio_artifact_path,
 )
 from tldw_Server_API.app.core.Audio_Studio.export import create_audio_studio_export_manifest
@@ -131,6 +138,7 @@ from tldw_Server_API.app.core.DB_Management.Collections_DB import (
     AudioStudioGenerationJobRow,
     AudioStudioProjectRow,
     AudioStudioSectionRow,
+    AudioStudioSectionAudioPurged,
     AudioStudioSectionStageRow,
     AudioStudioTrackRow,
     CollectionsDatabase,
@@ -520,7 +528,7 @@ def _section_audio_http_error(exc: Exception) -> HTTPException:
         return HTTPException(status_code=413, detail=detail)
     if isinstance(exc, UnsupportedSectionWav):
         return HTTPException(status_code=415, detail="section_audio_unsupported_wav")
-    if detail == "section_audio_stage_expired":
+    if isinstance(exc, AudioStudioSectionAudioPurged) or detail == "section_audio_stage_expired":
         return HTTPException(status_code=410, detail=detail)
     if isinstance(exc, NativeQuotaConflictError) or detail in {
         "audio_studio_idempotency_conflict", "section_audio_stage_busy", "section_audio_stage_changed",
@@ -680,6 +688,66 @@ def _resolve_audio_studio_artifact_path(
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
+async def _audio_studio_media_resources() -> AsyncIterator[ExitStack]:
+    """Keep artifact guards and file iterators alive through response delivery."""
+    with ExitStack() as resources:
+        yield resources
+
+
+_MediaIOResult = TypeVar("_MediaIOResult")
+
+
+async def _finish_audio_studio_media_io(operation: Awaitable[_MediaIOResult]) -> _MediaIOResult:
+    """Cancel the transfer while draining its file operations before releasing the guard."""
+    io_scope = CancelScope()
+
+    async def perform() -> _MediaIOResult:
+        with io_scope:
+            return await operation
+        raise asyncio.CancelledError
+
+    task = asyncio.create_task(perform())
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        # Translate direct asyncio cancellation so AnyIO's file threads can finish.
+        io_scope.cancel()
+        with CancelScope(shield=True):
+            await await_cancellation_safe_cleanup(asyncio.gather(task, return_exceptions=True))
+        raise
+
+
+def _prepare_audio_studio_artifact_media(
+    resources: ExitStack,
+    *,
+    collections_db: CollectionsDatabase,
+    user_id: int | str,
+    project: AudioStudioProjectRow,
+    artifact_id: str,
+) -> tuple[AudioStudioArtifactRow, FileSystemPath]:
+    """Resolve an authorized media file after locking and rechecking pilot allocations."""
+    artifact = _load_audio_studio_artifact_or_404(collections_db, project, artifact_id)
+    if artifact.artifact_type in SECTION_AUDIO_ARTIFACT_TYPES:
+        try:
+            root, allocation_id = resolve_audio_studio_artifact_allocation(user_id, artifact.storage_path)
+            resources.enter_context(audio_studio_artifact_read_lock(root, allocation_id))
+        except AudioStudioArtifactPathError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        except BlockingIOError as exc:
+            raise HTTPException(status_code=404, detail="audio_studio_artifact_not_found") from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="audio_studio_artifact_file_not_found") from exc
+        except OSError as exc:
+            raise HTTPException(status_code=503, detail="section_audio_storage_unavailable") from exc
+        fresh = _load_audio_studio_artifact_or_404(collections_db, project, artifact_id)
+        if (fresh.id, fresh.artifact_type, fresh.storage_path) != (artifact.id, artifact.artifact_type, artifact.storage_path):
+            raise HTTPException(status_code=404, detail="audio_studio_artifact_not_found")
+        artifact = fresh
+    return artifact, _resolve_audio_studio_artifact_path(
+        collections_db=collections_db, user_id=user_id, artifact=artifact,
+    )
+
+
 def _section_source_wav_info(scope: SectionAudioScope, artifact: AudioStudioArtifactRow) -> WavInfo:
     """Read durable metadata or inspect older generated WAVs under their existing storage rules."""
     path = _resolve_audio_studio_artifact_path(collections_db=scope.db, user_id=scope.db.user_id, artifact=artifact)
@@ -825,7 +893,7 @@ def _parse_single_byte_range(range_header: str, total_size: int) -> tuple[int, i
     return start, end
 
 
-def _iter_file_range(path: FileSystemPath, *, start: int, length: int) -> Iterator[bytes]:
+def _iter_file_range(path: FileSystemPath, *, start: int, length: int) -> Generator[bytes, None, None]:
     with path.open("rb") as file_obj:
         file_obj.seek(start)
         remaining = length
@@ -835,6 +903,71 @@ def _iter_file_range(path: FileSystemPath, *, start: int, length: int) -> Iterat
                 break
             remaining -= len(chunk)
             yield chunk
+
+
+def _stream_audio_studio_artifact(
+    resources: ExitStack,
+    path: FileSystemPath,
+    *,
+    start: int,
+    length: int,
+    headers: dict[str, str],
+    status_code: int = status.HTTP_200_OK,
+    media_type: str | None = None,
+) -> StreamingResponse:
+    """Close the backing iterator before releasing its guard on early disconnect."""
+    chunks = _iter_file_range(path, start=start, length=length)
+    resources.callback(chunks.close)
+    return _ArtifactStreamingResponse(chunks, status_code=status_code, headers=headers, media_type=media_type)
+
+
+class _ArtifactStreamingResponse(StreamingResponse):
+    """End streaming file operations before the request closes the backing iterator."""
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        await _finish_audio_studio_media_io(super().__call__(scope, receive, send))
+
+
+class _GuardedArtifactFileResponse(FileResponse):
+    """Keep file I/O inside the guarded response lifetime."""
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        extensions = scope.get("extensions", {})
+        if "http.response.pathsend" in extensions:
+            scope = {**scope, "extensions": {k: v for k, v in extensions.items() if k != "http.response.pathsend"}}
+        await _finish_audio_studio_media_io(super().__call__(scope, receive, send))
+
+
+def _audio_studio_playback_response(
+    resources: ExitStack,
+    request: Request,
+    *,
+    artifact: AudioStudioArtifactRow,
+    path: FileSystemPath,
+    mime_type: str,
+    size: int,
+    headers: dict[str, str],
+) -> Response:
+    """Serve the validated playback range or full file."""
+    range_header = request.headers.get("range")
+    if range_header is not None:
+        start, end = _parse_single_byte_range(range_header, size)
+        length = end - start + 1
+        return _stream_audio_studio_artifact(
+            resources,
+            path,
+            start=start,
+            length=length,
+            status_code=status.HTTP_206_PARTIAL_CONTENT,
+            headers={
+                **headers,
+                "Content-Range": f"bytes {start}-{end}/{size}",
+                "Content-Length": str(length),
+                "Content-Type": mime_type,
+            },
+        )
+    response_type = _GuardedArtifactFileResponse if artifact.artifact_type in SECTION_AUDIO_ARTIFACT_TYPES else FileResponse
+    return response_type(str(path), media_type=mime_type, headers=headers)
 
 
 def get_audio_studio_media_ticket_store() -> AudioStudioMediaTicketStore:
@@ -1498,6 +1631,18 @@ def _audio_studio_job_state(job: dict[str, Any], project_id: str) -> AudioStudio
     )
 
 
+def _ready_export_job_state(
+    collections_db: CollectionsDatabase, project: AudioStudioProjectRow, job: dict[str, Any],
+) -> AudioStudioJobStateResponse:
+    if (
+        project.archived_at is not None
+        and job.get("status") == "completed"
+        and collections_db.is_audio_studio_section_audio_purged(project.id)
+    ):
+        job = {**job, "result": {"status": "purged", "reason": "artifact_unavailable"}}
+    return _audio_studio_job_state(job, project.project_id)
+
+
 @router.get(
     "/projects/{project_id}/jobs", response_model=AudioStudioJobListResponse, dependencies=_OWNED_JOB_DEPENDENCIES,
 )
@@ -1601,7 +1746,7 @@ async def create_audio_studio_ready_export(
         raise HTTPException(status_code=503, detail="ready_export_jobs_unavailable") from exc
     except (IdempotentOperationUnavailableError, DatabaseError, OSError) as exc:
         raise HTTPException(status_code=503, detail="ready_export_jobs_unavailable") from exc
-    return _audio_studio_job_state(job, project.project_id)
+    return _ready_export_job_state(collections_db, project, job)
 
 
 @router.get(
@@ -1621,7 +1766,7 @@ async def get_audio_studio_ready_export_job(
         job = None
     if job is None:
         raise HTTPException(status_code=404, detail="audio_studio_job_not_found")
-    return _audio_studio_job_state(job, project.project_id)
+    return _ready_export_job_state(collections_db, project, job)
 
 
 @router.post(
@@ -1835,7 +1980,11 @@ async def list_audio_studio_artifacts(
     _ = current_user
     project = _load_project_or_404(collections_db, project_id, include_archived=True)
     archived = project.archived_at is not None
-    if archived and not collections_db.has_audio_studio_section_audio(project.id):
+    if (
+        archived
+        and not collections_db.has_audio_studio_section_audio(project.id)
+        and not collections_db.is_audio_studio_section_audio_purged(project.id)
+    ):
         raise HTTPException(status_code=404, detail="audio_studio_project_not_found")
     rows = collections_db.list_audio_studio_artifacts(
         project_row_id=project.id, limit=limit, offset=offset, archived_section_only=archived,
@@ -1859,15 +2008,13 @@ async def create_audio_studio_artifact_media_ticket(
     current_user: User = Depends(get_request_user),
     collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
     ticket_store: AudioStudioMediaTicketStore = Depends(get_audio_studio_media_ticket_store),
+    resources: ExitStack = Depends(_audio_studio_media_resources, scope="request"),
 ) -> AudioStudioMediaTicketResponse:
     """Create a scoped short-lived ticket for artifact playback or download."""
 
     project = _load_project_or_404(collections_db, project_id, include_archived=True)
-    artifact = _load_audio_studio_artifact_or_404(collections_db, project, artifact_id)
-    media_path = _resolve_audio_studio_artifact_path(
-        collections_db=collections_db,
-        user_id=current_user.id,
-        artifact=artifact,
+    artifact, media_path = _prepare_audio_studio_artifact_media(
+        resources, collections_db=collections_db, user_id=current_user.id, project=project, artifact_id=artifact_id,
     )
     actual_size = media_path.stat().st_size
     if artifact.size_bytes is not None and artifact.size_bytes != actual_size:
@@ -1881,8 +2028,9 @@ async def create_audio_studio_artifact_media_ticket(
         _normalize_download_mime(artifact.mime_type, media_path)
         ttl = _DOWNLOAD_TICKET_TTL
 
-    ticket_store.cleanup(retention=timedelta(hours=1))
-    raw_token, ticket = ticket_store.create_ticket(
+    await run_in_threadpool(ticket_store.cleanup, retention=timedelta(hours=1))
+    raw_token, ticket = await run_in_threadpool(
+        ticket_store.create_ticket,
         user_id=int(current_user.id),
         project_id=project.project_id,
         artifact_id=artifact.artifact_id,
@@ -1903,14 +2051,15 @@ async def redeem_audio_studio_media_ticket(
     request: Request,
     token: str,
     ticket_store: AudioStudioMediaTicketStore = Depends(get_audio_studio_media_ticket_store),
+    resources: ExitStack = Depends(_audio_studio_media_resources, scope="request"),
 ) -> Response:
     """Redeem a scoped Audio Studio artifact media ticket."""
 
-    ticket = _validate_ticket_for_redemption(token, ticket_store)
+    ticket = await run_in_threadpool(_validate_ticket_for_redemption, token, ticket_store)
     if ticket.purpose == AudioStudioMediaTicketPurpose.DOWNLOAD.value:
-        consumed = ticket_store.consume_download_ticket(ticket.token_hash)
+        consumed = await run_in_threadpool(ticket_store.consume_download_ticket, ticket.token_hash)
         if consumed is None:
-            refreshed = ticket_store.get_by_hash(ticket.token_hash)
+            refreshed = await run_in_threadpool(ticket_store.get_by_hash, ticket.token_hash)
             if refreshed and refreshed.consumed_at:
                 raise HTTPException(status_code=status.HTTP_410_GONE, detail="audio_studio_media_ticket_consumed")
             if refreshed and refreshed.revoked_at:
@@ -1920,27 +2069,27 @@ async def redeem_audio_studio_media_ticket(
             _raise_invalid_media_ticket()
         ticket = consumed
     else:
-        ticket_store.touch_redeemed(ticket.token_hash)
+        await run_in_threadpool(ticket_store.touch_redeemed, ticket.token_hash)
 
     # The verified token supplies the owner because redemption does not carry
     # an authenticated request principal.
     with scoped_context(user_id=ticket.user_id):
         collections_db = CollectionsDatabase.for_user(user_id=ticket.user_id)
         project = _load_project_or_404(collections_db, ticket.project_id, include_archived=True)
-        artifact = _load_audio_studio_artifact_or_404(collections_db, project, ticket.artifact_id)
-        media_path = _resolve_audio_studio_artifact_path(
-            collections_db=collections_db,
-            user_id=ticket.user_id,
-            artifact=artifact,
+        artifact, media_path = _prepare_audio_studio_artifact_media(
+            resources, collections_db=collections_db, user_id=ticket.user_id, project=project,
+            artifact_id=ticket.artifact_id,
         )
     actual_size = media_path.stat().st_size
     if artifact.size_bytes is not None and artifact.size_bytes != actual_size:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="audio_studio_artifact_size_mismatch")
-    await run_in_threadpool(
-        _validate_artifact_content_hash,
-        artifact,
-        media_path,
-        ticket_token_hash=ticket.token_hash if ticket.purpose == AudioStudioMediaTicketPurpose.PLAYBACK.value else None,
+    await _finish_audio_studio_media_io(
+        run_in_threadpool(
+            _validate_artifact_content_hash,
+            artifact,
+            media_path,
+            ticket_token_hash=ticket.token_hash if ticket.purpose == AudioStudioMediaTicketPurpose.PLAYBACK.value else None,
+        ),
     )
 
     if ticket.purpose == AudioStudioMediaTicketPurpose.PLAYBACK.value:
@@ -1957,25 +2106,13 @@ async def redeem_audio_studio_media_ticket(
             "Referrer-Policy": "no-referrer",
             "X-Content-Type-Options": "nosniff",
         }
-        range_header = request.headers.get("range")
-        if range_header is not None:
-            start, end = _parse_single_byte_range(range_header, actual_size)
-            content_length = end - start + 1
-            return StreamingResponse(
-                _iter_file_range(media_path, start=start, length=content_length),
-                status_code=status.HTTP_206_PARTIAL_CONTENT,
-                headers={
-                    **headers,
-                    "Content-Range": f"bytes {start}-{end}/{actual_size}",
-                    "Content-Length": str(content_length),
-                    "Content-Type": mime_type,
-                },
-            )
-        return FileResponse(str(media_path), media_type=mime_type, headers=headers)
+        return _audio_studio_playback_response(
+            resources, request, artifact=artifact, path=media_path, mime_type=mime_type, size=actual_size, headers=headers,
+        )
 
     mime_type = _normalize_download_mime(artifact.mime_type, media_path)
-    return StreamingResponse(
-        _iter_file_range(media_path, start=0, length=actual_size),
+    return _stream_audio_studio_artifact(
+        resources, media_path, start=0, length=actual_size,
         media_type=mime_type,
         headers={
             "Cache-Control": "private, no-store",
@@ -2000,15 +2137,13 @@ async def get_audio_studio_artifact_media(
     download: bool = Query(False),
     current_user: User = Depends(get_request_user),
     collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
+    resources: ExitStack = Depends(_audio_studio_media_resources, scope="request"),
 ) -> Response:
     """Serve an Audio Studio audio artifact for playback or download."""
 
     project = _load_project_or_404(collections_db, project_id, include_archived=True)
-    artifact = _load_audio_studio_artifact_or_404(collections_db, project, artifact_id)
-    media_path = _resolve_audio_studio_artifact_path(
-        collections_db=collections_db,
-        user_id=current_user.id,
-        artifact=artifact,
+    artifact, media_path = _prepare_audio_studio_artifact_media(
+        resources, collections_db=collections_db, user_id=current_user.id, project=project, artifact_id=artifact_id,
     )
     mime_type = _normalize_audio_mime(artifact.mime_type, media_path)
     actual_size = media_path.stat().st_size
@@ -2021,7 +2156,7 @@ async def get_audio_studio_artifact_media(
         artifact.artifact_type == "generated_audio"
         and collections_db.is_audio_studio_section_source_pinned(project.id, artifact_id)
     ):
-        await run_in_threadpool(_validate_artifact_content_hash, artifact, media_path)
+        await _finish_audio_studio_media_io(run_in_threadpool(_validate_artifact_content_hash, artifact, media_path))
 
     headers = {
         "Accept-Ranges": "bytes",
@@ -2034,24 +2169,6 @@ async def get_audio_studio_artifact_media(
         ),
         "X-Content-Type-Options": "nosniff",
     }
-    range_header = request.headers.get("range")
-    if range_header is not None:
-        start, end = _parse_single_byte_range(range_header, actual_size)
-        content_length = end - start + 1
-        range_headers = {
-            **headers,
-            "Content-Range": f"bytes {start}-{end}/{actual_size}",
-            "Content-Length": str(content_length),
-            "Content-Type": mime_type,
-        }
-        return StreamingResponse(
-            _iter_file_range(media_path, start=start, length=content_length),
-            status_code=status.HTTP_206_PARTIAL_CONTENT,
-            headers=range_headers,
-        )
-
-    return FileResponse(
-        str(media_path),
-        media_type=mime_type,
-        headers=headers,
+    return _audio_studio_playback_response(
+        resources, request, artifact=artifact, path=media_path, mime_type=mime_type, size=actual_size, headers=headers,
     )

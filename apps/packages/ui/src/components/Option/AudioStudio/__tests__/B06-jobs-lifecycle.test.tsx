@@ -58,6 +58,32 @@ describe("B06 completed generation reconciliation", () => {
     expect(result.current.jobs.data?.[0]?.job_id).toBe("archived-ready")
   })
 
+  it("clears a retained Ready admission after the operator purges its output", async () => {
+    service.jobs.mockResolvedValue([])
+    const completed = {
+      project_id: "p", job_id: "archived-ready", job_type: "audio_studio_ready_export",
+      status: "completed",
+    }
+    service.exact.mockResolvedValue({ ...completed, result: { artifact_id: "removed-wav" } })
+    service.artifacts.mockResolvedValue([])
+    saveAudioStudioIntent(session.ownerKey, "p", {
+      kind: "ready_export", job_id: "archived-ready", first_submitted_at: 1000,
+      body: { idempotency_key: "stored-ready-export-key", review_id: "review-1", omitted_section_ids: [] },
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const wrapper = ({ children }: React.PropsWithChildren) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    const { result } = renderHook(() => ({
+      artifacts: useAudioStudioArtifacts("p"), jobs: useAudioStudioJobs("p", true),
+    }), { wrapper })
+    await waitFor(() => expect(result.current.jobs.data?.[0]?.result?.artifact_id).toBe("removed-wav"))
+    expect(Object.values(useAudioStudioStore.getState().jobIntents)).toHaveLength(1)
+    service.exact.mockResolvedValue({
+      ...completed, result: { status: "purged", reason: "artifact_unavailable" },
+    })
+    await act(async () => { await result.current.jobs.refetch() })
+    await waitFor(() => expect(useAudioStudioStore.getState().jobIntents).toEqual({}))
+  })
+
   it("keeps admission locked until newly completed artifacts are loaded", async () => {
     let finish!: (value: unknown) => void
     service.jobs.mockResolvedValue([{ job_id: "j", status: "completed" }])

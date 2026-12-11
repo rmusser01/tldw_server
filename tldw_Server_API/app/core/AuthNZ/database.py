@@ -943,14 +943,15 @@ class DatabasePool:
         self.db_path: str | None = None
         self._sqlite_fs_path: str | None = None
         self._sqlite_uri: bool = False
+        self._read_only = False
         self._sqlite_memory_anchor: sqlite3.Connection | None = None
         self._initialized = False
         self._lock = asyncio.Lock()
         # Track the event loop this pool is attached to (Postgres only)
         self._loop: asyncio.AbstractEventLoop | None = None
 
-    async def initialize(self):
-        """Initialize database connection pool"""
+    async def initialize(self, *, read_only: bool = False):
+        """Initialize the pool, optionally opening the existing database for reads only."""
         if self._initialized:
             return
 
@@ -963,6 +964,7 @@ class DatabasePool:
                     # PostgreSQL with connection pooling
                     logger.info("Initializing PostgreSQL connection pool...")
 
+                    read_options = {"server_settings": {"default_transaction_read_only": "on"}} if read_only else {}
                     self.pool = await asyncpg.create_pool(
                         self.settings.DATABASE_URL,
                         min_size=self.settings.DATABASE_POOL_MIN_SIZE,
@@ -971,16 +973,18 @@ class DatabasePool:
                         max_inactive_connection_lifetime=self.settings.DATABASE_MAX_INACTIVE_CONNECTION_LIFETIME,
                         command_timeout=60,
                         connection_class=_GuardedAsyncpgConnection,
+                        **read_options,
                     )
-                    self._openai_credential_lock_pool = await asyncpg.create_pool(
-                        self.settings.DATABASE_URL,
-                        min_size=0,
-                        max_size=OPENAI_CREDENTIAL_LOCK_POOL_MAX_SIZE,
-                        max_queries=self.settings.DATABASE_MAX_QUERIES,
-                        max_inactive_connection_lifetime=self.settings.DATABASE_MAX_INACTIVE_CONNECTION_LIFETIME,
-                        command_timeout=60,
-                        connection_class=_GuardedAsyncpgConnection,
-                    )
+                    if not read_only:
+                        self._openai_credential_lock_pool = await asyncpg.create_pool(
+                            self.settings.DATABASE_URL,
+                            min_size=0,
+                            max_size=OPENAI_CREDENTIAL_LOCK_POOL_MAX_SIZE,
+                            max_queries=self.settings.DATABASE_MAX_QUERIES,
+                            max_inactive_connection_lifetime=self.settings.DATABASE_MAX_INACTIVE_CONNECTION_LIFETIME,
+                            command_timeout=60,
+                            connection_class=_GuardedAsyncpgConnection,
+                        )
                     # Remember loop for compatibility checks
                     try:
                         self._loop = asyncio.get_running_loop()
@@ -994,7 +998,8 @@ class DatabasePool:
                         logger.info(f"PostgreSQL connected: {version[:50]}...")
 
                     # Create schema if needed
-                    await self._create_postgresql_schema()
+                    if not read_only:
+                        await self._create_postgresql_schema()
 
                 else:
                     # SQLite for single-user mode or fallback
@@ -1009,12 +1014,20 @@ class DatabasePool:
                     self.db_path, self._sqlite_uri, self._sqlite_fs_path = self._resolve_sqlite_paths(_raw_url)
 
                     in_memory = self._sqlite_fs_path == ":memory:"
-                    if self._sqlite_fs_path and not in_memory:
+                    if read_only:
+                        if not self._sqlite_fs_path or in_memory:
+                            raise DatabaseError("A persisted AuthNZ database is required for read-only inspection")
+                        self.db_path = Path(self._sqlite_fs_path).resolve().as_uri() + "?mode=ro"
+                        self._sqlite_uri = True
+                    elif self._sqlite_fs_path and not in_memory:
                         db_dir = Path(self._sqlite_fs_path).parent
                         db_dir.mkdir(parents=True, exist_ok=True)
 
                     logger.bind(database_kind="memory" if in_memory else "file").info("Using SQLite database")
-                    if in_memory:
+                    if read_only:
+                        async with aiosqlite.connect(self.db_path, uri=True) as conn:
+                            await conn.execute("SELECT 1 FROM users LIMIT 0")
+                    elif in_memory:
                         # Keep the database alive across short-lived checkouts.
                         # The idle anchor never executes application queries.
                         anchor = await asyncio.to_thread(
@@ -1029,6 +1042,7 @@ class DatabasePool:
                     else:
                         await self._create_sqlite_schema()
 
+                self._read_only = read_only
                 self._initialized = True
                 logger.info("Database pool initialized successfully")
 
@@ -1490,7 +1504,7 @@ class DatabasePool:
         token = holder = None
         try:
             conn = await aiosqlite.connect(self.db_path, uri=self._sqlite_uri)
-            await configure_sqlite_connection_async(conn)
+            await configure_sqlite_connection_async(conn, use_wal=not self._read_only)
             conn.row_factory = aiosqlite.Row
             if read_only:
                 await conn.execute("PRAGMA query_only=ON")
@@ -1611,7 +1625,7 @@ class DatabasePool:
 
             failure: BaseException | None = None
             try:
-                await configure_sqlite_connection_async(conn)
+                await configure_sqlite_connection_async(conn, use_wal=not self._read_only)
                 conn.row_factory = aiosqlite.Row
                 yield _GuardedSQLiteConnection(conn)
             except BaseException as exc:  # noqa: BLE001 - close before propagation
@@ -1650,7 +1664,7 @@ class DatabasePool:
                 uri=self._sqlite_uri,
                 isolation_level=None,
             )
-            await configure_sqlite_connection_async(conn)
+            await configure_sqlite_connection_async(conn, use_wal=not self._read_only)
             conn.row_factory = aiosqlite.Row
             yield _GuardedSQLiteConnection(conn)
         finally:

@@ -128,7 +128,7 @@ describe('Ready audio review', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Retry Ready export admission' }));
     expect(await screen.findByText('Ready export · completed')).toBeInTheDocument();
     expect(service.queue).toHaveBeenCalledExactlyOnceWith('p', retainedBody, session.options);
-    expect(service.exact).toHaveBeenCalledExactlyOnceWith('p', 'export', session.options);
+    expect(service.exact).toHaveBeenCalledWith('p', 'export', session.options);
     expect(service.listJobs).not.toHaveBeenCalled();
     await waitFor(() => expect(useAudioStudioStore.getState().jobIntents).toEqual({}));
     expect(screen.getByRole('button', { name: 'Download Ready export' })).toBeInTheDocument();

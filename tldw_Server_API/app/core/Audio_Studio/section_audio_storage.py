@@ -17,23 +17,30 @@ import anyio
 from filelock import FileLock, Timeout
 from loguru import logger
 
+from tldw_Server_API.app.core.Audio_Studio.artifact_read_guard import audio_studio_artifact_read_lock
 from tldw_Server_API.app.core.Audio_Studio.section_editor import MAX_SECTION_SOURCE_BYTES, WavInfo
 from tldw_Server_API.app.core.Audio_Studio.section_wav import (
     SectionAudioTooLarge,
     UnsupportedSectionWav,
     inspect_section_wav,
 )
+from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, await_cancellation_safe_cleanup
+from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError as AuthDatabaseError
 from tldw_Server_API.app.core.AuthNZ.exceptions import StorageError
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import (
     AudioStudioReadyExportAttemptRow,
+    AudioStudioSectionAudioPurge,
     AudioStudioSectionStageRow,
     CollectionsDatabase,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
-from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import NativeQuotaOwner
+from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import (
+    NativeQuotaOwner,
+    NativeQuotaReservationStore,
+)
 from tldw_Server_API.app.core.exceptions import StoragePathValidationError
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink import get_default_file_validator
 from tldw_Server_API.app.core.Utils.coercion import env_bool
@@ -249,32 +256,40 @@ async def sweep_expired_section_audio(
 ) -> int:
     """Drain one owner's expired stage page while retaining charges on unlink errors."""
     root = DatabasePaths.resolve_audio_studio_section_audio_dir(db.user_id)
+    if not root.is_dir():
+        return 0
     cutoff = now.astimezone(UTC).isoformat()
     reclaimed = 0
     for candidate in db.list_expired_audio_studio_section_stages(cutoff):
-        path = _stage_path(root, candidate.stage_id)
-        try:
-            # A missing directory means no application writers are holding a lock there.
-            lock = FileLock(path.with_suffix(".lock"), timeout=0)
-            if not root.exists():
-                root.mkdir(mode=0o700, parents=True, exist_ok=True)
-            with lock:
-                retired = db.retire_audio_studio_section_stage(candidate, cutoff)
-                if retired is None:
-                    continue
-                _partial_path(path).unlink(missing_ok=True)
-                path.unlink(missing_ok=True)
-                _sync_parent_directory(root)
+        reclaimed += await _settle_section_stage(db, root, candidate, cutoff, quota)
+    return reclaimed + await _sweep_ready_export_attempts(db, root, cutoff, quota)
+
+
+def _remove_stage_files(path: Path) -> None:
+    _partial_path(path).unlink(missing_ok=True)
+    path.unlink(missing_ok=True)
+    _sync_parent_directory(path.parent)
+
+
+async def _settle_section_stage(
+    db: CollectionsDatabase, root: Path, stage: AudioStudioSectionStageRow, cutoff: str, quota: StorageQuotaService,
+) -> bool:
+    try:
+        path = _stage_path(root, stage.stage_id)
+        with FileLock(path.with_suffix(".lock"), timeout=0):
+            retired = db.retire_audio_studio_section_stage(stage, cutoff)
+            if retired is None:
+                return False
+            with audio_studio_artifact_read_lock(root, stage.stage_id, exclusive=True):
+                await run_ready_export_file_io(_remove_stage_files, path)
                 await quota.release_native_bytes(_quota_owner(retired), _quota_key(retired))
                 db.advance_audio_studio_section_stage(retired, "expired")
-                reclaimed += 1
-        except Timeout:
-            continue
-        except (OSError, StoragePathValidationError) as exc:
-            logger.warning("Section audio expiry could not remove stage files ({})", type(exc).__name__)
-        except (StorageError, DatabaseError) as exc:
-            logger.warning("Section audio expiry could not settle a reservation ({})", type(exc).__name__)
-    return reclaimed + await _sweep_ready_export_attempts(db, root, cutoff, quota)
+        return True
+    except (Timeout, BlockingIOError):
+        return False
+    except (OSError, StoragePathValidationError, StorageError, AuthDatabaseError, DatabaseError, KeyError) as exc:
+        logger.warning("Section audio cleanup deferred ({})", type(exc).__name__)
+        return False
 
 
 @dataclass(frozen=True)
@@ -297,12 +312,7 @@ _FileResult = TypeVar("_FileResult")
 
 async def run_ready_export_file_io(operation: Callable[..., _FileResult], *args: object) -> _FileResult:
     """Wait for active disk I/O before releasing the attempt guard on cancellation."""
-    task = asyncio.create_task(asyncio.to_thread(operation, *args))
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        await asyncio.gather(task, return_exceptions=True)
-        raise
+    return await await_cancellation_safe_cleanup(asyncio.to_thread(operation, *args))
 
 
 def _ready_export_quota_owner(attempt: AudioStudioReadyExportAttemptRow) -> NativeQuotaOwner:
@@ -348,14 +358,20 @@ async def settle_ready_export_attempt(
         # Re-read the durable state in case publication committed before a response was lost.
         retired = db.retire_audio_studio_ready_export_attempt(attempt)
         published = retired.state in {"published", "published_clean"}
-        await run_ready_export_file_io(_remove_ready_export_files, paths, published)
+        if published:
+            await run_ready_export_file_io(_remove_ready_export_files, paths, True)
+        else:
+            with audio_studio_artifact_read_lock(paths.output.parent, retired.attempt_id, exclusive=True):
+                await run_ready_export_file_io(_remove_ready_export_files, paths, False)
         owner = _ready_export_quota_owner(retired)
         purposes = ("input", "pcm") if published else ("input", "pcm", "output")
         for purpose in purposes:
             await quota.release_native_bytes(owner, _ready_export_quota_key(retired, purpose))
         db.settle_audio_studio_ready_export_attempt(retired)
         return True
-    except (DatabaseError, OSError, StorageError) as exc:
+    except BlockingIOError:
+        return False
+    except (AuthDatabaseError, DatabaseError, OSError, StorageError) as exc:
         logger.warning("Ready export attempt cleanup deferred ({})", type(exc).__name__)
         return False
 
@@ -365,16 +381,96 @@ async def _sweep_ready_export_attempts(
 ) -> int:
     reclaimed = 0
     for attempt in db.list_expired_audio_studio_ready_export_attempts(cutoff):
-        paths = ready_export_paths(root, attempt.attempt_id)
-        try:
-            root.mkdir(mode=0o700, parents=True, exist_ok=True)
-            with FileLock(paths.lock, timeout=0):
-                reclaimed += await settle_ready_export_attempt(db, attempt, paths, quota)
-        except Timeout:
-            continue
-        except OSError as exc:
-            logger.warning("Ready export expiry could not lock attempt ({})", type(exc).__name__)
+        reclaimed += await _settle_ready_export(db, root, attempt, quota)
     return reclaimed
+
+
+async def _settle_ready_export(
+    db: CollectionsDatabase, root: Path, attempt: AudioStudioReadyExportAttemptRow, quota: StorageQuotaService,
+) -> bool:
+    try:
+        paths = ready_export_paths(root, attempt.attempt_id)
+        with FileLock(paths.lock, timeout=0):
+            return await settle_ready_export_attempt(db, attempt, paths, quota)
+    except Timeout:
+        return False
+    except (OSError, KeyError) as exc:
+        logger.warning("Ready export cleanup deferred ({})", type(exc).__name__)
+        return False
+
+
+@dataclass(frozen=True)
+class PurgeSummary:
+    """Pilot artifact count and the reserved bytes for the allocations still in scope."""
+
+    artifacts: int
+    pending_allocations: int
+    reserved_bytes: int
+
+
+async def _validate_purge_owners(allocations: AudioStudioSectionAudioPurge, ledger: NativeQuotaReservationStore) -> None:
+    owners = {_quota_owner(stage) for stage in allocations.stages}
+    owners.update(_ready_export_quota_owner(attempt) for attempt in allocations.exports)
+    for owner in owners:
+        await ledger.user(owner)
+
+
+async def _summarize_archived_allocations(
+    allocations: AudioStudioSectionAudioPurge, pool: DatabasePool, *, artifacts: int,
+) -> PurgeSummary:
+    keys = [(_quota_owner(stage), _quota_key(stage)) for stage in allocations.stages]
+    keys.extend(
+        (_ready_export_quota_owner(attempt), _ready_export_quota_key(attempt, purpose))
+        for attempt in allocations.exports
+        for purpose in ("input", "pcm", "output")
+    )
+    reserved = 0
+    ledger = NativeQuotaReservationStore(pool)
+    await _validate_purge_owners(allocations, ledger)
+    for owner, key in keys:
+        allocation = await ledger.resolve(owner, key)
+        if allocation is not None and allocation.state == "active":
+            reserved += allocation.size_bytes
+    return PurgeSummary(artifacts, len(allocations.stages) + len(allocations.exports), reserved)
+
+
+async def inspect_archived_section_audio(owner: int, project_id: str) -> PurgeSummary:
+    """Inspect one archived project without initializing a catalog or reserving bytes."""
+    with scoped_context(user_id=owner), CollectionsDatabase.existing_for_audio_studio_purge(owner, read_only=True) as db:
+        allocations = db.inspect_archived_audio_studio_section_audio(project_id)
+    if not allocations.stages and not allocations.exports:
+        return PurgeSummary(allocations.artifacts, 0, 0)
+    pool = DatabasePool()
+    try:
+        await pool.initialize(read_only=True)
+        return await _summarize_archived_allocations(allocations, pool, artifacts=allocations.artifacts)
+    finally:
+        await pool.close()
+
+
+async def purge_archived_section_audio(owner: int, project_id: str) -> PurgeSummary:
+    """Retire pilot state, then reclaim available allocations or leave them for retry."""
+    with scoped_context(user_id=owner), CollectionsDatabase.existing_for_audio_studio_purge(owner, read_only=False) as db:
+        root = DatabasePaths.resolve_audio_studio_section_audio_dir(owner)
+        preview = db.inspect_archived_audio_studio_section_audio(project_id)
+        if not preview.stages and not preview.exports:
+            retired = db.retire_archived_audio_studio_section_audio(project_id)
+            return PurgeSummary(retired.artifacts, 0, 0)
+        if not root.is_dir():
+            raise StorageError("section_audio_storage_unavailable")
+        quota = await get_storage_service()
+        pool = quota.db_pool
+        if pool is None:
+            raise StorageError("section_audio_quota_unavailable")
+        await _validate_purge_owners(preview, NativeQuotaReservationStore(pool))
+        allocations = db.retire_archived_audio_studio_section_audio(project_id)
+        cutoff = _now()
+        for stage in allocations.stages:
+            await _settle_section_stage(db, root, stage, cutoff, quota)
+        for attempt in allocations.exports:
+            await _settle_ready_export(db, root, attempt, quota)
+        remaining = db.inspect_archived_audio_studio_section_audio(project_id)
+        return await _summarize_archived_allocations(remaining, pool, artifacts=allocations.artifacts)
 
 
 async def sweep_expired_section_audio_owners() -> None:
@@ -396,5 +492,5 @@ async def sweep_expired_section_audio_owners() -> None:
                     await sweep_expired_section_audio(db, now, await get_storage_service())
                 finally:
                     db.close()
-        except (DatabaseError, StorageError, OSError, StoragePathValidationError, ValueError) as exc:
+        except (AuthDatabaseError, DatabaseError, StorageError, OSError, StoragePathValidationError, ValueError) as exc:
             logger.warning("Section audio expiry could not reconcile owner {} ({})", name, type(exc).__name__)

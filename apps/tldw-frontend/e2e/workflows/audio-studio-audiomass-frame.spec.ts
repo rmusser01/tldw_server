@@ -110,6 +110,40 @@ test('round-trips integer placements, fades, panning, mute, solo and a final fra
   expect(result.last).toEqual([0.0625, 0]);
 });
 
+test('applies clip settings and round-trips a split through undo and redo in the sandbox', async ({ page }, testInfo) => {
+  await openFixture(page, testInfo);
+  const frame = page.frameLocator('iframe');
+  const clips = () => page.evaluate(async () => (await window.testAudioMass.snapshot()).arrangement.clips);
+  const fields = {
+    'Position (s)': '0.125', 'Source in (s)': '0.125', 'Source out (s)': '0.875',
+    'Fade in (s)': '0.0625', 'Fade out (s)': '0.125',
+  };
+  for (const [name, value] of Object.entries(fields)) {
+    await frame.getByRole('spinbutton', { name, exact: true }).fill(value);
+  }
+  const apply = frame.getByRole('button', { name: 'Apply clip settings', exact: true });
+  await apply.press('Enter');
+  const trimmed = await clips();
+  expect(trimmed).toMatchObject([{
+    start_frame: 6_000, source_in_frame: 6_000, source_out_frame: 42_000,
+    fade_in_frames: 3_000, fade_out_frames: 6_000,
+  }]);
+
+  const playhead = frame.getByRole('spinbutton', { name: 'Playhead (s)', exact: true });
+  await playhead.fill('0.5');
+  await playhead.press('Tab');
+  await frame.getByRole('button', { name: 'Split at playhead', exact: true }).click();
+  const split = await clips();
+  expect(split).toMatchObject([
+    { start_frame: 6_000, source_in_frame: 6_000, source_out_frame: 24_000 },
+    { start_frame: 24_000, source_in_frame: 24_000, source_out_frame: 42_000 },
+  ]);
+  await frame.getByRole('button', { name: 'Undo', exact: true }).click();
+  expect(await clips()).toEqual(trimmed);
+  await frame.getByRole('button', { name: 'Redo', exact: true }).click();
+  expect(await clips()).toEqual(split);
+});
+
 test('keeps crossfade pair IDs across a move and resamples an older take to its exact trim bound', async ({ page }, testInfo) => {
   await openFixture(page, testInfo);
   expect(await page.evaluate(() => window.testAudioMass.resample())).toEqual({ frames: 29 });

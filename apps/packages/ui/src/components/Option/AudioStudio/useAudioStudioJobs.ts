@@ -31,17 +31,15 @@ export const useAudioStudioJobs = (projectId: string | null, archived = false) =
         throw error;
       });
       const listedIds = new Set(jobs.map((job) => job.job_id));
-      if (knownId && listedIds.has(knownId)) return jobs;
-      const lastTerminal = client.getQueryData<AudioStudioJob[]>(queryKey)?.find((job) =>
-        job.job_type === READY_EXPORT_JOB_TYPE && isTerminalAudioStudioJob(job.status) &&
-        (knownId ? job.job_id === knownId : !listedIds.has(job.job_id)),
-      );
-      if (lastTerminal) return [...jobs, lastTerminal];
       if (knownId) {
+        if (listedIds.has(knownId)) return jobs;
         const exact = await getReadyExportJob(projectId!, knownId, session?.options);
         return [...jobs, exact];
       }
-      return jobs;
+      const lastTerminal = client.getQueryData<AudioStudioJob[]>(queryKey)?.find((job) =>
+        job.job_type === READY_EXPORT_JOB_TYPE && isTerminalAudioStudioJob(job.status) && !listedIds.has(job.job_id),
+      );
+      return lastTerminal ? [...jobs, lastTerminal] : jobs;
     },
     enabled: Boolean(projectId && (!archived || readyIntent?.job_id)),
     refetchInterval: projectId ? 2000 : false,
@@ -62,7 +60,7 @@ export const useAudioStudioJobs = (projectId: string | null, archived = false) =
         )
         .then(() => {
           if (cancelled || useAudioStudioStore.getState().jobIntents[key]?.job_id !== job.job_id) return;
-          if (pending.kind === 'ready_export' && job.status === 'completed') {
+          if (pending.kind === 'ready_export' && job.status === 'completed' && job.result?.status !== 'purged') {
             const output = job.result?.artifact_id;
             const artifacts = client.getQueryData<AudioStudioArtifact[]>(artifactsKey);
             if (!artifacts?.some((artifact) => artifact.artifact_id === output)) return;

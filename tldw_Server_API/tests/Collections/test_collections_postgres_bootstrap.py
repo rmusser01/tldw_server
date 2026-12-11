@@ -290,8 +290,9 @@ def test_ready_export_publication_replays_under_restricted_postgres_role(
         assert db.get_audio_studio_ready_export_result(  # nosec B101
             project_row_id=project.id, job_uuid=attempt.job_uuid, review_id=review.review_id,
         ) == artifact
-        assert db.list_expired_audio_studio_ready_export_attempts(now.isoformat())[0].state == "published"  # nosec B101
-        db.settle_audio_studio_ready_export_attempt(attempt)
+        [published] = db.list_expired_audio_studio_ready_export_attempts(now.isoformat())
+        assert published.state == "published"  # nosec B101
+        db.settle_audio_studio_ready_export_attempt(published)
         assert db.list_expired_audio_studio_ready_export_attempts(now.isoformat()) == []  # nosec B101
 
     with scoped_context(user_id=2), serving.transaction() as conn:

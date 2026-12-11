@@ -475,8 +475,7 @@
     if (gain(masterGain.valueAsNumber)) timeline.setMasterGain(masterGain.valueAsNumber);
     else refreshControls();
   };
-  details.onsubmit = (event) => {
-    event.preventDefault();
+  interfaceElement('apply-clip-settings').onclick = () => {
     const update = { track: trackSelect.value };
     for (const [input, field] of numericFields) {
       if (!Number.isFinite(input.valueAsNumber) || input.valueAsNumber < 0) return;

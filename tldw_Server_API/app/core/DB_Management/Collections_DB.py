@@ -742,6 +742,22 @@ class AudioStudioReadyExportAttemptRow:
     state: str
 
 
+@dataclass(frozen=True)
+class AudioStudioSectionAudioPurge:
+    """Owned pilot allocations eligible for archived project removal."""
+
+    artifacts: int
+    stages: list[AudioStudioSectionStageRow]
+    exports: list[AudioStudioReadyExportAttemptRow]
+
+
+class AudioStudioSectionAudioPurged(ValueError):
+    """The archived project's section-editing state was retired by an operator."""
+
+    def __init__(self) -> None:
+        super().__init__("section_audio_purged")
+
+
 @dataclass
 class AudioStudioTrackRow:
     id: int
@@ -1631,7 +1647,9 @@ class CollectionsDatabase:
 
     _bootstrapped_backend_targets: set[str] = set()
 
-    def __init__(self, user_id: int | str, backend: DatabaseBackend | None = None):
+    def __init__(
+        self, user_id: int | str, backend: DatabaseBackend | None = None, *, _initialize_schema: bool = True,
+    ):
         self.user_id = str(user_id)
         self._owns_backend = False
         self._local = threading.local()
@@ -1646,6 +1664,8 @@ class CollectionsDatabase:
         self._backend = backend
         self._fts_available = False
         self._fts_supports_direct_delete = True
+        if not _initialize_schema:
+            return
         if self._backend.backend_type == BackendType.POSTGRESQL:
             self._bootstrap_current_postgres_catalog(self._backend)
         else:
@@ -1670,6 +1690,32 @@ class CollectionsDatabase:
     def from_backend(cls, user_id: int | str, backend: DatabaseBackend) -> CollectionsDatabase:
         """Construct using an existing backend (avoids path resolution and int casting)."""
         return cls(user_id=user_id, backend=backend)
+
+    @classmethod
+    @contextlib.contextmanager
+    def existing_for_audio_studio_purge(
+        cls, user_id: int, *, read_only: bool,
+    ) -> Generator[CollectionsDatabase, None, None]:
+        """Open the configured catalog without creating or migrating it."""
+        parser = load_comprehensive_config()
+        content = load_content_db_settings(parser)
+        with contextlib.ExitStack() as stack:
+            if content.backend_type == BackendType.POSTGRESQL:
+                backend = get_content_backend(parser)
+                if backend is None:
+                    raise DatabaseError("PostgreSQL content backend unavailable")
+            elif content.backend_type == BackendType.SQLITE:
+                path = DatabasePaths.resolve_user_base_directory(user_id) / DatabasePaths.MEDIA_DB_NAME
+                if not path.is_file():
+                    raise KeyError("audio_studio_project_not_found")
+                mode = "ro" if read_only else "rw"
+                backend = DatabaseBackendFactory.create_backend(DatabaseConfig(
+                    backend_type=BackendType.SQLITE, sqlite_path=path.as_uri() + f"?mode={mode}", sqlite_wal_mode=False,
+                ))
+                stack.callback(release_managed_backend, backend)
+            else:
+                raise DatabaseError("Audio Studio Collections backend unavailable")
+            yield cls(user_id, backend, _initialize_schema=False)
 
     @property
     def backend(self) -> DatabaseBackend:
@@ -7503,6 +7549,8 @@ class CollectionsDatabase:
         project = self._get_audio_studio_project(
             project_row_id=project_row_id, include_archived=True, connection=connection, for_update=for_update,
         )
+        if project.archived_at is not None and self._section_audio_purged(project.id, connection):
+            raise AudioStudioSectionAudioPurged()
         active = self._coerce_bool_flag(False, postgres=self.backend.backend_type == BackendType.POSTGRESQL)
         row = self.backend.execute(
             "SELECT a.audio_state_version, a.edit_revision_id, a.ready_artifact_id "
@@ -7809,6 +7857,95 @@ class CollectionsDatabase:
         self.get_audio_studio_project(project_row_id, include_archived=True)
         return self._has_audio_studio_section_audio(project_row_id)
 
+    def _section_audio_purged(self, project_row_id: int, connection: Any = None) -> bool:
+        receipt = self._get_audio_studio_idempotency_record(
+            "section_audio_purge", str(project_row_id), connection=connection,
+        )
+        return receipt is not None and receipt.project_row_id == project_row_id
+
+    def is_audio_studio_section_audio_purged(self, project_row_id: int) -> bool:
+        """Report if the owned archived project retired its pilot audio."""
+        self.get_audio_studio_project(project_row_id, include_archived=True)
+        return self._section_audio_purged(project_row_id)
+
+    def _archived_section_audio_allocations(self, project: AudioStudioProjectRow, conn: Any) -> AudioStudioSectionAudioPurge:
+        if project.archived_at is None:
+            raise ValueError("audio_studio_project_not_archived")
+        args = (project.id, self.user_id)
+        stages = self.backend.execute(
+            "SELECT * FROM audio_studio_section_audio_stages WHERE project_row_id = ? AND user_id = ? "
+            "AND state <> 'expired' ORDER BY stage_id", args, connection=conn,
+        ).rows
+        exports = self.backend.execute(
+            "SELECT * FROM audio_studio_ready_export_attempts WHERE project_row_id = ? AND user_id = ? "
+            "AND state <> 'expired' ORDER BY attempt_id", args, connection=conn,
+        ).rows
+        active = self._coerce_bool_flag(False, postgres=self.backend.backend_type == BackendType.POSTGRESQL)
+        artifacts = self.backend.execute(
+            "SELECT COUNT(*) AS count FROM audio_studio_artifacts WHERE project_row_id = ? AND deleted = ? "
+            "AND artifact_type IN ('section_audio_source', 'section_audio_mix', 'ready_export_wav')",
+            (project.id, active), connection=conn,
+        ).first
+        return AudioStudioSectionAudioPurge(
+            int(artifacts["count"]),
+            [AudioStudioSectionStageRow(**row) for row in stages],
+            [AudioStudioReadyExportAttemptRow(**row) for row in exports],
+        )
+
+    def inspect_archived_audio_studio_section_audio(self, project_id: str) -> AudioStudioSectionAudioPurge:
+        """List one archived project's pending pilot allocations from a consistent snapshot."""
+        owned = self.get_audio_studio_project_by_project_id(project_id, include_archived=True)
+        with self._read_snapshot() as conn:
+            project = self._get_audio_studio_project(project_row_id=owned.id, include_archived=True, connection=conn)
+            return self._archived_section_audio_allocations(project, conn)
+
+    def retire_archived_audio_studio_section_audio(self, project_id: str) -> AudioStudioSectionAudioPurge:
+        """Tombstone pilot state and retain the original quota identities for cleanup."""
+        owned = self.get_audio_studio_project_by_project_id(project_id, include_archived=True)
+        with self.transaction() as conn:
+            project = self._get_audio_studio_project(
+                project_row_id=owned.id, include_archived=True, connection=conn, for_update=True,
+            )
+            previous = self._archived_section_audio_allocations(project, conn)
+            now = _utcnow_iso()
+            self._insert_audio_studio_receipt(
+                "section_audio_purge", str(project.id), project.id, "archived", "{}", now, conn,
+            )
+            args = (project.id, self.user_id)
+            self.backend.execute(
+                "UPDATE audio_studio_section_audio_stages SET state = 'retired' "
+                "WHERE project_row_id = ? AND user_id = ? AND state <> 'expired'", args, connection=conn,
+            )
+            self.backend.execute(
+                "UPDATE audio_studio_ready_export_attempts SET state = 'retired' "
+                "WHERE project_row_id = ? AND user_id = ? AND state <> 'expired'", args, connection=conn,
+            )
+            deleted = self._coerce_bool_flag(True, postgres=self.backend.backend_type == BackendType.POSTGRESQL)
+            self.backend.execute(
+                "UPDATE audio_studio_artifacts SET deleted = ?, deleted_at = ?, storage_path = NULL, metadata_json = '{}' "
+                "WHERE project_row_id = ? AND artifact_type IN ('section_audio_source', 'section_audio_mix', 'ready_export_wav') "
+                "AND deleted_at IS NULL",
+                (deleted, now, project.id), connection=conn,
+            )
+            self.backend.execute(
+                "DELETE FROM audio_studio_section_source_pins WHERE project_row_id = ? AND user_id = ?",
+                args, connection=conn,
+            )
+            self.backend.execute(
+                "DELETE FROM audio_studio_section_audio WHERE project_row_id = ? AND user_id = ?",
+                args, connection=conn,
+            )
+            self.backend.execute(
+                "DELETE FROM audio_studio_project_revisions WHERE project_row_id = ? AND user_id = ? "
+                "AND mutation_kind = 'section_audio.save'", args, connection=conn,
+            )
+            self.backend.execute(
+                "UPDATE audio_studio_idempotency_keys SET response_json = '{}', updated_at = ? "
+                "WHERE project_row_id = ? AND user_id = ? AND (namespace LIKE ? OR namespace = 'ready_export_output')",
+                (now, *args, f"section_audio:{project.id}:%"), connection=conn,
+            )
+            return previous
+
     def begin_audio_studio_ready_export_attempt(
         self, *, project_row_id: int, attempt_id: str, user_uuid: str, job_uuid: str, expires_at: str,
     ) -> AudioStudioReadyExportAttemptRow:
@@ -7848,7 +7985,10 @@ class CollectionsDatabase:
             raise KeyError("ready_export_output_not_found")
         if review_id is not None and receipt.request_hash != review_id:
             raise ValueError("ready_export_artifact_changed")
-        artifact = self._section_artifact(project_row_id, json.loads(receipt.response_json)["artifact_id"], connection)
+        artifact_id = json.loads(receipt.response_json).get("artifact_id")
+        if not artifact_id:
+            raise KeyError("ready_export_output_not_found")
+        artifact = self._section_artifact(project_row_id, artifact_id, connection)
         if artifact.artifact_type != "ready_export_wav" or artifact.archived_at is not None:
             raise KeyError("ready_export_output_not_found")
         return artifact
@@ -7931,8 +8071,8 @@ class CollectionsDatabase:
         self.backend.execute(
             "UPDATE audio_studio_ready_export_attempts "
             "SET state = CASE WHEN state = 'published' THEN 'published_clean' ELSE 'expired' END "
-            "WHERE attempt_id = ? AND user_id = ? AND state IN ('published', 'retired')",
-            (attempt.attempt_id, self.user_id),
+            "WHERE attempt_id = ? AND user_id = ? AND state = ? AND state IN ('published', 'retired')",
+            (attempt.attempt_id, self.user_id, attempt.state),
         )
 
     def begin_audio_studio_section_stage(
@@ -7988,7 +8128,8 @@ class CollectionsDatabase:
                         raise ValueError("section_audio_stage_not_uploaded")
             used = self.backend.execute(
                 "SELECT COALESCE(SUM(byte_length), 0) AS used FROM audio_studio_section_audio_stages "
-                "WHERE user_id = ? AND state IN ('pending','reserved','uploaded','retired')",
+                "WHERE user_id = ? AND (state IN ('pending','reserved','uploaded') "
+                "OR (state = 'retired' AND artifact_id IS NULL))",
                 (self.user_id,), connection=conn,
             ).first
             if int(used["used"]) + byte_length > owner_budget:
@@ -8059,7 +8200,7 @@ class CollectionsDatabase:
         """Find one bounded owner page of stages eligible for cleanup."""
         rows = self.backend.execute(
             "SELECT * FROM audio_studio_section_audio_stages "
-            "WHERE user_id = ? AND state IN ('pending','reserved','uploaded','retired') AND expires_at <= ? "
+            "WHERE user_id = ? AND (state = 'retired' OR (state IN ('pending','reserved','uploaded') AND expires_at <= ?)) "
             "ORDER BY expires_at, stage_id LIMIT 64",
             (self.user_id, now),
         ).rows
@@ -8072,8 +8213,8 @@ class CollectionsDatabase:
         with self.transaction() as conn:
             row = self.backend.execute(
                 "UPDATE audio_studio_section_audio_stages SET state = 'retired' "
-                "WHERE stage_id = ? AND user_id = ? AND expires_at <= ? "
-                "AND state IN ('pending','reserved','uploaded','retired') RETURNING *",
+                "WHERE stage_id = ? AND user_id = ? "
+                "AND (state = 'retired' OR (state IN ('pending','reserved','uploaded') AND expires_at <= ?)) RETURNING *",
                 (stage.stage_id, self.user_id, now), connection=conn,
             ).first
         return AudioStudioSectionStageRow(**row) if row else None

@@ -341,7 +341,7 @@ The backend run excluded the baseline PostgreSQL file-export test `test_export_j
 
 ## Stage 5 — Finish archive cleanup and qualify the pilot
 
-**Status** Not Started
+**Status** Implementation complete. Physical microphone qualification remains open.
 
 **Goal** Make opt-in operation recoverable and qualify the full feature before a default entry-point change.
 
@@ -355,28 +355,28 @@ The backend run excluded the baseline PostgreSQL file-export test `test_export_j
 
 **Produces** `inspect_archived_section_audio(owner, project_id) -> PurgeSummary` and `purge_archived_section_audio(owner, project_id) -> PurgeSummary`. The command requires `--user-id` and `--project-id`, reports eligible bytes and artifacts by default, and writes only with `--apply`.
 
-- [ ] Test dry-run, an active project refusal, a different owner, queued retry, an active writer finishing, a range download held open during purge, a replayed ticket after tombstoning, partial deletion and repeat cleanup. Keep the fixture's legacy generated and export rows and bytes.
+- [x] Test dry-run, an active project refusal, a different owner, queued retry, an active writer finishing, a range download held open during purge, a replayed ticket after tombstoning, partial deletion and repeat cleanup. Keep the fixture's legacy generated and export rows and bytes.
 
   ```python
-  assert inspect_archived_section_audio(owner, project_id).bytes == pilot_bytes
+  assert (await inspect_archived_section_audio(owner, project_id)).reserved_bytes == pilot_bytes
   assert get_legacy_artifact().content == original_legacy_bytes
   assert quota_bytes_after_second_purge == quota_bytes_after_first_purge
   ```
 
-- [ ] Run `python -m pytest tldw_Server_API/tests/Audio_Studio/integration/test_section_audio_purge.py -q`. Expect missing command or cleanup behavior.
-- [ ] Resolve the archived project under the specified owner scope and preview counts and reserved size. On apply, atomically retire pilot section heads, their edit revisions, affected receipts, pilot artifacts and staged attempts, while leaving a durable deletion list. Remove the project's section source pins so legacy generated takes return to the ordinary archive access policy. Leave their original files and quota accounting intact. Keep retired identities for old keys and Jobs retries. Use the allocation guard to wait or report pending files for active staging and export attempts. Acquire a read guard and recheck the artifact before opening pilot media. Hold the guard through range and full response streaming so deletion and quota release wait for any open file. Retired artifacts fail new media reads and ticket redemptions. Remove only resolved pilot files. Reconcile each release after verified removal and let the normal cleanup loop finish pending work. Document the dry-run, apply and retry commands, plus how to retrieve archived audio before applying.
+- [x] Run `python -m pytest tldw_Server_API/tests/Audio_Studio/integration/test_section_audio_purge.py -q`. Expect missing command or cleanup behavior.
+- [x] Resolve the archived project under the specified owner scope and preview counts and reserved size. On apply, atomically retire pilot section heads, their edit revisions, affected receipts, pilot artifacts and staged attempts, while leaving a durable deletion list. Remove the project's section source pins so legacy generated takes return to the ordinary archive access policy. Leave their original files and quota accounting intact. Keep retired identities for old keys and Jobs retries. Use the allocation guard to wait or report pending files for active staging and export attempts. Acquire a read guard and recheck the artifact before opening pilot media. Hold the guard through range and full response streaming so deletion and quota release wait for any open file. Retired artifacts fail new media reads and ticket redemptions. Remove only resolved pilot files. Reconcile each release after verified removal and let the normal cleanup loop finish pending work. Document the dry-run, apply and retry commands, plus how to retrieve archived audio before applying.
 
   ```bash
   python -m Helper_Scripts.purge_audio_studio_section_audio --user-id 1 --project-id example-archived-project
   python -m Helper_Scripts.purge_audio_studio_section_audio --user-id 1 --project-id example-archived-project --apply
   ```
-- [ ] Rerun the purge and media ticket tests. On a fixture-only project, run the operator command with and without `--apply` and verify the expected scope. Commit the cleanup path and runbook.
+- [x] Rerun the purge and media ticket tests. On a fixture-only project, run the operator command with and without `--apply` and verify the expected scope. Commit the cleanup path and runbook.
 
 ### Task 12. Qualify the production pilot
 
 **Files** Extend the targeted Audio Studio suites and `Docs/Audio_Studio.md`. Record the actual QA results on the implementation Backlog task. Update `tldw_Server_API/Config_Files/.env.example` with the pilot setting and the default-off behavior.
 
-- [ ] Run the following from the repository root after activating the workspace virtual environment. Run PostgreSQL with the existing test fixture or configured test DB and record actual coverage for both SQLite and PostgreSQL.
+- [x] Run the following from the repository root after activating the workspace virtual environment. Run PostgreSQL with the existing test fixture or configured test DB and record actual coverage for both SQLite and PostgreSQL.
 
   ```bash
   python -m pytest tldw_Server_API/tests/Audio_Studio tldw_Server_API/tests/Collections/test_collections_schema_bootstrap.py tldw_Server_API/tests/Collections/test_collections_postgres_bootstrap.py -q
@@ -385,7 +385,7 @@ The backend run excluded the baseline PostgreSQL file-export test `test_export_j
   bun run --cwd apps/tldw-frontend build:prod
   ```
 
-- [ ] Build and start the standalone quickstart WebUI and start a direct WebUI against an isolated server. Run both planned Playwright specs on Chromium, Firefox and WebKit. Give the transfer scenario its own timeout beyond the 120-second per-file budget so Playwright's default 60 seconds cannot end an otherwise valid run. Run the native Safari check. Exercise the following with deterministic WAVs, including a real generated take in each spoken workflow.
+- [x] Build and start the standalone quickstart WebUI and start a direct WebUI against an isolated server. Run both planned Playwright specs on Chromium, Firefox and WebKit. Give the transfer scenario its own timeout beyond the 120-second per-file budget so Playwright's default 60 seconds cannot end an otherwise valid run. Run the native Safari check. Exercise the following with deterministic WAVs, including a real generated take in each spoken workflow.
 
   ```bash
   TLDW_WEB_AUTOSTART=false TLDW_WEB_URL=http://localhost:8080 \
@@ -403,6 +403,13 @@ The backend run excluded the baseline PostgreSQL file-export test `test_export_j
   | Interruption | Drop save and upload acknowledgement, switch account during capture and transfer, reopen, then recover or reject under the original scope. Check the recorded quota after the re-scan and after expiry and purge. |
   | Compatibility | Verify Narration, Podcast, Briefing, legacy tracks and generated-speech export, Music and Audiobook. Keep the extension on its existing entry points. Repeat with the pilot disabled and an unavailable frame, confirming access to existing Ready audio. |
 
-- [ ] Run targeted frontend lint and Bandit on all touched Python code. Use the portable report convention in [ADR-006](../../ADR/006-bandit-report-path-portability.md). Verify generated API artifacts match the server and record return codes, browser versions and known skips in Backlog. Correct failures before opting into the pilot. Commit release documentation and tests with the verified stage status.
+- [x] Run targeted frontend lint and Bandit on all touched Python code. Use the portable report convention in [ADR-006](../../ADR/006-bandit-report-path-portability.md). Verify generated API artifacts match the server and record return codes, browser versions and known skips in Backlog. Correct failures before opting into the pilot. Commit release documentation and tests with the verified stage status.
+- [ ] Verify microphone permission, recording, save and reopen with a physical microphone in a regular browser session. Safari WebDriver exposes a mock capture device.
+
+Chromium 159.0.8154.6, Firefox 159.0 and Playwright WebKit 27.2 covered the direct and Quickstart flows across the full and focused runs. Native Safari 26.5.2 covered keyboard editing, playback, exact mix output, and saving and reopening a recording from its mock microphone. Chromium used a synthetic device. Extension compatibility used the existing shared UI tests.
+
+Each 57,600,044-byte stereo WAV transfer fit the 120-second limit at 10 Mbps. The slowest was 67.55 seconds direct and 89.59 seconds through Quickstart. The audio budget estimated 172,800,044 bytes for decode, save and reopen and 403,200,044 bytes for mixdown. Aggregate Chromium process RSS peaked at 1.73 GiB direct and 1.40 GiB through Quickstart. Close and reopen measurements and the interrupted-transfer results are recorded in TASK-16158.5.
+
+Archive cleanup uses the existing per-user catalog, quota reservations and recoverable file publication model. Media tickets use the existing database retry policy for transient contention observed during concurrent browser runs. [ADR-020](../../ADR/020-db-management-per-user-paths-and-content-backend.md) · [ADR-051](../../ADR/051-retry-backoff-schedules.md) · [ADR-070](../../ADR/070-native-chat-retained-byte-quota-authority.md) · [ADR-118](../../ADR/118-file-artifact-job-handoffs.md) · [ADR-157](../../ADR/157-audio-studio-section-editing-and-ready-mixes.md) · [Operator runbook](../../Audio_Studio.md#archived-audio-cleanup)
 
 Before setting `TLDW_AUDIO_STUDIO_SECTION_EDITOR_ENABLED=1`, apply the database migration, deploy the Ready handler to all Audio Studio workers and verify they share the API's artifact volume. Check the retained-byte quota and available space on that volume. Usage quotas can be disabled or unset, and the 256 MiB staging budget does not limit retained audio. For the pilot, configure the existing per-user quota or use a bounded pilot volume. Set the environment flag on the API server after the release checks. A later default entry-point change needs the recorded pilot results. [Usage quota resolution](../../../tldw_Server_API/app/core/Usage/quota_resolver.py#L99)
