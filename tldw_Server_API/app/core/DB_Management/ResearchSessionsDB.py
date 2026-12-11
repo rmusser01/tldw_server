@@ -2076,13 +2076,27 @@ class ResearchSessionsDB:
             ).fetchone()
         return self._artifact_from_row(row)
 
+    def get_latest_artifact(self, session_id: str, artifact_name: str) -> ResearchArtifactRow | None:
+        """Read one named manifest row, breaking legacy ties by creation time and insertion order."""
+        with self._transaction() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM research_artifacts
+                WHERE session_id = ? AND artifact_name = ?
+                ORDER BY artifact_version DESC, created_at DESC, rowid ASC
+                LIMIT 1
+                """,
+                (session_id, artifact_name),
+            ).fetchone()
+        return self._artifact_from_row(row)
+
     def list_artifacts(self, session_id: str) -> list[ResearchArtifactRow]:
         with self._transaction() as conn:
             rows = conn.execute(
                 """
                 SELECT * FROM research_artifacts
                 WHERE session_id = ?
-                ORDER BY artifact_name ASC, artifact_version DESC, created_at DESC
+                ORDER BY artifact_name ASC, artifact_version DESC, created_at DESC, rowid ASC
                 """,
                 (session_id,),
             ).fetchall()

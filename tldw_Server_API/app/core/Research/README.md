@@ -7,7 +7,7 @@ Research implements deep research run orchestration and provider-backed collecti
 - `service.py` is the deep research session service used by `/research/runs`.
 - `jobs.py` enqueues and handles phase jobs for planning, collecting, synthesizing, and packaging.
 - `jobs_worker.py` runs the deep research Jobs worker.
-- `artifact_store.py` writes versioned artifacts and registers them in `ResearchSessionsDB`.
+- `artifact_store.py` writes versioned artifacts and registers them in `ResearchSessionsDB`. Each new version keeps its own file and checksum. Older runs may have several manifest rows pointing to the same unversioned file. Only the last bytes written to that file survive. Reading the latest version preserves those bytes, and subsequent publications use separate files.
 - `broker.py` selects local, academic, and web collection lanes and normalizes source and evidence records.
 - `synthesizer.py` builds deterministic or provider-backed synthesis outputs.
 - Related API surface: `tldw_Server_API/app/api/v1/endpoints/research_runs.py` and `tldw_Server_API/app/api/v1/endpoints/research.py`.
