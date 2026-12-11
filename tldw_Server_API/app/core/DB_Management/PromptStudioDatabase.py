@@ -988,7 +988,9 @@ class _BackendPromptStudioDatabase(PromptStudioSessionOps, BackendPromptStudioDa
     # indentation/scope issues during import.
 
     # --- Data helpers ---
-    def _row_to_dict(self, cursor, row: Optional[Any] = None) -> Optional[dict[str, Any]]:
+    def _row_to_dict(
+        self, cursor, row: Optional[Any] = None, *, raw_json_fields: frozenset[str] = frozenset(),
+    ) -> Optional[dict[str, Any]]:
         row_obj = cursor if row is None else row
 
         if row_obj is None:
@@ -1012,6 +1014,8 @@ class _BackendPromptStudioDatabase(PromptStudioSessionOps, BackendPromptStudioDa
             result.pop(fts_column, None)
 
         for field in self._JSON_FIELDS:
+            if field in raw_json_fields:
+                continue
             # These evaluation inputs are native PostgreSQL JSONB. A scalar
             # string that looks like an array is still a string, not case IDs.
             if field in ("test_case_ids", "model_configs") and "aggregate_metrics" in result:
@@ -1303,7 +1307,9 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
     ####################################################################################################################
     # Helper Methods
 
-    def _row_to_dict(self, cursor: sqlite3.Cursor, row: tuple) -> dict[str, Any]:
+    def _row_to_dict(
+        self, cursor: sqlite3.Cursor, row: tuple, *, raw_json_fields: frozenset[str] = frozenset(),
+    ) -> dict[str, Any]:
         """Convert a database row to dictionary."""
         if not row:
             return None
@@ -1314,6 +1320,8 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
         # One field list for both implementations; this copy had drifted (no
         # prompt_variant/metrics, so iteration rows came back as raw JSON strings).
         for field in _BackendPromptStudioDatabase._JSON_FIELDS:
+            if field in raw_json_fields:
+                continue
             if field in result and result[field]:
                 try:
                     result[field] = json.loads(result[field])

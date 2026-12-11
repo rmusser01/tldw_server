@@ -17,6 +17,7 @@ ACTIVE_STATUSES = ("pending", "running")
 # worker cannot overwrite a run that already finished.
 GUARDED_STATUS_TARGETS = frozenset({"running", "completed", "failed", "cancelled"})
 
+_ITERATION_OBJECT_FIELDS = frozenset({"prompt_variant", "metrics"})
 _JSON_FIELDS = frozenset({"optimization_config", "initial_metrics", "final_metrics", "test_case_ids"})
 # Column names are interpolated into UPDATE, so only these may be set.
 _UPDATABLE_FIELDS = _JSON_FIELDS | {
@@ -301,6 +302,27 @@ class OptimizationsRepository:
             _return_transition_applied=_return_transition_applied,
         )
 
+    def _iteration_row(self, cursor: Any, row: Any) -> dict[str, Any]:
+        """Historical fields outside the JSON object-or-null API contract read as null."""
+        db = self.session
+        record = db._row_to_dict(cursor, row, raw_json_fields=_ITERATION_OBJECT_FIELDS)
+        for field in _ITERATION_OBJECT_FIELDS:
+            value = record[field]
+            try:
+                # SQLite stores JSON text. PostgreSQL has already decoded its JSONB value,
+                # including any scalar string that happens to look like a JSON object.
+                if db.backend_type == BackendType.SQLITE and isinstance(value, (str, bytes, bytearray)):
+                    value = json.loads(value)
+                if isinstance(value, dict):
+                    # SQLite accepts non-finite numbers and unpaired surrogates which cannot be served as JSON.
+                    json.dumps(value, allow_nan=False, ensure_ascii=False).encode("utf-8")
+                else:
+                    value = None
+            except (ValueError, RecursionError):
+                value = None
+            record[field] = value
+        return record
+
     def record_iteration(
         self,
         optimization_id: int,
@@ -329,7 +351,7 @@ class OptimizationsRepository:
             with db._write_lock, db.transaction() as conn:
                 cursor = db._cursor_exec(conn, insert_sql, payload)
                 row = cursor.fetchone()
-                return db._row_to_dict(cursor, row) if row else {}
+                return self._iteration_row(cursor, row) if row else {}
 
         try:
             record = run_with_contention_retry(_insert)
@@ -356,7 +378,7 @@ class OptimizationsRepository:
                 " ORDER BY iteration_number ASC, id ASC LIMIT ? OFFSET ?",
                 (optimization_id, per_page, (page - 1) * per_page),
             )
-            rows = [db._row_to_dict(cursor, row) for row in cursor.fetchall() if row]
+            rows = [self._iteration_row(cursor, row) for row in cursor.fetchall() if row]
             return (int(count_row[0]) if count_row and count_row[0] is not None else 0), rows
 
         try:
