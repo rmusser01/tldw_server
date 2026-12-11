@@ -59,6 +59,7 @@ describe("PlaygroundForm Watchlists chat handoff (Batch 1B)", { timeout: 60_000 
         screen.getByTestId("playground-watchlist-handoff-banner")
       ).toHaveTextContent("Critical CVE Advisory")
     }, HARNESS_WAIT)
+    expect(screen.getByTestId("playground-watchlist-handoff-banner")).toHaveClass("text-caption")
 
     // Setting was cleared immediately after consumption
     await waitFor(async () => {
@@ -92,8 +93,9 @@ describe("PlaygroundForm Watchlists chat handoff (Batch 1B)", { timeout: 60_000 
     const occurrences = (composer.value.match(/Critical CVE Advisory/g) || []).length
     expect(occurrences).toBeLessThanOrEqual(1)
 
-    // Clicking Return to Watchlists navigates to the stored returnPath
-    await view.user.click(screen.getByTestId("playground-watchlist-handoff-return"))
+    const returnButton = screen.getByRole("button", { name: "Return to Watchlists" })
+    returnButton.focus()
+    await view.user.keyboard("{Enter}")
     await waitFor(() => {
       expect(screen.getByTestId("watchlist-handoff-address").textContent).toBe(
         "/watchlists?watchlist=7&tab=updates"
@@ -137,10 +139,15 @@ describe("PlaygroundForm Watchlists chat handoff (Batch 1B)", { timeout: 60_000 
     expect(useStoreMessageOption.getState().chatMode).toBe("rag")
     expect(useStoreMessageOption.getState().ragMediaIds).toEqual([999])
 
-    // Dismissing the provenance chip hides it
-    await view.user.click(screen.getByTestId("playground-watchlist-handoff-dismiss"))
+    const composer = screen.getByRole("textbox") as HTMLTextAreaElement
+    const draft = composer.value
+    const dismiss = screen.getByRole("button", { name: "Dismiss Watchlists context" })
+    dismiss.focus()
+    await view.user.keyboard("{Enter}")
     expect(
       screen.queryByTestId("playground-watchlist-handoff-banner")
     ).not.toBeInTheDocument()
+    expect(composer).toHaveValue(draft)
+    expect(useStoreMessageOption.getState().ragMediaIds).toEqual([999])
   })
 })
