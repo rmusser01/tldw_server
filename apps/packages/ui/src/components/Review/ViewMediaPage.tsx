@@ -1615,7 +1615,7 @@ const MediaPageContent: React.FC = () => {
         }}
       >
         <div
-          className="flex h-full min-h-0 flex-1 flex-col bg-surface overflow-hidden"
+          className="flex h-full min-h-0 flex-1 flex-col bg-surface overflow-y-auto"
           hidden={!isMobile && viewPrefs.sidebarCollapsedValue}
           aria-hidden={!isMobile && viewPrefs.sidebarCollapsedValue}>
           {selection.bulkSelectionMode ? (
@@ -1907,6 +1907,8 @@ const MediaPageContent: React.FC = () => {
                   favoritesCount={selection.favoritesSet.size}
                   activeFilterCount={activeFilterCount}
                   onClearAll={resetAllFilters}
+                  collapsed={viewPrefs.filtersCollapsedValue}
+                  onToggleCollapsed={() => void viewPrefs.setFiltersCollapsed(!viewPrefs.filtersCollapsedValue)}
                 />
                   <div className="space-y-2 rounded-md border border-border/80 bg-surface2/60 px-2.5 py-2">
                     <div className="flex items-center gap-2">
@@ -1981,13 +1983,10 @@ const MediaPageContent: React.FC = () => {
 
           {/* Results + pagination flow (single scroller in left rail) */}
           <div
-            className="flex min-h-0 flex-1 flex-col bg-surface overflow-hidden"
-            data-sidebar-target-min-height={sidebarDimensions.sidebarResultsPanelMinHeightPx}
+            className="flex flex-1 flex-col bg-surface overflow-hidden"
+            style={{ minHeight: sidebarDimensions.sidebarResultsPanelMinHeightPx }}
           >
-            <div
-              className="min-h-0 flex-1 overflow-y-auto"
-              data-sidebar-target-list-height={sidebarDimensions.sidebarResultsListMinHeightPx}
-            >
+            <div className="min-h-0 flex-1 overflow-y-auto">
               <ResultsList
                 results={displayResults}
                 selectedId={nav.selected?.id || null}
