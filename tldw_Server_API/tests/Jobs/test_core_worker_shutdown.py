@@ -151,6 +151,7 @@ def _exercise_standalone_worker(phase: str, signum: signal.Signals) -> None:
             self.expiry = time.monotonic() + seconds
             claim = {
                 "id": 1,
+                "uuid": "uuid-1",
                 "owner_user_id": "1",
                 "lease_id": "lease-1",
                 "job_type": "export" if phase == "lost-export" else "import",
@@ -184,7 +185,7 @@ def _exercise_standalone_worker(phase: str, signum: signal.Signals) -> None:
                 renewal_after_signal.set()
             return self.expiry
 
-        def complete_job(self, job_id, *, worker_id, lease_id, completion_token, enforce=False):
+        def complete_job(self, job_id, *, result=None, worker_id, lease_id, completion_token, expected_uuid=None, enforce=False):
             assert (job_id, worker_id, lease_id, completion_token) == (1, "cb-core-worker", "lease-1", "lease-1")
             if phase == "terminalizing":
                 send_shutdown(self.loop)
@@ -237,12 +238,42 @@ def _exercise_standalone_worker(phase: str, signum: signal.Signals) -> None:
         finally:
             calls.append("cleanup")
 
+    class _FakeCancelledChatbook(RuntimeError):
+        pass
+
+    class _FakeLostChatbookLease(RuntimeError):
+        pass
+
+    async def _fake_handle_export(svc, _payload, _job_id):
+        _ok, _msg, path = await svc._create_chatbook_sync_wrapper()
+        return {"path": path}
+
+    async def _fake_handle_import(svc, _payload, _job_id):
+        await to_thread(svc._import_chatbook_sync)
+        return {}
+
+    async def _fake_execute(_jm, svc, job, action, handler):
+        outcome = await handler(svc, job.get("payload") or {}, None)
+        if phase == "lost-export":
+            Path(outcome["path"]).unlink(missing_ok=True)
+            raise _FakeLostChatbookLease("lease lost")
+        return outcome
+
     # Substitute service imports before startup so the child cannot initialize databases.
     core = "tldw_Server_API.app.core"
     fake_modules = {
         f"{core}.Jobs.manager": SimpleNamespace(JobManager=FakeJobs),
         f"{core}.Chatbooks.chatbook_service": SimpleNamespace(
             ChatbookService=FakeChatbooks, record_failed_import_result=None,
+        ),
+        f"{core}.Chatbooks.leased_execution": SimpleNamespace(
+            CancelledChatbook=_FakeCancelledChatbook,
+            LostChatbookLease=_FakeLostChatbookLease,
+            execute=_fake_execute,
+        ),
+        f"{core}.Chatbooks.services.jobs_worker": SimpleNamespace(
+            _handle_export=_fake_handle_export,
+            _handle_import=_fake_handle_import,
         ),
         f"{core}.DB_Management.ChaChaNotes_DB": SimpleNamespace(CharactersRAGDB=lambda **_kwargs: None),
         f"{core}.DB_Management.db_path_utils": SimpleNamespace(

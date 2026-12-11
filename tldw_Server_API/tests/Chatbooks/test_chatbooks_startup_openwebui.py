@@ -84,6 +84,13 @@ async def run_startup(
                 "cancel_requested_at": "now" if cancel_after is not None and reads >= cancel_after else None,
             }
 
+        def lock_live_lease(self, job_id, _lease, *, cancel_requested=False, cancelled_uuid=None):
+            row = self.get_job(job_id)
+            return nullcontext(row["status"] == "processing" and bool(row["cancel_requested_at"]) == cancel_requested)
+
+        def renew_live_lease(self, *_args, **_kwargs):
+            return True
+
         def complete_job(self, job_id, **kwargs):
             outcomes.append(("completed", job_id, kwargs))
             stop.set()
