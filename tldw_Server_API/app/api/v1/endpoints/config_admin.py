@@ -8,6 +8,7 @@ import os
 import re
 from collections.abc import AsyncIterator, Iterable
 from typing import Any
+from urllib.parse import unquote_plus
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from loguru import logger
@@ -44,10 +45,49 @@ _SENSITIVE_KEY_PATTERN = re.compile(
 )
 _ALLOWED_SOURCES = {"env", "config", "yaml", "default"}
 _REDACTED_VALUE = "<redacted>"
+_TOKEN_BUDGET = re.compile(r"(?<![a-z0-9])max_tokens$", re.IGNORECASE)
+_URI_USERINFO = re.compile(r"(?:^|:)//[^/?#]*@")
+_CONNECTION_OPTION = re.compile(r"(?:^|[?&#;\s])([\w.-]+)\s*=")
+_PRIVATE_OPTIONS = {
+    "auth",
+    "authorization",
+    "credential",
+    "key",
+    "passwd",
+    "pwd",
+    "sig",
+    "signature",
+    "user",
+    "username",
+}
 
 
 def _is_sensitive(path: str) -> bool:
-    return bool(_SENSITIVE_KEY_PATTERN.search(path))
+    """Retain secret-bearing parent keys while allowing numeric token budget settings."""
+    return bool(_SENSITIVE_KEY_PATTERN.search(_TOKEN_BUDGET.sub("", path)))
+
+
+def _contains_credentials(value: Any) -> bool:
+    """Recognize URI userinfo and connection options without parsing or logging the host."""
+    if not isinstance(value, str):
+        return False
+    # Check encoded option names too. Malformed host syntax must not prevent masking.
+    decoded = unquote_plus(value)
+    if _URI_USERINFO.search(value) or _URI_USERINFO.search(decoded):
+        return True
+    for match in _CONNECTION_OPTION.finditer(decoded):
+        name = match.group(1).lower()
+        if _is_sensitive(name) or name in _PRIVATE_OPTIONS or name.endswith(("-signature", "-credential")):
+            return True
+    return False
+
+
+def _display_value(path: str, value: Any, source: str) -> ConfigValue:
+    """Apply the same redaction to effective settings and section edit responses."""
+    redacted = _is_sensitive(path) or _contains_credentials(value)
+    return ConfigValue(
+        value=_REDACTED_VALUE if redacted else value, source=_normalize_source(source), redacted=redacted
+    )
 
 
 def _normalize_source(raw: str | None) -> str:
@@ -72,16 +112,14 @@ def _flatten_values(
     if isinstance(data, list):
         for idx, value in enumerate(data):
             path = f"{prefix}[{idx}]"
-            _flatten_values(value, sources, path, out)
+            branch = sources[idx] if isinstance(sources, list) and idx < len(sources) else sources
+            _flatten_values(value, branch, path, out)
         return
 
     if not prefix:
         return
 
-    source = _normalize_source(sources if isinstance(sources, str) else None)
-    redacted = _is_sensitive(prefix)
-    value = _REDACTED_VALUE if redacted else data
-    out[prefix] = ConfigValue(value=value, source=source, redacted=redacted)
+    out[prefix] = _display_value(prefix, data, sources if isinstance(sources, str) else "default")
 
 
 def _filter_defaults(
@@ -113,12 +151,7 @@ def _build_config_txt_values() -> dict[str, ConfigValue]:
             items = []
         for key, raw_value in items:
             path = f"{section}.{key}"
-            redacted = _is_sensitive(path)
-            values[path] = ConfigValue(
-                value=_REDACTED_VALUE if redacted else raw_value,
-                source="config",
-                redacted=redacted,
-            )
+            values[path] = _display_value(path, raw_value, "config")
     return values
 
 
@@ -327,7 +360,7 @@ async def update_config_section(section: str, payload: ConfigSectionUpdateReques
     Creates an auto-snapshot before applying changes.
     """
     updated = await store.update_config_section(section, payload.values)
-    visible = {key: _REDACTED_VALUE if _is_sensitive(f"{section}.{key}") else value for key, value in updated.items()}
+    visible = {key: _display_value(f"{section}.{key}", value, "config").value for key, value in updated.items()}
     return {"status": "ok", "section": section, "values": visible}
 
 
