@@ -118,7 +118,10 @@ def test_published_companion_v69_lineage_preserves_preferences_and_reopens(
         for statement in split_sql_statements(CharactersRAGDB._MIGRATION_SQL_V72_TO_V73_PERSONA_COMPANION):
             if not statement.lstrip().startswith("UPDATE db_schema_version"):
                 conn.execute(statement)
-        conn.execute("UPDATE db_schema_version SET version = 69")
+        conn.execute(
+            "UPDATE db_schema_version SET version = 69 WHERE schema_name = ?",
+            (CharactersRAGDB._SCHEMA_NAME,),
+        )
         conn.execute(
             "INSERT INTO persona_buddy_preferences VALUES (?, ?, ?, ?, ?)",
             ("legacy-owner", "roaming", 4, "2026-08-23T00:00:00Z", "2026-08-23T00:00:00Z"),
