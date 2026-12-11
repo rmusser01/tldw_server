@@ -3024,10 +3024,13 @@ async def delete_source(
         existing_source = _source_response_from_row(db, db.get_source(source_id))
     except KeyError:
         existing_source = None
-    ok, restore_expires_at = db.delete_source_reversible(
-        source_id,
-        undo_window_seconds=WATCHLISTS_DELETE_RESTORE_WINDOW_SECONDS,
-    )
+    try:
+        ok, restore_expires_at = db.delete_source_reversible(
+            source_id,
+            undo_window_seconds=WATCHLISTS_DELETE_RESTORE_WINDOW_SECONDS,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not ok or not restore_expires_at:
         raise HTTPException(status_code=404, detail="source_not_found")
     if existing_source is not None:
@@ -4355,23 +4358,25 @@ async def delete_job(
     current_user: User = Depends(get_request_user),
     db=Depends(get_watchlists_db_for_user),
 ):
-    # Try to delete linked schedule if present
+    schedule_id = None
+    with contextlib.suppress(_WATCHLISTS_NONCRITICAL_EXCEPTIONS):
+        schedule_id = db.get_job(job_id).wf_schedule_id
     try:
-        r = db.get_job(job_id)
-        if getattr(r, "wf_schedule_id", None):
-            from tldw_Server_API.app.services.workflows_scheduler import get_workflows_scheduler
-
-            get_workflows_scheduler().delete(r.wf_schedule_id)  # type: ignore[arg-type]
-            with contextlib.suppress(_WATCHLISTS_NONCRITICAL_EXCEPTIONS):
-                db.set_job_schedule_id(job_id, None)
-    except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-        pass
-    ok, restore_expires_at = db.delete_job_reversible(
-        job_id,
-        undo_window_seconds=WATCHLISTS_DELETE_RESTORE_WINDOW_SECONDS,
-    )
+        ok, restore_expires_at = db.delete_job_reversible(
+            job_id,
+            undo_window_seconds=WATCHLISTS_DELETE_RESTORE_WINDOW_SECONDS,
+            detach_schedule=bool(schedule_id),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not ok or not restore_expires_at:
         raise HTTPException(status_code=404, detail="job_not_found")
+    if schedule_id:
+        with contextlib.suppress(_WATCHLISTS_NONCRITICAL_EXCEPTIONS):
+            from tldw_Server_API.app.services.workflows_scheduler import get_workflows_scheduler
+
+            get_workflows_scheduler().delete(schedule_id)
+
     return JobDeleteResponse(
         success=True,
         job_id=int(job_id),
@@ -4393,6 +4398,8 @@ async def restore_job(
         if code == "job_restore_expired":
             raise HTTPException(status_code=410, detail=code) from None
         raise HTTPException(status_code=404, detail=code) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc) or "job_restore_conflict") from exc
 
     # Recompute next_run_at and re-register scheduler linkage for restored jobs.
     try:
