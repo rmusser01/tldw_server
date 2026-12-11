@@ -36,6 +36,10 @@ Core implementation:
 
 - Device IDs are scoped to the authenticated user and cannot be taken over by a
   different user.
+- Approving a pending request activates its device once. A retry returns the
+  original decision even if the device has since been paused or revoked.
+  Revocation rejects outstanding requests for that device. To authorize it
+  again, create a fresh request with a new idempotency key and approve it.
 - Dataset IDs are scoped to the owning user for personal datasets.
 - Pushes are idempotent by `(dataset_id, client_envelope_id)`. Reusing the same
   ID with different content is rejected.

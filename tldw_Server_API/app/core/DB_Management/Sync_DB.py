@@ -302,8 +302,6 @@ CREATE TABLE IF NOT EXISTS sync_devices (
     revoked_reason TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_sync_devices_user ON sync_devices(user_id);
-CREATE INDEX IF NOT EXISTS idx_sync_devices_user_status
-    ON sync_devices(user_id, status, last_seen_at);
 
 CREATE TABLE IF NOT EXISTS sync_device_authorizations (
     authorization_id TEXT PRIMARY KEY,
@@ -944,8 +942,6 @@ CREATE TABLE IF NOT EXISTS sync_devices (
     revoked_reason TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_sync_devices_user ON sync_devices(user_id);
-CREATE INDEX IF NOT EXISTS idx_sync_devices_user_status
-    ON sync_devices(user_id, status, last_seen_at);
 
 CREATE TABLE IF NOT EXISTS sync_device_authorizations (
     authorization_id TEXT PRIMARY KEY,
@@ -4885,8 +4881,9 @@ class SyncDatabase:
     ) -> SyncDeviceAuthorization:
         """Create or idempotently return a device authorization request."""
 
-        now = utcnow_iso()
         with self.backend.transaction() as conn:
+            self._lock_retention_devices(authorization.user_id, admission=True, connection=conn)
+            now = utcnow_iso()
             dataset_row = self._require_dataset(
                 authorization.dataset_id,
                 connection=conn,
@@ -4986,11 +4983,26 @@ class SyncDatabase:
         approving_device_id: str | None = None,
         idempotency_key: str | None = None,
     ) -> SyncDeviceAuthorization:
-        """Approve a pending device authorization and activate the device."""
+        """Activate once on pending approval. Retries return the original decision."""
 
-        now = utcnow_iso()
         with self.backend.transaction() as conn:
             self._lock_retention_devices(user_id, admission=True, connection=conn)
+            now = utcnow_iso()
+            transition = self.execute(
+                """
+                UPDATE sync_device_authorizations
+                   SET status = 'approved',
+                       approved_at = ?,
+                       approving_device_id = ?,
+                       approval_idempotency_key = ?
+                 WHERE authorization_id = ?
+                   AND dataset_id = ?
+                   AND user_id = ?
+                   AND status = 'pending'
+                """,
+                (now, approving_device_id, idempotency_key, authorization_id, dataset_id, user_id),
+                connection=conn,
+            )
             row = _first(
                 self.execute(
                     """
@@ -5007,47 +5019,25 @@ class SyncDatabase:
                 raise SyncStoreError(f"Sync device authorization not found: {authorization_id}")
             if row["status"] == "rejected":
                 raise SyncStoreError("Sync device authorization has been rejected")
-            if row["status"] == "pending":
-                self.execute(
+            if row["status"] != "approved":
+                raise SyncStoreError("Sync device authorization was not approved")
+            if transition.rowcount == 1:
+                activated = self.execute(
                     """
-                    UPDATE sync_device_authorizations
-                       SET status = 'approved',
-                           approved_at = ?,
-                           approving_device_id = ?,
-                           approval_idempotency_key = ?
-                     WHERE authorization_id = ?
-                       AND status = 'pending'
+                    UPDATE sync_devices
+                       SET status = 'active',
+                           authorized_at = COALESCE(authorized_at, ?),
+                           revoked_at = NULL,
+                           revoked_reason = NULL,
+                           last_seen_at = ?
+                     WHERE user_id = ? AND device_id = ?
                     """,
-                    (now, approving_device_id, idempotency_key, authorization_id),
+                    (now, now, user_id, row["device_id"]),
                     connection=conn,
                 )
-            device_row = self._get_device_row(user_id, row["device_id"], connection=conn)
-            if device_row is None:
-                raise SyncStoreError(f"Sync device is not registered: {row['device_id']}")
-            self.execute(
-                """
-                UPDATE sync_devices
-                   SET status = 'active',
-                       authorized_at = COALESCE(authorized_at, ?),
-                       revoked_at = NULL,
-                       revoked_reason = NULL,
-                       last_seen_at = ?
-                 WHERE user_id = ? AND device_id = ?
-                """,
-                (now, now, user_id, row["device_id"]),
-                connection=conn,
-            )
-            approved = _first(
-                self.execute(
-                    """
-                    SELECT * FROM sync_device_authorizations
-                     WHERE authorization_id = ?
-                    """,
-                    (authorization_id,),
-                    connection=conn,
-                )
-            )
-        return _device_authorization_from_row(approved)
+                if activated.rowcount != 1:
+                    raise SyncStoreError(f"Sync device is not registered: {row['device_id']}")
+        return _device_authorization_from_row(row)
 
     def revoke_device(
         self,
@@ -5057,10 +5047,11 @@ class SyncDatabase:
         reason: str | None = None,
         revoke_key_records: bool = False,
     ) -> SyncDevice:
-        """Revoke a Sync v2 device and optionally revoke its key records."""
+        """Revoke a device, its pending authorizations, and optionally its keys."""
 
-        now = utcnow_iso()
         with self.backend.transaction() as conn:
+            self._lock_retention_devices(user_id, admission=True, connection=conn)
+            now = utcnow_iso()
             existing = self._get_device_row(user_id, device_id, connection=conn)
             if existing is None:
                 raise SyncStoreError(f"Sync device is not registered: {device_id}")
@@ -5074,6 +5065,17 @@ class SyncDatabase:
                  WHERE user_id = ? AND device_id = ?
                 """,
                 (now, reason, now, user_id, device_id),
+                connection=conn,
+            )
+            # A subsequent reauthorization needs a fresh request. Keep completed
+            # decisions intact so their retries still return the original result.
+            self.execute(
+                """
+                UPDATE sync_device_authorizations
+                   SET status = 'rejected'
+                 WHERE user_id = ? AND device_id = ? AND status = 'pending'
+                """,
+                (user_id, device_id),
                 connection=conn,
             )
             if revoke_key_records:
@@ -13513,6 +13515,8 @@ class SyncDatabase:
         )
 
     def _ensure_device_lifecycle_columns(self, *, connection: Any) -> None:
+        """Build the status index only after upgrading pre-lifecycle device tables."""
+
         existing = {
             column.get("name")
             for column in self.backend.get_table_info("sync_devices", connection=connection)
