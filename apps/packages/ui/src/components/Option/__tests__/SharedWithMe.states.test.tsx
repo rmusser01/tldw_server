@@ -2,6 +2,7 @@ import React from "react"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
+import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 import type { useSharedWithMe as useSharedWithMeHook } from "@/hooks/useSharing"
 import type {
   SharedWithMeItem,
@@ -163,20 +164,28 @@ describe("SharedWithMe states", () => {
     ).toHaveAttribute("data-ds-component", "EmptyState")
   })
 
-  it("announces loading with the shared loading state", () => {
+  it("publishes the initial loading message to the already-mounted live region", () => {
     sharingMocks.useSharedWithMe.mockReturnValue({
       data: undefined,
       isLoading: true,
       error: null
     })
 
-    render(<SharedWithMe />)
+    const { container, rerender } = render(<LiveAnnouncer>{null}</LiveAnnouncer>)
+    const liveRegion = screen.getByTestId("live-announcer-polite")
+    expect(liveRegion).toBeEmptyDOMElement()
 
-    const loading = screen.getByRole("status")
+    rerender(
+      <LiveAnnouncer>
+        <SharedWithMe />
+      </LiveAnnouncer>
+    )
+
+    expect(screen.getByTestId("live-announcer-polite")).toBe(liveRegion)
+    expect(liveRegion).toHaveTextContent("Loading...")
     expect(
-      loading.querySelector('[data-ds-component="LoadingState"]')
-    ).toBeInTheDocument()
-    expect(loading).toHaveTextContent("Loading...")
+      container.querySelector('[data-ds-component="LoadingState"]')
+    ).toHaveTextContent("Loading...")
     expect(screen.queryByText("Policy Deck")).not.toBeInTheDocument()
   })
 

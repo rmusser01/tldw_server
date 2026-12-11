@@ -22,6 +22,7 @@ Finish the Shared With Me scope of https://github.com/rmusser01/tldw_server/issu
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Review follow-up: publish the initial translated loading message through the already-mounted AppShell live announcer, rather than mounting the region and message together. The new test fails against the first migration and passes with the fix. All 64 focused tests pass; the full guard report is unchanged. Playwright verified the app-shell announcement and visible loading and empty feedback at 1440x900 and 390x844.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

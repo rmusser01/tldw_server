@@ -4,6 +4,7 @@ import { Button, Card, Space, Tag, Typography, message } from "antd"
 import { useTranslation } from "react-i18next"
 import { useNavigate } from "react-router-dom"
 
+import { useAnnounce } from "@/components/a11y/LiveAnnouncer"
 import { EmptyState } from "@/components/ui/feedback/EmptyState"
 import { LoadingState } from "@/components/ui/feedback/LoadingState"
 import { Alert } from "@/components/ui/primitives/Alert"
@@ -22,11 +23,17 @@ const isValidAccessLevel = (accessLevel: string): accessLevel is AccessLevel =>
 
 export const SharedWithMe: React.FC = () => {
   const { t } = useTranslation("common")
+  const announce = useAnnounce()
   const { data, isLoading, error } = useSharedWithMe()
   const cloneWorkspace = useCloneWorkspace()
   const navigate = useNavigate()
   const shares = data?.items ?? []
   const [messageApi, messageContext] = message.useMessage()
+  const loadingLabel = t("loading.title", "Loading...")
+
+  React.useEffect(() => {
+    if (isLoading) announce(loadingLabel)
+  }, [announce, isLoading, loadingLabel])
 
   const _cloneWorkspace = (shareId: number, workspaceName: string) => {
     cloneWorkspace.mutate(
@@ -47,12 +54,8 @@ export const SharedWithMe: React.FC = () => {
 
   if (isLoading) {
     return (
-      <div role="status" className="flex min-h-[240px] items-center justify-center">
-        <LoadingState
-          mode="spinner"
-          size="lg"
-          label={t("loading.title", "Loading...")}
-        />
+      <div className="flex min-h-[240px] items-center justify-center">
+        <LoadingState mode="spinner" size="lg" label={loadingLabel} />
       </div>
     )
   }
