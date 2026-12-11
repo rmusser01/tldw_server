@@ -63,6 +63,9 @@ interface FilterPanelProps {
   favoritesCount?: number
   activeFilterCount?: number
   onClearAll?: () => void
+  /** When set with onToggleCollapsed, the "Filters" header becomes a disclosure. */
+  collapsed?: boolean
+  onToggleCollapsed?: () => void
 }
 
 // Normalize media type to Title Case for consistent display
@@ -169,7 +172,9 @@ export function FilterPanel({
   onShowFavoritesOnlyChange,
   favoritesCount = 0,
   activeFilterCount = 0,
-  onClearAll
+  onClearAll,
+  collapsed = false,
+  onToggleCollapsed
 }: FilterPanelProps) {
   const { t } = useTranslation(['review'])
   const [keywordSearchText, setKeywordSearchText] = useState('')
@@ -406,12 +411,29 @@ export function FilterPanel({
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2 text-text">
-          <Filter className="w-4 h-4" />
-          <span>
-            {t('review:reviewPage.filters', { defaultValue: 'Filters' })}
-          </span>
-        </div>
+        {onToggleCollapsed ? (
+          <button
+            type="button"
+            onClick={onToggleCollapsed}
+            aria-expanded={!collapsed}
+            aria-controls="media-filter-panel-body"
+            className="flex min-h-[24px] items-center gap-2 rounded text-text hover:text-primary"
+          >
+            <Filter className="w-4 h-4" />
+            <span>
+              {t('review:reviewPage.filters', { defaultValue: 'Filters' })}
+              {derivedActiveFilterCount > 0 ? ` (${derivedActiveFilterCount})` : ''}
+            </span>
+            <ChevronDown className={`w-4 h-4 transition-transform ${collapsed ? '' : 'rotate-180'}`} />
+          </button>
+        ) : (
+          <div className="flex items-center gap-2 text-text">
+            <Filter className="w-4 h-4" />
+            <span>
+              {t('review:reviewPage.filters', { defaultValue: 'Filters' })}
+            </span>
+          </div>
+        )}
         <button
           type="button"
           onClick={handleClearAll}
@@ -433,6 +455,9 @@ export function FilterPanel({
             : t('review:mediaPage.clearAll', { defaultValue: 'Clear all' })}
         </button>
       </div>
+
+      {!collapsed && (
+      <div id="media-filter-panel-body" className="space-y-3">
 
       <div className="space-y-2">
         <div className="text-sm text-text">
@@ -982,6 +1007,8 @@ export function FilterPanel({
           })}`}
         </div>
       </div>
+      </div>
+      )}
     </div>
   )
 }
