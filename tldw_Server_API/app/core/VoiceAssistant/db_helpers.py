@@ -4,17 +4,35 @@
 #######################################################################################################################
 import json
 import uuid
-from datetime import datetime
-from typing import Any, Optional
+from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING, Any, Literal, Optional
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.Utils.iso_datetime import utc_iso_sort_key
+
 from .schemas import ActionType, VoiceCommand, VoiceSessionContext, VoiceSessionState
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
 VOICE_EVENT_RESOLUTION_DIRECT = "direct_command"
 VOICE_EVENT_RESOLUTION_FALLBACK = "planner_fallback"
 PERSONA_LIVE_VOICE_EVENT_COMMIT = "commit"
 PERSONA_LIVE_VOICE_EVENT_MANUAL_MODE_REQUIRED = "manual_mode_required"
+
+
+def _time_column(db: "CharactersRAGDB", column: Literal["created_at", "last_activity"]) -> str:
+    """Use native PostgreSQL instants or the ChaCha SQLite UTC sort key."""
+    if db.backend_type == BackendType.POSTGRESQL:
+        return column
+    return f"tldw_utc_timestamp({column})"
+
+
+def _days_ago(days: int) -> str:
+    """Return a cutoff compatible with native instants and SQLite UTC sort keys."""
+    return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="microseconds")
 
 
 def save_voice_command(
@@ -231,8 +249,8 @@ def save_voice_session(
                 json.dumps(session.conversation_history),
                 json.dumps(session.pending_intent.model_dump()) if session.pending_intent else None,
                 json.dumps(session.last_action_result) if session.last_action_result else None,
-                session.created_at.isoformat(),
-                session.last_activity.isoformat(),
+                utc_iso_sort_key(session.created_at),
+                utc_iso_sort_key(session.last_activity),
             ),
         )
 
@@ -293,10 +311,10 @@ def get_user_voice_sessions(
     params: list[Any] = [user_id]
 
     if active_after is not None:
-        query += " AND last_activity >= ?"
-        params.append(active_after.isoformat())
+        query += f" AND {_time_column(db, 'last_activity')} >= ?"
+        params.append(utc_iso_sort_key(active_after))
 
-    query += " ORDER BY last_activity DESC LIMIT ? OFFSET ?"
+    query += f" ORDER BY {_time_column(db, 'last_activity')} DESC, session_id LIMIT ? OFFSET ?"
     params.extend([limit, offset])
 
     result = db.execute_query(query, tuple(params))
@@ -328,8 +346,8 @@ def count_user_voice_sessions(
     params: list[Any] = [user_id]
 
     if active_after is not None:
-        query += " AND last_activity >= ?"
-        params.append(active_after.isoformat())
+        query += f" AND {_time_column(db, 'last_activity')} >= ?"
+        params.append(utc_iso_sort_key(active_after))
 
     result = db.execute_query(query, tuple(params))
     rows = result.fetchall() if hasattr(result, 'fetchall') else list(result)
@@ -383,11 +401,8 @@ def cleanup_old_sessions(
     """
     with db.transaction():
         result = db.execute_query(
-            """
-            DELETE FROM voice_sessions
-            WHERE last_activity < datetime('now', ?)
-            """,
-            (f"-{max_age_hours} hours",),
+            f"DELETE FROM voice_sessions WHERE {_time_column(db, 'last_activity')} < ?",  # nosec B608
+            ((datetime.now(timezone.utc) - timedelta(hours=max_age_hours)).isoformat(timespec="microseconds"),),
         )
 
     count = result.rowcount if hasattr(result, 'rowcount') else 0
@@ -472,6 +487,7 @@ def record_persona_live_voice_event(
 
 
 def _build_voice_event_filters(
+    db,
     *,
     user_id: Optional[int] = None,
     command_id: Optional[str] = None,
@@ -489,8 +505,8 @@ def _build_voice_event_filters(
         clauses.append("user_id = ?")
         params.append(user_id)
     if days is not None:
-        clauses.append("created_at >= datetime('now', ?)")
-        params.append(f"-{days} days")
+        clauses.append(f"{_time_column(db, 'created_at')} >= ?")
+        params.append(_days_ago(days))
     if persona_id is not None:
         clauses.append("persona_id = ?")
         params.append(persona_id)
@@ -525,12 +541,12 @@ def get_voice_command_usage_stats(
     params: list[Any] = [command_id, user_id]
     date_filter = ""
     if days is not None:
-        date_filter = " AND created_at >= datetime('now', ?)"
-        params.append(f"-{days} days")
+        date_filter = f" AND {_time_column(db, 'created_at')} >= ?"
+        params.append(_days_ago(days))
 
     command_usage_sql_template = """
         SELECT
-            command_id,
+            MAX(command_id) AS command_id,
             MAX(command_name) AS command_name,
             COUNT(*) AS total_invocations,
             SUM(CASE WHEN success = 1 THEN 1 ELSE 0 END) AS success_count,
@@ -587,6 +603,7 @@ def get_voice_top_commands(
         List of usage stats for top commands
     """
     where_clause, params = _build_voice_event_filters(
+        db,
         user_id=user_id,
         days=days,
         persona_id=persona_id,
@@ -651,21 +668,26 @@ def get_voice_usage_by_day(
     Returns:
         List of daily analytics dicts
     """
-    params: list[Any] = [f"-{days} days"]
+    params: list[Any] = [_days_ago(days)]
     user_filter = ""
     if user_id is not None:
         user_filter = " AND user_id = ?"
         params.append(user_id)
 
+    event_time = _time_column(db, "created_at")
+    if db.backend_type == BackendType.POSTGRESQL:
+        event_day = "to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')"
+    else:
+        event_day = "substr(tldw_utc_timestamp(created_at), 1, 10)"
     usage_by_day_sql_template = """
         SELECT
-            date(created_at) AS day,
+            {event_day} AS day,
             COUNT(*) AS total_commands,
             COUNT(DISTINCT user_id) AS unique_users,
             COALESCE(SUM(success) * 1.0 / NULLIF(COUNT(*), 0), 0.0) AS success_rate,
             AVG(response_time_ms) AS avg_response_time_ms
         FROM voice_command_events
-        WHERE created_at >= datetime('now', ?){user_filter}
+        WHERE {event_time} >= ?{user_filter}
         GROUP BY day
         ORDER BY day ASC
         """
@@ -712,6 +734,7 @@ def get_voice_analytics_summary_stats(
         Dict with total, success_rate, avg_response_time_ms
     """
     where_clause, params = _build_voice_event_filters(
+        db,
         user_id=user_id,
         days=days,
         persona_id=persona_id,
@@ -754,6 +777,7 @@ def get_voice_resolution_stats(
     resolution_type: str,
 ) -> dict[str, Any]:
     where_clause, params = _build_voice_event_filters(
+        db,
         user_id=user_id,
         days=days,
         persona_id=persona_id,
@@ -803,8 +827,8 @@ def get_persona_live_voice_summary(
     days: int = 7,
     persona_id: Optional[str] = None,
 ) -> dict[str, Any]:
-    clauses = ["created_at >= datetime('now', ?)"]
-    params: list[Any] = [f"-{days} days"]
+    clauses = [f"{_time_column(db, 'created_at')} >= ?"]
+    params: list[Any] = [_days_ago(days)]
     if user_id is not None:
         clauses.append("user_id = ?")
         params.append(user_id)
@@ -883,22 +907,8 @@ def get_active_voice_session_count(
     Returns:
         Active session count
     """
-    result = db.execute_query(
-        """
-        SELECT COUNT(*) AS count
-        FROM voice_sessions
-        WHERE user_id = ?
-          AND last_activity >= datetime('now', ?)
-        """,
-        (user_id, f"-{activity_window_seconds} seconds"),
-    )
-    rows = result.fetchall() if hasattr(result, 'fetchall') else list(result)
-    if not rows:
-        return 0
-    row = rows[0]
-    if not isinstance(row, dict):
-        row = dict(row)
-    return int(row.get("count") or 0)
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=activity_window_seconds)
+    return count_user_voice_sessions(db, user_id, active_after=cutoff)
 
 
 def get_voice_command_counts(
