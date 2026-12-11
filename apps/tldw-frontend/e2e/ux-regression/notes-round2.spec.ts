@@ -1,0 +1,54 @@
+/**
+ * Notes regressions from the round-2 review after ADR-142
+ * (Docs/Design/2026-12-11-notes-ux-review-round2.md). Each test names its finding.
+ */
+import { test, expect, skipIfServerUnavailable } from "../utils/fixtures"
+import { generateTestId } from "../utils/helpers"
+import { createSeedApi, readNote, warmBackendOnce } from "../utils/seed-api"
+
+const NOTE_EDITOR_PLACEHOLDER = "Write your note here... (Markdown supported)"
+
+test.use({ trace: "retain-on-failure" })
+test.describe("Notes round 2", () => {
+  test("R2-TSK-01: /notes?view=tasks opens the Tasks workspace and keeps the address", async ({
+    authedPage,
+    serverInfo,
+    request,
+  }) => {
+    skipIfServerUnavailable(serverInfo)
+    await warmBackendOnce(createSeedApi(request))
+
+    await authedPage.goto("/notes?view=tasks")
+
+    await expect(authedPage.getByRole("region", { name: "Note tasks workspace" })).toBeVisible()
+    await authedPage.waitForTimeout(1_000)
+    expect(new URL(authedPage.url()).searchParams.get("view")).toBe("tasks")
+  })
+
+  test("R2-WRI-01: a Rich edit cannot rewrite a note with a table (ADR-031)", async ({
+    authedPage,
+    serverInfo,
+    request,
+  }) => {
+    skipIfServerUnavailable(serverInfo)
+    const api = createSeedApi(request)
+    await warmBackendOnce(api)
+    const body = "| a | b |\n| --- | --- |\n| 1 | 2 |\n\n```\nkeep  \n```"
+    const created = await (
+      await api.post("/api/v1/notes/", { title: generateTestId("uxr-r2-table"), content: body })
+    ).json()
+
+    await authedPage.goto(`/notes?note=${encodeURIComponent(String(created.id))}`)
+    const editor = authedPage.getByPlaceholder(NOTE_EDITOR_PLACEHOLDER)
+    await expect(editor).toHaveValue(body)
+    await authedPage.getByTestId("notes-input-mode-wysiwyg").click()
+
+    await expect(authedPage.getByText(/This note stays in Markdown/)).toBeVisible()
+    await expect(authedPage.getByTestId("notes-wysiwyg-editor")).toHaveCount(0)
+    await editor.click()
+    await editor.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(el.value.length, el.value.length))
+    await authedPage.keyboard.type("Z")
+    await authedPage.getByRole("button", { name: "Save note" }).click()
+    await expect.poll(async () => (await readNote(api, String(created.id))).content).toBe(`${body}Z`)
+  })
+})

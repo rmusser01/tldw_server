@@ -295,6 +295,18 @@ describe("Notes addresses (XP-05)", { timeout: 60_000 }, () => {
     await waitFor(() => expect(address()).toBe("/chat"))
   })
 
+  it("opens the Tasks workspace a /notes?view=tasks link names (R2-TSK-01)", async () => {
+    renderNotesRoute(["/notes?view=tasks"])
+
+    expect(await screen.findByRole("region", { name: "Note tasks workspace" })).toBeInTheDocument()
+    await waitForNotesReady()
+    expect(address()).toContain("view=tasks")
+    expect(screen.getByRole("region", { name: "Note tasks workspace" })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("notes-tasks-back"))
+    await waitFor(() => expect(address()).not.toContain("view=tasks"))
+  })
+
   it("opens the note a /notes?note=<id> link names", async () => {
     renderNotesRoute(["/notes?note=12"])
 

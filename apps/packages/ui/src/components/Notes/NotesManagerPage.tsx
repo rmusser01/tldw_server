@@ -3003,6 +3003,9 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
 
   // Keep /notes?view=tasks synchronized with the Tasks scope (ADR-142).
   const prevInitialViewModeRef = React.useRef<string | null | undefined>(initialViewMode)
+  // Set while the route has asked for Tasks and the list has not switched yet, so the
+  // stale view is not reported back and stripped from the address (R2-TSK-01).
+  const routeTasksPendingRef = React.useRef(false)
   React.useEffect(() => {
     const prev = prevInitialViewModeRef.current
     prevInitialViewModeRef.current = initialViewMode
@@ -3010,6 +3013,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       if (list.listMode !== 'active') {
         void ed.switchListMode('active')
       }
+      routeTasksPendingRef.current = true
       list.setListViewMode('tasks')
     } else if (prev === 'tasks' && initialViewMode == null && list.listViewMode === 'tasks') {
       list.setListViewMode('list')
@@ -3017,6 +3021,10 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
   }, [initialViewMode]) // eslint-disable-line react-hooks/exhaustive-deps
 
   React.useEffect(() => {
+    if (routeTasksPendingRef.current) {
+      if (list.listViewMode !== 'tasks') return
+      routeTasksPendingRef.current = false
+    }
     onViewModeChange?.(list.listMode === 'active' ? list.listViewMode : 'list')
   }, [list.listMode, list.listViewMode, onViewModeChange])
 
