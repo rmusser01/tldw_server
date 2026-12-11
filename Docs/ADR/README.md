@@ -153,6 +153,7 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-123](123-media-embedding-publication.md) | Proposed | Publish complete per-media vector generations with ordered admissions and recoverable native Chroma replacements. |
 | [ADR-124](124-research-run-output-retirement.md) | Proposed | Fence Research artifact writers and retain owner-scoped deletion receipts through physical output cleanup. |
 | [ADR-125](125-watchlist-template-revisions.md) | Proposed | Commit Watchlist revisions by replacing one body-free index after staging immutable revision files. |
+| [ADR-297](297-watchlist-run-output-version-allocation.md) | Proposed | Reserve one output version per manual Watchlist publication group within its owner and run. |
 | [ADR-126](126-pdf-visual-detection-identity.md) | Proposed | Reconcile completed PDF detections by durable generated identity while preserving hand-authored visual records. |
 | [ADR-127](127-audit-migration-delivery-receipts.md) | Proposed | Keep a fingerprint per delivered audit event ID so migration can reconcile backdated and reused source rows after destination retention. |
 | [ADR-128](128-persona-live-session-transactions.md) | Proposed | Serialize Persona Live focus, creation claims and preference changes in the owner’s ChaCha transaction. |
@@ -182,5 +183,3 @@ The original backfill inventory is [the 2026-06-03 decision inventory](inventory
 Use the [historical task-reference reconciliation](inventory/2026-09-25-adr-task-reference-reconciliation.md) when an older ADR cites a renumbered Backlog task.
 
 The proposed decision on dataset snapshots for evaluation recipes is [ADR-133](133-evaluation-recipe-dataset-snapshots.md).
-
-The proposed decision on per-run Watchlist publication versions is [ADR-297](297-watchlist-run-output-version-allocation.md).
