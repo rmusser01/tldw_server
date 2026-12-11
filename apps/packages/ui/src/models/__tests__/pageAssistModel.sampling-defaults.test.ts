@@ -11,13 +11,14 @@ import { useStoreChatModelSettings } from "@/store/model"
 
 const mocks = vi.hoisted(() => ({
   userDefaults: {} as Record<string, unknown>,
+  modelSettings: {} as Record<string, unknown>,
   getModel: vi.fn(),
   getModels: vi.fn(),
   stream: vi.fn()
 }))
 vi.mock("@/services/model-settings", () => ({
   getAllDefaultModelSettings: async () => mocks.userDefaults,
-  getModelSettings: async () => ({})
+  getModelSettings: async () => mocks.modelSettings
 }))
 vi.mock("@/services/tldw-server", () => ({ getDefaultApiProvider: async () => "openai" }))
 vi.mock("@/services/tldw", () => ({
@@ -59,6 +60,7 @@ describe("sampling defaults shown in the side panel (XS-16)", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.userDefaults = {}
+    mocks.modelSettings = {}
     useStoreChatModelSettings.getState().reset()
     mocks.getModels.mockResolvedValue([{ id: "shared", provider: "openai", capabilities: [] }])
     mocks.getModel.mockResolvedValue({ id: "shared", provider: "openai", capabilities: [] })
@@ -95,6 +97,7 @@ describe("sampling settings reach the request (#3283)", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.userDefaults = {}
+    mocks.modelSettings = {}
     useStoreChatModelSettings.getState().reset()
     mocks.stream.mockImplementation(async function* () {
       yield "Hello"
@@ -131,5 +134,40 @@ describe("sampling settings reach the request (#3283)", () => {
     const options = await sentOptions()
     expect(options.topK).toBeUndefined()
     expect(options.minP).toBeUndefined()
+  })
+})
+
+// The chat's own choice (Style, Chat settings) must reach the request; saved
+// per-model settings are only the starting point when the chat sets nothing.
+describe("this chat's values win over saved per-model settings", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.userDefaults = {}
+    mocks.modelSettings = {}
+    useStoreChatModelSettings.getState().reset()
+    mocks.stream.mockImplementation(async function* () {
+      yield "Hello"
+    })
+    modelWith(["top_k"])
+  })
+
+  it("sends the chat's temperature, top-p and penalty over saved ones", async () => {
+    mocks.modelSettings = { temperature: 0.3, topP: 0.5, frequencyPenalty: 0.1 }
+    useStoreChatModelSettings.getState().updateSetting("temperature", 1.1)
+    useStoreChatModelSettings.getState().updateSetting("topP", 0.9)
+    useStoreChatModelSettings.getState().updateSetting("frequencyPenalty", 0.4)
+    expect(await sentOptions()).toMatchObject({ temperature: 1.1, topP: 0.9, frequencyPenalty: 0.4 })
+  })
+
+  it("falls back to the saved per-model value before device defaults", async () => {
+    mocks.modelSettings = { temperature: 0.3 }
+    mocks.userDefaults = { temperature: 0.5 }
+    expect((await sentOptions()).temperature).toBe(0.3)
+  })
+
+  it("sends a saved temperature of 0", async () => {
+    mocks.modelSettings = { temperature: 0 }
+    mocks.userDefaults = { temperature: 0.5 }
+    expect((await sentOptions()).temperature).toBe(0)
   })
 })
