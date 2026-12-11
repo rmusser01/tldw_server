@@ -279,7 +279,7 @@ from tldw_Server_API.app.api.v1.utils.chat_http_errors import (  # noqa: F401 - 
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
 from tldw_Server_API.app.core.Usage.llm_budget_guard import enforce_llm_budget
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_READ, SYSTEM_LOGS
-from tldw_Server_API.app.core.Billing.enforcement import LimitCategory, get_billing_enforcer
+from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
 from tldw_Server_API.app.core.Chat import command_router
 from tldw_Server_API.app.core.Chat.command_authorization import (
     authorize_command,
@@ -304,7 +304,6 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
     PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
     ProviderCredentialRuntime,
 )
-from tldw_Server_API.app.core.Resource_Governance import cost_units
 from tldw_Server_API.app.core.testing import (
     env_flag_enabled as _shared_env_flag_enabled,
 )
@@ -369,7 +368,7 @@ async def _override_error_before_the_key(
     return error
 
 
-async def _enter_the_hosted_plans_enforcer(billing_org_id: Any, estimated_tokens: int) -> LimitEnforcer | None:
+async def _enter_the_hosted_plans_enforcer(billing_org_id: Any, estimated_tokens: int, request_id: str) -> LimitEnforcer | None:
     """Enter the hosted plan's LLM-token enforcer for this request; None when its lookup fails (fail-open).
 
     Raises the plan's 402 or 429 when the org is over its plan.
@@ -377,6 +376,7 @@ async def _enter_the_hosted_plans_enforcer(billing_org_id: Any, estimated_tokens
     try:
         enforcer = _billing_deps.LimitEnforcer(
             billing_org_id, LimitCategory.LLM_TOKENS_MONTH, estimated_units=max(1, estimated_tokens),
+            op_id=f"chat:{request_id}:tokens",
         )
         await enforcer.__aenter__()
         return enforcer
@@ -3060,7 +3060,9 @@ async def create_chat_completion(
             # and fails over to another key only while its org is within the plan (TASK-15481).
             own_key = await _own_key_before_the_hosted_plan(state.current_user, state.selected_provider, state.billing_org_id)
             if own_key is False and not state._billing_enforcer_entered:
-                state._billing_enforcer = await _enter_the_hosted_plans_enforcer(state.billing_org_id, _estimated_request_tokens)
+                state._billing_enforcer = await _enter_the_hosted_plans_enforcer(
+                    state.billing_org_id, _estimated_request_tokens, state.request_id,
+                )
                 state._billing_enforcer_entered = state._billing_enforcer is not None
             elif own_key and state.allow_provider_fallback_for_request:
                 state.allow_provider_fallback_for_request = not await _the_hosted_plan_refuses(
@@ -3230,31 +3232,15 @@ def _build_streaming_commit_cb(
 
     The callback is invoked by chat_service when the stream finishes with the
     recorded token count: the provider's usage chunk when it sent one, else the
-    estimate.  It must:
-      - Record billing usage via apply_usage_delta (hot cache) AND schedule a
-        durable cost-units ledger write so usage survives cache expiry/restart.
-      - Return an awaitable that the caller awaits, combining the durable
-        ledger write and the RG governor commit.
+    estimate. The callback and context finalizer share the billing settlement
+    so that either may finish first. The caller awaits both the billing write
+    and the resource governor commit.
     """
     if not rg_handle_id and not billing_enforcer:
         return None
 
     def _commit(total: int) -> Any:
         tokens = int(total)
-
-        # Billing: record streaming tokens into the enforcer hot cache.
-        if billing_enforcer is not None and billing_org_id is not None:
-            try:
-                billing_enforcer.record_actual(tokens)
-                get_billing_enforcer().apply_usage_delta(
-                    billing_org_id, LimitCategory.LLM_TOKENS_MONTH, tokens,
-                )
-            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
-                logger.warning(
-                    "Billing streaming cache update failed (fail-open): "
-                    "org_id={}, category=LLM_TOKENS_MONTH, tokens={}, error={}",
-                    billing_org_id, tokens, exc,
-                )
 
         # Build an async wrapper that performs the durable ledger write
         # and the RG governor commit.  The caller checks for __await__
@@ -3279,11 +3265,8 @@ def _build_streaming_commit_cb(
             # across cache expiry / server restart.
             if needs_durable:
                 try:
-                    await cost_units.record_cost_units_for_entity(
-                        entity_scope="org",
-                        entity_value=str(billing_org_id),
-                        tokens=tokens,
-                    )
+                    billing_enforcer.record_actual(tokens)
+                    await billing_enforcer.settle_actual(tokens)
                 except Exception as exc:
                     logger.warning(
                         "Billing streaming durable ledger write failed (fail-open): "

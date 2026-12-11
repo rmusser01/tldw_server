@@ -355,3 +355,34 @@ async def test_limit_enforcer_soft_block_returns_402(monkeypatch):
             pass
 
     assert exc_info.value.status_code == 402
+
+
+@pytest.mark.asyncio
+async def test_stream_and_context_finalizers_share_one_logical_charge(monkeypatch):
+    from tldw_Server_API.app.api.v1.endpoints import chat
+
+    cache = MagicMock()
+    cache.apply_usage_delta.return_value = True
+    monkeypatch.setattr(billing_deps, "get_billing_enforcer", lambda: cache)
+    monkeypatch.setattr(billing_deps, "billing_checks_active", AsyncMock(return_value=False))
+    monkeypatch.setattr(billing_deps, "enforcement_enabled", lambda: True)
+    recorded = AsyncMock(return_value=1)
+    monkeypatch.setattr(billing_deps.cost_units, "record_cost_units_for_entity", recorded)
+    rg = MagicMock()
+    rg.commit = AsyncMock()
+    request = MagicMock()
+    request.app.state.rg_governor = rg
+    request.headers = {"X-Request-ID": "shared-trace"}
+    for _ in range(2):
+        async with APILimitEnforcer(3, LimitCategory.LLM_TOKENS_MONTH) as billing:
+            commit = chat._build_streaming_commit_cb("handle", request, billing, 3)
+            await commit(1200)
+            await commit(1200)
+    assert cache.apply_usage_delta.call_count == 2
+    assert rg.commit.await_count == 4
+    writes = [call.kwargs for call in recorded.await_args_list]
+    assert len(writes) == 6
+    for group in (writes[:3], writes[3:]):
+        assert len({(row["op_id"], row["occurred_at"]) for row in group}) == 1
+        assert group[0]["occurred_at"].tzinfo and group[0]["tokens"] == 1200
+    assert writes[0]["op_id"] != writes[-1]["op_id"]
