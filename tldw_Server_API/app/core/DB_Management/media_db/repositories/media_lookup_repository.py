@@ -14,6 +14,9 @@ from tldw_Server_API.app.core.DB_Management.media_db.dedupe_urls import (
     media_owner_identity,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, InputError
+from tldw_Server_API.app.core.DB_Management.media_db.repositories.document_versions_repository import (
+    LATEST_SOURCE_METADATA,
+)
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import (
     MediaDbLike,
     require_media_database_like,
@@ -638,36 +641,16 @@ class MediaLookupRepository:
             results: list[dict[str, Any]] = []
             if total_items > 0:
                 items_cursor = db.execute_query(
+                    f"SELECT m.*, {LATEST_SOURCE_METADATA} "  # nosec B608
                     """
-                    SELECT
-                        m.id,
-                        m.title,
-                        m.type,
-                        m.ingestion_date,
-                        m.last_modified,
-                        m.chunking_status,
-                        latest_source_metadata.safe_metadata AS safe_metadata
-                    FROM Media m
-                    LEFT JOIN (
-                        SELECT media_id, safe_metadata
-                        FROM (
-                            SELECT
-                                dv.media_id,
-                                dv.safe_metadata,
-                                ROW_NUMBER() OVER (
-                                    PARTITION BY dv.media_id
-                                    ORDER BY dv.version_number DESC, dv.id DESC
-                                ) AS row_number
-                            FROM DocumentVersions dv
-                            WHERE dv.deleted = 0
-                        ) latest_document_versions
-                        WHERE row_number = 1
-                    ) latest_source_metadata ON latest_source_metadata.media_id = m.id
-                    WHERE m.deleted = 0
-                      AND m.is_trash = 0
-                      AND m.system_operation_id IS NULL
+                    FROM (
+                        SELECT id, title, type, ingestion_date, last_modified, chunking_status
+                        FROM Media
+                        WHERE deleted = 0 AND is_trash = 0 AND system_operation_id IS NULL
+                        ORDER BY last_modified DESC, id DESC
+                        LIMIT ? OFFSET ?
+                    ) m
                     ORDER BY m.last_modified DESC, m.id DESC
-                    LIMIT ? OFFSET ?
                     """,
                     (results_per_page, offset),
                 )

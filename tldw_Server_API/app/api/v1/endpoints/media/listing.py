@@ -459,6 +459,7 @@ async def list_media_endpoint(
                     results_per_page=results_per_page,
                     include_trash=False,
                     include_deleted=False,
+                    picker_only=True,
                 )
                 total_pages = ceil(total_items / results_per_page) if results_per_page > 0 and total_items > 0 else 0
                 current_page = page
@@ -1162,6 +1163,7 @@ async def search_media_items(
                 results_per_page=results_per_page,
                 include_trash=False,
                 include_deleted=False,
+                picker_only=True,
             )
 
         formatted_items = [
