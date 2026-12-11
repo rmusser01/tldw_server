@@ -40,6 +40,8 @@ export type DeriveRolePlayStateInput = {
   identity?: RolePlayIdentity | null;
   systemPrompt?: string | null;
   selectedSystemPrompt?: string | null;
+  /** The selected library prompt's title, shown instead of "Custom". */
+  selectedSystemPromptTitle?: string | null;
   selectedQuickPrompt?: string | null;
   behaviorTemplate?: RolePlayTemplateMetadata | null;
   scene?: { active?: boolean; summary?: string | null } | null;
@@ -87,9 +89,14 @@ const deriveBehavior = (
     };
   }
 
+  // Typed text is sent over a library prompt, so only a bare library
+  // selection takes the library prompt's name.
+  const libraryTitle = promptText
+    ? ""
+    : normalizePromptText(input.selectedSystemPromptTitle);
   return {
     source: "custom",
-    title: "Custom",
+    title: libraryTitle || "Custom",
     modified: false,
   };
 };

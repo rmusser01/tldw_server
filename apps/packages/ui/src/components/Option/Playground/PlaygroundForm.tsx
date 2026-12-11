@@ -5464,6 +5464,7 @@ export const PlaygroundForm = ({
         identity: rolePlayIdentity,
         systemPrompt,
         selectedSystemPrompt,
+        selectedSystemPromptTitle: selectedSystemPromptRecord?.title,
         selectedQuickPrompt,
         behaviorTemplate: behaviorTemplateMetadata,
         scene: rolePlayScenePreview.active
@@ -5507,6 +5508,7 @@ export const PlaygroundForm = ({
       selectedDocuments.length,
       selectedQuickPrompt,
       selectedSystemPrompt,
+      selectedSystemPromptRecord?.title,
       systemPrompt,
       t,
       uploadedFiles.length,
