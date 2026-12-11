@@ -19,11 +19,11 @@ from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import EmbeddingsABTestConfig
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
 from tldw_Server_API.app.core.Evaluations import embeddings_abtest_jobs_worker as worker
 from tldw_Server_API.app.core.Evaluations import embeddings_abtest_service as service
 from tldw_Server_API.app.core.Evaluations import unified_evaluation_service
-from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import EmbeddingsABTestConfig
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 
 

@@ -20,7 +20,7 @@ import numpy as np
 from fastapi import HTTPException
 from loguru import logger
 
-from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import (
+from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import (
     EmbeddingsABTestConfig,
     SignificanceMetric,
 )
