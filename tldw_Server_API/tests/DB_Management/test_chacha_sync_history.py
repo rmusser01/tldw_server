@@ -38,7 +38,7 @@ def test_both_installed_histories_preserve_data_on_upgrade_and_reopen(tmp_path, 
         db = CharactersRAGDB(path, "300001")
         try:
             c = db.get_connection()
-            assert db._get_db_version(c) == 92
+            assert db._get_db_version(c) == 93
             assert c.execute("SELECT content FROM notes WHERE id='old-note'").fetchone()[0] == "Iridium bookmark"
             assert c.execute("SELECT COUNT(*) FROM notes_fts WHERE notes_fts MATCH 'Iridium'").fetchone()[0] == 1
             assert (
@@ -82,6 +82,39 @@ def test_both_installed_histories_preserve_data_on_upgrade_and_reopen(tmp_path, 
             db.close_connection()
 
 
+@pytest.mark.parametrize("history", ["dev", "joined"])
+def test_conflicting_released_v92_databases_preserve_pins_and_receipts(tmp_path, history):
+    path = historical_sqlite_file(tmp_path, history, 92)
+    for _ in range(2):
+        db = CharactersRAGDB(path, "300001")
+        try:
+            with db.transaction() as conn:
+                assert db._get_db_version(conn) == 93
+                for query in ("SELECT pinned_at FROM notes WHERE id='old-note'",
+                              "SELECT pinned_at FROM conversations WHERE id='old-chat'"):
+                    assert conn.execute(query).fetchone()[0] == ("2026-12-11T08:00:00+00:00" if history == "dev" else None)
+                receipt = conn.execute("SELECT receipt FROM notes_sync_first_create_receipts WHERE note_id='old-note'").fetchone()
+                assert (receipt[0] if receipt else None) == ("old-receipt" if history == "joined" else None)
+                assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        finally:
+            db.close_all_connections()
+
+
+@pytest.mark.parametrize("damage", [
+    "ALTER TABLE notes DROP COLUMN pinned_at",
+    "ALTER TABLE conversations RENAME COLUMN pinned_at TO old_pin",
+])
+def test_incomplete_released_pin_pair_fails_before_writing(tmp_path, damage):
+    path = historical_sqlite_file(tmp_path, "dev", 92)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute(damage)
+        conn.commit()
+    before = path.read_bytes()
+    with pytest.raises(CharactersRAGDBError, match="pin columns"):
+        CharactersRAGDB(path, "300001")
+    assert path.read_bytes() == before
+
+
 @pytest.mark.parametrize(
     "history,damage",
     [
@@ -114,7 +147,7 @@ def test_failed_upgrade_rolls_back_all_fork_steps_and_retries(tmp_path, history)
     with closing(sqlite3.connect(path)) as c:
         # A failure publishing the final marker exercises rollback after the tables and their data were copied.
         c.execute("""CREATE TRIGGER fail_publish BEFORE UPDATE OF version ON db_schema_version
-                     WHEN NEW.version=92 BEGIN SELECT RAISE(ABORT,'simulated interruption'); END""")
+                     WHEN NEW.version=93 BEGIN SELECT RAISE(ABORT,'simulated interruption'); END""")
         c.commit()
         before = list(c.iterdump())
     with pytest.raises(CharactersRAGDBError, match="simulated interruption"):
@@ -125,7 +158,7 @@ def test_failed_upgrade_rolls_back_all_fork_steps_and_retries(tmp_path, history)
         c.commit()
     db = CharactersRAGDB(path, "300001")
     try:
-        assert db._get_db_version(db.get_connection()) == 92
+        assert db._get_db_version(db.get_connection()) == 93
     finally:
         db.close_connection()
 

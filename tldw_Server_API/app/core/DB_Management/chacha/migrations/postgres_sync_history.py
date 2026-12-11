@@ -180,7 +180,7 @@ def verify_postgres_predecessor(ctx: Any, conn: Any, version: int) -> None:
         (names, "'video_clips'"),
         connection=conn,
     )
-    if row.scalar:
+    if row.scalar or _postgres_pins_present(ctx, conn):
         raise SchemaError(f"ChaCha PostgreSQL schema {version} already contains a later fork object.")
     if version == 92:
         postgres_history(ctx, conn, version)
@@ -221,6 +221,21 @@ def _guard(ctx: Any, conn: Any, required: bool) -> None:
         ):
             return
     raise SchemaError("Incomplete or changed Notes purge reservation guard in PostgreSQL history.")
+
+
+def _postgres_pins_present(ctx: Any, conn: Any) -> bool:
+    """Accept the native nullable timestamp pair in the active schema."""
+    rows = ctx.backend.execute(
+        """SELECT c.relname, (a.atttypid='timestamptz'::regtype AND a.atttypmod=-1
+                      AND NOT a.attnotnull AND NOT a.atthasdef AND a.attgenerated='' AND a.attidentity='') AS valid
+             FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid
+            WHERE c.relnamespace=current_schema()::regnamespace AND c.relname IN ('notes','conversations')
+              AND a.attname='pinned_at' AND NOT a.attisdropped""",
+        connection=conn,
+    ).rows
+    if rows and {(row["relname"], row["valid"]) for row in rows} != {("notes", True), ("conversations", True)}:
+        raise SchemaError("Unexpected PostgreSQL pin columns in ChaCha history.")
+    return bool(rows)
 
 
 def _review_undo_columns(ctx: Any, conn: Any) -> bool:
@@ -360,8 +375,7 @@ def _postgres_revision_features(ctx: Any, conn: Any) -> tuple[bool, bool]:
 def postgres_history(ctx: Any, conn: Any, version: int) -> str:
     """Read both branches' columns, keys, indexes, tenant authority and visual constraints."""
     has_undo_columns = _review_undo_columns(ctx, conn)
-    if version == 98 and not has_undo_columns:
-        raise SchemaError("Missing PostgreSQL flashcard review Undo columns in joined catalog.")
+    pins = _postgres_pins_present(ctx, conn)
     names = list(_TABLES)
 
     def rows(sql: str):
@@ -472,7 +486,8 @@ def postgres_history(ctx: Any, conn: Any, version: int) -> str:
     scope, binding = _postgres_revision_features(ctx, conn)
     if version == 92:
         if (
-            not scope
+            not pins
+            and not scope
             and not binding
             and set(relations) in ({"document_chat_links"}, {"research_study_outputs"})
             and candidates == ["checkpoint"]
@@ -504,7 +519,10 @@ def postgres_history(ctx: Any, conn: Any, version: int) -> str:
             group("message_files"),
         ),
         postgres=True,
+        pins=pins,
     )
+    if history in ("joined", "joined_before_pins") and not has_undo_columns:
+        raise SchemaError("Missing PostgreSQL flashcard review Undo columns in joined catalog.")
     if (
         history == "checkpoint"
         and ctx.backend.execute(
@@ -549,15 +567,16 @@ def upgrade_postgres(ctx: Any, conn: Any, version: int) -> None:
         if history == "dev" or version < level:
             for sql in statements:
                 ctx.backend.execute(sql, connection=conn)
-    name, predicate = _POLICIES["message_files"]
-    for sql in (
-        "ALTER TABLE message_files ENABLE ROW LEVEL SECURITY",
-        "ALTER TABLE message_files FORCE ROW LEVEL SECURITY",
-        f"CREATE POLICY {name} ON message_files USING ({predicate}) WITH CHECK ({predicate})",
-    ):
-        ctx.backend.execute(sql, connection=conn)
+    if history != "joined_before_pins":
+        name, predicate = _POLICIES["message_files"]
+        for sql in (
+            "ALTER TABLE message_files ENABLE ROW LEVEL SECURITY",
+            "ALTER TABLE message_files FORCE ROW LEVEL SECURITY",
+            f"CREATE POLICY {name} ON message_files USING ({predicate}) WITH CHECK ({predicate})",
+        ):
+            ctx.backend.execute(sql, connection=conn)
     # Checkpoint installations may predate the separately initialized dev surfaces.
-    # Use their migration owners on this same connection before publishing v98.
+    # Use their migration owners on this same connection before publishing v99.
     from tldw_Server_API.app.core.DB_Management.chacha import document_generator_schema, feedback_schema
 
     ctx.db.ensure_chat_grammars_table(connection=conn)
@@ -565,9 +584,11 @@ def upgrade_postgres(ctx: Any, conn: Any, version: int) -> None:
     document_generator_schema.ensure_postgres_in_transaction(
         ctx.backend, conn, ctx.normalize_postgres_catalog_expression
     )
-    postgres_history(ctx, conn, 98)
+    if version < 98 or history == "joined_before_pins":
+        postgres_steps.install_note_and_conversation_pins(ctx, conn)
+    postgres_history(ctx, conn, 99)
     row = ctx.backend.execute(
-        "UPDATE db_schema_version SET version=98 WHERE schema_name=%s AND version=%s RETURNING version",
+        "UPDATE db_schema_version SET version=99 WHERE schema_name=%s AND version=%s RETURNING version",
         (ctx.schema_name, version),
         connection=conn,
     )

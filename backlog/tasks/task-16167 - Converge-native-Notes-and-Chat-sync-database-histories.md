@@ -49,6 +49,8 @@ Reconcile native migrations and runtime routes, verify against populated version
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Native ChaChaNotes histories now converge at SQLite 92 and PostgreSQL 98 on server dev 5dc32728de. The migration distinguishes the checkpoint Notes/Chat schemas from Study, Persona, conversation scope epochs and workspace tool-binding revisions on dev. It preserves Notes, ordered files, review undo state, native revisions and restricted-role reads. Unknown catalogs and failed upgrades leave durable source data and the version intact.
 
+On December 11 dev used the previously joined marker for native Note and conversation pins. SQLite 93 and PostgreSQL 99 distinguish both installed heads by their catalogs, retain the existing pin values or sync receipts and add the missing half in one transaction. The pinned and joined release constructors supplied independent fixtures for both backends.
+
 A closed rejected SQLite database acquires no new sidecars. A live reader can update SQLite's transient SHM reader marks. The normal open path uses a read-only transaction for live WAL and preserves durable DB/WAL bytes. An orphan WAL or hot rollback journal is verified using a stable private copy before recovery.
 
 Fresh personal enrollment reserves an empty canonical home. Notes, Chat and Chat files require that installation's selection on that dataset. Existing legacy homes retain their contract. New purge decisions require Notes selection, and existing deletion obligations and offline peer acknowledgments remain durable. Chat file sync preserves ordered images, and a quarantined Notes original remains protected until eligible peers acknowledge the purge.

@@ -47,6 +47,8 @@ def verify_sqlite_predecessor(conn: sqlite3.Connection, version: int) -> None:
         "OR (name='persona_visual_packs' AND instr(sql, ?)>0) LIMIT 1",
         (json.dumps(names), "'video_clips'"),
     ).fetchone()
+    if _sqlite_pins_present(conn):
+        raise SchemaError(f"ChaCha SQLite schema {version} already contains later pin columns.")
     if found:
         raise SchemaError(f"ChaCha SQLite schema {version} already contains a later fork object: {found[0]}.")
     if (
@@ -62,17 +64,19 @@ def verify_sqlite_predecessor(conn: sqlite3.Connection, version: int) -> None:
         sqlite_history(conn, version)
 
 
-def identify(version: int, features: Sequence[bool], *, postgres: bool = False) -> str:
+def identify(version: int, features: Sequence[bool], *, pins: bool, postgres: bool = False) -> str:
     """Accept only the exact prefix of one known history or the complete joined catalog."""
     depth = version - (92 if postgres else 86)
-    if depth == 6 and all(features):
+    if depth == 7 and all(features) and pins:
         return "joined"
-    if 1 <= depth <= 5 and list(features) == [i < depth for i in range(5)] + [False] * 3:
+    if depth == 6 and all(features) and not pins:
+        return "joined_before_pins"
+    if 1 <= depth <= 6 and pins == (depth == 6) and list(features) == [i < depth for i in range(5)] + [False] * 3:
         return "dev"
-    if 1 <= depth <= 3 and list(features) == [False] * 5 + [i < depth for i in range(3)]:
+    if not pins and 1 <= depth <= 3 and list(features) == [False] * 5 + [i < depth for i in range(3)]:
         return "checkpoint"
     raise SchemaError(
-        f"Unsupported or mixed ChaCha schema at version {version} (Study/Persona/scope/binding, Notes receipts/Chat files: {list(features)})."
+        f"Unsupported or mixed ChaCha schema at version {version} (Study/Persona/scope/binding, Notes receipts/Chat files: {list(features)}, pins: {pins})."
     )
 
 
@@ -136,6 +140,23 @@ def _sqlite_revision_features(conn: sqlite3.Connection) -> tuple[bool, bool]:
     )
 
 
+def _sqlite_pins_present(conn: sqlite3.Connection) -> bool:
+    """Accept two native nullable timestamps or the older unpinned schema."""
+    rows = conn.execute(
+        """SELECT 'notes', upper(type), "notnull", dflt_value, pk, hidden
+             FROM pragma_table_xinfo('notes') WHERE name='pinned_at'
+           UNION ALL
+           SELECT 'conversations', upper(type), "notnull", dflt_value, pk, hidden
+             FROM pragma_table_xinfo('conversations') WHERE name='pinned_at'"""
+    ).fetchall()
+    if rows and {tuple(row) for row in rows} != {
+        ("notes", "DATETIME", 0, None, 0, 0),
+        ("conversations", "DATETIME", 0, None, 0, 0),
+    }:
+        raise SchemaError("Unexpected SQLite pin columns in ChaCha history.")
+    return bool(rows)
+
+
 def _review_undo_columns(conn: sqlite3.Connection) -> bool:
     rows = [
         (r[1], r[2].upper(), r[3], r[4])
@@ -151,8 +172,8 @@ def _review_undo_columns(conn: sqlite3.Connection) -> bool:
 
 def sqlite_history(conn: sqlite3.Connection, version: int) -> str:
     """Inspect complete tables, checks, referenced keys, indexes and reservation triggers."""
-    if not _review_undo_columns(conn) and version == 92:
-        raise SchemaError("Missing SQLite flashcard review Undo columns in joined catalog.")
+    has_undo_columns = _review_undo_columns(conn)
+    pins = _sqlite_pins_present(conn)
     groups = [
         _sqlite_definitions(statements)
         for statements in (
@@ -220,12 +241,14 @@ def sqlite_history(conn: sqlite3.Connection, version: int) -> str:
     document, study, conversion, receipt, purge, files = present
     scope, binding = _sqlite_revision_features(conn)
     if version == 86:
-        if document != study and not any((visual == new_visual, conversion, scope, binding, receipt, purge, files)):
+        if document != study and not any((visual == new_visual, conversion, scope, binding, receipt, purge, files, pins)):
             return "predecessor"
         raise SchemaError("Unrecognized Document Workspace/Study predecessor at SQLite version 86.")
     if not document:
         raise SchemaError("Missing Document Workspace chat links in historical catalog.")
-    history = identify(version, (study, visual == new_visual, conversion, scope, binding, receipt, purge, files))
+    history = identify(version, (study, visual == new_visual, conversion, scope, binding, receipt, purge, files), pins=pins)
+    if history in ("joined", "joined_before_pins") and not has_undo_columns:
+        raise SchemaError("Missing SQLite flashcard review Undo columns in joined catalog.")
     if (
         history == "checkpoint"
         and conn.execute(
@@ -342,11 +365,13 @@ def upgrade_sqlite(ctx: Any, conn: sqlite3.Connection, version: int) -> None:
     ctx.db.ensure_chat_grammars_table(connection=conn)
     feedback_schema.ensure_sqlite(ctx.db)
     document_generator_schema.ensure_document_schema(ctx.db)
-    sqlite_history(conn, 92)
+    if version < 92 or history == "joined_before_pins":
+        sqlite_steps.install_note_and_conversation_pins(conn)
+    sqlite_history(conn, 93)
     if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
         raise SchemaError("ChaCha sync history failed SQLite foreign key verification.")
     updated = conn.execute(
-        "UPDATE db_schema_version SET version=92 WHERE schema_name=? AND version=?",
+        "UPDATE db_schema_version SET version=93 WHERE schema_name=? AND version=?",
         (ctx.schema_name, version),
     )
     if updated.rowcount != 1:

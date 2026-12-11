@@ -2520,23 +2520,35 @@ def _migrate_from_v96_to_v97_postgres(ctx, conn: Any) -> None:
         raise SchemaError("Workspace tool binding PostgreSQL migration failed version verification.")  # noqa: TRY003
 
 
+def install_note_and_conversation_pins(ctx, conn: Any) -> None:
+    """Add the two nullable, server-local pin timestamps."""
+    for statement in (
+        "ALTER TABLE notes ADD COLUMN pinned_at TIMESTAMPTZ",
+        "ALTER TABLE conversations ADD COLUMN pinned_at TIMESTAMPTZ",
+    ):
+        ctx.backend.execute(statement, connection=conn)
+
+
 def _migrate_from_v97_to_v98_postgres(ctx, conn: Any) -> None:
     """Add server-side pins to notes and conversations (NL-10, decisions 13 and 29).
 
     ``pinned_at`` is NULL when unpinned. It is not part of the Sync object, so
     setting it leaves ``version`` and ``last_modified`` alone.
     """
-    for statement in (
-        "ALTER TABLE notes ADD COLUMN pinned_at TIMESTAMPTZ",
-        "ALTER TABLE conversations ADD COLUMN pinned_at TIMESTAMPTZ",
-    ):
-        ctx.backend.execute(statement, connection=conn)
+    install_note_and_conversation_pins(ctx, conn)
     ctx.backend.execute(
         "UPDATE db_schema_version SET version = 98 WHERE schema_name = %s AND version = 97",
         (ctx.schema_name,), connection=conn,
     )
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 98:
         raise SchemaError("Pins PostgreSQL migration failed version verification.")  # noqa: TRY003
+
+
+def _migrate_from_v98_to_v99_postgres(ctx, conn: Any) -> None:
+    """Converge the two released catalogs that both used version 98."""
+    from .postgres_sync_history import upgrade_postgres
+
+    upgrade_postgres(ctx, conn, 98)
 
 
 # Source schema version -> step name for the v72+ upgrades, in order (R3, R12). The v5 to v71 ladder stays inline in
@@ -2570,4 +2582,5 @@ POSTGRES_STEPS: dict[int, str] = {
     95: "_migrate_from_v95_to_v96_postgres",
     96: "_migrate_from_v96_to_v97_postgres",
     97: "_migrate_from_v97_to_v98_postgres",
+    98: "_migrate_from_v98_to_v99_postgres",
 }

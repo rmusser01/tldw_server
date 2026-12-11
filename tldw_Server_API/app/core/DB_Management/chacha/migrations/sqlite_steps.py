@@ -2546,18 +2546,30 @@ def _migrate_from_v90_to_v91_sqlite(ctx, conn: sqlite3.Connection) -> None:
     )
 
 
+def install_note_and_conversation_pins(conn: sqlite3.Connection) -> None:
+    """Add the two nullable, server-local pin timestamps."""
+    conn.execute("ALTER TABLE notes ADD COLUMN pinned_at DATETIME")
+    conn.execute("ALTER TABLE conversations ADD COLUMN pinned_at DATETIME")
+
+
 def _migrate_from_v91_to_v92_sqlite(ctx, conn: sqlite3.Connection) -> None:
     """Add server-side pins to notes and conversations (NL-10, decisions 13 and 29).
 
     ``pinned_at`` is NULL when unpinned. It is not part of the Sync object, so
     setting it leaves ``version`` and ``last_modified`` alone.
     """
-    conn.execute("ALTER TABLE notes ADD COLUMN pinned_at DATETIME")
-    conn.execute("ALTER TABLE conversations ADD COLUMN pinned_at DATETIME")
+    install_note_and_conversation_pins(conn)
     conn.execute(
         "UPDATE db_schema_version SET version = 92 WHERE schema_name = ? AND version = 91",
         (ctx.schema_name,),
     )
+
+
+def _migrate_from_v92_to_v93_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Converge the two released catalogs that both used version 92."""
+    from .sync_history import upgrade_sqlite
+
+    upgrade_sqlite(ctx, conn, 92)
 
 
 # Source schema version -> step name, in upgrade order (R3, R12). Names are resolved on this module at call time, so one module
@@ -2653,4 +2665,5 @@ SQLITE_STEPS: dict[int, str] = {
     89: "_migrate_from_v89_to_v90_sqlite",
     90: "_migrate_from_v90_to_v91_sqlite",
     91: "_migrate_from_v91_to_v92_sqlite",
+    92: "_migrate_from_v92_to_v93_sqlite",
 }
