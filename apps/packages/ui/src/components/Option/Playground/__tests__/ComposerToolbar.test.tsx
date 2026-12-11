@@ -90,7 +90,7 @@ const createProps = (
   mcpControl: <button type="button">MCP</button>,
   sendControl: <button type="button">Send</button>,
   attachmentButton: <button type="button">Attach</button>,
-  toolsButton: <button type="button">Tools</button>,
+  toolsButton: <button type="button">More tools</button>,
   voiceChatButton: null,
   modelUsageBadge: null,
   selectedSystemPrompt: undefined,
@@ -201,6 +201,20 @@ describe("calm composer", () => {
       expect(
         screen.queryByRole("button", { name: "Advanced controls" }),
       ).toBeNull();
+    },
+  );
+
+  it.each([false, true])(
+    "keeps More tools immediately before History with Tools closed (mobile: %s)",
+    async (isMobile) => {
+      render(<ToolbarHarness isMobile={isMobile} />);
+      const moreTools = screen.getByRole("button", { name: "More tools" });
+      expect(moreTools).toBeVisible();
+      moreTools.focus();
+      await userEvent.setup().tab();
+      expect(
+        screen.getByRole("button", { name: "Chat history: History on" }),
+      ).toHaveFocus();
     },
   );
 
