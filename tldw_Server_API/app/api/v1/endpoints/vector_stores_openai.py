@@ -39,6 +39,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import (
     get_media_by_id,
     search_media,
 )
+from tldw_Server_API.app.core.Embeddings.chroma_results import vector_page_items
 from tldw_Server_API.app.core.Embeddings.vector_store_batches_db import (
     count_batches,
 )
@@ -888,7 +889,21 @@ async def duplicate_vector_store(
     dest_vs = await create_vector_store(create_payload, current_user)
     dest_id = dest_vs.id
 
-    # Copy in batches
+    try:
+        upserted, total = await _copy_vector_pages(adapter, store_id, dest_id, current_user, dim)
+    except (Exception, asyncio.CancelledError):
+        try:
+            await delete_vector_store(dest_id, current_user)
+        except Exception:  # noqa: BLE001 - preserve the original copy failure if cleanup also fails
+            logger.error("Failed to remove incomplete vector store {}", dest_id)
+        raise
+    return {"source_id": store_id, "destination_id": dest_id, "upserted": upserted, "estimated_total": total}
+
+
+async def _copy_vector_pages(
+    adapter: VectorStoreAdapter, store_id: str, dest_id: str, current_user: User, dim: int,
+) -> tuple[int, int]:
+    """Read each source page once and copy its aligned rows to the new store."""
     offset = 0
     step = 1000
     upserted = 0
@@ -896,51 +911,29 @@ async def duplicate_vector_store(
     # Prefer adapter helper that returns vectors (works for PG + Chroma)
     dup_fn = getattr(adapter, 'list_vectors_with_embeddings_paginated', None)
     while True:
-        ids_list: list[str] = []
-        emb_list: list[list[float]] = []
-        doc_list: list[str] = []
-        meta_list_existing: list[dict[str, Any]] = []
-        if callable(dup_fn):
-            try:
-                res = await dup_fn(store_id, step, offset, None)  # type: ignore[misc]
-                total = int(res.get('total', total))
-                items = res.get('items', [])
-                if not items:
-                    break
-                for it in items:
-                    ids_list.append(str(it.get('id')))
-                    vec = it.get('vector') or []
-                    # Validate vector length and type
-                    if not isinstance(vec, list):
-                        vec = []
-                    emb_list.append(vec)
-                    doc_list.append(it.get('content') or '')
-                    meta_list_existing.append(it.get('metadata') or {})
-            except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-                # Fallback to Chroma collection path on error
-                dup_fn = None
-                continue
-        if not callable(dup_fn):
-            # Fallback: Chroma path
-            source_collection = adapter.manager.get_or_create_collection(store_id)  # type: ignore[attr-defined]
-            try:
-                total = int(source_collection.count())
-            except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-                total = total or 0
-            data = source_collection.get(limit=step, offset=offset, include=["embeddings", "documents", "metadatas"])  # type: ignore[attr-defined]
-            if not data or not data.get('ids'):
+        try:
+            if callable(dup_fn):
+                page = await dup_fn(store_id, step, offset, None)
+                total = int(page.get("total", total))
+                items = page["items"]
+            else:
+                collection = adapter.manager.get_or_create_collection(store_id)  # type: ignore[attr-defined]
+                with contextlib.suppress(_VECTORSTORE_NONCRITICAL_EXCEPTIONS):
+                    total = int(collection.count())
+                result = collection.get(limit=step, offset=offset, include=["embeddings", "documents", "metadatas"])
+                items = vector_page_items(result)
+            if not items:
                 break
-            ids_list = list(data.get('ids') or [])
-            emb_list = list(data.get('embeddings') or [])
-            try:
-                if hasattr(emb_list, 'tolist'):
-                    emb_list = emb_list.tolist()
-            except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-                pass
-            doc_list = list(data.get('documents') or [])
-            meta_list_existing = list(data.get('metadatas') or [])
-            if len(emb_list) == 0:
-                break
+            ids_list = [item["id"] for item in items]
+            emb_list = [item["vector"] for item in items]
+            if any(not isinstance(vector, list) or not vector for vector in emb_list):
+                raise ValueError("Missing source embedding")
+            doc_list = [item.get("content") or "" for item in items]
+            meta_list_existing = [item.get("metadata") or {} for item in items]
+        except HTTPException:
+            raise
+        except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
+            raise HTTPException(500, detail="Could not read source vector page") from exc
         # Adjust adapter dimension if needed for this batch
         emb_dim = len(emb_list[0]) if emb_list and emb_list[0] else dim
         if emb_dim != adapter.config.embedding_dim:
@@ -949,12 +942,11 @@ async def duplicate_vector_store(
         await adapter.upsert_vectors(dest_id, ids=ids_list, vectors=emb_list, documents=doc_list, metadatas=meta_list_existing)
         upserted += len(emb_list)
         offset += len(ids_list)
-        # Only use the page-size termination when using fallback (Chroma) path.
-        # For adapter-provided pagination, rely on the empty-items break above.
-        if (not callable(dup_fn)) and len(ids_list) < step:
+        # Some adapters return shorter intermediate pages, even when more rows remain.
+        if offset == total or (not callable(dup_fn) and len(ids_list) < step):
             break
 
-    return { 'source_id': store_id, 'destination_id': dest_id, 'upserted': upserted, 'estimated_total': total }
+    return upserted, total
 
 
 class HNSWEfSearchRequest(BaseModel):

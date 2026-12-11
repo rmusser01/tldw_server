@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
@@ -351,82 +350,69 @@ async def _init_embeddings_dim_check(*, deferred: bool) -> None:
         if not deferred:
             logger.info("App Startup: Running embeddings dimension sanity check (opt-in)")
 
+        from chromadb.errors import ChromaError
+
         from tldw_Server_API.app.core.config import settings as _emb_settings
+        from tldw_Server_API.app.core.Embeddings.chroma_results import embedding_rows
         from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 
-        def _check_user(user_id: str) -> list[tuple[str, int, int, str]]:
-            mismatches: list[tuple[str, int, int, str]] = []
+        read_errors = (*_STARTUP_GUARD_EXCEPTIONS, ChromaError)
+        failures: list[str] = []
+
+        def _check_user(user_id: str) -> None:
             mgr = ChromaDBManager(user_id=user_id, user_embedding_config=_emb_settings)
-            client = getattr(mgr, "client", None)
-            list_fn = getattr(client, "list_collections", None)
-            collections = list_fn() if callable(list_fn) else []
-            for col in collections:
-                try:
-                    name = getattr(col, "name", None) or (col.get("name") if isinstance(col, dict) else None)
-                    if not name:
-                        continue
-                    get_fn = getattr(client, "get_collection", None)
-                    collection = get_fn(name=name) if callable(get_fn) else col
-                    meta = getattr(collection, "metadata", None) or {}
-                    expected = None
-                    if isinstance(meta, dict) and meta.get("embedding_dimension"):
-                        try:
-                            expected = int(meta.get("embedding_dimension"))
-                        except _STARTUP_GUARD_EXCEPTIONS:
-                            expected = None
-                    actual = None
-                    if hasattr(collection, "get") and callable(collection.get):
-                        try:
-                            res = collection.get(limit=1, include=["embeddings"])
-                            embs = res.get("embeddings") if isinstance(res, dict) else None
-                            if embs and len(embs) > 0:
-                                first = embs[0]
-                                if first and hasattr(first, "__len__"):
-                                    actual = len(first)
-                        except _STARTUP_GUARD_EXCEPTIONS:
-                            pass
-                    if expected is not None and actual is not None and expected != actual:
-                        mismatches.append((name, expected, actual, user_id))
-                except _STARTUP_GUARD_EXCEPTIONS:
-                    pass
-            with suppress(_STARTUP_GUARD_EXCEPTIONS):
+            try:
+                for col in mgr.client.list_collections():
+                    name = getattr(col, "name", None) or (col.get("name") if isinstance(col, dict) else col)
+                    try:
+                        collection = mgr.client.get_collection(name=name)
+                        expected = (collection.metadata or {}).get("embedding_dimension")
+                        if expected is None:
+                            continue
+                        expected = int(expected)
+                        sample = collection.get(limit=1, include=["embeddings"])
+                        rows = embedding_rows(sample)
+                        if len(rows) == 0:
+                            ids = sample.get("ids")
+                            if (ids is None and sample.get("embeddings") is None) or (ids is not None and len(ids)):
+                                raise ValueError("missing requested embedding")
+                            continue
+                        actual = len(rows[0])
+                        if actual != expected:
+                            failures.append(
+                                f"Embeddings dimension mismatch (user={user_id}) in collection "
+                                f"'{name}': expected={expected}, actual={actual}"
+                            )
+                    except read_errors as exc:
+                        failures.append(
+                            f"Cannot check embedding dimension (user={user_id}) in collection '{name}': {type(exc).__name__}"
+                        )
+            finally:
                 mgr.close()
-            return mismatches
 
         auth_mode = str(_emb_settings.get("AUTH_MODE") or load_auth_config().mode)
-        mismatches: list[tuple[str, int, int, str]] = []
         if auth_mode == "multi_user":
-            base: Path = _emb_settings.get("USER_DB_BASE_DIR")
-            if base and Path(base).exists():
-                for entry in Path(base).iterdir():
-                    if entry.is_dir():
-                        with suppress(_STARTUP_GUARD_EXCEPTIONS):
-                            mismatches.extend(_check_user(entry.name))
-            elif not deferred:
-                logger.warning(
-                    "Embeddings dimension check: USER_DB_BASE_DIR missing or does not exist in multi_user mode"
-                )
+            base = _emb_settings.get("USER_DB_BASE_DIR")
+            if not base or not Path(base).is_dir():
+                logger.warning("Embeddings dimension check: USER_DB_BASE_DIR missing or does not exist in multi_user mode")
+                return
+            user_ids = (entry.name for entry in Path(base).iterdir() if entry.is_dir())
         else:
-            user_id = str(_emb_settings.get("SINGLE_USER_FIXED_ID", "1"))
-            mismatches.extend(_check_user(user_id))
+            user_ids = (str(_emb_settings.get("SINGLE_USER_FIXED_ID", "1")),)
 
-        if mismatches:
-            for name, expected, actual, user_id in mismatches:
-                logger.error(
-                    ("Deferred startup: " if deferred else "")
-                    + f"Embeddings dimension mismatch{' (deferred)' if deferred else ' at startup'} (user={user_id}) in collection '{name}': expected={expected}, actual={actual}"
-                )
+        for user_id in user_ids:
+            try:
+                _check_user(user_id)
+            except read_errors as exc:
+                failures.append(f"Cannot check embedding dimensions (user={user_id}): {type(exc).__name__}")
+
+        if failures:
+            for failure in failures:
+                logger.error(("Deferred startup: " if deferred else "") + failure)
             if strict_mode:
                 raise RuntimeError("EMBEDDINGS_STARTUP_DIM_CHECK_FAILED")
         else:
-            logger.info(
-                ("Deferred startup: " if deferred else "")
-                + (
-                    "Embeddings dimension check OK"
-                    if deferred
-                    else "Embeddings dimension sanity check: OK (no mismatches)"
-                )
-            )
+            logger.info("Embeddings dimension check OK" if deferred else "Embeddings dimension sanity check: OK (no mismatches)")
     except _STARTUP_GUARD_EXCEPTIONS as exc:
         if isinstance(exc, RuntimeError) and str(exc) == "EMBEDDINGS_STARTUP_DIM_CHECK_FAILED":
             raise

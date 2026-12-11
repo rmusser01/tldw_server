@@ -169,10 +169,29 @@ async def test_prepare_and_reset_create_separate_source_and_empty_destination(tm
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", [False, True], ids=["ndarray", "list"])
 async def test_fixture_round_trip_verifies_full_inventory_and_exact_embeddings(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy: bool,
 ) -> None:
+    import numpy as np
+    from chromadb.api.models.Collection import Collection
+
     fixture = _load_fixture_module()
+    monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
+    native_shapes = []
+    original_get = Collection.get
+
+    def read(collection, *args, **kwargs):
+        result = original_get(collection, *args, **kwargs)
+        matrix = result.get("embeddings")
+        if collection.name == fixture.COLLECTION_NAME and matrix is not None and len(matrix):
+            assert isinstance(matrix, np.ndarray)
+            native_shapes.append(matrix.shape)
+            if legacy:
+                result["embeddings"] = matrix.tolist()
+        return result
+
+    monkeypatch.setattr(Collection, "get", read)
     prepared = await fixture.prepare(tmp_path)
     expected = json.loads(Path(prepared["expected_path"]).read_text(encoding="utf-8"))
     await fixture.reset_destination(tmp_path)
@@ -192,6 +211,7 @@ async def test_fixture_round_trip_verifies_full_inventory_and_exact_embeddings(
         db_path=str(fixture.DatabasePaths.get_media_db_path(expected["destination_user_id"])),
     )
     destination_media = fixture.get_media_by_title(destination_db, expected["media"]["title"])
+    assert (len(fixture.COLLECTION_IDS), len(fixture.COLLECTION_EMBEDDINGS[0])) in native_shapes
     expected_rows = [
         {
             **row,
@@ -227,6 +247,36 @@ def test_fixture_uses_public_media_vector_operation() -> None:
 
     assert "media_db.set_media_vector_embedding(" in source
     assert "UPDATE Media" not in source
+
+
+@pytest.mark.asyncio
+async def test_archive_restores_only_reported_embedding_prefix(tmp_path, monkeypatch):
+    fixture = _load_fixture_module()
+    monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
+    monkeypatch.setenv("CHATBOOKS_EMBEDDING_EXPORT_MAX_CHUNKS", "1")
+    prepared = await fixture.prepare(tmp_path)
+    expected = json.loads(Path(prepared["expected_path"]).read_text(encoding="utf-8"))
+    with zipfile.ZipFile(prepared["archive_path"]) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        payload = json.loads(archive.read(expected["embeddings"]["archive_path"]))
+    truncation = manifest["truncation"]["embeddings"]
+    assert truncation["truncated"] and payload["truncated"]
+    assert (truncation["exported_count"], truncation["total_count"]) == (1, 2)
+    assert fixture.COLLECTION_NAME in truncation["collection_ids"]
+    [chunk] = payload["chunks"]
+    source_row = next(row for row in expected["embeddings"]["rows"] if row["id"] == chunk["id"])
+    assert chunk["embedding"] == pytest.approx(source_row["embedding"])
+
+    await fixture.reset_destination(tmp_path)
+    imported = await fixture.import_archive(tmp_path, prepared["archive_path"])
+    assert imported["success"]
+    service = fixture._new_chatbook_service(int(expected["destination_user_id"]))
+    collection = service._get_chroma_manager().get_collection(fixture.COLLECTION_NAME)
+    restored = collection.get(include=["embeddings", "documents"])
+    assert restored["ids"] == [chunk["id"]]
+    assert restored["documents"] == [chunk["document"]]
+    assert restored["embeddings"].shape == (1, len(chunk["embedding"]))
+    assert restored["embeddings"][0].tolist() == pytest.approx(chunk["embedding"])
 
 
 @pytest.mark.asyncio

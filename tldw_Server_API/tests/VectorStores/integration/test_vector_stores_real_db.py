@@ -412,3 +412,95 @@ def test_duplicate_name_conflict(client):
     # Try to duplicate A using name of B
     d = client.post(f"/api/v1/vector_stores/{aid}/duplicate", json={'new_name': 'DupConflictB'})
     assert d.status_code == 409
+
+
+@pytest.mark.parametrize("count,shape", [(1, "native"), (2, "native"), (2, "legacy")])
+def test_duplicate_copies_one_aligned_chroma_page(client, monkeypatch, tmp_path, count, shape):
+    import numpy as np
+    from chromadb.api.models.Collection import Collection
+
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
+    created = client.post("/api/v1/vector_stores", json={"name": f"Source {shape} {count}", "dimensions": 3})
+    assert created.status_code == 200, created.text
+    source_id = created.json()["id"]
+    records = [
+        {"id": f"v-{index}", "values": [0.5, float(index), 0.25], "content": f"text {index}", "metadata": {"i": index}}
+        for index in range(count)
+    ]
+    url = f"/api/v1/vector_stores/{source_id}"
+    response = client.post(url + "/vectors", json={"records": records})
+    assert response.status_code == 200, response.text
+    read_offsets = []
+    original_get = Collection.get
+
+    def read(collection, *args, **kwargs):
+        page = original_get(collection, *args, **kwargs)
+        if collection.name == source_id and "offset" in kwargs and "documents" in kwargs.get("include", []):
+            read_offsets.append(kwargs["offset"])
+            if page["ids"]:
+                assert isinstance(page["embeddings"], np.ndarray)
+                if shape == "legacy":
+                    page["embeddings"] = page["embeddings"].tolist()
+        return page
+
+    monkeypatch.setattr(Collection, "get", read)
+    response = client.post(url + "/duplicate", json={"new_name": f"Copied {shape} {count}"})
+    assert response.status_code == 200, response.text
+    assert response.json()["upserted"] == count
+    assert read_offsets == [0]
+
+    destination_id = response.json()["destination_id"]
+    from tldw_Server_API.app.core.config import settings
+    from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
+
+    manager = ChromaDBManager(user_id="1", user_embedding_config=settings)
+    try:
+        dest = manager.get_collection(destination_id)
+        saved = dest.get(include=["embeddings", "documents", "metadatas"])
+        source = manager.get_collection(source_id).get(include=["embeddings", "documents", "metadatas"])
+        for column in ("ids", "documents", "metadatas"):
+            assert saved[column] == source[column]
+        np.testing.assert_array_equal(saved["embeddings"], source["embeddings"])
+    finally:
+        manager.close()
+
+
+@pytest.mark.parametrize("failure_offset", [0, 1], ids=["first-page", "after-one-write"])
+def test_duplicate_failed_copy_releases_destination_name(client, monkeypatch, tmp_path, failure_offset):
+    from chromadb.api.models.Collection import Collection
+
+    from tldw_Server_API.app.core.config import settings
+    from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
+
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
+    src = client.post("/api/v1/vector_stores", json={"name": "Source", "dimensions": 3}).json()["id"]
+    url = f"/api/v1/vector_stores/{src}"
+    records = [{"id": str(i), "values": [1., float(i), 3.], "content": str(i)} for i in range(2)]
+    assert client.post(url + "/vectors", json={"records": records}).status_code == 200
+    original = Collection.get
+    reads = []
+
+    def read(collection, *args, **kwargs):
+        if collection.name == src and "offset" in kwargs and "embeddings" in kwargs.get("include", []):
+            kwargs["limit"] = 1
+            result = original(collection, *args, **kwargs)
+            offset = kwargs["offset"]
+            if offset == failure_offset and offset not in reads:
+                result["documents"] = []
+            reads.append(offset)
+            return result
+        return original(collection, *args, **kwargs)
+
+    monkeypatch.setattr(Collection, "get", read)
+    with ChromaDBManager(user_id="1", user_embedding_config=settings) as manager:
+        before = {col.name for col in manager.list_collections()}
+        failed = client.post(url + "/duplicate", json={"new_name": "Retry copy"})
+        assert failed.status_code == 500
+        assert reads == list(range(failure_offset + 1))
+        assert {col.name for col in manager.list_collections()} == before
+
+    retry = client.post(url + "/duplicate", json={"new_name": "Retry copy"})
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["upserted"] == 2
