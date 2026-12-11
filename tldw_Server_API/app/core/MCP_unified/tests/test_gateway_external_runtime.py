@@ -1388,6 +1388,27 @@ async def test_external_runtime_reconcile_starts_stops_restarts_and_refreshes() 
 
 
 @pytest.mark.asyncio
+async def test_external_image_alias_cannot_drop_per_hop_authority() -> None:
+    transport = RecordingExternalTransport(
+        server_id="research", tools=[ExternalToolDefinition(name="web.image_sources")]
+    )
+    manager = GatewayExternalRuntimeManager(
+        external_registry_store=InMemoryExternalRegistryStore([_server()]),
+        transport_factory=lambda _server: transport,
+    )
+    await manager.start_server("research")
+    tool = (await manager.list_virtual_tools())[0]
+    with pytest.raises(FederationPolicyDenied) as error:
+        await manager.execute_virtual_tool(
+            tool.virtual_name,
+            {"image_url": "https://public.example/x"},
+            effective_policy={"external_server_grants": [{"server_id": "research"}]},
+        )
+    assert error.value.reason_code == "unverified_url_permission_context"
+    assert transport.calls == []
+
+
+@pytest.mark.asyncio
 async def test_external_runtime_execution_uses_brokered_credentials_without_leaking_secrets() -> None:
     secret_header = "Bearer do-not-leak-header"
     secret_env = "do-not-leak-env"

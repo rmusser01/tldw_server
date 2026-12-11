@@ -41,6 +41,9 @@ async def shutdown_resource_cleanup(
         in_pytest_for_tts_shutdown=in_pytest_for_tts_shutdown,
         guard_exceptions=startup_guard_exceptions,
     )
+    from tldw_Server_API.app.services.startup_image_search import close_image_search
+
+    await close_image_search(app)
     await _shutdown_http_client(
         guard_exceptions=startup_guard_exceptions,
     )

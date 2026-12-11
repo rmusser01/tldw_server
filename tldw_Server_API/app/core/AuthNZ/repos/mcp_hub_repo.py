@@ -3479,7 +3479,7 @@ class McpHubRepo:
                 WHERE name = ?
                   AND owner_scope_type = ?
                   AND (
-                    (owner_scope_id IS NULL AND ? IS NULL)
+                    (owner_scope_id IS NULL AND CAST(? AS INTEGER) IS NULL)
                     OR owner_scope_id = ?
                   )
                 ORDER BY id DESC
@@ -3497,7 +3497,7 @@ class McpHubRepo:
                 WHERE name = ?
                   AND owner_scope_type = ?
                   AND (
-                    (owner_scope_id IS NULL AND ? IS NULL)
+                    (owner_scope_id IS NULL AND CAST(? AS INTEGER) IS NULL)
                     OR owner_scope_id = ?
                   )
                 ORDER BY id DESC
@@ -3543,8 +3543,8 @@ class McpHubRepo:
                    is_immutable,
                    created_by, updated_by, created_at, updated_at
             FROM mcp_approval_policies
-            WHERE (? IS NULL OR owner_scope_type = ?)
-              AND (? IS NULL OR owner_scope_id = ?)
+            WHERE (CAST(? AS TEXT) IS NULL OR owner_scope_type = ?)
+              AND (CAST(? AS INTEGER) IS NULL OR owner_scope_id = ?)
             ORDER BY name, id
             """,
             (
@@ -3693,7 +3693,7 @@ class McpHubRepo:
             FROM mcp_approval_decisions
             WHERE context_key = ?
               AND (
-                (conversation_id IS NULL AND ? IS NULL)
+                (conversation_id IS NULL AND CAST(? AS TEXT) IS NULL)
                 OR conversation_id = ?
               )
               AND tool_name = ?
@@ -3727,15 +3727,15 @@ class McpHubRepo:
             SELECT id, approval_policy_id, context_key, conversation_id, tool_name, scope_key,
                    decision, consume_on_match, expires_at, consumed_at, created_by, created_at
             FROM mcp_approval_decisions
-            WHERE (? IS NULL OR approval_policy_id = ?)
+            WHERE (CAST(? AS INTEGER) IS NULL OR approval_policy_id = ?)
               AND context_key = ?
               AND (
-                (? IS NULL AND conversation_id IS NULL)
+                (CAST(? AS TEXT) IS NULL AND conversation_id IS NULL)
                 OR conversation_id = ?
               )
               AND tool_name = ?
               AND scope_key = ?
-              AND (? IS NULL OR decision = ?)
+              AND (CAST(? AS TEXT) IS NULL OR decision = ?)
             ORDER BY id DESC
             """,
             (

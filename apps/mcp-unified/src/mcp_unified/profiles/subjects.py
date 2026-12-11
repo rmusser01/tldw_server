@@ -27,7 +27,7 @@ PATH_ARGUMENT_KEYS = frozenset(
     }
 )
 PATH_ARGUMENT_LIST_KEYS = frozenset({"paths", "files", "file_paths"})
-DOMAIN_ARGUMENT_KEYS = frozenset({"url", "uri", "domain", "host", "base_url"})
+DOMAIN_ARGUMENT_KEYS = frozenset({"url", "uri", "domain", "host", "base_url", "image_url"})
 DOMAIN_ARGUMENT_LIST_KEYS = frozenset({"urls", "uris", "domains", "hosts"})
 COMMAND_ARGUMENT_KEYS = frozenset({"command", "cmd", "shell_command"})
 COMMAND_ARGV_KEYS = frozenset({"argv"})

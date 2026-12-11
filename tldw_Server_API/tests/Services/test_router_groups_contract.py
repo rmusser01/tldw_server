@@ -417,6 +417,11 @@ def _install_minimal_required_router_modules(monkeypatch: pytest.MonkeyPatch) ->
     )
     _install_fake_router_module(
         monkeypatch,
+        "tldw_Server_API.app.api.v1.endpoints.image_search",
+        path="/image-sources",
+    )
+    _install_fake_router_module(
+        monkeypatch,
         "tldw_Server_API.app.api.v1.endpoints.research_runs",
         path="/runs",
     )

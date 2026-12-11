@@ -135,7 +135,7 @@ def apply_media_item_update(
 
             fts_title = fields.get("title", current_title)
             fts_content = new_content if content_actually_changed else current_content
-            if "title" in fields or content_actually_changed:
+            if "title" in fields or "type" in fields or content_actually_changed:
                 self._update_fts_media(
                     conn,
                     media_id,

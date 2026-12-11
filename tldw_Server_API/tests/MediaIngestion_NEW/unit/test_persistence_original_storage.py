@@ -68,6 +68,48 @@ class _FakeStorage:
         return self.delete_result
 
 
+@pytest.mark.asyncio
+async def test_image_staging_is_cleaned_after_durable_original_copy(tmp_path, monkeypatch):
+    """Keeping image originals must not retain their disposable upload staging directory."""
+    from io import BytesIO
+
+    from fastapi import UploadFile
+    from PIL import Image
+    from starlette.datastructures import Headers
+
+    buffer = BytesIO()
+    Image.new("RGB", (2, 3), "red").save(buffer, format="PNG")
+    data = buffer.getvalue()
+    staging_dirs = []
+    original_manager = input_sourcing.TempDirManager
+
+    class RecordingManager(original_manager):
+        def __enter__(self):
+            path = super().__enter__()
+            staging_dirs.append(path)
+            return path
+
+    storage = FileSystemStorage(tmp_path / "storage")
+    monkeypatch.setattr(Storage, "get_storage_backend", lambda: storage)
+    db = create_media_database(db_path=str(tmp_path / "media.db"), client_id="321")
+    try:
+        response = await ingestion_persistence.add_media_orchestrate(
+            background_tasks=BackgroundTasks(),
+            form_data=AddMediaForm(media_type="image", keep_original_file=True, perform_analysis=False),
+            files=[UploadFile(BytesIO(data), filename="source.png", headers=Headers({"content-type": "image/png"}))],
+            db=db,
+            current_user=SimpleNamespace(id=321),
+            usage_log=SimpleNamespace(log_event=lambda *a, **k: None),
+            temp_dir_manager_cls=RecordingManager,
+        )
+        assert response.status_code == 200
+        row = db.get_media_file(json.loads(response.body)["results"][0]["db_id"], "original")
+        assert (await storage.retrieve(row["storage_path"])).read() == data
+        assert staging_dirs and all(not path.exists() for path in staging_dirs)
+    finally:
+        db.close_connection()
+
+
 class _FakeDB:
     def __init__(self) -> None:
         self.db_path_str = ":memory:"

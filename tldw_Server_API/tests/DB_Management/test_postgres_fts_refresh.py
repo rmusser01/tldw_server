@@ -97,6 +97,41 @@ def _trigger_oid(backend, table, name):
 
 
 @pytest.mark.integration
+def test_media_fts_excludes_an_original_until_it_has_text(fts_backend):
+    backend = fts_backend
+    backend.execute("CREATE TABLE media (id integer, type text, title text, content text)")
+    backend.execute("INSERT INTO media VALUES (1, 'image', 'flower', '')")
+    backend.create_fts_table("media_fts", "media", ["title", "content"])
+    backend.execute("INSERT INTO media VALUES (2, 'image', 'flower', '')")
+    assert backend.execute("SELECT count(*) FROM media WHERE media_fts_tsv IS NOT NULL").scalar == 0
+
+    _count_updates(backend, "media")
+    backend.create_fts_table("media_fts", "media", ["title", "content"])
+    assert _writes(backend) == 0
+
+    backend.execute("UPDATE media SET content='botanical notes' WHERE id=2")
+    assert backend.execute("SELECT id FROM media WHERE media_fts_tsv @@ plainto_tsquery('botanical')").scalar == 2
+
+
+@pytest.mark.integration
+def test_media_owner_reopen_accepts_a_null_vector_for_a_retained_image(fts_backend):
+    from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+    from tldw_Server_API.app.core.DB_Management.media_db.schema.postgres_runtime_validation import (
+        validate_postgres_owner_reopen,
+    )
+
+    db = MediaDatabase(":memory:", client_id="341", backend=fts_backend)
+    try:
+        db.add_media_with_keywords(
+            title="Flower", content="", media_type="image", owner_user_id=341, source_hash="a" * 64,
+        )
+        with fts_backend.transaction() as conn:
+            validate_postgres_owner_reopen(db, conn)
+    finally:
+        db.close_connection()
+
+
+@pytest.mark.integration
 def test_healthy_setup_preserves_trigger_and_changes_columns_on_the_first_call(fts_backend):
     from tldw_Server_API.app.core.DB_Management.backends.base import FTSQuery
 

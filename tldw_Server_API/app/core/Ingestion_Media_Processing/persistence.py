@@ -3019,6 +3019,13 @@ async def add_media_orchestrate(
 
     # --- 1. Validation (form parsing handled by get_add_media_form) ---
     _validate_inputs(form_data.media_type, form_data.urls, files)
+    if form_data.media_type == "image" and (
+        form_data.urls or not files or not form_data.keep_original_file or form_data.perform_analysis
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Image ingestion requires files only, keep_original_file=true and perform_analysis=false.",
+        )
 
     # TEST_MODE diagnostics for auth and DB context
     try:
@@ -3061,8 +3068,8 @@ async def add_media_orchestrate(
 
     results: list[dict[str, Any]] = []
     temp_dir_manager = TempDirManagerCls(  # type: ignore[call-arg]
-        # Document originals are stored permanently; their staging copies are disposable.
-        cleanup=not form_data.keep_original_file or form_data.media_type in {"pdf", "document", "ebook"},
+        # Durable originals do not need a second copy in the upload directory.
+        cleanup=not form_data.keep_original_file or form_data.media_type in {"pdf", "document", "ebook", "image"},
     )
     temp_dir_path: FilePath | None = None
     loop = asyncio.get_running_loop()
@@ -3120,19 +3127,43 @@ async def add_media_orchestrate(
                 + ([".mbox"] if getattr(form_data, "accept_mbox", False) else [])
                 + ([".pst", ".ost"] if getattr(form_data, "accept_pst", False) else []),
                 "json": [".json"],
+                "image": [".jpg", ".jpeg", ".png", ".webp"],
                 # For "document", allow a broad set; leave None to let validator handle.
             }
             allowed_exts = allowed_ext_map.get(str(form_data.media_type).lower())
 
-            saved_files_info, file_save_errors = await input_sourcing_mod.save_uploaded_files(
-                files or [],
-                temp_dir_path,
-                validator=file_validator_instance,
-                allowed_extensions=allowed_exts,
-                skip_archive_scanning=(
-                    str(form_data.media_type).lower() == "email" and bool(getattr(form_data, "accept_archives", False))
-                ),
-            )
+            if form_data.media_type == "image":
+                from tldw_Server_API.app.core.Image_Search.config import load_image_search_limits
+                from tldw_Server_API.app.core.Image_Search.contracts import ImageSearchError
+
+                saved_files_info, file_save_errors = [], []
+                try:
+                    image_limits = load_image_search_limits()
+                except ImageSearchError as exc:
+                    file_save_errors = [
+                        {"input_ref": upload.filename, "error": exc.message} for upload in files or []
+                    ]
+                else:
+                    for upload in files or []:
+                        saved, errors = await input_sourcing_mod.save_uploaded_files(
+                            [upload], temp_dir_path, validator=file_validator_instance,
+                            expected_media_type_key="image", allowed_extensions=allowed_exts,
+                            max_upload_bytes=image_limits.max_bytes,
+                        )
+                        for saved_file in saved:
+                            saved_file["declared_mime"] = upload.content_type
+                        saved_files_info.extend(saved)
+                        file_save_errors.extend(errors)
+            else:
+                saved_files_info, file_save_errors = await input_sourcing_mod.save_uploaded_files(
+                    files or [],
+                    temp_dir_path,
+                    validator=file_validator_instance,
+                    allowed_extensions=allowed_exts,
+                    skip_archive_scanning=(
+                        str(form_data.media_type).lower() == "email" and bool(getattr(form_data, "accept_archives", False))
+                    ),
+                )
 
             upload_error_status = _classify_upload_error(file_save_errors)
 
@@ -3240,6 +3271,50 @@ async def add_media_orchestrate(
                 await record_upload_bytes()
 
             # --- 5. Prepare Inputs and Options ---
+            if form_data.media_type == "image":
+                from tldw_Server_API.app.core.Ingestion_Media_Processing.image_upload import persist_original_image
+                from tldw_Server_API.app.core.Storage import get_storage_backend
+
+                for saved_file in saved_files_info:
+                    image_result = {
+                        "status": "Error",
+                        "input_ref": saved_file["original_filename"],
+                        "media_type": "image",
+                        "metadata": {},
+                        "content": None,
+                        "db_id": None,
+                        "original_file_id": None,
+                    }
+                    try:
+                        image_path = resolve_safe_local_path(FilePath(saved_file["path"]), temp_dir_path)
+                        if image_path is None:
+                            raise ImageSearchError("unsupported_image", "Invalid image upload")
+                        with image_path.open("rb") as image_file:
+                            image_data = image_file.read(image_limits.max_bytes + 1)
+                        media_id, file_id = await persist_original_image(
+                            user_id=str(current_user.id),
+                            filename=saved_file["original_filename"],
+                            data=image_data,
+                            mime_type=saved_file["declared_mime"],
+                            media_db=db,
+                            storage=get_storage_backend(),
+                            limits=image_limits,
+                        )
+                        image_result.update(
+                            status="Success",
+                            db_id=media_id,
+                            original_file_id=file_id,
+                            db_message="Original image stored.",
+                        )
+                    except ImageSearchError as image_error:
+                        image_result["error"] = image_error.message
+                    except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
+                        image_result["error"] = "Original image storage unavailable"
+                    results.append(image_result)
+                final_status_code = _determine_final_status(results)
+                request_outcome = _ingestion_request_outcome_from_status(final_status_code)
+                return JSONResponse(status_code=final_status_code, content={"results": results})
+
             uploaded_file_paths = [str(pf["path"]) for pf in saved_files_info]
             url_list = form_data.urls or []
             if url_list and form_data.media_type in ["video", "audio"]:

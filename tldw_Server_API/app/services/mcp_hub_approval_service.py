@@ -7,6 +7,7 @@ from typing import Any
 
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
+from tldw_Server_API.app.core.MCP_unified.tool_execution.hooks import is_image_search_call
 
 _SENSITIVE_ARGUMENT_KEYS = {
     "api_key",
@@ -114,6 +115,7 @@ def _scope_fingerprint_payload(
             "workspace_source_mode",
             "server_id",
             "server_name",
+            "domain_policy_fingerprint",
             "reason",
         ):
             value = str(scope_payload.get(key) or "").strip()
@@ -175,9 +177,12 @@ def _scope_key_for_tool_call(
     tool_args: Any,
     *,
     scope_payload: dict[str, Any] | None = None,
+    image_sensitive: bool = False,
 ) -> str:
     """Build a stable scope key for a tool invocation."""
     fingerprint_payload = _scope_fingerprint_payload(tool_args, scope_payload=scope_payload)
+    if image_sensitive or is_image_search_call(tool_name):
+        fingerprint_payload["image_arguments_v1"] = tool_args
     if fingerprint_payload:
         canonical = json.dumps(fingerprint_payload, sort_keys=True, separators=(",", ":"))
         digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
@@ -342,7 +347,12 @@ class McpHubApprovalService:
 
         context_key = _context_key_for_request(context)
         conversation_id = _conversation_id_for_request(context)
-        scope_key = _scope_key_for_tool_call(tool_name, tool_args, scope_payload=scope_payload)
+        scope_key = _scope_key_for_tool_call(
+            tool_name,
+            tool_args,
+            scope_payload=scope_payload,
+            image_sensitive=is_image_search_call(tool_name, tool_def=tool_def),
+        )
         existing = await self.repo.find_active_approval_decision(
             approval_policy_id=int(approval_policy_id) if approval_policy_id is not None else None,
             context_key=context_key,
@@ -383,6 +393,14 @@ class McpHubApprovalService:
 
         if not should_require:
             return {"status": "allow" if within_effective_policy else "deny", "reason": "policy_not_triggered"}
+
+        if is_image_search_call(tool_name, tool_def=tool_def):
+            # Exact existing approvals were checked above. Do not publish a new
+            # persistable URL/image scope fingerprint or argument preview.
+            return {
+                "status": "approval_required",
+                "approval": {"tool_name": tool_name, "reason": "image_approval_unavailable"},
+            }
 
         return {
             "status": "approval_required",

@@ -564,6 +564,12 @@ class ProfileAwareGatewayRuntime:
                 "mcp_policy_approval_grants",
                 approval_grant_markers,
             )
+        if name in {"web.image_sources", "web.image_similar", "web.image_identify"} and "image_url" in arguments:
+            # Remote JSON delegation cannot preserve trusted per-hop authority.
+            raise GatewayPolicyDenied(
+                "Image URL acquisition requires verified per-hop permissions",
+                reason_code="unverified_url_permission_context",
+            )
         return await self._backend.call_tool(
             name,
             arguments,

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import inspect
 import os
+import re
 import socket
 import sys
 import threading
@@ -949,8 +950,66 @@ def get_telemetry_manager() -> TelemetryManager:
     return _telemetry_manager
 
 
+_IMAGE_TRACE_EXCLUSIONS = (
+    r"/api/v1/research/image-(?:sources|similar|identify)(?:\?.*)?$",
+    r"/api/v1/research/image-staging(?:/|\?|$)",
+    # Generic MCP envelopes can contain image args before trusted tool dispatch.
+    r"/api/v1/mcp/(?:tools/execute|request|ws)(?:/|\?|$)",
+)
+
+
+def configure_native_image_exclusions(app: Any) -> None:
+    """Compose native FastAPI's existing exclusion before it can capture request data."""
+    config = getattr(app, "_telemetry", None)
+    native = getattr(app, "_native_telemetry", None)
+    if config is None and native is None:
+        return  # Older FastAPI has only the separately guarded contrib path.
+    # ponytail: FastAPI 0.162–0.165 native telemetry retains this exact private
+    # config reference. Reverify the boundary before supporting a different shape.
+    if (
+        not isinstance(config, dict)
+        or getattr(native, "config", None) is not config
+        or type(native).__module__ != "fastapi.telemetry._asgi"
+        or type(native).__name__ != "NativeTelemetry"
+        or not {"exclude", "tracing", "logs", "metrics"} <= config.keys()
+    ):
+        raise ValueError("Image search unavailable: native tracing configuration is not verified")
+    previous = config["exclude"]
+    if previous is not None and previous is getattr(app, "_tldw_native_image_exclusion", None):
+        return
+    if previous is not None and not callable(previous):
+        raise ValueError("Image search unavailable: native tracing configuration is not verified")
+    try:
+        patterns = [
+            re.compile(pattern)
+            for pattern in os.getenv(
+                "OTEL_PYTHON_FASTAPI_EXCLUDED_URLS", os.getenv("OTEL_PYTHON_EXCLUDED_URLS", "")
+            ).split(",")
+            if pattern
+        ]
+    except re.error:
+        raise ValueError("Image search unavailable: tracing exclusions are invalid") from None
+
+    def exclude(scope: Any) -> bool:
+        path = scope.get("path", "")
+        if any(re.search(pattern, path) for pattern in _IMAGE_TRACE_EXCLUSIONS):
+            return True
+        if previous is not None and previous(scope):
+            return True
+        if patterns:
+            from starlette.datastructures import URL
+
+            return any(pattern.search(str(URL(scope=scope))) for pattern in patterns)
+        return False
+
+    config["exclude"] = exclude
+    app._tldw_native_image_exclusion = exclude
+
+
 def instrument_fastapi_app(app: Any, telemetry_manager: TelemetryManager | None = None) -> bool:
     """Instrument a FastAPI app with OpenTelemetry if available."""
+    if app is not None:
+        configure_native_image_exclusions(app)
     if not OTEL_AVAILABLE or not FastAPIInstrumentor or app is None:
         return False
     try:
@@ -980,9 +1039,19 @@ def instrument_fastapi_app(app: Any, telemetry_manager: TelemetryManager | None 
             app,
             tracer_provider=tm.tracer_provider,
             meter_provider=tm.meter_provider,
+            excluded_urls=",".join(
+                filter(
+                    None,
+                    (
+                        os.getenv("OTEL_PYTHON_FASTAPI_EXCLUDED_URLS", os.getenv("OTEL_PYTHON_EXCLUDED_URLS", "")),
+                        *_IMAGE_TRACE_EXCLUSIONS,
+                    ),
+                )
+            ),
         )
         with suppress(_TELEMETRY_NONCRITICAL_EXCEPTIONS):
             app._tldw_otel_fastapi_instrumented = True
+            app._tldw_otel_image_exclusions = True
         return True
     except _TELEMETRY_NONCRITICAL_EXCEPTIONS as e:
         logger.debug(f"Could not instrument FastAPI app: {e}")

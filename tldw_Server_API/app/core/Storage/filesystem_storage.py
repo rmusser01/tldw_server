@@ -9,8 +9,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import os
+import re
 import uuid
 from collections.abc import AsyncIterator
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path, PurePath, PureWindowsPath
 from typing import BinaryIO
@@ -73,6 +76,49 @@ class FileSystemStorage(StorageBackend):
         safe_filename = self._sanitize_path_component(filename)
 
         return self.base_path / safe_user_id / "media" / str(media_id) / safe_filename
+
+    def transient_key(self, object_id: str) -> str:
+        """Choose a recoverable key isolated from all original media objects."""
+        if os.name != "posix" or not re.fullmatch(r"[a-f0-9]{64}", object_id):
+            raise StorageError("Transient storage is unavailable")
+        return f".image-search-staging/{object_id}.blob"
+
+    async def store_transient(self, key: str, data: bytes, mime_type: str, expires_at: datetime) -> str:
+        """Keep the entire locked write in one thread, even after cancellation."""
+        await asyncio.to_thread(self._transient_operation, key, data, expires_at)
+        return key
+
+    async def delete_transient(self, key: str) -> None:
+        """Delete only the exact final and interrupted temporary staging files."""
+        await asyncio.to_thread(self._transient_operation, key, None, None)
+
+    def _transient_operation(self, key: str, data: bytes | None, expires_at: datetime | None) -> None:
+        """Fence sweeps against writes with one stable POSIX directory lock."""
+        if os.name != "posix" or not re.fullmatch(r"\.image-search-staging/[a-f0-9]{64}\.blob", key):
+            raise StorageError("Invalid transient storage key")
+        import fcntl
+
+        directory = self._validate_path(self.base_path / ".image-search-staging")
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path = self._validate_path(self.base_path / key)
+        temporary = path.with_suffix(".tmp")
+        # ponytail: one staging lock limits throughput; use per-object locks if measured contention warrants it.
+        descriptor = os.open(directory, os.O_RDONLY)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            if data is None:
+                path.unlink(missing_ok=True)
+                temporary.unlink(missing_ok=True)
+            else:
+                if expires_at is None or expires_at.utcoffset() != timedelta(0):
+                    raise StorageError("Transient expiry requires UTC")
+                if datetime.now(timezone.utc) >= expires_at:
+                    raise StorageError("Transient write expired")
+                with temporary.open("xb") as output:
+                    output.write(data)
+                temporary.replace(path)
+        finally:
+            os.close(descriptor)
 
     def _sanitize_path_component(self, component: str) -> str:
         """
@@ -179,9 +225,7 @@ class FileSystemStorage(StorageBackend):
                         raise cancelled from None
                 raise PublishedFileCancelled(relative_path) from cancelled
 
-            logger.info(
-                f"Stored file: {relative_path} ({total_bytes} bytes)"
-            )
+            logger.info("Stored file ({} bytes)", total_bytes)
             return relative_path
 
         except (Exception, asyncio.CancelledError) as e:
@@ -189,7 +233,7 @@ class FileSystemStorage(StorageBackend):
                 await aiofiles.os.remove(temp_path)
             if isinstance(e, asyncio.CancelledError):
                 raise
-            logger.error(f"Failed to store file {file_path}: {e}")
+            logger.error("Failed to store file ({})", type(e).__name__)
             raise StorageError(f"Failed to store file: {e}", path=str(file_path)) from e
 
     async def retrieve(self, path: str) -> BinaryIO:
@@ -214,7 +258,7 @@ class FileSystemStorage(StorageBackend):
         except FileNotFoundError:
             raise
         except Exception as e:
-            logger.error(f"Failed to retrieve file {path}: {e}")
+            logger.error("Failed to retrieve file ({})", type(e).__name__)
             raise StorageError(f"Failed to retrieve file: {e}", path=path) from e
 
     def retrieve_stream(self, path: str, chunk_size: int = 65536) -> AsyncIterator[bytes]:
@@ -273,8 +317,8 @@ class FileSystemStorage(StorageBackend):
         except FileNotFoundError:
             raise
         except Exception as e:
-            logger.error(f"Failed to stream range for file {path}: {e}")
-            raise StorageError(f"Failed to stream range for file: {e}", path=path) from e
+            logger.error("Failed to stream file ({})", type(e).__name__)
+            raise StorageError(f"Failed to stream file: {e}", path=path) from e
 
     async def delete(self, path: str) -> bool:
         """
@@ -301,12 +345,12 @@ class FileSystemStorage(StorageBackend):
             raise
 
         if not full_path.exists():
-            logger.debug(f"File already deleted or not found: {path}")
+            logger.debug("File already deleted or not found")
             return False
 
         try:
             await aiofiles.os.remove(full_path)
-            logger.info(f"Deleted file: {path}")
+            logger.info("Deleted file")
 
             # Try to clean up empty parent directories
             await self._cleanup_empty_dirs(full_path.parent)
@@ -316,7 +360,7 @@ class FileSystemStorage(StorageBackend):
             # Another cleanup attempt may remove it after the existence check.
             return False
         except Exception as e:
-            logger.error(f"Failed to delete file {path}: {e}")
+            logger.error("Failed to delete file ({})", type(e).__name__)
             raise StorageError(f"Failed to delete file: {e}", path=path) from e
 
     async def _cleanup_empty_dirs(self, dir_path: Path) -> None:
@@ -335,13 +379,13 @@ class FileSystemStorage(StorageBackend):
                     break
                 if current.exists() and not any(current.iterdir()):
                     await aiofiles.os.rmdir(current)
-                    logger.debug(f"Removed empty directory: {current}")
+                    logger.debug("Removed empty storage directory")
                 else:
                     break
                 current = current.parent
         except Exception as e:
             # Non-critical, just log
-            logger.debug(f"Could not clean up directories: {e}")
+            logger.debug("Could not clean up storage directories ({})", type(e).__name__)
 
     async def exists(self, path: str) -> bool:
         """
@@ -382,7 +426,7 @@ class FileSystemStorage(StorageBackend):
         except FileNotFoundError:
             raise
         except Exception as e:
-            logger.error(f"Failed to get file size for {path}: {e}")
+            logger.error("Failed to get file size ({})", type(e).__name__)
             raise StorageError(f"Failed to get file size: {e}", path=path) from e
 
     def get_url(self, path: str) -> str | None:
@@ -429,7 +473,7 @@ class FileSystemStorage(StorageBackend):
                     hasher.update(chunk)
             return hasher.hexdigest()
         except Exception as e:
-            logger.error(f"Failed to compute checksum for {path}: {e}")
+            logger.error("Failed to compute checksum ({})", type(e).__name__)
             raise StorageError(f"Failed to compute checksum: {e}", path=path) from e
 
     def get_full_path(self, path: str) -> Path:

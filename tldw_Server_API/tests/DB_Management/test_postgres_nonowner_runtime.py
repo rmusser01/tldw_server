@@ -507,6 +507,37 @@ def test_nonowner_media_reopen_refuses_drift_without_repair(migrated_runtime, dr
 
 
 @pytest.mark.parametrize("migrated_runtime", [False], indirect=True)
+def test_owner_reconciles_previous_media_fts_before_nonowner_reopens(migrated_runtime):
+    from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+
+    f = migrated_runtime
+    with f.admin.transaction() as conn:
+        conn.execute("""
+            CREATE OR REPLACE FUNCTION update_media_fts_tsv_function() RETURNS trigger
+            LANGUAGE plpgsql AS $$
+            BEGIN
+                NEW.media_fts_tsv := to_tsvector('english', coalesce(NEW.title, '') || ' ' || coalesce(NEW.content, ''));
+                RETURN NEW;
+            END;
+            $$
+        """)
+    with pytest.raises(DatabaseError, match="FTS catalog drifted for media"):
+        MediaDatabase(":memory:", client_id="101", backend=f.backend)
+
+    owner_backend = DatabaseBackendFactory.create_backend(f.owner.config)
+    try:
+        owner_db = MediaDatabase(":memory:", client_id="101", backend=owner_backend)
+        owner_db.close_connection()
+    finally:
+        owner_backend.get_pool().close_all()
+    db = MediaDatabase(":memory:", client_id="101", backend=f.backend)
+    try:
+        assert get_media_by_id(db, f.source_id)["content"] == "Migrated Rowan Observatory source"  # nosec B101
+    finally:
+        db.close_connection()
+
+
+@pytest.mark.parametrize("migrated_runtime", [False], indirect=True)
 def test_media_only_schema_does_not_require_conversation_policy(migrated_runtime):
     """A standalone Media schema also supports the ordinary runtime login."""
     f = migrated_runtime
