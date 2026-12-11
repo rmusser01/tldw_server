@@ -219,3 +219,76 @@ def test_lexical_pages_break_equal_rank_and_time_ties_by_id(exemplar_db, monkeyp
         assert total == 3
         page_ids.append(page[0]["id"])
     assert page_ids == sorted(ids)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("filters", "eligible_supplements"),
+    [
+        ({}, ["emotion", "scenario", "rhetorical", "eligible"]),
+        ({"emotion": "happy"}, ["scenario", "rhetorical", "eligible"]),
+        ({"scenario": "debate"}, ["emotion", "rhetorical", "eligible"]),
+        ({"rhetorical": ["opener", "metaphor"]}, ["emotion", "scenario", "eligible"]),
+        ({"emotion": "happy", "scenario": "debate"}, ["rhetorical", "eligible"]),
+        ({"emotion": "happy", "rhetorical": ["opener", "metaphor"]}, ["scenario", "eligible"]),
+        ({"scenario": "debate", "rhetorical": ["opener", "metaphor"]}, ["emotion", "eligible"]),
+        ({"emotion": "happy", "scenario": "debate", "rhetorical": ["opener", "metaphor"]}, ["eligible"]),
+    ],
+    ids=["none", "emotion", "scenario", "rhetoric", "emotion-scenario", "emotion-rhetoric", "scenario-rhetoric", "all"],
+)
+async def test_hybrid_pages_rank_only_filter_eligible_exemplars(
+    exemplar_db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch, filters: dict, eligible_supplements: list[str]
+) -> None:
+    """An otherwise highest-scoring mismatch cannot displace eligible semantic or lexical hits."""
+    from tldw_Server_API.app.api.v1.endpoints import characters_endpoint as endpoint
+    from tldw_Server_API.app.api.v1.schemas.character_schemas import CharacterExemplarSearchRequest
+
+    character = exemplar_db.add_character_card({"name": "Hybrid owner"})
+    matching = {"emotion": "happy", "scenario": "debate", "rhetorical": ["opener", "metaphor"]}
+    overrides = {
+        "lexical": {"text": "Citrine archive"},
+        "eligible": {},
+        "emotion": {"emotion": "angry"},
+        "scenario": {"scenario": "small_talk"},
+        "rhetorical": {"rhetorical": ["opener"]},
+    }
+    ids = {
+        name: exemplar_db.add_character_exemplar(character, {"text": name, **matching, **fields})["id"]
+        for name, fields in overrides.items()
+    }
+    expected_ids = [ids[name] for name in [*eligible_supplements, "lexical"]]
+    if len(filters) == 3:
+        # Recent ineligible rows would fill an unfiltered two-row supplemental pool.
+        monkeypatch.setattr(endpoint, "_EXEMPLAR_SEARCH_HYBRID_CANDIDATE_CAP", 2)
+    scores = {
+        ids[name]: score
+        for name, score in (("emotion", 1.0), ("scenario", 0.99), ("rhetorical", 0.98), ("eligible", 0.97))
+    }
+    observed = set()
+
+    def score(_query: str, candidates: list[dict], **kwargs: Any) -> dict[str, float]:
+        observed.update(row["id"] for row in candidates)
+        return {row["id"]: scores.get(row["id"], 0.0) for row in candidates}
+
+    monkeypatch.setattr(endpoint._persona_exemplar_embeddings, "score_exemplars_with_embeddings", score)
+    request = CharacterExemplarSearchRequest(query="Citrine", filter=filters, limit=1, use_embedding_scores=True)
+    for offset in range(len(expected_ids) + 1):
+        page = await endpoint.search_character_exemplars_endpoint(
+            request.model_copy(update={"offset": offset}), character, exemplar_db
+        )
+        assert page.total == len(expected_ids)
+        assert [row.id for row in page.items] == expected_ids[offset : offset + 1]
+        assert page.pagination.has_more == (offset + 1 < len(expected_ids))
+    assert observed == set(expected_ids)
+
+    monkeypatch.setattr(
+        endpoint._persona_exemplar_embeddings, "score_exemplars_with_embeddings", lambda *args, **kwargs: {}
+    )
+    for offset in (0, 1):
+        page_request = request.model_copy(update={"offset": offset})
+        hybrid = await endpoint.search_character_exemplars_endpoint(page_request, character, exemplar_db)
+        lexical = await endpoint.search_character_exemplars_endpoint(
+            page_request.model_copy(update={"use_embedding_scores": False}), character, exemplar_db
+        )
+        assert hybrid == lexical
+        assert hybrid.total == 1
