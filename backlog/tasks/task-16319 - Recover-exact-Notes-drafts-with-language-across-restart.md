@@ -1,11 +1,11 @@
 ---
-id: TASK-16157
+id: TASK-16319
 title: Recover exact Notes drafts with language across restart
 status: Done
 created_date: 2026-10-07 03:08
 dependencies:
-- TASK-16154
-- TASK-16156
+- TASK-16316
+- TASK-16318
 assignee:
 - '@codex'
 labels:
@@ -62,6 +62,7 @@ Ruling34 (progress.md and task-5-fix3-findings.md): use the existing complete so
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Implemented coherent authority-scoped recovery in the existing v3 browser queue with exact source/revision cleanup and stable retained-error retry. Ordinary Save and queued legacy creation now bind complete acknowledgement language/identity/version to the preserved newer body; absent metadata stays unknown and explicit language intent remains protected. All mutation replies require matching complete source/identity/version before cleanup (Ruling34); portable capability/equality checks remain separate. The actual setter/queue/ack share raw nonempty1..100-codepoint language validation without normalization. Actual New/reset/duplicate ownership and quota/authority fences remain intact. Existing ADR070 governs. Final amended structured/authority/actual-page trio89 passes; whole frontend typecheck exit0 recorded; no introduced scoped lint debt and changed-region formatting verified. Three scoped rounds are clean. Inherited static/formatter debt and later live/OS-kill/editor release gates remain explicit; no new storage/runtime owner.
 Identity compatibility, 2026-12-10: this structured Notes record was TASK-13591 in the published PR3226 history; renamed to TASK-16157 because current dev already owns the old ID for unrelated work. Original accepted decisions and historical evidence remain unchanged. Mapping: Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md.
+2026-12-11 final identity compatibility: published TASK-13591 became intermediate TASK-16157 during the Dec10 integration, now TASK-16319 after newly merged dev/open-PR collisions. Preserve dev identities and all historical reasoning. Frozen216-PR inventory observed maximum16186; final ordered block16314-16326 leaves127 gaps. See Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 ## Final Summary
 

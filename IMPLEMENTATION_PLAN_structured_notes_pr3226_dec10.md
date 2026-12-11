@@ -2,12 +2,12 @@
 
 Published source: `393c64159c5683889e5d2f29486aa8221269620f`.
 Pinned integration base: `dce61a70cb02e924e82a4f9e823bc7f50cf1cdeb`.
-Tracking: TASK-16164 (published TASK-13598), with the feature identity map in Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md.
+Tracking: TASK-16326 (published TASK-13598), with the feature identity map in Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md.
 Safety ref: `codex/structured-notes-pr3226-pre-dec10`.
 Read-only assessment: `/private/tmp/structured-notes-pr-resume-2026-12-10/s-assessment.md`.
 
 ADR required: no new policy ADR for direct current-owner integration.
-ADR path: accepted structured Notes ADR153–157 (identities reconciled, rationale unchanged); current ADR031/034/065/084/142.
+ADR path: accepted structured Notes ADR287–291 (identities reconciled, rationale unchanged); current ADR031/034/065/084/142.
 Reason: preserve approved source, nullable opaque language, native undo, complete immutable acknowledgments, scoped recovery, and current application boundaries. New schema allocations implement the existing language decision. A changed lineage-conversion or other durable policy requires an explicit architecture assessment before implementation.
 
 ## Stage 1: Tracking and identity compatibility
@@ -42,11 +42,11 @@ Reason: preserve approved source, nullable opaque language, native undo, complet
 
 Receipt002 exposed an incorrect extra context argument to the current catalog helper. Receipt003 then established that the helper is deliberately restricted and excludes Notes; receipt005 independently reproduced that owner mismatch on genuine legacy/native/latest controls. Use fixed literal Notes/quota introspection in the owning new migration/admission code and retain the existing restricted helper whitelist. Receipt004 successfully seeded a genuine published393c structured79 store; no safety-success claim follows from that seed alone.
 
-The independently requested title-bound check found that current S raw NoteStore has no maximum while canonical API and the new portable carrier use255. Remove only the feature-introduced raw-store255 ceiling, retaining exact source/title, type/nonblank validation and existing API/portable255 contracts. Add a focused raw long-title/source/mode update and portable overlong preflight-before-replacement control. No C4096 limit, truncation, new API policy or broad repair. ADR required: no new policy ADR; preserve existing owner acceptance and ADR153 source semantics.
+The independently requested title-bound check found that current S raw NoteStore has no maximum while canonical API and the new portable carrier use255. Remove only the feature-introduced raw-store255 ceiling, retaining exact source/title, type/nonblank validation and existing API/portable255 contracts. Add a focused raw long-title/source/mode update and portable overlong preflight-before-replacement control. No C4096 limit, truncation, new API policy or broad repair. ADR required: no new policy ADR; preserve existing owner acceptance and ADR287 source semantics.
 
 ## Next bounded backend stage
 
-Qualify the three tracked SQLite lineage controls and the affected current Notes API/import, complete-note Sync negotiation, immutable compound acknowledgment/replay and guarded transaction/authority tests. Bind actual modules and freeze the staged source first. Update the deliberate migration-version pins to90/96 alongside the already extended registries. Replace the old PG test that lowered a latest marker to82 with genuine native83/native95 constructor histories, asserting actual marker, no language column and native quota_owner_json before upgrade. Use the official required PostgreSQL fixture on a fresh disposable task-owned host only after SQLite/API gates pass; retain cleanup receipts and do not infer success from skips. ADR required: no new policy ADR; these controls and pin changes directly verify ADR153 and current storage/operation ownership.
+Qualify the three tracked SQLite lineage controls and the affected current Notes API/import, complete-note Sync negotiation, immutable compound acknowledgment/replay and guarded transaction/authority tests. Bind actual modules and freeze the staged source first. Update the deliberate migration-version pins to90/96 alongside the already extended registries. Replace the old PG test that lowered a latest marker to82 with genuine native83/native95 constructor histories, asserting actual marker, no language column and native quota_owner_json before upgrade. Use the official required PostgreSQL fixture on a fresh disposable task-owned host only after SQLite/API gates pass; retain cleanup receipts and do not infer success from skips. ADR required: no new policy ADR; these controls and pin changes directly verify ADR287 and current storage/operation ownership.
 
 ## 2026-12-11 qualification recovery
 

@@ -1,7 +1,7 @@
 # Structured Notes PR3226 current-owner integration, 2026-12-10
 
 Status: in progress; existing draft PR3226 is not updated, merge-ready or newly qualified.
-Tracking: TASK-16164 (published TASK-13598). See the [identity map](Structured_Notes_PR3226_Dec10_Identity_Map.md), [full feature/hunk owner map](Structured_Notes_PR3226_Dec10_Owner_Map.json) and root `IMPLEMENTATION_PLAN_structured_notes_pr3226_dec10.md`.
+Tracking: TASK-16326 (published TASK-13598, intermediate TASK-16164). See the [identity map](Structured_Notes_PR3226_Dec10_Identity_Map.md), [full feature/hunk owner map](Structured_Notes_PR3226_Dec10_Owner_Map.json) and root `IMPLEMENTATION_PLAN_structured_notes_pr3226_dec10.md`.
 
 ## Source and decisions
 
@@ -82,3 +82,5 @@ Receipt019 qualified frozen backend tree2ad0f26a02431136fa9b08d78d4a22efe90e30ea
 Root staged seven frontend owner/test paths after focused recovery/fixture qualification; their exact after-hashes match the shared index and working files in s-frontend/staged-fe-sha256.json. Frontend broader fixture accounting and unrelated package typecheck failures remain under Root's report; these are not backend or current-dev93/99 evidence. This is a coherent source checkpoint before the next approved current-dev integration, not completion or publication.
 
 Fresh final identity inventory captured216 open PRs and all14 truncated file listings, pinned084 paths and local worktree heads. Max observed task16186; explicit ordered feature block16314-16326 leaves127 gaps. All intermediate ADR153-157 now collide with open PRs; max observedADR159, proposed feature-only287-291 preserves equal headroom. The current Python CLI supports explicit top-level IDs but no documented branch-block/manual-inventory cache mode. Preserve dev identities and original/intermediate/final provenance; accepted rationale remains unchanged. Raw captures remain private in final-identity-inventory.
+
+Final identity reconciliation completed through the canonical Python CLI: all13 exact-path renumbers returned0; all dependency fields were retargeted through CLI and checked against the recorded map; all parents remain unset and references are unchanged. The warning receipt contains0 warnings. Final tasks16314-16326 and ADR287-291 retain original/intermediate aliases in the tracked identity map. Both canonical and Published ADR bodies compare byte-for-byte after identity normalization, with historical provenance retained and a final compatibility note appended. No unrelated dev identity or accepted policy moved. Identity checkpoint precedes the single approved rebase to084; no latest-head qualification follows from earlier90/96 results.

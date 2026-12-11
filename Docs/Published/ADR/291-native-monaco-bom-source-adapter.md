@@ -1,13 +1,13 @@
-# ADR-157: Native Monaco BOM source adapter
+# ADR-291: Native Monaco BOM source adapter
 
 **Status:** Accepted
 **Date:** 2026-10-11
-**Decision owner:** TASK-16161 controller, Rulings51–52
-**Related task:** TASK-16161
+**Decision owner:** TASK-16323 controller, Rulings51–52
+**Related task:** TASK-16323
 **Related spec:** Chatbook Docs/superpowers/specs/2026-09-27-structured-document-editing-design.md
 **Related plan:** Chatbook Docs/superpowers/plans/2026-09-27-structured-document-editing.md
 **Backfilled from:** N/A — controller decision recorded before adapter adoption
-**Extends:** [ADR-153](153-portable-note-language-and-negotiated-structured-editing.md)
+**Extends:** [ADR-287](287-portable-note-language-and-negotiated-structured-editing.md)
 
 ## Decision
 
@@ -38,3 +38,8 @@ This accepted decision was first recorded as ADR-069 in the reviewed structured-
 ## December 2026 identity compatibility
 
 This accepted structured Notes decision was published as ADR-074 in PR3226. It is now ADR-157 to preserve existing dev identities during current-owner integration. The accepted rationale and product policy are unchanged; original commits retain their historical identifier. See `Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md`.
+
+
+## 2026-12-11 final identity compatibility
+
+Published PR3226 used ADR-074; the Dec10 integration used intermediate ADR-157; this decision is now ADR-291 because open PRs own the intermediate identity. Earlier provenance text records those branch aliases. Accepted rationale, approval and product policy are unchanged. Related task identifiers follow the original/intermediate/final mapping in `Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md`.

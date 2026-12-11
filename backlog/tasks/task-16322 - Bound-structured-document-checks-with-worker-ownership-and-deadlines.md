@@ -1,10 +1,10 @@
 ---
-id: TASK-16160
+id: TASK-16322
 title: Bound structured document checks with worker ownership and deadlines
 status: Done
 created_date: 2026-10-11 22:04
 dependencies:
-- TASK-16159
+- TASK-16321
 assignee:
 - '@codex'
 labels:
@@ -58,6 +58,7 @@ Implemented bounded local browser worker/client and permanent lease scheduler wi
 Fix1: corrected review I2 once in shared request-aware createCheckResult. Zero-range refusal performs no source enumeration, while nonzero Unicode range validation stops at the required endpoint without scalar-array allocation. Oversize/excerpt/unsupported Check+Format refuse without Worker/source scans; EOF/emoji/combining/CRLF/out-of-bounds tests pass.186 targeted affected-consumer tests, scoped ESLint/Prettier and whole-web types exit0 with exact current command/exit/output records under C task10-evidence/fix1. Original silent exits remain Cannot Verify, old index unchanged; seven localStorage notices/pages notice retained. ADR070/R39–R42 and all seven owner/platform gates unchanged; no browser build replay. Keep In Progress for fresh scoped review.
 Independent original coordinated review plus fresh scoped fix1 review accepted: both Important findings addressed, no new breakage. Original worker qualification and amended 23 Python / 186 browser controls, scoped static checks and exact current command/exit records retained. ADR194/065 and R39-R42 govern isolation, native factories, known default Turbopack gate and asynchronous browser cleanup. Historical silent exits/lost attachments remain unverified; actual editor ownership/save/history/IME/accessibility/production/platform qualification stays I2/I3/I5. No full sweep or unchanged build/lifecycle replay.
 Identity compatibility, 2026-12-10: this structured Notes record was TASK-13594 in the published PR3226 history; renamed to TASK-16160 because current dev already owns the old ID for unrelated work. Original accepted decisions and historical evidence remain unchanged. Mapping: Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md.
+2026-12-11 final identity compatibility: published TASK-13594 became intermediate TASK-16160 during the Dec10 integration, now TASK-16322 after newly merged dev/open-PR collisions. Preserve dev identities and all historical reasoning. Frozen216-PR inventory observed maximum16186; final ordered block16314-16326 leaves127 gaps. See Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 ## Final Summary
 

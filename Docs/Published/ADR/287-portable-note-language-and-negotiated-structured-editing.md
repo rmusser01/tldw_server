@@ -1,10 +1,10 @@
-# ADR-153: Portable note language and negotiated structured editing
+# ADR-287: Portable note language and negotiated structured editing
 
 **Status:** Accepted
 **Date:** 2026-10-06
 **Backfilled from:** not backfilled
 **Decision owner:** Structured document editing requester, approved design 2026-09-27
-**Related task:** TASK-16154
+**Related task:** TASK-16316
 **Related spec/plan:** Chatbook `Docs/superpowers/specs/2026-09-27-structured-document-editing-design.md`, `Docs/superpowers/plans/2026-09-27-structured-document-foundations.md`, and ADR-194
 **Extends:** ADR-031; its accepted version-1 payload remains unchanged.
 
@@ -87,7 +87,7 @@ through; only that absent-row path briefly serializes other Notes writes. SQLite
 already supplies its database write fence. The expected product version is a
 process-local admission condition and never changes v1 payloads or hashes.
 
-## Complete publication qualification (F3, TASK-16155)
+## Complete publication qualification (F3, TASK-16317)
 
 The allocated clear `notes.note` adapter/schema pair is `(2, 2)`. Its complete
 snapshot contains all four v1 fields and explicit `content_language`, either null
@@ -218,7 +218,7 @@ New Chatbook Notes archives use verified 4.0 and identity-based JSON carriers,
 including null-language Notes and Canvas when present; readers 1.0–3.0 remain
 available. No new transport, store, capability provider or import service.
 
-### Browser engine qualification (E3, TASK-16159, 2026-10-07)
+### Browser engine qualification (E3, TASK-16321, 2026-10-07)
 
 Accept exact runtime pins `jsonc-parser` 3.3.1 (MIT) and `yaml` 2.8.1 (ISC)
 for the pure shared document engine. Both distributions have no runtime
@@ -260,7 +260,7 @@ This narrows browser admission beyond the unchanged shared v1 fixture profile;
 source/save authority is unchanged. The late self-review correction was made
 after isolated package pinning but before final acceptance or a source commit.
 
-### Bounded worker ownership (E4 / TASK-16160, Ruling39)
+### Bounded worker ownership (E4 / TASK-16322, Ruling39)
 
 Browser checks and formatting use the same app-owned local worker lane with an
 active-editor lease, one executing snapshot and only its latest pending successor.
@@ -329,3 +329,8 @@ This accepted decision was first recorded as ADR-065 in the reviewed structured-
 ## December 2026 identity compatibility
 
 This accepted structured Notes decision was published as ADR-070 in PR3226. It is now ADR-153 to preserve existing dev identities during current-owner integration. The accepted rationale and product policy are unchanged; original commits retain their historical identifier. See `Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md`.
+
+
+## 2026-12-11 final identity compatibility
+
+Published PR3226 used ADR-070; the Dec10 integration used intermediate ADR-153; this decision is now ADR-287 because open PRs own the intermediate identity. Earlier provenance text records those branch aliases. Accepted rationale, approval and product policy are unchanged. Related task identifiers follow the original/intermediate/final mapping in `Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md`.

@@ -55,7 +55,7 @@
     {
       "publishedPath": "Docs/ADR/070-portable-note-language-and-negotiated-structured-editing.md",
       "targets": [
-        "Docs/ADR/153-portable-note-language-and-negotiated-structured-editing.md"
+        "Docs/ADR/287-portable-note-language-and-negotiated-structured-editing.md"
       ],
       "hunks": [
         {
@@ -70,7 +70,7 @@
     {
       "publishedPath": "Docs/ADR/071-local-monaco-asset-owner.md",
       "targets": [
-        "Docs/ADR/154-local-monaco-asset-owner.md"
+        "Docs/ADR/288-local-monaco-asset-owner.md"
       ],
       "hunks": [
         {
@@ -85,7 +85,7 @@
     {
       "publishedPath": "Docs/ADR/072-notes-temporary-language-mode.md",
       "targets": [
-        "Docs/ADR/155-notes-temporary-language-mode.md"
+        "Docs/ADR/289-notes-temporary-language-mode.md"
       ],
       "hunks": [
         {
@@ -100,7 +100,7 @@
     {
       "publishedPath": "Docs/ADR/073-exact-source-secondary-note-capture.md",
       "targets": [
-        "Docs/ADR/156-exact-source-secondary-note-capture.md"
+        "Docs/ADR/290-exact-source-secondary-note-capture.md"
       ],
       "hunks": [
         {
@@ -115,7 +115,7 @@
     {
       "publishedPath": "Docs/ADR/074-native-monaco-bom-source-adapter.md",
       "targets": [
-        "Docs/ADR/157-native-monaco-bom-source-adapter.md"
+        "Docs/ADR/291-native-monaco-bom-source-adapter.md"
       ],
       "hunks": [
         {
@@ -149,7 +149,7 @@
     {
       "publishedPath": "Docs/Published/ADR/070-portable-note-language-and-negotiated-structured-editing.md",
       "targets": [
-        "Docs/Published/ADR/153-portable-note-language-and-negotiated-structured-editing.md"
+        "Docs/Published/ADR/287-portable-note-language-and-negotiated-structured-editing.md"
       ],
       "hunks": [
         {
@@ -164,7 +164,7 @@
     {
       "publishedPath": "Docs/Published/ADR/071-local-monaco-asset-owner.md",
       "targets": [
-        "Docs/Published/ADR/154-local-monaco-asset-owner.md"
+        "Docs/Published/ADR/288-local-monaco-asset-owner.md"
       ],
       "hunks": [
         {
@@ -179,7 +179,7 @@
     {
       "publishedPath": "Docs/Published/ADR/072-notes-temporary-language-mode.md",
       "targets": [
-        "Docs/Published/ADR/155-notes-temporary-language-mode.md"
+        "Docs/Published/ADR/289-notes-temporary-language-mode.md"
       ],
       "hunks": [
         {
@@ -194,7 +194,7 @@
     {
       "publishedPath": "Docs/Published/ADR/073-exact-source-secondary-note-capture.md",
       "targets": [
-        "Docs/Published/ADR/156-exact-source-secondary-note-capture.md"
+        "Docs/Published/ADR/290-exact-source-secondary-note-capture.md"
       ],
       "hunks": [
         {
@@ -209,7 +209,7 @@
     {
       "publishedPath": "Docs/Published/ADR/074-native-monaco-bom-source-adapter.md",
       "targets": [
-        "Docs/Published/ADR/157-native-monaco-bom-source-adapter.md"
+        "Docs/Published/ADR/291-native-monaco-bom-source-adapter.md"
       ],
       "hunks": [
         {
@@ -4277,7 +4277,7 @@
     {
       "publishedPath": "backlog/tasks/task-13586 - Define-structured-document-engine-contracts-and-conformance-fixtures.md",
       "targets": [
-        "backlog/tasks/task-16152 - Define-structured-document-engine-contracts-and-conformance-fixtures.md"
+        "backlog/tasks/task-16314 - Define-structured-document-engine-contracts-and-conformance-fixtures.md"
       ],
       "hunks": [
         {
@@ -4292,7 +4292,7 @@
     {
       "publishedPath": "backlog/tasks/task-13587 - Qualify-structured-formatting-in-native-editor-undo-history.md",
       "targets": [
-        "backlog/tasks/task-16153 - Qualify-structured-formatting-in-native-editor-undo-history.md"
+        "backlog/tasks/task-16315 - Qualify-structured-formatting-in-native-editor-undo-history.md"
       ],
       "hunks": [
         {
@@ -4307,7 +4307,7 @@
     {
       "publishedPath": "backlog/tasks/task-13588 - Persist-structured-note-language-through-canonical-storage-and-Notes-APIs.md",
       "targets": [
-        "backlog/tasks/task-16154 - Persist-structured-note-language-through-canonical-storage-and-Notes-APIs.md"
+        "backlog/tasks/task-16316 - Persist-structured-note-language-through-canonical-storage-and-Notes-APIs.md"
       ],
       "hunks": [
         {
@@ -4322,7 +4322,7 @@
     {
       "publishedPath": "backlog/tasks/task-13589 - Negotiate-complete-Notes-snapshots-with-honest-private-compatibility.md",
       "targets": [
-        "backlog/tasks/task-16155 - Negotiate-complete-Notes-snapshots-with-honest-private-compatibility.md"
+        "backlog/tasks/task-16317 - Negotiate-complete-Notes-snapshots-with-honest-private-compatibility.md"
       ],
       "hunks": [
         {
@@ -4337,7 +4337,7 @@
     {
       "publishedPath": "backlog/tasks/task-13590 - Preserve-negotiated-source-language-in-Notes-clients.md",
       "targets": [
-        "backlog/tasks/task-16156 - Preserve-negotiated-source-language-in-Notes-clients.md"
+        "backlog/tasks/task-16318 - Preserve-negotiated-source-language-in-Notes-clients.md"
       ],
       "hunks": [
         {
@@ -4352,7 +4352,7 @@
     {
       "publishedPath": "backlog/tasks/task-13591 - Recover-exact-Notes-drafts-with-language-across-restart.md",
       "targets": [
-        "backlog/tasks/task-16157 - Recover-exact-Notes-drafts-with-language-across-restart.md"
+        "backlog/tasks/task-16319 - Recover-exact-Notes-drafts-with-language-across-restart.md"
       ],
       "hunks": [
         {
@@ -4367,7 +4367,7 @@
     {
       "publishedPath": "backlog/tasks/task-13592 - Preserve-structured-source-and-language-in-portable-note-imports-and-exports.md",
       "targets": [
-        "backlog/tasks/task-16158 - Preserve-structured-source-and-language-in-portable-note-imports-and-exports.md"
+        "backlog/tasks/task-16320 - Preserve-structured-source-and-language-in-portable-note-imports-and-exports.md"
       ],
       "hunks": [
         {
@@ -4382,7 +4382,7 @@
     {
       "publishedPath": "backlog/tasks/task-13593 - Qualify-source-preserving-browser-document-engines.md",
       "targets": [
-        "backlog/tasks/task-16159 - Qualify-source-preserving-browser-document-engines.md"
+        "backlog/tasks/task-16321 - Qualify-source-preserving-browser-document-engines.md"
       ],
       "hunks": [
         {
@@ -4397,7 +4397,7 @@
     {
       "publishedPath": "backlog/tasks/task-13594 - Bound-structured-document-checks-with-worker-ownership-and-deadlines.md",
       "targets": [
-        "backlog/tasks/task-16160 - Bound-structured-document-checks-with-worker-ownership-and-deadlines.md"
+        "backlog/tasks/task-16322 - Bound-structured-document-checks-with-worker-ownership-and-deadlines.md"
       ],
       "hunks": [
         {
@@ -4412,7 +4412,7 @@
     {
       "publishedPath": "backlog/tasks/task-13595 - Integrate-structured-document-checking-into-web-Notes.md",
       "targets": [
-        "backlog/tasks/task-16161 - Integrate-structured-document-checking-into-web-Notes.md"
+        "backlog/tasks/task-16323 - Integrate-structured-document-checking-into-web-Notes.md"
       ],
       "hunks": [
         {
@@ -4427,7 +4427,7 @@
     {
       "publishedPath": "backlog/tasks/task-13596 - Expose-structured-source-downloads-and-portable-note-exports.md",
       "targets": [
-        "backlog/tasks/task-16162 - Expose-structured-source-downloads-and-portable-note-exports.md"
+        "backlog/tasks/task-16324 - Expose-structured-source-downloads-and-portable-note-exports.md"
       ],
       "hunks": [
         {
@@ -4442,7 +4442,7 @@
     {
       "publishedPath": "backlog/tasks/task-13597 - Qualify-structured-Notes-across-editors-sync-files-and-recovery.md",
       "targets": [
-        "backlog/tasks/task-16163 - Qualify-structured-Notes-across-editors-sync-files-and-recovery.md"
+        "backlog/tasks/task-16325 - Qualify-structured-Notes-across-editors-sync-files-and-recovery.md"
       ],
       "hunks": [
         {
@@ -4457,7 +4457,7 @@
     {
       "publishedPath": "backlog/tasks/task-13598 - Rebase-structured-Notes-PR-3226-onto-dev-and-review-the-integration.md",
       "targets": [
-        "backlog/tasks/task-16164 - Rebase-structured-Notes-PR-3226-onto-dev-and-review-the-integration.md"
+        "backlog/tasks/task-16326 - Rebase-structured-Notes-PR-3226-onto-dev-and-review-the-integration.md"
       ],
       "hunks": [
         {
@@ -6162,5 +6162,83 @@
     "sqliteAndTitle": "006:11passed/50deselected",
     "lineage": "006:2passed/1private-control-error;007:correctedfailedcontrol1passed",
     "pending": "PG,frontend,broaderbackend/current-ownerreview,static/security,generatedartifacts,independentreview"
+  },
+  "finalIdentityMap": {
+    "tasks": {
+      "13586": {
+        "intermediate": 16152,
+        "final": 16314
+      },
+      "13587": {
+        "intermediate": 16153,
+        "final": 16315
+      },
+      "13588": {
+        "intermediate": 16154,
+        "final": 16316
+      },
+      "13589": {
+        "intermediate": 16155,
+        "final": 16317
+      },
+      "13590": {
+        "intermediate": 16156,
+        "final": 16318
+      },
+      "13591": {
+        "intermediate": 16157,
+        "final": 16319
+      },
+      "13592": {
+        "intermediate": 16158,
+        "final": 16320
+      },
+      "13593": {
+        "intermediate": 16159,
+        "final": 16321
+      },
+      "13594": {
+        "intermediate": 16160,
+        "final": 16322
+      },
+      "13595": {
+        "intermediate": 16161,
+        "final": 16323
+      },
+      "13596": {
+        "intermediate": 16162,
+        "final": 16324
+      },
+      "13597": {
+        "intermediate": 16163,
+        "final": 16325
+      },
+      "13598": {
+        "intermediate": 16164,
+        "final": 16326
+      }
+    },
+    "adrs": {
+      "70": {
+        "intermediate": 153,
+        "final": 287
+      },
+      "71": {
+        "intermediate": 154,
+        "final": 288
+      },
+      "72": {
+        "intermediate": 155,
+        "final": 289
+      },
+      "73": {
+        "intermediate": 156,
+        "final": 290
+      },
+      "74": {
+        "intermediate": 157,
+        "final": 291
+      }
+    }
   }
 }

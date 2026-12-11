@@ -1,7 +1,7 @@
-# Browser document-engine qualification — E3 / TASK-16159
+# Browser document-engine qualification — E3 / TASK-16321
 
 Date: 2026-10-07. Immutable task base: `bf0965412cb65b6fbfee3b31e5e211dbd2872841`.
-Governing decision: [ADR-153](../../ADR/153-portable-note-language-and-negotiated-structured-editing.md).
+Governing decision: [ADR-287](../../ADR/287-portable-note-language-and-negotiated-structured-editing.md).
 Status: qualified for pure-engine adoption; worker/editor lifecycle remains E4/I3/I5.
 
 ## Candidate acceptance before package adoption
@@ -318,4 +318,4 @@ Full commands, outputs, exit JSON and source/artifact hashes live under
 `/private/tmp/tldw-task9-evidence/fix1`; the bounded task report has the evidence
 index. Shared fixture SHA remains unchanged. Pure-engine resource/lifecycle limits
 and deferred inherited tooling warning M1 remain as previously disclosed.
-ADR-153 already governs this correction; no dependency or ownership boundary changed.
+ADR-287 already governs this correction; no dependency or ownership boundary changed.

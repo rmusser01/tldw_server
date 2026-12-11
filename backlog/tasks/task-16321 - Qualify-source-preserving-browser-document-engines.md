@@ -1,10 +1,10 @@
 ---
-id: TASK-16159
+id: TASK-16321
 title: Qualify source-preserving browser document engines
 status: Done
 created_date: 2026-10-07 03:09
 dependencies:
-- TASK-16152
+- TASK-16314
 assignee:
 - '@codex'
 labels:
@@ -63,6 +63,7 @@ Evidence: I1 RED 2 failed/74 passed -> 76 passed; I2 RED 7 failed/77 passed (inc
 Paths: yaml-document.ts and its existing YAML test owner; durable browser qualification report; structured-notes lessons; this task. Bounded fix evidence appended to Chatbook plan task-9-report.md; exact commands/output/exits/source/artifact hashes under /private/tmp/tldw-task9-evidence/fix1. Self-review complete; remaining cooperative timing/heap/lifecycle limits and deferred inherited warning M1 unchanged. Bandit N/A, no Python production edits. Keep In Progress for fresh scoped controller review.
 Controller closure: fresh independent scoped review over 9d50710a37..4f1f7356c6e3bb69efae92e9361cf8044c1e2a0c is clean: Important I1/I2 addressed, authorized Ruling38 key-property indentation scope verified, zero new Critical/Important/Minor findings. Full review/report and retained command/output/exit/hash records were read. All five initial Cannot Verify groups are explicitly dispositioned in the plan workspace scope-resolution record. Current evidence is whole YAML 91 plus 15 amended browser-target bundle controls in Node and scoped/whole-W types/static checks; original 142 and real Next/WXT Chromium loading are historical 9d evidence, not an unexecuted combined 164 or a new real-browser run. ADR070, durable browser qualification and incident lesson updated. No Python touched: Bandit N/A. E4 owns actual termination/lease/debounce/cleanup; I2/I3/I5 own mounted editor/history/release gates. Synthetic ~318 MB is current whole-Node-process RSS, neither peak nor heap cap. Deferred original M1 warning noise is retained for final review; no remaining E3 blocking findings. All six AC and six repo DoD requirements satisfied within this unit's bounded scope.
 Identity compatibility, 2026-12-10: this structured Notes record was TASK-13593 in the published PR3226 history; renamed to TASK-16159 because current dev already owns the old ID for unrelated work. Original accepted decisions and historical evidence remain unchanged. Mapping: Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md.
+2026-12-11 final identity compatibility: published TASK-13593 became intermediate TASK-16159 during the Dec10 integration, now TASK-16321 after newly merged dev/open-PR collisions. Preserve dev identities and all historical reasoning. Frozen216-PR inventory observed maximum16186; final ordered block16314-16326 leaves127 gaps. See Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 ## Final Summary
 

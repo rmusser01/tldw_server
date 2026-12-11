@@ -1,10 +1,10 @@
 ---
-id: TASK-16163
+id: TASK-16325
 title: Qualify structured Notes across editors sync files and recovery
 status: In Progress
 created_date: 2026-10-11 22:07
 dependencies:
-- TASK-16162
+- TASK-16324
 assignee:
 - '@codex'
 labels:
@@ -58,6 +58,7 @@ Human scope disposition on 2026-10-12: missing durable server-readable Notes syn
 Single whole-branch final fix wave: actual import modal exposes exact-source versus default note-container reading, re-previews retained file bytes under a current-generation guard, blocks submit during preparation and admits YAML/YML/JSONL; current refused/incomplete checks disable Format with inline feedback while stale results cannot veto newer drafts. Chatbook peer bounds recovery and fixes logical CR/CRLF Problems labels. Actual manager/input and rendered editor controls, affected source/history regressions, advertised typecheck and immutable-base lint/static evidence are in programme final-fix-report.md/final-fix-evidence. Existing ADR070-074/Chatbook194 govern; guide updated. Keep In Progress/criteria unchecked: no native physical IME/screen-reader setup or waiver, durable sync separately deferred by human. Root owns scoped re-review; no push/merge/task closure.
 Whole-branch source review and its single final fix wave are complete: the independent scoped reviewer finds both Important and both Minor source findings addressed with zero new breakage. Final source candidates C ad0d572206c7e88876caea32471b320d237ffdcd / S a5c540cdca2cd2fc917dfb3a4a1202189f5e3cb7 bound recovery to one active/latest pending write, exposed exact-source/container import through both actual controls, gated web Format on current check results and corrected CR logical Problems labels. Retained final targeted selections C101, recovery61 and web28 pass with overlapping broader174/58; no introduced scoped static signatures, existing debt retained. Full report and review: programme final-fix-report.md / final-fix-review.md and final-fix-evidence/MANIFEST.json. Source gate PASS is separate from release qualification. Keep this task In Progress and acceptance criteria unchecked: actual OS IME/spoken screen-reader evidence remains unavailable with no user waiver; durable server-readable sync is separately human-deferred. No full sweep, merge, push or task closure.
 Identity compatibility, 2026-12-10: this structured Notes record was TASK-13597 in the published PR3226 history; renamed to TASK-16163 because current dev already owns the old ID for unrelated work. Original accepted decisions and historical evidence remain unchanged. Mapping: Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md.
+2026-12-11 final identity compatibility: published TASK-13597 became intermediate TASK-16163 during the Dec10 integration, now TASK-16325 after newly merged dev/open-PR collisions. Preserve dev identities and all historical reasoning. Frozen216-PR inventory observed maximum16186; final ordered block16314-16326 leaves127 gaps. See Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 ## Final Summary
 

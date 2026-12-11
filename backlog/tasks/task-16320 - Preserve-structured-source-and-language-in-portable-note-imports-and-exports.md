@@ -1,11 +1,11 @@
 ---
-id: TASK-16158
+id: TASK-16320
 title: Preserve structured source and language in portable note imports and exports
 status: Done
 created_date: 2026-10-07 03:08
 dependencies:
-- TASK-16154
-- TASK-16156
+- TASK-16316
+- TASK-16318
 assignee:
 - '@codex'
 labels:
@@ -51,6 +51,7 @@ Fix round1 (task-6-review.md / task-6-fix1-findings.md): retain exactly the decl
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Implemented exact raw-source downloads and tldw.note.v1 portable imports/exports under Docs/ADR/070-portable-note-language-and-negotiated-structured-editing.md. Existing API/import/Sync owners validate the complete selected portable carrier set before mutation and execute the retained preflight rows; actual browser preview shares root precedence. Own-property mode lookup preserves unknown modes while choosing .txt. Full-row paginated exports retain metadata and refuse preview-only baselines. Final targeted S33/U38 pass and whole-W captured typecheck exit0; immutable reviewed-base static/security and changed-region formatting introduce no debt. Independent task review and fix1 scoped review approved. Lessons recorded in backlog/docs/lessons-structured-notes.md. Full evidence is companion Chatbook .superpowers/sdd/2026-09-27-structured-document-editing/task-6-report.md. Existing lint/format debt and test warnings/telemetry remain disclosed; Stage35 pre-action failures were reproduced with the base hook only, without complete-base-suite or live browser/protected-peer claims. Production controls and cross-app release qualification remain later tasks.
 Identity compatibility, 2026-12-10: this structured Notes record was TASK-13592 in the published PR3226 history; renamed to TASK-16158 because current dev already owns the old ID for unrelated work. Original accepted decisions and historical evidence remain unchanged. Mapping: Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md.
+2026-12-11 final identity compatibility: published TASK-13592 became intermediate TASK-16158 during the Dec10 integration, now TASK-16320 after newly merged dev/open-PR collisions. Preserve dev identities and all historical reasoning. Frozen216-PR inventory observed maximum16186; final ordered block16314-16326 leaves127 gaps. See Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 ## Final Summary
 

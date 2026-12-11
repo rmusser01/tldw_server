@@ -1,5 +1,5 @@
 ---
-id: TASK-16153
+id: TASK-16315
 title: Qualify structured formatting in native editor undo history
 status: In Progress
 assignee:
@@ -45,6 +45,7 @@ Monaco qualification approved by human option1 on 2026-10-07. ADR required: yes;
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Installed Monaco test-only candidate independently approved for exact LF/CRLF native history and guarded source editing: 36 all-browser controls plus 3 strengthened viewport controls, units2+2, frontend typecheck exit0 with12GB heap and actual MV3 local-assets/CSP smoke. Temporary product wiring/assets removed; Markdown ownership retained. BOM/mixed/lone-CR sources are refused read-only. Existing textarea remains unqualified. ADR194(C)/ADR070(S) apply. Overall I1 remains In Progress: I3 owns shared loader ordering, production packaging and refresh/currentness; I5 owns real OS IME/accessibility/narrow-layout release evidence. Missing attachment paths and unbaselined warning/heap limits are retained for final review. See durable editor-history report and scoped review/scope-resolution artifacts.
 Identity compatibility, 2026-12-10: this structured Notes record was TASK-13587 in the published PR3226 history; renamed to TASK-16153 because current dev already owns the old ID for unrelated work. Original accepted decisions and historical evidence remain unchanged. Mapping: Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md.
+2026-12-11 final identity compatibility: published TASK-13587 became intermediate TASK-16153 during the Dec10 integration, now TASK-16315 after newly merged dev/open-PR collisions. Preserve dev identities and all historical reasoning. Frozen216-PR inventory observed maximum16186; final ordered block16314-16326 leaves127 gaps. See Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 ## Final Summary
 

@@ -1,11 +1,11 @@
 ---
-id: TASK-16156
+id: TASK-16318
 title: Preserve negotiated source language in Notes clients
 status: Done
 created_date: 2026-10-07 03:07
 dependencies:
-- TASK-16154
-- TASK-16155
+- TASK-16316
+- TASK-16317
 assignee:
 - '@codex'
 labels:
@@ -52,6 +52,7 @@ Implemented authenticated fresh Notes capability checks and complete nullable la
 Verification: browser25 tests, server compatibility10 and whole frontend typecheck passed on final browser code; scoped ESLint introduced none against immutable base, inherited Prettier debt unchanged; diff check passed. Final client scoped fix2 review clean; server has no fix2 production delta. Bandit not applicable to TypeScript-only server changes; Chatbook touched Python had no introduced security findings.
 Limits: actual server private Notes transport unavailable; compatible encrypted builder/receiver fixtures do not claim actual private server publication. Source-safe UI and pending-reason presentation remain later integration work.
 Identity compatibility, 2026-12-10: this structured Notes record was TASK-13590 in the published PR3226 history; renamed to TASK-16156 because current dev already owns the old ID for unrelated work. Original accepted decisions and historical evidence remain unchanged. Mapping: Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md.
+2026-12-11 final identity compatibility: published TASK-13590 became intermediate TASK-16156 during the Dec10 integration, now TASK-16318 after newly merged dev/open-PR collisions. Preserve dev identities and all historical reasoning. Frozen216-PR inventory observed maximum16186; final ordered block16314-16326 leaves127 gaps. See Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 ## Final Summary
 

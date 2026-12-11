@@ -1,13 +1,13 @@
-# ADR-154: Shared local Monaco assets and loader
+# ADR-288: Shared local Monaco assets and loader
 
 **Status:** Accepted
 **Date:** 2026-10-11
-**Decision owner:** TASK-16161 controller, Ruling47
-**Related task:** TASK-16161
+**Decision owner:** TASK-16323 controller, Ruling47
+**Related task:** TASK-16323
 **Related spec:** Chatbook Docs/superpowers/specs/2026-09-27-structured-document-editing-design.md
 **Related plan:** Chatbook Docs/superpowers/plans/2026-09-27-structured-document-editing.md
 **Backfilled from:** N/A — controller decision recorded before implementation
-**Extends:** [ADR-153](153-portable-note-language-and-negotiated-structured-editing.md)
+**Extends:** [ADR-287](287-portable-note-language-and-negotiated-structured-editing.md)
 
 ## Decision
 
@@ -28,7 +28,7 @@ The reviewed I1 candidate used test-only local installed-asset copies. Actual Pr
 
 ## Consequences and qualification
 
-The installed distribution is copied during existing preparation/build/development paths, while serving stays independent. All three consumers must be checked for initialization ordering. Actual default Next, production/standalone and installed extension loading remain TASK-16161/I5 evidence gates; the candidate smoke does not earn them. Missing assets must produce truthful unavailable editing with canonical source retained. Native worker termination remains asynchronous per ADR-153/Ruling42.
+The installed distribution is copied during existing preparation/build/development paths, while serving stays independent. All three consumers must be checked for initialization ordering. Actual default Next, production/standalone and installed extension loading remain TASK-16323/I5 evidence gates; the candidate smoke does not earn them. Missing assets must produce truthful unavailable editing with canonical source retained. Native worker termination remains asynchronous per ADR-287/Ruling42.
 
 The installed0.55 AMD entry replaces MonacoEnvironment during initialization. The shared lazy loader reapplies its fixed native factory after initialization, and both prior React consumers await this loader before mounting. Actual extension probes exposed the default blob factory’s importScripts failure despite packaged files; a pre-init assignment alone is insufficient. This keeps all consumers on the same approved owner and preserves their error fallbacks.
 
@@ -39,3 +39,8 @@ This accepted decision was first recorded as ADR-066 in the reviewed structured-
 ## December 2026 identity compatibility
 
 This accepted structured Notes decision was published as ADR-071 in PR3226. It is now ADR-154 to preserve existing dev identities during current-owner integration. The accepted rationale and product policy are unchanged; original commits retain their historical identifier. See `Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md`.
+
+
+## 2026-12-11 final identity compatibility
+
+Published PR3226 used ADR-071; the Dec10 integration used intermediate ADR-154; this decision is now ADR-288 because open PRs own the intermediate identity. Earlier provenance text records those branch aliases. Accepted rationale, approval and product policy are unchanged. Related task identifiers follow the original/intermediate/final mapping in `Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md`.

@@ -1,11 +1,11 @@
 ---
-id: TASK-16162
+id: TASK-16324
 title: Expose structured source downloads and portable note exports
 status: Done
 created_date: 2026-10-11 22:07
 dependencies:
-- TASK-16158
-- TASK-16161
+- TASK-16320
+- TASK-16323
 assignee:
 - '@codex'
 labels:
@@ -51,6 +51,7 @@ Implemented distinct Download source and Export note (.note.json) header actions
 Verification: action/F6/owner 55 passed; real authenticated Chromium2 passed with ordinary/fenced source bytes, desktop/mobile portable downloads and shipped CSP; SQLite/API import pre-effect27 passed (203 unsuppressed warnings). Advertised8GiB typecheck passes after recorded default-heap OOM; strict new source and edited-region formatter checks pass; BASE146->current146 legacy lint, zero introduced findings. No Python production changes, so server Bandit is inapplicable. Owned Notes zero/processes absent. Full report/index: Chatbook programme task-14-report.md/task-14-evidence. Physical/other-browser/installed-extension/history-peer profiles remain unqualified. Self-review complete; keep In Progress and all AC/DoD unchecked for Root review.
 Independent Task14 review: Spec compliant / Approved, no Critical or Important findings. Root verified all543 durable artifact hashes and18 unit source hashes; additive formatter-label clarification preserves original records and verifies six actual base/head source pairs. Scope reconciliation: task-14-review-scope-resolution.md. Existing ADR194/070-074 apply; no new ADR. Non-pristine warnings, inherited native mypy barrier and stale writer description remain I5/final triage. Six inherited save scenarios, cross-application and physical/deployment release gates remain unfinished; this closes only the verified source/portable actions and guidance.
 Identity compatibility, 2026-12-10: this structured Notes record was TASK-13596 in the published PR3226 history; renamed to TASK-16162 because current dev already owns the old ID for unrelated work. Original accepted decisions and historical evidence remain unchanged. Mapping: Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md.
+2026-12-11 final identity compatibility: published TASK-13596 became intermediate TASK-16162 during the Dec10 integration, now TASK-16324 after newly merged dev/open-PR collisions. Preserve dev identities and all historical reasoning. Frozen216-PR inventory observed maximum16186; final ordered block16314-16326 leaves127 gaps. See Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 ## Final Summary
 

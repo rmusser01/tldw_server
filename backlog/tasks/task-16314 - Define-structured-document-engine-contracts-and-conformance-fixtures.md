@@ -1,5 +1,5 @@
 ---
-id: TASK-16152
+id: TASK-16314
 title: Define structured document engine contracts and conformance fixtures
 status: Done
 created_date: 2026-10-07 02:14
@@ -44,6 +44,7 @@ Reason: pure engine contracts implement the approved design; this task does not 
 Implemented immutable wire contracts and request-aware result construction, rejecting invalid scalar ranges, incomplete/unqualified formatting, excerpt success, nonformatted replacements and mismatched check identities. Added 37 shared language fixtures and pure contract tests/factories. YAML unsupported fixtures remain grammar-valid with unsupported diagnostics, distinct from malformed syntax. Fixture SHA-256: fcf516e4c0bb8ff7a19748a4d5f7deb8a30ad0078ea0ce2af0e1e81af50fb0d7; copies verified byte-identical and hash pinned in both tests. 18 Vitest tests; scoped strict TypeScript check and Prettier pass. Bandit not applicable: touched production code is TypeScript. No parser or UI wiring. Self-review complete; independent review pending. Governing ADR: Docs/ADR/031-notes-capability-sync-domains.md; cross-app ADR-194; no new decision. Later engines/workers must use request-aware constructors for excerpt/source-bound guarantees.
 Independent E1 review: spec compliant and task quality approved; no blocking findings. Existing frontend typecheck (bun run typecheck from apps/tldw-frontend) also passed with exit 0. Request-aware construction is a required downstream engine/worker integration boundary. Existing optional PyAudio and Node ExperimentalWarning noise is recorded as inherited environment debt.
 Identity compatibility, 2026-12-10: this structured Notes record was TASK-13586 in the published PR3226 history; renamed to TASK-16152 because current dev already owns the old ID for unrelated work. Original accepted decisions and historical evidence remain unchanged. Mapping: Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md.
+2026-12-11 final identity compatibility: published TASK-13586 became intermediate TASK-16152 during the Dec10 integration, now TASK-16314 after newly merged dev/open-PR collisions. Preserve dev identities and all historical reasoning. Frozen216-PR inventory observed maximum16186; final ordered block16314-16326 leaves127 gaps. See Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 ## Final Summary
 

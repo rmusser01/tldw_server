@@ -1,15 +1,15 @@
 ---
-id: TASK-16161
+id: TASK-16323
 title: Integrate structured document checking into web Notes
 status: Done
 created_date: 2026-10-11 22:06
 dependencies:
-- TASK-16154
-- TASK-16155
-- TASK-16156
-- TASK-16157
-- TASK-16160
-- TASK-16153
+- TASK-16316
+- TASK-16317
+- TASK-16318
+- TASK-16319
+- TASK-16322
+- TASK-16315
 assignee:
 - '@codex'
 labels:
@@ -68,6 +68,7 @@ Bounded report and durable evidence: /Users/macbook-dev/.codex/worktrees/structu
 Implemented local YAML/JSON/JSONL diagnostics and qualified native formatting through the existing Notes owner, preserving exact structured/future source, canonical nullable/opaque language, recovery and save behavior. Fixed installed local Monaco assets/shared initialization, source-safe secondary capture and scoped temporary old-peer view mode. Deferred attachment/Studio completions now use live canonical owner admission and exact internally issued reload tokens; committed browser controls own their output/profile/Note cleanup and make stored Presentation fixtures explicit. Existing ADR070/066/067/068/069 govern these boundaries; no new fix ADR. Planned Header/re-export/NoteListItem files reuse incumbent interfaces while controls live in the pane/hook.
 Independent task review and fresh scoped fix review accepted all Important findings at3a3f524. Final affected owner run56 passed with the same six immutable-baseline canonical failures; focused12 is included, not additive. Lifecycle4, normal web6, installed Chrome1, bounds1 pass; absent stored Presentation is one honest skip. Scoped types/new-source lint/changed-region formatting/no-introduced legacy debt pass with inherited output disclosed. Original746/formatting560/fix282 artifact hashes and68 final source hashes are recorded in the programme report/indices. Bandit N/A: shipped changes are TypeScript/TSX/config/docs; private Python drivers are evidence tools. Physical IME/system clipboard/accessibility, historical server, native JSONL/other platform and installed Presentation HTML, cross-app release and the six canonical scenarios remain I1/I5 gates. No full sweep; synthetic resources cleaned up.
 Identity compatibility, 2026-12-10: this structured Notes record was TASK-13595 in the published PR3226 history; renamed to TASK-16161 because current dev already owns the old ID for unrelated work. Original accepted decisions and historical evidence remain unchanged. Mapping: Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md.
+2026-12-11 final identity compatibility: published TASK-13595 became intermediate TASK-16161 during the Dec10 integration, now TASK-16323 after newly merged dev/open-PR collisions. Preserve dev identities and all historical reasoning. Frozen216-PR inventory observed maximum16186; final ordered block16314-16326 leaves127 gaps. See Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 ## Final Summary
 

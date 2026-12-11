@@ -1,13 +1,13 @@
-# ADR-156: Exact source for secondary Notes capture
+# ADR-290: Exact source for secondary Notes capture
 
 **Status:** Accepted
 **Date:** 2026-10-11
-**Decision owner:** TASK-16161 controller, Ruling50
-**Related task:** TASK-16161
+**Decision owner:** TASK-16323 controller, Ruling50
+**Related task:** TASK-16323
 **Related spec:** Chatbook Docs/superpowers/specs/2026-09-27-structured-document-editing-design.md
 **Related plan:** Chatbook Docs/superpowers/plans/2026-09-27-structured-document-editing.md
 **Backfilled from:** N/A — controller decision recorded before implementation
-**Extends:** [ADR-153](153-portable-note-language-and-negotiated-structured-editing.md)
+**Extends:** [ADR-287](287-portable-note-language-and-negotiated-structured-editing.md)
 
 ## Decision
 
@@ -39,3 +39,8 @@ This accepted decision was first recorded as ADR-068 in the reviewed structured-
 ## December 2026 identity compatibility
 
 This accepted structured Notes decision was published as ADR-073 in PR3226. It is now ADR-156 to preserve existing dev identities during current-owner integration. The accepted rationale and product policy are unchanged; original commits retain their historical identifier. See `Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md`.
+
+
+## 2026-12-11 final identity compatibility
+
+Published PR3226 used ADR-073; the Dec10 integration used intermediate ADR-156; this decision is now ADR-290 because open PRs own the intermediate identity. Earlier provenance text records those branch aliases. Accepted rationale, approval and product policy are unchanged. Related task identifiers follow the original/intermediate/final mapping in `Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md`.

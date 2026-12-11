@@ -1,10 +1,10 @@
 ---
-id: TASK-16155
+id: TASK-16317
 title: Negotiate complete Notes snapshots with honest private compatibility
 status: Done
 created_date: 2026-10-07 02:38
 dependencies:
-- TASK-16154
+- TASK-16316
 assignee:
 - '@codex'
 labels:
@@ -52,6 +52,7 @@ Implemented clear notes.note (2,2) complete source/language snapshots, locked v1
 F3 review fix round1: runtime reader capabilities/stream negotiation now respect existing signer readiness while bounded post-scan checks refuse inaccessible v2 history with503 and no cursor advance. Omitted language binds the cached canonical row version when caller omits expected_version; explicit versions and create semantics retained. RED2 failed/4 passed; language GREEN33 passed; covering models/materializer/capture/batch/language278 passed; final key-loss/readiness/cached-row7 passed. Ruff and Bandit0/0 against dc463933; no formatter debt increase; generator/typecheck passed unchanged fingerprint. Exact commands, warnings and setup correction appended to task-3-report.md. In Progress pending scoped re-review.
 Controller closure: fresh independent F3 task review found two reproduced Important gaps, both addressed in 06dc387cc42235a56d8b0817cb4c399fc0d39b8a and fresh scoped review approved. Signer-aware safe v1 reads and explicit inaccessible-v2 refusal, exact cached-row admission binding verified. Covering278/final focused7 passed; source/schema/PG evidence and inherited warning/format debt retained in report. Existing ADR070 extended; locked ADR031 untouched. Actual private transport remains unavailable with explicit refusal; encrypted client pending belongs to TASK13590. No full sweep or private-publication success claimed.
 Identity compatibility, 2026-12-10: this structured Notes record was TASK-13589 in the published PR3226 history; renamed to TASK-16155 because current dev already owns the old ID for unrelated work. Original accepted decisions and historical evidence remain unchanged. Mapping: Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md.
+2026-12-11 final identity compatibility: published TASK-13589 became intermediate TASK-16155 during the Dec10 integration, now TASK-16317 after newly merged dev/open-PR collisions. Preserve dev identities and all historical reasoning. Frozen216-PR inventory observed maximum16186; final ordered block16314-16326 leaves127 gaps. See Docs/Development/Structured_Notes_PR3226_Dec10_Identity_Map.md.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 ## Final Summary
 
