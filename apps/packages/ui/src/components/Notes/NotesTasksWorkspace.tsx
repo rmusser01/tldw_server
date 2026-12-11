@@ -3,6 +3,7 @@ import { Button, Input, Select, Spin, Typography } from "antd"
 import { CheckSquare, ExternalLink, Plus, RefreshCw, Trash2, AlertTriangle } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useAnnounce } from "@/components/a11y/LiveAnnouncer"
 import {
   createNoteTask,
   deleteNoteTask,
@@ -41,6 +42,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
   onRefreshNotes,
 }) => {
   const { t } = useTranslation(["option", "common"])
+  const announce = useAnnounce()
   const queryClient = useQueryClient()
   const [statusFilter, setStatusFilter] = React.useState<"all" | NoteTaskStatus>("open")
   const [projectionFilter, setProjectionFilter] = React.useState<"all" | NoteTaskProjectionStatus>("all")
@@ -156,17 +158,23 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
   }
 
   const handleToggleStatus = async (task: NoteTask) => {
+    const status = task.status === "done" ? "open" : "done"
     setBusyTaskId(task.id)
     setActionError(null)
     try {
       await setNoteTaskStatus([
         {
           task_id: task.id,
-          status: task.status === "done" ? "open" : "done",
+          status,
           expected_task_version: task.version,
           expected_note_version: task.note?.version ?? null,
         },
       ])
+      announce(
+        status === "done"
+          ? t("option:notesSearch.taskCompletedAnnouncement", { defaultValue: "Task marked complete." })
+          : t("option:notesSearch.taskReopenedAnnouncement", { defaultValue: "Task reopened." })
+      )
       await refreshTasks(task.note_id)
     } catch (err: any) {
       setActionError(
