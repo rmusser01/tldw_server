@@ -7,6 +7,7 @@ import json
 import sqlite3
 import sys
 from contextlib import closing
+from io import BytesIO
 
 import pytest
 
@@ -298,9 +299,12 @@ async def test_configured_sqlite_inventory_reads_original_registry_from_postgres
 async def test_configured_postgres_seals_original_retention_candidate(
     pg_database_config, pg_restricted_backend, pg_secondary_database_config, tmp_path, monkeypatch,
 ):
+    from PIL import Image
     from psycopg.conninfo import make_conninfo
+    from starlette.datastructures import UploadFile
 
     from tldw_Server_API.app.api.v1.schemas.native_fork_schemas import NativeScopeV1
+    from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import original_quota_json
     from tldw_Server_API.app.core.Chat.native_chat_assets import NativeChatAssetIO
     from tldw_Server_API.app.core.Chat.native_fork_projection import AuthorizedNativeOwner
     from tldw_Server_API.app.core.Chat.native_storage_provisioning import provision_native_storage
@@ -308,7 +312,11 @@ async def test_configured_postgres_seals_original_retention_candidate(
     from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
     from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
     from tldw_Server_API.app.core.DB_Management.content_backend import get_content_backend
-    from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import NativeQuotaOwner
+    from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import (
+        NativeQuotaOwner,
+        NativeQuotaReservation,
+        NativeQuotaReservationStore,
+    )
     from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService
     from tldw_Server_API.tests.Chat.test_native_asset_quota_erasure import _postgres_quota_pool
     from tldw_Server_API.tests.DB_Management.test_native_catalog_inventory import configured_pg_inventory_role
@@ -328,6 +336,8 @@ async def test_configured_postgres_seals_original_retention_candidate(
     db = None
     try:
         await auth.initialize()
+        assert await auth.fetchval("SELECT current_database()") == pg_secondary_database_config.pg_database
+        assert pg_secondary_database_config.pg_database != config.pg_database
         user = await ensure_test_user(auth, "retention-original", "retention-original@example.test")
         with chacha_operation(independent=True):
             db = CharactersRAGDB(
@@ -344,22 +354,30 @@ async def test_configured_postgres_seals_original_retention_candidate(
             ready = await provision_native_storage(
                 subject=subject, host_id=HOST, native=native, confirm_drained=True, inventory_role=inventory_role,
             )
+        assert ready.filesystem_type == "apfs"
 
         owner = AuthorizedNativeOwner(str(user), f"native:{user}", NativeScopeV1(kind="global"))
         user_uuid = await auth.fetchval("SELECT uuid FROM users WHERE id=?", user)
         quota_owner = NativeQuotaOwner(user, owner.owner_key, str(user_uuid))
         quota = StorageQuotaService(auth)
         adapter = NativeChatAssetIO(db, user_id=user)
+        with BytesIO() as image:
+            Image.new("RGB", (1, 1), "red").save(image, format="PNG")
+            original_bytes = image.getvalue()
+        digest = hashlib.sha256(original_bytes).hexdigest()
         with chacha_operation(independent=True), db.transaction() as conn:
             source = db.add_conversation({"character_id": None, "title": "Reviewed source"}, conn=conn)
             revision = db.native_forks.read_retention_source_revision(owner, source, conn=conn)
-            value = request(payload(source) | {"owner_key": owner.owner_key, "expected_asset_manifest_revision": revision})
+            raw = payload(source) | {"owner_key": owner.owner_key, "expected_asset_manifest_revision": revision}
+            for reference in raw["asset_manifest"]:
+                reference["hash"] = digest
+            value = request(raw)
             attempt = db.native_forks.claim_retention_attempt(owner, value, admission=admission, conn=conn)
 
         async def register():
             return await adapter.register_retention_candidate(
                 owner, value, attempt.generation, reference_id="ref-a", candidate_id="candidate-one",
-                namespace_id="a" * 32, upload_id="upload-one", size_bytes=17, mime_type="image/png",
+                namespace_id="a" * 32, upload_id="upload-one", size_bytes=len(original_bytes), mime_type="image/png",
                 quota_owner=quota_owner, native=native, host_id=HOST,
             )
 
@@ -369,15 +387,28 @@ async def test_configured_postgres_seals_original_retention_candidate(
                 quota_service=quota, host_id=HOST,
             )
 
-        def transfer_and_intent():
+        async def publish():
+            with BytesIO(original_bytes) as stream:
+                return await adapter.publish_registered_retention_upload(
+                    owner, value, attempt.generation, "candidate-one",
+                    upload=UploadFile(stream, filename="reviewed.png"),
+                    quota_owner=quota_owner, quota_service=quota, host_id=HOST,
+                )
+
+        def retention_rows():
             with chacha_operation(independent=True), db.transaction() as conn:
+                assert conn.execute("SELECT current_user AS role").fetchone()["role"] == config.pg_user
                 transfer = dict(conn.execute("SELECT * FROM native_chat_transfers").fetchone())
                 intent = dict(conn.execute("SELECT * FROM native_chat_quota_intents").fetchone())
-                return transfer, intent
+                candidate = dict(conn.execute("SELECT * FROM native_chat_asset_candidates").fetchone())
+                live_claims = conn.execute(
+                    "SELECT COUNT(*) AS count FROM native_chat_asset_claims WHERE state='live'"
+                ).fetchone()["count"]
+                return transfer, intent, candidate, live_claims
 
         registered = await register()
         assert registered.state == "reserved"
-        pending = transfer_and_intent()
+        pending = retention_rows()
         assert pending[0]["reserve_ack_json"] is None and pending[0]["physical_registration_json"] is None
         assert pending[1]["state"] == "pending"
 
@@ -405,7 +436,7 @@ async def test_configured_postgres_seals_original_retention_candidate(
             db.close_connection()
         assert not quota._initialized
         assert await quota.native_usage(user) == {"bytes": 0, "count": 0}
-        assert transfer_and_intent() == pending
+        assert retention_rows() == pending
 
         locks = ready.root / "_locks" / "native-candidates"
         upload = ready.root / "_uploads" / "upload-one"
@@ -414,10 +445,11 @@ async def test_configured_postgres_seals_original_retention_candidate(
         assert not list(locks.iterdir()) and not upload.exists() and not namespace.exists()
 
         assert await seal() == registered
-        sealed = transfer_and_intent()
+        sealed = retention_rows()
         assert sealed[1]["state"] == "confirmed" and sealed[0]["reserve_ack_json"]
         assert sealed[0]["physical_registration_json"] == receipt.read_text()
-        assert sealed[0]["physical_registration_digest"] == hashlib.sha256(receipt.read_bytes()).hexdigest()
+        receipt_bytes = receipt.read_bytes()
+        assert sealed[0]["physical_registration_digest"] == hashlib.sha256(receipt_bytes).hexdigest()
         (guard,) = locks.iterdir()
         assert list(upload.iterdir()) == [receipt] and not list(namespace.iterdir())
         paths = (guard, upload, namespace, receipt)
@@ -425,10 +457,49 @@ async def test_configured_postgres_seals_original_retention_candidate(
 
         assert await register() == registered
         assert await seal() == registered
-        assert transfer_and_intent() == sealed
+        assert retention_rows() == sealed
         assert set(locks.iterdir()) == {guard}
         assert tuple(path.stat().st_ino for path in paths) == inodes
-        assert await quota.native_usage(user) == {"bytes": 17, "count": 1}
+        expected_usage = {"bytes": len(original_bytes), "count": 1}
+        assert await quota.native_usage(user) == expected_usage
+        ledger = NativeQuotaReservationStore(auth)
+        original_charge = (
+            NativeQuotaReservation(quota_owner, "candidate-one", len(original_bytes), "active"),
+            original_quota_json(subject.owner_namespace_id, pool_id, (pool_id,)),
+        )
+        assert await ledger.resolve_registered(quota_owner, "candidate-one", subject) == original_charge
+
+        prepared = await publish()
+        assert (prepared.candidate_id, prepared.generation, prepared.state) == ("candidate-one", attempt.generation, "prepared")
+        published = retention_rows()
+        transfer, intent, candidate, live_claims = published
+        final = namespace / f"{digest}.blob"
+        storage_key = final.relative_to(ready.root).as_posix()
+        assert final.read_bytes() == original_bytes
+        identity = final.stat()
+        assert (candidate["candidate_id"], candidate["attempt_generation"], candidate["state"], candidate["storage_key"]) == (
+            "candidate-one", attempt.generation, "prepared", storage_key,
+        )
+        assert json.loads(transfer["prepared_proof_json"]) == {
+            "version": 1,
+            "transfer_digest": sealed[0]["transfer_digest"],
+            "physical_registration_digest": sealed[0]["physical_registration_digest"],
+            "storage_key": storage_key,
+            "device": identity.st_dev,
+            "inode": identity.st_ino,
+        }
+        assert transfer["physical_registration_json"] == sealed[0]["physical_registration_json"]
+        assert intent == sealed[1]
+        assert live_claims == 0
+
+        assert await publish() == prepared
+        assert retention_rows() == published
+        assert final.read_bytes() == original_bytes
+        assert final.stat().st_ino == identity.st_ino
+        assert receipt.read_bytes() == receipt_bytes
+        assert tuple(path.stat().st_ino for path in paths) == inodes
+        assert await ledger.resolve_registered(quota_owner, "candidate-one", subject) == original_charge
+        assert await quota.native_usage(user) == expected_usage
     finally:
         if db is not None:
             db.close_connection()

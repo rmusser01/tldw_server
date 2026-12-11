@@ -230,6 +230,186 @@ async def exercise_registration(db, adapter, native, owner, value, admission, kw
         with pytest.raises(ValueError, match='native_physical_registration_unsealed'):
             adapter.publish(*op, attempt.generation, first.candidate_id, chunk_indexes=[0])
 
+    async def exercise_registered_publication():
+        key = candidate['candidate_id']
+        await register()
+        await adapter.seal_retention_candidate(
+            owner, value, attempt.generation, key, quota_owner=quota_owner, quota_service=service, host_id=host,
+        )
+        sealed = rows()[1][0]
+        final = root / sealed['storage_key']
+        original = json.loads(sealed['physical_registration_json'])['entries']
+
+        async def publish(payload=content):
+            filename = 'source.pdf' if case == 'registration_publish_empty_pdf' else 'reviewed.txt'
+            upload = UploadFile(file=io.BytesIO(payload), filename=filename)
+            try:
+                return await adapter.publish_registered_retention_upload(
+                    owner, value, attempt.generation, key, upload=upload,
+                    quota_owner=quota_owner, quota_service=service, host_id=host,
+                )
+            finally:
+                await upload.close()
+
+        if case == 'registration_publish_bad_payload':
+            with pytest.raises(ValueError, match='native_asset_content_mismatch'):
+                await publish(b'a' * len(content))
+            assert not final.exists() and rows()[1][0]['prepared_proof_json'] is None
+            return
+        if case == 'registration_publish_empty_pdf':
+            with pytest.raises(ValueError, match='native_upload_validation_failed'):
+                await publish()
+            assert not final.exists() and rows()[1][0]['prepared_proof_json'] is None
+            return
+        if case == 'registration_publish_released':
+            assert (await service.release_native_bytes(quota_owner, key)).state == 'released'
+            with pytest.raises(ValueError, match='quota_reservation_unconfirmed'):
+                await publish()
+            assert not final.exists() and rows()[1][0]['prepared_proof_json'] is None
+            return
+        if case == 'registration_publish_stale':
+            read_upload = adapter._read_candidate_upload
+
+            async def read_and_expire(*args):
+                result = await read_upload(*args)
+                with db.transaction() as conn:
+                    conn.execute(
+                        'UPDATE native_chat_operations SET lease_expires_at = ?',
+                        ((datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(),),
+                    )
+                return result
+
+            with patch.object(adapter, '_read_candidate_upload', read_and_expire):
+                with pytest.raises(ValueError, match='stale_attempt'):
+                    await publish()
+            assert not final.exists() and rows()[1][0]['prepared_proof_json'] is None
+            staging = root / '_uploads' / candidate['upload_id']
+            assert [entry.name for entry in staging.iterdir()] == ['.native-registration.json']
+            return
+        if case == 'registration_publish_block_survives_seal':
+            from tldw_Server_API.app.core.Chat import native_storage_publication
+
+            with patch.object(native_storage_publication, '_publish_scratch', side_effect=RuntimeError('publish interrupted')):
+                with pytest.raises(RuntimeError, match='publish interrupted'):
+                    await publish()
+            scratch = root / '_uploads' / candidate['upload_id'] / '.native-payload.tmp'
+            assert scratch.read_bytes() == content
+            with scratch.open('r+b') as existing:
+                existing.write(b'x')
+            with pytest.raises(NativeStorageUnavailable, match='native_storage_identity_mismatch'):
+                await publish()
+            blocked = rows()
+            assert blocked[1][0]['blocker_code'] == 'native_storage_identity_mismatch'
+            with pytest.raises(NativeStorageUnavailable, match='native_storage_identity_mismatch'):
+                await adapter.seal_retention_candidate(
+                    owner, value, attempt.generation, key, quota_owner=quota_owner, quota_service=service, host_id=host,
+                )
+            assert rows() == blocked and not final.exists()
+            return
+        if case in {'registration_publish_cancelled', 'registration_publish_cancelled_admission'}:
+            import threading
+
+            entered = asyncio.Event()
+            finish_transaction = threading.Event()
+            loop = asyncio.get_running_loop()
+            mark_prepared = db.native_assets.mark_registered_retention_prepared
+            read_transfer = adapter._read_retention_transfer
+            drain_worker = asyncio.wait
+            admission_reads = 0
+            event_thread = threading.current_thread()
+
+            def hold():
+                loop.call_soon_threadsafe(entered.set)
+                assert finish_transaction.wait(timeout=10)
+
+            def hold_after_store_write(*args, **options):
+                result = mark_prepared(*args, **options)
+                hold()
+                return result
+
+            def hold_after_guarded_admission(*args, **options):
+                nonlocal admission_reads
+                result = read_transfer(*args, **options)
+                if threading.current_thread() is not event_thread:
+                    admission_reads += 1
+                    if admission_reads == 2:
+                        hold()
+                return result
+
+            async def observe_worker_drain(*args, **options):
+                if asyncio.current_task() is writer:
+                    finish_transaction.set()
+                return await drain_worker(*args, **options)
+
+            cancelled_before_write = case == 'registration_publish_cancelled_admission'
+            barrier = (
+                patch.object(adapter, '_read_retention_transfer', hold_after_guarded_admission)
+                if cancelled_before_write else
+                patch.object(db.native_assets, 'mark_registered_retention_prepared', hold_after_store_write)
+            )
+            with barrier, patch.object(asyncio, 'wait', observe_worker_drain):
+                writer = asyncio.create_task(publish())
+                try:
+                    await asyncio.wait_for(entered.wait(), timeout=10)
+                    writer.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await writer
+                finally:
+                    finish_transaction.set()
+            if cancelled_before_write:
+                assert not final.exists()
+                staging = root / '_uploads' / candidate['upload_id']
+                assert [entry.name for entry in staging.iterdir()] == ['.native-registration.json']
+                first_inode = None
+            else:
+                assert final.read_bytes() == content
+                first_inode = final.stat().st_ino
+            assert rows()[0][0]['state'] == 'reserved' and rows()[1][0]['prepared_proof_json'] is None
+        elif case == 'registration_publish_lost_ack':
+            with patch.object(db.native_assets, 'mark_registered_retention_prepared',
+                              side_effect=ValueError('prepared commit interrupted')):
+                with pytest.raises(ValueError, match='prepared commit interrupted'):
+                    await publish()
+            assert final.read_bytes() == content
+            first_inode = final.stat().st_ino
+            assert rows()[0][0]['state'] == 'reserved' and rows()[1][0]['prepared_proof_json'] is None
+        else:
+            first_inode = None
+
+        with patch.object(service, 'reserve_native_bytes', side_effect=AssertionError('retry tried to allocate')):
+            prepared = await publish()
+            assert prepared.state == 'prepared'
+            before = rows()
+            if first_inode is not None:
+                assert final.stat().st_ino == first_inode
+            assert await publish() == prepared
+
+        sealed_after = before[1][0]
+        proof = json.loads(sealed_after['prepared_proof_json'])
+        byte_file = final.stat()
+        assert (proof['device'], proof['inode']) == (byte_file.st_dev, byte_file.st_ino)
+        assert proof['storage_key'] == before[0][0]['storage_key'] == sealed['storage_key']
+        assert proof['physical_registration_digest'] == sealed['physical_registration_digest']
+        assert final.read_bytes() == content and rows() == before
+        for relative, identity in original.items():
+            entry = (root / relative).stat()
+            assert [entry.st_dev, entry.st_ino] == identity
+        assert (await service.native_usage(quota_owner.user_id))['bytes'] == len(content)
+        assert db.execute_query('SELECT COUNT(*) FROM native_chat_asset_claims').fetchone()[0] == 0
+
+        if case == 'registration_publish_replaced':
+            original_file = final.with_name('displaced-original')
+            final.rename(original_file)
+            final.write_bytes(content)
+            original_file.rename(root.parent / 'held-original-published')
+            replacement = final.stat().st_ino
+            with pytest.raises(NativeStorageUnavailable, match='native_storage_identity_mismatch'):
+                await publish()
+            saved = rows()[1][0]
+            assert saved['blocker_code'] == 'native_storage_identity_mismatch'
+            assert saved['prepared_proof_json'] == sealed_after['prepared_proof_json']
+            assert final.stat().st_ino == replacement and final.read_bytes() == content
+
     if case == 'registration_missing':
         attempt = claim_attempt()
         with pytest.raises(NativeStorageUnavailable):
@@ -323,6 +503,10 @@ async def exercise_registration(db, adapter, native, owner, value, admission, kw
 
     if case.startswith('registration_seal_'):
         await exercise_candidate_seal()
+        return
+
+    if case.startswith('registration_publish_'):
+        await exercise_registered_publication()
         return
 
     storage = NativeRetentionStorage(subject, authority, quota_owner)
@@ -421,8 +605,12 @@ async def main():
         with db.transaction() as conn:
             revision = db.native_forks.read_retention_source_revision(owner, cid, conn=conn)
         content = 'Résumé 😀'.encode()
+        if case.startswith('registration_publish_'):
+            content = b'reviewed native document\n' * 3000
+        if case in {'registration_publish_empty_text', 'registration_publish_empty_pdf'}:
+            content = b''
         representation, mime, filename = 'document_text_v1', 'text/plain', 'reviewed.txt'
-        if case == 'mime':
+        if case in {'mime', 'registration_publish_empty_pdf'}:
             representation, mime, filename = 'document_original_v1', 'application/pdf', 'source.pdf'
         value = NativeAssetRetentionRequestV1.model_validate({
             'operation_kind': 'native_asset_retention_v1',
@@ -711,4 +899,19 @@ def test_retention_registration_freezes_ready_root_before_legacy_io(tmp_path, re
     "registration_seal_lazy_service", "registration_seal_filename_bound", "registration_seal_incomplete",
 ))
 def test_retention_seal_binds_original_quota_and_filesystem(tmp_path, request, backend, case):
+    assert _run_retention_runtime(tmp_path, request, backend, case) == {"case": case}
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(sys.platform != "darwin", reason="native root qualification covers local Darwin APFS")
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+@pytest.mark.parametrize("case", (
+    "registration_publish_success", "registration_publish_bad_payload",
+    "registration_publish_released", "registration_publish_lost_ack",
+    "registration_publish_stale", "registration_publish_replaced",
+    "registration_publish_block_survives_seal", "registration_publish_cancelled",
+    "registration_publish_cancelled_admission",
+    "registration_publish_empty_text", "registration_publish_empty_pdf",
+))
+def test_registered_retention_publishes_only_original_allocated_bytes(tmp_path, request, backend, case):
     assert _run_retention_runtime(tmp_path, request, backend, case) == {"case": case}

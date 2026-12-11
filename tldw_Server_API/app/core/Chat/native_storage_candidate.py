@@ -99,7 +99,7 @@ def _candidate_guard(
 
 @contextmanager
 def _check_candidate_storage(on_mismatch: Callable[[], None]) -> Iterator[None]:
-    """Record a physical mismatch before releasing the per-root registration lock."""
+    """Record a physical mismatch before releasing the storage lock."""
     try:
         with _physical_errors():
             yield
@@ -109,18 +109,11 @@ def _check_candidate_storage(on_mismatch: Callable[[], None]) -> Iterator[None]:
         raise
 
 
-@contextmanager
-def open_native_candidate_registration(
-    authority: NativeStorageAuthority, *, client_id: str, candidate_id: str,
-    namespace_id: str, upload_id: str, transfer_digest: str, read_recorded: Callable[[], str | None],
-    admit: Callable[[], None], on_mismatch: Callable[[], None],
-) -> Iterator[str]:
-    """Pin exact candidate evidence under the original guard across the caller's DB seal.
-
-    Read the latest committed DB receipt under the per-root registration lock.
-    Recheck admission under the candidate guard. A pending DB receipt can recover
-    a fully matching on-disk receipt or initialize an entirely fresh layout.
-    """
+def _require_candidate_ids(
+    authority: NativeStorageAuthority, client_id: str, candidate_id: str,
+    namespace_id: str, upload_id: str, transfer_digest: str,
+) -> None:
+    """Require canonical path segments and the enrolled client before filesystem access."""
     if (
         not isinstance(authority, NativeStorageAuthority) or client_id != str(authority.user_id)
         or not isinstance(candidate_id, str) or not 1 <= len(candidate_id) <= 256
@@ -130,16 +123,64 @@ def open_native_candidate_registration(
     ):
         raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
 
+
+def _require_unerased_namespace(root: int, namespace_id: str) -> None:
+    """Refuse a namespace with a verified or malformed erasure anchor."""
+    if read_erased_asset_anchor(root, namespace_id) is not None:
+        raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
+
+
+def _candidate_registration_proof(
+    authority: NativeStorageAuthority, transfer_digest: str, *,
+    guard: tuple[str, int], upload: tuple[str, int], namespace: tuple[str, int], receipt: int,
+) -> str:
+    """Build the canonical seal from the currently pinned descriptors."""
+    device = authority.root_device
+    entries = {
+        guard[0]: _identity(guard[1], device, directory=False),
+        upload[0]: _identity(upload[1], device, directory=True),
+        namespace[0]: _identity(namespace[1], device, directory=True),
+        f"{upload[0]}/{_RECEIPT_NAME}": _identity(receipt, device, directory=False),
+    }
+    return execution_json({
+        "version": 1, "authority_snapshot_digest": native_authority_snapshot_digest(authority),
+        "transfer_digest": transfer_digest, "entries": entries,
+    })
+
+
+def _require_registration_receipt(guard: int, receipt: int, expected: bytes) -> None:
+    """Verify the empty guard and exact bounded registration receipt."""
+    if (
+        os.fstat(guard).st_size or not 1 <= len(expected) <= _MAX_RECEIPT_BYTES
+        or os.pread(receipt, len(expected) + 1, 0) != expected
+    ):
+        raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
+
+
+@contextmanager
+def open_native_candidate_registration(
+    authority: NativeStorageAuthority, *, client_id: str, candidate_id: str,
+    namespace_id: str, upload_id: str, transfer_digest: str, read_recorded: Callable[[], str | None],
+    admit: Callable[[], None], on_mismatch: Callable[[], None], expected_size: int | None = None,
+    expected_key: str | None = None,
+) -> Iterator[str]:
+    """Pin exact candidate evidence under the original guard across the caller's DB seal.
+
+    Read the latest committed DB receipt under the per-root registration lock.
+    Recheck admission under the candidate guard. A pending DB receipt can recover
+    a fully matching on-disk receipt or initialize an entirely fresh layout.
+    A committed seal can also verify publication artifacts for its original key and size.
+    """
+    from .native_storage_publication import _require_registered_publication_layout
+
+    _require_candidate_ids(authority, client_id, candidate_id, namespace_id, upload_id, transfer_digest)
+
     device = authority.root_device
     name = candidate_guard_name(client_id, candidate_id)
     with _open_verified_native_storage_root(authority) as (tree, directories, check_root):
         locks = directories["_locks/native-candidates"]
         uploads = directories["_uploads"]
         blobs = directories["blobs/v2"]
-
-        def require_unerased_namespace() -> None:
-            if read_erased_asset_anchor(directories[""], namespace_id) is not None:
-                raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
 
         _lock_registration_directory(locks)
         with _check_candidate_storage(on_mismatch):
@@ -151,7 +192,7 @@ def open_native_candidate_registration(
             raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
         with _check_candidate_storage(on_mismatch):
             check_root()
-            require_unerased_namespace()
+            _require_unerased_namespace(directories[""], namespace_id)
             guard, fresh = _candidate_guard(
                 tree, directories, name, upload_id=upload_id, namespace_id=namespace_id,
                 device=device, allow_new=recorded is None,
@@ -159,35 +200,31 @@ def open_native_candidate_registration(
         admit()
         with _check_candidate_storage(on_mismatch):
             check_root()
-            require_unerased_namespace()
-            guard_identity = _identity(guard, device, directory=False)
+            _require_unerased_namespace(directories[""], namespace_id)
+            _identity(guard, device, directory=False)
             if os.fstat(guard).st_size:
                 raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
             if fresh:
                 os.mkdir(upload_id, 0o700, dir_fd=uploads)
             upload = tree.directory(uploads, upload_id)
-            upload_identity = _identity(upload, device, directory=True)
+            _identity(upload, device, directory=True)
             if fresh:
                 os.mkdir(namespace_id, 0o700, dir_fd=blobs)
             namespace = tree.directory(blobs, namespace_id)
-            namespace_identity = _identity(namespace, device, directory=True)
+            _identity(namespace, device, directory=True)
             if fresh:
                 _require_contents(upload)
                 _require_contents(namespace)
                 receipt = tree.create_file(upload, _RECEIPT_NAME)
             else:
                 receipt = tree.open_file(upload, _RECEIPT_NAME).fileno()
-            entries = {
-                f"_locks/native-candidates/{name}": guard_identity,
-                f"_uploads/{upload_id}": upload_identity,
-                f"blobs/v2/{namespace_id}": namespace_identity,
-                f"_uploads/{upload_id}/{_RECEIPT_NAME}": _identity(receipt, device, directory=False),
-            }
-            proof = execution_json({
-                "version": 1, "authority_snapshot_digest": native_authority_snapshot_digest(authority),
-                "transfer_digest": transfer_digest, "entries": entries,
-            })
+            proof = _candidate_registration_proof(
+                authority, transfer_digest, guard=(f"_locks/native-candidates/{name}", guard),
+                upload=(f"_uploads/{upload_id}", upload), namespace=(f"blobs/v2/{namespace_id}", namespace),
+                receipt=receipt,
+            )
             expected = proof.encode("utf-8")
+            registration_digest = hashlib.sha256(expected).hexdigest()
             if len(expected) > _MAX_RECEIPT_BYTES or (recorded is not None and proof != recorded):
                 raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
 
@@ -195,11 +232,17 @@ def open_native_candidate_registration(
                 """Check ownership, modes, bytes and original path bindings under the guard."""
                 for fd, is_directory in ((guard, False), (upload, True), (namespace, True), (receipt, False)):
                     _identity(fd, device, directory=is_directory)
-                if os.fstat(guard).st_size or os.pread(receipt, len(expected) + 1, 0) != expected:
-                    raise NativeStorageUnavailable(_IDENTITY_MISMATCH)
-                _require_contents(upload, _RECEIPT_NAME)
-                _require_contents(namespace)
-                require_unerased_namespace()
+                _require_registration_receipt(guard, receipt, expected)
+                if recorded is None:
+                    _require_contents(upload, _RECEIPT_NAME)
+                    _require_contents(namespace)
+                else:
+                    _require_registered_publication_layout(
+                        tree, upload, namespace, namespace_id=namespace_id, device=device,
+                        transfer_digest=transfer_digest, registration_digest=registration_digest,
+                        expected_size=expected_size, expected_key=expected_key,
+                    )
+                _require_unerased_namespace(directories[""], namespace_id)
                 check_root()
 
             if not fresh:

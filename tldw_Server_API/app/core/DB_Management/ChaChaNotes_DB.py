@@ -3522,7 +3522,7 @@ class CharactersRAGDB:
         conn = self.get_connection()
         target_version = self._CURRENT_SCHEMA_VERSION
         current_db_version = sqlite_schema._get_db_version(self.ctx, conn)
-        if 72 <= current_db_version < 86 and target_version >= 92:
+        if 72 <= current_db_version < 86 and target_version >= 93:
             from .chacha.native_catalog_convergence import refuse_parallel_ownership_lineage
             refuse_parallel_ownership_lineage(conn, postgres=False)
         if target_version > 67 and current_db_version == target_version:
@@ -3531,13 +3531,13 @@ class CharactersRAGDB:
                 if missing_core_tables:
                     sqlite_schema._reset_empty_partial_current_schema_marker_sqlite(self.ctx, conn, missing_core_tables)
                     current_db_version = 0
-                elif target_version >= 92 and not self._qualify_current_native_catalog_for_open(conn, postgres=False):
+                elif target_version >= 93 and not self._qualify_current_native_catalog_for_open(conn, postgres=False):
                     # No compatibility DDL, native repair or version publication on this branch.
                     from .chacha.persona_transcript_store import verify_persona_transcript_sqlite
                     from .chacha.shared_chat_catalog import require_shared_chat_catalog
 
                     require_shared_chat_catalog(
-                        conn, version=current_db_version, require_admission=current_db_version >= 93,
+                        conn, version=current_db_version, require_admission=current_db_version >= 94,
                     )
                     sqlite_schema._verify_notes_moodboard_studio_schema_sqlite(self.ctx, conn)
                     sqlite_schema._ensure_note_graph_suggestion_schema_sqlite(self.ctx, conn)
@@ -3545,12 +3545,12 @@ class CharactersRAGDB:
                     sqlite_schema._verify_required_fts_tables_sqlite(self.ctx, conn)
                     verify_persona_transcript_sqlite(conn)
                     return
-        if 86 <= current_db_version < target_version and target_version >= 92:
+        if 86 <= current_db_version < target_version and target_version >= 93:
             from .chacha.native_catalog_convergence import qualify_chat_catalogs
             from .chacha.native_settlement_schema import SQLITE_SETTLEMENT_VERSION
 
             qualify_chat_catalogs(
-                conn, postgres=False, require_erasure=current_db_version >= 92,
+                conn, postgres=False, require_erasure=current_db_version >= 93,
                 require_settlement=current_db_version >= SQLITE_SETTLEMENT_VERSION,
             )
         legacy_target = target_version

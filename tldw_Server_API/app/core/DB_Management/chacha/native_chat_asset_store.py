@@ -430,17 +430,28 @@ class NativeChatAssetStore:
 
     def read_registered_retention_transfer(
         self, owner: Any, request: NativeAssetRetentionRequestV1, generation: int,
-        candidate_id: str, storage: NativeRetentionStorage, *, conn: Any,
+        candidate_id: str, storage: NativeRetentionStorage, *, conn: Any, allow_prepared: bool = False,
     ) -> dict[str, Any]:
-        """Read exact registered authority while fencing the original live attempt."""
+        """Detach the exact transfer and candidate under the original live attempt."""
+        from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import execution_json
+        from tldw_Server_API.app.core.Chat.native_fork_schemas import NativeAssetRetentionRequestV1
+
         from .native_storage_schema import require_native_storage_catalog
 
         self._db.native_forks._require_active_transaction(conn)
+        if not isinstance(request, NativeAssetRetentionRequestV1) or request.operation_kind != "native_asset_retention_v1":
+            raise ValueError("invalid_retention_request")
+        if request.owner_key != owner.owner_key or request.scope != owner.scope:
+            raise ValueError("operation_owner_mismatch")
         require_native_storage_catalog(conn, postgres=self._db.backend_type == BackendType.POSTGRESQL, settled=True)
         kind, operation_id, digest = request.operation_kind, request.operation_id, request.request_digest
         self._require_live_attempt(owner, kind, operation_id, digest, generation, datetime.now(timezone.utc), conn=conn)
         operation, candidate = self._locked_candidate_for_operation(owner, kind, operation_id, digest, candidate_id, conn=conn)
-        if candidate["state"] != "reserved" or candidate["attempt_generation"] != generation:
+        if operation["canonical_request_json"] != execution_json(request.model_dump(mode="json")):
+            raise ValueError("operation_id_conflict")
+        state = candidate["state"]
+        states = ("reserved", "prepared") if allow_prepared else ("reserved",)
+        if state not in states or candidate["attempt_generation"] != generation:
             raise ValueError("stale_candidate")
         binding = self._retention_transfer_binding(owner, operation["admission_namespace_id"], candidate, digest, storage)
         self._require_exclusive_paths(
@@ -449,16 +460,31 @@ class NativeChatAssetStore:
         transfer = self._registered_transfer_row(owner.client_id, candidate_id, generation, conn=conn)
         if transfer is None or any(transfer[field] != value for field, value in binding.items()):
             raise ValueError("native_transfer_conflict")
+        if transfer["removal_proof_json"] is not None or transfer["release_ack_json"] is not None:
+            raise ValueError("native_transfer_conflict")
         self._require_registered_reserve_intent(owner, candidate, transfer, storage, conn=conn)
-        proof = transfer["physical_registration_json"]
-        if proof is not None and self._physical_registration_digest(proof) != transfer["physical_registration_digest"]:
+        seal = transfer["physical_registration_json"]
+        if seal is not None and self._physical_registration_digest(seal) != transfer["physical_registration_digest"]:
+            raise ValueError("native_transfer_conflict")
+        prepared = transfer["prepared_proof_json"]
+        candidate_key = candidate["storage_key"]
+        if state == "prepared":
+            if candidate_key != binding["storage_key"] or seal is None or transfer["reserve_ack_json"] is None:
+                raise ValueError("native_transfer_conflict")
+            self._require_registered_prepared_proof(prepared, transfer, storage.authority.root_device)
+        elif candidate_key is not None or prepared is not None:
             raise ValueError("native_transfer_conflict")
         self._require_live_attempt(owner, kind, operation_id, digest, generation, datetime.now(timezone.utc), conn=conn)
-        return {**dict(transfer), "expected_size_bytes": candidate["expected_size_bytes"]}
+        return {
+            **dict(transfer), "state": state, "expected_hash": candidate["expected_hash"],
+            "expected_size_bytes": candidate["expected_size_bytes"], "mime_type": candidate["mime_type"],
+            "representation": candidate["representation"], "candidate_storage_key": candidate_key,
+        }
 
     def confirm_registered_retention_quota(
         self, owner: Any, request: NativeAssetRetentionRequestV1, generation: int,
         candidate_id: str, storage: NativeRetentionStorage, reservation: NativeQuotaReservation, stamp: str, *, conn: Any,
+        allow_prepared: bool = False,
     ) -> dict[str, Any]:
         """Confirm the original ledger response and its intent in the same transaction."""
         from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import (
@@ -467,7 +493,9 @@ class NativeChatAssetStore:
             NativeQuotaReservationStore,
         )
 
-        transfer = self.read_registered_retention_transfer(owner, request, generation, candidate_id, storage, conn=conn)
+        transfer = self.read_registered_retention_transfer(
+            owner, request, generation, candidate_id, storage, conn=conn, allow_prepared=allow_prepared,
+        )
         expected = NativeQuotaReservation(storage.quota_owner, candidate_id, transfer["expected_size_bytes"], "active")
         if not isinstance(reservation, NativeQuotaReservation) or reservation != expected:
             raise ValueError("quota_reservation_unconfirmed")
@@ -514,14 +542,89 @@ class NativeChatAssetStore:
             raise ValueError("native_transfer_conflict")
         if transfer["reserve_ack_json"] is None:
             raise ValueError("quota_reservation_unconfirmed")
-        if original is None or transfer["blocker_code"] is not None:
+        if transfer["blocker_code"] is not None:
+            raise ValueError(transfer["blocker_code"])
+        if original is None:
             conn.execute(
                 "UPDATE native_chat_transfers SET physical_registration_json=?,physical_registration_digest=?,"
-                "blocker_code=NULL,updated_at=? WHERE client_id=? AND candidate_id=? AND attempt_generation=?",
+                "updated_at=? WHERE client_id=? AND candidate_id=? AND attempt_generation=?",
                 (proof, self._physical_registration_digest(proof), self._db.ctx.utc_now_iso(),
                  owner.client_id, candidate_id, generation),
             )
         return NativeCandidate(candidate_id, generation, "reserved")
+
+    @staticmethod
+    def _require_registered_prepared_proof(proof: str | None, transfer: Any, device: int) -> None:
+        """Check the exact bounded receipt for a final inode on the original device."""
+        from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import execution_json
+
+        if not isinstance(proof, str) or not 1 <= len(proof) <= 4096 or not proof.isascii():
+            raise ValueError("native_transfer_conflict")
+        try:
+            inode = json.loads(proof)["inode"]
+        except (TypeError, ValueError, KeyError, RecursionError):
+            raise ValueError("native_transfer_conflict") from None
+        if type(inode) is not int or not 0 < inode < 2**64 or proof != execution_json({
+            "version": 1,
+            "transfer_digest": transfer["transfer_digest"],
+            "physical_registration_digest": transfer["physical_registration_digest"],
+            "storage_key": transfer["storage_key"],
+            "device": device,
+            "inode": inode,
+        }):
+            raise ValueError("native_transfer_conflict")
+
+    def mark_registered_retention_prepared(
+        self, owner: Any, request: NativeAssetRetentionRequestV1, generation: int,
+        candidate_id: str, storage: NativeRetentionStorage, *,
+        transfer_digest: str, physical_registration_digest: str, proof: str, conn: Any,
+    ) -> NativeCandidate:
+        """Record final inode evidence while the adapter holds the original physical guard."""
+        transfer = self.read_registered_retention_transfer(
+            owner, request, generation, candidate_id, storage, conn=conn, allow_prepared=True,
+        )
+        if transfer["transfer_digest"] != transfer_digest:
+            raise ValueError("native_transfer_conflict")
+        if transfer["reserve_ack_json"] is None:
+            raise ValueError("quota_reservation_unconfirmed")
+        if transfer["physical_registration_json"] is None:
+            raise ValueError("native_physical_registration_unsealed")
+        if transfer["physical_registration_digest"] != physical_registration_digest:
+            raise ValueError("native_transfer_conflict")
+        if transfer["blocker_code"] is not None:
+            raise ValueError(transfer["blocker_code"])
+        self._require_registered_prepared_proof(proof, transfer, storage.authority.root_device)
+        result = NativeCandidate(candidate_id, generation, "prepared")
+        if transfer["state"] == "prepared":
+            if transfer["prepared_proof_json"] != proof:
+                raise ValueError("native_transfer_conflict")
+            return result
+
+        conn.execute("SAVEPOINT native_retention_prepared")
+        try:
+            stamp = self._db.ctx.utc_now_iso()
+            recorded = conn.execute(
+                "UPDATE native_chat_transfers SET prepared_proof_json=?,updated_at=? "
+                "WHERE client_id=? AND candidate_id=? AND attempt_generation=? AND prepared_proof_json IS NULL",
+                (proof, stamp, owner.client_id, candidate_id, generation),
+            ).rowcount
+            transitioned = conn.execute(
+                "UPDATE native_chat_asset_candidates SET state='prepared',storage_key=?,updated_at=? "
+                "WHERE client_id=? AND candidate_id=? AND attempt_generation=? AND state='reserved' AND storage_key IS NULL",
+                (transfer["storage_key"], stamp, owner.client_id, candidate_id, generation),
+            ).rowcount
+            if recorded != 1 or transitioned != 1:
+                raise ValueError("native_transfer_conflict")
+            self._require_live_attempt(
+                owner, request.operation_kind, request.operation_id, request.request_digest,
+                generation, datetime.now(timezone.utc), conn=conn,
+            )
+            conn.execute("RELEASE SAVEPOINT native_retention_prepared")
+        except BaseException:
+            conn.execute("ROLLBACK TO SAVEPOINT native_retention_prepared")
+            conn.execute("RELEASE SAVEPOINT native_retention_prepared")
+            raise
+        return result
 
     def block_registered_retention_storage(
         self, client_id: str, candidate_id: str, generation: int, transfer_digest: str, code: str, *,

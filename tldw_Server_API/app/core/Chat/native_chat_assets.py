@@ -66,7 +66,7 @@ async def _read_native_upload(upload: Any, limit: int) -> bytes:
                 if len(chunk) > limit - payload.tell():
                     raise ValueError("native_upload_validation_failed")
                 payload.write(chunk)
-            if payload.tell() == 0:
+            if payload.tell() == 0 and limit != 0:
                 raise ValueError("native_upload_validation_failed")
             return payload.getvalue()
         except Exception:  # noqa: BLE001 - Preserve the upload boundary's fixed error for reader failures.
@@ -581,16 +581,12 @@ class NativeChatAssetIO:
         if managed_native_root(subject.user_id) != storage.authority.root:
             raise NativeStorageUnavailable("native_storage_identity_mismatch")
 
-    async def seal_retention_candidate(
-        self, owner: AuthorizedNativeOwner, request: NativeAssetRetentionRequestV1, generation: int,
-        candidate_id: str, *, quota_owner: NativeQuotaOwner, quota_service: StorageQuotaService, host_id: str,
-    ) -> NativeCandidate:
-        """Confirm the original quota and pin this transfer's empty physical staging layout."""
+    async def _registered_retention_storage(
+        self, owner: AuthorizedNativeOwner, quota_owner: NativeQuotaOwner, quota_service: StorageQuotaService,
+        host_id: str,
+    ) -> tuple[AuthnzNativeStorageRepo, NativeRetentionStorage]:
+        """Use the quota service's own committed AuthNZ pool for all authority checks."""
         from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
-        from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import NativeQuotaReservationStore
-
-        from .native_storage_candidate import open_native_candidate_registration
-        from .native_storage_provisioning import require_ready_native_storage_root
 
         self._require_retention_outermost(owner)
         await quota_service.initialize()
@@ -598,15 +594,71 @@ class NativeChatAssetIO:
             raise ValueError("native_quota_requires_committed_authority")
         native = AuthnzNativeStorageRepo(quota_service.db_pool)
         storage = await self._resolve_retention_storage(owner, quota_owner, native, host_id)
-        assets = self._db.native_assets
+        return native, storage
 
-        def read_transfer() -> dict[str, Any]:
-            with chacha_operation(independent=True):
-                self._require_retention_configuration(storage)
-                with self._db.transaction() as conn:
-                    return assets.read_registered_retention_transfer(
-                        owner, request, generation, candidate_id, storage, conn=conn,
-                    )
+    def _read_retention_transfer(
+        self, owner: AuthorizedNativeOwner, request: NativeAssetRetentionRequestV1, generation: int,
+        candidate_id: str, storage: NativeRetentionStorage, *, allow_prepared: bool = False,
+    ) -> dict[str, Any]:
+        with chacha_operation(independent=True):
+            self._require_retention_configuration(storage)
+            with self._db.transaction() as conn:
+                return self._db.native_assets.read_registered_retention_transfer(
+                    owner, request, generation, candidate_id, storage, conn=conn, allow_prepared=allow_prepared,
+                )
+
+    async def _confirm_original_retention_quota(
+        self, owner: AuthorizedNativeOwner, request: NativeAssetRetentionRequestV1, generation: int,
+        candidate_id: str, storage: NativeRetentionStorage, native: AuthnzNativeStorageRepo,
+        *, allow_prepared: bool = False,
+    ) -> dict[str, Any]:
+        """Resolve the exact active reservation and recheck admission on a fresh checkout."""
+        from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import NativeQuotaReservationStore
+
+        self._require_retention_outermost(owner)
+        original = await NativeQuotaReservationStore(native.db_pool).resolve_registered(
+            storage.quota_owner, candidate_id, storage.subject,
+        )
+        if original is None:
+            raise ValueError("quota_reservation_unconfirmed")
+        reservation, stamp = original
+        await native.bind_chat_store_namespace(
+            user_pool_id=storage.subject.user_pool_id,
+            owner_namespace_id=storage.subject.owner_namespace_id,
+            expected_user_uuid=storage.quota_owner.user_uuid,
+        )
+        self._require_retention_outermost(owner)
+        with chacha_operation(independent=True):
+            self._require_retention_configuration(storage)
+            with self._db.transaction() as conn:
+                return self._db.native_assets.confirm_registered_retention_quota(
+                    owner, request, generation, candidate_id, storage, reservation, stamp, conn=conn,
+                    allow_prepared=allow_prepared,
+                )
+
+    def _block_retention_mismatch(
+        self, storage: NativeRetentionStorage, candidate_id: str, generation: int,
+        transfer_digest: str, observed_proof: str | None,
+    ) -> None:
+        with chacha_operation(independent=True):
+            self._require_retention_configuration(storage)
+            with self._db.transaction() as conn:
+                self._db.native_assets.block_registered_retention_storage(
+                    storage.subject.client_id, candidate_id, generation, transfer_digest,
+                    "native_storage_identity_mismatch", observed_physical_digest=observed_proof, conn=conn,
+                )
+
+    async def seal_retention_candidate(
+        self, owner: AuthorizedNativeOwner, request: NativeAssetRetentionRequestV1, generation: int,
+        candidate_id: str, *, quota_owner: NativeQuotaOwner, quota_service: StorageQuotaService, host_id: str,
+    ) -> NativeCandidate:
+        """Confirm the original quota and pin this transfer's empty physical staging layout."""
+        from .native_storage_candidate import open_native_candidate_registration
+        from .native_storage_provisioning import require_ready_native_storage_root
+
+        native, storage = await self._registered_retention_storage(owner, quota_owner, quota_service, host_id)
+        assets = self._db.native_assets
+        read_transfer = partial(self._read_retention_transfer, owner, request, generation, candidate_id, storage)
 
         self._require_retention_outermost(owner)
         read_transfer()
@@ -617,24 +669,9 @@ class NativeChatAssetIO:
             await quota_service.reserve_native_bytes(
                 quota_owner, candidate_id, pending["expected_size_bytes"], chat_subject=storage.subject,
             )
-        original = await NativeQuotaReservationStore(native.db_pool).resolve_registered(
-            quota_owner, candidate_id, storage.subject,
+        confirmed = await self._confirm_original_retention_quota(
+            owner, request, generation, candidate_id, storage, native,
         )
-        if original is None:
-            raise ValueError("quota_reservation_unconfirmed")
-        reservation, stamp = original
-        await native.bind_chat_store_namespace(
-            user_pool_id=storage.subject.user_pool_id,
-            owner_namespace_id=storage.subject.owner_namespace_id,
-            expected_user_uuid=quota_owner.user_uuid,
-        )
-        self._require_retention_outermost(owner)
-        with chacha_operation(independent=True):
-            self._require_retention_configuration(storage)
-            with self._db.transaction() as conn:
-                confirmed = assets.confirm_registered_retention_quota(
-                    owner, request, generation, candidate_id, storage, reservation, stamp, conn=conn,
-                )
 
         def finish(cancelled: threading.Event) -> NativeCandidate:
             observed_proof = confirmed["physical_registration_digest"]
@@ -657,30 +694,24 @@ class NativeChatAssetIO:
                 nonlocal observed_proof
                 current = checked_transfer()
                 observed_proof = current["physical_registration_digest"]
-                recorded = current["physical_registration_json"]
-                if recorded is None and current["blocker_code"] is not None:
+                if current["blocker_code"] is not None:
                     raise NativeStorageUnavailable(current["blocker_code"])
-                return recorded
+                return current["physical_registration_json"]
 
             def admit() -> None:
                 if checked_transfer()["physical_registration_digest"] != observed_proof:
                     raise ValueError("native_transfer_conflict")
 
             def block_mismatch() -> None:
-                with chacha_operation(independent=True):
-                    self._require_retention_configuration(storage)
-                    with self._db.transaction() as conn:
-                        assets.block_registered_retention_storage(
-                            owner.client_id, candidate_id, generation, confirmed["transfer_digest"],
-                            "native_storage_identity_mismatch", observed_physical_digest=observed_proof, conn=conn,
-                        )
+                self._block_retention_mismatch(storage, candidate_id, generation, confirmed["transfer_digest"], observed_proof)
 
             require_active()
             with open_native_candidate_registration(
                 storage.authority, client_id=owner.client_id, candidate_id=candidate_id,
                 namespace_id=confirmed["storage_namespace_id"], upload_id=confirmed["upload_id"],
                 transfer_digest=confirmed["transfer_digest"], read_recorded=read_recorded, admit=admit,
-                on_mismatch=block_mismatch,
+                on_mismatch=block_mismatch, expected_size=confirmed["expected_size_bytes"],
+                expected_key=confirmed["storage_key"],
             ) as proof:
                 with chacha_operation(independent=True):
                     self._require_retention_configuration(storage)
@@ -695,6 +726,91 @@ class NativeChatAssetIO:
 
         try:
             return await _run_candidate_worker(finish)
+        except NativeStorageUnavailable:
+            await require_ready_native_storage_root(native, storage.subject, storage.authority)
+            raise
+
+    async def publish_registered_retention_upload(
+        self, owner: AuthorizedNativeOwner, request: NativeAssetRetentionRequestV1, generation: int,
+        candidate_id: str, *, upload: Any, quota_owner: NativeQuotaOwner, quota_service: StorageQuotaService,
+        host_id: str,
+    ) -> NativeCandidate:
+        """Publish validated bytes only on the candidate's exact sealed storage."""
+        from .native_storage_provisioning import require_ready_native_storage_root
+        from .native_storage_publication import publish_sealed_native_candidate
+
+        native, storage = await self._registered_retention_storage(owner, quota_owner, quota_service, host_id)
+        self._require_retention_outermost(owner)
+
+        def read_transfer() -> dict[str, Any]:
+            row = self._read_retention_transfer(owner, request, generation, candidate_id, storage, allow_prepared=True)
+            if row["physical_registration_json"] is None:
+                raise ValueError("native_physical_registration_unsealed")
+            if row["blocker_code"] is not None:
+                raise NativeStorageUnavailable(row["blocker_code"])
+            return row
+
+        original = read_transfer()
+        await require_ready_native_storage_root(native, storage.subject, storage.authority)
+        payload, filename, validator = await self._read_candidate_upload(upload, original)
+        confirmed = await self._confirm_original_retention_quota(
+            owner, request, generation, candidate_id, storage, native, allow_prepared=True,
+        )
+        immutable_proof = ("transfer_digest", "physical_registration_digest", "reserve_ack_json")
+        if any(confirmed[field] != original[field] for field in immutable_proof):
+            raise ValueError("native_transfer_conflict")
+
+        def publish(cancelled: threading.Event) -> NativeCandidate:
+            def require_active() -> None:
+                if cancelled.is_set():
+                    raise ValueError("native_upload_cancelled")
+
+            def current_transfer() -> dict[str, Any]:
+                require_active()
+                current = read_transfer()
+                if any(current[field] != confirmed[field] for field in immutable_proof):
+                    raise ValueError("native_transfer_conflict")
+                self._upload_policy(current, filename, validator)
+                require_active()
+                return current
+
+            def read_recorded() -> tuple[str, str | None]:
+                current = current_transfer()
+                return current["physical_registration_json"], current["prepared_proof_json"]
+
+            def admit() -> None:
+                current_transfer()
+
+            require_active()
+            self._validate_upload_payload(confirmed, payload, filename, validator)
+            require_active()
+            transfer_digest = confirmed["transfer_digest"]
+            registration_digest = confirmed["physical_registration_digest"]
+            with publish_sealed_native_candidate(
+                storage.authority, client_id=owner.client_id, candidate_id=candidate_id,
+                namespace_id=confirmed["storage_namespace_id"], upload_id=confirmed["upload_id"],
+                transfer_digest=transfer_digest, storage_key=confirmed["storage_key"],
+                payload=payload, expected_hash=confirmed["expected_hash"],
+                on_mismatch=partial(
+                    self._block_retention_mismatch, storage, candidate_id, generation, transfer_digest, registration_digest,
+                ),
+                read_recorded=read_recorded, admit=admit,
+            ) as proof:
+                with chacha_operation(independent=True):
+                    self._require_retention_configuration(storage)
+                    with self._db.transaction() as conn:
+                        self._upload_policy(confirmed, filename, validator)
+                        require_active()
+                        candidate = self._db.native_assets.mark_registered_retention_prepared(
+                            owner, request, generation, candidate_id, storage,
+                            transfer_digest=transfer_digest, physical_registration_digest=registration_digest,
+                            proof=proof, conn=conn,
+                        )
+                        require_active()
+                        return candidate
+
+        try:
+            return await _run_candidate_worker(publish)
         except NativeStorageUnavailable:
             await require_ready_native_storage_root(native, storage.subject, storage.authority)
             raise
@@ -770,10 +886,18 @@ class NativeChatAssetIO:
         generation: int, candidate_id: str, *, upload: Any,
     ) -> NativeCandidate:
         """Validate through the house sink, then prepare the original reserved candidate."""
-        from tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink import get_default_file_validator
-
         self._require_outermost(owner)
         row = self._descriptor(owner, kind, operation_id, request_digest, generation, candidate_id)
+        payload, filename, validator = await self._read_candidate_upload(upload, row)
+        self._require_outermost(owner)
+        return await _run_candidate_worker(partial(
+            self._prepare_upload, owner, kind, operation_id, request_digest, generation,
+            candidate_id, payload, filename, row, validator,
+        ))
+
+    async def _read_candidate_upload(self, upload: Any, row: dict[str, Any]) -> tuple[bytes, str, Any]:
+        from tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink import get_default_file_validator
+
         filename = getattr(upload, "filename", None)
         if not isinstance(filename, str) or not filename:
             raise ValueError("native_upload_filename_required")
@@ -781,35 +905,31 @@ class NativeChatAssetIO:
         validator = get_default_file_validator()
         self._upload_policy(row, filename, validator)
         payload = await _read_native_upload(upload, row["expected_size_bytes"])
-        self._require_outermost(owner)
-        return await _run_candidate_worker(partial(
-            self._prepare_upload, owner, kind, operation_id, request_digest, generation,
-            candidate_id, payload, filename, row, validator,
-        ))
+        return payload, filename, validator
 
-    def _prepare_upload(
-        self, owner: AuthorizedNativeOwner, kind: str, operation_id: str, digest: str,
-        generation: int, candidate_id: str, payload: bytes, filename: str, initial_row: dict[str, Any],
-        validator: Any, cancelled: threading.Event,
-    ) -> NativeCandidate:
+    def _validate_upload_payload(self, row: dict[str, Any], payload: bytes, filename: str, validator: Any) -> None:
         from tldw_Server_API.app.core.Utils.image_validation import validate_uploaded_image_bytes
 
-        def require_active() -> None:
-            if cancelled.is_set():
-                raise ValueError("native_upload_cancelled")
-
-        require_active()
-        media_type, limit = self._upload_policy(initial_row, filename, validator)
+        media_type, limit = self._upload_policy(row, filename, validator)
+        if not payload and row["expected_size_bytes"] == 0 and row["representation"] == "document_text_v1":
+            suffix = Path(filename).suffix.lower()
+            text_suffixes = {".txt"} if row["mime_type"] == "text/plain" else {".md", ".markdown"}
+            allowed_suffixes = validator.get_media_config(media_type).get("allowed_extensions") or ()
+            if suffix not in text_suffixes or suffix not in {value.lower() for value in allowed_suffixes}:
+                raise ValueError("native_upload_validation_failed")
+            if hashlib.sha256(payload).hexdigest() != row["expected_hash"]:
+                raise ValueError("native_asset_content_mismatch")
+            return
         if not validator.validate_bytes(
             payload, original_filename=filename, media_type_key=media_type, max_size_mb_override=limit / (1024 * 1024),
         ):
             raise ValueError("native_upload_validation_failed")
         if (
-            len(payload) != initial_row["expected_size_bytes"]
-            or hashlib.sha256(payload).hexdigest() != initial_row["expected_hash"]
+            len(payload) != row["expected_size_bytes"]
+            or hashlib.sha256(payload).hexdigest() != row["expected_hash"]
         ):
             raise ValueError("native_asset_content_mismatch")
-        mime_type = initial_row["mime_type"]
+        mime_type = row["mime_type"]
         if media_type == "image":
             if not validate_uploaded_image_bytes(payload, mime_type, max_bytes=limit)[0]:
                 raise ValueError("native_asset_image_invalid")
@@ -829,6 +949,18 @@ class NativeChatAssetIO:
                 raise ValueError("native_asset_mime_unverified")
             if not result or result.detected_mime_type != mime_type:
                 raise ValueError("native_asset_mime_mismatch")
+
+    def _prepare_upload(
+        self, owner: AuthorizedNativeOwner, kind: str, operation_id: str, digest: str,
+        generation: int, candidate_id: str, payload: bytes, filename: str, initial_row: dict[str, Any],
+        validator: Any, cancelled: threading.Event,
+    ) -> NativeCandidate:
+        def require_active() -> None:
+            if cancelled.is_set():
+                raise ValueError("native_upload_cancelled")
+
+        require_active()
+        self._validate_upload_payload(initial_row, payload, filename, validator)
         require_active()
         with self._guard(owner, candidate_id) as (root, check):
             row = self._descriptor(owner, kind, operation_id, digest, generation, candidate_id)

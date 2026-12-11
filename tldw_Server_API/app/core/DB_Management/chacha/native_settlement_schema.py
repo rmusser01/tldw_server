@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-SQLITE_SETTLEMENT_VERSION = 94
-POSTGRES_SETTLEMENT_VERSION = 100
+SQLITE_SETTLEMENT_VERSION = 95
+POSTGRES_SETTLEMENT_VERSION = 101
 SETTLEMENT_MARKER = "native_chat_candidate_terminal_insert"
 
 
