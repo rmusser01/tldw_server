@@ -5231,5 +5231,65 @@
   },
   "acp_ownerUnavailable": {
     "message": "Connect to your server account to open its agent sessions."
+  },
+  "instructions_title": {
+    "message": "Instructions"
+  },
+  "instructions_inUse": {
+    "message": "In use"
+  },
+  "instructions_sourceTemplate": {
+    "message": "Template · {{title}}"
+  },
+  "instructions_sourceLibrary": {
+    "message": "Library · {{title}}"
+  },
+  "instructions_sourceTyped": {
+    "message": "Typed"
+  },
+  "instructions_sourceDefault": {
+    "message": "Default"
+  },
+  "instructions_sourceNone": {
+    "message": "None"
+  },
+  "instructions_edited": {
+    "message": "(edited)"
+  },
+  "instructions_revertTemplate": {
+    "message": "Revert to template"
+  },
+  "instructions_revertLibrary": {
+    "message": "Revert to library prompt"
+  },
+  "instructions_textLabel": {
+    "message": "Instructions text"
+  },
+  "instructions_placeholder": {
+    "message": "Tell the model how to answer in this chat."
+  },
+  "instructions_alsoSentDefault": {
+    "message": "Also sent first: your default instructions"
+  },
+  "instructions_alsoSentFormatting": {
+    "message": "Also sent: Markdown formatting guide · set in Tools"
+  },
+  "instructions_search": {
+    "message": "Search instructions"
+  },
+  "instructions_tabTemplates": {
+    "message": "Templates · {{n}}"
+  },
+  "instructions_tabLibrary": {
+    "message": "My library · {{n}}"
+  },
+  "instructions_use": {
+    "message": "Use"
+  },
+  "instructions_libraryEmpty": {
+    "message": "No saved instructions yet. Save a system prompt on the Prompts page."
+  },
+  "instructions_noMatches": {
+    "message": "No instructions match your search."
   }
 }

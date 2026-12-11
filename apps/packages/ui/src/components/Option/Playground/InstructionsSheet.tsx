@@ -1,0 +1,265 @@
+import { Button, Input, Modal, Tabs, notification } from "antd"
+import React from "react"
+import { useTranslation } from "react-i18next"
+
+import { matchesLocalPromptSearch } from "@/components/Common/prompt-select-library"
+import type { Prompt } from "@/db/dexie/types"
+import { hasUnresolvedTemplateTokens } from "@/utils/template-guards"
+import {
+  describeInstructions,
+  promptSystemText,
+  resolveInstructionsSave,
+  type InstructionsDraft,
+  type InstructionsPromptRef,
+  type InstructionsWrite
+} from "./instructions-state"
+import { PROMPT_TEMPLATES, getPromptTemplateById } from "./SystemPromptTemplates"
+
+export type InstructionsSheetProps = {
+  /** The parent mounts the sheet only while it is open. */
+  onClose: () => void
+  current: { typedText: string; templateId: string | null; libraryId: string | null }
+  /** The selected library prompt as sending resolves it. */
+  library: InstructionsPromptRef | null
+  libraryResolving: boolean
+  /** Owned prompts that carry instructions text. */
+  libraryPrompts: Prompt[]
+  defaultText: string
+  formattingGuideOn: boolean
+  onSave: (write: InstructionsWrite) => void | Promise<void>
+  renderImprove?: (draft: { text: string; setText: (next: string) => void }) => React.ReactNode
+}
+
+type Row = { key: string; title: string; description: string; inUse: boolean; onUse: () => void }
+
+const RowList: React.FC<{ rows: Row[]; empty: string; useLabel: string; inUseLabel: string }> = ({
+  rows,
+  empty,
+  useLabel,
+  inUseLabel
+}) =>
+  rows.length === 0 ? (
+    <p className="py-6 text-center text-sm text-text-muted">{empty}</p>
+  ) : (
+    <ul className="max-h-[320px] space-y-2 overflow-y-auto pr-1">
+      {rows.map((row) => (
+        <li
+          key={row.key}
+          className="flex items-start justify-between gap-3 rounded-lg border border-border bg-surface p-3">
+          <div className="min-w-0">
+            <div className="font-medium">{row.title}</div>
+            <div className="mt-0.5 truncate text-sm text-text-muted">{row.description}</div>
+          </div>
+          <Button size="small" type={row.inUse ? "default" : "primary"} disabled={row.inUse} onClick={row.onUse}>
+            {row.inUse ? inUseLabel : useLabel}
+          </Button>
+        </li>
+      ))}
+    </ul>
+  )
+
+export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
+  onClose,
+  current,
+  library,
+  libraryResolving,
+  libraryPrompts,
+  defaultText,
+  formattingGuideOn,
+  onSave,
+  renderImprove
+}) => {
+  const { t } = useTranslation(["playground", "common", "option"])
+  const [draft, setDraft] = React.useState<InstructionsDraft | null>(null)
+  const [search, setSearch] = React.useState("")
+  const [tab, setTab] = React.useState(current.libraryId ? "library" : "templates")
+
+  const libraryRefFor = React.useCallback(
+    (id: string | null): InstructionsPromptRef | null => {
+      if (!id) return null
+      if (id === current.libraryId) return library
+      const prompt = libraryPrompts.find((entry) => entry.id === id)
+      return prompt ? { id: prompt.id, title: prompt.title, content: promptSystemText(prompt) } : null
+    },
+    [current.libraryId, library, libraryPrompts]
+  )
+
+  // The draft starts once the selected library prompt has resolved, so the
+  // box never shows a blank that Save would then write.
+  React.useEffect(() => {
+    if (draft || libraryResolving) return
+    const initial = describeInstructions({
+      typedText: current.typedText,
+      template: getPromptTemplateById(current.templateId),
+      library,
+      defaultText
+    })
+    setDraft({ text: initial.text, templateId: current.templateId, libraryId: current.libraryId })
+  }, [draft, libraryResolving, current, library, defaultText])
+
+  const summary = draft
+    ? describeInstructions({
+        typedText: draft.text,
+        template: getPromptTemplateById(draft.templateId),
+        library: libraryRefFor(draft.libraryId),
+        defaultText
+      })
+    : null
+  const setText = React.useCallback(
+    (text: string) => setDraft((prev) => (prev ? { ...prev, text } : prev)),
+    []
+  )
+
+  const query = search.trim().toLowerCase()
+  const templateRows: Row[] = PROMPT_TEMPLATES.filter(
+    (entry) =>
+      !query ||
+      entry.title.toLowerCase().includes(query) ||
+      entry.description.toLowerCase().includes(query) ||
+      entry.tags.some((tag) => tag.includes(query))
+  ).map((entry) => ({
+    key: entry.id,
+    title: entry.title,
+    description: entry.description,
+    inUse: summary?.kind === "template" && draft?.templateId === entry.id,
+    onUse: () => setDraft({ text: entry.content, templateId: entry.id, libraryId: null })
+  }))
+  const libraryRows: Row[] = libraryPrompts
+    .filter((prompt) => matchesLocalPromptSearch(prompt, search))
+    .map((prompt) => ({
+      key: prompt.id,
+      title: prompt.title,
+      description: promptSystemText(prompt).split("\n")[0] ?? "",
+      inUse: summary?.kind === "library" && draft?.libraryId === prompt.id,
+      onUse: () =>
+        setDraft({ text: promptSystemText(prompt), templateId: null, libraryId: prompt.id })
+    }))
+
+  const handleSave = async () => {
+    if (!draft) return
+    await onSave(resolveInstructionsSave(draft, libraryRefFor(draft.libraryId)))
+    if (hasUnresolvedTemplateTokens(draft.text)) {
+      notification.warning({
+        message: t("option:promptSelect.templateVariablesTitle", {
+          defaultValue: "Prompt contains template variables"
+        }),
+        description: t("option:promptSelect.templateVariablesDesc", {
+          defaultValue:
+            "Replace {{variables}} in the message or open Prompts to fill them before sending."
+        })
+      })
+    }
+    onClose()
+  }
+
+  const sourceLabel = summary
+    ? {
+        template: t("playground:instructions.sourceTemplate", { defaultValue: "Template · {{title}}", title: summary.title }),
+        library: t("playground:instructions.sourceLibrary", { defaultValue: "Library · {{title}}", title: summary.title }),
+        typed: t("playground:instructions.sourceTyped", "Typed"),
+        default: t("playground:instructions.sourceDefault", "Default"),
+        none: t("playground:instructions.sourceNone", "None")
+      }[summary.kind]
+    : null
+  const useLabel = t("playground:instructions.use", "Use")
+  const inUseLabel = t("playground:instructions.inUse", "In use")
+
+  return (
+    <Modal
+      open
+      title={t("playground:instructions.title", "Instructions")}
+      onCancel={onClose}
+      width={700}
+      footer={
+        <div className="flex items-center justify-between gap-2">
+          <div>{draft && renderImprove ? renderImprove({ text: draft.text, setText }) : null}</div>
+          <div className="flex gap-2">
+            <Button onClick={onClose}>{t("common:cancel", "Cancel")}</Button>
+            <Button type="primary" disabled={!draft} onClick={() => void handleSave()}>
+              {t("common:save", "Save")}
+            </Button>
+          </div>
+        </div>
+      }>
+      <div className="space-y-3">
+        <div data-testid="instructions-source" className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="rounded bg-primary/10 px-1.5 py-0.5 text-xs font-medium text-primary">{inUseLabel}</span>
+          <span>{sourceLabel}</span>
+          {summary?.edited ? (
+            <span className="text-text-muted">{t("playground:instructions.edited", "(edited)")}</span>
+          ) : null}
+          {summary?.revertText != null ? (
+            <button
+              type="button"
+              className="text-primary underline"
+              onClick={() => setText(summary.revertText ?? "")}>
+              {summary.kind === "template"
+                ? t("playground:instructions.revertTemplate", "Revert to template")
+                : t("playground:instructions.revertLibrary", "Revert to library prompt")}
+            </button>
+          ) : null}
+        </div>
+        <Input.TextArea
+          aria-label={t("playground:instructions.textLabel", "Instructions text")}
+          placeholder={t("playground:instructions.placeholder", "Tell the model how to answer in this chat.")}
+          value={draft?.text ?? ""}
+          disabled={!draft}
+          onChange={(event) => setText(event.target.value)}
+          rows={6}
+        />
+        {summary?.defaultSentFirst ? (
+          <p className="text-xs text-text-muted">
+            {t("playground:instructions.alsoSentDefault", "Also sent first: your default instructions")}
+          </p>
+        ) : null}
+        {formattingGuideOn ? (
+          <p className="text-xs text-text-muted">
+            {t("playground:instructions.alsoSentFormatting", "Also sent: Markdown formatting guide · set in Tools")}
+          </p>
+        ) : null}
+        <Input
+          aria-label={t("playground:instructions.search", "Search instructions")}
+          placeholder={t("playground:instructions.search", "Search instructions")}
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          allowClear
+        />
+        <Tabs
+          activeKey={tab}
+          onChange={setTab}
+          size="small"
+          items={[
+            {
+              key: "templates",
+              label: t("playground:instructions.tabTemplates", { defaultValue: "Templates · {{n}}", n: templateRows.length }),
+              children: (
+                <RowList
+                  rows={templateRows}
+                  empty={t("playground:instructions.noMatches", "No instructions match your search.")}
+                  useLabel={useLabel}
+                  inUseLabel={inUseLabel}
+                />
+              )
+            },
+            {
+              key: "library",
+              label: t("playground:instructions.tabLibrary", { defaultValue: "My library · {{n}}", n: libraryRows.length }),
+              children: (
+                <RowList
+                  rows={libraryRows}
+                  empty={
+                    libraryPrompts.length === 0
+                      ? t("playground:instructions.libraryEmpty", "No saved instructions yet. Save a system prompt on the Prompts page.")
+                      : t("playground:instructions.noMatches", "No instructions match your search.")
+                  }
+                  useLabel={useLabel}
+                  inUseLabel={inUseLabel}
+                />
+              )
+            }
+          ]}
+        />
+      </div>
+    </Modal>
+  )
+}

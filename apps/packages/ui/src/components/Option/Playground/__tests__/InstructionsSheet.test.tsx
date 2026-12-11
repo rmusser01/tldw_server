@@ -1,0 +1,120 @@
+import { fireEvent, render, screen, within } from "@testing-library/react"
+import React from "react"
+import { describe, expect, it, vi } from "vitest"
+
+import type { Prompt } from "@/db/dexie/types"
+import { InstructionsSheet, type InstructionsSheetProps } from "../InstructionsSheet"
+import { PROMPT_TEMPLATES } from "../SystemPromptTemplates"
+
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({
+    t: (key: string, fallback?: string | { defaultValue?: string; [k: string]: unknown }, opts?: Record<string, unknown>) => {
+      const template = typeof fallback === "string" ? fallback : fallback?.defaultValue ?? key
+      const vars = { ...(typeof fallback === "object" ? fallback : {}), ...(opts ?? {}) }
+      return template.replace(/\{\{(\w+)\}\}/g, (_m, name) => String(vars[name] ?? ""))
+    }
+  })
+}))
+
+const template = PROMPT_TEMPLATES[0]
+const prompt = (over: Partial<Prompt>): Prompt =>
+  ({ id: "p", title: "P", content: "", is_system: true, createdAt: 0, ...over }) as Prompt
+const brief = prompt({ id: "p1", title: "Research brief", content: "Be brief." })
+
+const renderSheet = (over: Partial<InstructionsSheetProps> = {}) => {
+  const props: InstructionsSheetProps = {
+    onClose: vi.fn(),
+    current: { typedText: template.content, templateId: template.id, libraryId: null },
+    library: null,
+    libraryResolving: false,
+    libraryPrompts: [brief],
+    defaultText: "",
+    formattingGuideOn: false,
+    onSave: vi.fn(),
+    ...over
+  }
+  render(<InstructionsSheet {...props} />)
+  return props
+}
+
+const box = () => screen.getByRole("textbox", { name: "Instructions text" }) as HTMLTextAreaElement
+const source = () => screen.getByTestId("instructions-source")
+const rowOf = (title: string) => screen.getByText(title).closest("li") as HTMLElement
+
+describe("InstructionsSheet", () => {
+  it("shows the template in use and its text", () => {
+    renderSheet()
+    expect(screen.getByRole("dialog", { name: "Instructions" })).toBeInTheDocument()
+    expect(source()).toHaveTextContent(`Template · ${template.title}`)
+    expect(box().value).toBe(template.content)
+  })
+
+  it("marks edits and reverts to the template", () => {
+    renderSheet()
+    fireEvent.change(box(), { target: { value: `${template.content} Be terse.` } })
+    expect(source()).toHaveTextContent("(edited)")
+    fireEvent.click(screen.getByRole("button", { name: "Revert to template" }))
+    expect(box().value).toBe(template.content)
+    expect(source()).not.toHaveTextContent("(edited)")
+  })
+
+  it("uses a library prompt and saves it as a selection", async () => {
+    const props = renderSheet()
+    fireEvent.click(screen.getByRole("tab", { name: /My library/ }))
+    fireEvent.click(within(rowOf("Research brief")).getByRole("button", { name: "Use" }))
+    expect(source()).toHaveTextContent("Library · Research brief")
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    await vi.waitFor(() => expect(props.onClose).toHaveBeenCalled())
+    expect(props.onSave).toHaveBeenCalledWith({
+      selectedSystemPrompt: "p1",
+      systemPrompt: "",
+      systemPromptTemplateId: null
+    })
+  })
+
+  it("Cancel writes nothing after Use and edits", () => {
+    const props = renderSheet()
+    fireEvent.click(screen.getByRole("tab", { name: /My library/ }))
+    fireEvent.click(within(rowOf("Research brief")).getByRole("button", { name: "Use" }))
+    fireEvent.change(box(), { target: { value: "Something else" } })
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    expect(props.onSave).not.toHaveBeenCalled()
+    expect(props.onClose).toHaveBeenCalled()
+  })
+
+  it("searches both tabs", () => {
+    renderSheet({ libraryPrompts: [brief, prompt({ id: "z1", title: "Zebra notes", content: "Stripes." })] })
+    expect(screen.getByRole("tab", { name: `Templates · ${PROMPT_TEMPLATES.length}` })).toBeInTheDocument()
+    fireEvent.change(screen.getByRole("textbox", { name: "Search instructions" }), { target: { value: "zebra" } })
+    expect(screen.getByRole("tab", { name: "Templates · 0" })).toBeInTheDocument()
+    expect(screen.getByRole("tab", { name: "My library · 1" })).toBeInTheDocument()
+  })
+
+  it("keeps Use visible and marks the one in use", () => {
+    renderSheet()
+    const inUse = within(rowOf(template.title)).getByRole("button", { name: "In use" })
+    expect(inUse).toBeDisabled()
+    const useButtons = screen.getAllByRole("button", { name: "Use" })
+    expect(useButtons).toHaveLength(PROMPT_TEMPLATES.length - 1)
+    for (const button of useButtons) expect(button.closest(".opacity-0")).toBeNull()
+  })
+
+  it("says what else is sent", () => {
+    renderSheet({
+      current: { typedText: "Answer in French.", templateId: null, libraryId: null },
+      defaultText: "D",
+      formattingGuideOn: true
+    })
+    expect(source()).toHaveTextContent("Typed")
+    expect(screen.getByText("Also sent first: your default instructions")).toBeInTheDocument()
+    expect(screen.getByText("Also sent: Markdown formatting guide · set in Tools")).toBeInTheDocument()
+  })
+
+  it("disables Save while the library prompt resolves", () => {
+    renderSheet({
+      current: { typedText: "", templateId: null, libraryId: "p1" },
+      libraryResolving: true
+    })
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled()
+  })
+})

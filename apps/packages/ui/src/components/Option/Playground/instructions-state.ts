@@ -91,3 +91,9 @@ export function resolveInstructionsSave(
     systemPromptTemplateId: draft.templateId
   }
 }
+
+/** A saved prompt's instructions text, the way sending resolves it. */
+export const promptSystemText = (prompt: {
+  system_prompt?: string | null
+  content?: string | null
+}): string => prompt.system_prompt ?? prompt.content ?? ""
