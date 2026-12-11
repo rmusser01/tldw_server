@@ -128,7 +128,13 @@ from .import_adapters.openwebui_db import (
     extract_openwebui_db_user,
     preview_openwebui_db as build_openwebui_db_preview,
 )
-from .import_media_inventory import ImportedMediaCreation, ImportMediaInventory
+from .import_media_inventory import (
+    ImportedMediaCreation,
+    ImportMediaInventory,
+    chroma_storage_identity,
+    read_chroma_record_ids,
+    uses_local_chroma_catalog,
+)
 from .managed_import_uploads import (
     MANAGED_IMPORT_PREFIX,
     MANAGED_UPLOAD_KEY,
@@ -1699,56 +1705,24 @@ class ChatbookService:
         media_db: Any,
         media_id: int,
         vector_payload: dict[str, Any],
+        media_inventory: ImportMediaInventory | None = None,
     ) -> None:
         """Attach an exported media vector blob back to a restored media row."""
         if vector_payload.get("encoding") != "base64" or not vector_payload.get("vector"):
             return
         vector_bytes = base64.b64decode(str(vector_payload["vector"]))
-        with media_db.transaction() as conn:
-            if not hasattr(media_db, "_fetchone_with_connection"):
-                media_db._execute_with_connection(
-                    conn,
-                    "UPDATE Media SET vector_embedding = ? WHERE id = ?",
-                    (vector_bytes, int(media_id)),
-                )
-                return
-            media_row = media_db._fetchone_with_connection(
-                conn,
-                "SELECT uuid, version FROM Media WHERE id = ? AND deleted = 0",
-                (int(media_id),),
-            )
-            if not media_row:
-                raise ValueError("Restored media row was not found for vector attachment")
-            current_version = int(media_row.get("version") or 1)
-            next_version = current_version + 1
-            now = media_db._get_current_utc_timestamp_str()
-            client_id = media_db.client_id
-            cursor = media_db._execute_with_connection(
-                conn,
-                """
-                UPDATE Media
-                   SET vector_embedding = ?, last_modified = ?, version = ?, client_id = ?
-                 WHERE id = ? AND version = ? AND deleted = 0
-                """,
-                (vector_bytes, now, next_version, client_id, int(media_id), current_version),
-            )
-            if getattr(cursor, "rowcount", 0) != 1:
-                raise ValueError("Restored media row changed during vector attachment")
-            media_db._log_sync_event(
-                conn,
-                "Media",
-                str(media_row["uuid"]),
-                "update",
-                next_version,
-                {
-                    "id": int(media_id),
-                    "uuid": str(media_row["uuid"]),
-                    "version": next_version,
-                    "last_modified": now,
-                    "client_id": client_id,
-                    "vector_embedding_restored": True,
-                },
-            )
+        target = (
+            media_inventory.media_vector_target(media_db, media_id, self.user_id_int)
+            if media_inventory is not None else None
+        )
+        try:
+            written = media_db.set_media_vector_embedding(media_id, vector_bytes, restored_from_archive=True)
+        except Exception:
+            if media_inventory is not None:
+                media_inventory.unqualified = True
+            raise
+        if media_inventory is not None:
+            media_inventory.record_media_vector(media_db, media_id, self.user_id_int, target, written, vector_bytes)
 
     def _filter_chroma_ids_for_conflict_resolution(
         self,
@@ -1789,6 +1763,86 @@ class ChatbookService:
                 f"Skipped {len(existing_ids)} existing embedding id(s) in collection '{collection_name}'."
             )
         return {item_id for item_id in ids if item_id not in existing_ids}
+
+    def _restore_chroma_archive_embeddings(
+        self,
+        chroma: Any,
+        collection_name: str,
+        ids: list[str],
+        texts: list[str],
+        embeddings: list[list[float]],
+        metadatas: list[dict[str, Any]],
+        conflict_resolution: ConflictResolution,
+        status: ImportJob,
+        media_inventory: ImportMediaInventory | None,
+    ) -> bool:
+        """Restore a batch and observe new records under the configured owner's storage lock."""
+        persistent = (
+            media_inventory is not None and ChromaDBManager is not None
+            and isinstance(chroma, ChromaDBManager) and chroma.is_persistent and chroma.user_id == self.user_id
+        )
+        scope = chroma.storage_access() if persistent else contextlib.nullcontext()
+        observed = None
+        with scope:
+            root = DatabasePaths.resolve_user_chroma_directory(self.user_id) if persistent else None
+            storage_identity = (
+                chroma_storage_identity(root) if root is not None and chroma.user_chroma_path == root else None
+            )
+            if storage_identity is not None and root is not None and not uses_local_chroma_catalog(chroma, root):
+                storage_identity = None
+            importable = self._filter_chroma_ids_for_conflict_resolution(
+                chroma=chroma, collection_name=collection_name, ids=ids,
+                conflict_resolution=conflict_resolution, status=status,
+            )
+            if not importable:
+                return False
+            indexes = [index for index, item_id in enumerate(ids) if item_id in importable]
+            written_ids = [ids[index] for index in indexes]
+            if storage_identity is not None and not media_inventory.can_observe_chroma(len(written_ids)):
+                storage_identity = None
+            before = None
+
+            def observe_before(collection: Any) -> None:
+                nonlocal before
+                existing = read_chroma_record_ids(collection, written_ids)
+                if existing is not None:
+                    if existing and conflict_resolution == ConflictResolution.SKIP:
+                        raise ValueError("A stored embedding conflicted with the archive skip selection")
+                    before = str(collection.id), existing
+
+            try:
+                collection = chroma.store_in_chroma(
+                    collection_name,
+                    [texts[index] for index in indexes],
+                    [embeddings[index] for index in indexes],
+                    written_ids,
+                    [metadatas[index] for index in indexes],
+                    **({"before_upsert": observe_before} if storage_identity is not None else {}),
+                )
+            except Exception:
+                if media_inventory is not None:
+                    media_inventory.unqualified = True
+                raise
+
+            if media_inventory is not None:
+                if (
+                    before is not None and storage_identity is not None and root is not None
+                    and before[0] == str(collection.id) and chroma_storage_identity(root) == storage_identity
+                    and read_chroma_record_ids(collection, written_ids) == set(written_ids)
+                ):
+                    new_ids = set(written_ids) - before[1]
+                    if new_ids:
+                        observed = before[0], storage_identity, new_ids
+                    if before[1]:
+                        media_inventory.unqualified = True
+                else:
+                    media_inventory.unqualified = True
+        if observed is not None and media_inventory is not None and root is not None:
+            if chroma_storage_identity(root) == observed[1]:
+                media_inventory.record_chroma_embeddings(*observed)
+            else:
+                media_inventory.unqualified = True
+        return True
 
     @staticmethod
     def _renamed_import_title(base_name: str) -> str:
@@ -8429,9 +8483,7 @@ class ChatbookService:
                         status.failed_items += 1
                         status.warnings.append("Media embedding import failed: media database is unavailable.")
                         continue
-                    if media_inventory is not None:
-                        media_inventory.unqualified = True
-                    self._restore_media_vector_embedding(media_db, int(target_media_id), payload)
+                    self._restore_media_vector_embedding(media_db, int(target_media_id), payload, media_inventory)
                     status.successful_items += 1
                     continue
 
@@ -8462,30 +8514,16 @@ class ChatbookService:
                     status.skipped_items += 1
                     status.warnings.append(f"Embedding collection payload had no valid vectors: {embedding_id_text}")
                     continue
-                importable_ids = self._filter_chroma_ids_for_conflict_resolution(
-                    chroma=chroma,
-                    collection_name=collection_name,
-                    ids=ids,
-                    conflict_resolution=conflict_resolution,
-                    status=status,
-                )
-                if not importable_ids:
+                if not self._restore_chroma_archive_embeddings(
+                    chroma, collection_name, ids, texts, embeddings, metadatas,
+                    conflict_resolution, status, media_inventory,
+                ):
                     status.skipped_items += 1
                     continue
-                filtered_indexes = [
-                    index for index, item_id in enumerate(ids) if item_id in importable_ids
-                ]
-                if media_inventory is not None:
-                    media_inventory.unqualified = True
-                chroma.store_in_chroma(
-                    collection_name,
-                    [texts[index] for index in filtered_indexes],
-                    [embeddings[index] for index in filtered_indexes],
-                    [ids[index] for index in filtered_indexes],
-                    [metadatas[index] for index in filtered_indexes],
-                )
                 status.successful_items += 1
             except Exception as exc:
+                if media_inventory is not None:
+                    media_inventory.unqualified = True
                 status.failed_items += 1
                 status.warnings.append(f"Error importing embedding {embedding_id_text}: {str(exc)}")
 

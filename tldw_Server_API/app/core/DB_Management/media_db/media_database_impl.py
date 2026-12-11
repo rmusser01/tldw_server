@@ -1865,6 +1865,8 @@ class MediaDatabase:
         self,
         media_id: int,
         vector_embedding: bytes | bytearray | memoryview,
+        *,
+        restored_from_archive: bool = False,
     ) -> dict[str, int | str]:
         """Attach a media vector with optimistic versioning and sync logging."""
         if not isinstance(media_id, int) or media_id <= 0:
@@ -1913,18 +1915,28 @@ class MediaDatabase:
                         entity="Media",
                         identifier=media_id,
                     )
-                updated_row = self._fetchone_with_connection(
-                    conn,
-                    "SELECT * FROM Media WHERE id = ? AND system_operation_id IS NULL",
-                    (media_id,),
-                ) or {}
+                if restored_from_archive:
+                    payload = {
+                        "id": media_id,
+                        "uuid": media_uuid,
+                        "version": next_version,
+                        "last_modified": now,
+                        "client_id": self.client_id,
+                        "vector_embedding_restored": True,
+                    }
+                else:
+                    payload = self._fetchone_with_connection(
+                        conn,
+                        "SELECT * FROM Media WHERE id = ? AND system_operation_id IS NULL",
+                        (media_id,),
+                    ) or {}
                 self._log_sync_event(
                     conn,
                     "Media",
                     media_uuid,
                     "update",
                     next_version,
-                    dict(updated_row),
+                    dict(payload),
                 )
         except (ValueError, TypeError, ConflictError, DatabaseError):
             raise

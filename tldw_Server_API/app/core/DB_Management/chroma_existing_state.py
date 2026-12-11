@@ -27,12 +27,13 @@ from tldw_Server_API.app.core.DB_Management.chroma_read_validation import (
 from tldw_Server_API.app.core.DB_Management.chroma_storage_errors import ChromaStorageError
 
 
-def _identity(path: Path) -> tuple[int, ...]:
+def chroma_catalog_identity(path: Path, *, require_single_link: bool = False) -> tuple[int, int, int, int]:
+    """Identify the local directory and catalog. Ownership receipts require an unaliased catalog."""
     root = path.lstat()
     if not stat.S_ISDIR(root.st_mode):
         raise invalid()
     database = (path / "chroma.sqlite3").lstat()
-    if not stat.S_ISREG(database.st_mode):
+    if not stat.S_ISREG(database.st_mode) or (require_single_link and database.st_nlink != 1):
         raise invalid()
     return root.st_dev, root.st_ino, database.st_dev, database.st_ino
 
@@ -58,7 +59,7 @@ class ExistingSnapshot:
 
     def check_identity(self) -> None:
         try:
-            if _identity(self.path) != self.identity:
+            if chroma_catalog_identity(self.path) != self.identity:
                 raise ChromaStorageError("vector_source_changed", retryable=True)
         except FileNotFoundError as exc:
             raise ChromaStorageError("vector_source_changed", retryable=True) from exc
@@ -78,7 +79,7 @@ def preflight_existing_chroma(path: Path, *, limits: ChromaPreflightLimits) -> E
         raise ChromaStorageError("vector_unsupported_sdk", retryable=False)
     budget = ReadBudget(limits)
     try:
-        identity = _identity(path)
+        identity = chroma_catalog_identity(path)
         for suffix in ("-wal", "-shm", "-journal"):
             try:
                 (path / f"chroma.sqlite3{suffix}").lstat()

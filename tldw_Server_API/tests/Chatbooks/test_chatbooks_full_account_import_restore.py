@@ -90,9 +90,9 @@ class FakeMediaDB:
     def transaction(self):
         yield object()
 
-    def _execute_with_connection(self, _conn, _sql, params):
-        vector_blob, media_id = params
+    def set_media_vector_embedding(self, media_id, vector_blob, *, restored_from_archive=False):
         self.vector_updates.append((int(media_id), bytes(vector_blob)))
+        return {"media_id": media_id, "media_uuid": f"media-uuid-{media_id}", "version": 2}
 
 
 class FakeChromaManager:
