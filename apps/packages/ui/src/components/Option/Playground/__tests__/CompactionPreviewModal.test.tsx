@@ -70,16 +70,20 @@ describe("Horizon 2.2: CompactionPreviewModal & CompactionBoundaryRule (C09)", (
         archivedCount={4}
         summaryText="Condensed earlier context about local SQLite FTS5."
         auxiliaryModel="gpt-4o-mini"
+        createdAt="2026-12-05T12:00:00.000Z"
         onClear={onClear}
       />
     )
 
-    expect(screen.getByTestId("compaction-boundary-rule")).toBeInTheDocument()
+    expect(
+      screen.getByRole("region", { name: "Conversation compaction boundary" })
+    ).toHaveClass("text-caption")
     expect(screen.getByText(/4 earlier turns compacted/i)).toBeInTheDocument()
     fireEvent.click(screen.getByTestId("compaction-boundary-toggle"))
     expect(
       screen.getByText(/Condensed earlier context about local SQLite FTS5/i)
     ).toBeInTheDocument()
+    expect(screen.getByText(/Compacted at: 2026-12-05/)).toBeInTheDocument()
     fireEvent.click(screen.getByTestId("compaction-boundary-clear"))
     expect(onClear).toHaveBeenCalledTimes(1)
   })
