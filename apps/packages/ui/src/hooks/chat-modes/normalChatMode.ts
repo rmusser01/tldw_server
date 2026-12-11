@@ -1835,6 +1835,14 @@ export const runChatModeWithHistory = async <TParams extends ChatModeParamsBase 
     return result
   } catch (error) {
     earlyQuestion?.withdraw()
+    // The selection read reports any aborted signal as a scope change. A Stop
+    // the user asked for is a cancellation, so it stays quiet (W8-4).
+    if (wasChatTurnStoppedByUser(signal) && !servicePromptSnapshot?.scopeInvalidatedSignal.aborted &&
+        (error as { code?: unknown } | null)?.code === "request_config_scope_changed") {
+      const cancelled = new Error("Request cancelled", { cause: error })
+      cancelled.name = "AbortError"
+      throw cancelled
+    }
     throw error
   } finally {
     stopWatchingPreparationIds?.()

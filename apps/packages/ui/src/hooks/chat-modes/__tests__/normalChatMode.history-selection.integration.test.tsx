@@ -3480,6 +3480,7 @@ describe("real full and compact Scene consumers across persistence and steering"
       draftAccount,
       receipts,
       acceptedLoads,
+      notification,
       get selection() {
         return selection
       },
@@ -3775,6 +3776,62 @@ describe("real full and compact Scene consumers across persistence and steering"
       expect(request?.save_to_db).toBe(supportsReasoning)
       expect(append).toHaveBeenCalledTimes(supportsReasoning ? 0 : 2)
     } finally {
+      consumer.unmount()
+      useConnectionStore.setState({ state: initialConnection })
+    }
+  })
+
+  // W8-4: a Stop the user asked for is not a scope change.
+  it.each(["selection read", "branch read"] as const)("a Stop during the turn's %s is quiet", async boundary => {
+    const scoped = answerSnapshot()
+    vi.spyOn(servicePrompts, "loadServicePromptSnapshot").mockImplementation(async (_ids, options) =>
+      ({ ...scoped, scopeSignal: options!.signal! }))
+    declareNativeMirrorTransport(false)
+    const initialConnection = useConnectionStore.getState().state
+    useConnectionStore.setState({ state: { ...initialConnection, isConnected: true,
+      phase: ConnectionPhase.CONNECTED, mode: "normal", offlineBypass: false } })
+    const consumer = mountConsumer("full", scoped)
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    try {
+      await act(async () => {
+        const first = await consumer.mounted.result.current.onSubmit({ message: "First question", image: "" })
+        expect(normalizeChatSubmitResult(first)).toEqual({ status: "submitted" })
+      })
+      let entered!: () => void
+      const reading = new Promise<void>(resolve => { entered = resolve })
+      if (boundary === "selection read") {
+        const read = vi.mocked(tldwClient.captureHistorySelection).getMockImplementation()!
+        vi.mocked(tldwClient.captureHistorySelection).mockImplementation(async (...args) => {
+          entered()
+          await held
+          return read(...args)
+        })
+      } else {
+        vi.spyOn(tldwClient, "getOpenAPISpec").mockImplementation(async () => {
+          entered()
+          await held
+          return null as never
+        })
+      }
+      vi.mocked(tldwChat.streamMessage).mockClear()
+      let pending!: Promise<ChatSubmitResult | void>
+      act(() => { pending = consumer.mounted.result.current.onSubmit({ message: "Second question", image: "" }) })
+      await Promise.race([reading, pending.then(result => {
+        throw new Error("Send settled before its read: " + JSON.stringify(result))
+      })])
+      let outcome: ChatSubmitResult | void
+      await act(async () => {
+        consumer.mounted.result.current.stopStreamingRequest()
+        release()
+        outcome = await pending
+      })
+      expect(consumer.notification.error).not.toHaveBeenCalled()
+      // Skipped, so the composer gets the unsent question back.
+      expect(normalizeChatSubmitResult(outcome!).status).toBe("skipped")
+      expect(tldwChat.streamMessage).not.toHaveBeenCalled()
+    } finally {
+      release()
       consumer.unmount()
       useConnectionStore.setState({ state: initialConnection })
     }
