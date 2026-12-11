@@ -1997,6 +1997,8 @@ const MediaPageContent: React.FC = () => {
                 isLoading={search.isLoading || search.isFetching}
                 showFirstIngestTutorial={isEmptyLibrary}
                 hasActiveFilters={hasActiveFilters}
+                loadError={search.searchFailed}
+                onRetry={() => void search.refetch()}
                 searchQuery={search.query}
                 onClearSearch={() => {
                   search.setQuery('')

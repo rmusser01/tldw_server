@@ -176,6 +176,17 @@ describe("Media search outage handling", () => {
     await waitFor(() => expect(result.current.results.map(item => item.title)).toEqual(["Preserved Rowan source"]))
   })
 
+  it("reports a failed search so the list can show an error instead of an empty library", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {})
+    vi.mocked(bgRequest).mockRejectedValue(Object.assign(new Error("Failed to fetch (GET /api/v1/media)"), { status: 0 }))
+    const { result } = mountSearch()
+    await waitFor(() => expect(result.current.searchFailed).toBe(true))
+
+    vi.mocked(bgRequest).mockResolvedValue({ items: [{ id: 7, title: "Recovered source" }], pagination: { total_items: 1 } })
+    await act(async () => { await result.current.refetch() })
+    await waitFor(() => expect(result.current.searchFailed).toBe(false))
+  })
+
   it("keeps missing-endpoint guidance distinct from a transport outage", async () => {
     vi.mocked(bgRequest).mockRejectedValue(Object.assign(new Error("Not found (GET /api/v1/media/)"), { status: 404 }))
     const { result } = mountSearch()
