@@ -52,7 +52,9 @@ def test_guarded_dispatch_retry_concurrency_and_force(redis_client, stage, redis
 
 
 @pytest.mark.parametrize("backend", ["sqlite", "postgres"])
-def test_failed_stage_dispatch_can_resume_same_root(redis_client, monkeypatch, tmp_path, backend, request):
+@pytest.mark.parametrize("lose_completion_reply", [False, True])
+def test_failed_stage_dispatch_can_resume_same_root(redis_client, monkeypatch, tmp_path, backend, request,
+                                                   lose_completion_reply):
     if backend == "sqlite":
         db = tmp_path / "jobs.db"
         ensure_jobs_tables(db)
@@ -91,6 +93,19 @@ def test_failed_stage_dispatch_can_resume_same_root(redis_client, monkeypatch, t
         # a replacement worker. Both Jobs stores must expose its real result.
         args["media_id"] = 74
         active = adapter.create_job(**args)
+        committed = []
+        if lose_completion_reply:
+            manager_type = type(adapter._jm)
+            complete_job = manager_type.complete_job
+
+            def lose_reply(manager, job_id, **kwargs):
+                applied = complete_job(manager, job_id, **kwargs)
+                if applied and job_id == active["id"] and not committed:
+                    committed.append(manager.get_job_by_uuid(active["uuid"]))
+                    raise ConnectionError("fixture lost reply after Jobs completion committed")
+                return applied
+
+            monkeypatch.setattr(manager_type, "complete_job", lose_reply)
         group = redis_pipeline.group_name("chunking")
         redis.xgroup_create(stream, group, id="0")
         entries = redis.xreadgroup(group, "original", {stream: ">"}, count=2)[0][1]
@@ -118,6 +133,12 @@ def test_failed_stage_dispatch_can_resume_same_root(redis_client, monkeypatch, t
             redis_client.run(processing())
         row = adapter._jm.get_job_by_uuid(active["uuid"])
         assert row["status"] == "completed"
+        assert row["progress_percent"] == 100
+        if lose_completion_reply:
+            first, = committed
+            assert (first["status"], first["progress_percent"], first["completion_token"]) == (
+                "completed", 100, row["completion_token"],
+            )
         assert attempts == ["0", "1"]
         assert redis.xlen(redis_pipeline.load_queues().dlq_stream("chunking")) == 0
 
