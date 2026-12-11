@@ -1054,6 +1054,10 @@ describe("Playground cockpit controls", () => {
       await screen.findByTestId("playground-cockpit-left-rail"),
     ).getByTestId("playground-context-rail");
     expect(within(contextRail).getByText("Web search")).toBeInTheDocument();
+    // Web search stays on across messages, so the rail must not say "next message".
+    expect(
+      within(contextRail).getByText("On until you turn it off."),
+    ).toBeInTheDocument();
     expect(
       within(contextRail).getByRole("button", { name: "Disable web search" }),
     ).toBeInTheDocument();
