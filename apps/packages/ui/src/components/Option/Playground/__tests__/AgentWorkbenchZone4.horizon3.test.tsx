@@ -148,12 +148,14 @@ describe("Horizon 3.7 Zone 4 Agent Workbench Tabs & Route Consolidation", () => 
     })
 
     const { unmount } = render(<WorkbenchTerminalPanel workspaceId="ws-1" />)
+    expect(screen.getByTestId("workbench-terminal-panel")).toHaveClass("text-caption")
+    expect(screen.getByText("Persistent Terminal")).toHaveClass("text-body")
     expect(screen.getByTestId("workbench-terminal-authority-badge").textContent).toContain(
       "User CLI (owner-only)"
     )
-    expect(screen.getByTestId("workbench-terminal-output").textContent).toContain(
-      "pytest: 58 passed"
-    )
+    const output = screen.getByTestId("workbench-terminal-output")
+    expect(output).toHaveClass("font-mono", "leading-normal")
+    expect(output.textContent).toContain("pytest: 58 passed")
 
     // Unmount simulating Zone 4 tab switch -> terminal stays alive in store & remounts cleanly!
     unmount()
