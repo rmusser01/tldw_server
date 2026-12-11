@@ -24,6 +24,10 @@ Key Endpoints
   - action: pause|resume|cancel|retry
   - Requires workflows.runs.control
 
+Watchlist audio status lookups
+- Status checks first use the scoped idempotency key. For older runs, Workflows indexes the Watchlist run ID and optional audio request ID in run metadata, definition metadata and inputs, in that order. A pending request never falls back to another request.
+- Before upgrading a PostgreSQL serving role, open the Workflows database with its migration owner to install the JSON reader and the two indexes, `idx_runs_audio_history` and `idx_runs_audio_request`. These are derived indexes over existing data. SQLite creates them when the database opens. Allow time for the first index build on large histories.
+
 DLQ Retry Worker (Webhooks)
 - Purpose: retry webhook deliveries that failed during engine processing.
 - Table: workflow_webhook_dlq (id, tenant_id, run_id, url, body_json, attempts, next_attempt_at, lease_token, last_error, created_at)
