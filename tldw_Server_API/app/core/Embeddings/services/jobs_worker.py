@@ -240,23 +240,48 @@ def _update_root_job(
     status: str,
     result: dict[str, Any] | None = None,
     error: str | None = None,
-) -> None:
+    delivery_token: str | None = None,
+) -> bool | None:
     if not root_uuid:
-        return
+        return None
     jm = _jobs_manager()
     try:
         root = jm.get_job_by_uuid(str(root_uuid))
     except _EMBEDDINGS_JOB_NONCRITICAL_EXCEPTIONS:
-        return
+        if delivery_token:
+            raise
+        return None
     if not root:
-        return
-    root_id = int(root.get("id"))
+        return False
+    options = {}
+    if delivery_token:
+        from tldw_Server_API.app.core.Embeddings.redis_pipeline import recover_dispatch_root
+
+        root = recover_dispatch_root(jm, root)
+        if root["status"] in {"completed", "failed", "quarantined", "cancelled"}:
+            return root["completion_token"] == delivery_token and (
+                root["status"] == status or (status == "failed" and root["status"] == "quarantined")
+            )
+        if root.get("completion_token") not in (None, delivery_token):
+            return False
+        options = {"completion_token": delivery_token, "expected_uuid": root_uuid}
+    root_id = int(root["id"])
     if status == "completed":
-        jm.update_job_progress(root_id, progress_percent=100.0)
-        jm.complete_job(root_id, result=result, enforce=False)
+        if not delivery_token:
+            jm.update_job_progress(root_id, progress_percent=100.0)
+        applied = jm.complete_job(root_id, result=result, enforce=False, **options)
+        if delivery_token and applied:
+            jm.update_job_progress(root_id, progress_percent=100.0)
     elif status == "failed":
-        message = error or "Embeddings stage failed"
-        jm.fail_job(root_id, error=message, retryable=False, enforce=False)
+        if delivery_token:
+            options["error_code"] = "embeddings_stage_failed"
+        applied = jm.fail_job(root_id, error=error or "Embeddings stage failed", retryable=False,
+                              enforce=False, **options)
+    else:
+        return False
+    if delivery_token and not applied:
+        raise RuntimeError("Embedding root transition was not applied")
+    return applied
 
 
 def _should_track_media_state(job_type: str | None, payload: dict[str, Any]) -> bool:
@@ -367,6 +392,22 @@ def _resolve_error_generation(
     return _LEGACY_MIN_GENERATION
 
 
+def _current_stream_terminal(root_uuid: str | None, token: str, status: str) -> bool:
+    root = _jobs_manager().get_job_by_uuid(str(root_uuid))
+    return bool(root and root.get("completion_token") == token and (
+        root.get("status") == status or (status == "failed" and root.get("status") == "quarantined")
+    ))
+
+
+def _project_stream_completion(*, payload: dict, user_id: str, media_id: int,
+                               root_uuid: str, job: dict, delivery_token: str) -> None:
+    generation = _resolve_error_generation(payload=payload, user_id=user_id, media_id=media_id,
+                                           root_uuid=root_uuid, job=job)
+    with media_status_current(user_id, _embedding_config_for_user(), media_id, generation) as superseded:
+        if superseded is None and _current_stream_terminal(root_uuid, delivery_token, "completed"):
+            _mark_media_embeddings_complete(user_id=user_id, media_id=media_id)
+
+
 def _project_job_error(
     *,
     payload: dict[str, Any],
@@ -375,6 +416,7 @@ def _project_job_error(
     error_message: str,
     root_uuid: str | None = None,
     job: dict[str, Any] | None = None,
+    delivery_token: str | None = None,
 ) -> None:
     # A failure still belongs to its root Job, but an older root must not
     # invalidate the Media readiness of a successfully published newer root.
@@ -392,7 +434,7 @@ def _project_job_error(
             media_id,
             generation,
         ) as superseded:
-            if superseded is None:
+            if superseded is None and (not delivery_token or _current_stream_terminal(root_uuid, delivery_token, "failed")):
                 _mark_media_embeddings_error_safely(
                     user_id=user_id,
                     media_id=media_id,
@@ -461,6 +503,8 @@ def _update_root_progress(
     *,
     progress_percent: float | None,
     progress_message: str | None = None,
+    active_only: bool = False,
+    delivery_token: str | None = None,
 ) -> None:
     if not root_uuid:
         return
@@ -476,6 +520,7 @@ def _update_root_progress(
         root_id,
         progress_percent=progress_percent,
         progress_message=progress_message,
+        **({"active_only": True, "delivery_token": delivery_token} if active_only else {}),
     )
 
 
@@ -483,6 +528,8 @@ def _update_root_result(
     root_uuid: str | None,
     *,
     result: dict[str, Any],
+    active_only: bool = False,
+    delivery_token: str | None = None,
 ) -> None:
     if not root_uuid:
         return
@@ -495,7 +542,7 @@ def _update_root_result(
         return
     root_id = int(root.get("id"))
     try:
-        jm.update_job_result(root_id, result=result, merge=True)
+        jm.update_job_result(root_id, result=result, merge=True, **({"active_only": True, "delivery_token": delivery_token} if active_only else {}))
     except _EMBEDDINGS_JOB_NONCRITICAL_EXCEPTIONS:
         return
 
@@ -796,8 +843,6 @@ async def _handle_chunking_job(
         chunks = _read_json(chunks_path)
         count = len(chunks) if isinstance(chunks, list) else 0
         if chunks != []:
-            _update_root_result(root_uuid, result={"total_chunks": count})
-            _update_root_progress(root_uuid, progress_percent=33.0, progress_message="chunking completed")
             return {"chunks_path": str(chunks_path), "total_chunks": count,
                     "chunks_processed": count, "idempotent": True}, False
         # Only an allowed empty generation writes an empty chunk receipt.
@@ -816,14 +861,10 @@ async def _handle_chunking_job(
             payload["_media_publication_superseded"] = True
             return exc.result, True
         _write_json(chunks_path, [])
-        _update_root_result(root_uuid, result={"total_chunks": 0})
-        _update_root_progress(root_uuid, progress_percent=33.0, progress_message="chunking completed")
         return {"chunks_path": str(chunks_path), "total_chunks": 0, "chunks_processed": 0,
                 "allow_zero_embeddings": True, "skip_pipeline": True}, True
 
     _write_json(chunks_path, chunks)
-    _update_root_result(root_uuid, result={"total_chunks": len(chunks)})
-    _update_root_progress(root_uuid, progress_percent=33.0, progress_message="chunking completed")
     return {
         "chunks_path": str(chunks_path),
         "total_chunks": len(chunks),
@@ -1065,7 +1106,7 @@ async def _handle_content_job(
     job: dict[str, Any],
     payload: dict[str, Any],
     *,
-    media_id: int,
+    media_id: int | None,
     user_id: str,
     embedding_model: str,
     embedding_provider: str,
@@ -1170,7 +1211,7 @@ async def _handle_custom_content_job(
     job: dict[str, Any],
     payload: dict[str, Any],
     *,
-    media_id: int,
+    media_id: int | None,
     user_id: str,
     embedding_model: str,
     embedding_provider: str,
@@ -1214,7 +1255,6 @@ async def _handle_custom_content_job(
                 "skipped": True,
                 "skip_reason": "card_not_indexable",
             }
-            _update_root_job(root_uuid, status="completed", result=result)
             return result
         if int_card_id is not None and not _kanban_card_indexable(
             user_id=str(user_id),
@@ -1229,7 +1269,6 @@ async def _handle_custom_content_job(
                 "skipped": True,
                 "skip_reason": "card_not_indexable",
             }
-            _update_root_job(root_uuid, status="completed", result=result)
             return result
 
     request_metadata = {"user_id": str(user_id)}
@@ -1301,10 +1340,12 @@ async def _handle_custom_content_job(
     return result
 
 
-def _job_media_id(job_type: str, payload: dict[str, Any]) -> int:
+def _job_media_id(job_type: str, payload: dict[str, Any]) -> int | None:
     media_id = payload.get("media_id")
     if media_id is None and job_type == _CONTENT_JOB_TYPE:
         media_id = payload.get("item_id") or payload.get("content_id")
+        if media_id is None and payload.get("collection_name") and payload.get("document_id"):
+            return None  # Custom content uses collection/document identity, including Kanban.
     if media_id is None:
         raise EmbeddingsJobError("Missing media_id in job payload", retryable=False)
     return int(media_id)
@@ -1362,6 +1403,9 @@ async def _handle_job(job: dict[str, Any]) -> dict[str, Any]:
             chunk_overlap=chunk_overlap,
             root_uuid=root_uuid,
         )
+        if not payload.get("_media_publication_superseded"):
+            _update_root_result(root_uuid, result={"total_chunks": result.get("total_chunks")})
+            _update_root_progress(root_uuid, progress_percent=33.0, progress_message="chunking completed")
         if skip:
             payload_result = _empty_stage_result(result, embedding_model, embedding_provider)
             _update_root_job(root_uuid, status="completed", result=payload_result)
