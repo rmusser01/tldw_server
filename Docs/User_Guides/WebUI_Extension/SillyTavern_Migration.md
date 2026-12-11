@@ -20,7 +20,7 @@ In an empty chat, open **Explore chat modes → Character chat / role-play**. If
 
 An embedded book stays on the imported card and remains inactive. In **World Books**, open **Tools → Import JSON**. Choose the standalone book or the card JSON, read the conversion changes and confirm them before saving. Attach the resulting book to the character when you are ready to use it.
 
-Check at least one rule with a trigger and one without it. Suppose a rule requires both *lighthouse* and *storm*. The preview identifies the secondary condition and leaves that rule inactive when the native matcher cannot reproduce it. Do not enable it until its new behavior fits the story. The preview also identifies rules it will skip and changes to placement, priority or matching. Keep the source file if you need the original rule later.
+Use **Test Keywords** to check a phrase that should trigger a rule and a similar phrase that should leave it inactive. Suppose a rule requires both *lighthouse* and *storm*. The preview identifies the secondary condition and leaves that rule inactive when the native matcher cannot reproduce it. Do not enable it until its new behavior fits the story. The preview also identifies rules it will skip and changes to placement, priority or matching. Keep the source file if you need the original rule later.
 
 ## Resume a conversation
 
@@ -32,7 +32,7 @@ Check at least one rule with a trigger and one without it. Suppose a rule requir
 ## What transfers differently
 
 * Assistant swipe texts become alternate branches. The copy uses the visible turn’s date for those alternatives. It omits individual generation records and player swipe variants. Missing, future, ambiguous or out-of-order dates are flagged and reconciled to preserve the order of the story.
-* Only one identifiable player and one identifiable character are supported. Group chats and ambiguous speaker changes are refused. Narrator and hidden system records are skipped with a warning. External attachments, author’s notes and third-party extension state do not become active scene content.
+* Only one identifiable player and one identifiable character are supported. Group chats and ambiguous speaker changes are refused. Narrator and hidden system records are skipped with a warning. External attachments, author’s notes and third-party extension state do not become active scene content. A native saved chat may refuse a card with unsupported extensions. Keep your full export and prepare a separate card with supported fields if you want to continue that scene.
 * **SillyTavern-style message formatting** changes how messages are displayed. **SillyTavern-style character sections** changes how card fields are assembled for the model. Post-history instructions in this preset go into the opening system text. Choose the settings separately and check a short exchange before migrating a long-running story.
 
 See the [character roleplay quickstart](Character_Roleplay_Quickstart.md) for writing a fresh scene.

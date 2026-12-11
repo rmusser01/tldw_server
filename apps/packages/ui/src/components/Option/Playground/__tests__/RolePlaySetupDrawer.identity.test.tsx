@@ -266,13 +266,16 @@ const renderDrawer = (
   return { onApply, onClose, rerender: () => view.rerender(<Harness />) };
 };
 
+// Observe the actual control while the scene is loading. Recomputing every
+// accessible name in the drawer on each poll can starve its async state update.
+const waitForEnabledAction = async (name: string) => {
+  const action = await screen.findByRole("button", { name });
+  await waitFor(() => expect(action).toBeEnabled(), { container: action, timeout: 5000 });
+};
+
 const choosePersona = async () => {
   const user = userEvent.setup();
-  await waitFor(() =>
-    expect(
-      screen.getByRole("button", { name: "Apply" }),
-    ).toBeEnabled(),
-  );
+  await waitForEnabledAction("Apply");
   await user.click(screen.getByTestId("character-select"));
   await user.click(await screen.findByRole("tab", { name: "AI personas" }));
   await user.click(
@@ -453,11 +456,7 @@ describe("conversation setup identity", () => {
   it("closes the nested Persona picker first when Escape is pressed in search", async () => {
     const { onClose } = renderDrawer();
     const user = userEvent.setup();
-    await waitFor(() =>
-      expect(
-        screen.getByRole("button", { name: "Apply" }),
-      ).toBeEnabled(),
-    );
+    await waitForEnabledAction("Apply");
     await user.click(screen.getByTestId("character-select"));
     await user.click(
       await screen.findByRole("textbox", {
@@ -623,9 +622,7 @@ describe("conversation setup identity", () => {
     mocks.saveScene.mockResolvedValueOnce(false)
     const { onClose } = renderDrawer(props)
     const user = userEvent.setup()
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Apply {{name}}" })).toBeEnabled()
-    )
+    await waitForEnabledAction("Apply {{name}}")
     await user.click(screen.getByRole("button", { name: "Apply {{name}}" }))
     await screen.findByRole("alert")
     expect(onSavedSetupApplied).not.toHaveBeenCalled()
@@ -701,11 +698,7 @@ describe("conversation setup identity", () => {
     const view = render(<Harness />)
     const user = userEvent.setup()
     try {
-      await waitFor(() =>
-        expect(
-          screen.getByRole("button", { name: "Apply {{name}}" })
-        ).toBeEnabled()
-      )
+      await waitForEnabledAction("Apply {{name}}")
       await user.click(screen.getByRole("button", { name: "Apply {{name}}" }))
       await waitFor(() => expect(onApplySavedSetup).toHaveBeenCalledOnce())
       await act(async () => {
@@ -714,11 +707,7 @@ describe("conversation setup identity", () => {
       })
       await screen.findByRole("alert")
       act(() => publish())
-      await waitFor(() =>
-        expect(
-          screen.getByRole("button", { name: "Apply {{name}}" })
-        ).toBeEnabled()
-      )
+      await waitForEnabledAction("Apply {{name}}")
       expect(mocks.loadScene).toHaveBeenCalledOnce()
       await user.click(screen.getByRole("button", { name: "Apply {{name}}" }))
       await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
@@ -813,9 +802,7 @@ describe("conversation setup identity", () => {
     }
     const { onClose } = renderDrawer(props)
     const user = userEvent.setup()
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Apply {{name}}" })).toBeEnabled()
-    )
+    await waitForEnabledAction("Apply {{name}}")
     await user.click(screen.getByRole("button", { name: "Apply {{name}}" }))
     await waitFor(() => expect(mocks.saveScene).toHaveBeenCalledOnce())
     expect(onClose).not.toHaveBeenCalled()

@@ -5090,7 +5090,7 @@ describe("CharactersManager first-use onboarding", () => {
 
     render(<CharactersManager />)
 
-    const chatButton = await screen.findByRole("button", { name: /Chat/i })
+    const chatButton = await screen.findByRole("button", { name: "Chat with Motion Ready Character" })
     expect(chatButton.className).toContain("motion-reduce:transition-none")
   })
 
