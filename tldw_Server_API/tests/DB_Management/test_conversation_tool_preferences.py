@@ -17,7 +17,7 @@ from tldw_Server_API.app.core.DB_Management.chacha.conversation_tool_preference_
 )
 from tldw_Server_API.app.core.DB_Management.chacha.conversation_tool_preference_store import _PG_CONVERSATION_EPOCH_WHEN
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
-from tldw_Server_API.app.core.DB_Management.DB_Backups import backup_sqlite_database_file, restore_sqlite_database_file
+from tldw_Server_API.app.core.DB_Management.DB_Backups import backup_sqlite_database_file
 from tldw_Server_API.app.core.DB_Management.scope_context import get_scope, scoped_context
 from tldw_Server_API.app.core.MCP_unified.modules.registry import WorkspaceToolDefinitionRevision
 from tldw_Server_API.app.core.Persona.policy_evaluator import WorkspaceToolDecision
@@ -125,6 +125,19 @@ def installed(target: _Target) -> _Target:
     return target
 
 
+def _copy_unfenced_fixture_snapshot(snapshot: Path, target: Path) -> None:
+    """Model a physical replacement outside the managed restore gate in a disposable test."""
+    import sqlite3
+    from contextlib import closing
+
+    assert snapshot.parent == target.parent and snapshot.is_file() and target.is_file()
+    with (
+        closing(sqlite3.connect(f"{snapshot.as_uri()}?mode=ro", uri=True, timeout=0.5)) as source,
+        closing(sqlite3.connect(f"{target.as_uri()}?mode=rw", uri=True, timeout=0.5)) as destination,
+    ):
+        source.backup(destination)
+
+
 def test_committed_preference_reader_refuses_missing_schema_without_refresh(
     target: _Target, monkeypatch: pytest.MonkeyPatch,
 ):
@@ -202,7 +215,7 @@ def test_whole_sqlite_restore_replays_row_local_preference_inputs(installed: _Ta
     assert frozen.project(scope=moved, definitions=definitions, decisions=policy) is None
     db.close_all_connections()
 
-    restore_sqlite_database_file(source_db_path=str(backup), target_db_path=str(path))
+    _copy_unfenced_fixture_snapshot(backup, path)
     restored = CharactersRAGDB(
         path, client_id=_OWNER, require_existing_sqlite=True,
         backend=DatabaseBackendFactory.create_backend(

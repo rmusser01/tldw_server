@@ -87,3 +87,14 @@ Final selection: 113 passed, no skips (46 reader, 37 admission, 23 backup integr
 The diagnostic with only the fixture lifetime lock removed failed at the expected restore-refusal assertion. With the lock, a still-serving worker and an in-verification contender both excluded startup or restore as appropriate. The refused restore left the main file and SQLite sidecars byte-identical. After confirmed worker exit, only a verified exact snapshot reopened the fixture. Both a missing owned slot in an intact schema and a corrupt snapshot remained closed.
 
 The combined selection passed 116 tests with no skips. After Superpowers findings were addressed, all three handoff variants passed again; the other 113 selected cases were unchanged. Ruff, bytecode-free compilation, raw Bandit and shard coverage passed. ADR required: no for a single-consumer rehearsal; a shared production restore control still needs a separate decision and deployment proof.
+
+### Task 6: Refuse unmanaged restore of preference state
+
+Keep schema registration, preview routing, binding writes and live dispatch off. Until a trusted recovery owner exists, treat the reserved preference relation on either side as a production refusal, not an offline confirmation prompt. Ordinary unprotected restores and backup creation must keep working.
+
+- [x] Trace the managed SQLite, legacy file-copy, managed PostgreSQL and direct deployment rollback paths. A database lock, zero-session probe or operator flag cannot authorize copying preference state.
+- [x] Verify managed SQLite and the legacy file-copy helper refuse any protected source or destination before its overwrite. Test both directions, unchanged destination bytes, a missing destination, and unprotected controls. Include retained WAL and the Chroma directory before replacement.
+- [x] Account for PostgreSQL and the direct deployment rollback separately. Verify the same archive bytes reach inspection and restore, and use a read-only catalog transaction on the explicit target. Do not qualify schema registration by assuming these paths inherit the SQLite gate.
+- [x] Run the complete relevant checks, use Superpowers review, and record exact supported paths and remaining recovery constraints.
+
+Superpowers findings were addressed with the retained-WAL, Chroma, archive, catalog, Compose connection and client-authentication regressions. The factored unit/SQLite selection passed 294 cases, and its 25 PostgreSQL skips match earlier passed PostgreSQL variants. The final follow-up selection passed 183 affected cases, with overlap. Nine live PostgreSQL cases passed without skips, including a reserved-name index represented by its primary-key constraint; the six Docs/Backlog guards are separate. No deployed rollback or schema activation was attempted.

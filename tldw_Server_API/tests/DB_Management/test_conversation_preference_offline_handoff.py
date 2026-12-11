@@ -17,7 +17,7 @@ import pytest
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
-from tldw_Server_API.app.core.DB_Management.DB_Backups import backup_sqlite_database_file, restore_sqlite_database_file
+from tldw_Server_API.app.core.DB_Management.DB_Backups import backup_sqlite_database_file
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock, LockAcquisitionError
 from tldw_Server_API.app.core.MCP_unified.modules.registry import WorkspaceToolDefinitionRevision
@@ -27,7 +27,10 @@ from tldw_Server_API.app.core.Workspaces.conversation_tool_admission import (
     capture_conversation_tool_disables,
 )
 from tldw_Server_API.app.core.Workspaces.conversation_tool_preference_reader import read_conversation_tool_disables
-from tldw_Server_API.tests.DB_Management.test_conversation_tool_preferences import _Target
+from tldw_Server_API.tests.DB_Management.test_conversation_tool_preferences import (
+    _copy_unfenced_fixture_snapshot,
+    _Target,
+)
 from tldw_Server_API.tests.DB_Management.test_conversation_tool_preferences import target as target
 
 pytestmark = pytest.mark.integration
@@ -171,7 +174,7 @@ def test_local_handoff_reopens_only_after_worker_exit_and_verified_restore(
     def restore() -> None:
         with FileLock(store.lock_path, timeout=0):
             store.ready.unlink()
-            restore_sqlite_database_file(source_db_path=str(backup), target_db_path=str(store.path))
+            _copy_unfenced_fixture_snapshot(backup, store.path)
             if store.observe(during_read=lambda: _assert_start_excluded(store)) == expected:
                 store.ready.touch(exist_ok=False)
 
