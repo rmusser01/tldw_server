@@ -908,6 +908,81 @@ follow-ups).
   failed permalink recovery before any record is selected" never finds
   `media-detail-fetch-error`.
 
+## Wave 10 log (backend)
+
+The wave was scoped on 2026-12-10 against dev `5dc32728de`
+(`2026-11-12-ux-burndown/wave10-notes-scope.md`). The owner's ADR-142 work
+(#4401) had fixed part of every item. Decisions 28–32 were answered the
+same day, and the backend lanes went first [30].
+
+- **10A, NL-06** [28, 32]:
+  - **Tombstones.** A purge publishes an id-only Sync v2 tombstone,
+    unless Sync already tombstoned the note at trash time. Every purge
+    path goes through `core/Notes/trash_purge.py`: REST, Empty Trash,
+    MCP and the job.
+  - **Never blocking.** A blocked dataset, a note another dataset holds,
+    or a tombstone that never applied doesn't stop a purge the user asked
+    for (Q8). The job defers such a note instead.
+  - **Concurrent edits.** When the log holds the note live, the tombstone
+    is captured against the state that was checked, and the row is purged
+    at the tombstone's revision. A device edit in between gives 409 or a
+    skip.
+  - **Retention job.** The 30-day job lives in
+    `services/notes_trash_purge_service.py`. Trash that existed when it
+    first ran gets 30 days from then; the marker is
+    `Databases/notes_trash_retention.json`, written once.
+  - **API.** The Trash list reports `trash_retention_days`, and Empty
+    Trash reports skipped and failed counts. Both routes run off the
+    event loop.
+  - **Docs.** ADR-142 gains an amendment recording decisions 28 and 32.
+- **10B, NL-10** [13, 29]:
+  - **Migration.** SQLite 91→92 and Postgres 97→98 add `pinned_at` to
+    notes and conversations.
+  - **Endpoints.** `PUT` and `DELETE /notes/{id}/pin`, and
+    `POST /notes/pins/import`.
+  - **Sorting.** `pinned_first` on list and search. The pinned group
+    keeps the requested sort.
+  - **Version.** A pin changes neither the version nor `last_modified`.
+  - **Restore.** Restore reports the pin a trashed note kept.
+
+**Reviews:**
+- One per lane, both "with fixes":
+  - NL-06: a device edit lost to a purge, and one note stalling an
+    owner's retention (both reproduced). The review also raised the
+    first-run purge, which became decision 32.
+  - NL-10: the order inside the pinned group.
+- A re-review of the fixes found that a tombstone that never applied
+  blocked the user's purge.
+- All fixed with regression tests.
+
+**Gates:** Python 3.12 with local Postgres; the counts are in the PR.
+Every remaining failure fails on dev in the same environment, and the
+lint ratchets' failure output is identical on both trees.
+
+**OpenAPI:** the fingerprint checked in on dev doesn't reproduce in a
+local Python 3.12 environment, so the regenerated sha also carries dev's
+existing drift.
+
+### Follow-ups from Wave 10 (backend)
+- **Frontend lanes (10C–10E), after the #3132 drafts:**
+  - the pins UI, which detects support from the `pinned_at` key and
+    imports local pins once per device;
+  - the Trash notice and confirm copy (`sync_tombstone_published`,
+    `trash_retention_days`);
+  - the Chat ↔ Notes items, NO-03 and the XP-04 fix.
+- **Known limits:**
+  - A change made outside the Sync log between the row check and the
+    tombstone's projection would be overwritten. No such path exists
+    today.
+  - The grace marker is per host and needs hard links in `Databases/`.
+  - On Postgres the job opens owners who have no notes.
+  - While a dataset stays blocked, the job defers notes indefinitely. It
+    warns once a note is past twice the window.
+- **Pins:**
+  - Note import ignores an exported `pinned_at`.
+  - The Sync v2 pin domain lands with #3182.
+  - `conversations.pinned_at` is unused until Wave 11.
+
 ## Status
 
 | Wave | Status |
