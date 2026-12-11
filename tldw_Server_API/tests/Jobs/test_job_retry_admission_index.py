@@ -531,7 +531,7 @@ def test_disabled_retry_index_timeouts_use_bounded_thirty_second_fallback(
     """Real lock contention stays bounded even with both server timeouts disabled."""
     import psycopg
 
-    from tldw_Server_API.app.core.DB_Management import jobs_failed_requeue as retry_db
+    from tldw_Server_API.app.core.DB_Management import jobs_transaction_helpers
 
     lock_key = "tldw.jobs.job_events.retry_admission_index.v1"
     with psycopg.connect(jobs_pg_dsn, autocommit=True) as leader:
@@ -543,8 +543,8 @@ def test_disabled_retry_index_timeouts_use_bounded_thirty_second_fallback(
             ticks = iter([100.0, 129.99, 130.01])
             sleeps: list[float] = []
             with monkeypatch.context() as patch:
-                patch.setattr(retry_db, "monotonic", ticks.__next__)
-                patch.setattr(retry_db, "sleep", sleeps.append)
+                patch.setattr(jobs_transaction_helpers, "monotonic", ticks.__next__)
+                patch.setattr(jobs_transaction_helpers, "sleep", sleeps.append)
                 with pytest.raises(JobsRetryAdmissionIndexError, match="retry.admission.*advisory lock.*timeout"):
                     ensure_retry_admission_index(cur, backend="postgres")
             assert sleeps == pytest.approx([0.01])
