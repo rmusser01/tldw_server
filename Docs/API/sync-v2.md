@@ -196,6 +196,17 @@ SQLite 98 and PostgreSQL 104 support the additional device selection `research_w
 
 [Decision](../ADR/160-owned-workspace-sync.md) · [Chunk owner](../../tldw_Server_API/app/core/DB_Management/research_chat_files.py) · [Scope and integrity tests](../../tldw_Server_API/tests/Sync/test_research_chat_details.py)
 
+### Research Studio artifacts
+
+SQLite 99 and PostgreSQL 105 support `research_workspace_studio_v1` at `/api/v1/sync/research-workspace-studio`. Use the same authenticated personal dataset, device and owner epoch as owned workspaces. The separate **GET /readiness** and **POST /enable** calls check parent enrollment. **POST /scan** pages completed outputs in owned workspaces, including ones the owner shares. **POST /ancestry** checks the observed device history. **PUT /items/{id}** requires a fresh mutation UUID and the observed head for an edit. A retry must repeat the original intent.
+
+* A version 1 record contains `workspace_id`, `deleted` and `artifact`. The workspace and item use portable UUIDs. A live artifact includes its type, title, rendered content, content type, optional preview and summary, source references, metadata and structured data. The total encoded record is limited to 4 MiB.
+* The supported types are `summary`, `report`, `compare_sources`, `flashcards` and `quiz`. Source references pair the accepted association and Media UUID. Coverage, question source IDs and ordered Media references resolve against that workspace. Malformed, incomplete, unsupported and unresolved outputs are held individually.
+* The ordinary workspace artifact API remains the product owner. A successful write and its retry receipt commit with the native artifact version. Returning a reviewed version to draft on the home is required before editing it through sync. Local generation settings, Study handles, sharing, review decisions, prior versions and export references stay at their owner.
+* Removal carries `deleted=true` and `artifact=null`. A device removal archives the server output with `workspaceClient.removedFromStudio`. Native deletion retires its identity even if a new output reuses the native ID. Sync never publishes a deck, enrols a learner or invokes a model.
+
+[Decision](../ADR/160-owned-workspace-sync.md) · [Contract](../../tldw_Server_API/app/core/Sync_Contracts/research_studio.py) · [Exchange](../../tldw_Server_API/app/core/DB_Management/research_studio_exchange.py)
+
 ### Research workspace Quick Notes
 
 The compatibility flag `research_workspace_quick_notes_v1` advertises the separately selected exchange at `/api/v1/sync/research-workspace-quick-notes`. Enable the personal database Notes and owned workspace selections first. The conditional workspace record carries canonical Notes identities, ordinary tags and admitted source and message references. Notes sync carries titles and bodies. Unresolved references hold the workspace list together.

@@ -2608,6 +2608,14 @@ def _migrate_from_v103_to_v104_postgres(ctx, conn) -> None:
     postgres_schema._set_schema_version_postgres(ctx, conn, 104)
 
 
+def _migrate_from_v104_to_v105_postgres(ctx, conn) -> None:
+    from ..research_studio_schema import statements
+
+    for sql in statements(True):
+        ctx.backend.execute(sql, connection=conn)
+    postgres_schema._set_schema_version_postgres(ctx, conn, 105)
+
+
 # Source schema version -> step name for the v72+ upgrades, in order (R3, R12). The v5 to v71 ladder stays inline in
 # `_initialize_schema_postgres`. Names are resolved on this module at call time. Pinned by test_chacha_structure_pins.py
 # (FROZEN_POSTGRES). To add a migration: write `_migrate_from_v<N>_to_v<N+1>_postgres(ctx, conn)` here, add its key below, raise
@@ -2645,4 +2653,5 @@ POSTGRES_STEPS: dict[int, str] = {
     101: "_migrate_from_v101_to_v102_postgres",
     102: "_migrate_from_v102_to_v103_postgres",
     103: "_migrate_from_v103_to_v104_postgres",
+    104: "_migrate_from_v104_to_v105_postgres",
 }

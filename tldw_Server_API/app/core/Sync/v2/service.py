@@ -39,6 +39,7 @@ from tldw_Server_API.app.core.Sync_Contracts.research_chat import DETAILS_FEATUR
 from tldw_Server_API.app.core.Sync_Contracts.research_chat import FEATURE as RESEARCH_CHAT
 from tldw_Server_API.app.core.Sync_Contracts.research_quick_notes import FEATURE as RESEARCH_QUICK_NOTES
 from tldw_Server_API.app.core.Sync_Contracts.research_sources import FEATURE as RESEARCH_SOURCES
+from tldw_Server_API.app.core.Sync_Contracts.research_studio import FEATURE as RESEARCH_STUDIO
 
 from .adapters import (
     ATTACHMENT_REF_SERVER_AVAILABILITY,
@@ -2872,6 +2873,7 @@ class SyncV2Service:
         compatibility_flags: dict[str, bool] = {
             OWNED_WORKSPACES: reading_available(self.settings, dataset),
             RESEARCH_CHAT: reading_available(self.settings, dataset),
+            RESEARCH_STUDIO: reading_available(self.settings, dataset),
             RESEARCH_CHAT_DETAILS: reading_available(self.settings, dataset),
             RESEARCH_QUICK_NOTES: reading_available(self.settings, dataset) and quick_notes_available(self, dataset, purge_features, user_id),
             RESEARCH_SOURCES: reading_available(self.settings, dataset) and media_originals_available(self, dataset),

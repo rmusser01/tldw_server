@@ -12,7 +12,11 @@ from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_
 from tldw_Server_API.app.api.v1.endpoints.personal_collections import _Ancestry
 from tldw_Server_API.app.api.v1.endpoints.reading_bookmark_sync import _ContentScan, _Enable, _Write
 from tldw_Server_API.app.core.Collections import reading_bookmark_exchange as bindings
-from tldw_Server_API.app.core.DB_Management import owned_workspace_exchange, research_chat_exchange
+from tldw_Server_API.app.core.DB_Management import (
+    owned_workspace_exchange,
+    research_chat_exchange,
+    research_studio_exchange,
+)
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError, NotFoundError
 from tldw_Server_API.app.core.Sync_Contracts.chat_files import MAX_FILES
 from tldw_Server_API.app.core.Sync_Contracts.research_chat import CHUNK_BYTES
@@ -43,17 +47,31 @@ class _DownloadResearchFile(_ResearchFile):
 def install(sync_router: APIRouter, get_service, user_id) -> None:
     """Register owner-bound workspace operations under the main sync router."""
     _install(sync_router, get_service, user_id, owned_workspace_exchange, "/owned-workspaces")
-    _install(sync_router, get_service, user_id, research_chat_exchange, "/research-workspace-chat")
     _install(
-        sync_router, get_service, user_id, research_chat_exchange, "/research-workspace-chat-details", details=True
+        sync_router,
+        get_service,
+        user_id,
+        research_studio_exchange,
+        "/research-workspace-studio",
+        name="research_studio",
+    )
+    _install(
+        sync_router, get_service, user_id, research_chat_exchange, "/research-workspace-chat", name="research_chat"
+    )
+    _install(
+        sync_router,
+        get_service,
+        user_id,
+        research_chat_exchange,
+        "/research-workspace-chat-details",
+        name="research_chat_details",
+        details=True,
     )
 
 
-def _install(sync_router: APIRouter, get_service, user_id, store, prefix: str, *, details=False) -> None:
-    """Use the same personal account boundary for two independently enrolled owners."""
-    chat = store is research_chat_exchange
+def _install(sync_router: APIRouter, get_service, user_id, store, prefix: str, *, name=None, details=False) -> None:
+    """Use the same personal account boundary for independently enrolled workspace capabilities."""
     options = {"details": True} if details else {}
-    name = "research_chat_details" if details else "research_chat"
     router = APIRouter(prefix=prefix, dependencies=[Depends(require_expected_user_if_present)])
 
     @contextmanager
@@ -70,7 +88,7 @@ def _install(sync_router: APIRouter, get_service, user_id, store, prefix: str, *
         except ValueError:
             raise HTTPException(422, "Invalid workspace exchange request.") from None
 
-    @router.get("/readiness", name=f"{name}_readiness" if chat else None)
+    @router.get("/readiness", name=f"{name}_readiness" if name else None)
     def owned_workspace_readiness(
         dataset_id: ScopeId,
         device_id: ScopeId,
@@ -81,7 +99,7 @@ def _install(sync_router: APIRouter, get_service, user_id, store, prefix: str, *
         with checked(service, db, user, dataset_id, device_id):
             return store.selection(db, dataset_id, device_id, **options)
 
-    @router.post("/enable", name=f"enable_{name}" if chat else None)
+    @router.post("/enable", name=f"enable_{name}" if name else None)
     def enable_owned_workspaces(
         request: _Enable, db: Database, user=Depends(get_request_user), service=Depends(get_service)
     ):
@@ -90,7 +108,7 @@ def _install(sync_router: APIRouter, get_service, user_id, store, prefix: str, *
                 db, request.dataset_id, request.device_id, enable_epoch=request.owner_epoch, **options
             )
 
-    @router.post("/scan", name=f"scan_{name}" if chat else None)
+    @router.post("/scan", name=f"scan_{name}" if name else None)
     def scan_owned_workspaces(
         request: _ContentScan, db: Database, user=Depends(get_request_user), service=Depends(get_service)
     ):
@@ -99,7 +117,7 @@ def _install(sync_router: APIRouter, get_service, user_id, store, prefix: str, *
                 db, request.dataset_id, request.device_id, request.owner_epoch, request.after, request.limit, **options
             )
 
-    @router.post("/ancestry", name=f"check_{name}_ancestry" if chat else None)
+    @router.post("/ancestry", name=f"check_{name}_ancestry" if name else None)
     def check_owned_workspace_ancestry(
         request: _Ancestry, db: Database, user=Depends(get_request_user), service=Depends(get_service)
     ):
@@ -115,7 +133,7 @@ def _install(sync_router: APIRouter, get_service, user_id, store, prefix: str, *
                 **options,
             )
 
-    @router.put("/items/{workspace_id}", name=f"write_{name}" if chat else None)
+    @router.put("/items/{workspace_id}", name=f"write_{name}" if name else None)
     def write_owned_workspace(
         workspace_id: str, request: _Write, db: Database, user=Depends(get_request_user), service=Depends(get_service)
     ):
