@@ -822,7 +822,7 @@
     "message": "Web search failed"
   },
   "composer_webSearchFailedBody": {
-    "message": "This answer doesn't use web results. Check Settings › Web search, then regenerate the answer."
+    "message": "This answer doesn't use web results. Check Manage web search in Settings › Preferences, then regenerate the answer."
   },
   "composer_openuiMode": {
     "message": "Interactive response"
