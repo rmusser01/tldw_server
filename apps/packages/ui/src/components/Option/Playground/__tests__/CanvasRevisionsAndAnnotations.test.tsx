@@ -178,8 +178,11 @@ describe("Horizon 2.3: Canvas Revision Workspace & Revision-Anchored Annotations
       />
     )
 
-    expect(screen.getByTestId("review-annotation-drawer")).toBeInTheDocument()
-    fireEvent.change(screen.getByTestId("annotation-comment-input"), {
+    expect(screen.getByTestId("review-annotation-drawer")).toHaveClass("text-caption")
+    expect(screen.getByRole("heading", { name: "Review annotations" })).toHaveClass("text-body")
+    const commentInput = screen.getByTestId("annotation-comment-input")
+    expect(commentInput).toHaveClass("text-caption")
+    fireEvent.change(commentInput, {
       target: { value: "Verify BM25 weight against dense score." }
     })
     fireEvent.click(screen.getByTestId("annotation-save-button"))

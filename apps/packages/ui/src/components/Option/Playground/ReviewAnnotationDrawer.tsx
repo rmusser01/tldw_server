@@ -28,7 +28,7 @@ const statusChipClass = (status: AnchorMatchStatus): string => {
     return "border-success/40 bg-success/10 text-success"
   }
   if (status === "reattached") {
-    return "border-primary/40 bg-primary/10 text-primaryStrong"
+    return "border-primary/40 bg-primary/10 text-primary"
   }
   return "border-warn/40 bg-warn/10 text-warn"
 }
@@ -92,16 +92,16 @@ export const ReviewAnnotationDrawer: React.FC<ReviewAnnotationDrawerProps> = ({
         "playground:annotations.drawerTitle",
         "Revision-anchored annotations"
       )}
-      className="fixed inset-y-0 right-0 z-50 flex w-full max-w-md flex-col border-l border-border bg-surface text-text shadow-xl"
+      className="fixed inset-y-0 right-0 z-50 flex w-full max-w-md flex-col border-l border-border bg-surface text-caption text-text shadow-xl"
     >
       <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
-        <div className="flex items-center gap-2">
-          <MessageSquarePlus className="h-4 w-4 text-text-muted" aria-hidden="true" />
-          <div>
-            <h2 className="text-sm font-semibold text-text">
+        <div className="flex min-w-0 items-center gap-2">
+          <MessageSquarePlus className="h-4 w-4 shrink-0 text-text-muted" aria-hidden="true" />
+          <div className="min-w-0 break-words">
+            <h2 className="text-body font-semibold text-text">
               {t("playground:annotations.drawerTitle", "Review annotations")}
             </h2>
-            <p className="text-[11px] text-text-muted">
+            <p className="text-text-muted">
               {t(
                 "playground:annotations.localNotice",
                 "On this device · Anchored to source text"
@@ -119,13 +119,13 @@ export const ReviewAnnotationDrawer: React.FC<ReviewAnnotationDrawerProps> = ({
         </button>
       </div>
 
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3 text-xs">
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3">
         {seed ? (
           <section className="space-y-2 rounded-lg border border-border bg-surface2/50 p-3">
-            <div className="text-[11px] font-medium text-text-muted">
+            <div className="font-medium text-text-muted">
               {t("playground:annotations.selectedQuote", "Selected passage")}
             </div>
-            <blockquote className="border-l-2 border-primary/50 pl-2.5 italic text-text">
+            <blockquote className="break-words border-l-2 border-primary/50 pl-2.5 italic text-text">
               “{seed.excerpt}”
             </blockquote>
             <textarea
@@ -137,7 +137,7 @@ export const ReviewAnnotationDrawer: React.FC<ReviewAnnotationDrawerProps> = ({
                 "playground:annotations.commentPlaceholder",
                 "Add a review note anchored to this passage…"
               )}
-              className="w-full rounded-md border border-border bg-surface p-2 text-xs text-text placeholder:text-text-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="w-full rounded-md border border-border bg-surface p-2 text-caption text-text placeholder:text-text-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             />
             <div className="flex justify-end">
               <button
@@ -145,7 +145,7 @@ export const ReviewAnnotationDrawer: React.FC<ReviewAnnotationDrawerProps> = ({
                 data-testid="annotation-save-button"
                 disabled={!comment.trim()}
                 onClick={handleSave}
-                className="inline-flex min-h-8 items-center rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primaryStrong disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                className="inline-flex min-h-8 items-center rounded-md bg-primary px-3 font-medium text-primary-foreground hover:bg-primaryStrong disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
                 {t("playground:annotations.save", "Save annotation")}
               </button>
@@ -154,7 +154,7 @@ export const ReviewAnnotationDrawer: React.FC<ReviewAnnotationDrawerProps> = ({
         ) : null}
 
         <section className="space-y-2">
-          <div className="flex items-center justify-between text-[11px] font-medium text-text-muted">
+          <div className="flex items-center justify-between font-medium text-text-muted">
             <span>
               {t("playground:annotations.savedList", "Saved annotations")}
             </span>
@@ -180,7 +180,7 @@ export const ReviewAnnotationDrawer: React.FC<ReviewAnnotationDrawerProps> = ({
                   >
                     <div className="flex flex-wrap items-center justify-between gap-1.5">
                       <span
-                        className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${statusChipClass(
+                        className={`rounded-full border px-2 py-0.5 font-medium ${statusChipClass(
                           anchorStatus
                         )}`}
                       >
@@ -195,13 +195,13 @@ export const ReviewAnnotationDrawer: React.FC<ReviewAnnotationDrawerProps> = ({
                               "playground:annotations.resolve",
                               "Mark resolved"
                             )}
-                            className="inline-flex min-h-7 items-center gap-1 rounded border border-border bg-surface px-2 text-[10px] font-medium text-text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                            className="inline-flex min-h-7 items-center gap-1 rounded border border-border bg-surface px-2 font-medium text-text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                           >
                             <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
                             {t("playground:annotations.resolveShort", "Resolve")}
                           </button>
                         ) : (
-                          <span className="text-[10px] text-text-subtle">
+                          <span className="text-text-subtle">
                             {t("playground:annotations.resolved", "Resolved")}
                           </span>
                         )}
@@ -215,10 +215,10 @@ export const ReviewAnnotationDrawer: React.FC<ReviewAnnotationDrawerProps> = ({
                         </button>
                       </div>
                     </div>
-                    <blockquote className="mt-1.5 line-clamp-2 border-l-2 border-border pl-2 text-[11px] text-text-muted">
+                    <blockquote className="mt-1.5 line-clamp-2 break-words border-l-2 border-border pl-2 text-text-muted">
                       “{annotation.quote}”
                     </blockquote>
-                    <p className="mt-1.5 whitespace-pre-wrap break-words text-xs text-text">
+                    <p className="mt-1.5 whitespace-pre-wrap break-words text-text">
                       {annotation.comment}
                     </p>
                   </li>
