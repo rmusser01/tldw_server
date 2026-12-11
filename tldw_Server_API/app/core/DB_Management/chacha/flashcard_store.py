@@ -3928,6 +3928,20 @@ class FlashcardStore:
         if row is None:
             raise InputError("Suggestion snapshot not found")  # noqa: TRY003
 
+    @contextlib.contextmanager
+    def suggestion_action_transaction(self, snapshot_id: int) -> Iterator[None]:
+        """Serialize short claim and publication decisions for an owned snapshot."""
+        with self._ctx.transaction() as conn:
+            query = "SELECT id FROM suggestion_snapshots WHERE id = ? AND deleted = FALSE"
+            params: tuple[Any, ...] = (snapshot_id,)
+            if self._ctx.backend_type == BackendType.POSTGRESQL:
+                query += " AND client_id = ? FOR UPDATE"
+                params = (snapshot_id, self._ctx.client_id)
+            # SQLite's outer transaction already holds the write reservation.
+            if conn.execute(query, params).fetchone() is None:
+                raise NotFoundError("Suggestion snapshot not found")
+            yield
+
     def create_suggestion_generation_link(
         self,
         *,
@@ -4167,6 +4181,7 @@ class FlashcardStore:
         target_service: str,
         target_type: str,
         selection_fingerprint: str,
+        expected_target_id: str | None = None,
         final_target_id: str,
     ) -> int:
         """Replace an in-progress reservation target id with the real durable target id.
@@ -4175,7 +4190,9 @@ class FlashcardStore:
         """
         owner_clause, owner_params = self._suggestion_link_owner_filter()
         now = self._ctx.utc_now_iso()
-        pending_target_id = f"pending:{selection_fingerprint}"
+        if expected_target_id is not None and not expected_target_id.startswith("pending:"):
+            return 0
+        pending_target_id = expected_target_id or f"pending:{selection_fingerprint}"
         try:
             with self._ctx.transaction() as conn:
                 updated = conn.execute(
@@ -4254,11 +4271,14 @@ class FlashcardStore:
         target_service: str,
         target_type: str,
         selection_fingerprint: str,
+        expected_target_id: str | None = None,
     ) -> None:
         """Soft-delete an in-progress reservation after generation failure."""
         owner_clause, owner_params = self._suggestion_link_owner_filter()
         now = self._ctx.utc_now_iso()
-        pending_target_id = f"pending:{selection_fingerprint}"
+        if expected_target_id is not None and not expected_target_id.startswith("pending:"):
+            return
+        pending_target_id = expected_target_id or f"pending:{selection_fingerprint}"
         try:
             with self._ctx.transaction() as conn:
                 conn.execute(
