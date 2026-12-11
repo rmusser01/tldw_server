@@ -5,6 +5,7 @@ Splits text into chunks based on word count with optional overlap.
 """
 
 import contextlib
+import re
 from collections.abc import Generator
 from typing import Any
 
@@ -391,6 +392,27 @@ class WordChunkingStrategy(BaseChunkingStrategy):
         # Adjust overlap if needed
         if overlap >= max_size:
             overlap = max_size - 1
+
+        tokenizer = self._word_tokenizers.get(self.language, self._word_tokenizers['default'])
+        if (
+            tokenizer == self._tokenize_default
+            and not options.get('min_chunk_size')
+            and not options.get('preserve_sentences')
+        ):
+            # The ordinary tokenizer uses str.split(). Scan the same Unicode words
+            # lazily, retaining only the overlap when each full window is consumed.
+            step = max_size - overlap
+            window: list[str] = []
+            for match in re.finditer(r"\S+", text):
+                window.append(match.group())
+                if len(window) == max_size:
+                    yield self._join_words(window)
+                    del window[:step]
+            # The native strategy emits every trailing start, even within overlap.
+            while window:
+                yield self._join_words(window)
+                del window[:step]
+            return
 
         records, _tokens, _spans = self._prepare_chunk_records(text, max_size, overlap, **options)
         for record in records:
