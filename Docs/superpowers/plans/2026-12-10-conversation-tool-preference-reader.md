@@ -98,3 +98,13 @@ Keep schema registration, preview routing, binding writes and live dispatch off.
 - [x] Run the complete relevant checks, use Superpowers review, and record exact supported paths and remaining recovery constraints.
 
 Superpowers findings were addressed with the retained-WAL, Chroma, archive, catalog, Compose connection and client-authentication regressions. The factored unit/SQLite selection passed 294 cases, and its 25 PostgreSQL skips match earlier passed PostgreSQL variants. The final follow-up selection passed 183 affected cases, with overlap. Nine live PostgreSQL cases passed without skips, including a reserved-name index represented by its primary-key constraint; the six Docs/Backlog guards are separate. No deployed rollback or schema activation was attempted.
+
+### Task 7: Rehearse a two-consumer drain and restart
+
+**Files:** the existing `test_conversation_preference_offline_handoff.py`, reader design, and TASK-13246. Extend the fixture's `_worker` with a separate slot lease and a shared startup lock. A single fixture controller owns the exact original child processes and the readiness marker.
+
+- [x] Start two consumers holding detached turns. Close fixture readiness, join only one, and prove a fresh process cannot refill its slot. Exercise both drain orders; the remaining worker can still project its retained turn, and copying must refuse even though SQLite grants an exclusive lock.
+- [x] Confirm both original processes exited before copying the fixture snapshot. Exclude startup during readback, and reopen only after the exact expected committed read. Require startup to stay unavailable after interrupted verification or a successful copy with the same names but a different revision. Confirm slot 1's lease also excludes a duplicate while its original worker holds a detached turn.
+- [x] Run the complete handoff and related SQLite/admission checks, request Superpowers review, and record the exact result and remaining production evidence in TASK-13246. Leave the production refusal, schema registration, preview route, binding writes and live dispatch unchanged.
+
+The first red control copied after only one known consumer exited; the second published readiness after comparing only disabled names. Both failed their intended assertions. The affected SQLite/admission selection passed 83 cases with no skips; the final complete handoff suite passed six cases without skips, overlapping that selection. Superpowers re-review closed both the exact-read and occupied-slot findings. No production execution or activation was attempted.
