@@ -366,7 +366,7 @@ def walk_module(nodes: list[ast.stmt]) -> Iterator[ast.AST]:
                 yield from walk_module(b)
 
 
-def import_infos(tree: ast.Module | ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, Info]:
+def import_infos(tree: ast.Module) -> dict[str, Info]:
     out: dict[str, Info] = {}
     for n in walk_module(tree.body):
         if isinstance(n, ast.Import):
@@ -732,18 +732,37 @@ def handler_kind(fn: Any, block: list[ast.stmt]) -> str | None:
     return walk(fn.body, None)[1]
 
 
-def ambient_reads(members: list[ast.stmt], src: Src) -> Iterator[tuple[ast.Call, str]]:
-    """Calls that read the exception being handled (sys.exc_info(), logger.exception(), format_exc(), ...) outside an inner handler of the span."""
-    local_imports = import_infos(src.fn)
+_LOGGER_RECEIVERS = {"logger", "loguru.logger"}
+_LOGGER_FACTORIES = {"logging.getLogger", "logging.Logger", "logging.LoggerAdapter"} | {
+    f"{logger}.{method}" for logger in _LOGGER_RECEIVERS for method in ("bind", "getChild", "opt", "patch")
+}
 
-    def imported(name: ast.Name) -> Info | None:
-        if is_f(name, None):
-            binding = src.infos.get(name.id)
-        elif is_f(name, src.key):
-            binding = local_imports.get(name.id)
-        else:
-            return None
-        return binding if binding and binding.level == 0 else None
+
+def _possible_import_paths(src: Src) -> dict[tuple[object, str], set[str]]:
+    """Keep every possible import in its lexical scope; branches can bind the same name differently."""
+    imports: dict[tuple[object, str], set[str]] = defaultdict(set)
+    for node in walk_module([*src.tree.body, *src.fn.body]):
+        if not isinstance(node, (ast.Import, ast.ImportFrom)) or (isinstance(node, ast.ImportFrom) and node.level):
+            continue
+        for alias, scope in zip(node.names, node._rs, strict=True):  # type: ignore[attr-defined]
+            bound = _bound(alias)
+            path = f"{node.module}.{alias.name}" if isinstance(node, ast.ImportFrom) else (alias.name if alias.asname else bound)
+            imports[scope, bound].add(path)
+    return imports
+
+
+def ambient_reads(members: list[ast.stmt], src: Src) -> Iterator[tuple[ast.Call, str]]:
+    """Calls that read the handled exception outside an inner handler of the span."""
+    imports = _possible_import_paths(src)
+
+    def paths(expr: ast.expr) -> set[str]:
+        if isinstance(expr, ast.Name):
+            return {expr.id} | imports.get((getattr(expr, "_r", NEW), expr.id), set())
+        if isinstance(expr, ast.Attribute):
+            return {f"{owner}.{expr.attr}" for owner in paths(expr.value)}
+        if isinstance(expr, ast.Call) and paths(expr.func) & _LOGGER_FACTORIES:
+            return {"logger"}
+        return set()
 
     todo: list[ast.AST] = list(members)
     while todo:
@@ -754,24 +773,25 @@ def ambient_reads(members: list[ast.stmt], src: Src) -> Iterator[tuple[ast.Call,
             continue
         if isinstance(n, ast.Call):
             f = n.func
-            attr = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
-            noarg = not n.args and not n.keywords
-            receiver = None
-            if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name):
-                receiver = f.value.id
-                if binding := imported(f.value):
-                    if binding.kind == "import" and binding.module in ("sys", "logging"):
-                        receiver = binding.module
-                    elif binding.module == "loguru" and binding.name == "logger":
-                        receiver = binding.name
-            elif isinstance(f, ast.Name) and (binding := imported(f)):
-                if binding.kind == "from" and binding.module in ("sys", "logging", "traceback"):
-                    attr = binding.name
-            ambient_exception = attr == "exception" and (isinstance(f, ast.Name) or receiver in ("sys", "logger", "logging"))
-            if ambient_exception or attr in ("exc_info", "format_exc", "print_exc") or (attr in ("print_exception", "format_exception") and noarg):
-                yield n, f"{attr}()"
-            elif attr == "opt" and any(k.arg == "exception" for k in n.keywords):
-                yield n, "opt(exception=...)"
+            names: set[str] = set()
+            if isinstance(f, ast.Attribute):
+                if f.attr != "exception" or paths(f.value) & (_LOGGER_RECEIVERS | {"sys", "logging"}):
+                    names.add(f.attr)
+            elif isinstance(f, ast.Name):
+                names.add(f.id)
+                for path in paths(f):
+                    owner, _, name = path.partition(".")
+                    if owner in ("sys", "logging", "traceback"):
+                        names.add(name)
+            for name in sorted(names):
+                if name in ("exception", "exc_info", "format_exc", "print_exc") or (
+                    name in ("print_exception", "format_exception") and not n.args and not n.keywords
+                ):
+                    yield n, f"{name}()"
+                    break
+                if name == "opt" and any(k.arg == "exception" for k in n.keywords):
+                    yield n, "opt(exception=...)"
+                    break
         todo.extend(ast.iter_child_nodes(n))
 
 

@@ -2093,9 +2093,13 @@ def test_v18_opt_out_is_refused_when_a_hazard_follows_the_await(tmp_path: Path, 
         ("import sys as system\n", "", "system.exception()", "exception()"),
         ("from traceback import format_exc as describe\n", "", "describe()", "format_exc()"),
         ("from logging import exception as report\n", "", "report('x')", "exception()"),
+        ("", "", "logging.getLogger().exception('x')", "exception()"),
+        ("from logging import getLogger as get_log\n", "", "get_log().exception('x')", "exception()"),
+        ("import loguru as log\n", "", "log.logger.exception('x')", "exception()"),
+        ("", "", "logger.bind(source='chat').exception('x')", "exception()"),
     ],
 )
-def test_v18_opt_out_refuses_aliased_ambient_reads(
+def test_v18_opt_out_refuses_ambient_reads_through_imports_and_loggers(
     tmp_path: Path, capsys: pytest.CaptureFixture, module_imports: str, span_imports: str, call: str, reader: str
 ) -> None:
     span = span_imports + SPAN_AWAIT + f"        {call}\n"
@@ -2103,6 +2107,22 @@ def test_v18_opt_out_refuses_aliased_ambient_reads(
     for command in ("apply", "verify"):
         assert t.run(command) == 1
         assert f"ambient-exception read {reader}" in capsys.readouterr().out
+
+
+def test_v18_opt_out_retains_a_possible_ambient_binding_across_branches(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    span = (
+        "        if audit(4):\n"
+        "            import sys as reader\n"
+        "            await audit(2)\n"
+        "            reader.exception()\n"
+        "        else:\n"
+        "            import concurrent.futures as reader\n"
+        "            audit(reader)\n"
+    )
+    t = handler_tree(tmp_path, span, handler_await=NODE_ID)
+    for command in ("apply", "verify"):
+        assert t.run(command) == 1
+        assert "ambient-exception read exception()" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(

@@ -26,7 +26,7 @@
 **Status:** Complete
 
 - [x] TASK-13950.186: Emit stable metadata and usage ordering at the source. The 70 metadata/golden cases passed for seeds 1, 2, and 42; 19 settled metadata integration cases passed. Golden fixture unchanged.
-- [x] TASK-13950.187: Tighten the V18 opt-out around loop-carried and ambient exception hazards, preserving explicit future inspection. The CodeRabbit follow-up covers module and function aliases, including a local Future that shadows an imported alias. All 291 tool tests passed; no Bandit findings.
+- [x] TASK-13950.187: Tighten the V18 opt-out around loop-carried and ambient exception hazards, preserving explicit future inspection. The CodeRabbit follow-ups cover competing import aliases, constructed and qualified logger receivers, and a local Future that shadows an imported alias. All 296 tool tests passed; no Bandit findings.
 
 ## Stage 3: Chat Gate Fixtures
 
