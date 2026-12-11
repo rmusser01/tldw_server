@@ -235,7 +235,7 @@ describe("useNotesGraphAuthorityScope", () => {
     visibility.mockRestore()
   })
 
-  it("fences stale cookie resume completions", async () => {
+  it.each([false, true])("fences stale cookie resume completions with scope preservation %s", async (preserveScopeOnCookieResume) => {
     const stale = deferred<ReturnType<typeof activeUser>>()
     const current = deferred<ReturnType<typeof activeUser>>()
     mocks.getCurrentUser
@@ -244,7 +244,7 @@ describe("useNotesGraphAuthorityScope", () => {
       .mockImplementationOnce(() => current.promise)
     const canonicalConfig = cookieConfig()
     const { result } = renderHook(() =>
-      useNotesGraphAuthorityScope({ config: canonicalConfig, loading: false })
+      useNotesGraphAuthorityScope({ config: canonicalConfig, loading: false, preserveScopeOnCookieResume })
     )
     await waitFor(() => expect(result.current).not.toBeNull())
 
@@ -257,7 +257,7 @@ describe("useNotesGraphAuthorityScope", () => {
       stale.resolve(activeUser(77))
       await Promise.resolve()
     })
-    expect(result.current).toBeNull()
+    expect(result.current).toBe(preserveScopeOnCookieResume ? expectedScope("https://notes.example.test", 42) : null)
 
     await act(async () => {
       current.resolve(activeUser(88))
