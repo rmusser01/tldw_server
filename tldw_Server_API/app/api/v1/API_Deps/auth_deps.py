@@ -305,6 +305,19 @@ async def get_login_db_connection() -> AsyncGenerator[Any, None]:
         ) from exc
 
 
+async def get_db_read_transaction() -> AsyncGenerator[Any, None]:
+    """Yield a stable snapshot without reserving the SQLite writer."""
+    policy = get_authnz_transaction_policy()
+    db_pool = await get_db_pool()
+    try:
+        async with db_pool.transaction(
+            read_only=True, acquire_timeout_seconds=policy.db_pool_acquire_timeout_seconds,
+        ) as conn:
+            yield conn
+    except (DatabaseLockError, ConnectionPoolExhaustedError):
+        raise _authnz_busy_http_exception(policy.busy_retry_after_seconds) from None
+
+
 async def get_db_transaction() -> AsyncGenerator[Any, None]:
     """Get database connection in transaction mode.
 

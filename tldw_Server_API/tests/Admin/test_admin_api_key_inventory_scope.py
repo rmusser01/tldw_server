@@ -14,10 +14,12 @@ from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.membership_writer import TrustedMembershipReason, TrustedMembershipWriteContext
 from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
 from tldw_Server_API.app.core.AuthNZ.orgs_teams import add_org_member, create_organization_with_owner_membership
-from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import ensure_api_keys_tables_pg
+from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import ensure_api_keys_tables_pg, ensure_usage_tables_pg
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.profile_user_write_guard import _execute_membership_scope_sql
+from tldw_Server_API.app.core.AuthNZ.repos import api_key_inventory_repo
 from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import fetch_value
+from tldw_Server_API.app.core.AuthNZ.repos.usage_repo import AuthnzUsageRepo
 from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 from tldw_Server_API.app.services import admin_system_ops_service as ops
 from tldw_Server_API.tests.AuthNZ_SQLite._user_fixtures import create_authnz_test_user
@@ -41,6 +43,7 @@ async def directory(request, tmp_path, monkeypatch, fresh_services):
     pool = await get_db_pool()
     if postgres:
         assert await ensure_api_keys_tables_pg(pool)
+        assert await ensure_usage_tables_pg(pool)
     else:
         ensure_authnz_tables(Path(pool.db_path))
 
@@ -75,14 +78,22 @@ async def directory(request, tmp_path, monkeypatch, fresh_services):
                               [owner, f"fixture-hash-{i}", f"prefix-{i}", EMBEDDED_IDS[i]])
             for i, owner in enumerate([owner_a, owner_a, owner_a, owner_b])
         ]
-    for key, tokens, cost in [(keys[0], 7, 0.12), (keys[1], 0, 0.0), (keys[3], 999, 9.99)]:
-        ops.record_api_key_usage(str(key), prompt_tokens=tokens, cost_usd=cost)
+    ledger = AuthnzUsageRepo(pool)
+    for key, owner, tokens, cost in [(keys[0], owner_a, 7, 0.12), (keys[1], owner_a, 0, 0.0), (keys[3], owner_b, 999, 9.99)]:
+        await ledger.insert_llm_usage_log(
+            user_id=owner, key_id=key, endpoint="/api/v1/chat/completions",
+            operation="chat", provider="test", model="fixture", status=200, latency_ms=5,
+            prompt_tokens=tokens, completion_tokens=0, total_tokens=tokens,
+            prompt_cost_usd=cost, completion_cost_usd=0.0, total_cost_usd=cost,
+        )
+        # The legacy ranking and direct summary still expose their original source.
+        ops.record_api_key_usage(str(key), prompt_tokens=tokens + 1, cost_usd=cost)
     app = FastAPI()
     app.include_router(admin.router, prefix="/api/v1")
     principal = AuthPrincipal(kind="user", user_id=actor, roles=["admin"])
     app.dependency_overrides[get_auth_principal] = lambda: principal
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-        yield client, principal, (org_a, org_b), list(map(str, keys)), ops._STORE_PATH
+        yield client, principal, (org_a, org_b), list(map(str, keys)), pool
 
 
 async def test_selected_organization_usage_covers_only_authorized_page_keys(directory):
@@ -143,13 +154,39 @@ async def test_scope_limited_actor_needs_active_membership_for_inventory_and_usa
     assert (await client.get(RANKING)).status_code == 403
 
 
-async def test_incomplete_attribution_keeps_the_authorized_inventory_usable(directory):
-    client, _, (org_a, _), _, store = directory
-    store.write_text("invalid JSON")
+async def test_incomplete_attribution_keeps_the_authorized_inventory_usable(directory, monkeypatch):
+    client, _, (org_a, _), _, _ = directory
+    fetch_all = api_key_inventory_repo.fetch_all
+
+    async def fetch_without_usage_table(conn, is_postgres, sql, args, columns):
+        return await fetch_all(conn, is_postgres, sql.replace("FROM llm_usage_log", "FROM missing_usage_log"), args, columns)
+
+    monkeypatch.setattr(api_key_inventory_repo, "fetch_all", fetch_without_usage_table)
     response = await client.get(INVENTORY, params={"org_id": org_a, "include_usage": True})
     assert response.status_code == 200
     assert response.json()["total"] == len(response.json()["items"]) == 3
     assert response.json()["usage"] is None
+
+
+async def test_governor_counts_the_visible_users_retained_usage(directory, monkeypatch):
+    from tldw_Server_API.app.services import governor_audiences
+
+    _, principal, (org_a, _), _, pool = directory
+    async with pool.transaction(read_only=True) as conn:
+        rows = await governor_audiences.estimate_audiences(conn, principal, [("org", str(org_a))])
+
+    assert rows == [{"scope": "org", "scope_id": str(org_a), "users": 2, "requests_24h": 2, "includes_user": None}]
+    fetch_rows = governor_audiences.repository._rows
+
+    async def fetch_without_roles(conn, postgres, sql, values=None):
+        return await fetch_rows(conn, postgres, sql.replace("FROM user_roles", "FROM missing_user_roles"), values)
+
+    monkeypatch.setattr(governor_audiences.repository, "_rows", fetch_without_roles)
+    async with pool.transaction(read_only=True) as conn:
+        estimates = await governor_audiences.estimate_audiences(conn, principal, [("role", "owner"), ("org", str(org_a))])
+
+    assert estimates[0]["users"] is None
+    assert estimates[1:] == rows
 
 
 async def test_single_key_usage_preserves_platform_and_empty_key_reads(directory):
@@ -158,7 +195,7 @@ async def test_single_key_usage_preserves_platform_and_empty_key_reads(directory
         principal.kind, principal.subject = kind, subject
         response = await client.get(SINGLE_KEY.format(keys[3]))
         assert response.status_code == 200
-        assert response.json()["total_tokens"] == 999
+        assert response.json()["total_tokens"] == 1000
         assert response.json()["daily_snapshots"][0]["requests"] == 1
         unused = await client.get(SINGLE_KEY.format(keys[2]))
         assert unused.status_code == 200
@@ -172,7 +209,7 @@ async def test_single_key_usage_requires_active_shared_membership_before_reading
     principal.roles, principal.permissions = ["user"], ["*"]
     for embedded_id in EMBEDDED_IDS[:2]:
         ops.record_api_key_usage(embedded_id, prompt_tokens=12)
-    for identifier, expected in [(keys[0], 7), (EMBEDDED_IDS[0], 12), (EMBEDDED_IDS[1], 12)]:
+    for identifier, expected in [(keys[0], 8), (EMBEDDED_IDS[0], 12), (EMBEDDED_IDS[1], 12)]:
         allowed = await client.get(SINGLE_KEY.format(identifier))
         assert allowed.status_code == 200
         assert allowed.json()["key_id"] == identifier and allowed.json()["total_tokens"] == expected

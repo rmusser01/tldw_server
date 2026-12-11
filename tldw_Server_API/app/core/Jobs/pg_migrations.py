@@ -1528,13 +1528,16 @@ def _ensure_pg_job_attachments_schema(cur: Any) -> None:
                     CREATE TABLE IF NOT EXISTS job_attachments (
                       id SERIAL PRIMARY KEY,
                       job_id INTEGER NOT NULL,
+                      job_uuid TEXT,
                       kind TEXT NOT NULL,
                       content_text TEXT,
                       url TEXT,
                       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                     );
                     """)
+    cur.execute("ALTER TABLE job_attachments ADD COLUMN IF NOT EXISTS job_uuid TEXT")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_job_attachments_job ON job_attachments(job_id)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_job_attachments_identity ON job_attachments(job_id, job_uuid, id)")
 
 
 def _ensure_pg_job_idempotency_indexes(cur: Any) -> None:

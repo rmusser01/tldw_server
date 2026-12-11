@@ -2849,18 +2849,12 @@ class JobManager:
         )
         executor.execute("SAVEPOINT job_completion_sla")
         try:
-            if self.backend == "postgres":
-                executor.execute(
-                    "INSERT INTO job_attachments(job_id,kind,content_text) "
-                    "VALUES(%s,%s,%s)",
-                    (int(job_id), "tag", message),
-                )
-            else:
-                executor.execute(
-                    "INSERT INTO job_attachments(job_id,kind,content_text) "
-                    "VALUES(?,?,?)",
-                    (int(job_id), "tag", message),
-                )
+            bind = "%s" if self.backend == "postgres" else "?"
+            executor.execute(
+                "INSERT INTO job_attachments(job_id,job_uuid,kind,content_text) "
+                f"SELECT id, uuid, {bind}, {bind} FROM jobs WHERE id = {bind}",  # nosec B608
+                ("tag", message, int(job_id)),
+            )
             if outbox_enabled:
                 _insert_lifecycle_event(
                     executor,
@@ -2912,6 +2906,7 @@ class JobManager:
         value: float,
         threshold: float,
         *,
+        job_uuid: str | None,
         conn: Any | None = None,
     ) -> None:
         try:
@@ -2920,31 +2915,20 @@ class JobManager:
                 conn = self._connect()
             try:
                 msg = f"SLA breach: {kind}={value:.3f}s > {threshold:.3f}s"
+                bind = "%s" if self.backend == "postgres" else "?"
+                sql = (
+                    "INSERT INTO job_attachments(job_id,job_uuid,kind,content_text) "
+                    f"SELECT id, uuid, {bind}, {bind} FROM jobs "  # nosec B608
+                    f"WHERE id = {bind} AND domain = {bind} AND uuid = {bind}"
+                )
+                params = ("tag", msg, int(job_id), domain, job_uuid)
                 if self.backend == "postgres":
-                    if own_conn:
-                        with conn, self._pg_cursor(conn) as cur:
-                            cur.execute(
-                                "INSERT INTO job_attachments(job_id,kind,content_text) VALUES(%s,%s,%s)",
-                                (int(job_id), "tag", msg),
-                            )
-                    else:
+                    with self._pg_transaction(conn) if own_conn else contextlib.nullcontext():
                         with self._pg_cursor(conn) as cur:
-                            cur.execute(
-                                "INSERT INTO job_attachments(job_id,kind,content_text) VALUES(%s,%s,%s)",
-                                (int(job_id), "tag", msg),
-                            )
+                            cur.execute(sql, params)
                 else:
-                    if own_conn:
-                        with conn:
-                            conn.execute(
-                                "INSERT INTO job_attachments(job_id,kind,content_text) VALUES(?,?,?)",
-                                (int(job_id), "tag", msg),
-                            )
-                    else:
-                        conn.execute(
-                            "INSERT INTO job_attachments(job_id,kind,content_text) VALUES(?,?,?)",
-                            (int(job_id), "tag", msg),
-                        )
+                    with conn if own_conn else contextlib.nullcontext():
+                        conn.execute(sql, params)
                 with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
                     emit_job_event(
                         "job.sla_breached",
@@ -4280,6 +4264,7 @@ class JobManager:
                                     "queue_latency",
                                     qlat,
                                     float(pol.get("max_queue_latency_seconds")),
+                                    job_uuid=d.get("uuid"),
                                     conn=conn,
                                 )
                 except _JOB_NONCRITICAL_EXCEPTIONS:
@@ -7207,6 +7192,7 @@ class JobManager:
                             "queue_latency",
                             queue_latency,
                             float(threshold),
+                            job_uuid=acquired.get("uuid"),
                         )
             except _JOB_NONCRITICAL_EXCEPTIONS:
                 pass
@@ -11825,33 +11811,37 @@ class JobManager:
                 conn.close()
 
     def add_job_attachment(
-        self, job_id: int, *, kind: str, content_text: str | None = None, url: str | None = None
+        self, job_id: int, *, kind: str, content_text: str | None = None,
+        url: str | None = None, job_uuid: str | None = None,
     ) -> int:
+        """Bind a new attachment to an active job, or a specific archived identity."""
         kind = str(kind or "").strip().lower()
         if kind not in {"log", "artifact", "tag"}:
             raise ValueError("kind must be one of: log, artifact, tag")  # noqa: TRY003
         if not content_text and not url:
             raise ValueError("content_text or url is required")  # noqa: TRY003
-        conn = self._connect()
-        try:
+        bind = "%s" if self.backend == "postgres" else "?"
+        parents = f"SELECT id, uuid FROM jobs WHERE id = {bind} AND uuid IS NOT NULL"  # nosec B608
+        args: list[Any] = [kind, content_text, url, int(job_id)]
+        if job_uuid is not None:
+            parents += (
+                f" AND uuid = {bind} UNION ALL "
+                f"SELECT id, uuid FROM jobs_archive WHERE id = {bind} AND uuid = {bind}"  # nosec B608
+            )
+            args.extend([job_uuid, int(job_id), job_uuid])
+        query = (
+            "INSERT INTO job_attachments(job_id,job_uuid,kind,content_text,url) "
+            f"SELECT id, uuid, {bind}, {bind}, {bind} FROM ({parents}) AS parent LIMIT 1 RETURNING id"  # nosec B608
+        )
+        with contextlib.closing(self._connect()) as conn:
             if self.backend == "postgres":
-                with conn, self._pg_cursor(conn) as cur:
-                    cur.execute(
-                        "INSERT INTO job_attachments(job_id,kind,content_text,url) VALUES(%s,%s,%s,%s) RETURNING id",
-                        (int(job_id), kind, content_text, url),
-                    )
+                with self._pg_transaction(conn), self._pg_cursor(conn) as cur:
+                    cur.execute(query, tuple(args))
                     row = cur.fetchone()
-                    return int(row["id"]) if row else 0
             else:
                 with conn:
-                    conn.execute(
-                        "INSERT INTO job_attachments(job_id,kind,content_text,url) VALUES(?,?,?,?)",
-                        (int(job_id), kind, content_text, url),
-                    )
-                    rid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
-                    return int(rid)
-        finally:
-            conn.close()
+                    row = conn.execute(query, tuple(args)).fetchone()
+        return int(row["id"]) if row else 0
 
     def count_processing_for_owner(self, *, domain: str, owner_user_id: str) -> int:
         """Count processing jobs with active leases for a specific owner."""
@@ -11877,31 +11867,30 @@ class JobManager:
         finally:
             conn.close()
 
-    def list_job_attachments(self, job_id: int, *, limit: int = 100) -> list[dict[str, Any]]:
+    def list_job_attachments(
+        self, job_id: int, *, limit: int = 100, job_uuid: str | None = None, attachment_id: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Read attachments, scoped to the job UUID for authorized operator requests."""
         limit = max(1, min(1000, int(limit)))
-        conn = self._connect()
-        try:
+        bind = "%s" if self.backend == "postgres" else "?"
+        query = f"SELECT id, kind, content_text, url, created_at FROM job_attachments WHERE job_id = {bind}"  # nosec B608
+        args: list[Any] = [int(job_id)]
+        if job_uuid is not None:
+            query += f" AND job_uuid = {bind}"
+            args.append(job_uuid)
+        if attachment_id is not None:
+            query += f" AND id = {bind}"
+            args.append(attachment_id)
+        query += f" ORDER BY id ASC LIMIT {bind}"
+        args.append(limit)
+        with contextlib.closing(self._connect()) as conn:
             if self.backend == "postgres":
                 with self._pg_cursor(conn) as cur:
-                    cur.execute(
-                        "SELECT id, kind, content_text, url, created_at FROM job_attachments WHERE job_id = %s ORDER BY id ASC LIMIT %s",
-                        (int(job_id), limit),
-                    )
-                    rows = cur.fetchall() or []
-                    return [dict(r) for r in rows]
+                    cur.execute(query, tuple(args))
+                    rows = cur.fetchall()
             else:
-                rows = (
-                    conn.execute(
-                        "SELECT id, kind, content_text, url, created_at FROM job_attachments WHERE job_id = ? ORDER BY id ASC LIMIT ?",
-                        (int(job_id), limit),
-                    ).fetchall()
-                    or []
-                )
-                return [
-                    {"id": int(r[0]), "kind": r[1], "content_text": r[2], "url": r[3], "created_at": r[4]} for r in rows
-                ]
-        finally:
-            conn.close()
+                rows = conn.execute(query, tuple(args)).fetchall()
+        return [dict(row) for row in rows or []]
 
     def rotate_encryption_keys(
         self,

@@ -22,9 +22,9 @@ async def estimate_audiences(
     """Count each user once per audience and retain unavailable sources as null."""
     if not scopes:
         return []
-    org_ids = await admin_scope_service.get_admin_org_ids(principal, active_only=True)
+    org_ids = await admin_scope_service.get_admin_org_ids(principal, active_only=True, conn=db)
     if user_id is not None:
-        await admin_scope_service.enforce_admin_user_scope(principal, user_id, require_hierarchy=False)
+        await admin_scope_service.enforce_admin_user_scope(principal, user_id, require_hierarchy=False, conn=db)
     postgres = admin_usage_service._is_postgres_connection(db)
     people = await repository.visible_users(db, postgres, org_ids)
     users = {int(row[0]) for row in people}
@@ -57,16 +57,8 @@ async def estimate_audiences(
     usage = None
     if user_id is None:
         now = datetime.now(timezone.utc)
-        lower = now - timedelta(days=1)
-        # AuthNZ stores UTC without a timezone in PostgreSQL and ISO text in SQLite.
-        start = lower.replace(tzinfo=None) if postgres else lower.isoformat()
-        end = now.replace(tzinfo=None) if postgres else now.isoformat()
         try:
-            rows = await admin_usage_service.fetch_llm_usage_summary(
-                db, group_by="user", provider=None, org_ids=org_ids,
-                start=start, end=end,
-            )
-            usage = {int(row["group_value"]): int(row["requests"]) for row in rows if str(row["group_value"]).isdecimal()}
+            usage = await repository.recent_request_counts(db, postgres, users, now - timedelta(days=1), now)
         except _READ_ERRORS as exc:
             logger.warning("Governor audience usage unavailable ({})", type(exc).__name__)
 

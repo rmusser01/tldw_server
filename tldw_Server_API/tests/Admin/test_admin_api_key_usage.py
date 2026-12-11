@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from unittest import mock
 
@@ -22,7 +21,6 @@ def _isolate_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 # ---- Import after monkeypatch fixtures are declared ----
 from tldw_Server_API.app.services.admin_system_ops_service import (
-    get_api_key_page_usage,
     get_api_key_usage,
     list_api_key_usage,
     record_api_key_usage,
@@ -134,20 +132,3 @@ class TestDailySnapshotCap:
 
         result = get_api_key_usage("key-cap")
         assert len(result["daily_snapshots"]) <= 90
-
-
-def test_page_usage_projects_only_requested_keys_outside_the_global_ranking(tmp_path):
-    records = {str(key): {"total_tokens": 930, "estimated_cost_usd": 1.0} for key in range(102, 225)}
-    records["2"] = {"total_tokens": 1, "estimated_cost_usd": 0.0, "daily_snapshots": [{"requests": 7}]}
-    (tmp_path / "system_ops.json").write_text(json.dumps({"api_key_usage": records}))
-    assert {key: value.model_dump() for key, value in get_api_key_page_usage([2, 3]).items()} == {
-        "2": {"total_tokens": 1, "estimated_cost_usd": 0.0}
-    }
-
-
-@pytest.mark.parametrize("payload", ["", '{"api_key_usage": []}', '{"api_key_usage":{"2":{}}}'])
-def test_incomplete_usage_store_is_distinct_from_no_recorded_usage(tmp_path, payload):
-    assert get_api_key_page_usage([2]) == {}
-    (tmp_path / "system_ops.json").write_text(payload)
-    assert get_api_key_page_usage([2]) is None
-    assert get_api_key_page_usage([]) == {}

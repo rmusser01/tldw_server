@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import date, datetime, time, timezone
 from typing import Any
 
@@ -11,6 +12,26 @@ _COLUMNS = ("id", "key_prefix", "status", "created_at", "expires_at", "last_used
             "owner_user_id", "owner_username", "owner_email")
 _SUMMARY = ("active", "needs_rotation", "expiring_soon", "expiring_week", "inactive", "examined", "age_known")
 _HYGIENE = {"needs-rotation": "needs_rotation", "expiring-soon": "expiring_soon", "inactive": "inactive"}
+
+
+async def page_usage(conn: Any, *, is_postgres: bool, key_ids: list[int]) -> list[dict[str, Any]]:
+    """Match retained LLM usage to the registered keys and owners on one inventory page."""
+    if not key_ids:
+        return []
+    placeholders = ", ".join("?" for _ in key_ids)
+    # A failed optional read must not invalidate the inventory transaction on PostgreSQL.
+    async with conn.transaction() if is_postgres else nullcontext():
+        return await fetch_all(
+            conn, is_postgres, f"""
+            SELECT l.key_id, SUM(COALESCE(l.total_tokens, 0)) AS total_tokens,
+                   SUM(COALESCE(l.total_cost_usd, 0)) AS estimated_cost_usd
+            FROM llm_usage_log l
+            JOIN api_keys k ON k.id = l.key_id AND k.user_id = l.user_id
+            WHERE l.key_id IN ({placeholders})
+            GROUP BY l.key_id
+            """,  # nosec B608 - only bind placeholders are generated
+            key_ids, ("key_id", "total_tokens", "estimated_cost_usd"),
+        )
 
 
 async def can_read_key_usage(

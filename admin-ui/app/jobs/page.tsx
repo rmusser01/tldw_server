@@ -436,7 +436,7 @@ function JobsContent() {
     const controller = new AbortController();
     detailRequest.current = controller;
     const { signal } = controller;
-    const scope = { domain: job.domain };
+    const scope = { domain: job.domain, ...(job.uuid ? { job_uuid: job.uuid } : {}) };
     setSelectedJob(job);
     setJobDetail(null);
     setJobDetailError('');

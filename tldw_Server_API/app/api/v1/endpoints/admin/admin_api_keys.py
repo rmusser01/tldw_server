@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from datetime import date, datetime
 from typing import Any
 
+import asyncpg
 from fastapi import APIRouter, Depends, HTTPException, Query
+from loguru import logger
 
 import tldw_Server_API.app.services.admin_system_ops_service as _admin_system_ops_service
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_auth_principal,
+    get_db_read_transaction,
     get_db_transaction,
 )
 from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
@@ -25,6 +29,7 @@ from tldw_Server_API.app.api.v1.schemas.api_key_schemas import (
     ApiKeyHygieneFilter,
     ApiKeyInventoryPage,
     ApiKeyInventoryStatus,
+    ApiKeyInventoryUsage,
     APIKeyMetadata,
     APIKeyRevokeResponse,
     APIKeyRotateRequest,
@@ -49,20 +54,26 @@ async def admin_api_key_inventory(
     status: ApiKeyInventoryStatus | None = None, q: str | None = Query(None, max_length=256),
     created_before: date | None = None, hygiene: ApiKeyHygieneFilter | None = None,
     include_usage: bool = False,
-    principal: AuthPrincipal = Depends(get_auth_principal), db: Any = Depends(get_db_transaction),
+    principal: AuthPrincipal = Depends(get_auth_principal), db: Any = Depends(get_db_read_transaction),
 ) -> ApiKeyInventoryPage:
     """Page visible owners' keys and count hygiene across the authorized organization scope."""
-    org_ids = await admin_scope_service.get_admin_org_ids(principal, active_only=True)
+    org_ids = await admin_scope_service.get_admin_org_ids(principal, active_only=True, conn=db)
     if org_id is not None:
         org_ids = [org_id] if org_ids is None or org_id in org_ids else []
+    is_postgres = await _get_is_pg_fn()()
     result = await api_key_inventory_repo.inventory_page(
-        db, is_postgres=await _get_is_pg_fn()(), org_ids=org_ids, owner_id=owner_id,
+        db, is_postgres=is_postgres, org_ids=org_ids, owner_id=owner_id,
         status=status, search=q, created_before=created_before, hygiene=hygiene, page=page, limit=limit,
     )
     if include_usage:
-        result["usage"] = await asyncio.to_thread(
-            _admin_system_ops_service.get_api_key_page_usage, [row["id"] for row in result["items"]],
-        )
+        try:
+            usage = await api_key_inventory_repo.page_usage(
+                db, is_postgres=is_postgres, key_ids=[row["id"] for row in result["items"]],
+            )
+            result["usage"] = {str(row["key_id"]): ApiKeyInventoryUsage.model_validate(row) for row in usage}
+        except (sqlite3.Error, asyncpg.PostgresError, asyncpg.InterfaceError, ValueError) as exc:
+            logger.bind(error_type=type(exc).__name__).warning("API key inventory usage unavailable")
+            result["usage"] = None
     return ApiKeyInventoryPage(**result)
 
 
@@ -219,7 +230,7 @@ async def admin_get_top_api_key_usage(
 async def admin_get_api_key_usage(
     key_id: str,
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db: Any = Depends(get_db_transaction),
+    db: Any = Depends(get_db_read_transaction),
 ) -> ApiKeyUsageSummary:
     """Return attribution for a registered key in the operator's readable scope."""
     visible = await api_key_inventory_repo.can_read_key_usage(

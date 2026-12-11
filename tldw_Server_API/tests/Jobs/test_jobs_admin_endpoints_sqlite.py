@@ -1,4 +1,6 @@
 import os
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
@@ -158,6 +160,45 @@ def test_domain_scoped_attachment_checks_parent_job_before_read_or_append(monkey
         assert client.get(path, params={"domain": "empty-fixture"}).status_code == 404
         assert client.post(path, params={"domain": "empty-fixture"}, json={"kind": "log"}).status_code == 404
         assert client.get(path, params={"domain": "fixture"}).json() == []
+
+
+def test_attachments_keep_their_job_uuid_after_archive(monkeypatch, tmp_path):
+    _setup_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("JOBS_ARCHIVE_BEFORE_DELETE", "true")
+    app, headers = _client(monkeypatch)
+    jobs_db = Path(os.environ["JOBS_DB_PATH"])
+    jobs_db.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(jobs_db)) as legacy_conn, legacy_conn:
+        legacy_conn.execute(
+            """CREATE TABLE job_attachments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL, kind TEXT NOT NULL,
+                content_text TEXT, url TEXT, created_at TEXT NOT NULL DEFAULT (DATETIME('now'))
+            )"""
+        )
+    jm = JobManager()
+    job = jm.create_job(domain="fixture", queue="default", job_type="report", payload={}, owner_user_id="1")
+    path = f"/api/v1/jobs/{job['id']}/attachments"
+    scope = {"domain": job["domain"], "job_uuid": job["uuid"]}
+    with TestClient(app, headers=headers) as client:
+        attachment = client.post(path, params=scope, json={"kind": "log", "content_text": "Report exported"})
+        assert attachment.status_code == 200, attachment.text
+        with closing(jm._connect()) as conn, conn:
+            # A legacy attachment has no logical parent identity.
+            conn.execute(
+                "INSERT INTO job_attachments(job_id, kind, content_text) VALUES (?, 'log', 'Older record')",
+                (job["id"],),
+            )
+            conn.execute(
+                "UPDATE jobs SET status='completed', completed_at='2024-01-01 00:00:00' WHERE id=?",
+                (job["id"],),
+            )
+        assert jm.prune_jobs(statuses=["completed"], older_than_days=1, domain=job["domain"]) == 1
+        listed = client.get(path, params=scope)
+        assert listed.status_code == 200, listed.text
+        assert listed.json() == [attachment.json()]
+        archived_note = client.post(path, params=scope, json={"kind": "tag", "content_text": "Reviewed"})
+        assert archived_note.status_code == 200, archived_note.text
+        assert client.get(path, params=scope).json() == [attachment.json(), archived_note.json()]
 
 
 def test_crypto_rotate_endpoint_sqlite(monkeypatch, tmp_path):

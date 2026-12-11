@@ -21,7 +21,6 @@ from uuid import uuid4
 
 from loguru import logger
 
-from tldw_Server_API.app.api.v1.schemas.api_key_schemas import ApiKeyInventoryUsage
 from tldw_Server_API.app.core.Admin_Webhooks.catalog import EVENT_API_VERSION
 from tldw_Server_API.app.core.Admin_Webhooks.config import (
     AdminWebhookMode,
@@ -3178,24 +3177,6 @@ def get_api_key_usage(key_id: str) -> dict[str, Any]:
         if entry is None:
             return _default_key_usage(key_id)
         return dict(entry)
-
-
-def get_api_key_page_usage(key_ids: list[int]) -> dict[str, ApiKeyInventoryUsage] | None:
-    """Read token and cost counters once for a page of already authorized key IDs."""
-    if not key_ids:
-        return {}
-    try:
-        store, _ = _read_store_strict(_STORE_PATH, allow_blank=False)
-        records = store.get("api_key_usage", {})
-        if not isinstance(records, dict):
-            raise ValueError("Invalid API key usage directory")
-        return {
-            key_id: ApiKeyInventoryUsage.model_validate(records[key_id])
-            for key_id in map(str, key_ids) if key_id in records
-        }
-    except (OSError, RuntimeError, ValueError) as exc:
-        logger.bind(error_type=type(exc).__name__).warning("API key inventory usage unavailable")
-        return None
 
 
 def list_api_key_usage(*, limit: int = 10) -> list[dict[str, Any]]:

@@ -168,7 +168,7 @@ Delete a registration code.
 
 Returns a page of authorized key metadata, the filtered total, and scope-wide hygiene counts.
 The page accepts `org_id`, `owner_id`, `status`, `q`, `created_before`, `hygiene`, `page` and `limit` (1–100).
-Set `include_usage=true` to include cumulative token and estimated USD cost counters for keys on this page.
+Set `include_usage=true` to include tokens and estimated USD cost from the retained LLM request ledger for keys on this page.
 A missing key in the usage map has no recorded usage. A null map means attribution was unavailable or omitted.
 Scoped operators can read owners in organizations where both have active memberships.
 
@@ -988,11 +988,11 @@ Lists queued or processing jobs that currently exceed an enabled matching policy
 
 ### GET /jobs/{jobId}/attachments
 
-Lists attachment metadata for the selected job in the requested domain. Each row includes `id`, `kind`, `content_text`, `url`, and `created_at`.
+Lists attachment metadata for the selected job in the requested domain. Pass `job_uuid` to keep the selection anchored to the same job after archiving. Each row includes `id`, `kind`, `content_text`, `url`, and `created_at`. Historical attachment rows without a verified job UUID stay in storage and are excluded from this response.
 
 ### POST /jobs/{jobId}/attachments
 
-Appends JSON metadata with `kind` and optional `content_text` and `url`. Pass the job's domain in the query.
+Appends JSON metadata with `kind` and optional `content_text` and `url`. Pass the job's domain and UUID in the query to bind the attachment to the selected job.
 
 ### POST /admin/jobs/crypto/rotate
 Rotate job encryption keys.

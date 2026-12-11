@@ -307,7 +307,7 @@ describe('JobsPage', () => {
     await user.click(viewButtons[0]);
 
     await waitFor(() => {
-      expect(apiMock.getJobDetail).toHaveBeenCalledWith(101, { domain: 'exports' }, expect.any(AbortSignal));
+      expect(apiMock.getJobDetail).toHaveBeenCalledWith(101, { domain: 'exports', job_uuid: 'job-101' }, expect.any(AbortSignal));
     });
 
     const relatedJobsSection = await screen.findByTestId('job-related-jobs');
@@ -457,7 +457,7 @@ describe('JobsPage', () => {
     await user.click((await screen.findAllByRole('button', { name: /^view$/i }))[0]);
     expect(await screen.findByText('finished fixture phase')).toBeInTheDocument();
     expect(screen.getByText('https://fixture.invalid/file')).toBeInTheDocument();
-    expect(apiMock.getJobAttachments).toHaveBeenCalledWith(101, { domain: 'exports' }, expect.any(AbortSignal));
+    expect(apiMock.getJobAttachments).toHaveBeenCalledWith(101, { domain: 'exports', job_uuid: 'job-101' }, expect.any(AbortSignal));
   });
 
   it.each([true, false])('distinguishes unavailable attachments from an empty job (outage=%s)', async outage => {

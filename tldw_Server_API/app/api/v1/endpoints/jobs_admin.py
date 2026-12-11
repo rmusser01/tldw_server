@@ -419,12 +419,22 @@ def _normalize_attachment_item(item: dict[str, Any]) -> AttachmentItem:
     return AttachmentItem(**payload)
 
 
+def _attachment_job_uuid(jm: JobManager, job_id: int, domain: str | None, job_uuid: UUID | None) -> str:
+    job = jm.get_job_or_archived(job_id, domain=domain, job_uuid=str(job_uuid) if job_uuid else None)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if not job.get("uuid"):
+        raise HTTPException(status_code=409, detail="Job attachment identity unavailable")
+    return str(job["uuid"])
+
+
 @router.post("/jobs/{job_id}/attachments", response_model=AttachmentItem)
 async def add_job_attachment_endpoint(
     job_id: int,
     req: AttachmentRequest,
     principal: AuthPrincipal = Depends(get_auth_principal),
     domain: str | None = None,
+    job_uuid: UUID | None = None,
 ) -> AttachmentItem:
     admin_user = _enforce_domain_scope_unified(principal, domain)
     db_url = os.getenv("JOBS_DB_URL")
@@ -432,15 +442,15 @@ async def add_job_attachment_endpoint(
     if backend == "postgres":
         _set_pg_rls_for_user(admin_user, domain)
     jm = JobManager(backend=backend, db_url=db_url)
-    if not jm.get_job_or_archived(job_id, domain=domain):
-        raise HTTPException(status_code=404, detail="Job not found")
+    authorized_uuid = _attachment_job_uuid(jm, job_id, domain, job_uuid)
     try:
-        rid = jm.add_job_attachment(job_id, kind=req.kind, content_text=req.content_text, url=req.url)
-        items = jm.list_job_attachments(job_id, limit=1_000)
-        item = next((i for i in items if int(i.get('id')) == int(rid)), None)
-        if not item:
+        rid = jm.add_job_attachment(job_id, kind=req.kind, content_text=req.content_text, url=req.url, job_uuid=authorized_uuid)
+        if not rid:
+            raise HTTPException(status_code=404, detail="Job not found")
+        items = jm.list_job_attachments(job_id, limit=1, job_uuid=authorized_uuid, attachment_id=rid)
+        if not items:
             raise HTTPException(status_code=500, detail="Failed to read back attachment")
-        return _normalize_attachment_item(item)
+        return _normalize_attachment_item(items[0])
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve)) from ve
 
@@ -450,6 +460,7 @@ async def list_job_attachments_endpoint(
     job_id: int,
     principal: AuthPrincipal = Depends(get_auth_principal),
     domain: str | None = None,
+    job_uuid: UUID | None = None,
 ) -> list[AttachmentItem]:
     admin_user = _enforce_domain_scope_unified(principal, domain)
     db_url = os.getenv("JOBS_DB_URL")
@@ -457,9 +468,8 @@ async def list_job_attachments_endpoint(
     if backend == "postgres":
         _set_pg_rls_for_user(admin_user, domain)
     jm = JobManager(backend=backend, db_url=db_url)
-    if not jm.get_job_or_archived(job_id, domain=domain):
-        raise HTTPException(status_code=404, detail="Job not found")
-    items = jm.list_job_attachments(job_id, limit=500)
+    authorized_uuid = _attachment_job_uuid(jm, job_id, domain, job_uuid)
+    items = jm.list_job_attachments(job_id, limit=500, job_uuid=authorized_uuid)
     return [_normalize_attachment_item(i) for i in items]
 
 
