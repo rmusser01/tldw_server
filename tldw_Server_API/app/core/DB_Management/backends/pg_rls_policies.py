@@ -52,7 +52,9 @@ def build_owned_ephemeral_collections_rls_sql() -> list[str]:
     ]
 
 
-COLLECTIONS_OWNER_TABLES = ("file_artifact_export_cleanup", "reading_import_receipts", "removed_presentation_renders")
+COLLECTIONS_OWNER_TABLES = (
+    "file_artifact_export_cleanup", "reading_import_receipts", "removed_presentation_renders", "watchlist_output_versions",
+)
 
 
 def build_collections_owner_rls_sql() -> list[str]:

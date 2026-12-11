@@ -385,6 +385,35 @@ def test_plan_ledger_isolates_serving_role_reads_and_writes(migrated_collections
         assert conn.execute(select_owners).fetchall() == []
 
 
+def test_watchlist_versions_follow_the_authenticated_serving_owner(migrated_collections_serving):
+    from psycopg import errors
+
+    _, backend, _ = migrated_collections_serving
+    for owner in (1, 2):
+        with scoped_context(user_id=owner):
+            db = CollectionsDatabase.from_backend(owner, backend)
+            assert db.allocate_watchlist_output_version(9) == 1
+            assert backend.execute("SELECT user_id FROM watchlist_output_versions").rows == [{"user_id": str(owner)}]
+    with scoped_context(user_id=1), pytest.raises(errors.InsufficientPrivilege), backend.transaction() as conn:
+        conn.execute("INSERT INTO watchlist_output_versions VALUES ('2', 99, 1)")
+
+
+@pytest.mark.parametrize("drift", ["grant", "trigger", "policy"])
+def test_watchlist_allocator_requires_migrated_serving_catalog(migrated_collections_serving, drift):
+    from psycopg import sql
+
+    owner, serving, _ = migrated_collections_serving
+    with owner.transaction() as conn:
+        if drift == "grant":
+            conn.execute(sql.SQL("REVOKE UPDATE ON public.watchlist_output_versions FROM {}").format(sql.Identifier(serving.config.pg_user)))
+        elif drift == "trigger":
+            conn.execute("ALTER TABLE public.outputs DISABLE TRIGGER record_watchlist_output_version")
+        else:
+            conn.execute("ALTER TABLE public.watchlist_output_versions NO FORCE ROW LEVEL SECURITY")
+    with pytest.raises(DatabaseError, match="owner migration"):
+        CollectionsDatabase.from_backend(1, serving)
+
+
 def test_plan_policy_upgrade_preserves_preexisting_bindings(migrated_collections_serving):
     """Migrate populated ledgers in place and refuse a DML-only startup before that migration."""
     from psycopg import sql
