@@ -30,6 +30,8 @@ Small bug fixes, local implementation details, product copy, temporary experimen
 
 ## Index
 
+[ADR-293](293-ordinary-workspace-soft-deletion.md) records which workspace deletions resume per protected child and which changes commit with the parent.
+
 The proposed persona robustness recipe contract covers admission, trace identity and supervised results. [ADR-134](134-persona-recipe-admission-and-reporting.md)
 
 | ADR | Status | Decision |
