@@ -1085,30 +1085,29 @@ def test_migrated_document_store_supports_cold_dml_only_runtime(migrated_runtime
     with chacha_operation(independent=True):
         a = CharactersRAGDB(":memory:", client_id="101", backend=runtime)
         b = CharactersRAGDB(":memory:", client_id="202", backend=runtime)
-        try:
-            first, other = DocumentGeneratorService(a), DocumentGeneratorService(b)
-            doc_id = first.create_manual_document(title="DML only", content="stored")
-            assert first.get_generated_document_by_id(doc_id)["content"] == "stored"  # nosec B101
-            assert other.get_generated_document_by_id(doc_id) is None  # nosec B101
-            assert other.delete_generated_document(doc_id) is False  # nosec B101
-            # A plain table read exercises the database policy independently of the store's owner predicates.
-            assert b.execute_query("SELECT COUNT(*) AS n FROM generated_documents", read_only=True).fetchone()["n"] == 0  # nosec B101
-            # Empty app.current_user_id must fail closed under NULLIF RLS for both reads and forged empty-owner writes.
-            with runtime.transaction() as conn:
-                runtime.execute("SELECT set_config('app.current_user_id', '', true)", connection=conn)
-                assert runtime.execute("SELECT COUNT(*) AS n FROM generated_documents", connection=conn).first["n"] == 0  # nosec B101
-            with pytest.raises(AuthorizationDeniedError):
-                with runtime.transaction() as conn:
-                    runtime.execute("SELECT set_config('app.current_user_id', '', true)", connection=conn)
-                    runtime.execute(
-                        "INSERT INTO generated_documents(client_id,document_type,title,content,provider,model) "
-                        "VALUES ('','summary','forged','body','ollama','m')",
-                        connection=conn,
-                    )
-            assert first.delete_generated_document(doc_id)  # nosec B101
-        finally:
-            a.close_all_connections()
-            b.close_all_connections()
+        first, other = DocumentGeneratorService(a), DocumentGeneratorService(b)
+        doc_id = first.create_manual_document(title="DML only", content="stored")
+        assert first.get_generated_document_by_id(doc_id)["content"] == "stored"  # nosec B101
+        assert other.get_generated_document_by_id(doc_id) is None  # nosec B101
+        assert other.delete_generated_document(doc_id) is False  # nosec B101
+        # A plain table read exercises the database policy independently of the store's owner predicates.
+        assert b.execute_query("SELECT COUNT(*) AS n FROM generated_documents", read_only=True).fetchone()["n"] == 0  # nosec B101
+
+    # Return both handle-owned checkouts before the independent RLS checks use the two-slot pool.
+    with runtime.transaction() as conn:
+        runtime.execute("SELECT set_config('app.current_user_id', '', true)", connection=conn)
+        assert runtime.execute("SELECT COUNT(*) AS n FROM generated_documents", connection=conn).first["n"] == 0  # nosec B101
+    with pytest.raises(AuthorizationDeniedError):
+        with runtime.transaction() as conn:
+            runtime.execute("SELECT set_config('app.current_user_id', '', true)", connection=conn)
+            runtime.execute(
+                "INSERT INTO generated_documents(client_id,document_type,title,content,provider,model) "
+                "VALUES ('','summary','forged','body','ollama','m')",
+                connection=conn,
+            )
+
+    with chacha_operation(independent=True):
+        assert first.delete_generated_document(doc_id)  # nosec B101
 
 
 @pytest.mark.parametrize(

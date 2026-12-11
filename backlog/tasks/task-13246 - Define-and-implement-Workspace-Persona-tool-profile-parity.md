@@ -187,4 +187,9 @@ Final Stage 11 review: drain admission freezes the outer app classification. The
 - Reproduced post-body receive errors wrapped by request middleware and a queued reader that could start after the watcher observed disconnect. Handle known wrapped transport failures without suppressing unexpected failures or outer cancellation. A stop signal now reaches queued committed revision workers before admission; workers that already entered keep their checkout.
 - Added regressions for the assembled receive layers and a real prepared PostgreSQL pin that must return to its original pool without attaching after disconnect or caller cancellation. The active-reader regression now requires the actual guarded query to succeed and the original reader to return its checkout.
 - See the [Stage 17 follow-up](../../Docs/superpowers/plans/2026-12-02-workspace-tool-discovery-revisions.md#superpowers-review-follow-up) for verification. No new ADR or deployment change. The preview route, binding writes, and live dispatch remain off.
+### Read-only slice merged and PostgreSQL verification (2026-12-10)
+
+[#4042](https://github.com/rmusser01/tldw_server/pull/4042) merged into dev as `5dc32728de` after exact-head Required Checks and the trusted license audit. The preview route stays unmounted; binding writes and live dispatch stay off. No serving deployment was contacted.
+
+The non-owner document-store test timed out on that clean merge before the raw RLS checks. The test-only follow-up returns both ChaCha checkouts before requesting an independent transaction in the same two-slot, non-owner pool. It retains the existing RLS and delete assertions. See the [post-merge verification](../../Docs/superpowers/plans/2026-12-02-workspace-tool-discovery-revisions.md#post-merge-verification-2026-12-10) for test evidence. ADR required: no; checkout ownership under ADR-080 is unchanged, and ADR-121 remains Proposed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
