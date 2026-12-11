@@ -1,0 +1,425 @@
+import React from 'react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import NotesManagerPage from '../NotesManagerPage'
+
+const notesConnectionConfig = {
+  serverUrl: 'https://notes.example.test',
+  authMode: 'multi-user' as const,
+  accessToken: 'test-access-token'
+}
+
+vi.mock('@/hooks/useCanonicalConnectionConfig', () => ({
+  useCanonicalConnectionConfig: () => ({
+    config: notesConnectionConfig,
+    loading: false,
+    authorityLoading: false
+  })
+}))
+
+vi.mock('@/services/tldw/TldwAuth', () => ({
+  tldwAuth: {
+    getCurrentUser: vi.fn(async () => ({ id: 1, is_active: true }))
+  }
+}))
+
+vi.mock('@/components/Notes/hooks/useNotesGraphAuthorityScope', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/components/Notes/hooks/useNotesGraphAuthorityScope')>()
+  return {
+    ...actual,
+    useNotesGraphAuthorityScope: () =>
+      actual.createNotesGraphAuthorityScope(notesConnectionConfig.serverUrl, 1)
+  }
+})
+
+const {
+  mockBgRequest,
+  mockMessageSuccess,
+  mockMessageError,
+  mockMessageWarning,
+  mockMessageInfo,
+  mockNavigate,
+  mockConfirmDanger,
+  mockGetSetting,
+  mockClearSetting
+} = vi.hoisted(() => {
+  return {
+    mockBgRequest: vi.fn(),
+    mockMessageSuccess: vi.fn(),
+    mockMessageError: vi.fn(),
+    mockMessageWarning: vi.fn(),
+    mockMessageInfo: vi.fn(),
+    mockNavigate: vi.fn(),
+    mockConfirmDanger: vi.fn(),
+    mockGetSetting: vi.fn(),
+    mockClearSetting: vi.fn()
+  }
+})
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (
+      key: string,
+      defaultValueOrOptions?:
+        | string
+        | {
+            defaultValue?: string
+            [key: string]: unknown
+          }
+    ) => {
+      if (typeof defaultValueOrOptions === 'string') return defaultValueOrOptions
+      if (defaultValueOrOptions?.defaultValue) return defaultValueOrOptions.defaultValue
+      return key
+    }
+  })
+}))
+
+vi.mock('react-router-dom', () => ({
+  useNavigate: () => mockNavigate
+}))
+
+vi.mock('@/services/background-proxy', () => ({
+  bgRequest: mockBgRequest
+}))
+
+vi.mock('@/hooks/useServerOnline', () => ({
+  useServerOnline: () => true
+}))
+
+vi.mock('@/context/demo-mode', () => ({
+  useDemoMode: () => ({ demoEnabled: false })
+}))
+
+vi.mock('@/hooks/useServerCapabilities', () => ({
+  useServerCapabilities: () => ({
+    capabilities: { hasNotes: true },
+    loading: false
+  })
+}))
+
+vi.mock('@/components/Common/confirm-danger', () => ({
+  useConfirmDanger: () => mockConfirmDanger
+}))
+
+vi.mock('@/hooks/useAntdMessage', () => ({
+  useAntdMessage: () => ({
+    success: mockMessageSuccess,
+    error: mockMessageError,
+    warning: mockMessageWarning,
+    info: mockMessageInfo
+  })
+}))
+
+vi.mock('@/services/note-keywords', () => ({
+  getAllNoteKeywordStats: vi.fn(async () => []),
+  searchNoteKeywords: vi.fn(async () => [])
+}))
+
+vi.mock('@/store/option', () => ({
+  useStoreMessageOption: (selector: (state: Record<string, unknown>) => unknown) =>
+    selector({
+      setHistory: vi.fn(),
+      setMessages: vi.fn(),
+      setHistoryId: vi.fn(),
+      setServerChatId: vi.fn(),
+      setServerChatState: vi.fn(),
+      setServerChatTopic: vi.fn(),
+      setServerChatClusterId: vi.fn(),
+      setServerChatSource: vi.fn(),
+      setServerChatExternalRef: vi.fn()
+    })
+}))
+
+vi.mock('@/store/tutorials', () => ({
+  useTutorialStore: {
+    getState: () => ({
+      startTutorial: vi.fn()
+    })
+  }
+}))
+
+vi.mock('@/services/settings/registry', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/services/settings/registry')>()
+  return {
+    ...actual,
+    getSetting: mockGetSetting,
+    clearSetting: mockClearSetting
+  }
+})
+
+vi.mock('@/services/tldw/TldwApiClient', () => ({
+  tldwClient: {
+    initialize: vi.fn(async () => undefined),
+    getChat: vi.fn(async () => null),
+    listChatMessages: vi.fn(async () => []),
+    getCharacter: vi.fn(async () => null)
+  }
+}))
+
+vi.mock('@/components/Common/MarkdownPreview', () => ({
+  MarkdownPreview: ({ content }: { content: string }) => (
+    <div data-testid='markdown-preview-content'>{content}</div>
+  )
+}))
+
+vi.mock('@/components/Notes/NotesListPanel', () => ({
+  default: () => <div data-testid='notes-list-panel' />
+}))
+
+const renderPage = () => {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retry: false }
+    }
+  })
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <NotesManagerPage />
+    </QueryClientProvider>
+  )
+}
+
+const EDITOR_PLACEHOLDER = 'Write your note here... (Markdown supported)'
+const UPLOAD_MARKDOWN = '![diagram.png](/api/v1/notes/22/attachments/diagram.png)'
+const PLACEHOLDER_PATTERN = /\[Uploading image… #[a-z0-9]{6}\]/
+
+const uploadResult = {
+  file_name: 'diagram.png',
+  original_file_name: 'diagram.png',
+  content_type: 'image/png',
+  size_bytes: 11,
+  uploaded_at: '2026-02-18T10:06:00.000Z',
+  url: '/api/v1/notes/22/attachments/diagram.png'
+}
+
+let uploadImpl: () => Promise<unknown>
+// GET returns what was last saved, like the real server.
+let savedContent = 'Body'
+let savedTitle = 'Paste note'
+let createImpl: () => Promise<unknown>
+
+const png = () => new File(['image-bytes'], 'image.png', { type: 'image/png' })
+
+const pasteFiles = (el: Element, files: File[], text = '') =>
+  fireEvent.paste(el, {
+    clipboardData: {
+      files,
+      getData: (type: string) => (type === 'text/plain' ? text : ''),
+      types: text ? ['text/plain', 'Files'] : ['Files']
+    }
+  })
+
+const uploadCalls = () =>
+  mockBgRequest.mock.calls.filter(([request]) => {
+    const path = String(request?.path || '')
+    const method = String(request?.method || 'GET').toUpperCase()
+    return path === '/api/v1/notes/22/attachments' && method === 'POST'
+  })
+
+const deferred = () => {
+  let resolve!: (value: unknown) => void
+  const promise = new Promise((done) => { resolve = done })
+  return { promise, resolve }
+}
+
+const getTextarea = () => screen.getByPlaceholderText(EDITOR_PLACEHOLDER) as HTMLTextAreaElement
+
+const typeNewNote = () => {
+  fireEvent.change(screen.getByPlaceholderText('Title'), { target: { value: 'Paste note' } })
+  fireEvent.change(getTextarea(), { target: { value: 'Body' } })
+}
+
+const createSavedNote = async () => {
+  typeNewNote()
+  fireEvent.click(screen.getByTestId('notes-save-button'))
+  await waitFor(() => {
+    expect(screen.getByTestId('notes-editor-revision-meta')).toHaveTextContent('Version 1')
+  })
+  const textarea = getTextarea()
+  textarea.setSelectionRange(textarea.value.length, textarea.value.length)
+  return textarea
+}
+
+describe('NotesManagerPage pasting images', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.restoreAllMocks()
+    mockConfirmDanger.mockResolvedValue(true)
+    mockGetSetting.mockResolvedValue(null)
+    mockClearSetting.mockResolvedValue(undefined)
+    uploadImpl = async () => uploadResult
+    createImpl = async () => ({ id: 22, version: 1, last_modified: '2026-02-18T10:00:00.000Z' })
+
+    savedContent = 'Body'
+    savedTitle = 'Paste note'
+
+    mockBgRequest.mockImplementation(async (request: { path?: string; method?: string; body?: any }) => {
+      const path = String(request.path || '')
+      const method = String(request.method || 'GET').toUpperCase()
+      if (path.startsWith('/api/v1/notes/?')) {
+        return { items: [], pagination: { total_items: 0, total_pages: 1 } }
+      }
+      if (path === '/api/v1/notes/' && method === 'POST') {
+        const created = await createImpl()
+        savedContent = String(request.body?.content ?? savedContent)
+        savedTitle = String(request.body?.title ?? savedTitle)
+        return created
+      }
+      if (path === '/api/v1/notes/22' && method === 'GET') {
+        return {
+          id: 22,
+          title: savedTitle,
+          content: savedContent,
+          metadata: { keywords: [] },
+          version: 1,
+          last_modified: '2026-02-18T10:00:00.000Z'
+        }
+      }
+      if (path === '/api/v1/notes/22' && method === 'PUT') {
+        savedContent = String(request.body?.content ?? savedContent)
+        return { id: 22, version: 2, last_modified: '2026-02-18T10:05:00.000Z' }
+      }
+      if (path === '/api/v1/notes/22/attachments' && method === 'POST') return uploadImpl()
+      return {}
+    })
+  })
+
+  it('pasting a screenshot into a saved note uploads it and inserts it at the cursor', async () => {
+    renderPage()
+    const textarea = await createSavedNote()
+
+    pasteFiles(textarea, [png()])
+
+    await waitFor(() => expect(getTextarea().value).toContain(UPLOAD_MARKDOWN))
+    expect(getTextarea().value).toMatch(/^Body/)
+    expect(getTextarea().value).not.toMatch(PLACEHOLDER_PATTERN)
+    const form = uploadCalls()[0][0].body as FormData
+    expect((form.get('file') as File).name).toMatch(/^screenshot-\d{8}-\d{6}\.png$/)
+  })
+
+  it('pastes text when clipboard has image and text', async () => {
+    renderPage()
+    const textarea = await createSavedNote()
+
+    const notPrevented = pasteFiles(textarea, [png()], 'A1\tB1')
+
+    expect(notPrevented).toBe(true)
+    expect(uploadCalls()).toHaveLength(0)
+    expect(getTextarea().value).not.toMatch(PLACEHOLDER_PATTERN)
+  })
+
+  it('keeps text typed while the upload is in flight', async () => {
+    const upload = deferred()
+    uploadImpl = () => upload.promise
+    renderPage()
+    const textarea = await createSavedNote()
+
+    pasteFiles(textarea, [png()])
+    await waitFor(() => expect(getTextarea().value).toMatch(PLACEHOLDER_PATTERN))
+    fireEvent.change(getTextarea(), { target: { value: `${getTextarea().value} typed later` } })
+    upload.resolve(uploadResult)
+
+    await waitFor(() => expect(getTextarea().value).toContain(UPLOAD_MARKDOWN))
+    expect(getTextarea().value).toContain('typed later')
+    expect(getTextarea().value).not.toMatch(PLACEHOLDER_PATTERN)
+  })
+
+  it('removes the placeholder and shows the server detail on failure', async () => {
+    uploadImpl = async () => {
+      throw Object.assign(new Error('Request failed (POST /api/v1/notes/22/attachments)'), {
+        status: 413,
+        details: { detail: 'Attachment exceeds maximum size' }
+      })
+    }
+    renderPage()
+    const textarea = await createSavedNote()
+
+    pasteFiles(textarea, [png()])
+
+    await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith('Attachment exceeds maximum size'))
+    expect(getTextarea().value).not.toMatch(PLACEHOLDER_PATTERN)
+    expect(getTextarea().value).toBe('Body')
+  })
+
+  it('does not insert when the placeholder was deleted mid-upload', async () => {
+    const upload = deferred()
+    uploadImpl = () => upload.promise
+    renderPage()
+    const textarea = await createSavedNote()
+
+    pasteFiles(textarea, [png()])
+    await waitFor(() => expect(getTextarea().value).toMatch(PLACEHOLDER_PATTERN))
+    fireEvent.change(getTextarea(), { target: { value: 'Body' } })
+    upload.resolve(uploadResult)
+
+    await waitFor(() => expect(mockMessageInfo).toHaveBeenCalledWith(expect.stringContaining('Attachments')))
+    expect(getTextarea().value).toBe('Body')
+  })
+
+  it('auto-saves a new note before uploading a pasted screenshot', async () => {
+    renderPage()
+    typeNewNote()
+
+    pasteFiles(getTextarea(), [png()])
+
+    await waitFor(() => expect(getTextarea().value).toContain(UPLOAD_MARKDOWN))
+    const order = mockBgRequest.mock.calls.map(
+      ([request]) => `${String(request?.method || 'GET').toUpperCase()} ${request?.path}`
+    )
+    expect(order.indexOf('POST /api/v1/notes/')).toBeGreaterThanOrEqual(0)
+    expect(order.indexOf('POST /api/v1/notes/')).toBeLessThan(order.indexOf('POST /api/v1/notes/22/attachments'))
+  })
+
+  it('titles an empty new note after the screenshot, not the placeholder', async () => {
+    renderPage()
+
+    pasteFiles(getTextarea(), [png()])
+
+    await waitFor(() => expect(getTextarea().value).toContain(UPLOAD_MARKDOWN))
+    const createCall = mockBgRequest.mock.calls.find(
+      ([request]) => request?.path === '/api/v1/notes/' && String(request?.method).toUpperCase() === 'POST'
+    )
+    expect(createCall?.[0]?.body?.title).toMatch(/^screenshot-\d{8}-\d{6}$/)
+    expect(createCall?.[0]?.body?.auto_title).toBeUndefined()
+  })
+
+  it('removes the placeholder and warns when the auto-save fails', async () => {
+    createImpl = async () => {
+      throw Object.assign(new Error('Request failed (POST /api/v1/notes/)'), { status: 500 })
+    }
+    renderPage()
+    typeNewNote()
+
+    pasteFiles(getTextarea(), [png()])
+
+    await waitFor(() => expect(mockMessageWarning).toHaveBeenCalledWith(expect.stringContaining('Save this note')))
+    expect(getTextarea().value).not.toMatch(PLACEHOLDER_PATTERN)
+    expect(uploadCalls()).toHaveLength(0)
+  })
+
+  it('uses execCommand insertText for the placeholder when available', async () => {
+    renderPage()
+    const textarea = await createSavedNote()
+    const exec = vi.fn(() => false)
+    Object.defineProperty(document, 'execCommand', { value: exec, configurable: true, writable: true })
+
+    pasteFiles(textarea, [png()])
+
+    expect(exec).toHaveBeenCalledWith('insertText', false, expect.stringMatching(/^\[Uploading image… #/))
+    await waitFor(() => expect(getTextarea().value).toContain(UPLOAD_MARKDOWN))
+  })
+
+  it('WYSIWYG: pasting a screenshot uploads instead of letting the browser insert an <img>', async () => {
+    renderPage()
+    await createSavedNote()
+    fireEvent.click(screen.getByTestId('notes-input-mode-wysiwyg'))
+    const richEditor = await screen.findByTestId('notes-wysiwyg-editor')
+
+    const notPrevented = pasteFiles(richEditor, [png()])
+
+    expect(notPrevented).toBe(false)
+    await waitFor(() => expect(uploadCalls()).toHaveLength(1))
+  })
+})

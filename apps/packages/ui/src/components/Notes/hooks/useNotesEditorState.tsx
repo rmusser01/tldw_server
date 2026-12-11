@@ -3441,6 +3441,8 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     attachmentInputRef,
     markdownBeforeWysiwygRef,
     saveNoteRef,
+    contentRef,
+    selectedIdRef,
     // callbacks
     clearAutosaveTimeout,
     markManualEdit,
