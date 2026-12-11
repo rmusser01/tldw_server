@@ -1034,18 +1034,23 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
               name: afterState.identity.name
             }
           : null
-      const behavior = afterState.behavior
-        ? {
-            source: afterState.behavior.source,
-            templateId: afterState.behavior.templateId ?? null,
-            templateTitle: afterState.behavior.title ?? null,
-            templateCategory: stagedBehaviorTemplate?.category ?? null,
-            systemPrompt:
-              stagedBehaviorTemplate?.content ??
-              String(currentSystemPrompt || "").trim(),
-            modified: afterState.behavior.modified
-          }
-        : null
+      const behaviorPrompt =
+        stagedBehaviorTemplate?.content ??
+        String(currentSystemPrompt || "").trim()
+      // A library prompt alone has no text here to save; saving its name
+      // would label a setup that restores nothing.
+      const behavior =
+        afterState.behavior &&
+        !(afterState.behavior.source === "custom" && !behaviorPrompt)
+          ? {
+              source: afterState.behavior.source,
+              templateId: afterState.behavior.templateId ?? null,
+              templateTitle: afterState.behavior.title ?? null,
+              templateCategory: stagedBehaviorTemplate?.category ?? null,
+              systemPrompt: behaviorPrompt,
+              modified: afterState.behavior.modified
+            }
+          : null
       const generationKey = isPresetKey(afterState.generationStyle?.key)
         ? afterState.generationStyle.key
         : null
