@@ -98,3 +98,32 @@ jobs:
             --cap-drop ALL --security-opt no-new-privileges \
             --entrypoint python "$image_id" -I -c \
             "import mcp_unified; import tldw_profile_core"
+
+      - name: Smoke embedding worker commands
+        if: matrix.name == 'worker'
+        timeout-minutes: 5
+        env:
+          IMAGE_REF: tldw-container-check:${{ matrix.name }}
+        run: bash Helper_Scripts/ci/smoke_embedding_worker_image.sh "$IMAGE_REF"
+
+      - name: Smoke audio worker command
+        if: matrix.name == 'audio-worker'
+        timeout-minutes: 3
+        env:
+          IMAGE_REF: tldw-container-check:${{ matrix.name }}
+        run: |
+          export SINGLE_USER_API_KEY
+          SINGLE_USER_API_KEY=$(openssl rand -hex 32)
+          container=$(docker run -d --pull=never --network none --cap-drop ALL --security-opt no-new-privileges \
+            -e SINGLE_USER_API_KEY -e AUTO_DOWNLOAD_MODELS=false "$IMAGE_REF")
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          for _ in {1..90}; do
+            [[ "$(docker inspect --format '{{.State.Running}}' "$container")" == true ]] || break
+            docker logs "$container" >"$RUNNER_TEMP/audio-worker.log" 2>&1
+            if grep -Fq 'Starting Audio GPU worker' "$RUNNER_TEMP/audio-worker.log"; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs "$container"
+          exit 1
