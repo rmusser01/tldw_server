@@ -54,7 +54,8 @@ it.each([
 })
 
 it.each(["local", "sync", "session"] as const)("rejects a failed %s read even when getConfig returns null", async area => {
-  const internal = client as unknown as { storage: Storage; sessionStorage: Storage }
+  // The config cache and its storage handles live on the client's config service (ADR-152).
+  const internal = client.configService as unknown as { storage: Storage; sessionStorage: Storage }
   const store = area === "sync" ? null : internal[area === "local" ? "storage" : "sessionStorage"]
   const get = Storage.prototype.get
   vi.spyOn(Storage.prototype, "get").mockImplementation(async function<T>(this: Storage, key: string) {
@@ -74,7 +75,7 @@ it("rejects runtime override and cached configuration", async () => {
   setRuntimeSingleUserApiKeyOverride("runtime-key")
   expect(await client.hasNoWebUiConnectionConfiguration()).toBe(false)
   clearRuntimeAuthOverride()
-  ;(client as unknown as { config: unknown }).config = { serverUrl: "https://old.example.test", authMode: "single-user" }
+  ;(client.configService as unknown as { config: unknown }).config = { serverUrl: "https://old.example.test", authMode: "single-user" }
   expect(await client.hasNoWebUiConnectionConfiguration()).toBe(false)
 })
 
@@ -84,7 +85,7 @@ it("rejects same-origin quickstart where cookie authority is not observable", as
 })
 
 it("rechecks raw authority after an awaited read", async () => {
-  const storage = (client as unknown as { storage: Storage }).storage
+  const storage = (client.configService as unknown as { storage: Storage }).storage
   const original = storage.get.bind(storage)
   let release!: () => void
   let entered!: () => void
