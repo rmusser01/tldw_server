@@ -10,8 +10,6 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
-from .native_ownership_types import NativeAdmission
-
 from tldw_Server_API.app.core.Chat.native_fork_schemas import (
     NativeAssetRetentionCommittedV1,
     NativeAssetRetentionRequestV1,
@@ -19,6 +17,8 @@ from tldw_Server_API.app.core.Chat.native_fork_schemas import (
     NativeForkRequestV1,
 )
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+
+from .native_ownership_types import NativeAdmission
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
