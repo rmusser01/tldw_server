@@ -151,7 +151,7 @@ async def test_retry_and_delayed_poll_keep_current_run_and_output(stores, monkey
     assert json.loads(current.stats_json)["audio_request_id"] == "B"
 
     # The next GET can repair both mirrors even before B creates a Workflow run.
-    wf_db = SimpleNamespace(list_runs=lambda **kwargs: [])
+    wf_db = SimpleNamespace(get_watchlist_audio_run=lambda **kwargs: None)
     _patch_workflows_db(monkeypatch, lambda: wf_db)
 
     async def poll():
@@ -239,7 +239,7 @@ async def test_poll_returns_superseding_request_after_workflow_lookup(stores, mo
         ),
     )
     wf_db = SimpleNamespace(
-        list_runs=lambda **kwargs: [wf],
+        get_watchlist_audio_run=lambda **kwargs: wf,
         list_artifacts=lambda run_id=None: artifacts(run_id),
     )
     _patch_workflows_db(monkeypatch, lambda: wf_db)
@@ -364,7 +364,7 @@ async def test_get_run_audio_returns_projection_when_mirror_and_refresh_fail(
             metadata_json=json.dumps({"watchlist_run_id": run.id, "audio_request_id": "A", "final_artifact": True}),
         )
         wf_db = SimpleNamespace(
-            list_runs=lambda **kwargs: [wf],
+            get_watchlist_audio_run=lambda **kwargs: wf,
             list_artifacts=lambda run_id=None: [final_artifact],
         )
         _patch_workflows_db(monkeypatch, lambda: wf_db)

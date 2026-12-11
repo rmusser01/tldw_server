@@ -574,46 +574,45 @@ def find_matching_workflow_run(
         run_id=run_id,
         audio_request_id=audio_request_id,
     )
+
+    def matches(run: Any, *, keyed: bool = False) -> bool:
+        """Never let a key override contradictory request or owner metadata."""
+        if run is None:
+            return False
+        if (
+            str(_get_value(run, "tenant_id", tenant_id)) != tenant_id
+            or str(_get_value(run, "user_id", user_id)) != user_id
+        ):
+            return False
+        metadata = extract_workflow_run_metadata(run)
+        if metadata.get("source", "watchlist_audio_briefing") != "watchlist_audio_briefing":
+            return False
+        if job_id is not None and str(metadata.get("watchlist_job_id", job_id)) != str(job_id):
+            return False
+        linked_run = metadata.get("watchlist_run_id")
+        request = _first_non_empty_string(metadata.get("audio_request_id"))
+        exact = keyed and _get_value(run, "idempotency_key") == idempotency_key
+        if str(linked_run) != str(run_id) and not (exact and linked_run is None):
+            return False
+        return not audio_request_id or request == audio_request_id or (exact and request is None)
+
     if idempotency_key:
         try:
             lookup = getattr(workflow_db, "get_run_by_idempotency", None)
             lookup_run = lookup(tenant_id, user_id, idempotency_key) if callable(lookup) else None
         except _PROJECTION_NONCRITICAL_EXCEPTIONS:
             lookup_run = None
-        if lookup_run is not None:
-            metadata = extract_workflow_run_metadata(lookup_run)
-            stored_key = _first_non_empty_string(_get_value(lookup_run, "idempotency_key"))
-            candidate_request_id = _first_non_empty_string(metadata.get("audio_request_id"))
-            if stored_key == idempotency_key:
-                return lookup_run
-            if str(metadata.get("watchlist_run_id")) == str(run_id) and candidate_request_id == audio_request_id:
-                return lookup_run
+        if matches(lookup_run, keyed=True):
+            return lookup_run
 
-    fallback_run = None
-    page_size = 50
-    offset = 0
-    while True:
-        try:
-            runs = workflow_db.list_runs(tenant_id=tenant_id, user_id=user_id, limit=page_size, offset=offset)
-        except TypeError:
-            runs = workflow_db.list_runs(limit=page_size, offset=offset)
-        if not runs:
-            break
-        for workflow_run in runs:
-            metadata = extract_workflow_run_metadata(workflow_run)
-            if str(metadata.get("watchlist_run_id")) != str(run_id):
-                continue
-            candidate_request_id = _first_non_empty_string(metadata.get("audio_request_id"))
-            if audio_request_id and candidate_request_id == audio_request_id:
-                return workflow_run
-            if audio_request_id:
-                continue
-            if fallback_run is None:
-                fallback_run = workflow_run
-        if len(runs) < page_size:
-            break
-        offset += page_size
-    return fallback_run
+    candidate = workflow_db.get_watchlist_audio_run(
+        tenant_id=tenant_id,
+        user_id=user_id,
+        job_id=job_id,
+        run_id=run_id,
+        audio_request_id=audio_request_id,
+    )
+    return candidate if matches(candidate) else None
 
 
 def _watchlist_audio_idempotency_key(
