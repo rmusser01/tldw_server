@@ -631,7 +631,7 @@ async def test_journal_or_parse_failure_in_error_projection_still_dlqs_and_prese
             "embedding_provider": "openai",
         },
     )
-    dlq_entries = await redis.xrange(f"{redis_worker.redis_pipeline.dlq_prefix()}:storage")
+    dlq_entries = await redis.xrange(queues.dlq_stream("storage"))
     assert len(dlq_entries) == 1  # nosec B101
     assert "artifacts missing" in dlq_entries[0][1]["error"]  # nosec B101
     assert roots.call_args.kwargs["status"] == "failed"  # nosec B101

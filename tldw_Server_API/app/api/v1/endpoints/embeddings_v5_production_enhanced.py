@@ -106,13 +106,17 @@ def _dlq_stream_name(stage: str) -> str:
     stage = stage.strip().lower()
     if stage not in {"chunking", "embedding", "storage", "content"}:
         raise HTTPException(status_code=400, detail="Invalid stage; must be one of chunking|embedding|storage|content")
-    return f"embeddings:{stage}:dlq"
+    from tldw_Server_API.app.core.Embeddings.redis_pipeline import load_queues
+
+    return load_queues().dlq_stream(stage)
 
 def _live_stream_name(stage: str) -> str:
     stage = stage.strip().lower()
     if stage not in {"chunking", "embedding", "storage", "content"}:
         raise HTTPException(status_code=400, detail="Invalid stage; must be one of chunking|embedding|storage|content")
-    return f"embeddings:{stage}"
+    from tldw_Server_API.app.core.Embeddings.redis_pipeline import stream_name
+
+    return stream_name(stage)
 
 
 # Provider models configuration
@@ -1151,18 +1155,22 @@ async def requeue_dlq_item(
         except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
             pass
         # Remove DLQ-specific fields
-        for k in ["consumer_group", "worker_id", "failed_at", "error", "payload"]:
+        for k in ["consumer_group", "worker_id", "failed_at", "failed_stage", "error", "payload"]:
             requeue_fields.pop(k, None)
         if req.override_fields:
             requeue_fields.update(req.override_fields)
         # Requeue to live stream
-        await client.xadd(live_stream, requeue_fields)
+        from tldw_Server_API.app.core.Embeddings.redis_pipeline import admin_requeue
+        live_id = await admin_requeue(client, live_stream, dlq_stream, entry_id, fields, requeue_fields)
         # Optionally delete from DLQ
         if req.delete_from_dlq:
             with suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
                 await client.xdel(dlq_stream, entry_id)
         dlq_requeued_total.labels(queue_name=dlq_stream, status="success").inc()
         out = {"message": "requeued", "from": dlq_stream, "to": live_stream, "entry_id": entry_id}
+        out["live_entry_id"] = live_id
+        if fields.get("root_job_uuid"):
+            out["root_job_uuid"] = fields["root_job_uuid"]
         if warning:
             out["warning"] = warning
         # Audit: DLQ requeue single
@@ -1256,12 +1264,13 @@ async def requeue_dlq_bulk(
                                     warning = "Payload schema validation failed"
                     except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
                         pass
-                    for k in ["consumer_group", "worker_id", "failed_at", "error"]:
+                    for k in ["consumer_group", "worker_id", "failed_at", "failed_stage", "error"]:
                         requeue_fields.pop(k, None)
                     requeue_fields.pop("payload", None)
                     if req.override_fields:
                         requeue_fields.update(req.override_fields)
-                    await client.xadd(live_stream, requeue_fields)
+                    from tldw_Server_API.app.core.Embeddings.redis_pipeline import admin_requeue
+                    live_id = await admin_requeue(client, live_stream, dlq_stream, eid, fields, requeue_fields)
                     if req.delete_from_dlq:
                         with suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
                             await client.xdel(dlq_stream, eid)
@@ -1271,6 +1280,10 @@ async def requeue_dlq_bulk(
             else:
                 dlq_requeued_total.labels(queue_name=dlq_stream, status=status).inc()
             res = {"entry_id": eid, "status": status}
+            if status == "success":
+                res["live_entry_id"] = live_id
+                if fields.get("root_job_uuid"):
+                    res["root_job_uuid"] = fields["root_job_uuid"]
             if warning:
                 res["warning"] = warning
             results.append(res)
@@ -1736,6 +1749,7 @@ async def schedule_reembed(
         )
         from tldw_Server_API.app.core.Embeddings import redis_pipeline
 
+        root_row = redis_pipeline.recover_dispatch_root(jm, root_row)
         stage_payload = admitted_media_payload(root_row, payload)
         stage_payload["root_job_uuid"] = root_row.get("uuid")
         stage_payload["parent_job_uuid"] = root_row.get("uuid")
@@ -1747,20 +1761,16 @@ async def schedule_reembed(
         if idempotency_key:
             stage_payload["idempotency_key"] = f"{idempotency_key}:chunking"
         try:
-            stream_id = redis_pipeline.enqueue_chunking_job(
-                payload=stage_payload,
-                root_job_uuid=str(root_row.get("uuid") or ""),
-                force_regenerate=False,
-                require_redis=not redis_pipeline.allow_stub(),
-            )
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            with suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
-                jm.fail_job(
-                    int(root_row["id"]),
-                    error="Failed to enqueue re-embed job to Redis",
-                    retryable=False,
-                    enforce=False,
+            stream_id = None
+            if root_row.get("status") not in {"completed", "cancelled", "failed", "quarantined"}:
+                stream_id = redis_pipeline.enqueue_chunking_job(
+                    payload=stage_payload,
+                    root_job_uuid=str(root_row.get("uuid") or ""),
+                    force_regenerate=False,
+                    require_redis=not redis_pipeline.allow_stub(),
                 )
+        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
+            redis_pipeline.fail_dispatch_root(jm, root_row, "Failed to enqueue re-embed job to Redis")
             raise
         get_ps_logger(request_id=rid, ps_component="endpoint", ps_job_kind="reembed", traceparent=tp).info(
             "Scheduled re-embed job: root_id=%s stream_id=%s media_id=%s",

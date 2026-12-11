@@ -19,6 +19,9 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.jobs_failed_requeue import (
+    EmbeddingsDLQRecovery,
+)
+from tldw_Server_API.app.core.DB_Management.jobs_failed_requeue import (
     retry_failed_job_admission as _retry_failed_job_admission,
 )
 from tldw_Server_API.app.core.DB_Management.jobs_lifecycle_persistence import (
@@ -4434,14 +4437,17 @@ class JobManager:
         queue: str,
         job_type: str,
         expected_payload: dict[str, Any],
-        idempotency_key: str,
+        idempotency_key: str | None,
+        embeddings_dlq_failure: EmbeddingsDLQRecovery | None = None,
     ) -> dict[str, Any]:
         """Admit an explicit retry of an exactly matched failed Job, even exhausted.
 
-        Call only from unfinished VN receipt recovery, not worker redelivery
-        or an admin retry override. Preserve identity and immutable controls;
-        renew only the bounded attempt budget. Queued/processing concurrent
-        calls replay without consuming quota or emitting another event.
+        Call from an unfinished VN receipt, an exact failed producer dispatch or
+        an Embeddings worker redeeming a verified admin DLQ receipt. Ordinary
+        worker redelivery has no authority to reopen terminal stage failures.
+        Readmission preserves identity and immutable controls and renews the
+        bounded attempt budget. Concurrent queued/processing calls replay
+        without consuming quota or emitting another event.
         Rejections, cancellations and bookkeeping errors make no transition.
 
         Raises:
@@ -4450,14 +4456,20 @@ class JobManager:
         """
         if isinstance(job_id, bool) or not isinstance(job_id, int) or job_id <= 0:
             raise BadRequestError("Jobs retry requires a positive job ID")
-        for value in (owner_user_id, expected_uuid, domain, queue, job_type, idempotency_key):
+        if embeddings_dlq_failure is not None:
+            if ((domain, job_type) != ("embeddings", "embeddings_pipeline")
+                or not embeddings_dlq_failure.error or not embeddings_dlq_failure.next_token):
+                raise BadRequestError("Invalid embeddings DLQ admission")
+        elif not isinstance(idempotency_key, str) or not idempotency_key.strip():
+            raise BadRequestError("Jobs retry identity must be nonempty")
+        for value in (owner_user_id, expected_uuid, domain, queue, job_type):
             if not isinstance(value, str) or not value.strip():
                 raise BadRequestError("Jobs retry identity must be nonempty")
         if not isinstance(expected_payload, dict):
             raise BadRequestError("Jobs retry payload must be an object")
-        if domain != "vn_assets" or job_type != "vn_asset_enqueue_batch":
-            raise BadRequestError("Jobs explicit retry requires a VN receipt parent")
-        if (
+        if (domain, job_type) not in {("vn_assets", "vn_asset_enqueue_batch"), ("embeddings", "embeddings_pipeline")}:
+            raise BadRequestError("Jobs explicit retry requires a VN receipt parent or embeddings pipeline root")
+        if domain == "vn_assets" and (
             set(expected_payload) != {"pack_id", "batch_id", "user_id"}
             or any(type(value) is not int or value <= 0 for value in expected_payload.values())
             or str(expected_payload["user_id"]) != owner_user_id
@@ -4491,6 +4503,7 @@ class JobManager:
                 submits_per_minute_quota=self._quota_get("JOBS_QUOTA_SUBMITS_PER_MIN", domain, owner_user_id),
                 counters_enabled=JobManager._is_truthy(os.getenv("JOBS_COUNTERS_ENABLED", "")),
                 decode_payload=self._maybe_decrypt_json, check_policy=check_policy,
+                embeddings_dlq_failure=embeddings_dlq_failure,
             )
             return self._map_admission_result(result)
         finally:
@@ -7415,6 +7428,8 @@ class JobManager:
         progress_message: str | None = None,
         lease_id: str | None = None,
         preserve_progress_at: float | None = None,
+        active_only: bool = False,
+        delivery_token: str | None = None,
     ) -> bool:
         """Update progress without renewing the lease or rolling back an admitted phase."""
         if lease_id == "" or (progress_percent is None and progress_message is None):
@@ -7449,6 +7464,13 @@ class JobManager:
         if lease_id is not None:
             where += f" AND {self._live_lease_condition(placeholder)}"
             params.append(lease_id)
+        if active_only:
+            where += " AND status IN ('queued', 'processing')"
+            where += f" AND (completion_token IS NULL OR completion_token = {placeholder})"
+            params.append(delivery_token)
+            if progress_percent is not None:
+                where += f" AND (progress_percent IS NULL OR progress_percent <= {placeholder})"
+                params.append(progress_percent)
         statement = f"UPDATE jobs SET {', '.join(sets)}, updated_at = {updated_at} WHERE {where}"  # nosec B608
 
         conn = self._connect()
@@ -7473,6 +7495,8 @@ class JobManager:
         *,
         result: dict[str, Any],
         merge: bool = True,
+        active_only: bool = False,
+        delivery_token: str | None = None,
     ) -> bool:
         """Update the result payload on a job without changing status."""
         if result is None:
@@ -7508,15 +7532,17 @@ class JobManager:
             if self.backend == "postgres":
                 with conn, self._pg_cursor(conn) as cur:
                     cur.execute(
-                        "UPDATE jobs SET result = %s::jsonb, updated_at = NOW() WHERE id = %s",
-                        (json.dumps(res_obj) if res_obj is not None else None, int(job_id)),
+                        "UPDATE jobs SET result = %s::jsonb, updated_at = NOW() WHERE id = %s "
+                        "AND (NOT %s OR (status IN ('queued', 'processing') AND (completion_token IS NULL OR completion_token = %s)))",
+                        (json.dumps(res_obj) if res_obj is not None else None, int(job_id), active_only, delivery_token),
                     )
                     return cur.rowcount > 0
             else:
                 with conn:
                     cur = conn.execute(
-                        "UPDATE jobs SET result = ?, updated_at = DATETIME('now') WHERE id = ?",
-                        (json.dumps(res_obj) if res_obj is not None else None, int(job_id)),
+                        "UPDATE jobs SET result = ?, updated_at = DATETIME('now') WHERE id = ? "
+                        "AND (NOT ? OR (status IN ('queued', 'processing') AND (completion_token IS NULL OR completion_token = ?)))",
+                        (json.dumps(res_obj) if res_obj is not None else None, int(job_id), active_only, delivery_token),
                     )
                     return (cur.rowcount or 0) > 0
         finally:
