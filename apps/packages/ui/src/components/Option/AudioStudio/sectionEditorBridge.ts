@@ -26,7 +26,7 @@ export type SectionEditorCommand =
   | { type: 'readArrangement' }
   | { type: 'readDerivedSource'; sourceId: string }
   | { type: 'setEditLocked'; locked: boolean }
-  | { type: 'reserveWorkingBytes'; bytes: number }
+  | { type: 'reserveRecording'; workingOverheadBytes: number }
   | { type: 'mixdown' }
   | { type: 'stop' };
 
@@ -43,7 +43,7 @@ type SectionEditorResults = {
   readArrangement: ArrangementSnapshot;
   readDerivedSource: { frames: number; channels: Float32Array[] };
   setEditLocked: null;
-  reserveWorkingBytes: null;
+  reserveRecording: { frames: number };
   mixdown: SectionMix;
   stop: null;
 };
@@ -51,6 +51,7 @@ type SectionEditorResults = {
 export type SectionEditorPort = {
   request<C extends SectionEditorCommand>(command: C): Promise<SectionEditorResults[C['type']]>;
   onDirty(listener: (dirty: boolean) => void): () => void;
+  onEffectPending(listener: (pending: boolean) => void): () => void;
   close(): void;
 };
 
@@ -98,10 +99,11 @@ function isArrangementSnapshot(value: Record<string, unknown>) {
 
 function matchesResult(command: SectionEditorCommand['type'], value: unknown): boolean {
   if (command === 'restore' || command === 'stop' || command === 'setEditLocked' ||
-    command === 'addSource' || command === 'discardSource' || command === 'reserveWorkingBytes')
+    command === 'addSource' || command === 'discardSource')
     return value === null;
   if (!isRecord(value)) return false;
   if (command === 'readArrangement') return isArrangementSnapshot(value);
+  if (command === 'reserveRecording') return isFrameCount(value.frames) && value.frames >= sectionSampleRate / 1_000;
   if (!isFrameCount(value.frames, command === 'mixdown' ? maxSectionFrames : maxSourceFrames) || value.frames === 0)
     return false;
   if (command === 'loadSource') return true;
@@ -140,6 +142,7 @@ export function connectSectionEditor(
       finish: (value?: unknown, error?: Error) => void;
     } | undefined;
     const dirtyListeners = new Set<(dirty: boolean) => void>();
+    const effectListeners = new Set<(pending: boolean) => void>();
     const connectTimeout = window.setTimeout(
       () => close(new Error('AudioMass editor did not initialize.')),
       timeoutMs,
@@ -159,6 +162,7 @@ export function connectSectionEditor(
       frame.src = 'about:blank';
       pending?.finish(undefined, reason);
       dirtyListeners.clear();
+      effectListeners.clear();
       if (loaded && !signal.aborted) onDisconnect?.(reason);
       reject(reason);
     }
@@ -192,6 +196,11 @@ export function connectSectionEditor(
         if (data.type === 'dirty' && typeof data.dirty === 'boolean') {
           const dirty = data.dirty;
           dirtyListeners.forEach((listener) => listener(dirty));
+          return;
+        }
+        if (data.type === 'effectPending' && typeof data.pending === 'boolean') {
+          const pendingEffect = data.pending;
+          effectListeners.forEach((listener) => listener(pendingEffect));
           return;
         }
         if (data.type !== 'result' || !pending || data.requestId !== pending.requestId) return;
@@ -241,6 +250,10 @@ export function connectSectionEditor(
         onDirty(listener) {
           if (!closed) dirtyListeners.add(listener);
           return () => { dirtyListeners.delete(listener); };
+        },
+        onEffectPending(listener) {
+          if (!closed) effectListeners.add(listener);
+          return () => { effectListeners.delete(listener); };
         },
         close,
       });

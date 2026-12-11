@@ -167,10 +167,12 @@ test('holds user edits during save and preserves the source on rejected replacem
   await page.evaluate(() => window.testAudioMass.port.request({ type: 'setEditLocked', locked: true }));
   await expect(mute).toBeDisabled();
   await expect(gain).toBeDisabled();
-  await page.evaluate(() => window.testAudioMass.port.request({ type: 'reserveWorkingBytes', bytes: 1024 }));
+  expect(await page.evaluate(() => window.testAudioMass.port.request({
+    type: 'reserveRecording', workingOverheadBytes: 1024,
+  }))).toEqual({ frames: 14_352_000 });
   const budgetRefusal = await page.evaluate(async () => {
     try {
-      await window.testAudioMass.port.request({ type: 'reserveWorkingBytes', bytes: 512 * 1024 * 1024 });
+      await window.testAudioMass.port.request({ type: 'reserveRecording', workingOverheadBytes: 512 * 1024 * 1024 });
       return 'Accepted';
     } catch (error) {
       return String(error);
@@ -195,6 +197,27 @@ test('holds user edits during save and preserves the source on rejected replacem
   expect((await page.evaluate(() => window.testAudioMass.snapshot())).arrangement.clips[0].muted).toBe(true);
 });
 
+test('refuses a recording at the clip limit even when the track has time left', async ({ page }, testInfo) => {
+  await openFixture(page, testInfo);
+  const result = await page.evaluate(async () => {
+    const { port, snapshot } = window.testAudioMass;
+    const { arrangement } = await snapshot();
+    await port.request({ type: 'restore', arrangement: {
+      ...arrangement, clips: Array.from({ length: 64 }, (_, index) => ({
+        ...arrangement.clips[0], clip_id: `clip-${index}`,
+      })),
+    } });
+    await port.request({ type: 'setEditLocked', locked: true });
+    try {
+      await port.request({ type: 'reserveRecording', workingOverheadBytes: 1024 });
+      return 'Accepted';
+    } catch (error) {
+      return String(error);
+    }
+  });
+  expect(result).toMatch(/64 clips/);
+});
+
 test('compresses only the selected source range and keeps original and undo samples', async ({ page }, testInfo) => {
   await openFixture(page, testInfo);
   await page.evaluate(() => window.testAudioMass.prepareEffects());
@@ -202,6 +225,7 @@ test('compresses only the selected source range and keeps original and undo samp
   const initial = await page.evaluate(() => window.testAudioMass.snapshot());
   await frame.getByRole('button', { name: 'Compress', exact: true }).click();
   await expect(frame.getByRole('status')).toHaveText('Compression applied');
+  await expect.poll(() => page.evaluate(() => window.testAudioMass.effectStates())).toEqual([true, false]);
   const result = await page.evaluate(() => window.testAudioMass.confirmDerived());
   expect(result.derivedSource).toEqual({ sourceId: result.derivedSourceId, derivedFromSourceId: 'recording' });
   expect(result.derivedFrames).toBe(8_192);

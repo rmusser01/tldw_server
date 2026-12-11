@@ -3,6 +3,7 @@
 
   const RATE = 48_000;
   const MAX_FRAMES = 5 * 60 * RATE;
+  const MAX_CLIPS = 64;
   const MAX_WAV_BYTES = 64 * 1024 * 1024;
   const MAX_LIVE_BYTES = 256 * 1024 * 1024;
   const MAX_OPERATION_BYTES = 512 * 1024 * 1024;
@@ -145,6 +146,21 @@
     return frames * 2 * (Float32Array.BYTES_PER_ELEMENT * 2 + 2) + 44;
   }
 
+  function recordingCapacity(timelineFrames, liveBytes, workingOverheadBytes) {
+    if (timelineFrames < RATE / 1_000)
+      throw new EditorError('Trim the selected track to make room for another take.');
+    const stereoFloatBytes = 2 * Float32Array.BYTES_PER_ELEMENT;
+    const stereoWorkingBytes = stereoFloatBytes + 2 * Int16Array.BYTES_PER_ELEMENT;
+    const liveFrames = Math.floor((MAX_LIVE_BYTES - liveBytes) / stereoFloatBytes);
+    const workingFrames = Math.floor((MAX_OPERATION_BYTES - liveBytes - workingOverheadBytes) / stereoWorkingBytes);
+    if (liveFrames < RATE / 1_000)
+      throw new EditorError('This would exceed the 256 MiB decoded audio limit. Remove audio before recording.');
+    if (workingFrames < RATE / 1_000)
+      throw new EditorError('This would exceed the audio working memory limit. Remove audio before recording.');
+    const frames = Math.min(timelineFrames, liveFrames, workingFrames);
+    return { frames, decodedBytes: frames * stereoFloatBytes, workingBytes: workingOverheadBytes + frames * stereoWorkingBytes };
+  }
+
   function overlapFrames(first, second) {
     if (!first || !second || first.track !== second.track) return null;
     const start = Math.max(startFrame(first), startFrame(second));
@@ -271,9 +287,9 @@
   }
 
   w.TldwAudioPcm = Object.freeze({
-    RATE, MAX_FRAMES, MAX_WAV_BYTES, MAX_LIVE_BYTES, MAX_OPERATION_BYTES, EditorError,
+    RATE, MAX_FRAMES, MAX_CLIPS, MAX_WAV_BYTES, MAX_LIVE_BYTES, MAX_OPERATION_BYTES, EditorError,
     secondsToEditorFrame, frameToSeconds, startFrame, inFrame, outFrame, endFrame,
-    renderLengthFrames, clipWindow, bufferBytes, inspectWav, decodeWav, mixWorkingBytes,
+    renderLengthFrames, clipWindow, bufferBytes, inspectWav, decodeWav, mixWorkingBytes, recordingCapacity,
     overlapFrames, mixGain, envelopePoints, quantizeSample, processEffect,
   });
 })(window);

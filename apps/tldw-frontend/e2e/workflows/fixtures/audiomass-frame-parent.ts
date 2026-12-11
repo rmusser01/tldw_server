@@ -43,6 +43,7 @@ declare global {
       port: SectionEditorPort;
       snapshot: () => ReturnType<typeof portSnapshot>;
       dirtyCount: () => number;
+      effectStates: () => boolean[];
       shortMix: () => Promise<Record<string, unknown>>;
       longMix: () => Promise<Record<string, unknown>>;
       crossfadeMix: () => Promise<Record<string, unknown>>;
@@ -62,7 +63,9 @@ function portSnapshot(port: SectionEditorPort) {
 window.addEventListener('pagehide', () => controller.abort(), { once: true });
 void connection.then(async (port) => {
   let dirty = 0;
+  const effects: boolean[] = [];
   port.onDirty(() => dirty++);
+  port.onEffectPending((pending) => effects.push(pending));
   const tone = new Float32Array(rate);
   for (let i = 0; i < rate / 2; i++) tone[i] = 6_000 / 32_768 * Math.sin(i * 2 * Math.PI * 440 / rate);
   tone[rate - 1] = 0.5;
@@ -72,6 +75,7 @@ void connection.then(async (port) => {
     port,
     snapshot: () => portSnapshot(port),
     dirtyCount: () => dirty,
+    effectStates: () => effects,
     async shortMix() {
       const first = Float32Array.from({ length: 18 }, (_, i) => i === 17 ? 0.5 : 0.25);
       const left = Float32Array.from({ length: 2 }, () => 0.125);

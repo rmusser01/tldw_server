@@ -11,6 +11,7 @@ export type AudioRecorderOptions = {
   deviceId?: string | null
   owner?: AudioCaptureOwner
   maxDurationMs?: number
+  maxDurationOverrunMs?: number
   maxBytes?: number
   signal?: AbortSignal
 }
@@ -68,11 +69,12 @@ export function useAudioRecorder(): AudioRecorderResult {
   }, [])
 
   const startRecording = useCallback(async (options: AudioRecorderOptions = {}) => {
-    const { deviceId, owner = "speech_playground", maxDurationMs, maxBytes, signal } = options
+    const { deviceId, owner = "speech_playground", maxDurationMs, maxDurationOverrunMs = 0, maxBytes, signal } = options
     if (!mountedRef.current || attemptRef.current || signal?.aborted) return
     if (
-      maxDurationMs !== undefined &&
-      (!Number.isFinite(maxDurationMs) || maxDurationMs <= 0 || maxDurationMs > TIMER_DELAY_MAX_MS)
+      !Number.isFinite(maxDurationOverrunMs) || maxDurationOverrunMs < 0 ||
+      (maxDurationMs !== undefined &&
+        (!Number.isFinite(maxDurationMs) || maxDurationMs <= 0 || maxDurationMs + maxDurationOverrunMs > TIMER_DELAY_MAX_MS))
     ) {
       throw new RangeError("The recording duration limit is out of range.")
     }
@@ -167,7 +169,8 @@ export function useAudioRecorder(): AudioRecorderResult {
 
     const elapsedMs = () => performance.now() - startedAt
     const exceedsDuration = (duration: number) =>
-      maxDurationMs !== undefined && duration > maxDurationMs
+      maxDurationMs !== undefined && duration > maxDurationMs + maxDurationOverrunMs
+    const displayDuration = (duration: number) => Math.floor(Math.min(duration, maxDurationMs ?? Infinity))
 
     const attempt: CaptureAttempt = {
       stop() {
@@ -178,7 +181,7 @@ export function useAudioRecorder(): AudioRecorderResult {
           return
         }
         stopTimers()
-        setDurationMs(Math.floor(stoppedAt))
+        setDurationMs(displayDuration(stoppedAt))
         try {
           // Stop collecting before awaiting the final chunk from the encoder.
           recorder.stop()
@@ -238,7 +241,7 @@ export function useAudioRecorder(): AudioRecorderResult {
         if (signal) detachResultSignalRef.current = detachSignal
         setIdle()
         setBlob(recordedBlob)
-        setDurationMs(Math.floor(duration))
+        setDurationMs(displayDuration(duration))
       }
 
       startedAt = performance.now()
@@ -250,7 +253,7 @@ export function useAudioRecorder(): AudioRecorderResult {
       setStarting(false)
       setStatus("recording")
       progressTimer = setInterval(() => {
-        setDurationMs(Math.floor(Math.min(elapsedMs(), maxDurationMs ?? Infinity)))
+        setDurationMs(displayDuration(elapsedMs()))
       }, TIMER_INTERVAL_MS)
       if (maxDurationMs !== undefined) {
         // Allow a little scheduling delay before the hard duration check.

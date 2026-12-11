@@ -8,7 +8,7 @@
     !/^https?:\/\/[^/]+$/.test(parentOrigin)) return;
 
   const pcm = window.TldwAudioPcm;
-  const { EditorError, RATE, MAX_FRAMES, MAX_LIVE_BYTES, MAX_OPERATION_BYTES, MAX_WAV_BYTES } = pcm;
+  const { EditorError, RATE, MAX_FRAMES, MAX_CLIPS, MAX_LIVE_BYTES, MAX_OPERATION_BYTES, MAX_WAV_BYTES } = pcm;
   const MAX_HISTORY_BYTES = 128 * 1024 * 1024;
   const identifier = (value) => typeof value === 'string' && value.length > 0 && Array.from(value).length <= 120;
   const label = (value) => typeof value === 'string' && Array.from(value).length <= 160;
@@ -154,7 +154,7 @@
   function restoreArrangement(arrangement) {
     const invalid = () => new EditorError('This saved arrangement is invalid or uses an unsupported version.');
     if (!arrangement || arrangement.schema_version !== 1 || arrangement.sample_rate_hz !== RATE ||
-      !gain(arrangement.master_gain) || !arr(arrangement.tracks, 8) || !arr(arrangement.clips, 64) ||
+      !gain(arrangement.master_gain) || !arr(arrangement.tracks, 8) || !arr(arrangement.clips, MAX_CLIPS) ||
       !arr(arrangement.crossfades, 2016) || !arr(arrangement.markers, 64)) throw invalid();
 
     const trackIds = new Set();
@@ -322,11 +322,18 @@
         timeline.setEditLocked(blocked());
         refreshControls();
         return { value: null };
-      case 'reserveWorkingBytes':
-        if (!restored || !editLocked || !frameCount(command.bytes, MAX_OPERATION_BYTES))
+      case 'reserveRecording': {
+        if (!restored || !editLocked || !frameCount(command.workingOverheadBytes, MAX_OPERATION_BYTES))
           throw new EditorError('Lock the section before allocating audio working memory.');
-        reserve(0, command.bytes);
-        return { value: null };
+        const state = timeline.getState();
+        if (state.clips.length >= MAX_CLIPS) throw new EditorError('A section supports up to 64 clips. Remove a clip before recording.');
+        const track = state.tracks.find(({ id }) => id === state.selected_track) ?? state.tracks[0];
+        const end = pcm.renderLengthFrames(state.clips.filter((clip) => clip.track === track?.id));
+        const liveBytes = totalBytes(liveBuffers(state.clips));
+        const { frames, decodedBytes, workingBytes } = pcm.recordingCapacity(MAX_FRAMES - end, liveBytes, command.workingOverheadBytes);
+        reserve(decodedBytes, workingBytes);
+        return { value: { frames } };
+      }
       case 'mixdown': {
         if (!restored || !editLocked || effectPending)
           throw new EditorError('Lock the section before rendering a mix.');
@@ -423,10 +430,11 @@
     const part = timeline.getClipPart(clip);
     const original = sourceForBuffer.get(clip.buffer);
     effectPending = true;
-    timeline.setEditLocked(true);
-    refreshControls();
-    status.textContent = effect === 'normalize' ? 'Normalizing audio' : 'Compressing audio';
+    channel.port1.postMessage({ type: 'effectPending', pending: true });
     try {
+      timeline.setEditLocked(true);
+      refreshControls();
+      status.textContent = effect === 'normalize' ? 'Normalizing audio' : 'Compressing audio';
       const buffer = await pcm.processEffect(clip.buffer, pcm.inFrame(part), pcm.outFrame(part), effect, reserve);
       if (closed) return;
       if (buffer === clip.buffer) {
@@ -446,6 +454,7 @@
       if (!closed) {
         timeline.setEditLocked(blocked());
         refreshControls();
+        channel.port1.postMessage({ type: 'effectPending', pending: false });
       }
     }
   }

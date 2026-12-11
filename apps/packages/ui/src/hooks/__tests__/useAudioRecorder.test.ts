@@ -239,13 +239,15 @@ describe("useAudioRecorder", () => {
     expect(mockTrackStop).toHaveBeenCalledOnce()
   })
 
-  it("discards a take if a delayed stop passes the duration limit", async () => {
+  it.each([0, 1_000])("discards a take when the delayed stop passes the hard limit with %i ms allowance", async (allowance) => {
     const { result } = renderHook(() => useAudioRecorder())
     await act(async () => {
-      await result.current.startRecording({ owner: "audio_studio", maxDurationMs: 350 })
+      await result.current.startRecording({
+        owner: "audio_studio", maxDurationMs: 350, maxDurationOverrunMs: allowance
+      })
     })
 
-    const delayedTime = performance.now() + 1000
+    const delayedTime = performance.now() + 1_500
     const clock = vi.spyOn(performance, "now").mockReturnValue(delayedTime)
     try {
       act(() => result.current.stopRecording())
@@ -255,6 +257,26 @@ describe("useAudioRecorder", () => {
 
     expect(result.current.blob).toBeNull()
     expect(result.current.error).toMatch(/duration limit/)
+    expect(mockTrackStop).toHaveBeenCalledOnce()
+  })
+
+  it("keeps a size-bounded take when the automatic stop runs within its duration allowance", async () => {
+    const { result } = renderHook(() => useAudioRecorder())
+    await act(async () => {
+      await result.current.startRecording({
+        owner: "audio_studio", maxDurationMs: 350, maxDurationOverrunMs: 1000, maxBytes: 10
+      })
+    })
+    const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 500)
+    try {
+      act(() => vi.advanceTimersByTime(330))
+    } finally {
+      clock.mockRestore()
+    }
+
+    expect(result.current.blob?.size).toBe(10)
+    expect(result.current.durationMs).toBe(350)
+    expect(result.current.error).toBeNull()
     expect(mockTrackStop).toHaveBeenCalledOnce()
   })
 

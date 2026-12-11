@@ -44,7 +44,7 @@ export function SectionAudioEditor(props: SectionAudioEditorProps) {
   const [savingToClose, setSavingToClose] = React.useState(false);
   const [savingReady, setSavingReady] = React.useState(false);
   const [navigation, setNavigation] = React.useState<BlockedNavigation | null>(null);
-  const needsDecision = editor.dirty || editor.pending === 'save' || editor.capturing;
+  const needsDecision = editor.dirty || editor.pending === 'save' || editor.capturing || editor.effectPending;
   const busy = Boolean(editor.operation) || savingReady;
   const canEdit = editor.ready && !busy && !editor.pending;
   const canSave = editor.ready && !busy && editor.pending !== 'mix';

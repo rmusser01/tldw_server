@@ -1,6 +1,6 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { SectionEditorRead } from '@/services/audio-studio';
 import { encodePcm16Wav } from '@/utils/encode-pcm-wav';
 import { SectionAudioEditor } from '../SectionAudioEditor';
@@ -11,6 +11,9 @@ const mocks = vi.hoisted(() => ({
   request: vi.fn(),
   close: vi.fn(),
   onDirty: vi.fn(),
+  onEffectPending: vi.fn(),
+  reserveRecording: vi.fn(),
+  startRecording: vi.fn(),
   read: vi.fn(),
   fetch: vi.fn(),
   reserve: vi.fn(),
@@ -36,9 +39,17 @@ vi.mock('@/services/audio-studio', () => ({
   mintAudioStudioArtifactMediaTicket: mocks.ticket,
 }));
 vi.mock('@/hooks/useAudioRecorder', () => ({
-  useAudioRecorder: () => ({
-    status: 'idle', starting: false, blob: null, error: null, clearRecording: vi.fn(),
-  }),
+  useAudioRecorder: () => {
+    const [blob, setBlob] = React.useState<Blob | null>(null);
+    return {
+      status: 'idle', starting: false, blob, error: null,
+      clearRecording: React.useCallback(() => setBlob(null), []),
+      startRecording: async (options: unknown) => {
+        const captured = await mocks.startRecording(options);
+        if (captured) setBlob(captured);
+      },
+    };
+  },
 }));
 
 const head: SectionEditorRead = {
@@ -58,6 +69,7 @@ const mix = {
 const stage = { stage_id: 'stage-1', status: 'uploaded' };
 let arrangement: SectionArrangement;
 let dirty: (changed: boolean) => void;
+let effectPending: (pending: boolean) => void;
 let duringLock: (() => void) | undefined;
 
 const mount = (overrides: Partial<React.ComponentProps<typeof SectionAudioEditor>> = {}) => {
@@ -90,6 +102,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   sessionStorage.clear();
   duringLock = undefined;
+  effectPending = () => {};
   mocks.read.mockResolvedValue(head);
   mocks.fetch.mockImplementation(async () => wav());
   mocks.reserve.mockResolvedValue(stage);
@@ -102,8 +115,12 @@ beforeEach(() => {
   }));
   mocks.publish.mockResolvedValue(mix);
   mocks.ticket.mockResolvedValue({ ticket_url: 'https://studio.example/mix.wav' });
-  mocks.connect.mockResolvedValue({ onDirty: mocks.onDirty, request: mocks.request, close: mocks.close });
+  mocks.connect.mockResolvedValue({
+    onDirty: mocks.onDirty, onEffectPending: mocks.onEffectPending, request: mocks.request, close: mocks.close,
+  });
   mocks.onDirty.mockImplementation((listener) => { dirty = listener; return () => {}; });
+  mocks.onEffectPending.mockImplementation((listener) => { effectPending = listener; return () => {}; });
+  mocks.reserveRecording.mockResolvedValue({ frames: 48 });
   mocks.request.mockImplementation(async (command: SectionEditorCommand) => {
     switch (command.type) {
       case 'setEditLocked': if (command.locked) duringLock?.(); return null;
@@ -117,8 +134,51 @@ beforeEach(() => {
         selectedTrackId: arrangement.tracks[0]?.track_id ?? null,
       };
       case 'mixdown': return { frames: 2, channels: [new Float32Array(2), new Float32Array(2)] };
+      case 'reserveRecording': return mocks.reserveRecording();
       default: return null;
     }
+  });
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('section audio editor capture', () => {
+  beforeEach(() => {
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: vi.fn() } });
+    vi.stubGlobal('MediaRecorder', class {});
+  });
+
+  test('does not start the microphone if the section cannot accept another clip', async () => {
+    mocks.reserveRecording.mockRejectedValueOnce(new Error('A section supports up to 64 clips.'));
+    mount();
+    await expectLoaded();
+    arrangement.clips = Array.from({ length: 64 }, (_, index) => ({
+      ...arrangement.clips[0], clip_id: `clip-${index}`,
+    }));
+    click('Record take');
+    expect(await screen.findByRole('alert')).toHaveTextContent(/64 clips/);
+    expect(mocks.startRecording).not.toHaveBeenCalled();
+  });
+
+  test('attaches only the reserved frames when the recording decodes with padding', async () => {
+    const samples = new Float32Array(60).fill(0.5, 0, 48).fill(0.75, 48);
+    vi.stubGlobal('OfflineAudioContext', class {
+      async decodeAudioData() {
+        return { length: 60, numberOfChannels: 1, getChannelData: () => samples };
+      }
+    });
+    const recorded = new Blob(['captured']);
+    Object.defineProperty(recorded, 'arrayBuffer', { value: async () => new ArrayBuffer(8) });
+    mocks.startRecording.mockResolvedValueOnce(recorded);
+    mount();
+    await expectLoaded();
+    arrangement.clips[0].start_frame = 14_399_950;
+    click('Record take');
+    await waitFor(() => expect(mocks.request).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'loadSource', retainForDerivation: true, media: expect.objectContaining({ frames: 48 }),
+    })));
+    const { wav } = mocks.request.mock.calls.find(([command]) => command.type === 'loadSource' && command.retainForDerivation)![0];
+    expect(new DataView(wav).getInt16(wav.byteLength - 2, true)).toBe(16_384);
   });
 });
 
@@ -251,6 +311,39 @@ describe('section audio editor persistence', () => {
     click('Save edits');
     expect(await screen.findByRole('alert')).toHaveTextContent(/version 2/i);
     expect(screen.getByRole('button', { name: 'Render mix' })).toBeDisabled();
+  });
+
+  test('closes after recovering a save when another tab changed only Ready', async () => {
+    mocks.save.mockImplementationOnce(async (_project, _section, body) => {
+      mocks.read.mockResolvedValueOnce({
+        ...head, edit_id: 'edit-1', ready_artifact_id: 'mix-1', audio_state_version: 2,
+        receipt: {
+          request_key: body.request_key, operation: 'save_edit',
+          result: { manifest: body.manifest, edit_id: 'edit-1', audio_state_version: 1 },
+        },
+      });
+      throw new Error('connection closed');
+    });
+    const { onClose } = mount();
+    await expectLoaded();
+    changeFrame();
+    click('Close editor');
+    click('Save and close');
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  });
+
+  test('guards a clean editor from closing while an audio effect is running', async () => {
+    const { onClose } = mount();
+    await expectLoaded();
+    act(() => effectPending(true));
+    click('Close editor');
+    const decision = await screen.findByRole('dialog');
+    expect(within(decision).getByText('Leave section audio?')).toBeInTheDocument();
+    expect(within(decision).getByRole('button', { name: 'Save and close' })).toBeDisabled();
+    expect(onClose).not.toHaveBeenCalled();
+    click('Keep editing');
+    act(() => { dirty(true); effectPending(false); });
+    expect(screen.getByRole('button', { name: 'Save edits' })).toBeEnabled();
   });
 
   test('checks the current head even when a replay itself succeeds', async () => {

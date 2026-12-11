@@ -20,6 +20,10 @@ import {
 type SaveBody = Parameters<typeof saveSectionEdit>[2];
 type MixBody = Parameters<typeof publishSectionMix>[2];
 const maxCaptureBytes = 16 * 1024 * 1024;
+const captureOverrunMs = 1_000;
+// Budget a late stop and the final codec packet before trimming to the reserved timeline frames.
+const captureDecodeOverrunFrames = (captureOverrunMs + 250) * sectionSampleRate / 1_000;
+const captureOverheadBytes = 2 * maxCaptureBytes + captureDecodeOverrunFrames * 2 * Float32Array.BYTES_PER_ELEMENT + 44;
 type Source = { artifactId: string } | { file?: File; upload: StageIntent };
 type Pending =
   | { kind: 'save'; body: SaveBody; arrangement: SectionArrangement }
@@ -43,14 +47,6 @@ function emptyArrangement(): SectionArrangement {
   };
 }
 
-function appendBudget(arrangement: SectionArrangement, trackId: string | null) {
-  const track = trackId ?? arrangement.tracks[0]?.track_id;
-  const end = arrangement.clips.reduce((latest, clip) => clip.track_id === track
-    ? Math.max(latest, clip.start_frame + clip.source_out_frame - clip.source_in_frame)
-    : latest, 0);
-  return maxSectionFrames - end;
-}
-
 async function encodeRecording(blob: Blob, maxFrames: number, assertCurrent: () => void) {
   if (!blob.size || blob.size > maxCaptureBytes) throw new Error('The recording was empty or exceeded 16 MiB.');
   const decoder = new OfflineAudioContext(1, 1, sectionSampleRate);
@@ -58,9 +54,10 @@ async function encodeRecording(blob: Blob, maxFrames: number, assertCurrent: () 
   assertCurrent();
   const decoded = await decoder.decodeAudioData(encoded);
   assertCurrent();
-  if (decoded.length > maxFrames) throw new Error('The recording exceeds the time remaining on this track.');
+  if (decoded.length > maxFrames + captureDecodeOverrunFrames) throw new Error('The recording exceeded its duration limit.');
   if (decoded.numberOfChannels > 2) throw new Error('Use a mono or stereo recording.');
-  const channels = Array.from({ length: decoded.numberOfChannels }, (_, index) => decoded.getChannelData(index));
+  const channels = Array.from({ length: decoded.numberOfChannels }, (_, index) =>
+    decoded.getChannelData(index).subarray(0, maxFrames));
   // Lossy microphone codecs can overshoot full scale when decoded.
   let peak = 1;
   for (const channel of channels) {
@@ -120,6 +117,7 @@ export function useSectionAudioEditor({
   const [mix, setMix] = React.useState<AudioStudioArtifact>();
   const [operation, setOperation] = React.useState<string>();
   const [capturing, setCapturing] = React.useState(false);
+  const [effectPending, setEffectPending] = React.useState(false);
   const [status, setStatus] = React.useState('');
   const [error, setError] = React.useState('');
   const [load, setLoad] = React.useState(0);
@@ -156,6 +154,7 @@ export function useSectionAudioEditor({
       abort();
       setOperation(undefined);
       setCapturing(false);
+      setEffectPending(false);
       setReady(false);
       setError('The editor disconnected. Reload the saved arrangement to continue.');
     });
@@ -183,6 +182,7 @@ export function useSectionAudioEditor({
     setPending(undefined);
     setMix(undefined);
     setCapturing(false);
+    setEffectPending(false);
     setOperation('Opening section audio…');
     const initialTake = openingTake.current;
 
@@ -250,6 +250,9 @@ export function useSectionAudioEditor({
             setDirty(true);
             setStatus('');
           }
+        });
+        port.onEffectPending((active) => {
+          if (!controller.signal.aborted) setEffectPending(active);
         });
         if (receipt) {
           const result = getSectionReceipt(head, receipt);
@@ -378,15 +381,12 @@ export function useSectionAudioEditor({
       if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined')
         throw new Error('Microphone recording requires a supported browser on HTTPS or localhost.');
       await session.request({ type: 'setEditLocked', locked: true });
-      const { arrangement, selectedTrackId } = await session.request({ type: 'readArrangement' });
-      const frames = appendBudget(arrangement, selectedTrackId);
-      if (frames < 48) throw new Error('Trim the selected track to make room for another take.');
-      await session.request({ type: 'reserveWorkingBytes', bytes: 2 * maxCaptureBytes + 12 * frames + 44 });
+      const { frames } = await session.request({ type: 'reserveRecording', workingOverheadBytes: captureOverheadBytes });
       capture.current = { session, frames };
       setCapturing(true);
       await startRecording({
         owner: 'audio_studio', maxDurationMs: frames * 1000 / sectionSampleRate,
-        maxBytes: maxCaptureBytes, signal: session.scope.signal,
+        maxDurationOverrunMs: captureOverrunMs, maxBytes: maxCaptureBytes, signal: session.scope.signal,
       });
     } catch (error) {
       capture.current = null;
@@ -532,7 +532,11 @@ export function useSectionAudioEditor({
       const current = session;
       function confirmRecovered(head: SectionEditorRead, saved: SavedSectionEdit) {
         confirmSave(current, draft, saved);
-        if (head.edit_id === saved.edit_id && head.audio_state_version === saved.audio_state_version) return true;
+        if (head.edit_id === saved.edit_id) {
+          current.version = head.audio_state_version;
+          setReadyState(head);
+          return true;
+        }
         current.dirty = true;
         setDirty(true);
         updateConflict(current, head, `The earlier save was confirmed. Server version ${head.audio_state_version} is now current.`);
@@ -672,8 +676,8 @@ export function useSectionAudioEditor({
     host, ready, dirty, hasClips, editId, readyState, pending, conflictVersion, mix, status, error,
     applyReadyState, readyOptions: runtime.current?.scope ?? options,
     operation: recorder.starting ? 'Waiting for microphone permission…'
-      : recorder.status === 'recording' ? 'Recording take…' : operation,
-    recording: recorder.status === 'recording', capturing,
+      : recorder.status === 'recording' ? 'Recording take…' : operation ?? (effectPending ? 'Applying audio effect…' : undefined),
+    recording: recorder.status === 'recording', capturing, effectPending,
     recordingDurationMs: recorder.durationMs,
     addAudio, recordTake, stopRecording, save, renderMix,
     reload: () => setLoad((attempt) => attempt + 1),

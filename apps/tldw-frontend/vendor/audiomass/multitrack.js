@@ -7,7 +7,7 @@
 		var locked = false;
 		var saved_markers = [];
 		var max_tracks = 8;
-		var max_clips = 64;
+		var max_clips = pcm.MAX_CLIPS;
 		var on = false;
 		var tracks = [];
 		var clips = [];

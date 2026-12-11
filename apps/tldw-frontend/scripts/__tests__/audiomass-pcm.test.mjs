@@ -102,6 +102,22 @@ test('the float transfer budget allows a full-length stereo mix and counts its c
   assert.throws(() => pcm.mixWorkingBytes(frames + 1), /five-minute/i);
 });
 
+test('caps recording by remaining live stereo PCM capacity', () => {
+  const liveBytes = 256 * 1024 * 1024 - 8 * 960;
+  const result = pcm.recordingCapacity(48_000, liveBytes, 34 * 1024 * 1024);
+  assert.equal(result.frames, 960);
+  assert.equal(result.decodedBytes, 7_680);
+  assert.equal(result.workingBytes, 34 * 1024 * 1024 + 11_520);
+  assert.throws(() => pcm.recordingCapacity(48_000, 256 * 1024 * 1024, 34 * 1024 * 1024), /decoded audio limit/i);
+});
+
+test('reserves room for audio already decoded and for capture and WAV copies', () => {
+  const liveBytes = 128 * 1024 * 1024;
+  const overhead = 512 * 1024 * 1024 - liveBytes - 12 * 480;
+  assert.equal(pcm.recordingCapacity(48_000, liveBytes, overhead).frames, 480);
+  assert.throws(() => pcm.recordingCapacity(48_000, liveBytes, overhead + 12 * 480), /working memory limit/i);
+});
+
 test('crossfades need a configured same-track overlap longer than 240 frames', () => {
   const first = clip({ id: 'first', out: 600 / 48_000 });
   const second = clip({ id: 'second', start: 360 / 48_000, out: 600 / 48_000 });
