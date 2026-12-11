@@ -2571,6 +2571,33 @@ class MessageStore:
         columns = [column[0] for column in cursor.description]
         return [dict(row) if isinstance(row, dict) else dict(zip(columns, row)) for row in cursor.fetchall()]
 
+    def iter_live_message_id_pages(self, conversation_id: str) -> Iterator[list[str]]:
+        """Page through live message IDs in conversation order without loading content or images."""
+        page_size = 500
+        owner_filter, owner_params = self._ctx.owner_filter(self._ctx.owner_user_id, "c", table="conversations")
+        select = """
+            SELECT m.id, m.timestamp, m.last_modified
+            FROM messages m JOIN conversations c ON c.id = m.conversation_id
+            WHERE m.conversation_id = ? AND m.deleted = FALSE AND c.deleted = FALSE
+        """
+        select += owner_filter
+        after: tuple[Any, ...] = ()
+        while True:
+            query = select
+            if after:
+                query += " AND (m.timestamp, m.last_modified, m.id) > (?, ?, ?)"
+            query += " ORDER BY m.timestamp, m.last_modified, m.id LIMIT ?"
+            rows = self._ctx.execute_query(
+                query, (conversation_id, *owner_params, *after, page_size), read_only=True,
+            ).fetchall()
+            if not rows:
+                return
+            yield [str(row["id"]) for row in rows]
+            if len(rows) < page_size:
+                return
+            last = rows[-1]
+            after = (last["timestamp"], last["last_modified"], last["id"])
+
     def get_messages_for_conversation(self, conversation_id: str, limit: int = 100, offset: int = 0,
                                       order_by_timestamp: str = "ASC", include_deleted: bool = False, *,
                                       strict_images: bool = False,
