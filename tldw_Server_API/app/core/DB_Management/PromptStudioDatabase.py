@@ -709,6 +709,7 @@ class _BackendPromptStudioDatabase(PromptStudioSessionOps, BackendPromptStudioDa
         scripts = _read_prompt_studio_migrations(self._MIGRATION_FILES_SQL)
         with self.backend.transaction() as conn:
             self._ensure_extensions(conn)
+            TestCasesRepository.ensure_postgres_tag_function(self.backend, conn)
             if not self.backend.table_exists('prompt_studio_projects', connection=conn):
                 self._apply_postgres_migrations(conn, scripts)
             tag_column = self.backend.execute(
@@ -1098,6 +1099,10 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
                 yield conn
             finally:
                 del self._local.write_task
+
+    def _register_sqlite_functions(self, conn: sqlite3.Connection) -> None:
+        super()._register_sqlite_functions(conn)
+        conn.create_function("tldw_studio_case_tags", 2, TestCasesRepository.sqlite_tag_array, deterministic=True)
 
     def _sqlite_journal_mode(self) -> str | None:
         if self.is_memory_db:
