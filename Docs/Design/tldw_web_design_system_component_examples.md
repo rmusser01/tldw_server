@@ -27,6 +27,10 @@ loading label on first render. A status element that stays mounted can also
 announce later updates. [WCAG status technique](https://www.w3.org/WAI/WCAG22/Techniques/aria/ARIA22) ·
 [Recent Study Sessions](../../apps/packages/ui/src/components/Flashcards/components/RecentStudySessions.tsx)
 
+Use `role="status"` and a localized `label` on `LoadingState` when the loading
+indicator should own the status region. Omit the role when an existing live
+region already announces progress, as in this example.
+
 ```tsx
 import type { ReactNode } from "react"
 import { EmptyState, LoadingState } from "@/components/ui"
