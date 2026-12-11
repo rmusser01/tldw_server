@@ -88,7 +88,7 @@ def _auth_headers(client):
 def test_real_openai_adapter_predispatch_failure_is_sanitized_terminal(monkeypatch):
     from loguru import logger
 
-    from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
+    from tldw_Server_API.app.core.Chat import completion_stream_response as stream_response
     from tldw_Server_API.app.core.Chat.Chat_Deps import SanitizedProviderStreamError
     from tldw_Server_API.app.core.LLM_Calls.providers import openai_adapter as adapter_module
     from tldw_Server_API.app.core.LLM_Calls.providers.openai_adapter import OpenAIAdapter
@@ -109,7 +109,7 @@ def test_real_openai_adapter_predispatch_failure_is_sanitized_terminal(monkeypat
     }
     state: dict[str, Any] = {}
     adapter_stream = OpenAIAdapter().stream(request)
-    wrapped = chat_endpoint._sanitize_provider_stream_call(lambda: adapter_stream, state)()
+    wrapped = stream_response._sanitize_provider_stream_call(lambda: adapter_stream, state)()
     logs: list[str] = []
     sink_id = logger.add(logs.append, format="{message}")
     try:

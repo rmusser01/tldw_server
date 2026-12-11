@@ -7,7 +7,7 @@ from datetime import date
 
 import pytest
 
-from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint_module
+from tldw_Server_API.app.core.Chat import completion_persona
 
 pytestmark = pytest.mark.integration
 
@@ -200,7 +200,7 @@ def test_chat_completion_uses_configured_persona_default_budget_when_override_mi
     assert response.status_code == 200
     payload = response.json()
     persona_meta = ((payload.get("meta") or {}).get("persona") or {})
-    assert int(persona_meta.get("budget_tokens") or 0) == int(chat_endpoint_module._PERSONA_EXEMPLAR_DEFAULT_BUDGET)
+    assert int(persona_meta.get("budget_tokens") or 0) == int(completion_persona._PERSONA_EXEMPLAR_DEFAULT_BUDGET)
 
 
 def test_streaming_chat_persona_debug_exposes_debug_id_header(
@@ -599,7 +599,7 @@ def test_chat_completion_accepts_persona_id_alias_before_removal_date_when_resol
     auth_headers,
     monkeypatch,
 ):
-    monkeypatch.setattr(chat_endpoint_module, "_persona_alias_today", lambda: date(2026, 6, 30))
+    monkeypatch.setattr(completion_persona, "_persona_alias_today", lambda: date(2026, 6, 30))
 
     char_id = _create_character(test_client, auth_headers, "Persona Chat Character Alias")
     _create_exemplar(
@@ -644,7 +644,7 @@ def test_chat_completion_rejects_unresolvable_persona_id_alias(
     auth_headers,
     monkeypatch,
 ):
-    monkeypatch.setattr(chat_endpoint_module, "_persona_alias_today", lambda: date(2026, 6, 30))
+    monkeypatch.setattr(completion_persona, "_persona_alias_today", lambda: date(2026, 6, 30))
 
     response = test_client.post(
         "/api/v1/chat/completions",
@@ -667,7 +667,7 @@ def test_chat_completion_rejects_persona_id_alias_after_removal_date(
     auth_headers,
     monkeypatch,
 ):
-    monkeypatch.setattr(chat_endpoint_module, "_persona_alias_today", lambda: date(2026, 7, 1))
+    monkeypatch.setattr(completion_persona, "_persona_alias_today", lambda: date(2026, 7, 1))
 
     response = test_client.post(
         "/api/v1/chat/completions",
@@ -691,7 +691,7 @@ def test_chat_completion_persona_id_alias_before_removal_date_with_embeddings_st
     auth_headers,
     monkeypatch,
 ):
-    monkeypatch.setattr(chat_endpoint_module, "_persona_alias_today", lambda: date(2026, 6, 30))
+    monkeypatch.setattr(completion_persona, "_persona_alias_today", lambda: date(2026, 6, 30))
 
     char_id = _create_character(test_client, auth_headers, "Persona Chat Character Alias Embeddings")
     _create_exemplar(
@@ -770,13 +770,13 @@ def test_chat_completion_auto_adjusts_persona_budget_after_sustained_ioo_alerts(
 
     monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', _fake_provider_call)
     monkeypatch.setattr("tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_telemetry.compute_persona_exemplar_telemetry", _high_ioo_telemetry)
-    monkeypatch.setattr(chat_endpoint_module, "_PERSONA_IOO_BUDGET_AUTO_ADJUST_ENABLED", True)
-    monkeypatch.setattr(chat_endpoint_module, "_PERSONA_IOO_BUDGET_AUTO_REDUCTION_FACTOR", 0.50)
-    monkeypatch.setattr(chat_endpoint_module, "_PERSONA_IOO_BUDGET_AUTO_MIN_TOKENS", 120)
-    with chat_endpoint_module._persona_alert_guard:
-        chat_endpoint_module._persona_ioo_windows.clear()
+    monkeypatch.setattr(completion_persona, "_PERSONA_IOO_BUDGET_AUTO_ADJUST_ENABLED", True)
+    monkeypatch.setattr(completion_persona, "_PERSONA_IOO_BUDGET_AUTO_REDUCTION_FACTOR", 0.50)
+    monkeypatch.setattr(completion_persona, "_PERSONA_IOO_BUDGET_AUTO_MIN_TOKENS", 120)
+    with completion_persona._persona_alert_guard:
+        completion_persona._persona_ioo_windows.clear()
 
-    base_budget = int(chat_endpoint_module._PERSONA_EXEMPLAR_DEFAULT_BUDGET)
+    base_budget = int(completion_persona._PERSONA_EXEMPLAR_DEFAULT_BUDGET)
 
     payload = {
         "api_provider": "local-llm",
@@ -786,7 +786,7 @@ def test_chat_completion_auto_adjusts_persona_budget_after_sustained_ioo_alerts(
         "persona_debug": True,
     }
 
-    for _ in range(int(chat_endpoint_module._PERSONA_IOO_SUSTAIN_WINDOW)):
+    for _ in range(int(completion_persona._PERSONA_IOO_SUSTAIN_WINDOW)):
         response = test_client.post("/api/v1/chat/completions", json=payload, headers=auth_headers)
         assert response.status_code == 200
 

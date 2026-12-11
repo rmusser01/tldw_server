@@ -2,16 +2,29 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+import re
+import time
 from collections.abc import Awaitable, Callable, Mapping
+from datetime import date, datetime, timezone
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import HTTPException
+from fastapi.encoders import jsonable_encoder
+from loguru import logger
 
+import tldw_Server_API.app.core.Chat.chat_metrics as _chat_metrics
 import tldw_Server_API.app.core.exceptions as _exceptions
 import tldw_Server_API.app.core.LLM_Calls.structured_generation as _structured_generation
+import tldw_Server_API.app.core.Utils.chunked_image_processor as _chunked_image_processor
+import tldw_Server_API.app.core.Utils.image_validation as _image_validation
 from tldw_Server_API.app.core.Buddy.publication import current_buddy_publication
 from tldw_Server_API.app.core.Character_Chat.chat_settings_validation import validate_chat_settings_storage
 from tldw_Server_API.app.core.Character_Chat.modules.character_utils import sanitize_sender_name
+from tldw_Server_API.app.core.Chat.chat_exceptions import ChatDatabaseError, ChatErrorCode, ChatModuleException
+from tldw_Server_API.app.core.Chat.completion_errors import _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS
 from tldw_Server_API.app.core.Chat.generation_metadata import (
     sanitize_generation_metadata,
 )
@@ -22,7 +35,14 @@ from tldw_Server_API.app.core.Chat.retained_thinking import (
     sanitize_provider_continuation,
     sanitize_retained_thinking,
 )
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, NotFoundError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    CharactersRAGDB,
+    CharactersRAGDBError,
+    ConflictError,
+    InputError,
+    NotFoundError,
+)
+from tldw_Server_API.app.core.Utils.image_validation import get_max_base64_bytes
 from tldw_Server_API.app.core.LLM_Calls.provider_results import MOONSHOT_REASONING_KEY, bounded_moonshot_reasoning
 
 if TYPE_CHECKING:
@@ -119,22 +139,22 @@ def save_workspace_chat_model_selection(
         return
     try:
         with chat_db.transaction() as conn:
-            state = chat_db.conversation_resume_store.get_roleplay_resume_state(
+            resume_state = chat_db.conversation_resume_store.get_roleplay_resume_state(
                 conversation_id,
                 conn=conn,
                 lock_for_update=True,
                 owner_client_id=owner_client_id,
             )
-            conversation = state["conversation"]
+            conversation = resume_state["conversation"]
             if (
                 conversation.get("scope_type") != "workspace"
                 or conversation.get("character_id") is not None
                 or conversation.get("assistant_kind") is not None
                 or conversation.get("assistant_id") is not None
-                or (state.get("behavior_snapshot") or {}).get("status", "missing") != "missing"
+                or (resume_state.get("behavior_snapshot") or {}).get("status", "missing") != "missing"
             ):
                 return
-            settings = dict(state.get("settings") or {})
+            settings = dict(resume_state.get("settings") or {})
             if settings.get("provider") == provider and settings.get("model") == model:
                 return
             settings.update(provider=provider, model=model)
@@ -143,7 +163,7 @@ def save_workspace_chat_model_selection(
                 conversation_id,
                 settings,
                 conn=conn,
-                expected_settings_version=state["settings_version"] or 0,
+                expected_settings_version=resume_state["settings_version"] or 0,
             ):
                 raise HTTPException(status_code=409, detail="Conversation changed while saving Chat model settings.")
     except NotFoundError as exc:
@@ -213,6 +233,476 @@ def assistant_generation_extra(message: Mapping[str, Any]) -> dict[str, Any]:
     if cleaned_continuation is not None:
         extra[PROVIDER_CONTINUATION_KEY] = cleaned_continuation
     return extra
+
+
+async def _process_content_for_db_sync(
+    content_iterable: Any, # Can be list of dicts or string
+    conversation_id: str, # For logging
+    *,
+    image_details: list[str] | None = None,
+) -> tuple[list[str], list[tuple[bytes, str]]]:
+    """
+    Async helper to process message content, including base64 decoding.
+    Runs within the event loop (uses async image processor when available).
+    When supplied, image_details receives one option per successfully decoded image.
+    """
+    from tldw_Server_API.app.core.Chat import completion_settings as _completion_settings
+
+    text_parts_sync: list[str] = []
+    images_sync: list[tuple[bytes, str]] = []   # (bytes, mime)
+
+    processed_content_iterable: Any # Define type more specifically if possible
+    if content_iterable is None:
+        processed_content_iterable = []
+    elif isinstance(content_iterable, str):
+        processed_content_iterable = [{"type": "text", "text": content_iterable}]
+    elif isinstance(content_iterable, list):
+        processed_content_iterable = content_iterable
+    else:
+        logger.warning(
+            '[DB SYNC] Unsupported content type={} for conv={}, treating as unsupported text.',
+            type(content_iterable),
+            conversation_id
+        )
+        processed_content_iterable = [{"type": "text", "text": f"<unsupported content type: {type(content_iterable).__name__}>"}]
+
+    for part in processed_content_iterable:
+        if isinstance(part, str):
+            text_parts_sync.append(part)
+            continue
+        if not isinstance(part, dict):
+            if hasattr(part, "model_dump"):
+                try:
+                    part = part.model_dump(exclude_none=True)
+                except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as e:
+                    logger.debug(
+                        'model_dump failed for part type={}, falling back to string: {}',
+                        type(part).__name__,
+                        e,
+                    )
+                    part = {"type": "text", "text": str(part)}
+            else:
+                p_type_attr = getattr(part, "type", None)
+                if p_type_attr == "text":
+                    text_parts_sync.append(str(getattr(part, "text", "")))
+                    continue
+                if p_type_attr == "image_url":
+                    image_url_obj = getattr(part, "image_url", None)
+                    if hasattr(image_url_obj, "model_dump"):
+                        try:
+                            image_url_obj = image_url_obj.model_dump(exclude_none=True)
+                        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as e:
+                            logger.debug("model_dump failed for image_url_obj, setting to None: {}", e)
+                            image_url_obj = None
+                    if not isinstance(image_url_obj, dict):
+                        image_url_obj = {"url": getattr(image_url_obj, "url", "") if image_url_obj is not None else ""}
+                    part = {"type": "image_url", "image_url": image_url_obj}
+                else:
+                    text_parts_sync.append(str(part))
+                    continue
+        p_type = part.get("type")
+        if p_type == "text":
+            max_text_length = _completion_settings.MAX_TEXT_LENGTH
+            snippet = str(part.get("text", ""))[:max_text_length + 1]
+            if len(snippet) > max_text_length:
+                logger.info(
+                    '[DB SYNC] Trimmed over-long text part (>{} chars) for conv={}',
+                    max_text_length,
+                    conversation_id
+                )
+                snippet = snippet[:max_text_length]
+            text_parts_sync.append(snippet)
+        elif p_type == "image_url":
+            url_dict = part.get("image_url", {})
+            if not isinstance(url_dict, dict):
+                if hasattr(url_dict, "model_dump"):
+                    try:
+                        url_dict = url_dict.model_dump(exclude_none=True)
+                    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
+                        url_dict = {}
+                if not isinstance(url_dict, dict):
+                    url_dict = {"url": getattr(url_dict, "url", "")}
+            url_str = url_dict.get("url", "")
+            detail = url_dict.get("detail")
+            if not isinstance(detail, str) or detail not in {"auto", "high", "low"}:
+                detail = "auto"
+
+            if url_str.startswith("data:"):
+                # Use chunked image processor for large images
+                image_processor = _chunked_image_processor.get_image_processor()
+                if image_processor and len(url_str) > 100000:  # Large image, use chunked processing
+                    is_valid, decoded_bytes, mime_type, error_msg = await image_processor.process_image_url(
+                        url_str, get_max_base64_bytes()
+                    )
+                    if is_valid and decoded_bytes:
+                        images_sync.append((decoded_bytes, mime_type))
+                        if image_details is not None:
+                            image_details.append(detail)
+                        logger.debug("[DB SYNC] Successfully processed large image for conv={}", conversation_id)
+                    else:
+                        logger.warning(
+                            '[DB SYNC] Large image processing failed for conv={}: {}',
+                            conversation_id, error_msg
+                        )
+                        text_parts_sync.append(f"<Image failed: {error_msg}>")
+                else:
+                    # Small image or processor not available - use standard validation
+                    is_valid, mime_type, decoded_bytes = _image_validation.validate_image_url(url_str)
+                    if is_valid and decoded_bytes:
+                        images_sync.append((decoded_bytes, mime_type))
+                        if image_details is not None:
+                            image_details.append(detail)
+                        logger.debug("[DB SYNC] Successfully validated and decoded image for conv={}", conversation_id)
+                    else:
+                        logger.warning(
+                            '[DB SYNC] Image validation failed for conv={}, storing as text placeholder',
+                            conversation_id
+                        )
+                        # Provide more context about the failed image
+                        text_parts_sync.append(f"<Image failed validation: {mime_type if mime_type else 'unknown type'}>")
+            else:
+                logger.warning(
+                    "[DB SYNC] image_url part was not a valid data URI or did not pass checks, storing as text placeholder. conv={}, url_start='{}...'",
+                    conversation_id, url_str
+                )
+                text_parts_sync.append(f"<Image URL (not processed): {url_str[:200]}>")
+    return text_parts_sync, images_sync
+
+
+def _jsonify_metadata_payload(value: Any) -> Any:
+    """Best-effort conversion of metadata objects to JSON-safe structures."""
+    if value is None:
+        return None
+    try:
+        encoded = jsonable_encoder(value)
+    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
+        encoded = value
+    try:
+        return json.loads(json.dumps(encoded, default=str))
+    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
+        logger.warning(
+            'Failed to normalize metadata payload of type {}: {}',
+            type(value).__name__,
+            exc,
+        )
+        if isinstance(encoded, (dict, list, str, int, float, bool)) or encoded is None:
+            return encoded
+        return str(encoded)
+
+
+def _normalize_message_timestamp(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        dt = value
+    elif isinstance(value, date):
+        dt = datetime(value.year, value.month, value.day, tzinfo=timezone.utc)
+    elif isinstance(value, (int, float)):
+        try:
+            dt = datetime.fromtimestamp(float(value), tz=timezone.utc)
+        except (ValueError, OSError, OverflowError):
+            return None
+    elif isinstance(value, str):
+        s = value.strip()
+        if not s:
+            return None
+        s_norm = s[:-1] + "+00:00" if s.endswith("Z") else s
+        try:
+            dt = datetime.fromisoformat(s_norm)
+        except ValueError:
+            try:
+                dt = datetime.fromtimestamp(float(s), tz=timezone.utc)
+            except (ValueError, OSError, OverflowError):
+                return None
+    else:
+        return None
+
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return (
+        dt.astimezone(timezone.utc)
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+
+
+def _persist_message_sync(
+    db: CharactersRAGDB,
+    payload: dict[str, Any],
+    tool_calls: Any | None,
+    extra_metadata: dict[str, Any] | None,
+) -> str | None:
+    """Persist a message and optional metadata synchronously."""
+    message_id = db.add_message(payload)
+    if tool_calls is not None or extra_metadata is not None:
+        success = db.add_message_metadata(message_id, tool_calls=tool_calls, extra=extra_metadata)
+        if not success:
+            raise CharactersRAGDBError(
+                f"Failed to persist metadata for message {message_id}"
+            )
+    return message_id
+
+
+async def _save_message_turn_to_db(
+    db: CharactersRAGDB,
+    conversation_id: str,
+    message_obj: dict[str, Any],
+    use_transaction: bool = False,
+) -> str | None:
+    """
+    Persist a single user/assistant message.
+    - Validates size/format.
+    - CPU-bound content processing (image decoding) is run in an executor.
+    - DB write is run in an executor.
+    - Logs only metadata, never raw content.
+    - Can optionally use transactions for atomic operations.
+    """
+    from tldw_Server_API.app.core.Buddy.publication import current_buddy_publication
+    from tldw_Server_API.app.core.exceptions import BuddyPublicationRevokedError
+
+    # Capture before run_in_executor: executor threads do not inherit ContextVars.
+    publication = current_buddy_publication.get()
+    metrics = _chat_metrics.get_chat_metrics()
+    current_loop = asyncio.get_running_loop()
+    role = message_obj.get("role")
+    if role not in ("user", "assistant", "tool", "system"):
+        logger.warning("Skip DB save: invalid role='{}' for conv={}", role, conversation_id)
+        return None
+
+    content = message_obj.get("content")
+
+    try:
+        # Track image processing if content contains images
+        image_start_time = time.time()
+        # Call async function directly instead of using run_in_executor
+        image_details: list[str] = []
+        text_parts, images = await _process_content_for_db_sync(
+            content, conversation_id, image_details=image_details,
+        )
+
+        # Track image processing metrics if images were processed
+        if images:
+            image_processing_time = time.time() - image_start_time
+            for img_bytes, _ in images:
+                try:
+                    size = len(img_bytes) if img_bytes is not None else 0
+                except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
+                    size = 0
+                metrics.track_image_processing(
+                    size_bytes=size,
+                    validation_time=image_processing_time
+                )
+    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as e_proc:
+        error = ChatDatabaseError(
+            message="Failed to process message content for saving",
+            operation="message_content_processing",
+            details={"conversation_id": conversation_id, "role": role},
+            cause=e_proc
+        )
+        error.log()
+        return None
+
+    tool_calls_raw = message_obj.get("tool_calls")
+    function_call_raw = message_obj.get("function_call")
+    serialized_tool_calls = _jsonify_metadata_payload(tool_calls_raw) if tool_calls_raw else None
+    serialized_extra: dict[str, Any] | None = None
+    if function_call_raw is not None:
+        serialized_extra = {"function_call": _jsonify_metadata_payload(function_call_raw)}
+    tool_call_id_raw = message_obj.get("tool_call_id")
+    if tool_call_id_raw is not None:
+        if serialized_extra is None:
+            serialized_extra = {}
+        serialized_extra["tool_call_id"] = _jsonify_metadata_payload(tool_call_id_raw)
+    if role == "tool":
+        tool_name = message_obj.get("name")
+        if tool_name:
+            if serialized_extra is None:
+                serialized_extra = {}
+            serialized_extra["tool_name"] = _jsonify_metadata_payload(tool_name)
+    # Preserve sender role/name separately to avoid role misclassification when sender is custom.
+    sender_meta: dict[str, Any] = {}
+    if role in ("user", "assistant", "system", "tool"):
+        sender_meta["sender_role"] = _jsonify_metadata_payload(role)
+    sender_name_raw = message_obj.get("name")
+    if role in ("user", "assistant", "system") and sender_name_raw:
+        sender_meta["sender_name"] = _jsonify_metadata_payload(sender_name_raw)
+    placeholder_reason: str | None = None
+
+    if not "\n".join(text_parts) and not images:
+        if serialized_tool_calls is not None:
+            text_parts = [call_display_placeholder("tool_calls", serialized_tool_calls)]
+            placeholder_reason = "tool_calls"
+        elif role == "tool" and content == "" and tool_call_id_raw is not None:
+            text_parts = ["[empty tool result]"]
+            placeholder_reason = "empty_tool_result"
+        elif function_call_raw is not None:
+            placeholder_reason = "function_call"
+            text_parts = [call_display_placeholder("function_call", serialized_extra["function_call"])]
+        else:
+            logger.warning(
+                'Message with no valid content after processing for conv={}, saving placeholder',
+                conversation_id,
+            )
+            text_parts = ["<Message processing failed - no valid content>"]
+            placeholder_reason = "invalid_content"
+
+    if placeholder_reason:
+        if serialized_extra is None:
+            serialized_extra = {}
+        serialized_extra["content_placeholder_reason"] = placeholder_reason
+
+    # This application-only correlation is written with the user, even if the provider fails.
+    client_message_id = message_obj.get("client_message_id")
+    if role == "user" and isinstance(client_message_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", client_message_id):
+        if serialized_extra is None:
+            serialized_extra = {}
+        serialized_extra["client_message_id"] = client_message_id
+
+    system_block_id = message_obj.get("system_instruction_block_id")
+    if role == "system" and isinstance(system_block_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", system_block_id):
+        if serialized_extra is None:
+            serialized_extra = {}
+        serialized_extra["system_instruction_block_id"] = system_block_id
+
+    if sender_meta:
+        if serialized_extra is None:
+            serialized_extra = {}
+        serialized_extra.update(sender_meta)
+
+    generation_extra = assistant_generation_extra(message_obj)
+    if generation_extra:
+        if serialized_extra is None:
+            serialized_extra = {}
+        serialized_extra.update(generation_extra)
+
+    if serialized_extra is not None and not serialized_extra:
+        serialized_extra = None
+
+    # Persist the primary image via the schema-supported columns.
+    primary_image_data: bytes | None = None
+    primary_image_mime: str | None = None
+    normalized_images: list[dict[str, Any]] = []
+    if images:
+        for img_bytes, img_mime in images:
+            if img_bytes is None or img_mime is None:
+                continue
+            normalized_images.append({"data": img_bytes, "mime": img_mime})
+        if normalized_images:
+            primary_image_data = normalized_images[0]["data"]
+            primary_image_mime = normalized_images[0]["mime"]
+
+    if normalized_images:
+        if serialized_extra is None:
+            serialized_extra = {}
+        serialized_extra["image_details"] = image_details
+
+    if not text_parts and normalized_images:
+        text_parts = [f"<Image attachment x{len(normalized_images)}>"]
+        if serialized_extra is None:
+            serialized_extra = {}
+        serialized_extra["content_placeholder_reason"] = "image_attachment"
+
+    # Store sender role in DB; preserve display name in metadata.
+    sender = role or "assistant"
+    if role == "tool":
+        sender = "tool"
+    parent_message_id_raw = message_obj.get("parent_message_id")
+    parent_message_id = (
+        parent_message_id_raw.strip()
+        if isinstance(parent_message_id_raw, str)
+        else None
+    )
+    db_payload = {
+        "conversation_id": conversation_id,
+        "sender": sender,
+        "content": "\n".join(text_parts) if text_parts else "",
+        "image_data": primary_image_data,
+        "image_mime_type": primary_image_mime,
+        "client_id": db.client_id,
+    }
+    if parent_message_id:
+        db_payload["parent_message_id"] = parent_message_id
+    timestamp = _normalize_message_timestamp(message_obj.get("timestamp"))
+    if timestamp:
+        db_payload["timestamp"] = timestamp
+    if normalized_images:
+        # Remove helper position key before persisting
+        db_payload["images"] = [{"data": item["data"], "mime": item["mime"]} for item in normalized_images]
+
+    try:
+        async with metrics.track_database_operation("save_message"):
+            if use_transaction or publication is not None:
+                def _persist_with_transaction() -> tuple[str | None, int]:
+                    retries = 0
+                    max_retries = 3
+                    while True:
+                        try:
+                            with db.transaction() as conn:
+                                if publication is not None:
+                                    publication.repository.assert_publication(conn, publication.turn, conversation_id)
+                                message_id = _persist_message_sync(
+                                    db,
+                                    db_payload,
+                                    serialized_tool_calls,
+                                    serialized_extra,
+                                )
+                                if publication is not None:
+                                    publication.repository.record_message(conn, publication.turn["id"], role, message_id)
+                                return message_id, retries
+                        except ConflictError:
+                            retries += 1
+                            if retries >= max_retries:
+                                raise
+                            time.sleep(0.1 * (2 ** retries))
+                        except InputError:
+                            raise
+                        except CharactersRAGDBError:
+                            raise
+
+                try:
+                    result, retries = await current_loop.run_in_executor(None, _persist_with_transaction)
+                    metrics.track_transaction(success=True, retries=retries)
+                    metrics.track_message_saved(conversation_id, role)
+                    return result
+                except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
+                    metrics.track_transaction(success=False, retries=0)
+                    raise
+            else:
+                saver = partial(
+                    _persist_message_sync,
+                    db,
+                    db_payload,
+                    serialized_tool_calls,
+                    serialized_extra,
+                )
+                result = await current_loop.run_in_executor(None, saver)
+                metrics.track_message_saved(conversation_id, role)
+                return result
+    except BuddyPublicationRevokedError:
+        # Fail closed. Ordinary best-effort persistence must not swallow Stop.
+        raise
+    except (InputError, ConflictError, CharactersRAGDBError) as e_db:
+        error = ChatDatabaseError(
+            message="Database error saving message",
+            operation="save_message",
+            details={
+                "conversation_id": conversation_id,
+                "error_type": type(e_db).__name__,
+                "sender": db_payload.get("sender")
+            },
+            cause=e_db
+        )
+        error.log()
+        return None
+    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as e_unexpected_db:
+        error = ChatModuleException(
+            code=ChatErrorCode.INT_UNEXPECTED_ERROR,
+            message="Unexpected error saving message to database",
+            details={"conversation_id": conversation_id},
+            cause=e_unexpected_db
+        )
+        error.log(level="critical")
+        return None
 
 
 async def save_assistant_message(

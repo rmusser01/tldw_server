@@ -21,9 +21,12 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
     ProviderCredentialTerminalError,
 )
 from tldw_Server_API.app.core.Chat.chat_exceptions import ChatErrorCode, ChatModuleException
-from tldw_Server_API.app.core.Chat.completion_admission import (
+from tldw_Server_API.app.core.Chat.completion_admission import _mandatory_audit_unavailable_detail
+from tldw_Server_API.app.core.Chat.completion_errors import (
     _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS,
-    _mandatory_audit_unavailable_detail,
+    _provider_credential_error_code as _provider_credential_error_code,
+    _provider_credential_http_exception as _provider_credential_http_exception,
+    _provider_credential_http_exception_for_code as _provider_credential_http_exception_for_code,
 )
 from tldw_Server_API.app.core.Chat.streaming_utils import (
     PROVIDER_STREAM_ERROR_MESSAGES,
@@ -31,7 +34,6 @@ from tldw_Server_API.app.core.Chat.streaming_utils import (
 )
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError, ConflictError, InputError
 from tldw_Server_API.app.core.exceptions import ChatModelNotAvailableError, raise_detached_error
-from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_POLICY_CODES
 from tldw_Server_API.app.core.LLM_Calls.sse import sse_done
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
 
@@ -54,30 +56,6 @@ def _build_chat_error_audit_metadata(
 _PROVIDER_CREDENTIAL_MESSAGES = PROVIDER_STREAM_ERROR_MESSAGES
 
 
-def _provider_credential_error_code(exc: BaseException) -> str | None:
-    """Return an allow-listed public code for a typed credential failure."""
-    if isinstance(exc, ProviderCredentialTerminalError):
-        return exc.code
-    if isinstance(exc, ChatAuthenticationError):
-        return "provider_authentication_failed"
-    if isinstance(exc, ChatConfigurationError):
-        code = getattr(exc, "error_code", None)
-        return code if code in _PROVIDER_CREDENTIAL_MESSAGES else "provider_configuration_invalid"
-    if isinstance(exc, ByokResolutionError):
-        code = getattr(exc, "policy_code", exc.code)
-        return code if code in _PROVIDER_CREDENTIAL_MESSAGES else "provider_configuration_invalid"
-    detail = getattr(exc, "detail", None)
-    if isinstance(detail, dict):
-        detail_code = detail.get("error_code")
-        if detail_code in _PROVIDER_CREDENTIAL_MESSAGES:
-            return str(detail_code)
-    try:
-        status_code = int(getattr(exc, "status_code", 0) or 0)
-    except (TypeError, ValueError):
-        return None
-    if status_code == status.HTTP_401_UNAUTHORIZED:
-        return "provider_authentication_failed"
-    return None
 
 
 def _admitted_native_provider_error_response(
@@ -105,36 +83,8 @@ def _admitted_native_provider_error_response(
     return StreamingResponse(failed_stream(), media_type="text/event-stream")
 
 
-def _provider_credential_http_exception(exc: BaseException) -> HTTPException:
-    """Map internal credential failures to bounded downstream-provider errors."""
-    code = _provider_credential_error_code(exc) or "provider_configuration_invalid"
-    return _provider_credential_http_exception_for_code(code)
 
 
-def _provider_credential_http_exception_for_code(code: str, message: str | None = None) -> HTTPException:
-    """Build a bounded downstream-provider response for an allow-listed code.
-
-    ``message`` is used only for ``model_not_available``, whose text names the request's own model and provider.
-    """
-    if code not in _PROVIDER_CREDENTIAL_MESSAGES:
-        code = "provider_configuration_invalid"
-    if code == "model_not_available":
-        return HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail={"error_code": code, "message": message or _PROVIDER_CREDENTIAL_MESSAGES[code]},
-        )
-    if code in ADMIN_POLICY_CODES:
-        status_code = status.HTTP_403_FORBIDDEN
-    elif code == "provider_rate_limited":
-        status_code = status.HTTP_429_TOO_MANY_REQUESTS
-    elif code in {"provider_authentication_failed", "provider_unavailable"}:
-        status_code = status.HTTP_502_BAD_GATEWAY
-    else:
-        status_code = status.HTTP_503_SERVICE_UNAVAILABLE
-    return HTTPException(
-        status_code=status_code,
-        detail={"error_code": code, "message": _PROVIDER_CREDENTIAL_MESSAGES[code]},
-    )
 
 
 def _model_not_available_detail(provider: str, model: str) -> dict[str, Any]:

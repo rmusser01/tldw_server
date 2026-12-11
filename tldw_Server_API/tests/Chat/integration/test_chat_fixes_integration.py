@@ -154,34 +154,31 @@ class TestDuplicateSerializationFix:
     """Test that request JSON is only serialized once."""
 
     @pytest.mark.asyncio
-    async def test_single_json_serialization(self):
+    async def test_single_json_serialization(self, monkeypatch):
         """Test that request is only serialized once for performance."""
+        from types import SimpleNamespace
+
+        from tldw_Server_API.app.core.Chat import completion_admission
+        from tldw_Server_API.app.core.Chat.call_state import ChatCompletionCall
+        from tldw_Server_API.app.core.Chat.chat_validators import validate_request_size
+
         request_data = ChatCompletionRequest(
             model="test-model", messages=[ChatCompletionUserMessageParam(role="user", content="Test message")]
         )
+        state = ChatCompletionCall()
+        state.validation_request_data = request_data
+        state.enforce_image_size = True
+        state.max_image_bytes = 1024
+        state.metrics = MagicMock()
+        validate_size = MagicMock(wraps=validate_request_size)
+        serialize = MagicMock(wraps=json.dumps)
+        monkeypatch.setattr(completion_admission, "validate_request_size", validate_size)
+        monkeypatch.setattr(completion_admission, "json", SimpleNamespace(dumps=serialize))
 
-        with patch("json.dumps") as mock_dumps:
-            mock_dumps.return_value = '{"test": "data"}'
+        await completion_admission._revalidate_injected_request(state)
 
-            # Mock other dependencies
-            with patch("tldw_Server_API.app.api.v1.endpoints.chat.validate_request_payload") as mock_validate:
-                mock_validate.return_value = (True, None)
-
-                with patch("tldw_Server_API.app.api.v1.endpoints.chat.validate_request_size") as mock_size:
-                    # This should receive the cached JSON
-
-                    # Simulate partial execution of create_chat_completion
-                    # to test JSON serialization
-                    request_json = json.dumps(request_data.model_dump())
-                    request_json_bytes = request_json.encode()
-
-                    # Validate gets the cached version
-                    from tldw_Server_API.app.api.v1.schemas.chat_validators import validate_request_size
-
-                    validate_request_size(request_json)
-
-        # Should only serialize once
-        assert mock_dumps.call_count == 1
+        serialize.assert_called_once_with(request_data.model_dump())
+        validate_size.assert_called_once_with(state.request_json)
 
 
 class TestConversationRaceCondition:
@@ -323,11 +320,11 @@ class TestConfigurationLoading:
 
     def test_config_values_loaded(self):
         """Test that chat module loads configuration values."""
-        from tldw_Server_API.app.api.v1.endpoints.chat import (
-            MAX_BASE64_BYTES,
-            MAX_TEXT_LENGTH,
-            MAX_MESSAGES_PER_REQUEST,
+        from tldw_Server_API.app.api.v1.endpoints.chat import MAX_BASE64_BYTES
+        from tldw_Server_API.app.core.Chat.completion_settings import (
             MAX_IMAGES_PER_REQUEST,
+            MAX_MESSAGES_PER_REQUEST,
+            MAX_TEXT_LENGTH,
         )
 
         # These should be loaded from config or have defaults

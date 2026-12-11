@@ -54,11 +54,10 @@ def test_chat_command_revalidates_after_injection(monkeypatch, test_client, auth
     monkeypatch.setenv("CHAT_COMMANDS_ENABLED", "1")
     monkeypatch.setenv("CHAT_COMMAND_INJECTION_MODE", "system")
 
-    from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
-    from tldw_Server_API.app.core.Chat import command_router
+    from tldw_Server_API.app.core.Chat import command_router, completion_settings
 
     # Force a very small text limit so injected content exceeds the cap
-    monkeypatch.setattr(chat_endpoint, "MAX_TEXT_LENGTH", 10)
+    monkeypatch.setattr(completion_settings, "MAX_TEXT_LENGTH", 10)
 
     class Result:
         ok = True

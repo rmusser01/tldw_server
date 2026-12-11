@@ -47,7 +47,7 @@
   "api/v1/endpoints/character_memory.py": {"monkeypatch": 2, "other": 0, "reason": null},
   "api/v1/endpoints/character_messages.py": {"monkeypatch": 21, "other": 0, "reason": null},
   "api/v1/endpoints/characters_endpoint.py": {"monkeypatch": 0, "other": 20, "reason": null},
-  "api/v1/endpoints/chat.py": {"monkeypatch": 85, "other": 195, "reason": "saved-media analysis must not use provider fallback even when it is on: the test sets ENABLE_PROVIDER_FALLBACK, a flag defined on the endpoint that ~40 tests patch there; moving it is TASK-13950.20 drain work"},
+  "api/v1/endpoints/chat.py": {"monkeypatch": 41, "other": 186, "reason": "saved-media analysis must not use provider fallback even when it is on: the test sets ENABLE_PROVIDER_FALLBACK, a flag defined on the endpoint that ~40 tests patch there; moving it is TASK-13950.20 drain work"},
   "api/v1/endpoints/chat_dictionaries.py": {"monkeypatch": 1, "other": 0, "reason": null},
   "api/v1/endpoints/chat_documents.py": {"monkeypatch": 8, "other": 0, "reason": null},
   "api/v1/endpoints/chat_grammars.py": {"monkeypatch": 1, "other": 0, "reason": null},
