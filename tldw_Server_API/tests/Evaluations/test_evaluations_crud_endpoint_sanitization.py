@@ -1,7 +1,10 @@
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
 import pytest
 from fastapi import HTTPException, Response
 
-from tldw_Server_API.app.api.v1.endpoints.evaluations import evaluations_crud
+from tldw_Server_API.app.api.v1.endpoints.evaluations import evaluations_creation, evaluations_crud
 from tldw_Server_API.app.api.v1.schemas.evaluation_schemas_unified import (
     CreateEvaluationRequest,
     EvaluationSpec,
@@ -99,102 +102,6 @@ class _RaisingHeaders:
 
 class _ResponseWithRaisingHeaders:
     headers = _RaisingHeaders()
-
-
-class _EvaluationLookupDebugDB:
-    def lookup_idempotency(self, *_args: object, **_kwargs: object) -> None:
-        raise RuntimeError("crud lookup leaked /private/evals-crud.db")
-
-    def record_idempotency(self, *_args: object, **_kwargs: object) -> None:
-        return None
-
-
-class _EvaluationLookupDebugService:
-    def __init__(self):
-        self.db = _EvaluationLookupDebugDB()
-
-    async def create_evaluation(self, **_kwargs: object) -> dict[str, object]:
-        return _evaluation_row()
-
-
-class _EvaluationReplayDebugDB:
-    def lookup_idempotency(self, *_args: object, **_kwargs: object) -> str:
-        return "existing-eval-secret"
-
-
-class _EvaluationReplayDebugService:
-    def __init__(self):
-        self.db = _EvaluationReplayDebugDB()
-
-    async def get_evaluation(self, eval_id: str, **_kwargs: object) -> dict[str, object]:
-        return _evaluation_row(eval_id)
-
-
-class _EvaluationRecordDebugDB:
-    def lookup_idempotency(self, *_args: object, **_kwargs: object) -> None:
-        return None
-
-    def record_idempotency(self, *_args: object, **_kwargs: object) -> None:
-        raise RuntimeError("crud record leaked /private/evals-crud.db")
-
-
-class _EvaluationRecordDebugService:
-    def __init__(self):
-        self.db = _EvaluationRecordDebugDB()
-
-    async def create_evaluation(self, **_kwargs: object) -> dict[str, object]:
-        return _evaluation_row()
-
-
-class _RunLookupDebugDB:
-    def lookup_idempotency(self, *_args: object, **_kwargs: object) -> None:
-        raise RuntimeError("crud lookup leaked /private/evals-crud.db")
-
-    def record_idempotency(self, *_args: object, **_kwargs: object) -> None:
-        return None
-
-
-class _RunLookupDebugService:
-    def __init__(self):
-        self.db = _RunLookupDebugDB()
-
-    async def get_evaluation(self, *_args: object, **_kwargs: object) -> None:
-        return None
-
-    async def create_run(self, **_kwargs: object) -> dict[str, object]:
-        return _run_row()
-
-
-class _RunReplayDebugDB:
-    def lookup_idempotency(self, *_args: object, **_kwargs: object) -> str:
-        return "existing-run-secret"
-
-
-class _RunReplayDebugService:
-    def __init__(self):
-        self.db = _RunReplayDebugDB()
-
-    async def get_run(self, run_id: str, **_kwargs: object) -> dict[str, object]:
-        return _run_row(run_id)
-
-
-class _RunRecordDebugDB:
-    def lookup_idempotency(self, *_args: object, **_kwargs: object) -> None:
-        return None
-
-    def record_idempotency(self, *_args: object, **_kwargs: object) -> None:
-        raise RuntimeError("crud record leaked /private/evals-crud.db")
-
-
-class _RunRecordDebugService:
-    def __init__(self):
-        self.db = _RunRecordDebugDB()
-
-    async def get_evaluation(self, *_args: object, **_kwargs: object) -> None:
-        return None
-
-    async def create_run(self, **_kwargs: object) -> dict[str, object]:
-        return _run_row()
 
 
 class _ListingEvaluationService:
@@ -314,55 +221,31 @@ async def test_create_evaluation_sanitizes_backend_fallback_log(monkeypatch: pyt
     _assert_sanitized_log(logger_stub, "Failed to create evaluation")
 
 
-async def test_create_evaluation_sanitizes_idempotency_lookup_debug(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    logger_stub = _patch_service(monkeypatch, _EvaluationLookupDebugService())
+@pytest.mark.parametrize("operation", ["lookup", "record"])
+async def test_create_evaluation_fails_closed_on_keyed_storage_error(monkeypatch, operation):
+    logger_stub = _patch_failing_service(monkeypatch)
+    error = RuntimeError(f"{operation} leaked /private/evals-crud.db")
+    monkeypatch.setattr(evaluations_creation, "create_resource", AsyncMock(side_effect=error))
+    with pytest.raises(HTTPException) as exc_info:
+        await evaluations_crud.create_evaluation(
+            eval_request=_create_request(),
+            user_id=object(), current_user=_user(), idempotency_key="idem-key-secret", response=Response(),
+        )
+    _assert_sanitized_detail(exc_info, "Failed to create evaluation: An error occurred during evaluation creation")
+    _assert_sanitized_log(logger_stub, "Failed to create evaluation")
 
-    response = await evaluations_crud.create_evaluation(
+
+async def test_create_evaluation_sanitizes_replay_header_failure(monkeypatch):
+    logger_stub = _patch_failing_service(monkeypatch)
+    monkeypatch.setattr(evaluations_creation, "logger", logger_stub)
+    row = _evaluation_row("existing-eval-secret")
+    monkeypatch.setattr(evaluations_creation, "create_resource", AsyncMock(return_value=SimpleNamespace(row=row, replay=True)))
+    reply = await evaluations_crud.create_evaluation(
         eval_request=_create_request(),
-        user_id=object(),
-        current_user=_user(),
-        idempotency_key="idem-key-secret",
-        response=Response(),
+        user_id=object(), current_user=_user(), idempotency_key="idem-key-secret", response=_ResponseWithRaisingHeaders(),
     )
-
-    assert response.id == "sensitive-eval-id"
-    _assert_sanitized_debug(logger_stub, "evaluations_crud: evaluation idempotency lookup failed")
-
-
-async def test_create_evaluation_sanitizes_idempotent_replay_header_debug(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    logger_stub = _patch_service(monkeypatch, _EvaluationReplayDebugService())
-
-    response = await evaluations_crud.create_evaluation(
-        eval_request=_create_request(),
-        user_id=object(),
-        current_user=_user(),
-        idempotency_key="idem-key-secret",
-        response=_ResponseWithRaisingHeaders(),
-    )
-
-    assert response.id == "existing-eval-secret"
-    _assert_sanitized_debug(logger_stub, "evaluations_crud: failed to set evaluation idempotency replay headers")
-
-
-async def test_create_evaluation_sanitizes_idempotency_record_debug(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    logger_stub = _patch_service(monkeypatch, _EvaluationRecordDebugService())
-
-    response = await evaluations_crud.create_evaluation(
-        eval_request=_create_request(),
-        user_id=object(),
-        current_user=_user(),
-        idempotency_key="idem-key-secret",
-        response=Response(),
-    )
-
-    assert response.id == "sensitive-eval-id"
-    _assert_sanitized_debug(logger_stub, "evaluations_crud: failed to record evaluation idempotency")
+    assert reply.id == row["id"]
+    assert logger_stub.debugs == [("Failed to set evaluation creation replay headers", (), {})]
 
 
 async def test_list_evaluations_sanitizes_backend_fallback_log(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -469,54 +352,31 @@ async def test_create_run_sanitizes_backend_fallback_log(monkeypatch: pytest.Mon
     _assert_sanitized_log(logger_stub, "Failed to create run")
 
 
-async def test_create_run_sanitizes_idempotency_lookup_debug(monkeypatch: pytest.MonkeyPatch) -> None:
-    logger_stub = _patch_service(monkeypatch, _RunLookupDebugService())
+@pytest.mark.parametrize("operation", ["lookup", "record"])
+async def test_create_run_fails_closed_on_keyed_storage_error(monkeypatch, operation):
+    logger_stub = _patch_failing_service(monkeypatch)
+    error = RuntimeError(f"{operation} leaked /private/evals-crud.db")
+    monkeypatch.setattr(evaluations_creation, "create_resource", AsyncMock(side_effect=error))
+    with pytest.raises(HTTPException) as exc_info:
+        await evaluations_crud.create_run(
+            eval_id="eval-1", request=evaluations_crud.CreateRunSimpleRequest(target_model="local"),
+            user_id=object(), current_user=_user(), idempotency_key="idem-key-secret", response=Response(),
+        )
+    _assert_sanitized_detail(exc_info, "Failed to create run: An error occurred during creating run")
+    _assert_sanitized_log(logger_stub, "Failed to create run")
 
-    response = await evaluations_crud.create_run(
-        eval_id="eval-1",
-        request=evaluations_crud.CreateRunSimpleRequest(target_model="gpt-4o-mini"),
-        user_id=object(),
-        current_user=_user(),
-        idempotency_key="idem-key-secret",
-        response=Response(),
+
+async def test_create_run_sanitizes_replay_header_failure(monkeypatch):
+    logger_stub = _patch_failing_service(monkeypatch)
+    monkeypatch.setattr(evaluations_creation, "logger", logger_stub)
+    row = _run_row("existing-run-secret")
+    monkeypatch.setattr(evaluations_creation, "create_resource", AsyncMock(return_value=SimpleNamespace(row=row, replay=True)))
+    reply = await evaluations_crud.create_run(
+        eval_id="eval-1", request=evaluations_crud.CreateRunSimpleRequest(target_model="local"),
+        user_id=object(), current_user=_user(), idempotency_key="idem-key-secret", response=_ResponseWithRaisingHeaders(),
     )
-
-    assert response.id == "sensitive-run-id"
-    _assert_sanitized_debug(logger_stub, "evaluations_crud: run idempotency lookup failed")
-
-
-async def test_create_run_sanitizes_idempotent_replay_header_debug(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    logger_stub = _patch_service(monkeypatch, _RunReplayDebugService())
-
-    response = await evaluations_crud.create_run(
-        eval_id="eval-1",
-        request=evaluations_crud.CreateRunSimpleRequest(target_model="gpt-4o-mini"),
-        user_id=object(),
-        current_user=_user(),
-        idempotency_key="idem-key-secret",
-        response=_ResponseWithRaisingHeaders(),
-    )
-
-    assert response.id == "existing-run-secret"
-    _assert_sanitized_debug(logger_stub, "evaluations_crud: failed to set run idempotency replay headers")
-
-
-async def test_create_run_sanitizes_idempotency_record_debug(monkeypatch: pytest.MonkeyPatch) -> None:
-    logger_stub = _patch_service(monkeypatch, _RunRecordDebugService())
-
-    response = await evaluations_crud.create_run(
-        eval_id="eval-1",
-        request=evaluations_crud.CreateRunSimpleRequest(target_model="gpt-4o-mini"),
-        user_id=object(),
-        current_user=_user(),
-        idempotency_key="idem-key-secret",
-        response=Response(),
-    )
-
-    assert response.id == "sensitive-run-id"
-    _assert_sanitized_debug(logger_stub, "evaluations_crud: failed to record run idempotency")
+    assert reply.id == row["id"]
+    assert logger_stub.debugs == [("Failed to set evaluation creation replay headers", (), {})]
 
 
 async def test_list_runs_sanitizes_backend_fallback_log(monkeypatch: pytest.MonkeyPatch) -> None:

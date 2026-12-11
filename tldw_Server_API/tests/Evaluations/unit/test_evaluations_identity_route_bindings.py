@@ -60,44 +60,15 @@ async def test_create_dataset_uses_canonical_identity_for_service_and_idempotenc
 ):
     captured: dict[str, object] = {}
 
-    class _DB:
-        def lookup_idempotency(self, _scope, _idempotency_key, user_id):
-            captured["lookup_user"] = user_id
-            return None
+    async def keyed(service, kind, key, owner, payload, response, **options):
+        captured.update(kind=kind, key=key, owner=owner, options=options)
+        return {"id": "ds_identity_1", "name": payload["name"], "created_by": owner, "sample_count": len(payload["samples"])}
 
-        def record_idempotency(self, _scope, _idempotency_key, _resource_id, user_id):
-            captured["record_user"] = user_id
-
-    class _Service:
-        def __init__(self):
-            self.db = _DB()
-
-        async def create_dataset(self, *, name, samples, description, metadata, created_by):
-            captured["created_by"] = created_by
-            captured["dataset_name"] = name
-            captured["sample_count"] = len(samples)
-            captured["metadata"] = metadata
-            captured["description"] = description
-            return "ds_identity_1"
-
-        async def get_dataset(self, dataset_id, created_by):
-            captured["get_created_by"] = created_by
-            return {
-                "id": dataset_id,
-                "object": "dataset",
-                "name": "new_ds",
-                "description": "for tests",
-                "sample_count": 1,
-                "samples": [{"input": {"text": "foo"}, "expected": "bar", "metadata": {}}],
-                "created": 1700000000,
-                "created_at": 1700000000,
-                "created_by": created_by,
-                "metadata": {"k": "v"},
-            }
+    monkeypatch.setattr(datasets_ep, "keyed_create", keyed)
 
     def _get_service(user_id):
         captured["service_user"] = user_id
-        return _Service()
+        return object()
 
     monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.unified_evaluation_service.get_unified_evaluation_service_for_user", _get_service)
 
@@ -120,10 +91,9 @@ async def test_create_dataset_uses_canonical_identity_for_service_and_idempotenc
 
     assert result.id == "ds_identity_1"
     assert captured["service_user"] == "tenant-user"
-    assert captured["lookup_user"] == "tenant-user"
-    assert captured["created_by"] == "tenant-user"
-    assert captured["get_created_by"] == "tenant-user"
-    assert captured["record_user"] == "tenant-user"
+    assert captured["kind"] == "dataset"
+    assert captured["key"] == "idem-dataset"
+    assert captured["owner"] == "tenant-user"
 
 
 @pytest.mark.unit
@@ -202,55 +172,16 @@ async def test_create_run_uses_canonical_identity_for_service_and_webhook_owner(
         webhook_user_id="user_tenant-scope",
     )
 
-    class _DB:
-        def lookup_idempotency(self, _scope, _idempotency_key, user_id):
-            captured["lookup_user"] = user_id
-            return None
+    async def keyed(service, kind, key, owner, payload, response, **options):
+        captured.update(kind=kind, key=key, owner=owner, options=options)
+        return {"id": "run_identity_1", "eval_id": payload["eval_id"], "target_model": payload["target_model"], "status": "pending", "created": 1700000000}
 
-        def record_idempotency(self, _scope, _idempotency_key, _resource_id, user_id):
-            captured["record_user"] = user_id
-
-    class _Service:
-        def __init__(self):
-            self.db = _DB()
-
-        async def get_evaluation(self, eval_id, *, created_by):
-            captured["evaluation_owner"] = created_by
-            return None
-
-        async def create_run(
-            self,
-            *,
-            eval_id,
-            target_model,
-            config,
-            dataset_override,
-            webhook_url,
-            created_by,
-            webhook_user_id,
-            provider_credentials=None,
-        ):
-            captured["eval_id"] = eval_id
-            captured["target_model"] = target_model
-            captured["config"] = config
-            captured["dataset_override"] = dataset_override
-            captured["webhook_url"] = webhook_url
-            captured["created_by"] = created_by
-            captured["webhook_user_id"] = webhook_user_id
-            return {
-                "id": "run_identity_1",
-                "object": "run",
-                "eval_id": eval_id,
-                "status": "pending",
-                "target_model": target_model or "gpt-4o-mini",
-                "created": 1700000000,
-            }
-
-    monkeypatch.setattr(crud_ep, "get_evaluation_identity", lambda _user: identity, raising=False)
+    monkeypatch.setattr(crud_ep, "keyed_create", keyed)
+    monkeypatch.setattr(crud_ep, "get_evaluation_identity", lambda _user: identity)
 
     def _get_service(user_id):
         captured["service_user"] = user_id
-        return _Service()
+        return object()
 
     monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.unified_evaluation_service.get_unified_evaluation_service_for_user", _get_service)
 
@@ -269,11 +200,10 @@ async def test_create_run_uses_canonical_identity_for_service_and_webhook_owner(
 
     assert result.id == "run_identity_1"
     assert captured["service_user"] == "tenant-scope"
-    assert captured["lookup_user"] == "tenant-created"
-    assert captured["evaluation_owner"] == "tenant-created"
-    assert captured["created_by"] == "tenant-created"
-    assert captured["webhook_user_id"] == "user_tenant-scope"
-    assert captured["record_user"] == "tenant-created"
+    assert captured["kind"] == "run"
+    assert captured["key"] == "idem-run"
+    assert captured["owner"] == "tenant-created"
+    assert captured["options"]["webhook_user_id"] == "user_tenant-scope"
 
 
 @pytest.mark.unit
