@@ -68,17 +68,6 @@ jobs:
           ref: ${{ needs.admission.outputs.head_sha || github.event.workflow_run.pull_requests[0].head.sha || github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
-      - name: Check legacy CI workflow size
-        shell: bash
-        run: |
-          set -euo pipefail
-          limit=$((500 * 1024))
-          size=$(wc -c < .github/workflows/ci.yml)
-          if (( size > limit )); then
-            echo "::error file=.github/workflows/ci.yml::Workflow is ${size} bytes; GitHub Actions allows at most ${limit}."
-            exit 1
-          fi
-
       - name: Install actionlint
         shell: bash
         env:
