@@ -48,7 +48,9 @@ enforced rule, using the resolution the import-cycle ratchet already performs.
 **Success Criteria**: rule passes on unmodified dev for both entries; fixture tests red then
 green for a direct import, a transitive import through the barrel, and a type-only import.
 **Tests**: `scripts/__tests__/check-ui-import-cycles.test.ts`.
-**Status**: Not Started
+**Status**: Complete (172501aed1). On the unmodified tree the store already respected the
+boundary, which confirmed the premise; a static client import in the store reports three
+violations with real import chains.
 
 ## Stage 2 — `TldwConfigService` (behavior-preserving extraction)
 **Goal**: Move the config lifecycle into `services/tldw/config-service.ts`; the client keeps
@@ -76,7 +78,12 @@ thin delegating methods with identical signatures.
 loses the lifecycle bodies; service closure free of the client (Stage 1 rule).
 **Tests**: `services/tldw/__tests__/TldwApiClient.*`, new
 `services/tldw/__tests__/config-service.*.test.ts`.
-**Status**: Not Started
+**Status**: Complete. The lifecycle moved by exact line range with a line-accounting check
+(client 5,722 → 4,941 lines; service 871 lines). Before any test edit, 1,477 of 1,487 client
+tests passed; the other 10 needed only the auth-commit suite's private-state handle repointed
+at `client.configService` (no assertion changed), after which all 1,487 pass. Ten new service
+tests and four for the relocated helpers; mutation checks confirm the host-routing, shared
+singleton and change-notification tests fail when that behavior is removed.
 
 ## Stage 3 — Store consumes the service
 **Goal**: Delete the dynamic-import workaround.
