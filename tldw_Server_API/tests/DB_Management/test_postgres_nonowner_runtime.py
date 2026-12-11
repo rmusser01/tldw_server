@@ -81,8 +81,9 @@ def migrated_runtime(pg_restricted_backend, pg_database_config, monkeypatch, req
                     pg_user=role,
                     pg_password=password,
                     connection_string=None,
-                    pool_size=2,
-                    max_overflow=2,
+                    # The cold document test holds two scoped ChaCha checkouts
+                    # while a separate connection verifies the table policy.
+                    pool_size=3,
                 )
             )
             flags = runtime.execute(
