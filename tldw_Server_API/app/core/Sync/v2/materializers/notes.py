@@ -448,6 +448,7 @@ def _conflict_result(
     return MaterializationResult(
         status="conflict",
         conflict_type="whole_object_conflict",
+        product_unchanged=True,
         message="notes.note base state does not match the current server projection",
         metadata=metadata,
     )

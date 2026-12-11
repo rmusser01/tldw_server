@@ -20,6 +20,7 @@ from loguru import logger
 from tldw_profile_core import SERIALIZED_SCHEMA_VERSION
 from tldw_profile_core.canonical import canonical_json_bytes
 
+from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncResolutionAttempt
 from tldw_Server_API.app.core.Notes.attachment_policy import (
     NoteAttachmentPolicyError,
     canonicalize_note_attachment_file_name,
@@ -1351,6 +1352,14 @@ def _safe_pull_boundary(
     if has_visible_lookahead and page and restore_barrier is None:
         return page[-1].server_sequence
     return max((envelope.server_sequence for envelope in safe), default=default)
+
+
+class _UnprojectedResolution(SyncStoreError):
+    """The transaction can roll back and release a first request that never changed product state."""
+
+    def __init__(self, attempt: SyncResolutionAttempt, reason: str) -> None:
+        super().__init__(reason)
+        self.attempt = attempt
 
 
 class SyncV2Service:
@@ -6944,33 +6953,39 @@ class SyncV2Service:
     ]:
         """Resolve one ordered batch from a single guarded conflict snapshot."""
 
+        # Product stores can commit before Sync finalizes. Reserve each ordinary write
+        # before any product call, under the same access/exchange checks as finalization.
+        failed_admissions: set[int] = set()
+        if any(envelope is not None for _, _, envelope, *_ in resolutions):
+            with self.store.conflict_resolution_guard(dataset_id) as guarded:
+                _, selected, _ = self._select_conflict_resolution_batch(
+                    guarded, user_id, dataset_id, device_id, resolutions, personal_context_exchange,
+                )
+                skipped: set[str] = set()
+                for index, (cid, action, envelope, *_) in enumerate(resolutions):
+                    conflict = selected[cid]
+                    if conflict is None or conflict.domain in PERSONAL_CONTEXT_SYNC_DOMAINS:
+                        continue
+                    if envelope is None:
+                        if action == "skip" and conflict.resolution_action in (None, "skip"):
+                            skipped.add(cid)
+                        continue
+                    if cid in skipped:
+                        continue
+                    try:
+                        with guarded.conflict_resolution_savepoint():
+                            self.resolve_conflict(
+                                user_id=user_id, dataset_id=dataset_id, conflict_id=cid, action=action,
+                                resolution_envelope=envelope, resolved_by_device_id=device_id,
+                                _prepare_only=True, _conflict=conflict, _store=guarded, _earlier_batch_items=index > 0,
+                            )
+                    except SyncStoreError:
+                        failed_admissions.add(index)
         relay_profile_id = None
         with self.store.conflict_resolution_guard(dataset_id) as guarded_store:
-            dataset = self._require_dataset_access(
-                user_id=user_id,
-                dataset_id=dataset_id,
-                store=guarded_store,
+            dataset, selected, verified_exchange = self._select_conflict_resolution_batch(
+                guarded_store, user_id, dataset_id, device_id, resolutions, personal_context_exchange,
             )
-            selected: dict[str, SyncConflict | None] = {}
-            for conflict_id in sorted({resolution[0] for resolution in resolutions}):
-                selected[conflict_id] = guarded_store.get_conflict(
-                    conflict_id,
-                    dataset_id=dataset_id,
-                    for_update=True,
-                )
-            verified_exchange = None
-            if any(
-                conflict is not None and conflict.domain in PERSONAL_CONTEXT_SYNC_DOMAINS
-                for conflict in selected.values()
-            ):
-                verified_exchange = self.require_active_exchange(
-                    dataset=dataset,
-                    user_id=user_id,
-                    device_id=device_id,
-                    exchange=personal_context_exchange,
-                    store=guarded_store,
-                )
-
             invalid_personal_context_items = {
                 index
                 for index, (
@@ -7006,7 +7021,7 @@ class SyncV2Service:
                 idempotency_key,
             ) in enumerate(resolutions):
                 conflict = selected[conflict_id]
-                if conflict is None or index in invalid_personal_context_items:
+                if conflict is None or index in invalid_personal_context_items or index in failed_admissions:
                     rejected.append(index)
                     continue
                 try:
@@ -7041,6 +7056,8 @@ class SyncV2Service:
                                 _store=guarded_store,
                             )
                 except Exception as exc:  # noqa: BLE001 - preserve per-item API outcomes.
+                    if isinstance(exc, _UnprojectedResolution):
+                        guarded_store.release_unused_resolution_reservation(conflict_id, exc.attempt)
                     # Keep the per-item outcome contract, but do not discard the cause.
                     # Every failure mode inside resolve_batch_item collapsed to the same
                     # opaque rejection, so a real regression, a stale fixture and a
@@ -7070,6 +7087,51 @@ class SyncV2Service:
                 logger.warning("personal_context_conflict_relay_failed: durable recovery pending")
         return resolved, rejected, verified_exchange
 
+    def _select_conflict_resolution_batch(
+        self,
+        guarded_store: SyncV2Store,
+        user_id: str,
+        dataset_id: str,
+        device_id: str,
+        resolutions: Sequence[
+            tuple[
+                str,
+                str,
+                SyncEnvelopeCreate | None,
+                str | None,
+                str | None,
+                str | None,
+            ]
+        ],
+        personal_context_exchange: object | None,
+    ) -> tuple[SyncDataset, dict[str, SyncConflict | None], PersonalContextExchangeProof | None]:
+        """Read the selected conflicts and authorize the full batch under one native fence."""
+        dataset = self._require_dataset_access(
+            user_id=user_id,
+            dataset_id=dataset_id,
+            store=guarded_store,
+        )
+        selected: dict[str, SyncConflict | None] = {}
+        for conflict_id in sorted({resolution[0] for resolution in resolutions}):
+            selected[conflict_id] = guarded_store.get_conflict(
+                conflict_id,
+                dataset_id=dataset_id,
+                for_update=True,
+            )
+        verified_exchange = None
+        if any(
+            conflict is not None and conflict.domain in PERSONAL_CONTEXT_SYNC_DOMAINS for conflict in selected.values()
+        ):
+            verified_exchange = self.require_active_exchange(
+                dataset=dataset,
+                user_id=user_id,
+                device_id=device_id,
+                exchange=personal_context_exchange,
+                store=guarded_store,
+            )
+
+        return dataset, selected, verified_exchange
+
     def resolve_conflict(
         self,
         *,
@@ -7083,6 +7145,8 @@ class SyncV2Service:
         notes: str | None = None,
         _conflict: SyncConflict | None = None,
         _store: SyncV2Store | None = None,
+        _prepare_only: bool = False,
+        _earlier_batch_items: bool = False,
     ) -> SyncConflict:
         active_store = _store or self.store
         conflict = _conflict or active_store.get_conflict(conflict_id)
@@ -7102,6 +7166,11 @@ class SyncV2Service:
             raise SyncStoreError("Sync conflict was not found or is not accessible") from exc
         if action not in {"overwrite", "duplicate_rename", "skip"}:
             raise SyncStoreError(f"Sync conflict resolution action is not supported: {action}")
+        resolution_device_id = resolved_by_device_id
+        if resolution_device_id is None and resolution_envelope is not None:
+            resolution_device_id = resolution_envelope.device_id
+        if resolved_by_device_id is not None or resolution_envelope is not None:
+            self._require_registered_device(user_id, resolution_device_id or "", store=active_store)
         if conflict.status != "unresolved":
             if self._is_conflict_resolution_replay(
                 conflict,
@@ -7110,32 +7179,19 @@ class SyncV2Service:
                 resolved_by_envelope_id=resolved_by_envelope_id,
                 resolved_by_device_id=resolved_by_device_id,
                 notes=notes,
-                store=active_store,
+                store=active_store, shared_actor=user_id if dataset.scope_type == "workspace" else None,
             ):
                 return conflict
             raise SyncStoreError("Sync conflict is already resolved")
-        if resolved_by_device_id is not None:
-            self._require_registered_device(
-                user_id,
-                resolved_by_device_id,
-                store=active_store,
-            )
         if action in {"overwrite", "duplicate_rename"} and resolution_envelope is None:
             raise SyncStoreError(f"Sync {action} requires a resolution envelope")
         if action == "skip" and resolution_envelope is not None:
             raise SyncStoreError(f"Sync {action} must not include a resolution envelope")
-        resolution_device_id = resolved_by_device_id
         if resolution_envelope is not None:
             if has_guard_required_routing_key(resolution_envelope.routing_metadata):
                 raise SyncStoreError(
                     "Sync resolution envelope contains reserved routing metadata"
                 )
-            resolution_device_id = resolved_by_device_id or resolution_envelope.device_id
-            self._require_registered_device(
-                user_id,
-                resolution_device_id or "",
-                store=active_store,
-            )
             if resolution_envelope.dataset_id != dataset.dataset_id:
                 raise SyncStoreError("Sync resolution envelope dataset_id must match the conflict dataset")
             if resolution_envelope.domain != conflict.domain:
@@ -7166,66 +7222,97 @@ class SyncV2Service:
         ):
             raise SyncStoreError("Sync conflict source envelope was not found")
 
+        accepted_envelope = (
+            replace(resolution_envelope, device_id=resolution_device_id, status="accepted")
+            if resolution_envelope is not None else None
+        )
+        attempt = SyncResolutionAttempt(
+            user_id, accepted_envelope, resolved_by_envelope_id, action, resolution_device_id, notes,
+        )
+        if _prepare_only or (_store is None and accepted_envelope is not None):
+            bound = self._guarded_conflict_resolution(
+                active_store, dataset, conflict, source, attempt, bind_only=True, already_locked=_conflict is not None,
+                defer_predecessors=_earlier_batch_items,
+            )
+            if _prepare_only:
+                return bound
+        try:
+            return self._guarded_conflict_resolution(
+                active_store, dataset, conflict, source, attempt, already_locked=_conflict is not None,
+            )
+        except _UnprojectedResolution:
+            if _store is None:
+                active_store.release_unused_resolution_reservation(conflict_id, attempt)
+            raise
+
+    def _guarded_conflict_resolution(
+        self,
+        active_store: SyncV2Store,
+        dataset: SyncDataset,
+        conflict: SyncConflict,
+        source: SyncEnvelope,
+        attempt: SyncResolutionAttempt,
+        *,
+        bind_only: bool = False,
+        already_locked: bool = False,
+        defer_predecessors: bool = False,
+    ) -> SyncConflict:
+        """Reserve the validated input, or publish its journal and final state under the projection fence."""
+        conflict_id = conflict.conflict_id
+        action = attempt.action
+        resolution_device_id = attempt.device_id
+        notes = attempt.notes
+        resolution_envelope = attempt.envelope
+        resolved_by_envelope_id = attempt.linked_envelope_id
         with active_store.materialization_guard(
             [source],
             require_predecessors=False,
         ) as guarded_store:
-            claimed_conflict = guarded_store.claim_conflict_resolution(
-                conflict_id,
-                dataset_id=dataset.dataset_id,
-                resolved_by_device_id=resolution_device_id,
-                resolution_action=action,
-                resolution_notes=notes,
-            )
-            guarded_source = guarded_store.require_conflict_resolution_predecessors_applied(
-                conflict_id,
-                dataset_id=dataset.dataset_id,
-                resolved_by_device_id=resolution_device_id,
-                resolution_action=action,
-                resolution_notes=notes,
-            )
-            rebase_plan = guarded_store.stage_later_claimed_conflict_rebase_plan(
-                conflict_id,
-                dataset_id=dataset.dataset_id,
-                resolved_by_device_id=resolution_device_id,
-                resolution_action=action,
-                resolution_notes=notes,
-            )
-            inserted: SyncEnvelope | None = None
-            if resolution_envelope is not None:
-                resolution_context = self._conflict_resolution_adapter_context(
-                    dataset,
-                    conflict=claimed_conflict,
-                    source=guarded_source,
-                    resolution_envelope=resolution_envelope,
-                    action=action,
-                    store=guarded_store,
-                )
-                try:
-                    outcome = self._evaluate_envelope(
-                        dataset,
-                        resolution_envelope,
-                        context=resolution_context,
-                    )
-                except PrivatePayloadValidationError as exc:
-                    raise SyncStoreError(
-                        "Sync resolution envelope private payload validation failed"
-                    ) from exc
-                if not isinstance(outcome, AdapterAccepted):
-                    raise SyncStoreError("Sync resolution envelope was not accepted")
-                inserted = guarded_store.insert_claimed_conflict_resolution_envelope(
-                    replace(
-                        resolution_envelope,
-                        device_id=resolution_device_id,
-                        status="accepted",
-                    ),
-                    conflict_id=conflict_id,
+            # Another retry can finish after the initial access check but before this fence.
+            current = (
+                conflict
+                if already_locked
+                else guarded_store.get_conflict(
+                    conflict_id,
                     dataset_id=dataset.dataset_id,
-                    resolved_by_device_id=resolution_device_id,
-                    resolution_action=action,
-                    resolution_notes=notes,
+                    for_update=True,
                 )
+            )
+            if current is None:
+                raise SyncStoreError("Sync conflict was not found or is not accessible")
+            if current.status != "unresolved":
+                if self._is_conflict_resolution_replay(
+                    current,
+                    action=action,
+                    resolution_envelope=resolution_envelope,
+                    resolved_by_envelope_id=resolved_by_envelope_id,
+                    resolved_by_device_id=resolution_device_id,
+                    notes=notes,
+                    store=guarded_store,
+                    shared_actor=attempt.user_id if dataset.scope_type == "workspace" else None,
+                ):
+                    return current
+                raise SyncStoreError("Sync conflict is already resolved")
+            try:
+                claimed_conflict, rebase_plan, inserted = self._stage_guarded_conflict_resolution(
+                    guarded_store,
+                    dataset,
+                    current,
+                    source,
+                    attempt,
+                    bind_only=bind_only,
+                    defer_predecessors=defer_predecessors,
+                )
+            except SyncStoreError as exc:
+                if bind_only or resolution_envelope is None:
+                    raise
+                raise _UnprojectedResolution(attempt, str(exc)) from exc
+            if bind_only:
+                guarded_store.reserve_conflict_resolution_envelope(current, resolution_envelope, inserted)
+                return claimed_conflict
             if inserted is not None:
+                if resolved_by_envelope_id is not None and resolved_by_envelope_id != inserted.envelope_id:
+                    raise SyncStoreError("Sync conflict resolution envelope identity does not match")
                 if inserted.apply_status != "applied":
                     materialization = self._materialize_envelope(
                         inserted,
@@ -7233,6 +7320,8 @@ class SyncV2Service:
                     )
                     inserted = self._envelope_snapshot(inserted, store=guarded_store)
                     if materialization.status != "applied" or inserted.apply_status != "applied":
+                        if materialization.product_unchanged:
+                            raise _UnprojectedResolution(attempt, "Sync resolution envelope was not applied")
                         raise SyncStoreError("Sync resolution envelope was not applied")
                 resolved_by_envelope_id = inserted.envelope_id
             guarded_store.rebase_later_claimed_conflict_envelopes(
@@ -7249,15 +7338,9 @@ class SyncV2Service:
                 resolved_by_device_id=resolution_device_id,
                 resolution_action=action,
                 resolution_notes=notes,
-                apply_error_code=(
-                    "sync_conflict_skipped"
-                    if action == "skip"
-                    else "sync_conflict_superseded"
-                ),
+                apply_error_code=("sync_conflict_skipped" if action == "skip" else "sync_conflict_superseded"),
             )
-            resolved_status: ConflictStatus = (
-                "dismissed" if action == "skip" else "resolved"
-            )
+            resolved_status: ConflictStatus = "dismissed" if action == "skip" else "resolved"
             return guarded_store.resolve_conflict(
                 conflict_id,
                 dataset_id=dataset.dataset_id,
@@ -7267,7 +7350,104 @@ class SyncV2Service:
                 resolved_by_device_id=resolution_device_id,
                 resolution_action=action,
                 resolution_notes=notes,
+                attempt=attempt,
             )
+
+    def _stage_guarded_conflict_resolution(
+        self,
+        guarded_store: SyncV2Store,
+        dataset: SyncDataset,
+        current: SyncConflict,
+        source: SyncEnvelope,
+        attempt: SyncResolutionAttempt,
+        *,
+        bind_only: bool,
+        defer_predecessors: bool,
+    ) -> tuple[SyncConflict, tuple[int, ...], SyncEnvelope | None]:
+        """Validate the claimed source, rebase plan and envelope before touching the product."""
+        conflict_id = current.conflict_id
+        resolution_device_id, action, notes = attempt.device_id, attempt.action, attempt.notes
+        resolution_envelope, resolved_by_envelope_id = attempt.envelope, attempt.linked_envelope_id
+        claimed_conflict = guarded_store.claim_conflict_resolution(
+            conflict_id,
+            dataset_id=dataset.dataset_id,
+            resolved_by_device_id=resolution_device_id,
+            resolution_action=action,
+            resolution_notes=notes,
+            attempt=attempt,
+            bind_legacy=bind_only,
+        )
+        guarded_source = (
+            source
+            if defer_predecessors
+            else guarded_store.require_conflict_resolution_predecessors_applied(
+                conflict_id,
+                dataset_id=dataset.dataset_id,
+                resolved_by_device_id=resolution_device_id,
+                resolution_action=action,
+                resolution_notes=notes,
+            )
+        )
+        rebase_plan = guarded_store.stage_later_claimed_conflict_rebase_plan(
+            conflict_id,
+            dataset_id=dataset.dataset_id,
+            resolved_by_device_id=resolution_device_id,
+            resolution_action=action,
+            resolution_notes=notes,
+        )
+        inserted: SyncEnvelope | None = None
+        if resolution_envelope is not None:
+            inserted = guarded_store.get_existing_envelope_for_idempotency(resolution_envelope)
+            if resolved_by_envelope_id is not None and inserted is None:
+                raise SyncStoreError("Sync conflict resolution envelope identity does not match")
+            if inserted is not None:
+                if (
+                    inserted.client_envelope_id != resolution_envelope.client_envelope_id
+                    or inserted.server_cursor <= source.server_cursor
+                ):
+                    raise SyncStoreError("Sync conflict resolution envelope identity does not match")
+                if inserted.apply_status not in {"pending", "applied", "failed"}:
+                    raise SyncStoreError("Sync conflict resolution legacy envelope needs review")
+                if resolved_by_envelope_id is not None and inserted.envelope_id != resolved_by_envelope_id:
+                    raise SyncStoreError("Sync conflict resolution envelope identity does not match")
+                # A pre-guard append is already in the queued history. It will be applied
+                # by this attempt and must not be rebased as a separate later change.
+                rebase_plan = tuple(cursor for cursor in rebase_plan if cursor != inserted.server_cursor)
+        if (
+            resolution_envelope is not None
+            and (inserted is None or inserted.apply_status != "applied")
+            and self.materializers.get(resolution_envelope.domain) is None
+        ):
+            raise SyncStoreError("Sync resolution envelope was not applied")
+        if resolution_envelope is not None and inserted is None:
+            resolution_context = self._conflict_resolution_adapter_context(
+                dataset,
+                conflict=claimed_conflict,
+                source=guarded_source,
+                resolution_envelope=resolution_envelope,
+                action=action,
+                store=guarded_store,
+            )
+            try:
+                outcome = self._evaluate_envelope(
+                    dataset,
+                    resolution_envelope,
+                    context=resolution_context,
+                )
+            except PrivatePayloadValidationError as exc:
+                raise SyncStoreError("Sync resolution envelope private payload validation failed") from exc
+            if not isinstance(outcome, AdapterAccepted):
+                raise SyncStoreError("Sync resolution envelope was not accepted")
+            inserted = guarded_store.insert_claimed_conflict_resolution_envelope(
+                resolution_envelope,
+                conflict_id=conflict_id,
+                dataset_id=dataset.dataset_id,
+                resolved_by_device_id=resolution_device_id,
+                resolution_action=action,
+                resolution_notes=notes,
+                validate_only=bind_only,
+            )
+        return claimed_conflict, rebase_plan, inserted
 
     def _is_conflict_resolution_replay(
         self,
@@ -7279,6 +7459,7 @@ class SyncV2Service:
         resolved_by_device_id: str | None,
         notes: str | None,
         store: SyncV2Store | None = None,
+        shared_actor: str | None = None,
     ) -> bool:
         if action != conflict.resolution_action or notes != conflict.resolution_notes:
             return False
@@ -7287,15 +7468,25 @@ class SyncV2Service:
             effective_device_id = resolution_envelope.device_id
         if effective_device_id != conflict.resolved_by_device_id:
             return False
+        if effective_device_id is None and shared_actor is not None:
+            attempt = SyncResolutionAttempt(
+                shared_actor, resolution_envelope, resolved_by_envelope_id, action, None, notes
+            )
+            if (store or self.store).resolution_attempt_digest(conflict.conflict_id) != attempt.digest():
+                return False
         effective_envelope_id = resolved_by_envelope_id
-        if effective_envelope_id is None and resolution_envelope is not None:
+        if resolution_envelope is not None:
             existing = self._find_existing_resolution_envelope(
                 conflict.dataset_id,
                 resolution_envelope,
                 effective_device_id=effective_device_id,
                 store=store,
             )
-            if existing is None:
+            if (
+                existing is None
+                or existing.client_envelope_id != resolution_envelope.client_envelope_id
+                or (effective_envelope_id is not None and effective_envelope_id != existing.envelope_id)
+            ):
                 return False
             effective_envelope_id = existing.envelope_id
         return effective_envelope_id == conflict.resolved_by_envelope_id

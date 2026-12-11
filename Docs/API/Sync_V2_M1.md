@@ -1400,6 +1400,20 @@ M1 actions are:
   title/name suffix when the domain supports it.
 - `skip`: dismiss the conflict without applying either side.
 
+After an interrupted conflict resolution, resend the same action from the registered
+device with the original client envelope ID, sequence, target and payload. Sync
+resumes an attributable stored decision and returns its terminal result. Other
+writes to the reserved target can proceed once the resolution finishes.
+
+Older unresolved claims stored the action, device and notes. Recovery uses the
+matching request and the remaining journal history. A private dataset owner can
+also retry a device-less skip. A shared claim without an attributable device, or
+a history with competing possible resolution envelopes, stays unresolved for review.
+
+During an upgrade, stop old Sync writers before enabling writes on the new
+version. Older writers do not consult conflict reservations. The upgrade and
+recovery tests exercise existing data with all writers on the upgraded code.
+
 ## `POST /api/v1/sync/repair`
 
 Replays accepted envelopes from `Sync_v2.db` into the user's materialized

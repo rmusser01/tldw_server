@@ -9,6 +9,7 @@ from dataclasses import dataclass, field, replace
 from time import monotonic_ns
 from typing import Any, Literal
 
+from tldw_Server_API.app.core.DB_Management import Sync_DB
 from tldw_Server_API.app.core.DB_Management.Sync_DB import (
     PersonalContextHistoryShredReceipt,
     SyncDatabase,
@@ -1042,7 +1043,8 @@ class SyncV2Store:
         resolved_by_device_id: str | None,
         resolution_action: str,
         resolution_notes: str | None,
-    ) -> SyncEnvelope:
+        validate_only: bool = False,
+    ) -> SyncEnvelope | None:
         if self._connection is None:
             raise SyncStoreError("Sync conflict resolution requires a dataset guard")
         from .notes_provenance import expand_provenance_tombstone
@@ -1065,6 +1067,7 @@ class SyncV2Store:
         return self.db.insert_claimed_conflict_resolution_envelope(
             envelope,
             mutation_group=plan,
+            validate_only=validate_only,
             conflict_id=conflict_id,
             dataset_id=dataset_id,
             resolved_by_device_id=resolved_by_device_id,
@@ -1805,6 +1808,19 @@ class SyncV2Store:
             connection=self._connection,
         )
 
+    def resolution_attempt_digest(self, conflict_id: str) -> str | None:
+        return self.db.resolution_attempt_digest(conflict_id, connection=self._connection)
+
+    def reserve_conflict_resolution_envelope(
+        self, conflict: SyncConflict, envelope: SyncEnvelopeCreate, existing: SyncEnvelope | None,
+    ) -> None:
+        if self._connection is None:
+            raise SyncStoreError("Sync conflict resolution requires a dataset guard")
+        self.db.reserve_conflict_resolution_envelope(conflict, envelope, existing, connection=self._connection)
+
+    def release_unused_resolution_reservation(self, conflict_id: str, attempt: Sync_DB.SyncResolutionAttempt) -> None:
+        self.db.release_unused_resolution_reservation(conflict_id, attempt, connection=self._connection)
+
     def claim_conflict_resolution(
         self,
         conflict_id: str,
@@ -1813,6 +1829,8 @@ class SyncV2Store:
         resolved_by_device_id: str | None = None,
         resolution_action: str | None = None,
         resolution_notes: str | None = None,
+        attempt: Sync_DB.SyncResolutionAttempt | None = None,
+        bind_legacy: bool = False,
     ) -> SyncConflict:
         return self.db.claim_conflict_resolution(
             conflict_id,
@@ -1820,6 +1838,8 @@ class SyncV2Store:
             resolved_by_device_id=resolved_by_device_id,
             resolution_action=resolution_action,
             resolution_notes=resolution_notes,
+            attempt=attempt,
+            bind_legacy=bind_legacy,
             connection=self._connection,
         )
 
@@ -1938,6 +1958,7 @@ class SyncV2Store:
         resolved_by_device_id: str | None = None,
         resolution_action: str | None = None,
         resolution_notes: str | None = None,
+        attempt: Sync_DB.SyncResolutionAttempt | None = None,
     ) -> SyncConflict:
         return self.db.resolve_conflict(
             conflict_id,
@@ -1948,6 +1969,7 @@ class SyncV2Store:
             resolved_by_device_id=resolved_by_device_id,
             resolution_action=resolution_action,
             resolution_notes=resolution_notes,
+            attempt=attempt,
             connection=self._connection,
         )
 

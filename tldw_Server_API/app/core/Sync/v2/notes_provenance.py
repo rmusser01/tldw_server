@@ -145,7 +145,7 @@ def project_notes_provenance(
     cursors: list[int] = []
     for member in pair:
         if member.object_id is None or member.server_cursor is None or not member.payload_hash:
-            return MaterializationResult(status="failed", error_code="notes_provenance_projection_failed")
+            return MaterializationResult(status="failed", error_code="notes_provenance_projection_failed", product_unchanged=True)
         cursors.append(member.server_cursor)
         state = store.get_object_state(member.dataset_id, member.domain, member.object_id)
         if core._is_already_materialized(member, state):
@@ -173,6 +173,7 @@ def project_notes_provenance(
                 ),
             )
         )
+    commit_started = False
     try:
         with note_db.transaction() as conn:
             for member, projected_state in pending:
@@ -200,7 +201,9 @@ def project_notes_provenance(
                         conn=conn,
                         restore=member.routing_metadata.get("restore_intent") is True,
                     )
-    except Exception:  # noqa: BLE001 - product rollback is replayable, never expose source bytes.
+            # A failure while leaving the context can be a lost acknowledgement after COMMIT.
+            commit_started = True
+    except Exception:  # noqa: BLE001 - never expose product payload bytes.
         for _, projected_state in pending:
             store.mark_envelope_apply_status(
                 projected_state.latest_server_cursor,
@@ -208,7 +211,9 @@ def project_notes_provenance(
                 apply_error_code="notes_provenance_projection_failed",
                 apply_error_message="Notes provenance product projection failed",
             )
-        return MaterializationResult(status="failed", error_code="notes_provenance_projection_failed")
+        return MaterializationResult(
+            status="failed", error_code="notes_provenance_projection_failed", product_unchanged=not commit_started,
+        )
     try:
         for _, projected_state in pending:
             store.upsert_object_state(projected_state)
