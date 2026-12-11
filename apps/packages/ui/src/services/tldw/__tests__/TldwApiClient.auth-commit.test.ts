@@ -142,7 +142,7 @@ it("allows a current same-target guarded credential commit", async () => {
 
 it("does not publish Alice after Bob replaces config during storage resolution", async () => {
   const client = new TldwApiClient();
-  // The config cache and its storage handles live on the client's config service (ADR-152).
+  // The config cache and its storage handles live on the client's config service (ADR-160).
   const internal = client.configService as unknown as {
     storage: { set: (key: string, value: unknown) => Promise<void> };
     config: unknown;

@@ -1,7 +1,7 @@
 # Implementation Plan: Config-service extraction (TASK-13526)
 
 Branch: `codex/13526-config-service-extraction`
-ADR check: **ADR required: yes — `Docs/ADR/152-frontend-config-service-below-api-client.md` (Proposed).**
+ADR check: **ADR required: yes — `Docs/ADR/160-frontend-config-service-below-api-client.md` (Proposed).**
 Reason: it sets a durable module-boundary rule for `packages/ui` (the connection-config
 lifecycle is a narrow module below the API client; shared-bundle modules depend on it, never on
 `TldwApiClient`) and adds an enforced import boundary. ADR-069's Follow-up names the
@@ -111,7 +111,25 @@ A new store test fails if anything loads the client module while the store loads
   shared-UI lint; webui production compile with bundle budget; extension compile.
 - Bandit: not applicable (TypeScript and one `.mjs` script; no Python touched).
 - Human-written change summary required before merge (ADR-004).
-**Status**: Not Started
+**Status**: Complete. Against the baseline recorded on unmodified dev:
+- packages/ui services, store and store-consumer suites: 453 files / 9,628 tests green
+  (baseline 451 / 9,613, plus the 15 new tests).
+- Webui-owned set: 171 tests green (baseline 167). The four suites sharing the edited form
+  harness: 28 tests green.
+- A sweep of every `__tests__/chat` suite under the web config: 1,592 of 1,597. The five
+  failures were reproduced on a clean checkout of the base commit: four in
+  `chat-settings.persistent-extension.test.ts`, which fails under the web config and passes
+  under its own package config on both base and branch, and one load-induced timeout.
+- WebUI typecheck, strict typecheck, shared-UI lint (196 warnings, identical to base), WebUI
+  lint, import ratchet (4 cycles against 4 baselined, 2 boundaries, 0 failures), production
+  Chrome extension build, quickstart production WebUI build with the bundle budget passing.
+- Bundle, measured with the budget script's method on both checkouts: the shared `_app` shell
+  is 569.0 KB gzip on base and 575.0 KB here (+6.2 KB, because the ~10 KB config service is
+  now part of the shell). The API client chunk is outside the shared set in both builds and
+  shrinks from ~78.8 to ~73.6 KB gzip; the connection store no longer fetches it for config.
+- Eleven further test sites reached the client's private config through inline casts and were
+  repointed at the service (af130681cc).
+- The ADR is numbered 160: 152 was taken by four open PRs between reservation and opening.
 
 ## Out of scope (recorded on TASK-13526 as follow-ups)
 - `getCurrentBrowserSurface` / `getQuickstartWebUiServerUrl` remain duplicated in six other

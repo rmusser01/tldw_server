@@ -78,7 +78,7 @@ beforeEach(() => {
   sessionStorage.clear()
   activateCookieSessionConfig()
   clearRuntimeAuthOverride()
-  // The cached config lives on the client's config service (ADR-152).
+  // The cached config lives on the client's config service (ADR-160).
   ;(tldwClient.configService as unknown as { config: unknown }).config = null
   useStoreMessageOption.setState({ chatDraftAddress: null, chatDraftTransition: null, chatDraftRevision: 0, messages: [], history: [], historyId: null, serverChatId: null, queuedMessages: [], isLoading: false, isProcessing: false, streaming: false, temporaryChat: false })
   usePlaygroundSessionStore.getState().clearSession()

@@ -1,4 +1,4 @@
-// ADR-152: the tldw connection-config lifecycle, as one narrow module below the API client.
+// ADR-160: the tldw connection-config lifecycle, as one narrow module below the API client.
 // It owns the config cache, its storage handles and the initialization ordering, and it must
 // never import TldwApiClient or a domain mixin at runtime: modules that load with the shared
 // bundle depend on this service for connection config precisely so they do not load the client.
