@@ -1037,6 +1037,8 @@ async def run_watchlist_job(
                                 int(src.id),
                                 last_scraped_at=_utcnow_iso(),
                                 status=("not_modified" if defer_until_val is None else f"not_modified_backoff:{secs}"),
+                                etag=res.get("etag"),
+                                last_modified=res.get("last_modified"),
                                 defer_until=defer_until_val,
                                 consec_not_modified=new_count,
                                 **_check_outcome(src, "not_modified"),
