@@ -20,7 +20,7 @@ describe("private study-pack handoff", () => {
     const payload = { ...intent, sourceItems: [{ ...intent.sourceItems[0], sourceType }] }
     const token = await createStudyPackHandoff(payload, owner)
     const route = buildStudyPackRoute(token)
-    expect(route).toMatch(/^\/flashcards\?tab=importExport&study_pack_handoff=[0-9a-f-]+$/)
+    expect(route).toMatch(/^\/flashcards\?tab=create&study_pack_handoff=[0-9a-f-]+$/)
     expect(decodeURIComponent(route)).not.toContain("Alice")
     expect(decodeURIComponent(route)).not.toContain("alice-private-note")
     expect(await consumeStudyPackHandoff(token, owner)).toEqual(payload)
@@ -61,6 +61,6 @@ describe("private study-pack handoff", () => {
 
   it("reads an opaque hash transfer while preserving unrelated navigation", async () => {
     const token = await createStudyPackHandoff(intent, owner)
-    expect(readStudyPackRoute({ pathname: "/options.html", hash: "#" + buildStudyPackRoute(token) })).toEqual({ token, legacy: false, cleanRoute: "/options.html#/flashcards?tab=importExport" })
+    expect(readStudyPackRoute({ pathname: "/options.html", hash: "#" + buildStudyPackRoute(token) })).toEqual({ token, legacy: false, cleanRoute: "/options.html#/flashcards?tab=create" })
   })
 })

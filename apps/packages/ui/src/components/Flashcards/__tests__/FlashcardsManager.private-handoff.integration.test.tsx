@@ -204,7 +204,7 @@ describe("actual Flashcards generation private handoff", () => {
     const view = mount(route, true)
     expect(await screen.findByDisplayValue(studyIntent.title)).toBeVisible()
     const cleanRoute = screen.getByTestId("location").textContent!
-    expect(cleanRoute).toBe("/flashcards?tab=importExport")
+    expect(cleanRoute).toBe("/flashcards?tab=create")
     view.unmount()
     const reload = mount(cleanRoute)
     await act(async () => {})
@@ -284,7 +284,10 @@ describe("actual Flashcards generation private handoff", () => {
     await waitFor(() => expect(screen.getByTestId("flashcards-generate-text")).toHaveValue(privateIntent.text))
     expect(screen.queryByRole("button", { name: "Generate from source" })).not.toBeInTheDocument()
     expect(failures).not.toHaveBeenCalled()
-    expect(screen.getByTestId("location")).not.toHaveTextContent("generate_handoff")
+    await waitFor(() => expect(screen.getByTestId("location")).not.toHaveTextContent("generate_handoff"))
+    // 2026-12-11 /media review F4: the source must stay in view after the token is consumed.
+    expect(screen.getByRole("tab", { name: "Create" })).toHaveAttribute("aria-selected", "true")
+    expect(screen.getByTestId("flashcards-generate-text")).toBeVisible()
     expect(screen.getByTestId("location")).not.toHaveTextContent("Alice")
   })
 
@@ -293,7 +296,7 @@ describe("actual Flashcards generation private handoff", () => {
     mount(route, true)
     await waitFor(() => expect(screen.getByTestId("flashcards-generate-text")).toHaveValue(privateIntent.text))
     const input = screen.getByTestId("flashcards-generate-text")
-    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/flashcards?tab=importExport"))
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/flashcards?tab=create"))
     expect(screen.getByTestId("location")).not.toHaveTextContent("generate_handoff")
     fireEvent.change(input, { target: { value: "My later edit" } })
     await act(async () => {})

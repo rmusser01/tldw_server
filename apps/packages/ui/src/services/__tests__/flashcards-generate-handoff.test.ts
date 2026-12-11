@@ -5,7 +5,7 @@ describe("Flashcards route privacy", () => {
   it("preserves benign direct entry", () => expect(buildFlashcardsGenerateRoute()).toBe("/flashcards?tab=importExport"))
   it("accepts an opaque identifier only", () => {
     const token = "33e35eb7-12ba-40d4-b3ed-8b90ac593401"
-    expect(buildFlashcardsGenerateRoute(token)).toBe(`/flashcards?tab=importExport&generate_handoff=${token}`)
+    expect(buildFlashcardsGenerateRoute(token)).toBe(`/flashcards?tab=create&generate_handoff=${token}`)
     expect(() => buildFlashcardsGenerateRoute("private text")).toThrow()
   })
   it.each(["media", "note", "message", "manual"])("rejects old %s plaintext links", sourceType => {
