@@ -1954,6 +1954,7 @@
     "tabLibrary": "My library · {{n}}",
     "use": "Use",
     "libraryEmpty": "No saved instructions yet. Save a system prompt on the Prompts page.",
-    "noMatches": "No instructions match your search."
+    "noMatches": "No instructions match your search.",
+    "improve": "Improve instructions"
   }
 }

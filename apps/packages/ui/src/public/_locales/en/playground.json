@@ -5291,5 +5291,8 @@
   },
   "instructions_noMatches": {
     "message": "No instructions match your search."
+  },
+  "instructions_improve": {
+    "message": "Improve instructions"
   }
 }

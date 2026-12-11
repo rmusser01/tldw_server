@@ -24,17 +24,16 @@ import { IconButton } from "./IconButton"
 import { PromptAssistMenu } from "./PromptAssist/PromptAssistMenu"
 import { PromptAssistPanel } from "./PromptAssist/PromptAssistPanel"
 import {
+  useAuthorizedRecipeCapabilities,
+  usePromptImproveCapability
+} from "./PromptAssist/usePromptAssistCapabilities"
+import {
   usePromptAssist,
   type PromptTargetAdapter
 } from "./PromptAssist/usePromptAssist"
 import type { PromptImproveModelSelection } from "@/services/prompt-improvement"
-import {
-  fetchPromptCapabilities,
-  recordPromptUseServer,
-  revalidatePromptCapabilities
-} from "@/services/prompts-api"
+import { recordPromptUseServer } from "@/services/prompts-api"
 import { hasUnresolvedTemplateTokens } from "@/utils/template-guards"
-import { useRecipePersistenceOwner } from "@/hooks/useRecipePersistenceOwner"
 import { captureChatDraftSource } from "@/hooks/chat/chat-draft-transition"
 import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
 import { useStoreMessageOption } from "@/store/option"
@@ -166,10 +165,6 @@ const PromptSelectForOwner: React.FC<Props & {
   const [editorTemplateContent, setEditorTemplateContent] = useState("")
   const [editorOverrideActive, setEditorOverrideActive] = useState(false)
   const [recipeMode, setRecipeMode] = useState(false)
-  const { owner: recipeOwner, loading: recipeOwnerLoading } =
-    useRecipePersistenceOwner(recipeMode && editorOpen)
-  const [authorizedRecipeOwner, setAuthorizedRecipeOwner] =
-    React.useState<typeof recipeOwner>(null)
   const [recipeUndo, setRecipeUndo] =
     useState<RecipeSystemPromptUndoSnapshot | null>(null)
   const searchInputRef = useRef<InputRef | null>(null)
@@ -222,69 +217,15 @@ const PromptSelectForOwner: React.FC<Props & {
     setServerPromptSelection(null)
   }, [draftRevision, quickPromptRevision, editorLifecycleKey, normalizedPromptAssistAuthorizationRevision, serverSelectionIsCurrent])
 
-  const { data: promptCapabilities } = useQuery({
-    queryKey: [
-      "promptCapabilities",
+  const { capability: promptAssistCapability, limits: promptAssistLimits } =
+    usePromptImproveCapability(
       normalizedPromptAssistBackendKey,
       normalizedPromptAssistAuthorizationRevision
-    ],
-    queryFn: fetchPromptCapabilities,
-    enabled: Boolean(normalizedPromptAssistBackendKey),
-    retry: false
-  })
-  const promptAssistCapability = !promptCapabilities
-    ? "unknown"
-    : promptCapabilities.availability === "available" &&
-        promptCapabilities.prompt_improvement_v1.supported
-      ? "supported"
-      : "unsupported"
-  const {
-    data: resolvedRecipeCapabilities,
-    isFetching: recipeCapabilitiesFetching,
-    isError: recipeCapabilitiesError,
-    refetch: refetchRecipeCapabilities
-  } = useQuery({
-    queryKey: [
-      "promptCapabilities",
-      recipeOwner?.ownerId ?? null,
-      recipeOwner?.authorizationRevision ?? null
-    ],
-    queryFn: revalidatePromptCapabilities,
-    enabled: false,
-    retry: false
-  })
-  const recipeQueryClient = useQueryClient()
-  React.useEffect(() => {
-    if (!recipeOwner) return
-    let current = true
-    // An earlier open's initial fetch may still be in flight. Do not deduplicate
-    // this open's authorization check onto that older request.
-    void recipeQueryClient
-      .cancelQueries({
-        queryKey: [
-          "promptCapabilities",
-          recipeOwner.ownerId,
-          recipeOwner.authorizationRevision
-        ],
-        exact: true
-      })
-      .then(async () => {
-        if (!current) return
-        const result = await refetchRecipeCapabilities()
-        if (current && result.isSuccess) setAuthorizedRecipeOwner(recipeOwner)
-      })
-    return () => {
-      current = false
-    }
-  }, [recipeOwner, recipeQueryClient, refetchRecipeCapabilities])
-  const recipeCapabilities =
-    recipeOwner &&
-    !recipeOwnerLoading &&
-    authorizedRecipeOwner === recipeOwner &&
-    !recipeCapabilitiesFetching &&
-    !recipeCapabilitiesError
-      ? resolvedRecipeCapabilities
-      : undefined
+    )
+  const { recipeOwner, recipeCapabilities } = useAuthorizedRecipeCapabilities(
+    recipeMode && editorOpen
+  )
+  const queryClient = useQueryClient()
 
   const updateEditorDraft = React.useCallback((nextDraft: string) => {
     editorLookupEpochRef.current += 1
@@ -348,10 +289,7 @@ const PromptSelectForOwner: React.FC<Props & {
     adapter: promptTargetAdapter,
     readActiveRoute: () =>
       modelSelectionRef.current ?? { selected_model: "" },
-    limits:
-      promptCapabilities?.prompt_improvement_v1.supported === true
-        ? promptCapabilities.prompt_improvement_v1.limits
-        : null,
+    limits: promptAssistLimits,
     contextKey: editorLifecycleKey,
     surfaceOpen: editorOpen
   })
@@ -578,10 +516,10 @@ const PromptSelectForOwner: React.FC<Props & {
         if (!isCurrent()) return
         if (application.kind === "system") {
           const localCopy = await upsertServerLibraryPromptCopy(detail, expectedOwnerId)
-          await recipeQueryClient.invalidateQueries({
+          await queryClient.invalidateQueries({
             queryKey: ["getAllPromptsForSelect"]
           })
-          void recipeQueryClient.invalidateQueries({
+          void queryClient.invalidateQueries({
             queryKey: ["fetchAllPrompts"]
           })
           if (!isCurrent()) return
@@ -641,7 +579,7 @@ const PromptSelectForOwner: React.FC<Props & {
       quickPromptRevision,
       renderedHistoryFence,
       expectedOwnerId,
-      recipeQueryClient,
+      queryClient,
       restorePromptSelectFocus,
       setDropdownOpen,
       setSelectedQuickPrompt,

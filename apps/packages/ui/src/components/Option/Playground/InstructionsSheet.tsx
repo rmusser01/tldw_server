@@ -27,7 +27,12 @@ export type InstructionsSheetProps = {
   defaultText: string
   formattingGuideOn: boolean
   onSave: (write: InstructionsWrite) => void | Promise<void>
-  renderImprove?: (draft: { text: string; setText: (next: string) => void }) => React.ReactNode
+  /** Footer control; `bodyTarget` is where it shows its review and recipe panels. */
+  renderImprove?: (draft: {
+    text: string
+    setText: (next: string) => void
+    bodyTarget: HTMLElement | null
+  }) => React.ReactNode
 }
 
 type Row = { key: string; title: string; description: string; inUse: boolean; onUse: () => void }
@@ -73,6 +78,7 @@ export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
   const [draft, setDraft] = React.useState<InstructionsDraft | null>(null)
   const [search, setSearch] = React.useState("")
   const [tab, setTab] = React.useState(current.libraryId ? "library" : "templates")
+  const [assistBody, setAssistBody] = React.useState<HTMLDivElement | null>(null)
 
   const libraryRefFor = React.useCallback(
     (id: string | null): InstructionsPromptRef | null => {
@@ -172,7 +178,7 @@ export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
       width={700}
       footer={
         <div className="flex items-center justify-between gap-2">
-          <div>{draft && renderImprove ? renderImprove({ text: draft.text, setText }) : null}</div>
+          <div>{draft && renderImprove ? renderImprove({ text: draft.text, setText, bodyTarget: assistBody }) : null}</div>
           <div className="flex gap-2">
             <Button onClick={onClose}>{t("common:cancel", "Cancel")}</Button>
             <Button type="primary" disabled={!draft} onClick={() => void handleSave()}>
@@ -207,6 +213,7 @@ export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
           onChange={(event) => setText(event.target.value)}
           rows={6}
         />
+        <div ref={setAssistBody} />
         {summary?.defaultSentFirst ? (
           <p className="text-xs text-text-muted">
             {t("playground:instructions.alsoSentDefault", "Also sent first: your default instructions")}
