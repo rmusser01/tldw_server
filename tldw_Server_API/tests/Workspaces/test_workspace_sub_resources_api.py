@@ -16,6 +16,7 @@ from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
     WORKSPACES_WRITE_RATE_LIMIT,
 )
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.chacha.workspace_artifact_catalog import list_workspace_artifact_revisions
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 
@@ -53,6 +54,7 @@ async def _reviewer() -> SimpleNamespace:
 @pytest.fixture
 def workspace_source_client(db: CharactersRAGDB) -> Iterator[TestClient]:
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(workspaces_endpoint.router, prefix="/api/v1/workspaces")
     app.dependency_overrides[get_request_user] = _reviewer
     app.dependency_overrides[get_chacha_db_for_user] = lambda: db
