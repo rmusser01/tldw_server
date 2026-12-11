@@ -14,7 +14,7 @@ from tldw_Server_API.app.main import app
 pytestmark = pytest.mark.integration
 
 
-@patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call")
+@patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call')
 @patch("tldw_Server_API.app.api.v1.endpoints.chat.load_template")
 def test_chat_endpoint_records_run_first_rollout_labels(
     mock_load_template,
