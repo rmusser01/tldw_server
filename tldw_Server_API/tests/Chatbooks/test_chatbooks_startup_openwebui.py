@@ -41,10 +41,14 @@ def service(tmp_path, monkeypatch):
         db.close_all_connections()
 
 
-async def run_startup(service, payload, monkeypatch, *, job_type="import", cancel_after=None, core_status="processing"):
+async def run_startup(
+    service, payload, monkeypatch, *, job_type="import", cancel_after=None, core_status="processing",
+    lose_lease=False, accept_completion=True, accept_failure=True, failure_status="queued",
+):
     stop = asyncio.Event()
     outcomes = []
     reads = 0
+    failed = False
     job = {
         "id": 42,
         "uuid": "startup-source-job",
@@ -62,6 +66,12 @@ async def run_startup(service, payload, monkeypatch, *, job_type="import", cance
         def get_job(self, _job_id):
             nonlocal reads
             reads += 1
+            if failed:
+                return {
+                    "status": failure_status,
+                    "uuid": job["uuid"],
+                    "completion_token": LEASE_RECEIPT if failure_status in {"failed", "quarantined"} else None,
+                }
             if core_status != "processing":
                 stop.set()
             return {
@@ -72,16 +82,24 @@ async def run_startup(service, payload, monkeypatch, *, job_type="import", cance
         def complete_job(self, job_id, **kwargs):
             outcomes.append(("completed", job_id, kwargs))
             stop.set()
+            return accept_completion
 
         def fail_job(self, job_id, **kwargs):
+            nonlocal failed
+            failed = accept_failure
             outcomes.append(("failed", job_id, kwargs))
             stop.set()
+            return accept_failure
 
         def finalize_cancelled(self, job_id, **kwargs):
             outcomes.append(("cancelled", job_id, kwargs))
             stop.set()
+            return True
 
         def renew_owned_job_lease(self, *_args, **_kwargs):
+            if lose_lease:
+                stop.set()
+                return None
             return monotonic() + 60
 
     monkeypatch.setattr(core_jobs_worker, "JobManager", Jobs)
@@ -161,6 +179,82 @@ async def test_startup_import_routes_actual_source_format(service, monkeypatch, 
     }  # nosec B101 -- Completion retains lease authority.
 
 
+@pytest.mark.parametrize("lose_lease", [False, True])
+async def test_startup_import_preserves_upload_without_a_terminal_ack(service, monkeypatch, lose_lease):
+    source = service.temp_dir / "unacknowledged.json"
+    source.write_text(json.dumps([{"id": "source-rowan", "chat": source_chat()}]))
+    imported = ImportJob(
+        job_id=str(uuid4()), user_id="101", status=ImportStatus.PENDING, chatbook_path=str(source),
+    )
+    service._save_import_job(imported)
+    outcomes = await run_startup(
+        service,
+        {
+            "action": "import", "chatbooks_job_id": imported.job_id, "file_token": str(source),
+            "source_format": "openwebui_json", "conflict_resolution": "skip",
+        },
+        monkeypatch,
+        lose_lease=lose_lease,
+        accept_completion=False,
+    )
+    assert source.is_file()
+    if lose_lease:
+        assert outcomes == []
+        assert service._get_import_job(imported.job_id).status is ImportStatus.IN_PROGRESS
+    else:
+        assert outcomes[0][2]["enforce"] is True
+        assert service._get_import_job(imported.job_id).status is ImportStatus.IN_PROGRESS
+
+
+async def test_startup_import_rejected_validation_ack_leaves_linked_job_untouched(service, monkeypatch):
+    imported = ImportJob(
+        job_id=str(uuid4()), user_id="101", status=ImportStatus.PENDING, chatbook_path="not-present.json",
+    )
+    service._save_import_job(imported)
+    await run_startup(
+        service,
+        {
+            "action": "import", "source_format": "openwebui_json", "chatbooks_job_id": imported.job_id,
+            "file_token": str(service.temp_dir / "not-present.json"),
+        },
+        monkeypatch,
+        accept_failure=False,
+    )
+    assert service._get_import_job(imported.job_id).status is ImportStatus.IN_PROGRESS
+
+
+@pytest.mark.parametrize("failure_status", ["queued", "failed", "quarantined"])
+async def test_startup_import_uses_committed_failure_disposition(service, monkeypatch, failure_status):
+    from tldw_Server_API.app.core.Chatbooks.services.jobs_worker import ChatbooksJobError
+
+    source = service.temp_dir / "retry.json"
+    source.write_text("[]")
+    imported = ImportJob(
+        job_id=str(uuid4()), user_id="101", status=ImportStatus.PENDING, chatbook_path=str(source),
+    )
+    service._save_import_job(imported)
+
+    def retryable_error(*_args):
+        raise ChatbooksJobError("temporary import error", retryable=True)
+
+    monkeypatch.setattr(service, "import_openwebui_json", retryable_error)
+    outcomes = await run_startup(
+        service,
+        {
+            "action": "import", "source_format": "openwebui_json", "chatbooks_job_id": imported.job_id,
+            "file_token": str(source),
+        },
+        monkeypatch,
+        failure_status=failure_status,
+    )
+    assert outcomes[0][2]["retryable"] is True
+    final = service._get_import_job(imported.job_id)
+    if failure_status == "queued":
+        assert source.is_file() and final.status is ImportStatus.IN_PROGRESS
+    else:
+        assert not source.exists() and final.status is ImportStatus.FAILED
+
+
 async def test_startup_runs_real_openwebui_attachment_job(service, tmp_path, monkeypatch):
     root = tmp_path / "openwebui"
     (root / "uploads").mkdir(parents=True)
@@ -191,7 +285,7 @@ async def test_startup_runs_real_openwebui_attachment_job(service, tmp_path, mon
 async def test_startup_delegated_failures_keep_typed_retry_and_authority(service, monkeypatch, retryable, backoff):
     from tldw_Server_API.app.core.Chatbooks.services import jobs_worker
 
-    async def reject(_service, _payload, _job_id):
+    async def reject(_service, _payload, _job_id, **_kwargs):
         raise jobs_worker.ChatbooksJobError("controlled claim refusal", retryable=retryable, backoff_seconds=backoff)
 
     monkeypatch.setattr(jobs_worker, "_handle_import", reject)
@@ -216,7 +310,7 @@ async def test_startup_delegated_cancellation_never_completes(service, monkeypat
     service._save_import_job(imported)
     calls = []
 
-    async def finish(_service, _payload, _job_id):
+    async def finish(_service, _payload, _job_id, **_kwargs):
         calls.append(True)
         return {"openwebui_result": {"imported_chats": 1}}
 
@@ -356,7 +450,7 @@ async def test_startup_requeued_job_is_not_dispatched_or_finalized(service, monk
 
     calls = []
 
-    async def forbidden(*_args):
+    async def forbidden(*_args, **_kwargs):
         calls.append(True)
         return {}
 
