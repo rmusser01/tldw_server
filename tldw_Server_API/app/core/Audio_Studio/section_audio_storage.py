@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
-from collections.abc import AsyncIterable
+import shutil
+from collections.abc import AsyncIterable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 from uuid import uuid4
 
 import anyio
@@ -24,7 +26,11 @@ from tldw_Server_API.app.core.Audio_Studio.section_wav import (
 from tldw_Server_API.app.core.AuthNZ.exceptions import StorageError
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
-from tldw_Server_API.app.core.DB_Management.Collections_DB import AudioStudioSectionStageRow, CollectionsDatabase
+from tldw_Server_API.app.core.DB_Management.Collections_DB import (
+    AudioStudioReadyExportAttemptRow,
+    AudioStudioSectionStageRow,
+    CollectionsDatabase,
+)
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import NativeQuotaOwner
@@ -38,7 +44,8 @@ if TYPE_CHECKING:
 
 SECTION_AUDIO_UPLOAD_SECONDS = 120
 _SECTION_AUDIO_STAGE_BUDGET = 256 * 1024 * 1024
-SECTION_AUDIO_ARTIFACT_TYPES = frozenset({"section_audio_source", "section_audio_mix"})
+READY_EXPORT_ARTIFACT_TYPE = "ready_export_wav"
+SECTION_AUDIO_ARTIFACT_TYPES = frozenset({"section_audio_source", "section_audio_mix", READY_EXPORT_ARTIFACT_TYPE})
 SECTION_AUDIO_WAV_MIMES = frozenset({"audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave"})
 
 
@@ -267,6 +274,106 @@ async def sweep_expired_section_audio(
             logger.warning("Section audio expiry could not remove stage files ({})", type(exc).__name__)
         except (StorageError, DatabaseError) as exc:
             logger.warning("Section audio expiry could not settle a reservation ({})", type(exc).__name__)
+    return reclaimed + await _sweep_ready_export_attempts(db, root, cutoff, quota)
+
+
+@dataclass(frozen=True)
+class ReadyExportPaths:
+    """Private output and scratch paths guarded by a single attempt lock."""
+
+    output: Path
+    scratch: Path
+    lock: Path
+
+
+def ready_export_paths(root: Path, attempt_id: str) -> ReadyExportPaths:
+    """Reuse the owner section-audio path and file naming contract."""
+    output = _stage_path(root, attempt_id)
+    return ReadyExportPaths(output, output.with_suffix(".ready"), output.with_suffix(".ready.lock"))
+
+
+_FileResult = TypeVar("_FileResult")
+
+
+async def run_ready_export_file_io(operation: Callable[..., _FileResult], *args: object) -> _FileResult:
+    """Wait for active disk I/O before releasing the attempt guard on cancellation."""
+    task = asyncio.create_task(asyncio.to_thread(operation, *args))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await asyncio.gather(task, return_exceptions=True)
+        raise
+
+
+def _ready_export_quota_owner(attempt: AudioStudioReadyExportAttemptRow) -> NativeQuotaOwner:
+    return NativeQuotaOwner(int(attempt.user_id), f"audio-studio:{attempt.user_id}", attempt.user_uuid)
+
+
+def _ready_export_quota_key(attempt: AudioStudioReadyExportAttemptRow, purpose: str) -> str:
+    return f"audio-studio-ready:{attempt.attempt_id}:{purpose}"
+
+
+async def reserve_ready_export_bytes(
+    quota: StorageQuotaService,
+    attempt: AudioStudioReadyExportAttemptRow,
+    purpose: str,
+    byte_length: int,
+) -> None:
+    """Reserve each attempt file group before any bytes are written."""
+    reservation = await quota.reserve_native_bytes(
+        _ready_export_quota_owner(attempt), _ready_export_quota_key(attempt, purpose), byte_length,
+    )
+    if reservation.state != "active":
+        raise StorageError("ready_export_attempt_unreserved")
+
+
+def _remove_ready_export_files(paths: ReadyExportPaths, published: bool) -> None:
+    try:
+        shutil.rmtree(paths.scratch)
+    except FileNotFoundError:
+        pass
+    if not published:
+        paths.output.unlink(missing_ok=True)
+    _sync_parent_directory(paths.output.parent)
+
+
+async def settle_ready_export_attempt(
+    db: CollectionsDatabase,
+    attempt: AudioStudioReadyExportAttemptRow,
+    paths: ReadyExportPaths,
+    quota: StorageQuotaService,
+) -> bool:
+    """Reconcile a finished attempt under its file guard before releasing any quota."""
+    try:
+        # Re-read the durable state in case publication committed before a response was lost.
+        retired = db.retire_audio_studio_ready_export_attempt(attempt)
+        published = retired.state in {"published", "published_clean"}
+        await run_ready_export_file_io(_remove_ready_export_files, paths, published)
+        owner = _ready_export_quota_owner(retired)
+        purposes = ("input", "pcm") if published else ("input", "pcm", "output")
+        for purpose in purposes:
+            await quota.release_native_bytes(owner, _ready_export_quota_key(retired, purpose))
+        db.settle_audio_studio_ready_export_attempt(retired)
+        return True
+    except (DatabaseError, OSError, StorageError) as exc:
+        logger.warning("Ready export attempt cleanup deferred ({})", type(exc).__name__)
+        return False
+
+
+async def _sweep_ready_export_attempts(
+    db: CollectionsDatabase, root: Path, cutoff: str, quota: StorageQuotaService,
+) -> int:
+    reclaimed = 0
+    for attempt in db.list_expired_audio_studio_ready_export_attempts(cutoff):
+        paths = ready_export_paths(root, attempt.attempt_id)
+        try:
+            root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with FileLock(paths.lock, timeout=0):
+                reclaimed += await settle_ready_export_attempt(db, attempt, paths, quota)
+        except Timeout:
+            continue
+        except OSError as exc:
+            logger.warning("Ready export expiry could not lock attempt ({})", type(exc).__name__)
     return reclaimed
 
 

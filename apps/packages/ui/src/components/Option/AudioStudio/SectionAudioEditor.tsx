@@ -1,14 +1,17 @@
 import React from 'react';
 import { Button, Modal, Select } from 'antd';
 import { UNSAFE_DataRouterContext, useBlocker } from 'react-router-dom';
-import type { AudioStudioArtifact } from '@/services/audio-studio';
-import { ArtifactOutput } from './ArtifactOutput';
+import type { AudioStudioArtifact, ReadyAudioProvenance } from '@/services/audio-studio';
+import { SectionReadyAudio } from './SectionReadyAudio';
 import { useSectionAudioEditor } from './useSectionAudioEditor';
 
 type SectionAudioEditorProps = Parameters<typeof useSectionAudioEditor>[0] & {
   projectTitle: string;
   sectionTitle: string;
   takes: AudioStudioArtifact[];
+  readyTakes?: AudioStudioArtifact[];
+  takeProvenance?: (take: AudioStudioArtifact) => ReadyAudioProvenance;
+  readyEnabled?: boolean;
   mixes: AudioStudioArtifact[];
   onClose: () => void;
 };
@@ -31,7 +34,7 @@ function SectionNavigationGuard({ when, onBlock }: {
 }
 
 export function SectionAudioEditor(props: SectionAudioEditorProps) {
-  const { projectId, sectionTitle, projectTitle, takes, matchingTake, mixes, onClose } = props;
+  const { projectId, sectionId, sectionTitle, projectTitle, takes, matchingTake, mixes, onClose } = props;
   const editor = useSectionAudioEditor(props);
   const dataRouter = React.useContext(UNSAFE_DataRouterContext);
   const title = React.useRef<HTMLHeadingElement>(null);
@@ -39,9 +42,10 @@ export function SectionAudioEditor(props: SectionAudioEditorProps) {
   const [takeId, setTakeId] = React.useState(matchingTake?.artifact_id);
   const [closing, setClosing] = React.useState(false);
   const [savingToClose, setSavingToClose] = React.useState(false);
+  const [savingReady, setSavingReady] = React.useState(false);
   const [navigation, setNavigation] = React.useState<BlockedNavigation | null>(null);
   const needsDecision = editor.dirty || editor.pending === 'save' || editor.capturing;
-  const busy = Boolean(editor.operation);
+  const busy = Boolean(editor.operation) || savingReady;
   const canEdit = editor.ready && !busy && !editor.pending;
   const canSave = editor.ready && !busy && editor.pending !== 'mix';
   const canRender = editor.ready && !busy && !editor.dirty && editor.hasClips && Boolean(editor.editId)
@@ -51,9 +55,6 @@ export function SectionAudioEditor(props: SectionAudioEditorProps) {
     value: item.artifact_id,
     label: `Take ${takes.length - index} · ${new Date(item.created_at).toLocaleString()} · ${item.artifact_id}`,
   }));
-  const rendered = editor.mix?.source_revision_id === editor.editId
-    ? editor.mix : mixes.find((item) => item.source_revision_id === editor.editId);
-  const readyMix = mixes.find((item) => item.artifact_id === editor.readyArtifactId);
 
   React.useEffect(() => title.current?.focus(), []);
   React.useEffect(() => {
@@ -147,12 +148,11 @@ export function SectionAudioEditor(props: SectionAudioEditorProps) {
         </div>
       </div>
       <div ref={editor.host} hidden={!editor.ready} className="overflow-hidden rounded-md border border-border" />
-      {rendered && <ArtifactOutput projectId={projectId} artifact={rendered} />}
-      {editor.readyArtifactId && <div className="space-y-2">
-        <p className="m-0 text-sm text-text-muted">Ready audio · {editor.readyArtifactId}</p>
-        {readyMix && readyMix.artifact_id !== rendered?.artifact_id &&
-          <ArtifactOutput projectId={projectId} artifact={readyMix} />}
-      </div>}
+      <SectionReadyAudio projectId={projectId} sectionId={sectionId} head={editor.readyState}
+        takes={props.readyTakes ?? takes} mixes={mixes} latestMix={editor.mix ?? mixes[0]}
+        preferredTakeId={matchingTake?.artifact_id} takeProvenance={props.takeProvenance}
+        canChange={Boolean(props.readyEnabled)} disabled={!canEdit || editor.conflictVersion !== undefined}
+        options={editor.readyOptions} onReadyChanged={editor.applyReadyState} onBusyChange={setSavingReady} />
       <Modal
         open={closing || navigation !== null}
         title="Leave section audio?"

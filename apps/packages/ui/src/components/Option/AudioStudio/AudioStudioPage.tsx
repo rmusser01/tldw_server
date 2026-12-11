@@ -24,7 +24,7 @@ import { TimelineEditor } from "./TimelineEditor";
 import { WorkflowSwitcher } from "./WorkflowSwitcher";
 import { SectionAudioEditor } from "./SectionAudioEditor";
 import { SpeechSections } from "./SpeechSections";
-import { findCurrentSectionArtifact, isSectionTake } from "./generationPayload";
+import { findCurrentSectionArtifact, getReadyTakeProvenance, isReadySectionTake, isSectionTake } from "./generationPayload";
 
 import { AudioStudioSession, useAudioStudioSession } from "./AudioStudioSession";
 import { RouteLeavePrompt } from "@/entries/shared/route-leave-prompt";
@@ -50,7 +50,7 @@ const AudioStudioContent: React.FC<AudioStudioPageProps> = ({ sectionEditorUrl }
   const navigate = useNavigate();
   const params = new URLSearchParams(location.search);
   const requestedProject = params.get("project");
-  const archiveVisible = params.has("archived");
+  const archiveVisible = Boolean(sectionEditorUrl && params.has("archived"));
   const activeWorkflow = useAudioStudioStore((state) => state.activeWorkflow);
   const activeProject = useAudioStudioStore((state) => state.activeProject);
   const [editing, setEditing] = React.useState<{ projectId: string; section: AudioStudioSection }>();
@@ -70,7 +70,7 @@ const AudioStudioContent: React.FC<AudioStudioPageProps> = ({ sectionEditorUrl }
   const artifacts = artifactsQuery.data ?? [];
   const mixes = artifacts.filter((artifact) => artifact.artifact_type === "section_audio_mix");
   const legacyTimeline = Boolean(activeProject?.tracks.length || activeProject?.clips.length);
-  const savedProject = detailQuery.data;
+  const savedProject = detailQuery.data?.project_id === projectId ? detailQuery.data : undefined;
   const canOpenEditor = Boolean(sectionEditorUrl && session && !session.readOnlyReason &&
     savedProject?.section_editing_enabled && savedProject.project_id === projectId);
   const waitingForTakes = canOpenEditor && (!artifactsQuery.isFetched || artifactsQuery.isError);
@@ -138,6 +138,10 @@ const AudioStudioContent: React.FC<AudioStudioPageProps> = ({ sectionEditorUrl }
           options={session.options}
           matchingTake={findCurrentSectionArtifact(activeProject, section, takes)}
           takes={takes}
+          readyEnabled={savedProject?.ready_export_enabled}
+          readyTakes={artifacts.filter((artifact) => isReadySectionTake(artifact, section.section_id))
+            .sort((a, b) => b.created_at.localeCompare(a.created_at))}
+          takeProvenance={(take) => getReadyTakeProvenance(activeProject, section, take)}
           mixes={mixes.filter((mix) => mix.source_resource_id === section.section_id)}
           onArtifactsChanged={() => { void artifactsQuery.refetch(); void detailQuery.refetch(); }}
           onClose={() => setEditing(undefined)}
@@ -194,14 +198,14 @@ const AudioStudioContent: React.FC<AudioStudioPageProps> = ({ sectionEditorUrl }
               : activeWorkflow === "music" ? <MusicWorkflow key={projectId ?? activeWorkflow} />
               : <SpeechSections key={projectId ?? activeWorkflow}
                   onEditAudio={canOpenEditor ? openEditor : undefined}
-                  savedSectionIds={new Set(savedProject?.sections?.map((section) => section.section_id))}
+                  savedProject={sectionEditorUrl ? savedProject : undefined}
                   editDisabled={hasDrafts || waitingForTakes}
-                  mixes={mixes}
+                  artifacts={artifacts}
                 />}
           </div>
           <div className="space-y-4">
             <GenerationPanel />
-            <RenderExportPanel />
+            <RenderExportPanel showReadyExport={Boolean(sectionEditorUrl)} />
           </div>
         </div>
         {(activeProject?.workflow === 'music' || legacyTimeline) &&

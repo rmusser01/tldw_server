@@ -729,6 +729,19 @@ class AudioStudioSectionStageRow:
     artifact_id: str | None
 
 
+@dataclass(frozen=True)
+class AudioStudioReadyExportAttemptRow:
+    """Durable file and quota ownership for one worker attempt."""
+
+    attempt_id: str
+    project_row_id: int
+    user_id: str
+    user_uuid: str
+    job_uuid: str
+    expires_at: str
+    state: str
+
+
 @dataclass
 class AudioStudioTrackRow:
     id: int
@@ -792,6 +805,15 @@ class AudioStudioArtifactRow:
     deleted_at: str | None
 
 
+@dataclass(frozen=True)
+class AudioStudioReadySection:
+    """A live section, its audio state and the eligible selected artifact if present."""
+
+    section: AudioStudioSectionRow
+    head: AudioStudioSectionAudioHead
+    ready: AudioStudioArtifactRow | None
+
+
 def require_audio_studio_section_source(artifact: AudioStudioArtifactRow, section_id: str) -> None:
     """Require a generated take or committed edit source from this exact section."""
     if (
@@ -800,6 +822,22 @@ def require_audio_studio_section_source(artifact: AudioStudioArtifactRow, sectio
         or artifact.source_resource_id != section_id
     ):
         raise KeyError("section_audio_source_not_found")
+
+
+def _is_ready_audio_metadata(artifact: AudioStudioArtifactRow) -> bool:
+    """Check indexed WAV identity without opening a file inside a database transaction."""
+    return bool(
+        artifact.artifact_type in {"generated_audio", "section_audio_mix"}
+        and artifact.source_resource_kind == "section"
+        and artifact.archived_at is None
+        and (artifact.mime_type or "").partition(";")[0].strip().lower()
+        in {"audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave"}
+        and artifact.size_bytes is not None
+        and artifact.size_bytes >= 44
+        and artifact.storage_path
+        and len(artifact.content_hash or "") == 64
+        and all(char in "0123456789abcdef" for char in artifact.content_hash.lower())
+    )
 
 
 @dataclass
@@ -878,6 +916,7 @@ _COLLECTIONS_REQUIRED_TABLES = (
     "audio_studio_section_audio",
     "audio_studio_section_audio_stages",
     "audio_studio_section_source_pins",
+    "audio_studio_ready_export_attempts",
     "quick_ingest_plans",
     "quick_ingest_plan_sources",
     "quick_ingest_plan_attempts",
@@ -992,6 +1031,10 @@ _POSTGRES_COLLECTIONS_SCHEMA = {
         "stage_id",
     ),
     "audio_studio_section_source_pins": ("project_row_id artifact_id user_id", "project_row_id artifact_id"),
+    "audio_studio_ready_export_attempts": (
+        "attempt_id project_row_id user_id user_uuid job_uuid expires_at state",
+        "attempt_id",
+    ),
     "audio_studio_tracks": (
         "id project_row_id track_id name kind order_index muted solo volume settings_json "
         "current_revision_id archived_at deleted deleted_at",
@@ -1554,6 +1597,17 @@ _SECTION_AUDIO_DDL = """
         FOREIGN KEY (project_row_id, artifact_id)
             REFERENCES audio_studio_artifacts (project_row_id, artifact_id) ON DELETE CASCADE
     );
+    CREATE TABLE IF NOT EXISTS audio_studio_ready_export_attempts (
+        attempt_id TEXT PRIMARY KEY NOT NULL,
+        project_row_id BIGINT NOT NULL REFERENCES audio_studio_projects (id),
+        user_id TEXT NOT NULL,
+        user_uuid TEXT NOT NULL,
+        job_uuid TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('active','retired','expired','published','published_clean'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_audio_studio_ready_attempts_expiry
+        ON audio_studio_ready_export_attempts (user_id, state, expires_at);
 """
 
 
@@ -7662,13 +7716,224 @@ class CollectionsDatabase:
                 snapshot, "publish_mix", request_key, request_hash, format_artifact(artifact), conn,
             )
 
+    def _ready_audio_artifact(
+        self, project_row_id: int, section_id: str, artifact_id: str, connection: Any,
+    ) -> AudioStudioArtifactRow:
+        artifact = self._section_artifact(project_row_id, artifact_id, connection)
+        if artifact.source_resource_id != section_id or not _is_ready_audio_metadata(artifact):
+            raise KeyError("section_audio_ready_source_not_found")
+        if artifact.artifact_type == "section_audio_mix":
+            if artifact.source_revision_id is None:
+                raise KeyError("section_audio_ready_source_not_found")
+            revision = self._get_audio_studio_revision(artifact.source_revision_id, connection=connection)
+            if (
+                revision.project_row_id != project_row_id
+                or revision.resource_kind != "section"
+                or revision.resource_id != section_id
+                or revision.mutation_kind != "section_audio.save"
+            ):
+                raise KeyError("section_audio_ready_source_not_found")
+        return artifact
+
+    def change_audio_studio_section_ready(
+        self, *, project_row_id: int, section_id: str, artifact_id: str | None, expected_version: int,
+        request_key: str, request_hash: str, allow_new_project: bool,
+    ) -> dict[str, Any]:
+        """Set an explicit Ready pointer and its receipt under the section write guard."""
+        with self.transaction() as conn:
+            snapshot = self._section_audio_snapshot(project_row_id, section_id, conn, for_update=True)
+            replay = self._section_transaction_receipt(snapshot, "change_ready", request_key, request_hash, conn)
+            if replay is not None:
+                return replay
+            self._require_live_section_audio(snapshot)
+            if not allow_new_project and not self._has_audio_studio_section_audio(project_row_id, conn):
+                raise KeyError("section_audio_ready_disabled")
+            if snapshot.head.audio_state_version != expected_version:
+                raise ValueError("section_audio_stale_version")
+            if artifact_id is not None:
+                artifact = self._ready_audio_artifact(project_row_id, section_id, artifact_id, conn)
+                if artifact.artifact_type == "generated_audio":
+                    self._pin_section_generated_sources(project_row_id, {artifact_id: artifact.content_hash}, conn)
+            version = expected_version + 1
+            self.backend.execute(
+                "INSERT INTO audio_studio_section_audio "
+                "(project_row_id, section_id, user_id, audio_state_version, ready_artifact_id) VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(project_row_id, section_id) DO UPDATE SET "
+                "audio_state_version = excluded.audio_state_version, ready_artifact_id = excluded.ready_artifact_id",
+                (project_row_id, section_id, self.user_id, version, artifact_id), connection=conn,
+            )
+            return self._commit_section_response(snapshot, "change_ready", request_key, request_hash, {
+                "audio_state_version": version, "ready_artifact_id": artifact_id, "edit_id": snapshot.head.edit_revision_id,
+            }, conn)
+
+    def get_audio_studio_ready_snapshot(
+        self, project_row_id: int, *, allow_new_project: bool,
+    ) -> tuple[AudioStudioProjectRow, list[AudioStudioReadySection]]:
+        """Read the ordered section and Ready inputs from one consistent owner snapshot."""
+        with self._read_snapshot() as conn:
+            project = self._get_audio_studio_project(project_row_id=project_row_id, connection=conn)
+            if project.workflow not in {"narration", "podcast", "briefing"} or (
+                not allow_new_project and not self._has_audio_studio_section_audio(project_row_id, conn)
+            ):
+                raise KeyError("section_audio_ready_disabled")
+            active = self._coerce_bool_flag(False, postgres=self.backend.backend_type == BackendType.POSTGRESQL)
+            rows = self.backend.execute(
+                "SELECT s.*, a.audio_state_version, a.edit_revision_id, a.ready_artifact_id "
+                "FROM audio_studio_sections s LEFT JOIN audio_studio_section_audio a "
+                "ON a.project_row_id = s.project_row_id AND a.section_id = s.section_id AND a.user_id = ? "
+                "WHERE s.project_row_id = ? AND s.deleted = ? AND s.archived_at IS NULL "
+                "ORDER BY s.order_index, s.section_id",
+                (self.user_id, project_row_id, active), connection=conn,
+            ).rows
+            review = []
+            for row in rows:
+                head = AudioStudioSectionAudioHead(
+                    row.pop("audio_state_version") or 0, row.pop("edit_revision_id"), row.pop("ready_artifact_id"),
+                )
+                section = AudioStudioSectionRow(**row)
+                ready = None
+                if head.ready_artifact_id:
+                    with contextlib.suppress(KeyError):
+                        ready = self._ready_audio_artifact(project_row_id, section.section_id, head.ready_artifact_id, conn)
+                review.append(AudioStudioReadySection(section, head, ready))
+            return project, review
+
+    def _has_audio_studio_section_audio(self, project_row_id: int, connection: Any = None) -> bool:
+        return self.backend.execute(
+            "SELECT 1 FROM audio_studio_section_audio WHERE project_row_id = ? AND user_id = ? LIMIT 1",
+            (project_row_id, self.user_id), connection=connection,
+        ).first is not None
+
     def has_audio_studio_section_audio(self, project_row_id: int) -> bool:
         """Check whether the owned project has retained section edits or audio."""
         self.get_audio_studio_project(project_row_id, include_archived=True)
-        return self.backend.execute(
-            "SELECT 1 FROM audio_studio_section_audio WHERE project_row_id = ? AND user_id = ? LIMIT 1",
-            (project_row_id, self.user_id),
-        ).first is not None
+        return self._has_audio_studio_section_audio(project_row_id)
+
+    def begin_audio_studio_ready_export_attempt(
+        self, *, project_row_id: int, attempt_id: str, user_uuid: str, job_uuid: str, expires_at: str,
+    ) -> AudioStudioReadyExportAttemptRow:
+        """Register recoverable private files before reserving or writing bytes."""
+        if not re.fullmatch(r"[0-9a-f]{32}", attempt_id) or expires_at <= _utcnow_iso():
+            raise ValueError("ready_export_invalid_attempt")
+        with self.transaction() as conn:
+            self._get_audio_studio_project(project_row_id=project_row_id, connection=conn, for_update=True)
+            self.backend.execute(
+                "INSERT INTO audio_studio_ready_export_attempts "
+                "(attempt_id, project_row_id, user_id, user_uuid, job_uuid, expires_at, state) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'active')",
+                (attempt_id, project_row_id, self.user_id, user_uuid, job_uuid, expires_at), connection=conn,
+            )
+        return AudioStudioReadyExportAttemptRow(
+            attempt_id, project_row_id, self.user_id, user_uuid, job_uuid, expires_at, "active",
+        )
+
+    def _ready_export_attempt(
+        self, attempt_id: str, connection: Any, *, for_update: bool = False,
+    ) -> AudioStudioReadyExportAttemptRow:
+        query = "SELECT * FROM audio_studio_ready_export_attempts WHERE attempt_id = ? AND user_id = ?"
+        if for_update and self.backend.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE"
+        row = self.backend.execute(query, (attempt_id, self.user_id), connection=connection).first
+        if row is None:
+            raise KeyError("ready_export_attempt_not_found")
+        return AudioStudioReadyExportAttemptRow(**row)
+
+    def _ready_export_result(
+        self, project_row_id: int, job_uuid: str, connection: Any, *, review_id: str | None = None,
+    ) -> AudioStudioArtifactRow | None:
+        receipt = self._get_audio_studio_idempotency_record("ready_export_output", job_uuid, connection=connection)
+        if receipt is None:
+            return None
+        if receipt.project_row_id != project_row_id:
+            raise KeyError("ready_export_output_not_found")
+        if review_id is not None and receipt.request_hash != review_id:
+            raise ValueError("ready_export_artifact_changed")
+        artifact = self._section_artifact(project_row_id, json.loads(receipt.response_json)["artifact_id"], connection)
+        if artifact.artifact_type != "ready_export_wav" or artifact.archived_at is not None:
+            raise KeyError("ready_export_output_not_found")
+        return artifact
+
+    def get_audio_studio_ready_export_result(
+        self, *, project_row_id: int, job_uuid: str, review_id: str | None = None,
+    ) -> AudioStudioArtifactRow | None:
+        """Resolve an owned Job's published file while its artifact is retained."""
+        with self._read_snapshot() as conn:
+            self._get_audio_studio_project(project_row_id=project_row_id, include_archived=True, connection=conn)
+            return self._ready_export_result(project_row_id, job_uuid, conn, review_id=review_id)
+
+    def publish_audio_studio_ready_export(
+        self, *, attempt: AudioStudioReadyExportAttemptRow, target_revision_id: str, review_id: str,
+        size_bytes: int, content_hash: str, metadata_json: str,
+    ) -> AudioStudioArtifactRow:
+        """Publish one assembled file and its Job receipt under the live project lock."""
+        with self.transaction() as conn:
+            project = self._get_audio_studio_project(
+                project_row_id=attempt.project_row_id, include_archived=True, connection=conn, for_update=True,
+            )
+            existing = self._ready_export_result(project.id, attempt.job_uuid, conn, review_id=review_id)
+            if existing is not None:
+                return existing
+            if project.archived_at is not None:
+                raise KeyError("audio_studio_project_not_found")
+            stored = self._ready_export_attempt(attempt.attempt_id, conn, for_update=True)
+            now = _utcnow_iso()
+            if stored != attempt or stored.state != "active" or stored.expires_at <= now:
+                raise ValueError("ready_export_attempt_inactive")
+            revision = self._get_audio_studio_revision(target_revision_id, connection=conn)
+            if revision.project_row_id != project.id:
+                raise KeyError("audio_studio_revision_not_found")
+            name = f"{stored.attempt_id}.wav"
+            path = DatabasePaths.resolve_audio_studio_section_audio_dir(project.user_id) / name
+            if path.is_symlink() or not path.is_file() or path.stat().st_size != size_bytes:
+                raise ValueError("ready_export_artifact_changed")
+            artifact = self._insert_audio_studio_artifact(
+                project_row_id=project.id, artifact_id=f"art_{stored.attempt_id}", artifact_type="ready_export_wav",
+                provider=None, output_id=None, storage_path=name, mime_type="audio/wav", size_bytes=size_bytes,
+                source_resource_kind="export", source_resource_id=stored.job_uuid, source_revision_id=target_revision_id,
+                content_hash=content_hash, metadata_json=metadata_json, connection=conn,
+            )
+            self.backend.execute(
+                "UPDATE audio_studio_ready_export_attempts SET state = 'published' WHERE attempt_id = ? AND user_id = ?",
+                (stored.attempt_id, self.user_id), connection=conn,
+            )
+            self._insert_audio_studio_receipt(
+                "ready_export_output", stored.job_uuid, project.id, review_id,
+                json.dumps({"artifact_id": artifact.artifact_id}), now, conn,
+            )
+            return artifact
+
+    def list_expired_audio_studio_ready_export_attempts(
+        self, now: str, *, limit: int = 100,
+    ) -> list[AudioStudioReadyExportAttemptRow]:
+        """Find unconfirmed files and unreleased scratch charges for this owner."""
+        rows = self.backend.execute(
+            "SELECT * FROM audio_studio_ready_export_attempts WHERE user_id = ? "
+            "AND (state IN ('retired', 'published') OR (state = 'active' AND expires_at <= ?)) "
+            "ORDER BY expires_at, attempt_id LIMIT ?",
+            (self.user_id, now, limit),
+        ).rows
+        return [AudioStudioReadyExportAttemptRow(**row) for row in rows]
+
+    def retire_audio_studio_ready_export_attempt(
+        self, attempt: AudioStudioReadyExportAttemptRow,
+    ) -> AudioStudioReadyExportAttemptRow:
+        """Prevent an abandoned attempt from publishing before removing its files."""
+        with self.transaction() as conn:
+            self.backend.execute(
+                "UPDATE audio_studio_ready_export_attempts SET state = 'retired' "
+                "WHERE attempt_id = ? AND user_id = ? AND state = 'active'",
+                (attempt.attempt_id, self.user_id), connection=conn,
+            )
+            return self._ready_export_attempt(attempt.attempt_id, conn)
+
+    def settle_audio_studio_ready_export_attempt(self, attempt: AudioStudioReadyExportAttemptRow) -> None:
+        """Finalize cleanup after file deletion and quota release succeed."""
+        self.backend.execute(
+            "UPDATE audio_studio_ready_export_attempts "
+            "SET state = CASE WHEN state = 'published' THEN 'published_clean' ELSE 'expired' END "
+            "WHERE attempt_id = ? AND user_id = ? AND state IN ('published', 'retired')",
+            (attempt.attempt_id, self.user_id),
+        )
 
     def begin_audio_studio_section_stage(
         self,
@@ -8170,7 +8435,7 @@ class CollectionsDatabase:
             params.append(artifact_id)
         if archived_section_only:
             clauses.append(
-                "(artifact_type IN ('section_audio_source', 'section_audio_mix') OR EXISTS ("
+                "(artifact_type IN ('section_audio_source', 'section_audio_mix', 'ready_export_wav') OR EXISTS ("
                 "SELECT 1 FROM audio_studio_section_source_pins p WHERE p.project_row_id = audio_studio_artifacts.project_row_id "
                 "AND p.artifact_id = audio_studio_artifacts.artifact_id AND p.user_id = ?))"
             )

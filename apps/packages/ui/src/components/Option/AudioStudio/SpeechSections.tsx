@@ -1,21 +1,68 @@
 import { useAudioStudioSession } from './AudioStudioSession';
 import React from 'react';
 import { Button, Input, Typography } from 'antd';
-import type { AudioStudioArtifact, AudioStudioSection } from '@/services/audio-studio';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { audioStudioProjectQueryKeys } from '@/hooks/useAudioStudioProjects';
+import { readSectionEditor, type AudioStudioArtifact, type AudioStudioProject, type AudioStudioSection, type SectionReadyState } from '@/services/audio-studio';
 import { useAudioStudioStore } from '@/store/audio-studio';
 import { ArtifactOutput } from './ArtifactOutput';
+import { SectionReadyAudio } from './SectionReadyAudio';
+import { READY_EXPORT_JOB_TYPE } from './audioStudioAdmission';
+import { getReadyTakeProvenance, isReadySectionTake } from './generationPayload';
 import { useAudioStudioGenerationActions } from './useAudioStudioGenerationActions';
 import { isAudioStudioJobActive, useAudioStudioJobs } from './useAudioStudioJobs';
 
 type SpeechSectionsProps = {
   onEditAudio?: (section: AudioStudioSection, button: HTMLElement) => void;
-  savedSectionIds?: ReadonlySet<string>;
+  savedProject?: AudioStudioProject;
   editDisabled?: boolean;
-  mixes?: AudioStudioArtifact[];
+  artifacts?: AudioStudioArtifact[];
 };
 
+function SavedSectionReady({ project, section, takes, mixes }: {
+  project: AudioStudioProject;
+  section: AudioStudioSection;
+  takes: AudioStudioArtifact[];
+  mixes: AudioStudioArtifact[];
+}) {
+  const session = useAudioStudioSession();
+  const client = useQueryClient();
+  const [open, setOpen] = React.useState(false);
+  const projectId = project.project_id;
+  const sectionId = section.section_id;
+  const ownerKey = session?.ownerKey;
+  const key = [...audioStudioProjectQueryKeys.all, 'section-ready', projectId, sectionId, ownerKey];
+  const head = useQuery({
+    queryKey: key,
+    queryFn: () => readSectionEditor(projectId, sectionId, session?.options),
+    enabled: open && Boolean(session),
+  });
+
+  function readyChanged(current: SectionReadyState) {
+    client.setQueryData(key, current);
+    void client.invalidateQueries({
+      queryKey: [...audioStudioProjectQueryKeys.all, 'ready-review', projectId, ownerKey],
+    });
+  }
+
+  return <details className="space-y-2" onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary className="cursor-pointer text-sm text-text">Ready audio</summary>
+    {open && (
+      head.isPending ? <p role="status" className="text-xs text-text-muted">Loading the Ready selection…</p>
+      : head.isError ? <p role="alert" className="text-xs">
+        The Ready selection could not load. <Button size="small" onClick={() => void head.refetch()}>Retry</Button>
+      </p>
+      : <SectionReadyAudio projectId={projectId} sectionId={sectionId} head={head.data}
+          takes={takes} mixes={mixes} canChange={Boolean(session && !session.readOnlyReason)}
+          disabled={head.isFetching} options={session?.options} onReadyChanged={readyChanged}
+          preferredTakeId={takes.find((take) => getReadyTakeProvenance({ settings: project.settings ?? {} }, section, take) === 'current_take')?.artifact_id}
+          takeProvenance={(take) => getReadyTakeProvenance({ settings: project.settings ?? {} }, section, take)} />
+    )}
+  </details>;
+}
+
 export const SpeechSections: React.FC<SpeechSectionsProps> = ({
-  onEditAudio, savedSectionIds, editDisabled, mixes = [],
+  onEditAudio, savedProject, editDisabled, artifacts = [],
 }) => {
   const session = useAudioStudioSession();
   const project = useAudioStudioStore((state) => state.activeProject);
@@ -29,7 +76,7 @@ export const SpeechSections: React.FC<SpeechSectionsProps> = ({
     Boolean(session?.readOnlyReason) ||
     generation.isPending ||
     generation.hasPendingIntent ||
-    (jobs.data ?? []).some((job) => isAudioStudioJobActive(job.status));
+    (jobs.data ?? []).some((job) => job.job_type !== READY_EXPORT_JOB_TYPE && isAudioStudioJobActive(job.status));
   const edit = (id: string, values: Partial<(typeof sections)[number]>) =>
     update(project.project_id, {
       sections: project.sections.map((section) =>
@@ -63,9 +110,12 @@ export const SpeechSections: React.FC<SpeechSectionsProps> = ({
         use a different voice.
       </p>
       {sections.map((section, index) => {
-        const outputs = mixes.filter((mix) => mix.source_resource_id === section.section_id);
+        const saved = savedProject?.sections?.find((item) => item.section_id === section.section_id);
+        const outputs = artifacts.filter((artifact) =>
+          artifact.artifact_type === 'section_audio_mix' && artifact.source_resource_id === section.section_id);
         return <section
           key={section.section_id}
+          aria-label={section.title || `Section ${index + 1}`}
           className="space-y-2 rounded border border-border p-3"
         >
         <fieldset className="space-y-2"
@@ -117,7 +167,7 @@ export const SpeechSections: React.FC<SpeechSectionsProps> = ({
             </Button>
           </div>
         </fieldset>
-        {onEditAudio && savedSectionIds?.has(section.section_id) && (
+        {onEditAudio && saved && (
           <Button
             data-section-action={section.section_id}
             disabled={editDisabled}
@@ -133,6 +183,11 @@ export const SpeechSections: React.FC<SpeechSectionsProps> = ({
               <ArtifactOutput key={mix.artifact_id} projectId={project.project_id} artifact={mix} />
             ))}
           </details>
+        )}
+        {savedProject?.ready_export_enabled && saved && (
+          <SavedSectionReady project={savedProject} section={saved}
+            takes={artifacts.filter((artifact) => isReadySectionTake(artifact, section.section_id))}
+            mixes={outputs} />
         )}
         </section>;
       })}

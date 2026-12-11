@@ -96,6 +96,7 @@ vi.mock("@/components/Option/AudiobookStudio/Output/OutputPanel", () => ({
 
 vi.mock("@/hooks/useAudioStudioGeneration", () => ({
   useRetryAudioStudioAdmission: () => ({ intent: undefined, isPending: false }),
+  useCreateReadyExport: () => ({ isPending: false }),
   useCreateAudioStudioRender: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useCreateAudioStudioExport: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useCreateAudioStudioGeneration: () => ({
@@ -105,6 +106,7 @@ vi.mock("@/hooks/useAudioStudioGeneration", () => ({
 }));
 
 vi.mock("@/hooks/useAudioStudioProjects", () => ({
+  audioStudioProjectQueryKeys: { all: ["audio-studio"] },
   useAudioStudioProjectDetail: (...args: unknown[]) => projectHookMocks.useProjectDetail(...args),
   useAudioStudioProjects: (...args: unknown[]) =>
     projectHookMocks.useProjects(...args),
@@ -310,6 +312,19 @@ describe("AudioStudioPage", () => {
     fireEvent.click(summary);
     expect(summary.parentElement).toHaveAttribute("open");
     expect(within(summary.parentElement!).getByRole("button", { name: "Download section mix" })).toBeVisible();
+  });
+
+  it("keeps the browser extension on its existing speech workflow when the Ready pilot is enabled", () => {
+    setActiveProject({ workflow: "narration", section_editing_enabled: true, ready_export_enabled: true });
+    sessionMock.mockReturnValue({ ownerKey: "owner", options: {} });
+    projectHookMocks.useProjectDetail.mockReturnValue({ data: useAudioStudioStore.getState().activeProject });
+    projectHookMocks.useArtifacts.mockReturnValue({ data: [], isFetched: true });
+
+    render(<AudioStudioPage />);
+
+    expect(screen.getByRole("button", { name: "Create export" })).toBeVisible();
+    expect(screen.queryByText("Ready audio", { exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Export Ready audio" })).not.toBeInTheDocument();
   });
 
   it("renders all workflow labels as first-class choices", () => {

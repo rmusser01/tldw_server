@@ -15,12 +15,17 @@ import {
 } from './generationPayload';
 import { isAudioStudioJobActive, useAudioStudioJobs } from './useAudioStudioJobs';
 import { ArtifactOutput } from './ArtifactOutput';
+import { ReadyExportPanel } from './ReadyExportPanel';
+import { READY_EXPORT_JOB_TYPE, readyExportIntentKey } from './audioStudioAdmission';
 
-export const RenderExportPanel: React.FC = () => {
+export const RenderExportPanel: React.FC<{ showReadyExport?: boolean }> = ({ showReadyExport = true }) => {
   const session = useAudioStudioSession();
   const project = useAudioStudioStore((state) => state.activeProject);
   const intent = useAudioStudioStore((state) =>
     project ? state.jobIntents[project.project_id] : undefined,
+  );
+  const pendingReady = useAudioStudioStore((state) =>
+    project ? Boolean(state.jobIntents[readyExportIntentKey(project.project_id)]) : false,
   );
   const dirty = useAudioStudioStore((state) =>
     project ? Boolean(state.dirtyProjectIds[project.project_id]) : false,
@@ -53,7 +58,7 @@ export const RenderExportPanel: React.FC = () => {
     Boolean(intent) ||
     render.isPending ||
     exportJob.isPending ||
-    (jobs.data ?? []).some((job) => isAudioStudioJobActive(job.status));
+    (jobs.data ?? []).some((job) => job.job_type !== READY_EXPORT_JOB_TYPE && isAudioStudioJobActive(job.status));
   const queue = async (kind: 'render' | 'export') => {
     setError(null);
     try {
@@ -131,6 +136,8 @@ export const RenderExportPanel: React.FC = () => {
           )}
         </section>
       ) : null}
+      {showReadyExport && project && project.workflow !== 'music' && (project.ready_export_enabled || pendingReady) &&
+        <ReadyExportPanel key={project.project_id} projectId={project.project_id} dirty={dirty} />}
       <Typography.Text strong>Saved audio & exports</Typography.Text>
       {(artifacts.data ?? [])
         .filter(

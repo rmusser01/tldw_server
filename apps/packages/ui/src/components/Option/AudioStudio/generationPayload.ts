@@ -4,6 +4,7 @@ import type {
   AudioStudioArtifact,
   AudioStudioSection,
   AudioStudioRenderCreateRequest,
+  ReadyAudioProvenance,
 } from '@/services/audio-studio';
 import type { AudioStudioProject } from '@/store/audio-studio';
 
@@ -61,6 +62,40 @@ export const getSpeechOptions = (project: AudioStudioProject, section: AudioStud
 export const isSectionTake = (artifact: AudioStudioArtifact, sectionId: string) =>
   artifact.artifact_type === 'generated_audio' && artifact.source_resource_kind === 'section' &&
   artifact.source_resource_id === sectionId && artifact.mime_type === 'audio/wav';
+
+export const isReadySectionTake = (artifact: AudioStudioArtifact, sectionId: string) =>
+  artifact.artifact_type === 'generated_audio' && artifact.source_resource_kind === 'section' &&
+  artifact.source_resource_id === sectionId && (artifact.size_bytes ?? 0) > 0 &&
+  ['audio/wav', 'audio/x-wav', 'audio/wave', 'audio/vnd.wave'].includes(artifact.mime_type ?? '');
+
+export const readyAudioLabels: Record<ReadyAudioProvenance, string> = {
+  current_mix: 'Mix from the current edit',
+  earlier_mix: 'Earlier mix',
+  current_take: 'Current generated take',
+  older_take: 'Older generated take',
+  unverified_take: 'Generated take · Provenance unavailable',
+};
+
+export function getReadyTakeProvenance(
+  project: Pick<AudioStudioProject, 'settings'>,
+  section: AudioStudioSection,
+  take: AudioStudioArtifact,
+): ReadyAudioProvenance {
+  const { source_text_hash, model, voice, source_provider_hint } = take.metadata;
+  const textHash = bytesToHex(sha256(utf8ToBytes(section.body_text ?? '')));
+  if (typeof source_text_hash === 'string' && source_text_hash !== textHash) return 'older_take';
+  const speech = project.settings.speech as Record<string, unknown> | undefined;
+  const fields = [
+    [source_text_hash, textHash],
+    [model, speech?.model],
+    [voice, section.settings?.voice || speech?.voice],
+    [source_provider_hint, speech?.provider_hint],
+  ];
+  const recorded = (value: unknown) => typeof value === 'string' && value.length > 0;
+  if (fields.some(([original, current]) => recorded(original) && recorded(current) && original !== current))
+    return 'older_take';
+  return fields.every(([original, current]) => recorded(original) && recorded(current)) ? 'current_take' : 'unverified_take';
+}
 
 export const findCurrentSectionArtifact = (
   project: AudioStudioProject,

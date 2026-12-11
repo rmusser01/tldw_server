@@ -25,6 +25,8 @@ import {
   createAudioStudioGeneration,
   createAudioStudioProject,
   createAudioStudioRender,
+  changeSectionReady,
+  getReadyExportJob,
   fetchAudioStudioArtifactBlob,
   fetchSectionSourceWav,
   getAudioStudioArtifactMediaPath,
@@ -34,6 +36,8 @@ import {
   mintAudioStudioArtifactMediaTicket,
   previewAudiobookMigration,
   readSectionEditor,
+  reviewReadyExport,
+  queueReadyExport,
   updateAudioStudioProject,
   uploadSectionStage,
   upsertAudioStudioClip,
@@ -45,6 +49,24 @@ describe("audio-studio service", () => {
   beforeEach(() => {
     vi.resetAllMocks()
     mocks.bgRequest.mockResolvedValue({})
+  })
+
+  it("sends Ready choices, review omissions and exact job lookups over the scoped transport", async () => {
+    const prefix = "/api/v1/audio-studio/projects/p%20one"
+    const ready = { expected_audio_state_version: 4, artifact_id: null, request_key: "change-ready-key" }
+    const queued = { review_id: "review-one", omitted_section_ids: ["scratch"], idempotency_key: "queue-ready-key" }
+    const scope = { assertCurrent: vi.fn(), assertCanWrite: vi.fn() }
+    await changeSectionReady("p one", "s one", ready, scope)
+    await reviewReadyExport("p one", ["scratch"], scope)
+    await queueReadyExport("p one", queued, scope)
+    await getReadyExportJob("p one", "old/job", scope)
+    expect(mocks.bgRequest.mock.calls.map(([{ path, method, body }]) => ({ path, method, body }))).toEqual([
+      { path: `${prefix}/sections/s%20one/editor/ready`, method: "PUT", body: ready },
+      { path: `${prefix}/ready-export/review`, method: "POST", body: { omitted_section_ids: ["scratch"] } },
+      { path: `${prefix}/ready-export`, method: "POST", body: queued },
+      { path: `${prefix}/ready-export/jobs/old%2Fjob`, method: "GET", body: undefined },
+    ])
+    expect(scope.assertCanWrite).toHaveBeenCalledTimes(3)
   })
 
   it("lists workflows through the shared request client", async () => {

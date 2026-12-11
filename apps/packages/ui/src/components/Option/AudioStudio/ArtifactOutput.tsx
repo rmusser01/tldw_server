@@ -9,11 +9,17 @@ import { useAudioStudioSession } from './AudioStudioSession';
 const sectionArtifactLabels: Record<string, string> = {
   section_audio_mix: 'Section mix',
   section_audio_source: 'Section source',
+  ready_export_wav: 'Ready export',
 };
 
-export const ArtifactOutput: React.FC<{ projectId: string; artifact: AudioStudioArtifact }> = ({
+export const ArtifactOutput: React.FC<{
+  projectId: string;
+  artifact: AudioStudioArtifact;
+  onPreviewReady?: (ready: boolean) => void;
+}> = ({
   projectId,
   artifact,
+  onPreviewReady,
 }) => {
   const session = useAudioStudioSession();
   const label = sectionArtifactLabels[artifact.artifact_type];
@@ -55,6 +61,7 @@ export const ArtifactOutput: React.FC<{ projectId: string; artifact: AudioStudio
         anchor.click();
         anchor.remove();
       } else {
+        onPreviewReady?.(false);
         previewKey.current = key;
         setUrl(ticket.ticket_url);
       }
@@ -76,7 +83,7 @@ export const ArtifactOutput: React.FC<{ projectId: string; artifact: AudioStudio
         </Button>
       ) : null}
       <Button size="small" disabled={busy} onClick={() => void open(true)}>
-        Download {label?.toLowerCase() ?? artifact.artifact_type}
+        Download {artifact.artifact_type === 'ready_export_wav' ? label : label?.toLowerCase() ?? artifact.artifact_type}
       </Button>
       {url && previewKey.current === resourceKey ? (
         <audio
@@ -85,7 +92,11 @@ export const ArtifactOutput: React.FC<{ projectId: string; artifact: AudioStudio
           ref={(element) => element?.setAttribute('referrerpolicy', 'no-referrer')}
           src={url}
           controls
-          onError={() => setError('Playback failed. Load the preview again to renew access.')}
+          onLoadedMetadata={() => onPreviewReady?.(true)}
+          onError={() => {
+            onPreviewReady?.(false);
+            setError('Playback failed. Load the preview again to renew access.');
+          }}
         />
       ) : null}
       {error ? <p role="alert">{error}</p> : null}

@@ -137,6 +137,7 @@ export type AudioStudioProject = {
   clips?: AudioStudioClip[]
   section_editing_enabled?: boolean
   has_section_audio?: boolean
+  ready_export_enabled?: boolean
 }
 
 export type AudioStudioProjectListResponse = {
@@ -212,6 +213,38 @@ export type SectionEditorRead = {
     request_key: string
     result: Record<string, unknown>
   } | null
+}
+
+export type SectionReadyState = Pick<SectionEditorRead, "audio_state_version" | "edit_id" | "ready_artifact_id">
+
+export type ChangeSectionReadyRequest = {
+  artifact_id: string | null
+  expected_audio_state_version: number
+  request_key: string
+}
+
+export type ReadyAudioProvenance = "current_mix" | "earlier_mix" | "current_take" | "older_take" | "unverified_take"
+
+export type ReadyExportReview = {
+  project_id: string
+  project_revision_id: string
+  review_id: string
+  sections: (SectionReadyState & {
+    section_id: string
+    title: string
+    included: boolean
+    eligible: boolean
+    artifact_type: "section_audio_mix" | "generated_audio" | null
+    provenance: ReadyAudioProvenance | null
+    source_revision_id: string | null
+  })[]
+  can_queue: boolean
+}
+
+export type QueueReadyExportRequest = {
+  review_id: string
+  omitted_section_ids: string[]
+  idempotency_key: string
 }
 
 type ReserveSectionStageRequest = {
@@ -782,6 +815,49 @@ export const publishSectionMix = (
   body
 }, options)
 
+export const changeSectionReady = (
+  projectId: string,
+  sectionId: string,
+  body: ChangeSectionReadyRequest,
+  options?: AudioStudioRequestOptions
+) => request<SectionReadyState>({
+  path: apiPath(`${sectionEditorPath(projectId, sectionId)}/ready`),
+  method: "PUT",
+  headers: JSON_HEADERS,
+  body
+}, options)
+
+export const reviewReadyExport = (
+  projectId: string,
+  omittedSectionIds: string[],
+  options?: AudioStudioRequestOptions
+) => request<ReadyExportReview>({
+  path: apiPath(`${projectPath(projectId)}/ready-export/review`),
+  method: "POST",
+  headers: JSON_HEADERS,
+  body: { omitted_section_ids: omittedSectionIds }
+}, options)
+
+export const queueReadyExport = (
+  projectId: string,
+  body: QueueReadyExportRequest,
+  options?: AudioStudioRequestOptions
+) => request<AudioStudioJob>({
+  path: apiPath(`${projectPath(projectId)}/ready-export`),
+  method: "POST",
+  headers: JSON_HEADERS,
+  body
+}, options)
+
+export const getReadyExportJob = (
+  projectId: string,
+  jobId: string,
+  options?: AudioStudioRequestOptions
+) => request<AudioStudioJob>({
+  path: apiPath(`${projectPath(projectId)}/ready-export/jobs/${encodeURIComponent(jobId)}`),
+  method: "GET"
+}, options)
+
 export type AudioStudioJob = AudioStudioJobResponse & {
   job_type: string
   target_resource_id: string
@@ -830,6 +906,11 @@ export const getAudioStudioVoices = async (provider: string, model: string, opti
 export const getAudioStudioProviders = async (options?: AudioStudioRequestOptions) =>
   request<{ providers: { provider_id: string; supported_kinds: string[] }[] }>({ path: apiPath(`${API_BASE}/providers`), method: "GET" }, options)
 
-export type AudioStudioAdmissionKind = "generation" | "render" | "export"
-export type AudioStudioAdmissionBody = AudioStudioGenerationCreateRequest | AudioStudioRenderCreateRequest | AudioStudioExportCreateRequest
-export type AudioStudioAdmissionIntent = { kind: AudioStudioAdmissionKind; body: AudioStudioAdmissionBody; job_id?: string }
+type LegacyAudioStudioAdmissionKind = "generation" | "render" | "export"
+type LegacyAudioStudioAdmissionBody = AudioStudioGenerationCreateRequest | AudioStudioRenderCreateRequest | AudioStudioExportCreateRequest
+export type AudioStudioAdmissionKind = LegacyAudioStudioAdmissionKind | "ready_export"
+export type AudioStudioAdmissionBody = LegacyAudioStudioAdmissionBody | QueueReadyExportRequest
+export type AudioStudioAdmissionIntent = (
+  | { kind: LegacyAudioStudioAdmissionKind; body: LegacyAudioStudioAdmissionBody }
+  | { kind: "ready_export"; body: QueueReadyExportRequest; first_submitted_at: number }
+) & { job_id?: string }

@@ -234,6 +234,70 @@ def test_section_audio_head_migration_applies_with_pilot_disabled(
         assert conn.execute("SELECT * FROM audio_studio_section_audio").fetchall() == []  # nosec B101
 
 
+def test_ready_export_publication_replays_under_restricted_postgres_role(
+    migrated_collections_serving, tmp_path, monkeypatch,
+):
+    """Check the review snapshot and output receipt under the shared Collections owner policies."""
+    from datetime import UTC, datetime, timedelta
+    from hashlib import sha256
+    from uuid import uuid4
+
+    from tldw_Server_API.app.core.Audio_Studio.ready_export import build_ready_export_review
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+
+    _, serving, _ = migrated_collections_serving
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    monkeypatch.delenv("TLDW_AUDIO_STUDIO_SECTION_EDITOR_ENABLED", raising=False)
+    with scoped_context(user_id=1):
+        db = CollectionsDatabase.from_backend(1, serving)
+        project = db.create_audio_studio_project(
+            project_id="ready-project", title="Ready project", workflow="narration",
+            revision_id="initial", mutation_kind="project.create", resource_kind="project",
+            resource_id="ready-project", content_hash="initial_hash", payload_json="{}",
+        )
+        section = db.upsert_audio_studio_section(
+            project_row_id=project.id, section_id="chapter", base_revision_id="initial", revision_id="script",
+            workflow="narration", title="Chapter", body_text="Text", speaker_id=None, order_index=0,
+            settings_json="{}", content_hash="chapter_hash", payload_json="{}",
+        )
+        generated_hash = sha256(b"generated WAV").hexdigest()
+        db.create_audio_studio_artifact(
+            project_row_id=project.id, artifact_id="generated-take", artifact_type="generated_audio",
+            provider="tts", output_id=None, storage_path="generated.wav", mime_type="audio/wav",
+            size_bytes=192, source_resource_kind="section", source_resource_id=section.section_id,
+            source_revision_id="script", content_hash=generated_hash, metadata_json="{}",
+        )
+        db.change_audio_studio_section_ready(
+            project_row_id=project.id, section_id=section.section_id, artifact_id="generated-take",
+            expected_version=0, request_key="ready-key", request_hash="ready-fingerprint", allow_new_project=True,
+        )
+        review = build_ready_export_review(db, project.id, [])
+        assert review.can_queue and review.sections[0].content_hash == generated_hash  # nosec B101
+
+        now = datetime.now(UTC)
+        attempt = db.begin_audio_studio_ready_export_attempt(
+            project_row_id=project.id, attempt_id=uuid4().hex, user_uuid=str(uuid4()), job_uuid=str(uuid4()),
+            expires_at=(now + timedelta(hours=1)).isoformat(),
+        )
+        audio = b"assembled WAV"
+        storage = DatabasePaths.resolve_audio_studio_section_audio_dir(1)
+        storage.mkdir(parents=True)
+        (storage / f"{attempt.attempt_id}.wav").write_bytes(audio)
+        artifact = db.publish_audio_studio_ready_export(
+            attempt=attempt, target_revision_id=review.project_revision_id, review_id=review.review_id,
+            size_bytes=len(audio), content_hash=sha256(audio).hexdigest(), metadata_json="{}",
+        )
+        assert db.get_audio_studio_ready_export_result(  # nosec B101
+            project_row_id=project.id, job_uuid=attempt.job_uuid, review_id=review.review_id,
+        ) == artifact
+        assert db.list_expired_audio_studio_ready_export_attempts(now.isoformat())[0].state == "published"  # nosec B101
+        db.settle_audio_studio_ready_export_attempt(attempt)
+        assert db.list_expired_audio_studio_ready_export_attempts(now.isoformat()) == []  # nosec B101
+
+    with scoped_context(user_id=2), serving.transaction() as conn:
+        assert conn.execute("SELECT job_uuid FROM audio_studio_ready_export_attempts").fetchall() == []  # nosec B101
+
+
 def test_postgres_section_save_and_archive_serialize_with_receipt_replay(
     migrated_collections_serving, tmp_path, monkeypatch,
 ):

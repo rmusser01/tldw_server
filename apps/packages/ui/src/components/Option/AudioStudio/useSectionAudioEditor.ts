@@ -3,7 +3,7 @@ import { useAudioRecorder } from '@/hooks/useAudioRecorder';
 import {
   fetchSectionSourceWav, publishSectionMix, readSectionEditor, saveSectionEdit,
   type AudioStudioArtifact, type AudioStudioRequestOptions, type SavedSectionEdit,
-  type SectionAudioSource, type SectionEditorRead, type SectionWavInfo,
+  type SectionAudioSource, type SectionEditorRead, type SectionReadyState, type SectionWavInfo,
 } from '@/services/audio-studio';
 import { encodePcm16Wav } from '@/utils/encode-pcm-wav';
 import { inspectSectionWav, MAX_SECTION_SOURCE_BYTES } from '@/utils/section-wav';
@@ -114,7 +114,7 @@ export function useSectionAudioEditor({
   const [dirty, setDirty] = React.useState(false);
   const [hasClips, setHasClips] = React.useState(false);
   const [editId, setEditId] = React.useState<string | null>(null);
-  const [readyArtifactId, setReadyArtifactId] = React.useState<string | null>(null);
+  const [readyState, setReadyState] = React.useState<SectionReadyState>();
   const [conflictVersion, setConflictVersion] = React.useState<number>();
   const [pending, setPending] = React.useState<Pending['kind']>();
   const [mix, setMix] = React.useState<AudioStudioArtifact>();
@@ -176,7 +176,7 @@ export function useSectionAudioEditor({
     setDirty(false);
     setHasClips(false);
     setEditId(null);
-    setReadyArtifactId(null);
+    setReadyState(undefined);
     setConflictVersion(undefined);
     setError('');
     setStatus('');
@@ -205,7 +205,7 @@ export function useSectionAudioEditor({
         session.version = head.audio_state_version;
         session.editId = head.edit_id;
         setEditId(head.edit_id);
-        setReadyArtifactId(head.ready_artifact_id);
+        setReadyState(head);
         let arrangement = emptyArrangement();
 
         if (head.manifest) {
@@ -483,10 +483,10 @@ export function useSectionAudioEditor({
     }
   }
 
-  function updateConflict(session: EditorRuntime, head: SectionEditorRead, message: string) {
+  function updateConflict(session: EditorRuntime, head: SectionReadyState, message: string) {
     session.conflictVersion = head.audio_state_version;
     setConflictVersion(head.audio_state_version);
-    setReadyArtifactId(head.ready_artifact_id);
+    setReadyState(head);
     setError(message);
   }
 
@@ -505,6 +505,11 @@ export function useSectionAudioEditor({
     session.conflictVersion = undefined;
     setHasClips(saved.manifest.clips.length > 0);
     setEditId(saved.edit_id);
+    setReadyState((current) => ({
+      ready_artifact_id: current?.ready_artifact_id ?? null,
+      edit_id: saved.edit_id,
+      audio_state_version: saved.audio_state_version,
+    }));
     setDirty(false);
     setConflictVersion(undefined);
     setStatus('Edits saved');
@@ -649,8 +654,23 @@ export function useSectionAudioEditor({
     }
   }
 
+  function applyReadyState(head: SectionReadyState) {
+    const session = runtime.current;
+    if (!session) return;
+    session.scope.assertCurrent();
+    if (head.edit_id !== session.editId) {
+      updateConflict(session, head,
+        `The saved edit changed. Review server version ${head.audio_state_version} before rendering.`);
+    } else {
+      session.version = head.audio_state_version;
+      setReadyState(head);
+    }
+    notify.current?.();
+  }
+
   return {
-    host, ready, dirty, hasClips, editId, readyArtifactId, pending, conflictVersion, mix, status, error,
+    host, ready, dirty, hasClips, editId, readyState, pending, conflictVersion, mix, status, error,
+    applyReadyState, readyOptions: runtime.current?.scope ?? options,
     operation: recorder.starting ? 'Waiting for microphone permission…'
       : recorder.status === 'recording' ? 'Recording take…' : operation,
     recording: recorder.status === 'recording', capturing,

@@ -7,6 +7,8 @@ import {
 } from '@/hooks/useAudioStudioProjects';
 import type { AudioStudioProject } from '@/services/audio-studio';
 import { ArtifactOutput } from './ArtifactOutput';
+import { ReadyExportJobStatus, ReadyExportPanel } from './ReadyExportPanel';
+import { useAudioStudioJobs } from './useAudioStudioJobs';
 import { getProjectRevisionId } from './generationPayload';
 import { responseStatus } from './sectionAudioPersistence';
 
@@ -56,6 +58,7 @@ export function ArchivedAudioStudioProjects({ selectedId, onSelect, onBack }: {
   const projects = useArchivedAudioStudioProjects();
   const project = projects.data?.find((item) => item.project_id === selectedId);
   const artifacts = useAudioStudioArtifacts(project?.project_id ?? null);
+  const jobs = useAudioStudioJobs(project?.project_id ?? null, true);
   const unavailable = artifacts.isError && responseStatus(artifacts.error) !== 404;
   return (
     <section className="space-y-4">
@@ -82,6 +85,13 @@ export function ArchivedAudioStudioProjects({ selectedId, onSelect, onBack }: {
         </aside>
         {project && <div className="space-y-3 rounded-md border border-border bg-surface p-4">
           <h2 className="m-0 break-words text-base font-semibold text-text">{project.title}</h2>
+          <ReadyExportPanel key={project.project_id} projectId={project.project_id} archived />
+          {jobs.isError && <p role="alert">
+            Ready export status could not load. <Button size="small" onClick={() => void jobs.refetch()}>Reload status</Button>
+          </p>}
+          {jobs.data?.map((job) => <div key={job.job_id} className="rounded border border-border p-2 text-xs">
+            <ReadyExportJobStatus job={job} sections={project.sections} />
+          </div>)}
           {artifacts.isFetching && !artifacts.isFetched && <p role="status">Loading retained audio…</p>}
           {unavailable && (
             <p role="alert">Retained audio could not load. <Button onClick={() => void artifacts.refetch()}>Retry</Button></p>

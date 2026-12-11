@@ -102,6 +102,7 @@ from .operations.contracts import (
     IdempotentOperationAdmission,
     IdempotentOperationCommand,
     IdempotentOperationDisposition,
+    IdempotentOperationPayloadRejectedError,
     IdempotentOperationUnavailableError,
     JobIdentityLookupResult,
     LeaseHorizonResult,
@@ -3530,12 +3531,15 @@ class JobManager:
                 type(exc).__name__,
             )
         else:
-            if found and JobManager._is_truthy(os.getenv("JOBS_SECRET_REJECT", "")):
-                suffix = "..." if len(where) > 3 else ""
-                raise ValueError(  # noqa: TRY003
-                    f"Payload appears to contain secrets at: {where[:3]}{suffix}"
-                )
             if found:
+                reject_secrets = JobManager._is_truthy(os.getenv("JOBS_SECRET_REJECT", ""))
+                if command.require_exact_payload and (reject_secrets or cleaned != payload):
+                    raise IdempotentOperationPayloadRejectedError("Jobs secret policy rejected the exact payload")
+                if reject_secrets:
+                    suffix = "..." if len(where) > 3 else ""
+                    raise ValueError(  # noqa: TRY003
+                        f"Payload appears to contain secrets at: {where[:3]}{suffix}"
+                    )
                 payload = cleaned
 
         payload = self._maybe_encrypt_json(payload, job.domain)
@@ -3543,12 +3547,16 @@ class JobManager:
         payload_bytes = len(payload_json.encode("utf-8"))
         max_bytes = int(os.getenv("JOBS_MAX_JSON_BYTES", "1048576") or "1048576")
         if payload_bytes > max_bytes:
+            if command.require_exact_payload:
+                raise IdempotentOperationPayloadRejectedError("Exact payload exceeds the Jobs size limit")
             if JobManager._is_truthy(os.getenv("JOBS_JSON_TRUNCATE", "")):
                 payload = {"_truncated": True, "len_bytes": payload_bytes}
             else:
                 raise ValueError(  # noqa: TRY003
                     f"Payload too large: {payload_bytes} bytes > limit {max_bytes}"
                 )
+        if command.require_exact_payload and self._maybe_decrypt_json(payload) != job.payload:
+            raise IdempotentOperationPayloadRejectedError("Jobs could not preserve the exact payload")
 
         if job.owner_user_id and _fair_share_enabled():
             scheduler = _get_fair_share()

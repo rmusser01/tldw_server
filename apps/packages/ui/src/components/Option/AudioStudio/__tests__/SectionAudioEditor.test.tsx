@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import type { SectionEditorRead } from '@/services/audio-studio';
 import { encodePcm16Wav } from '@/utils/encode-pcm-wav';
@@ -17,6 +17,8 @@ const mocks = vi.hoisted(() => ({
   upload: vi.fn(),
   save: vi.fn(),
   publish: vi.fn(),
+  choose: vi.fn(),
+  ticket: vi.fn(),
 }));
 
 vi.mock('../sectionEditorBridge', async (importOriginal) => ({
@@ -30,6 +32,8 @@ vi.mock('@/services/audio-studio', () => ({
   uploadSectionStage: mocks.upload,
   saveSectionEdit: mocks.save,
   publishSectionMix: mocks.publish,
+  changeSectionReady: mocks.choose,
+  mintAudioStudioArtifactMediaTicket: mocks.ticket,
 }));
 vi.mock('@/hooks/useAudioRecorder', () => ({
   useAudioRecorder: () => ({
@@ -49,7 +53,7 @@ const replacement = { ...take, artifact_id: 'take-2' };
 const wav = () => encodePcm16Wav([Float32Array.of(0, 0.5)], 48_000);
 const mix = {
   artifact_id: 'mix-1', artifact_type: 'section_audio_mix',
-  source_revision_id: 'edit-1', created_at: '2026-12-10', metadata: {},
+  mime_type: 'audio/wav', source_revision_id: 'edit-1', created_at: '2026-12-10', metadata: {},
 };
 const stage = { stage_id: 'stage-1', status: 'uploaded' };
 let arrangement: SectionArrangement;
@@ -97,6 +101,7 @@ beforeEach(() => {
     },
   }));
   mocks.publish.mockResolvedValue(mix);
+  mocks.ticket.mockResolvedValue({ ticket_url: 'https://studio.example/mix.wav' });
   mocks.connect.mockResolvedValue({ onDirty: mocks.onDirty, request: mocks.request, close: mocks.close });
   mocks.onDirty.mockImplementation((listener) => { dirty = listener; return () => {}; });
   mocks.request.mockImplementation(async (command: SectionEditorCommand) => {
@@ -118,6 +123,34 @@ beforeEach(() => {
 });
 
 describe('section audio editor persistence', () => {
+  test('keeps Ready mix A when rendering B and uses the Ready mutation version for the next save', async () => {
+    const newer = { ...mix, artifact_id: 'mix-2', created_at: '2026-12-11' };
+    mocks.publish.mockResolvedValueOnce(newer);
+    mocks.choose.mockResolvedValue({
+      edit_id: 'edit-1', ready_artifact_id: 'mix-1', audio_state_version: 2,
+    });
+    mount({ mixes: [mix], readyEnabled: true });
+    await expectLoaded();
+    click('Save edits');
+    await screen.findByText('Edits saved');
+    const latest = within(screen.getByRole('region', { name: 'Latest render' }));
+    expect(latest.getByRole('button', { name: 'Mark Ready' })).toBeDisabled();
+    fireEvent.click(latest.getByRole('button', { name: 'Load audio preview' }));
+    fireEvent.loadedMetadata(await latest.findByLabelText('Audio mix-1'));
+    fireEvent.click(latest.getByRole('button', { name: 'Mark Ready' }));
+    await screen.findByText('Ready mix · mix-1');
+    click('Render mix');
+    await screen.findByText('Mix rendered');
+
+    expect(within(screen.getByRole('region', { name: 'Latest render' })).getByRole('button', { name: 'Mark Ready' })).toBeDisabled();
+    expect(screen.getByText('Ready mix · mix-1')).toBeInTheDocument();
+    expect(mocks.choose).toHaveBeenCalledTimes(1);
+    changeFrame();
+    click('Save edits');
+    await screen.findByText('Edits saved');
+    expect(mocks.save.mock.calls[1][2].expected_audio_state_version).toBe(2);
+  });
+
   test('seeds the matching take and saves arrangement edits without uploading bytes', async () => {
     mount();
     await expectLoaded();

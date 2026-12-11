@@ -15,7 +15,9 @@ export const ProjectSidebar: React.FC<{ onShowArchive?: () => void }> = ({ onSho
   const session = useAudioStudioSession()
   const navigate = useNavigate()
   const hasDrafts = useAudioStudioStore((state) => Object.keys(state.dirtyProjectIds).length > 0)
-  const pending = useAudioStudioStore((state) => Object.keys(state.jobIntents).length > 0)
+  const pending = useAudioStudioStore((state) =>
+    Object.values(state.jobIntents).some((intent) => intent.kind !== "ready_export")
+  )
   const projects = useAudioStudioStore((state) => state.projects)
   const activeProjectId = useAudioStudioStore((state) => state.activeProjectId)
   const activeWorkflow = useAudioStudioStore((state) => state.activeWorkflow)

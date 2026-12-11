@@ -71,7 +71,21 @@ With the pilot enabled, **Edit audio** opens a saved Narration, Podcast, or Brie
 
 **Save edits** commits the arrangement and any new audio it uses. **Render mix** produces a downloadable stereo WAV from the saved edit. If another edit reaches the server, reload it or explicitly save your draft over the displayed version. Saved mixes stay available from the section list when the pilot is disabled. After archiving, open **Archived projects** to find the retained audio.
 
-For PostgreSQL, run the Collections schema migration as the schema owner and provide the normal serving grants on `audio_studio_section_audio`, `audio_studio_section_audio_stages`, and `audio_studio_section_source_pins` before starting the restricted serving role. The migration installs owner policies on these tables even when editor writes are disabled.
+## Ready Audio and Project Export
+
+Preview a generated WAV take or saved mix, then choose it as the section's **Ready** audio. Saving a new arrangement, generating a take, or rendering a mix leaves the current Ready choice in place. You can switch choices or clear Ready from the section.
+
+Open **Export Ready audio** to review the saved playback order. Omit an unfinished section for this export by clearing its checkbox. Every included section needs Ready audio, and at least one section must be included. The queued job uses the exact reviewed artifacts and order. If the review changed before admission, the WebUI asks you to review the current selections and confirm again.
+
+Follow the job in **Project jobs**. Its output is a 48 kHz stereo PCM16 WAV with the selected sections joined in order. The artifact records the reviewed choices, including their SHA-256 digests, source revisions, section audio versions, edit IDs, and provenance labels. Archived projects retain published Ready exports and the takes referenced by their section audio history.
+
+The section editor pilot is off by default. The Ready controls are available in the Next.js WebUI. Spoken projects with existing section audio can continue to use Ready choices and export after the editor is disabled. Deploy the Ready worker on every consumer of the `audio_studio` domain before enabling the pilot. If Jobs uses a job type allowlist, add `audio_studio_ready_export` to the effective `JOBS_ALLOWED_JOB_TYPES` or `JOBS_ALLOWED_JOB_TYPES_AUDIO_STUDIO` configuration. The worker uses the `default` queue and needs FFmpeg for takes that require conversion.
+
+During assembly, the worker reserves storage quota for verified source copies, any converted PCM, and the output. It releases the scratch reservations after removing those files. The storage cleanup service can reclaim abandoned attempts after 24 hours. The finished WAV remains charged to the owner. Ready export admission requires the complete reviewed payload to fit `JOBS_MAX_JSON_BYTES` and pass the configured Jobs secret policy without redaction.
+
+API clients use `PUT /projects/{project_id}/sections/{section_id}/editor/ready` to change a selection and `POST /projects/{project_id}/ready-export/review` to review omissions. Submit the reviewed digest, omissions and an idempotency key to `POST /projects/{project_id}/ready-export`. `GET /projects/{project_id}/ready-export/jobs/{job_id}` resolves the owner's exact job, including jobs in the archive.
+
+For PostgreSQL, run the Collections schema migration as the schema owner and provide the normal serving grants on `audio_studio_section_audio`, `audio_studio_section_audio_stages`, `audio_studio_section_source_pins`, and `audio_studio_ready_export_attempts` before starting the restricted serving role. The migration installs owner policies on these tables even when editor writes are disabled.
 
 ## Roadmap Alignment
 

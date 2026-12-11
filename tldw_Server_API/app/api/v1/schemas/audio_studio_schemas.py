@@ -333,11 +333,16 @@ class AudioStudioProjectDetailResponse(AudioStudioProjectResponse):
     clips: list[AudioStudioClipResponse] = Field(default_factory=list)
     section_editing_enabled: bool = False
     has_section_audio: bool = False
+    ready_export_enabled: bool = False
 
 
 SectionAudioRequestKey = Annotated[str, Field(min_length=16, max_length=200)]
 SectionAudioStageId = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 SectionAudioReceiptOperation = Literal["save_edit", "publish_mix", "change_ready"]
+ReadyAudioId = Annotated[str, Field(min_length=1, max_length=120, pattern=r"^[A-Za-z0-9_-]+$")]
+ReadyAudioHash = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+ReadyAudioArtifactType = Literal["generated_audio", "section_audio_mix"]
+ReadyAudioProvenance = Literal["current_mix", "earlier_mix", "current_take", "older_take", "unverified_take"]
 
 
 class StageAudioRequest(_BaseAudioStudioModel):
@@ -399,6 +404,66 @@ class PublishSectionMix(_BaseAudioStudioModel):
     edit_id: str = Field(min_length=1, max_length=120)
     stage_id: SectionAudioStageId
     request_key: SectionAudioRequestKey
+
+
+class ChangeSectionReady(_BaseAudioStudioModel):
+    """Set or clear a section's explicit export choice at the observed version."""
+
+    expected_audio_state_version: int = Field(strict=True, ge=0, le=2**63 - 1)
+    artifact_id: ReadyAudioId | None
+    request_key: SectionAudioRequestKey
+
+
+class SectionReady(_BaseAudioStudioModel):
+    """Committed Ready pointer and the section version that contains it."""
+
+    audio_state_version: int
+    ready_artifact_id: str | None
+    edit_id: str | None
+
+
+class ReadyExportReviewRequest(_BaseAudioStudioModel):
+    """Omit named live sections for this review only."""
+
+    omitted_section_ids: list[ReadyAudioId] = Field(default_factory=list, max_length=10_000)
+
+    @field_validator("omitted_section_ids")
+    @classmethod
+    def canonical_omissions(cls, omission_ids: list[str]) -> list[str]:
+        return sorted(set(omission_ids))
+
+
+class ReadyExportSection(_BaseAudioStudioModel):
+    """One live section in playback order, including omitted sections."""
+
+    section_id: str
+    title: str
+    included: bool
+    audio_state_version: int
+    edit_id: str | None
+    ready_artifact_id: str | None
+    artifact_type: ReadyAudioArtifactType | None
+    content_hash: ReadyAudioHash | None
+    source_revision_id: str | None
+    provenance: ReadyAudioProvenance | None
+    eligible: bool
+
+
+class ReadyExportReview(_BaseAudioStudioModel):
+    """An owner-scoped review and the digest of the exact export inputs."""
+
+    project_id: str
+    project_revision_id: str
+    review_id: ReadyAudioHash
+    sections: list[ReadyExportSection]
+    can_queue: bool
+
+
+class ReadyExportCreate(ReadyExportReviewRequest):
+    """Confirm a specific review with an owner-scoped idempotency key."""
+
+    review_id: ReadyAudioHash
+    idempotency_key: SectionAudioRequestKey
 
 
 class _AudioStudioJobCreate(_SecretFreePayloadMixin):

@@ -4,6 +4,7 @@ import { chromium, expect, test, type APIRequestContext, type APIResponse, type 
 import { seedAuth, TEST_CONFIG } from '../utils/helpers';
 
 const rawApiOrigin = process.env.TLDW_AUDIOMASS_E2E_API_URL;
+const disabledApiOrigin = process.env.TLDW_AUDIOMASS_E2E_DISABLED_API_URL;
 const projectRoot = '/api/v1/audio-studio/projects';
 const sectionId = 'opening';
 const frameCount = 48_000;
@@ -35,6 +36,12 @@ function voiceFixture() {
   return wav;
 }
 
+function importVoiceFixture(page: Page) {
+  return page.locator('input[type=file][aria-label="Import WAV file"]').setInputFiles({
+    name: 'opening.wav', mimeType: 'audio/wav', buffer: voiceFixture(),
+  });
+}
+
 async function createSection(request: APIRequestContext, apiOrigin: string) {
   const title = `Section audio ${randomUUID()}`;
   const created = await json<{ project_id: string; current_revision_id: string }>(
@@ -49,21 +56,27 @@ async function createSection(request: APIRequestContext, apiOrigin: string) {
     await request.delete(apiOrigin + projectPath, { headers, data: { base_revision_id: current_revision_id } });
   };
   try {
-    await json(await request.put(apiOrigin + sectionPath, {
+    const section = await json<{ current_revision_id: string }>(await request.put(apiOrigin + sectionPath, {
       headers,
       data: { title: 'Opening', body_text: 'An opening voiceover.', base_revision_id: created.current_revision_id },
     }));
     const url = `/audio-studio?workflow=narration&project=${encodeURIComponent(created.project_id)}`;
-    return { title, projectPath, editorPath: sectionPath + '/editor', url, cleanup };
+    return {
+      title, projectPath, editorPath: sectionPath + '/editor',
+      currentRevisionId: section.current_revision_id, url, cleanup,
+    };
   } catch (error) {
     await cleanup();
     throw error;
   }
 }
 
-async function openStudio(page: Page, url: string, webOrigin: string) {
+async function openStudio(
+  page: Page, url: string, webOrigin: string,
+  serverUrl = process.env.TLDW_AUDIOMASS_E2E_WEB_API_URL ?? webOrigin,
+) {
   await seedAuth(page, {
-    serverUrl: process.env.TLDW_AUDIOMASS_E2E_WEB_API_URL ?? webOrigin,
+    serverUrl,
     allowOffline: false,
   });
   await page.goto(webOrigin + url);
@@ -85,10 +98,7 @@ test('saves and reopens section audio, renders the saved frames, and downloads a
     const frame = page.frameLocator('iframe[title="AudioMass section editor"]');
     await expect(frame.getByRole('status')).toHaveText('No audio loaded');
     await expect(page.getByRole('button', { name: 'Import WAV', exact: true })).toBeEnabled();
-    const original = voiceFixture();
-    await page.locator('input[type=file][aria-label="Import WAV file"]').setInputFiles({
-      name: 'opening.wav', mimeType: 'audio/wav', buffer: original,
-    });
+    await importVoiceFixture(page);
     await expect(page.getByRole('status').filter({ hasText: 'Unsaved edits' })).toBeVisible();
 
     // Let the real API commit the save, then simulate a lost HTTP acknowledgement.
@@ -192,6 +202,186 @@ test('saves a recorded take and reopens its server audio', async ({ request, bas
     await page.getByRole('button', { name: 'Close editor', exact: true }).click();
   } finally {
     await browser.close();
+    await cleanup();
+  }
+});
+
+test('exports only the reviewed Ready choices in saved section order', async ({
+  page, browser, request, baseURL,
+}) => {
+  test.skip(!rawApiOrigin || process.env.TLDW_AUDIOMASS_E2E_READY !== '1',
+    'Set TLDW_AUDIOMASS_E2E_READY=1 for a real section API with speech and Ready Jobs workers.');
+  const apiOrigin = new URL(rawApiOrigin!).origin;
+  const webOrigin = baseURL ?? apiOrigin;
+  const { title, projectPath, editorPath, currentRevisionId, url, cleanup } = await createSection(request, apiOrigin);
+  const projectApi = apiOrigin + projectPath;
+  const readyExportPath = projectPath + '/ready-export';
+  const readReady = (path: string) => request.get(apiOrigin + path, { headers })
+    .then(json<{ ready_artifact_id: string | null; audio_state_version: number; edit_id: string | null }>);
+  const completedArtifact = async (jobUrl: string) => {
+    const readJob = () => request.get(jobUrl, { headers })
+      .then(json<{ status: string; result?: { artifact_id?: string } }>);
+    await expect.poll(readJob).toMatchObject({ status: 'completed', result: { artifact_id: expect.any(String) } });
+    return (await readJob()).result!.artifact_id!;
+  };
+  const queueExport = async (studio: Page, jobApiOrigin = apiOrigin) => {
+    const admission = studio.waitForResponse((response) =>
+      new URL(response.url()).pathname === readyExportPath && response.request().method() === 'POST',
+    );
+    await studio.getByRole('button', { name: 'Queue export', exact: true }).click();
+    const response = await admission;
+    expect(response.status()).toBe(202);
+    const { job_id } = await response.json();
+    return completedArtifact(`${jobApiOrigin}${readyExportPath}/jobs/${job_id}`);
+  };
+  const downloadExport = async (studio: Page) => {
+    const download = studio.waitForEvent('download');
+    await studio.getByRole('button', { name: 'Download Ready export', exact: true }).first().click();
+    return readFile(await (await download).path());
+  };
+
+  try {
+    let revisionId = currentRevisionId;
+    for (const section of [
+      { id: 'closing', title: 'Closing', order: 2 },
+      { id: 'scratch', title: 'Scratch', order: 1 },
+    ]) {
+      const saved = await json<{ current_revision_id: string }>(
+        await request.put(`${projectApi}/sections/${section.id}`, {
+          headers,
+          data: {
+            title: section.title, body_text: `${section.title} narration.`,
+            order_index: section.order, base_revision_id: revisionId,
+          },
+        }),
+      );
+      revisionId = saved.current_revision_id;
+    }
+    const generation = await json<{ job_id: string }>(await request.post(projectApi + '/generations', {
+      headers,
+      data: {
+        kind: 'speech', provider: 'tts', target_resource_kind: 'section',
+        target_resource_id: 'closing', target_revision_id: revisionId,
+        idempotency_key: randomUUID(), options: { format: 'wav' },
+      },
+    }));
+    const generatedId = await completedArtifact(`${projectApi}/generations/${generation.job_id}`);
+
+    await openStudio(page, url, webOrigin);
+    const closingEditor = projectPath + '/sections/closing/editor';
+    const closing = page.getByRole('region', { name: 'Closing', exact: true });
+    const readyDetails = closing.getByText('Ready audio', { exact: true });
+    await expect(readyDetails).toBeVisible();
+    await readyDetails.click();
+    const take = closing.getByRole('region', { name: 'Generated take for Ready' });
+    await take.getByRole('button', { name: 'Load audio preview', exact: true }).click();
+    expect((await readReady(closingEditor)).ready_artifact_id).toBeNull();
+    await closing.getByRole('button', { name: 'Use generated take', exact: true }).click();
+    await expect.poll(() => readReady(closingEditor)).toMatchObject({ ready_artifact_id: generatedId });
+    const generatedReady = await readReady(closingEditor);
+    await expect(page.locator('iframe[title="AudioMass section editor"]')).toHaveCount(0);
+
+    const opening = page.getByRole('region', { name: 'Opening', exact: true });
+    await opening.getByRole('button', { name: 'Edit audio', exact: true }).click();
+    const frame = page.frameLocator('iframe[title="AudioMass section editor"]');
+    await expect(frame.getByRole('status')).toHaveText('No audio loaded');
+    await expect(page.getByRole('button', { name: 'Import WAV', exact: true })).toBeEnabled();
+    await importVoiceFixture(page);
+    await expect(frame.getByRole('button', { name: 'Audio clip on Track 1' })).toBeVisible();
+    await page.getByRole('button', { name: 'Save edits', exact: true }).click();
+    await expect(page.getByText('Edits saved', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Render mix', exact: true }).click();
+    await expect(page.getByText('Mix rendered', { exact: true })).toBeVisible();
+    const latest = page.getByRole('region', { name: 'Latest render', exact: true });
+    await latest.getByRole('button', { name: 'Load audio preview', exact: true }).click();
+    expect((await readReady(editorPath)).ready_artifact_id).toBeNull();
+    await latest.getByRole('button', { name: 'Mark Ready', exact: true }).click();
+    await expect.poll(() => readReady(editorPath)).toMatchObject({
+      ready_artifact_id: expect.any(String), edit_id: expect.any(String),
+    });
+    const mixReady = await readReady(editorPath);
+    const mixId = mixReady.ready_artifact_id!;
+    await page.getByRole('button', { name: 'Close editor', exact: true }).click();
+
+    await page.getByRole('button', { name: 'Export Ready audio', exact: true }).click();
+    const sections = page.getByRole('checkbox', { name: /^Include / });
+    await expect(sections).toHaveCount(3);
+    for (const [index, title] of ['Opening', 'Scratch', 'Closing'].entries()) {
+      await expect(sections.nth(index)).toHaveAccessibleName(`Include ${title}`);
+      await expect(sections.nth(index)).toBeChecked();
+    }
+    await expect(page.getByRole('button', { name: 'Queue export', exact: true })).toBeDisabled();
+    await page.getByRole('checkbox', { name: 'Include Scratch', exact: true }).uncheck();
+    const exportId = await queueExport(page);
+
+    const { artifacts } = await json<{ artifacts: {
+      artifact_id: string; artifact_type: string; metadata: unknown;
+    }[] }>(
+      await request.get(projectApi + '/artifacts', { headers }),
+    );
+    expect(artifacts.find(({ artifact_id }) => artifact_id === exportId)).toMatchObject({
+      artifact_type: 'ready_export_wav',
+      metadata: {
+        sections: [
+          {
+            section_id: 'opening', artifact_id: mixId, audio_state_version: mixReady.audio_state_version,
+            edit_id: mixReady.edit_id, provenance: 'current_mix',
+          },
+          {
+            section_id: 'closing', artifact_id: generatedId, audio_state_version: generatedReady.audio_state_version,
+            edit_id: null, provenance: 'unverified_take',
+          },
+        ],
+      },
+    });
+    const wav = await downloadExport(page);
+    const mix = await request.get(`${projectApi}/artifacts/${mixId}/media`, { headers });
+    expect(mix.ok()).toBe(true);
+    expect(wav.subarray(0, 4).toString()).toBe('RIFF');
+    expect(wav.readUInt16LE(22)).toBe(2);
+    expect(wav.readUInt32LE(24)).toBe(48_000);
+    expect(wav.readUInt32LE(40)).toBeGreaterThan(frameCount * 4);
+    expect(wav.subarray(44, 44 + frameCount * 4).equals((await mix.body()).subarray(44))).toBe(true);
+
+    await page.reload();
+    await expect(page.getByRole('button', { name: 'Download Ready export', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Export Ready audio', exact: true }).click();
+    await expect(page.getByRole('checkbox', { name: 'Include Scratch', exact: true })).toBeChecked();
+    await test.step('reopens Ready audio after disabling editing', async (step) => {
+      if (!disabledApiOrigin)
+        return step.skip(true, 'Set TLDW_AUDIOMASS_E2E_DISABLED_API_URL to a shared-state API with editing disabled.');
+      const restored = await browser.newPage();
+      try {
+        const disabledOrigin = new URL(disabledApiOrigin).origin;
+        await openStudio(restored, url, webOrigin, disabledOrigin);
+        const savedMix = restored.getByRole('region', { name: 'Opening', exact: true });
+        await savedMix.getByText('Ready audio', { exact: true }).click();
+        await expect(restored.getByRole('button', { name: 'Edit audio', exact: true })).toHaveCount(0);
+        expect((await downloadExport(restored)).equals(wav)).toBe(true);
+
+        const clear = savedMix.getByRole('button', { name: 'Clear Ready', exact: true });
+        await clear.click();
+        const retainedMix = savedMix.getByRole('region', { name: 'Latest render', exact: true });
+        const mark = retainedMix.getByRole('button', { name: 'Mark Ready', exact: true });
+        await expect(mark).toBeVisible();
+        await retainedMix.getByRole('button', { name: 'Load audio preview', exact: true }).click();
+        await mark.click();
+        await expect(clear).toBeVisible();
+        await restored.getByRole('button', { name: 'Export Ready audio', exact: true }).click();
+        const scratch = restored.getByRole('checkbox', { name: 'Include Scratch', exact: true });
+        await expect(scratch).toBeChecked();
+        await scratch.uncheck();
+        expect(await queueExport(restored, disabledOrigin)).not.toBe(exportId);
+      } finally {
+        await restored.close();
+      }
+    });
+    await page.getByRole('button', { name: 'Archive project', exact: true }).click();
+    const archive = page.getByRole('dialog', { name: `Archive ${title}?` });
+    await archive.getByRole('button', { name: 'Archive project', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Archived projects' })).toBeVisible();
+    expect((await downloadExport(page)).equals(wav)).toBe(true);
+  } finally {
     await cleanup();
   }
 });
