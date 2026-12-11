@@ -15,3 +15,9 @@ Prepare review text and blank labels. Keep the tuning and held-out documents in 
 Prepare a private tuning batch from the existing Project 2025 results and a held-out pilot set from two distinct policy PDFs. Qualify the pack and use the saved baseline to verify receipt matching. Document the local and CI commands. Human calibration remains pending until a reviewer supplies decisions.
 
 The packet contains 40 observed Project 2025 findings and 16 authored checks across two policy PDFs. All 40 saved Luna receipts match the tuning cases. The blank sheets return no rates. The three replay templates pass offline source and fixture preflight using local test IDs. The extra PDFs still require source enrollment and a live verification run. The combined offline suite passed 350 tests, with clean Ruff, Bandit and CI shard coverage.
+
+## Stage 4: Strict support regression pass (local verifier checks complete)
+
+TASK-15505.6. Require explicit actor, condition and scope judgments for positive strict verdicts. Test missing, invalid and inconsistent decisions and pair Job 65 errors with repairs on identical evidence. Replay 40 frozen overview units and 16 held-out units through the verifier. Preserve separate AI and human decisions. Check the reported backend failures and rerun CI. ADR required: no. ADR-015 and proposed ADR-096 still apply because the changes are internal to citation verification and its evaluation fixtures.
+
+[Replay report](../../Reviews/POLITICAL_PDF_CLAIMS_SCOPE_2026_12_11.md). The final candidate flagged four overview and nine pilot concerns, accepted all four repairs and flagged six additional claims. PR CI requires separate resolution of branch conflicts with dev.

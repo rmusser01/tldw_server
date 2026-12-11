@@ -17,7 +17,7 @@ from tldw_Server_API.app.core.Sync_Contracts.citation_support_types import MAX_C
 
 from .analyze_types import ClaimsAnalyzeCallable
 from .citation_syntax import CITATION_RUN, extract_citation_ids
-from .claims_engine import Claim, HybridClaimVerifier
+from .claims_engine import CITATION_CHECKS, Claim, HybridClaimVerifier
 
 LIMITS = {"max_units": 256, "max_text_chars": 100_000, "max_evidence_chars": 16_000,
           "concurrency": 4, "timeout_seconds": 120, "total_timeout_seconds": 120}
@@ -120,6 +120,13 @@ def _strict_response(raw: Any) -> dict[str, Any]:
         raise ValueError("judge_response_invalid")
     if not isinstance(parsed.get("rationale"), str) or not parsed["rationale"].strip():
         raise ValueError("judge_response_invalid")
+    if parsed["label"] == "supported":
+        if any(type(parsed.get(key)) is not bool for key in CITATION_CHECKS):
+            raise ValueError("judge_response_invalid")
+        failed = [key for key in CITATION_CHECKS if not parsed[key]]
+        if failed:
+            parsed["label"] = "nei"
+            parsed["rationale"] = "Failed checks: " + ", ".join(failed) + ". " + parsed["rationale"]
     return parsed
 
 

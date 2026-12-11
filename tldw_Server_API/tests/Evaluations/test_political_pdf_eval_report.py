@@ -601,7 +601,7 @@ async def test_offline_report_accepts_real_shared_parser_and_support_receipt():
     from tldw_Server_API.app.core.Claims_Extraction.citation_support import verify_cited_text
     text = "A condition applies [P1].\n\n* A second conditional claim [P1]."
     async def provider(*args, **kwargs):
-        return {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps({"label": "supported", "confidence": 1, "rationale": "Test source support"})}}]}
+        return {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps({"actors_match": True, "conditions_preserved": True, "scope_preserved": True, "label": "supported", "confidence": 1, "rationale": "Test source support"})}}]}
     receipt = await verify_cited_text(text, {"P1": {"text": "Exact source."}}, provider="openai", model="test", analyze_fn=provider)
     metrics = verification_metrics(receipt, text, {"P1": "Exact source."})
     assert metrics["integrity_valid"] is True

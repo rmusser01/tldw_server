@@ -41,7 +41,7 @@
     "required": true
   },
   "verification_regressions": {
-    "path": "Helper_Scripts/Evals/configs/political_pdf_verification_regressions.v4.json",
-    "sha256": "f9aed5aa157b52c03b03751945abb507da3a899c5e5f8da1c4cdff22510fac94"
+    "path": "Helper_Scripts/Evals/configs/political_pdf_verification_regressions.v6.json",
+    "sha256": "571009dcae71195b6919a37a6309bc063dfe2fc48914e9979e1fb573d9c08b04"
   }
 }

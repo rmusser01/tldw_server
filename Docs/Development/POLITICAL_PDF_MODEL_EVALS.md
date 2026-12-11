@@ -28,7 +28,7 @@ Edit the copied [sample configuration](../../Helper_Scripts/Evals/configs/politi
 | `workspace_id` | An existing owned workspace with the exact Media item enrolled; required for strict QA and fixed verification regressions as well as summaries. |
 | `verification.required` | The sample enables strict QA and saved-summary report checks. Omit this additive setting only to reproduce the legacy unverified runner mode in a new run. |
 | `verification.provider`, `verification.model` | Optional pair selecting the QA/regression verifier; otherwise each matrix entry supplies both. Summary Jobs use their own recorded generation provider/model for verification. |
-| `verification_regressions.path`, `.sha256` | The frozen [v4 fixed-claim fixture](../../Helper_Scripts/Evals/configs/political_pdf_verification_regressions.v4.json) and its exact file hash. It preserves all twelve v3 controls and adds three contributor-binding controls. It is only submitted when the explicit regression stage is selected. |
+| `verification_regressions.path`, `.sha256` | The frozen [v6 fixed-claim fixture](../../Helper_Scripts/Evals/configs/political_pdf_verification_regressions.v6.json) and its exact file hash. It preserves all 17 v5 controls and adds four pairs for actor, condition and scope checks. It is only submitted when the explicit regression stage is selected. |
 | `qa.contexts` | `reference_pages`, `retrieved`, or both. `qa.retrieval_mode` must be in the configured retrieval modes. |
 
 Paths in the config resolve from the current working directory, not the config file's directory. Model and case keys use letters, digits, `_`, `-` and `.`. Add one model entry per comparison candidate; each receives the selected question/context matrix. Use exact IDs supported by your configured server. Provider credentials stay in server configuration.
@@ -83,7 +83,7 @@ python Helper_Scripts/Evals/run_political_pdf_eval.py run \
   --stages source,verification_regressions --execute
 ```
 
-The eight supplied controls include supported and deliberately incorrect claims about NGI procurement, Financial endnote 53, a CFPB condition, Khan's reported position, a wrong citation and an uncited statement. Their exact excerpts must resolve uniquely in the canonical source. Expected statuses are source-audited agent expectations, with human decisions explicitly null; this is a regression suite, not a calibrated accuracy benchmark. A negative control passes its regression expectation when the verifier rejects the unsupported claim, while its claim-support result remains false. Raw requests, reports and failed first attempts remain saved. The fixture hash participates in run identity and resume validation; changing a claim or quote requires a new config/hash/run.
+The original eight controls include supported and deliberately incorrect claims about NGI procurement, Financial endnote 53, a CFPB condition, Khan's reported position, a wrong citation and an uncited statement. Their exact excerpts must resolve uniquely in the canonical source. Expected statuses are source-audited agent expectations, with human decisions explicitly null; this is a regression suite, not a calibrated accuracy benchmark. A negative control passes its regression expectation when the verifier rejects the unsupported claim, while its claim-support result remains false. Raw requests, reports and failed first attempts remain saved. The fixture hash participates in run identity and resume validation; changing a claim or quote requires a new config/hash/run.
 
 The v4 fixture retains the original eight controls and four Financial footnote controls. Three further cases preserve a wrongly accepted mixed-contributor claim from R04, pair the same passages with their correct separate contributors, and check a supported Hazelton attribution. V1–v3 and their first results remain unchanged. These development cases do not qualify performance on untouched documents.
 
@@ -272,3 +272,11 @@ python -m pytest \
 ```
 
 Use these tests as the default CI check. A live CI run is an explicit separate job with a reachable loopback application, pre-existing owned source/workspace, provider configuration and application authentication supplied through CI secrets. Preserve the run directory as access-controlled evidence: it contains source passages and generated text even though authentication headers and known secrets are excluded or redacted. Keep prior runs and human labels when comparing another model or revision.
+
+### Check actor, condition and scope preservation
+
+The [v6 verification fixture](../../Helper_Scripts/Evals/configs/political_pdf_verification_regressions.v6.json) keeps all 17 v5 cases and adds four pairs from the Job 65 overview. Each pair uses the same passages for the observed claim and its repair. They cover bilateral aid, limits on housing programs, the division of responsibility for election litigation and the activities covered by a possible parental consent requirement.
+
+For a new run, set `verification_regressions.path` to the v6 file and `verification_regressions.sha256` to `571009dcae71195b6919a37a6309bc063dfe2fc48914e9979e1fb573d9c08b04`. Use the source and verification_regressions stages above with a fresh run directory. Compare both sides of each pair. A verifier that rejects both still fails the repair case. These development expectations come from AI review. Keep independent reviewer labels separate.
+
+Strict support requires three explicit true booleans from the judge alongside its positive verdict and confidence. A failed actor, condition or scope check blocks approval. A missing or mistyped check on an otherwise positive response produces a verification error. Report errors separately from substantive rejections.

@@ -11,6 +11,7 @@ from tldw_Server_API.app.core.Claims_Extraction.citation_support import verify_c
 
 def response(label="supported", confidence=0.95, finish="stop"):
     return {"choices": [{"finish_reason": finish, "message": {"content": json.dumps({
+        "actors_match": True, "conditions_preserved": True, "scope_preserved": True,
         "label": label, "confidence": confidence, "rationale": "Checked the whole cited unit.",
     })}}]}
 
@@ -340,6 +341,7 @@ async def test_report_byte_overflow_replaces_judgments_with_one_exact_unchecked_
     async def analyze(*args, **kwargs):
         rationale = "𐐀" * 2048 if overflow == "rationales" else "Exact support."
         return {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps({
+            "actors_match": True, "conditions_preserved": True, "scope_preserved": True,
             "label": "supported", "confidence": 0.95, "rationale": rationale}, ensure_ascii=False)}}]}
 
     report = await verify_cited_text(text, evidence, provider="openai", model="size-test", analyze_fn=analyze, context=context)
@@ -436,7 +438,10 @@ def test_splitter_preserves_every_nonwhitespace_character_and_offsets():
 
     from tldw_Server_API.app.core.Claims_Extraction.citation_support import _units
 
-    @given(st.lists(st.text(alphabet="abc XYZé🌙", min_size=1, max_size=30).filter(lambda value: value.strip()), min_size=1, max_size=8),
+    # Sample the fixed alphabet directly, avoiding Unicode category initialization.
+    part = st.lists(st.sampled_from(tuple("abc XYZé🌙")), min_size=1, max_size=30).map("".join)
+
+    @given(st.lists(part.filter(str.strip), min_size=1, max_size=8),
            st.one_of(st.none(), st.integers(min_value=0, max_value=8)))
     def check(parts, maximum):
         text = "\n\n".join(part + " [P1]" for part in parts)
@@ -556,3 +561,48 @@ async def test_unknown_annotation_or_identifier_never_silently_authorizes_suppor
     assert report["findings"][0]["status"] == "not_checked"
     assert report["findings"][0]["reason"] == "citation_not_resolved"
     assert len(report["findings"][0]["evidence_ids"]) > 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["actors_match", "conditions_preserved", "scope_preserved"])
+@pytest.mark.parametrize("value", [False, None, "true", 1])
+async def test_positive_label_requires_each_explicit_support_check(field, value):
+    """A confident overall label must never override a missing or failed check."""
+    checks = {"actors_match": True, "conditions_preserved": True, "scope_preserved": True}
+    if value is None:
+        checks.pop(field)
+    else:
+        checks[field] = value
+
+    async def analyze(*args, **kwargs):
+        raw = response()
+        message = raw["choices"][0]["message"]
+        message["content"] = json.dumps({"label": "supported", "confidence": 0.95, "rationale": "Review", **checks})
+        return raw
+
+    report = await verify_cited_text("The board may act. [P1]", {"P1": {"text": "The board may act."}},
+        provider="openai", model="test", analyze_fn=analyze)
+    assert report["findings"][0]["status"] == ("unsupported" if value is False else "error")
+
+
+@pytest.mark.asyncio
+async def test_strict_judge_requests_the_checks_its_parser_requires(monkeypatch):
+    """Exercise the provider schema negotiation boundary without a live model."""
+    from tldw_Server_API.app.core.Claims_Extraction import claims_engine
+
+    schemas = []
+
+    def capture(provider, *, schema_name, json_schema):
+        schemas.append(json_schema)
+        return {"type": "json_object"}
+
+    monkeypatch.setattr(claims_engine, "resolve_claims_response_format", capture)
+    report = await verify_cited_text(
+        "The board may act. [P1]", {"P1": {"text": "The board may act."}},
+        provider="openai", model="test", analyze_fn=lambda *args, **kwargs: response(),
+    )
+    assert report["verdict"] == "supported"
+    schema, = schemas
+    for field in ("actors_match", "conditions_preserved", "scope_preserved"):
+        assert field in schema["required"]
+        assert schema["properties"][field] == {"type": "boolean"}

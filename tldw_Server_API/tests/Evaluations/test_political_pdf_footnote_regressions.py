@@ -405,3 +405,23 @@ def test_overview_controls_bind_each_repaired_proposition_to_its_local_passages(
     assert cases[2]["text"] == cases[3]["text"]
     assert cases[4]["evidence"] == cases[5]["evidence"]
     assert cases[6]["evidence"] == cases[7]["evidence"][:2]
+
+
+def test_v6_support_controls_preserve_history_and_pair_repairs(runner_module):
+    """Only the claim changes within each Job 65 scope and attribution pair."""
+    path = CONFIGS / "political_pdf_verification_regressions.v6.json"
+    prior = json.loads((CONFIGS / "political_pdf_verification_regressions.v5.json").read_text())
+    sample = json.loads((CONFIGS / "political_pdf_eval.v1.json").read_text())
+    spec = sample["verification_regressions"]
+    assert Path(spec["path"]).name == path.name
+    spec["path"] = str(path)
+    cases, _ = runner_module.load_verification_regressions(sample)
+    assert cases[:17] == prior["cases"]
+    assert len(cases) == 25
+    for negative, positive in zip(cases[17::2], cases[18::2], strict=True):
+        assert negative["evidence"] == positive["evidence"]
+        assert negative["text"] != positive["text"]
+        assert negative["expected_statuses"] == ["unsupported", "contradicted"]
+        assert positive["expected_statuses"] == ["supported"]
+        for item in negative["evidence"]:
+            assert f"[{item['id']}]" in negative["text"] and f"[{item['id']}]" in positive["text"]
