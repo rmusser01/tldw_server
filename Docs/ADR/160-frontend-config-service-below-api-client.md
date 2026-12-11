@@ -18,8 +18,8 @@ mixins. The import-cycle ratchet enforces this as an import boundary.
 
 ## Context
 
-`TldwApiClient.ts` statically imports all 13 API domain mixins, so any static import of it
-brings the whole API surface into the importing chunk. The connection store is reachable from
+`TldwApiClient.ts` statically imports every API domain mixin (14 today), so any static import
+of it brings the whole API surface into the importing chunk. The connection store is reachable from
 `_app` and needed only `initialize`, `getConfig`, `updateConfig` and
 `clearManualSingleUserCredentials`; to keep the client out of the bundle every page downloads,
 it lazy-imported the client through a `getTldwClient()` helper. That workaround was a comment
@@ -60,10 +60,17 @@ This carries out the workaround-removal half of ADR-069's Stage 3 follow-up.
   existing type imports keep resolving. New code should import it from the service module.
 - The store's RAG health read goes through `apiSend` rather than a client domain method, since
   a single domain call is not a reason to load every domain.
+- The service's chunk joins the shared `_app` set, which the client's never enters. Measured on
+  the production WebUI build: shared `_app` 574.5 -> 580.2 KB gzip (+5.7 KB, 33 -> 34 files)
+  against the 604 KB budget, while each API-client chunk shrinks by about 5 KB. This is a
+  boundary win, not a shell-size win.
 
 ## Follow-up
 
 - `tldw-server.ts` still imports the client for `healthCheck` and provider config; moving those
   onto narrow modules would let its three lazy importers become static.
-- `getCurrentBrowserSurface` / `getQuickstartWebUiServerUrl` are still duplicated in six other
-  modules outside this decision's scope.
+- `getCurrentBrowserSurface` is still defined as a local copy in six other modules and
+  `getQuickstartWebUiServerUrl` in four; only the client's copies moved.
+- Two WebUI routes (`routes/auth-magic-link.tsx`, `routes/link-connection.ts`) still load the
+  client lazily only to call `getConfig` / `updateConfig`; they can now import the service
+  directly. `routes/login.tsx` also needs `getFirstRunMetadata`, so it keeps the client.
