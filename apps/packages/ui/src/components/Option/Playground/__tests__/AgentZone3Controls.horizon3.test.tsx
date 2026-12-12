@@ -216,11 +216,13 @@ describe("Horizon 3.6 Zone 3 Agent Controls & Hyphenated Slash Grammar", () => {
       />
     )
 
-    expect(screen.getByTestId("agent-live-run-bar")).toBeTruthy()
+    expect(screen.getByTestId("agent-live-run-container")).toHaveClass("text-caption")
     expect(screen.getByTestId("agent-context-epoch-banner")).toBeTruthy()
     expect(screen.getByText("Cross-tab host")).toBeTruthy()
 
-    fireEvent.click(screen.getByRole("button", { name: "Redirect" }))
+    const redirect = screen.getByRole("button", { name: "Redirect" })
+    expect(redirect).toHaveClass("min-h-7")
+    fireEvent.click(redirect)
     expect(onSendModeChange).toHaveBeenCalledWith("redirect")
 
     fireEvent.click(screen.getByRole("button", { name: "Hold" }))
