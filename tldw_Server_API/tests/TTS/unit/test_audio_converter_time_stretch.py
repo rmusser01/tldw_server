@@ -22,8 +22,10 @@ async def test_time_stretch_builds_ffmpeg_command(monkeypatch, tmp_path):
         def __init__(self):
             self.returncode = 0
 
-        async def communicate(self):
-            return b"", b""
+        stdout = stderr = None
+
+        async def wait(self):
+            return self.returncode
 
     async def _fake_cpe(*cmd, **_kwargs):
         captured["cmd"] = cmd
@@ -54,10 +56,13 @@ async def test_convert_format_kills_subprocess_on_timeout(monkeypatch, tmp_path)
             self.returncode = None
             self.killed = False
 
-        async def communicate(self):
-            """Simulate a subprocess communicate call that hangs."""
-            await ac_mod.asyncio.sleep(5)
-            return b"", b""
+        stdout = stderr = None
+
+        async def wait(self):
+            """Wait for exit, including the reap after a timeout."""
+            if self.returncode is None:
+                await ac_mod.asyncio.sleep(5)
+            return self.returncode
 
         def kill(self):
             """Record that timeout cleanup killed the subprocess."""

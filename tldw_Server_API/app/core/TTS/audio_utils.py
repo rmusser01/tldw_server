@@ -269,7 +269,7 @@ class AudioProcessor:
                     or not math.isfinite(timeout_seconds)
                     or timeout_seconds <= 0
                 )
-            except (TypeError, ValueError):
+            except (OverflowError, TypeError, ValueError):
                 invalid_timeout = True
             if invalid_timeout:
                 raise ValueError("timeout_seconds must be a finite positive number")
@@ -358,17 +358,13 @@ class AudioProcessor:
                 if max_output_bytes is not None:
                     cmd.extend(['-fs', str(max_output_bytes + 1)])
                 cmd.append(output_path)
-                run_options: dict[str, Any] = {
-                    'capture_output': True,
-                    'text': True,
-                    'check': False,
-                }
-                if timeout_seconds is not None:
-                    run_options['timeout'] = timeout_seconds
-
-                result = subprocess.run(cmd, **run_options)  # nosec B603
+                result = subprocess.run(  # nosec B603
+                    cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    timeout=timeout_seconds if timeout_seconds is not None else 60.0,
+                    check=False,
+                )
                 if result.returncode != 0:
-                    raise RuntimeError(f"ffmpeg conversion failed: {result.stderr}")
+                    raise RuntimeError("ffmpeg conversion failed")
 
             with open(output_path, 'rb') as f:
                 converted = (
