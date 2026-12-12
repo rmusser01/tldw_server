@@ -332,7 +332,7 @@ describe("ChatSettings background image controls", () => {
 
     expect(screen.getByText("Rendering preview")).toBeInTheDocument()
     expect(screen.getByText("Safe Markdown")).toBeInTheDocument()
-    expect(screen.getAllByText("SillyTavern-compatible").length).toBeGreaterThan(0)
+    expect(screen.getAllByText("SillyTavern-style message formatting").length).toBeGreaterThan(0)
     expect(screen.getByText("Rich text element styles")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Reset rich text styles" })).toBeInTheDocument()
   })

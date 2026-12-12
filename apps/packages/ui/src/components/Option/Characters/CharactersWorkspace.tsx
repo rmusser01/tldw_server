@@ -22,9 +22,10 @@ export const CharactersWorkspace: React.FC = () => {
     if (value == null) return false
     return value === "" || value === "true" || value === "1"
   }, [location.search])
-  const routeFocus = React.useMemo<"expressions" | null>(() => {
+  const routeFocus = React.useMemo<"expressions" | "transcript" | null>(() => {
     const params = new URLSearchParams(location.search)
-    return params.get("focus") === "expressions" ? "expressions" : null
+    const focus = params.get("focus")
+    return focus === "expressions" || focus === "transcript" ? focus : null
   }, [location.search])
   const routeCharacterId = React.useMemo(() => {
     const params = new URLSearchParams(location.search)

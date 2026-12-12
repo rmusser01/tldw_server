@@ -1162,7 +1162,7 @@ export function ConversationTab({
           )}
           help={t("playground:composer.chatPresetOverride.help", {
             defaultValue:
-              "When preset scope is chat, this preset applies to every turn until changed."
+              "Applies to every turn in this chat. SillyTavern-style sections put examples and post-history instructions before the conversation."
           })}
         >
           <Select

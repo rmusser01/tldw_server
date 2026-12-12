@@ -1444,6 +1444,14 @@ export const PlaygroundChat = ({
                 </p>
               </div>
             )}
+            {showStarterDeck && showSetupRecoveryNotice && (
+              <p className="mb-3 text-center text-xs text-text-muted">
+                {t("playground:composer.prepareLibraryHelp", "You can import a character before choosing a model.")}{" "}
+                <Link to="/characters" className="font-medium text-primary underline">
+                  {t("playground:composer.prepareLibrary", "Prepare character cards")}
+                </Link>
+              </p>
+            )}
             {showStarterDeck && !showSetupRecoveryNotice && !(selectedCharacter && getAssistantSelectionMode(selectedAssistant) === "tracked" && !historyId && !serverChatId) && <PlaygroundEmpty />}
           </div>
         )}

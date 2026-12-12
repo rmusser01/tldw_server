@@ -1,7 +1,7 @@
 import React from "react"
 import { render, screen } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
-import { RolePlaySetupPreview } from "../RolePlaySetupPreview"
+import { RolePlaySetupPreview, playerRoleGuidance } from "../RolePlaySetupPreview"
 import { deriveRolePlayState } from "../role-play-state"
 
 vi.mock("react-i18next", () => ({
@@ -9,6 +9,25 @@ vi.mock("react-i18next", () => ({
 }))
 
 describe("RolePlaySetupPreview context evidence", () => {
+  it("shows the staged player role separately from the AI speaker", () => {
+    const state = deriveRolePlayState({ identity: { kind: "character", id: "4", name: "Mira" } })
+    render(<RolePlaySetupPreview before={state} after={state} playerRole="Rowan" />)
+    expect(screen.getByText("You play")).toBeInTheDocument()
+    expect(screen.getByText("Rowan")).toBeInTheDocument()
+    expect(screen.getByText("AI plays")).toBeInTheDocument()
+    expect(screen.getByText("Mira")).toBeInTheDocument()
+  })
+
+  it("distinguishes a draft from the role that a send path can use", () => {
+    const base = { enabled: true, savedCharacter: false, trackedCharacter: false, templateIgnoresScene: false, character: false }
+    expect(playerRoleGuidance({ ...base, savedCharacter: true })).toMatch(/saved character prompt/i)
+    expect(playerRoleGuidance({ ...base, trackedCharacter: true })).toMatch(/turn off Scene/i)
+    expect(playerRoleGuidance({ ...base, templateIgnoresScene: true })).toMatch(/template skips/i)
+    expect(playerRoleGuidance({ ...base, enabled: false })).toMatch(/Scene is off/i)
+    expect(playerRoleGuidance({ ...base, character: true })).toMatch(/tracked character/i)
+    expect(playerRoleGuidance(base)).toMatch(/scene draft/i)
+  })
+
   it("distinguishes zero extra pins from unknown inherited character lore", () => {
     const state = deriveRolePlayState({
       identity: { kind: "character", id: "4", name: "Mira" }

@@ -17,6 +17,7 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from tldw_Server_API.app.core.Chat.conversation_import import (
+    ChatImportError,
     import_fingerprint_from_authority,
     import_message_authority,
 )
@@ -113,6 +114,7 @@ class ChatImportStore:
         *,
         owner_client_id: str,
         request_fingerprint: str,
+        roleplay_setup: Mapping[str, str] | None = None,
     ) -> str:
         """Insert a conversation and all of its messages, or nothing.
 
@@ -127,6 +129,7 @@ class ChatImportStore:
             owner_client_id: The owner of every row written. Nothing in the
                 payload can change it.
             request_fingerprint: SHA-256 hex digest of the import request.
+            roleplay_setup: Optionally initialize a frozen character and completion model.
 
         Returns:
             The conversation id.
@@ -163,24 +166,8 @@ class ChatImportStore:
         conv_data = {field: conversation.get(field) for field in _CONVERSATION_FIELDS}
         conv_data.update(client_id=owner, scope_type="global", workspace_id=None)
 
-        self._require_own_transaction()
-        with self._db.transaction() as conn:
-            if conn.execute("SELECT 1 FROM conversations WHERE id = ?", (conversation_id,)).fetchone() is not None:
-                raise ConflictError(  # noqa: TRY003
-                    f"Conversation with ID '{conversation_id}' already exists.",
-                    entity="conversations",
-                    entity_id=conversation_id,
-                )
-            try:
-                self._db.conversation_store.add_conversation(conv_data, conn=conn)
-            except UniqueConstraintError as error:
-                # A row the caller cannot see (another owner's, under PostgreSQL RLS) holds the id.
-                raise ConflictError(  # noqa: TRY003
-                    f"Conversation with ID '{conversation_id}' already exists.",
-                    entity="conversations",
-                    entity_id=conversation_id,
-                ) from error
-
+        def write_history(conn: Any) -> None:
+            """Write the graph and its dates on the transaction that owns the new chat."""
             for message in messages:
                 message_id = message["id"]
                 try:
@@ -219,5 +206,57 @@ class ChatImportStore:
                 "UPDATE conversations SET created_at = ?, last_modified = ? WHERE id = ?",
                 (created_at, last_modified, conversation_id),
             )
+
+        self._require_own_transaction()
+        if roleplay_setup is not None:
+            from tldw_Server_API.app.core.Character_Chat.character_conversation_factory import (
+                create_character_conversation,
+            )
+            from tldw_Server_API.app.core.Character_Chat.roleplay_resume_contract import RoleplayResumeConflictError
+            from tldw_Server_API.app.core.Character_Chat.roleplay_resume_prompt import format_roleplay_resume_messages
+
+            def initialize_roleplay(conn: Any) -> None:
+                """Roll back the copy if its saved setup or selected graph cannot be continued."""
+                write_history(conn)
+                store = self._db.conversation_resume_store
+                state = store.get_roleplay_resume_state(conversation_id, owner_client_id=owner, conn=conn)
+                try:
+                    if not state["resume_eligible"]:
+                        raise RoleplayResumeConflictError("resume_unavailable")
+                    history = store._roleplay_resume_history(state, owner_client_id=owner, conn=conn)
+                    format_roleplay_resume_messages(state, history)
+                except RoleplayResumeConflictError as exc:
+                    raise ChatImportError(
+                        "roleplay_setup_unavailable", 422,
+                        "This character, model and transcript cannot be continued with the saved role-play setup.",
+                        reason=exc.code,
+                    ) from exc
+
+            return create_character_conversation(
+                self._db, conversation_data=conv_data, provider=roleplay_setup["provider"],
+                model=roleplay_setup["model"], initialize_history=initialize_roleplay,
+                conversation_settings=(
+                    {"roleplayPlayerName": roleplay_setup["player_name"]} if roleplay_setup.get("player_name") else None
+                ),
+            )
+
+        with self._db.transaction() as conn:
+            if conn.execute("SELECT 1 FROM conversations WHERE id = ?", (conversation_id,)).fetchone() is not None:
+                raise ConflictError(  # noqa: TRY003
+                    f"Conversation with ID '{conversation_id}' already exists.",
+                    entity="conversations",
+                    entity_id=conversation_id,
+                )
+            try:
+                self._db.conversation_store.add_conversation(conv_data, conn=conn)
+            except UniqueConstraintError as error:
+                # A row the caller cannot see (another owner's, under PostgreSQL RLS) holds the id.
+                raise ConflictError(  # noqa: TRY003
+                    f"Conversation with ID '{conversation_id}' already exists.",
+                    entity="conversations",
+                    entity_id=conversation_id,
+                ) from error
+
+            write_history(conn)
         logger.info("Imported conversation {} with {} messages.", conversation_id, len(messages))
         return conversation_id

@@ -3999,7 +3999,7 @@
     "message": "Delete character"
   },
   "manageCharacters_aria_chatWith": {
-    "message": "Chat as {{name}}"
+    "message": "Chat with {{name}}"
   },
   "manageCharacters_aria_edit": {
     "message": "Edit character {{name}}"

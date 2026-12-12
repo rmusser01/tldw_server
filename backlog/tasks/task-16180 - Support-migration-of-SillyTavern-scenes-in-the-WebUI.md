@@ -1,0 +1,48 @@
+---
+id: TASK-16180
+title: Support migration of SillyTavern scenes in the WebUI
+status: Done
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Implement the approved migration review in the roleplay picker, character workspace, World Books importer and scene review. Preserve conversation continuity using the existing import and history contracts. Coordinate by leaving the chat menu layout untouched.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [x] #1 Review imported rules and embedded lore before activation
+- [x] #2 Preview and import supported conversation history with explicit player and AI mapping
+- [x] #3 Make migration discoverable in roleplay and disclose prompt placement and scope
+- [x] #4 Verify workflow, document limitations and record regression checks
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Design baseline dev 2c529961e2. ADR-138 governs declared fidelity and branching. No new persistence format or public API proposed.
+World Info import now requires review of changed matching behavior and preserves inactive rules. Reviewed SQLite persistence and the World Books regression suites. The transcript flow uses an optional native setup on the existing import request, including the player name. No new database schema is required.
+Native continuation now retains the player name and selected reply on reopen and fork. The final SQLite import suite passed 138 tests. Python 3.12 reproduced the previous exact OpenAPI fingerprint, isolated three migration-specific schema changes, and passed the current drift gate. The canonical path union incorporates seven unrelated routes already present on dev. Production Bandit had zero findings; two existing fixture-only B105 findings predate this change.
+Card preview and reviewed transcript import are reachable from Chat and Characters. The shared queue captures the verified owner on review, including retry. Tracked character guidance distinguishes scene draft settings from the saved prompt. Validated the phone-sized picker and transcript handoff in Chromium with synthetic network fixtures. Verified focused UI regressions, drawer identity and workspace profile.
+At dev 99212859ba the combined UI suite passed 244/244 and backend suite passed 266/266. Found an existing disposable PostgreSQL audit cluster: all 171 official PostgreSQL integration cases passed with no skips. Updated the drawer test to observe each button while asynchronous scene loading finishes; both user-facing enabled-state assertions remain in place. Verified the API fingerprint and route union with the canonical Python 3.12 exporter.
+Final local branch based on dev 084196722f. UI: combined regression run 244/244 and full CharactersManager first-use suite 107/107. Backend: 266/266 SQLite and unit regressions and 171/171 PostgreSQL imports, with 40 additional targeted native round-trip and continuation checks against the final dev storage change. Real Chromium at 390 px and 1440 px used synthetic HTTP responses; the saved completions in the native database tests used a stubbed model. Changed WebUI entry points type-checked, no new ESLint findings in 49 changed TS files, no production Bandit findings, canonical OpenAPI fingerprint and path union matched, and UI guide links and mirrored docs were checked. No known test skips in the verified database runs. Full repository test suite and real-device/user study were outside this focused check.
+Draft PR https://github.com/rmusser01/tldw_server/pull/4626 targets dev. After rebasing onto df8adaacd0, the Python 3.12 OpenAPI fingerprint and path union both matched.
+Subtasks TASK-16180.1 through TASK-16180.4 cover the rewritten chat menu, combined PNG and lore review, player persona binding, and a return-visit study. TASK-16180.5 through TASK-16180.9 cover group migration, attachments, regex rules, quick replies, and settings or extension compatibility. These are follow-ups to the shipped one-to-one import scope.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Implemented and verified the SillyTavern migration workflow in the WebUI. Players can review and save cards in Chat, convert lore conservatively in World Books, and map a one-to-one JSONL export to a native saved chat that resumes at the selected reply. Names and alternate branches survive reopen and fork. The shared card queue and transcript import are scoped to the verified account. The chat menu bar, general composer layout and their tests were left untouched. The migration guide covers held or skipped rules, unsupported extensions, multi-speaker limits, prompt placement, and how to trash an imported copy. No external model or human participant was used.
+<!-- SECTION:FINAL_SUMMARY:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
+<!-- DOD:END -->

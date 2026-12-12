@@ -74,8 +74,8 @@ def parse_character_book(book_data: dict[str, Any]) -> dict[str, Any]:
 
         # Ensure required fields for an entry are present
         missing_fields = []
-        if not entry_raw.get('keys') or not isinstance(entry_raw['keys'], list):
-            missing_fields.append('keys (must be non-empty list)')
+        if not isinstance(entry_raw.get('keys'), list):
+            missing_fields.append('keys (must be a list)')
         if 'content' not in entry_raw:
             missing_fields.append('content')
         if 'enabled' not in entry_raw:
@@ -125,6 +125,36 @@ def parse_character_book(book_data: dict[str, Any]) -> dict[str, Any]:
         )
 
     return parsed_book
+
+
+def portable_character_book(value: Any) -> Optional[dict[str, Any]]:
+    """Return a valid embedded book, including books normalized by older imports."""
+    if not isinstance(value, dict):
+        return None
+    valid, _ = validate_character_book(value)
+    if valid:
+        return value
+    # The old V2 parser added these diagnostics and null defaults, which the card
+    # spec rejects on reimport. Leave arbitrary third-party extensions untouched.
+    stats = value.get('_parse_stats')
+    if not isinstance(stats, dict) or 'valid_entries' not in stats or not isinstance(value.get('entries'), list):
+        return None
+    book = {key: item for key, item in value.items() if key != "_parse_stats"}
+    for key in ("scan_depth", "token_budget"):
+        if book.get(key) is None:
+            book.pop(key, None)
+    entries = []
+    for entry in value["entries"]:
+        if not isinstance(entry, dict):
+            return None
+        clean_entry = dict(entry)
+        for key in ("priority", "id"):
+            if clean_entry.get(key) is None:
+                clean_entry.pop(key, None)
+        entries.append(clean_entry)
+    book["entries"] = entries
+    valid, _ = validate_character_book(book)
+    return book if valid else None
 
 
 def parse_v2_card(card_data_json: dict[str, Any]) -> Optional[dict[str, Any]]:
@@ -189,9 +219,9 @@ def parse_v2_card(card_data_json: dict[str, Any]) -> Optional[dict[str, Any]]:
         }
 
         if 'character_book' in data_node and isinstance(data_node['character_book'], dict):
-            if not isinstance(parsed_data['extensions'], dict):
-                parsed_data['extensions'] = {}
-            parsed_data['extensions']['character_book'] = parse_character_book(data_node['character_book'])
+            extensions = parsed_data['extensions']
+            parsed_data['extensions'] = dict(extensions) if isinstance(extensions, dict) else {}
+            parsed_data['extensions']['character_book'] = data_node['character_book']
 
         # Log spec/version from top level if present, for info, but parsing proceeds based on data_node content.
         spec = card_data_json.get('spec')
@@ -536,18 +566,15 @@ def validate_character_book_entry(entry: dict[str, Any], idx: int, entry_ids: se
             validation_messages.append(
                 f"Entry '{entry_name}' (index {idx}): Field '{field}' must be of type '{expected_type.__name__ if isinstance(expected_type, type) else expected_type}'.")
 
-    # Additional validation: check keys is non-empty list of strings
+    # Empty trigger lists are valid portable metadata (e.g. constant or draft rules).
     if 'keys' in entry and isinstance(entry['keys'], list):
-        if not entry['keys']:
-            validation_messages.append(f"Entry '{entry_name}' (index {idx}): 'keys' must be a non-empty list.")
-        else:
-            for key_idx, key in enumerate(entry['keys']):
-                if not isinstance(key, str):
-                    validation_messages.append(
-                        f"Entry '{entry_name}' (index {idx}): 'keys[{key_idx}]' must be a string.")
+        for key_idx, key in enumerate(entry['keys']):
+            if not isinstance(key, str):
+                validation_messages.append(
+                    f"Entry '{entry_name}' (index {idx}): 'keys[{key_idx}]' must be a string.")
 
     # Check for unique ID if present
-    if 'id' in entry and entry['id'] is not None:
+    if isinstance(entry.get('id'), (int, float)):
         if entry['id'] in entry_ids:
             validation_messages.append(f"Entry '{entry_name}' (index {idx}): Duplicate entry ID '{entry['id']}'.")
         else:

@@ -85,6 +85,23 @@ def test_saved_materialized_custom_preset_and_sampling_supersede_base():
 
 
 @pytest.mark.unit
+def test_saved_embedded_book_metadata_is_inert_and_other_extensions_stay_guarded():
+    from tldw_Server_API.app.core.Chat.history_context import project_history_context
+
+    captured = state()
+    prompt_extensions = captured["behavior_snapshot"]["payload"]["participants"][0]["prompt"]["prompt_relevant_extensions"]
+    prompt_extensions["character_extensions"] = {"character_book": {"entries": [
+        {"keys": ["fog"], "content": "Dormant lore.", "enabled": True, "insertion_order": 3}
+    ]}}
+    card, _, _ = project_history_context(captured)
+    assert "Dormant lore." not in card["system_prompt"]  # nosec B101
+
+    prompt_extensions["character_extensions"]["custom_script"] = {"enabled": True}
+    with pytest.raises(HistorySelectionError, match="character_extensions"):
+        project_history_context(captured)
+
+
+@pytest.mark.unit
 def test_saved_generation_extensions_use_authoritative_snapshot_sampling():
     from tldw_Server_API.app.core.Chat.history_context import project_history_context
 

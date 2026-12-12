@@ -1104,6 +1104,11 @@
     }
   },
   "generalSettings": {
+    "workspaceProfile": {
+      "title": "Workspace profile",
+      "description": "This changes your navigation shortcuts. Choose the AI speaker and your player role in chat.",
+      "changeError": "Could not update the workspace profile"
+    },
     "title": "General Settings",
     "settings": {
       "heading": "Web UI Settings",
@@ -1209,11 +1214,11 @@
       "chatRichTextMode": {
         "label": "Rich text rendering mode",
         "safe": "Safe Markdown (default)",
-        "stCompat": "SillyTavern-compatible",
+        "stCompat": "SillyTavern-style message formatting",
         "previewLabel": "Rendering preview",
-        "previewDescription": "Same sample rendered in each mode.",
+        "previewDescription": "Changes how messages look. Character prompts and generation settings stay the same.",
         "previewSafeTitle": "Safe Markdown",
-        "previewStCompatTitle": "SillyTavern-compatible",
+        "previewStCompatTitle": "SillyTavern-style message formatting",
         "previewSample": "Line one\nLine two with ||inline spoiler||\n\n[spoiler]Block spoiler content[/spoiler]"
       },
       "chatRichTextStyles": {
@@ -2063,7 +2068,7 @@
       "delete": "Delete character"
     },
     "aria": {
-      "chatWith": "Chat as {{name}}",
+      "chatWith": "Chat with {{name}}",
       "chatWithInNewTab": "Chat with {{name}} in a new tab",
       "quickChatWith": "Quick chat with {{name}}",
       "edit": "Edit character {{name}}",

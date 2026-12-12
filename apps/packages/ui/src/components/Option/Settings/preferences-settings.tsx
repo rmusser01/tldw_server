@@ -189,12 +189,12 @@ export const PreferencesSettings = () => {
 
       <div>
         <h2 className="text-base font-semibold leading-7 text-text">
-          {t("generalSettings.persona.title", "Persona")}
+          {t("generalSettings.workspaceProfile.title", "Workspace profile")}
         </h2>
         <p className="mt-1 mb-3 text-xs text-text-muted">
           {t(
-            "generalSettings.persona.description",
-            "Your persona controls which features are shown in the navigation. Change it at any time."
+            "generalSettings.workspaceProfile.description",
+            "This changes your navigation shortcuts. Choose the AI speaker and your player role in chat."
           )}
         </p>
         <div className="border-b border-border mb-3" />
@@ -209,8 +209,8 @@ export const PreferencesSettings = () => {
               console.error("[PreferencesSettings] Failed to change persona", error)
               notification.error({
                 message: t(
-                  "generalSettings.persona.changeError",
-                  "Could not update persona"
+                  "generalSettings.workspaceProfile.changeError",
+                  "Could not update the workspace profile"
                 )
               })
             })

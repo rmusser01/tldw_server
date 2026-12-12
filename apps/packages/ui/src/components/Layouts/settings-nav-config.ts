@@ -193,14 +193,14 @@ export const SETTINGS_ROUTE_NAV_ITEMS: SettingsNavRouteMeta[] = [
     order: 10
   },
   {
-    path: "/settings/characters",
+    path: "/characters",
     group: "preferencesWorkflow",
     labelToken: "settings:charactersNav",
     icon: BookIcon,
     order: 11
   },
   {
-    path: "/settings/world-books",
+    path: "/world-books",
     group: "preferencesWorkflow",
     labelToken: "settings:worldBooksNav",
     icon: BookOpen,

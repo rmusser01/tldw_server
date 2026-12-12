@@ -20,6 +20,7 @@ from tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_selector i
     PersonaExemplarSelectorConfig,
     select_materialized_character_exemplars,
 )
+from tldw_Server_API.app.core.Character_Chat.roleplay_player_name import saved_roleplay_player_name
 from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     _inject_author_note_from_settings,
     _resolve_author_note_position,
@@ -256,7 +257,11 @@ def _build_saved_messages(
         {key: value for key, value in card_extensions.items() if key not in _NOTE_EXTENSION_KEYS}
     ):
         _unsupported()
-    user_name = conversation.get("user_name") or "User"
+    try:
+        saved_name = saved_roleplay_player_name(settings, controls["applied_overrides"])
+    except ValueError as exc:
+        raise RoleplayResumeConflictError("resume_context_unsupported") from exc
+    user_name = saved_name or conversation.get("user_name") or "User"
     if not isinstance(user_name, str):
         _unsupported()
     card = render_saved_character_prompt(participant, values, user_name=user_name)

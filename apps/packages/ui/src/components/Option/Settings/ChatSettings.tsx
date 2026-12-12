@@ -247,7 +247,7 @@ export const ChatSettings = () => {
         value: "st_compat",
         label: t(
           "generalSettings.settings.chatRichTextMode.stCompat",
-          "SillyTavern-compatible"
+          "SillyTavern-style message formatting"
         )
       }
     ],
@@ -991,7 +991,7 @@ export const ChatSettings = () => {
         <p className="mt-1 text-xs text-text-muted">
           {t(
             "generalSettings.settings.chatRichTextMode.previewDescription",
-            "Same sample rendered in each mode."
+            "Changes how messages look. Character prompts and generation settings stay the same."
           )}
         </p>
         <div className="mt-2 grid gap-2 md:grid-cols-2">
@@ -1013,7 +1013,7 @@ export const ChatSettings = () => {
             <p className="mb-1 text-[11px] font-semibold text-text-muted">
               {t(
                 "generalSettings.settings.chatRichTextMode.previewStCompatTitle",
-                "SillyTavern-compatible"
+                "SillyTavern-style message formatting"
               )}
             </p>
             <Markdown
