@@ -710,3 +710,24 @@ def test_cancelled_new_nonce_preserves_the_previously_published_plan_job(plan_cl
     row = store.get_quick_ingest_source("plan", "source")
     assert row.latest_job_id == str(prior["id"]) and row.status == "processing"
     assert manager.get_job(prior["id"])["status"] == "queued"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", ["storage_failed", "missing_media_id"])
+async def test_unconfirmed_persistent_receipt_does_not_release_attempt(attempt, code):
+    """A missing storage acknowledgement does not establish a safe retry."""
+    operation = AsyncMock(
+        return_value={
+            "status": "persist-error",
+            "stored_articles": 0,
+            "total_articles": 1,
+            "article_results": [{"status": "error", "code": code}],
+        }
+    )
+    with pytest.raises(HTTPException) as error:
+        await dispatch.receive(attempt, "web", args("web"), operation)
+    assert error.value.status_code == 502
+    replay = await dispatch.receive(attempt, "web", args("web"), operation)
+    assert not replay["dispatched"] and replay["dispatch_state"] == "web"
+    assert not attempt.db.claim_quick_ingest_source("plan", "source", retry_count=1, idempotency_key="next")[0]
+    operation.assert_awaited_once()

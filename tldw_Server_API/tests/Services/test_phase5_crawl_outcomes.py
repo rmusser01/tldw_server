@@ -199,13 +199,13 @@ async def test_empty_failed_http_mapping_precedes_all_side_effects(harness, reas
     assert harness.writes == harness.summaries == []
 
 
-@pytest.mark.parametrize("disposition", ["persist-ok", "duplicate", "storage-error"])
+@pytest.mark.parametrize("disposition", ["persist-ok", "duplicate", "persist-error"])
 async def test_persistent_duplicate_and_failed_storage_receipts_keep_outcome(harness, disposition):
     harness.duplicate = disposition == "duplicate"
-    harness.storage_error = disposition == "storage-error"
+    harness.storage_error = disposition == "persist-error"
     result = await process(harness, mode="persist", user_id=7)
     assert result["crawl_outcome"] == PARTIAL
-    assert result["status"] == ("duplicate" if harness.duplicate else "persist-ok")
+    assert result["status"] == disposition
     if harness.storage_error:
         assert result["stored_articles"] == 0 and result["errors"]
     else:

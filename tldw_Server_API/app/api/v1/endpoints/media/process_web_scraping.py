@@ -72,9 +72,12 @@ async def process_web_scraping_endpoint(
     Ingest / scrape data from websites or sitemaps, optionally summarize,
     then either store ephemeral or persist in DB.
 
-    This is the modular implementation of `/process-web-scraping`, mirroring
-    the legacy behavior while routing through a local resolver seam so tests
-    can patch deterministic task resolution.
+    For persistent batches, `status` is `persist-ok` when every candidate was
+    saved, `duplicate` for duplicate-only batches, `persist-partial` for mixed
+    saves or a post-save warning, and `persist-error` when no save was confirmed.
+    HTTP 200 can carry any of these outcomes. Check ordered `article_results`
+    for individual decisions and `media_ids` for confirmed saves. The independent
+    `crawl_outcome` describes traversal.
     """
     try:
         if payload.summarize_checkbox:
