@@ -325,6 +325,18 @@ describe("NotesManagerPage stage 1 editor reliability follow-up", () => {
     expect(mockNavigate).not.toHaveBeenCalled()
   })
 
+  it("explains in plain words that a title-only note needs text, without sending it (R2-WRI-11)", async () => {
+    renderPage()
+
+    fireEvent.change(screen.getByPlaceholderText("Title"), {
+      target: { value: "Title only" }
+    })
+    fireEvent.click(screen.getByTestId("notes-save-button"))
+
+    await waitFor(() => expect(mockMessageWarning).toHaveBeenCalledWith("Add some text to save this note."))
+    expect(createCalls()).toHaveLength(0)
+  })
+
   it("autosaves after idle delay without success toast spam", async () => {
     vi.useFakeTimers()
     renderPage()

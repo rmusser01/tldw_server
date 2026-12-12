@@ -1768,6 +1768,13 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
         }
         return false
       }
+      // The server needs body text; say so instead of its raw validation message (R2-WRI-11).
+      if (!restoreProvenance && snapshot.content.length === 0) {
+        if (showSuccessMessage) {
+          message.warning(t('option:notesSearch.saveNeedsContent', { defaultValue: 'Add some text to save this note.' }))
+        }
+        return false
+      }
       if ((!isOnline || browserReportsOffline()) && restoreProvenance) return false
       if (!isOnline || browserReportsOffline()) {
         const queuedAt = new Date().toISOString()
