@@ -6,6 +6,7 @@ Preserves document structure including tables, headers, code blocks, and lists.
 
 import contextlib
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Optional
@@ -156,6 +157,20 @@ class Table:
         return "\n".join(lines)
 
 
+class _RangeCursor:
+    """Sweep a snapshot of higher-priority spans for nondecreasing candidate offsets."""
+
+    def __init__(self, spans: list[tuple[int, int]]) -> None:
+        self._spans = iter(sorted(spans))
+        self._current = next(self._spans, None)
+
+    def contains(self, offset: int) -> bool:
+        """Discard only spans that have ended, including overlapping spans."""
+        while self._current is not None and self._current[1] <= offset:
+            self._current = next(self._spans, None)
+        return self._current is not None and self._current[0] <= offset
+
+
 class StructureAwareChunkingStrategy(BaseChunkingStrategy):
     """
     Chunks text while preserving document structure.
@@ -228,35 +243,9 @@ class StructureAwareChunkingStrategy(BaseChunkingStrategy):
         # Group elements into chunks
         chunks = self._group_elements_into_chunks(elements, max_size, overlap, **options)
 
-        # Prepare global header index for breadcrumb computation
-        global_headers: list[tuple[int, int, str]] = []  # (start, level, text)
-        for e in elements:
-            if e.type == StructureType.HEADER and isinstance(e.level, int):
-                start_pos = e.metadata.get('start') if isinstance(e.metadata, dict) else None
-                if isinstance(start_pos, int):
-                    global_headers.append((start_pos, int(e.level), e.content.strip()))
-        global_headers.sort(key=lambda t: t[0])
-
-        # Convert chunks to text
-        text_chunks = []
-        for chunk_elements in chunks:
-            # Determine chunk start based on earliest element position
-            chunk_start = None
-            for ce in chunk_elements:
-                try:
-                    s = ce.metadata.get('start') if isinstance(ce.metadata, dict) else None
-                    if isinstance(s, int):
-                        chunk_start = s if chunk_start is None else min(chunk_start, s)
-                except Exception as metadata_error:
-                    logger.debug("Structure-aware chunker failed to read element start metadata", exc_info=metadata_error)
-            chunk_text = self._elements_to_text(
-                chunk_elements,
-                _global_headers=global_headers,
-                _chunk_start=chunk_start if isinstance(chunk_start, int) else 0,
-                **options
-            )
-            if chunk_text.strip():
-                text_chunks.append(chunk_text)
+        text_chunks = [
+            body for _, body in self._render_chunks(elements, chunks, **options) if body.strip()
+        ]
 
         logger.debug(f"Created {len(text_chunks)} structure-aware chunks")
         return text_chunks
@@ -279,18 +268,9 @@ class StructureAwareChunkingStrategy(BaseChunkingStrategy):
 
         chunks = self._group_elements_into_chunks(elements, max_size, overlap, **options)
 
-        # Prepare global header index for breadcrumb computation (mirrors chunk())
-        global_headers: list[tuple[int, int, str]] = []  # (start, level, text)
-        for e in elements:
-            if e.type == StructureType.HEADER and isinstance(e.level, int):
-                start_pos = e.metadata.get('start') if isinstance(e.metadata, dict) else None
-                if isinstance(start_pos, int):
-                    global_headers.append((start_pos, int(e.level), e.content.strip()))
-        global_headers.sort(key=lambda t: t[0])
-
         results: list[ChunkResult] = []
         total = len(chunks)
-        for idx, chunk_elements in enumerate(chunks):
+        for idx, (chunk_elements, chunk_text) in enumerate(self._render_chunks(elements, chunks, **options)):
             chunk_start = None
             chunk_end = None
             for ce in chunk_elements:
@@ -316,12 +296,6 @@ class StructureAwareChunkingStrategy(BaseChunkingStrategy):
             with contextlib.suppress(Exception):
                 chunk_end = self._expand_end_to_grapheme_boundary(text, chunk_end)
 
-            chunk_text = self._elements_to_text(
-                chunk_elements,
-                _global_headers=global_headers,
-                _chunk_start=int(chunk_start),
-                **options,
-            )
             if not chunk_text.strip():
                 continue
 
@@ -379,8 +353,9 @@ class StructureAwareChunkingStrategy(BaseChunkingStrategy):
 
         # Extract headers
         if options.get('preserve_headers', True):
+            protected = _RangeCursor(processed_ranges)
             for match in self.patterns['markdown_header'].finditer(text):
-                if not self._in_processed_range(match.start(), processed_ranges):
+                if not protected.contains(match.start()):
                     level = len(match.group(1))
                     header_text = match.group(2)
                     elements.append(DocumentElement(
@@ -394,8 +369,9 @@ class StructureAwareChunkingStrategy(BaseChunkingStrategy):
         # Extract lists
         if options.get('preserve_lists', True):
             # Bullet lists
+            protected = _RangeCursor(processed_ranges)
             for match in self.patterns['list_item'].finditer(text):
-                if not self._in_processed_range(match.start(), processed_ranges):
+                if not protected.contains(match.start()):
                     elements.append(DocumentElement(
                         type=StructureType.LIST,
                         content=match.group(0),
@@ -404,8 +380,9 @@ class StructureAwareChunkingStrategy(BaseChunkingStrategy):
                     processed_ranges.append((match.start(), match.end()))
 
             # Numbered lists
+            protected = _RangeCursor(processed_ranges)
             for match in self.patterns['numbered_list'].finditer(text):
-                if not self._in_processed_range(match.start(), processed_ranges):
+                if not protected.contains(match.start()):
                     elements.append(DocumentElement(
                         type=StructureType.LIST,
                         content=match.group(0),
@@ -468,6 +445,7 @@ class StructureAwareChunkingStrategy(BaseChunkingStrategy):
             List of table elements
         """
         table_elements = []
+        protected = _RangeCursor(processed_ranges)
 
         # Look for markdown tables
         lines = text.split('\n')
@@ -485,7 +463,7 @@ class StructureAwareChunkingStrategy(BaseChunkingStrategy):
 
             # Check if this looks like a markdown table
             line_start_char = line_starts[i] if i < len(line_starts) else 0
-            if '|' in line and not self._in_processed_range(line_start_char, processed_ranges):
+            if '|' in line and not protected.contains(line_start_char):
                 # Try to parse as table
                 table_lines = [line]
                 j = i + 1
@@ -564,10 +542,6 @@ class StructureAwareChunkingStrategy(BaseChunkingStrategy):
 
         return None
 
-    def _in_processed_range(self, position: int, ranges: list[tuple[int, int]]) -> bool:
-        """Check if position is in any processed range."""
-        return any(start <= position < end for start, end in ranges)
-
     def _group_elements_into_chunks(self,
                                    elements: list[DocumentElement],
                                    max_size: int,
@@ -626,6 +600,27 @@ class StructureAwareChunkingStrategy(BaseChunkingStrategy):
             chunks.append(current_chunk)
 
         return chunks
+
+    def _render_chunks(
+        self,
+        elements: list[DocumentElement],
+        chunks: list[list[DocumentElement]],
+        **options: Any,
+    ) -> Iterator[tuple[list[DocumentElement], str]]:
+        """Advance the heading stack to each chunk start, including overlapping chunks."""
+        headers = (e for e in elements if e.type == StructureType.HEADER and isinstance(e.level, int))
+        header = next(headers, None)
+        stack: list[tuple[int, str]] = []
+        for chunk in chunks:
+            # Elements are in source order. A heading at the start is part of the body.
+            start = chunk[0].metadata["start"]
+            while header is not None and header.metadata["start"] < start:
+                level = header.level or 1
+                while stack and stack[-1][0] >= level:
+                    stack.pop()
+                stack.append((level, header.content.strip()))
+                header = next(headers, None)
+            yield chunk, self._elements_to_text(chunk, _breadcrumb_sections=[title for _, title in stack], **options)
 
     def _elements_to_text(self, elements: list[DocumentElement], **options) -> str:
         """
@@ -698,29 +693,15 @@ class StructureAwareChunkingStrategy(BaseChunkingStrategy):
 
         Strategy:
         - Merge folder path and document title when available
-        - Build header breadcrumbs using global header index up to the chunk start
+        - Use the preceding headings supplied by the ordered chunk renderer
         - Fallback to best in-chunk header if global headers unavailable
         """
         doc_title = options.get('doc_title')
         folder_path = options.get('folder_path')  # e.g., "Workspace/Team Docs/Project X"
         max_levels = int(options.get('max_breadcrumb_levels', 6))
-        # Extract global headers and chunk start (provided by chunk())
-        global_headers: list[tuple[int, int, str]] = options.get('_global_headers') or []
-        chunk_start: int = options.get('_chunk_start') or 0
-
-        # Compute header breadcrumb chain from global headers
-        breadcrumb_sections: list[str] = []
-        if global_headers:
-            stack: list[tuple[int, str]] = []  # (level, text)
-            for pos, lvl, text in global_headers:
-                if pos >= chunk_start:
-                    break
-                # Maintain proper nesting: pop until top level < current
-                while stack and stack[-1][0] >= lvl:
-                    stack.pop()
-                stack.append((lvl, text))
-            breadcrumb_sections = [t for (_lvl, t) in stack]
-        else:
+        breadcrumb_sections = options.get('_breadcrumb_sections')
+        if breadcrumb_sections is None:
+            breadcrumb_sections = []
             # Fallback: use highest-level header within the chunk
             headers_in_chunk = [
                 (e.level or 7, (e.content or '').strip())
