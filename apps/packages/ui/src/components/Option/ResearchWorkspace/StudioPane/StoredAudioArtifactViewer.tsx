@@ -1,10 +1,71 @@
 import React from "react";
 import { Button } from "antd";
 import { readStoredWorkspaceFile } from "@/services/workspace-artifact-audio";
+import { readStoredDeck, type StoredSlide } from "@/services/workspace-artifact-deck";
 import { watchChatAccountChanges } from "@/services/chat-account-boundary";
 import { getStoredWorkspaceFileRef, sameWorkspaceArtifactPayload } from "@/store/workspace-artifact-codec";
 import { useWorkspaceStore } from "@/store/workspace";
 import type { GeneratedArtifact } from "@/types/workspace";
+
+type SlidePreview = {
+  slides: StoredSlide[];
+  title?: string;
+  description?: string;
+  urls: ReadonlyMap<string, string>;
+};
+
+function StoredSlides({ slides, title, description, urls }: SlidePreview) {
+  const [index, setIndex] = React.useState(0);
+  const player = React.useRef<HTMLAudioElement>(null);
+  const slide = slides[index];
+  const narration = slide.metadata?.studio?.audio;
+  React.useLayoutEffect(() => {
+    const audio = player.current;
+    return () => audio?.pause();
+  }, [index]);
+
+  return (
+    <section aria-label="Saved presentation" className="space-y-3 text-sm text-text">
+      {title && <h3 className="text-base font-semibold">{title}</h3>}
+      {description && <p className="whitespace-pre-wrap text-text-muted">{description}</p>}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Button disabled={!index} onClick={() => setIndex(index - 1)}>Previous slide</Button>
+        <span aria-live="polite">Slide {index + 1} of {slides.length}</span>
+        <Button disabled={index + 1 === slides.length} onClick={() => setIndex(index + 1)}>Next slide</Button>
+      </div>
+      <article key={index} className="space-y-3 rounded border border-border bg-surface p-3">
+        {slide.title && <h4 className="text-base font-semibold">{slide.title}</h4>}
+        {slide.content && <p className="whitespace-pre-wrap">{slide.content}</p>}
+        {slide.metadata?.images?.map((image, position) => (
+          <img
+            key={position}
+            src={urls.get(image.asset_ref)}
+            alt={image.alt ?? `Slide ${index + 1} image ${position + 1}`}
+            width={image.width ?? undefined}
+            height={image.height ?? undefined}
+            className="mx-auto max-h-[38vh] max-w-full object-contain"
+          />
+        ))}
+        {narration && (
+          <audio
+            ref={player}
+            controls
+            preload="metadata"
+            aria-label={`Slide ${index + 1} narration`}
+            className="w-full"
+            src={urls.get(narration.asset_ref)}
+          />
+        )}
+        {slide.speaker_notes && (
+          <details>
+            <summary className="cursor-pointer text-text-muted">Speaker notes</summary>
+            <p className="mt-2 whitespace-pre-wrap">{slide.speaker_notes}</p>
+          </details>
+        )}
+      </article>
+    </section>
+  );
+}
 
 export default function StoredMediaArtifactViewer({
   artifact,
@@ -18,12 +79,13 @@ export default function StoredMediaArtifactViewer({
   const [attempt, retry] = React.useReducer((value) => value + 1, 0);
   const [state, setState] = React.useState<{
     url?: string;
+    deck?: SlidePreview;
     error?: string;
     retired?: boolean;
   }>({});
   React.useEffect(() => {
     let active = true;
-    let url: string | undefined;
+    const urls = new Map<string, string>();
     let ref: ReturnType<typeof getStoredWorkspaceFileRef> | undefined;
     try {
       ref = getStoredWorkspaceFileRef(artifact);
@@ -33,11 +95,9 @@ export default function StoredMediaArtifactViewer({
     const controller = new AbortController();
     let stopAccount = () => {};
     let stopStore = () => {};
-    const releaseUrl = () => {
-      if (url) {
-        URL.revokeObjectURL(url);
-        url = undefined;
-      }
+    const releaseUrls = () => {
+      for (const url of urls.values()) URL.revokeObjectURL(url);
+      urls.clear();
     };
     const retire = () => {
       if (!active) return;
@@ -45,7 +105,7 @@ export default function StoredMediaArtifactViewer({
       controller.abort();
       stopAccount();
       stopStore();
-      releaseUrl();
+      releaseUrls();
       setState({
         retired: true,
         error:
@@ -82,14 +142,31 @@ export default function StoredMediaArtifactViewer({
           signal: controller.signal,
         });
         if (!active) return;
+        const deck = artifact.type === "slides"
+          ? await readStoredDeck(blob, controller.signal)
+          : undefined;
+        if (!active) return;
         if (!current()) {
           retire();
           return;
         }
-        url = URL.createObjectURL(blob);
-        setState({ url });
+        if (deck) {
+          for (const [ref, media] of deck.media)
+            urls.set(ref, URL.createObjectURL(media));
+          setState({ deck: {
+            title: deck.title === artifact.title ? undefined : deck.title,
+            description: deck.description,
+            slides: deck.slides,
+            urls,
+          } });
+        } else {
+          const url = URL.createObjectURL(blob);
+          urls.set("file", url);
+          setState({ url });
+        }
       } catch {
-        if (active && isCurrent())
+        releaseUrls();
+        if (active && current())
           setState({
             error: artifact.type === "audio_overview"
               ? "Saved audio could not be loaded. Retry, reopen this output in the current account, or generate its audio again."
@@ -103,12 +180,13 @@ export default function StoredMediaArtifactViewer({
       controller.abort();
       stopAccount();
       stopStore();
-      releaseUrl();
+      releaseUrls();
     };
   }, [artifact, workspaceId, isCurrent, attempt]);
   const label = artifact.type === "audio_overview" ? "audio" : "file";
   return (
     <div className="flex flex-col gap-4">
+      {state.deck && <StoredSlides {...state.deck} />}
       {state.url && (artifact.type === "infographic" ? (
         <img src={state.url} alt={artifact.title} className="mx-auto max-h-[64vh] max-w-full rounded" />
       ) : artifact.type === "video_overview" ? (
@@ -129,7 +207,7 @@ export default function StoredMediaArtifactViewer({
           )}
         </div>
       ) : (
-        !state.url && <p role="status">Loading saved {label}…</p>
+        !state.url && !state.deck && <p role="status">Loading saved {label}…</p>
       )}
       {!state.retired && artifact.content && (
         <details>
