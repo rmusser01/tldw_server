@@ -43,6 +43,7 @@ class Storage:
 def uploads(tmp_path, monkeypatch):
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
     monkeypatch.setenv("TTS_VOICE_STRICT_DURATION", "false")
+    monkeypatch.setitem(voice.VOICE_RATE_LIMITS, "upload_per_hour", 1)
     manager = voice.VoiceManager()
     storage = Storage()
 
@@ -54,13 +55,13 @@ def uploads(tmp_path, monkeypatch):
     return manager, storage.files
 
 
-def assert_clean(uploads):
+async def assert_clean(uploads):
     manager, charges = uploads
     root = manager.get_user_voices_path(1)
     assert charges == []
     assert not list((root / "uploads").iterdir())
     assert not list((root / "processed").iterdir())
-    assert not manager.user_upload_counts.get(1)
+    assert await manager.check_rate_limits(1) == (True, "")
 
 
 class Incoming:
@@ -109,7 +110,7 @@ async def test_rejects_over_budget_without_probe_or_registration(uploads, provid
     assert rejected.value.status_code == 400
     assert all(0 < size <= 1024 * 1024 for size in incoming.requests)
     assert limit * 2 - incoming.remaining == limit + 1
-    assert_clean(uploads)
+    await assert_clean(uploads)
 
 
 @pytest.mark.asyncio
@@ -129,7 +130,7 @@ async def test_invalid_fields_rejected_before_read(uploads, name, provider, file
         await upload(incoming, name=name, provider=provider)
     assert rejected.value.status_code in (400, 422)
     assert not incoming.requests
-    assert_clean(uploads)
+    await assert_clean(uploads)
 
 
 @pytest.mark.asyncio
@@ -137,7 +138,7 @@ async def test_empty_upload_discarded(uploads):
     with pytest.raises(HTTPException) as rejected:
         await upload(Incoming(0))
     assert rejected.value.status_code == 400
-    assert_clean(uploads)
+    await assert_clean(uploads)
 
 
 @pytest.mark.asyncio
@@ -150,7 +151,7 @@ async def test_interrupted_upload_discards_partial_file(uploads):
 
     with pytest.raises(asyncio.CancelledError):
         await upload(Interrupted(4096))
-    assert_clean(uploads)
+    await assert_clean(uploads)
 
 
 def test_multipart_exact_limit_retains_original_digest_and_metadata(test_client, auth_headers, uploads):
@@ -190,7 +191,7 @@ async def test_interrupted_probe_reaps_process_before_discarding_file(uploads, m
     with pytest.raises(asyncio.CancelledError):
         await manager.upload_voice(1, recording(), "voice.wav", voice.VoiceUploadRequest(name="sample"))
     assert killed.is_set()
-    assert_clean(uploads)
+    await assert_clean(uploads)
 
 
 @pytest.mark.asyncio
@@ -260,7 +261,7 @@ async def test_failed_conversion_does_not_publish(uploads, monkeypatch, fault):
         await manager.upload_voice(1, recording(), "sample.wav", request)
     if fault in ("timeout", "cancel"):
         assert killed
-    assert_clean(uploads)
+    await assert_clean(uploads)
 
 
 @pytest.mark.asyncio
@@ -268,4 +269,4 @@ async def test_malformed_input_cannot_be_registered(uploads):
     manager, _ = uploads
     with pytest.raises(voice.VoiceProcessingError):
         await manager.upload_voice(1, b"not audio", "sample.wav", voice.VoiceUploadRequest(name="voice"))
-    assert_clean(uploads)
+    await assert_clean(uploads)
