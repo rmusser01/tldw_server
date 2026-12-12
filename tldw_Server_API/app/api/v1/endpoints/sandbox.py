@@ -584,6 +584,7 @@ async def sandbox_health(current_user: User = Depends(get_request_user)) -> dict
         logger.exception("Sandbox health: store mode detection failed")
         store_info["healthy"] = False
         store_info["code"] = "internal_error"
+    # Redis status via hub
     redis_status, redis_ok = await sandbox_streams.redis_fanout_health(timings)
     ok = bool(store_info.get("healthy", True)) and redis_ok
     return {"ok": ok, "store": store_info, "redis": redis_status, "timings": timings}
@@ -621,6 +622,7 @@ async def sandbox_health_public() -> dict:
         logger.exception("Sandbox public health: store mode detection failed")
         store_info["healthy"] = False
         store_info["code"] = "internal_error"
+    # Redis status via hub (no auth required)
     redis_status, redis_ok = await sandbox_streams.redis_fanout_health(timings)
     ok = bool(store_info.get("healthy", True)) and redis_ok
     return {"ok": ok, "store": store_info, "redis": redis_status, "timings": timings}
