@@ -3,7 +3,6 @@
 import io
 from typing import Any, Optional
 
-import numpy as np
 import soundfile as sf
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
@@ -18,9 +17,10 @@ from tldw_Server_API.app.api.v1.schemas.audio_schemas import (
 )
 from tldw_Server_API.app.core.Audio.error_payloads import _http_error_detail
 from tldw_Server_API.app.core.Audio.tokenizer_service import (
+    _coerce_tokens_payload,
     _decode_base64_payload,
-    _enforce_payload_limit,
     _enforce_payload_size,
+    _enforce_token_count,
     _first_adapter_value,
     _normalize_tokens,
     _read_audio_from_bytes,
@@ -135,7 +135,7 @@ def _encode_audio(
             detail=_http_error_detail("token_format must be 'list' or 'base64'", request_id),
         )
 
-    _enforce_payload_limit(audio_bytes, settings["tokenizer_max_payload_mb"], request_id)
+    _enforce_payload_size(len(audio_bytes), settings["tokenizer_max_payload_mb"], request_id)
     audio_data, sample_rate, duration_seconds = _read_audio_from_bytes(
         audio_bytes, sample_rate_hint, request_id
     )
@@ -167,15 +167,7 @@ def _encode_audio(
             tokens_raw = encode_fn(audio_data)
 
     tokens, frame_rate = _normalize_tokens(tokens_raw)
-    max_tokens = settings["tokenizer_max_tokens"]
-    if max_tokens > 0 and len(tokens) > max_tokens:
-        raise HTTPException(
-            status_code=413,
-            detail=_http_error_detail(
-                f"Token payload too large ({len(tokens)} tokens, max {max_tokens})",
-                request_id,
-            ),
-        )
+    _enforce_token_count(len(tokens), settings["tokenizer_max_tokens"], request_id)
 
     if frame_rate is None:
         frame_rate = _resolve_tokenizer_frame_rate(tokenizer)
@@ -239,29 +231,12 @@ def _decode_audio(
     settings: dict[str, Any],
 ) -> Response:
     """Convert tokens, run the adapter and serialize audio on the inference worker."""
-    if isinstance(payload.tokens, str):
-        token_bytes = _decode_base64_payload(payload.tokens, request_id=request_id)
-        _enforce_payload_limit(token_bytes, settings["tokenizer_max_payload_mb"], request_id)
-        tokens = np.frombuffer(token_bytes, dtype=np.int32).tolist()
-    elif isinstance(payload.tokens, list):
-        token_bytes_len = len(payload.tokens) * 4
-        _enforce_payload_size(token_bytes_len, settings["tokenizer_max_payload_mb"], request_id)
-        tokens = [int(tok) for tok in payload.tokens]
-    else:
-        raise HTTPException(
-            status_code=400,
-            detail=_http_error_detail("tokens must be list[int] or base64 string", request_id),
-        )
-
-    max_tokens = settings["tokenizer_max_tokens"]
-    if max_tokens > 0 and len(tokens) > max_tokens:
-        raise HTTPException(
-            status_code=413,
-            detail=_http_error_detail(
-                f"Token payload too large ({len(tokens)} tokens, max {max_tokens})",
-                request_id,
-            ),
-        )
+    tokens = _coerce_tokens_payload(
+        payload.tokens,
+        max_tokens=settings["tokenizer_max_tokens"],
+        max_payload_mb=settings["tokenizer_max_payload_mb"],
+        request_id=request_id,
+    )
 
     tokenizer = _tokenizer_service._cached_qwen3_tokenizer(tokenizer_model, settings["auto_download"])
     decode_fn = getattr(tokenizer, "decode", None)
