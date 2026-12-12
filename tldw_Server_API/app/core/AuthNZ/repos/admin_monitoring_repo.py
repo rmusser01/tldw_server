@@ -13,6 +13,7 @@ from tldw_Server_API.app.core.AuthNZ.database import (
     build_postgres_in_clause,
     build_sqlite_in_clause,
 )
+from tldw_Server_API.app.core.DB_Management.authnz_alert_state import write_alert_state
 
 _UNSET = object()
 _SCHEMA_ENSURE_LOCK = asyncio.Lock()
@@ -340,119 +341,17 @@ class AuthnzAdminMonitoringRepo:
         }
 
         if self._is_postgres_backend():
-            insert_values = {
-                "assigned_to_user_id": None if assigned_to_user_id is _UNSET else assigned_to_user_id,
-                "snoozed_until": (
-                    None if snoozed_until is _UNSET else self._coerce_timestamp_input(snoozed_until)
-                ),
-                "escalated_severity": None if escalated_severity is _UNSET else escalated_severity,
-                "acknowledged_at": (
-                    None if acknowledged_at is _UNSET else self._coerce_timestamp_input(acknowledged_at)
-                ),
-                "dismissed_at": (
-                    None if dismissed_at is _UNSET else self._coerce_timestamp_input(dismissed_at)
-                ),
-            }
-            update_flags = {
-                "assigned_to_user_id": assigned_to_user_id is not _UNSET,
-                "snoozed_until": snoozed_until is not _UNSET,
-                "escalated_severity": escalated_severity is not _UNSET,
-                "acknowledged_at": acknowledged_at is not _UNSET,
-                "dismissed_at": dismissed_at is not _UNSET,
-            }
-            row = await self.db_pool.fetchone(
-                """
-                INSERT INTO admin_alert_state (
-                    alert_identity,
-                    assigned_to_user_id,
-                    snoozed_until,
-                    escalated_severity,
-                    acknowledged_at,
-                    dismissed_at,
-                    updated_by_user_id,
-                    updated_at
-                ) VALUES ($1, $2, $3, $4, $5, $6, $7, CURRENT_TIMESTAMP)
-                ON CONFLICT (alert_identity)
-                DO UPDATE SET
-                    assigned_to_user_id = CASE
-                        WHEN $8 THEN EXCLUDED.assigned_to_user_id
-                        ELSE admin_alert_state.assigned_to_user_id
-                    END,
-                    snoozed_until = CASE
-                        WHEN $9 THEN EXCLUDED.snoozed_until
-                        ELSE admin_alert_state.snoozed_until
-                    END,
-                    escalated_severity = CASE
-                        WHEN $10 THEN EXCLUDED.escalated_severity
-                        ELSE admin_alert_state.escalated_severity
-                    END,
-                    acknowledged_at = CASE
-                        WHEN $11 THEN EXCLUDED.acknowledged_at
-                        ELSE admin_alert_state.acknowledged_at
-                    END,
-                    dismissed_at = CASE
-                        WHEN $12 THEN EXCLUDED.dismissed_at
-                        ELSE admin_alert_state.dismissed_at
-                    END,
-                    updated_by_user_id = EXCLUDED.updated_by_user_id,
-                    updated_at = CURRENT_TIMESTAMP
-                RETURNING *
-                """,
-                alert_identity,
-                insert_values["assigned_to_user_id"],
-                insert_values["snoozed_until"],
-                insert_values["escalated_severity"],
-                insert_values["acknowledged_at"],
-                insert_values["dismissed_at"],
-                updated_by_user_id,
-                update_flags["assigned_to_user_id"],
-                update_flags["snoozed_until"],
-                update_flags["escalated_severity"],
-                update_flags["acknowledged_at"],
-                update_flags["dismissed_at"],
-            )
-            return self._normalize_row(row)
+            for field in ("snoozed_until", "acknowledged_at", "dismissed_at"):
+                if field in stored_values:
+                    stored_values[field] = self._coerce_timestamp_input(stored_values[field])
 
-        existing = await self.db_pool.fetchone(
-            "SELECT * FROM admin_alert_state WHERE alert_identity = ?",
-            alert_identity,
+        row = await write_alert_state(
+            self.db_pool,
+            alert_identity=alert_identity,
+            changes=stored_values,
+            updated_by_user_id=updated_by_user_id,
         )
-        merged_values: dict[str, Any] = {}
-        if existing:
-            merged_values.update(existing)
-        merged_values.update(stored_values)
-        merged_values["updated_by_user_id"] = updated_by_user_id
-
-        async with self.db_pool.transaction() as conn:
-            await conn.execute(
-                """
-                INSERT OR REPLACE INTO admin_alert_state (
-                    alert_identity,
-                    assigned_to_user_id,
-                    snoozed_until,
-                    escalated_severity,
-                    acknowledged_at,
-                    dismissed_at,
-                    updated_by_user_id,
-                    updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-                """,
-                (
-                    alert_identity,
-                    merged_values.get("assigned_to_user_id"),
-                    merged_values.get("snoozed_until"),
-                    merged_values.get("escalated_severity"),
-                    merged_values.get("acknowledged_at"),
-                    merged_values.get("dismissed_at"),
-                    updated_by_user_id,
-                ),
-            )
-            cursor = await conn.execute(
-                "SELECT * FROM admin_alert_state WHERE alert_identity = ?",
-                (alert_identity,),
-            )
-            row = await cursor.fetchone()
-            return self._normalize_row(row)
+        return self._normalize_row(row)
 
     async def append_alert_event(
         self,
