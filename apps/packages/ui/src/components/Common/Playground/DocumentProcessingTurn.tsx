@@ -92,7 +92,7 @@ export const DocumentProcessingTurn: React.FC<Props> = ({ metadata }) => {
     <div
       role="status"
       aria-live="polite"
-      className="w-full max-w-[calc(100%-1.75rem)] rounded-lg border border-border bg-surface/80 px-3 py-2 text-xs text-text"
+      className="w-full max-w-[calc(100%-1.75rem)] rounded-lg border border-border bg-surface/80 px-3 py-2 text-caption text-text"
     >
       <div className="flex flex-wrap items-center gap-2">
         <Icon className="h-3.5 w-3.5 text-text-subtle" aria-hidden="true" />
@@ -107,7 +107,7 @@ export const DocumentProcessingTurn: React.FC<Props> = ({ metadata }) => {
         {visibleFiles.map((file) => (
           <div
             key={file.id}
-            className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]"
+            className="flex flex-wrap items-center gap-x-2 gap-y-1"
           >
             <FileText className="h-3 w-3 text-text-subtle" aria-hidden="true" />
             <span className="font-medium text-text line-clamp-1">
@@ -129,7 +129,7 @@ export const DocumentProcessingTurn: React.FC<Props> = ({ metadata }) => {
           {metadata.recoveryActions.map((action) => (
             <span
               key={action}
-              className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text-muted"
+              className="rounded border border-border bg-surface2 px-2 py-0.5 text-text-muted"
             >
               {recoveryLabel(action, t)}
             </span>
