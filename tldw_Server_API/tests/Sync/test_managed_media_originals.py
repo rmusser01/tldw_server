@@ -245,3 +245,40 @@ async def test_peer_replacement_cannot_retire_a_foreign_storage_key(tmp_path, mo
     assert await cleanup_superseded_original_files(db, storage, mid, user_id="1", owner_uuid=uid)
     assert (await storage.retrieve(foreign)).read() == b"foreign"
     assert (await storage.retrieve(own)).read() == b"mine"
+
+
+@pytest.mark.asyncio
+async def test_incoming_rename_preserves_original_and_updates_search(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.Sync.v2 import media_originals as owner
+    from tldw_Server_API.app.core.Sync.v2 import product_blobs
+
+    monkeypatch.setenv("FILE_STORAGE_PATH", str(tmp_path / "storage"))
+    db = create_media_database(client_id="1", db_path=str(tmp_path / "media.db"))
+    mid, uid, _ = db.add_media_with_keywords(
+        url="https://example.test/rename", title="Oldword", media_type="audio", content="transcript"
+    )
+    location = tmp_path / "storage" / "1" / "media" / str(mid) / "original.wav"
+    location.parent.mkdir(parents=True)
+    location.write_bytes(b"sound")
+    db.insert_media_file(
+        mid,
+        "original",
+        f"1/media/{mid}/original.wav",
+        original_filename="song.wav",
+        mime_type="audio/wav",
+        file_size=5,
+        checksum=hashlib.sha256(b"sound").hexdigest(),
+    )
+    owner.enable_owner(db, "1", "ds", "dev")
+    [first] = owner.inventory(db, "1", "ds", "dev", after=0, limit=20)["items"]
+    monkeypatch.setattr(owner, "check_binding", lambda *args: None)
+    monkeypatch.setattr(product_blobs, "require_product_blob", lambda *args, **kwargs: None)
+    renamed = {**first["record"], "title": "Newword"}
+    saved = await owner.apply_write(None, db, "1", "ds", "dev", str(uuid4()), renamed, first["head"], "verified")
+    assert saved["record"] == renamed
+    with db.transaction() as conn:
+        assert conn.execute("SELECT title FROM Media WHERE id=? AND uuid=?", (mid, uid)).fetchone()[0] == "Newword"
+        lookup = "SELECT rowid FROM media_fts WHERE media_fts MATCH ?"
+        assert conn.execute(lookup, ("Oldword",)).fetchone() is None
+        assert conn.execute(lookup, ("Newword AND transcript",)).fetchone()[0] == mid
+    assert location.read_bytes() == b"sound"

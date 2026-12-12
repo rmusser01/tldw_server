@@ -567,8 +567,6 @@ async def apply_write(service, db, user, dataset, device, mutation, record, expe
                             mid,
                             record["title"],
                             row["content"],
-                            old_title=row["title"],
-                            old_content=row["content"],
                         )
                 if changed_original:
                     db.insert_media_file(
