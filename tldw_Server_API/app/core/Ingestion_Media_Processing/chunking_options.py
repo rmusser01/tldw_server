@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from tldw_Server_API.app.core.Chunking.auto_boundary_assistant import (
@@ -74,16 +75,29 @@ _CHUNKING_OPTIONS_NONCRITICAL_EXCEPTIONS = (
 )
 
 
+@dataclass(frozen=True)
+class _AttributeValues:
+    """Keep attribute access when a custom serializer returns a scalar or sequence."""
+
+    form: Any
+
+
+def _form_values(form_data: Any) -> Any:
+    """Snapshot serialized fields once, including aliases and model serializers."""
+    if isinstance(form_data, (Mapping, _AttributeValues)) or not hasattr(form_data, "model_dump"):
+        return form_data
+    try:
+        dumped = form_data.model_dump()
+    except _CHUNKING_OPTIONS_COERCE_EXCEPTIONS:
+        return {}
+    return dumped if isinstance(dumped, Mapping) else _AttributeValues(form_data)
+
+
 def _get_raw_form_value(form_data: Any, key: str, default: Any = None) -> Any:
     if isinstance(form_data, Mapping):
         return form_data.get(key, default)
-    if hasattr(form_data, "model_dump"):
-        try:
-            dumped = form_data.model_dump()
-        except _CHUNKING_OPTIONS_COERCE_EXCEPTIONS:
-            dumped = {}
-        if isinstance(dumped, Mapping):
-            return dumped.get(key, default)
+    if isinstance(form_data, _AttributeValues):
+        form_data = form_data.form
     return getattr(form_data, key, default)
 
 
@@ -132,6 +146,7 @@ def prepare_chunking_options_dict(form_data: Any) -> dict[str, Any] | None:
     This is extracted from the former endpoint-local chunking helper so it
     can be reused by core ingestion helpers and modular endpoints.
     """
+    form_data = _form_values(form_data)
     if not _coerce_raw_bool(_get_raw_form_value(form_data, "perform_chunking", False)):
         logging.info("Chunking disabled.")
         return None
@@ -272,6 +287,7 @@ def resolve_chunking_options_and_plan(
     keep the existing ``prepare_chunking_options_dict`` behavior. Auto requests
     intentionally ignore stale manual fields and use the deterministic planner.
     """
+    form_data = _form_values(form_data)
     if not _coerce_raw_bool(_get_raw_form_value(form_data, "perform_chunking", False)):
         logging.info("Chunking disabled.")
         return None, None
@@ -323,6 +339,7 @@ async def async_resolve_chunking_options_and_plan(
     assistant_timeout_sec: float = 8.0,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """Async Auto Chunking resolver with optional LLM boundary refinement."""
+    form_data = _form_values(form_data)
     llm_requested = _coerce_raw_bool(_get_raw_form_value(form_data, "auto_chunking_use_llm", False))
     chunk_options, chunking_plan = resolve_chunking_options_and_plan(
         form_data,
@@ -397,6 +414,7 @@ def resolve_chunking_for_result(
     Auto requests can use extracted content signals here, while legacy/manual
     paths keep the options prepared before processor dispatch.
     """
+    form_data = _form_values(form_data)
     if _get_raw_form_value(form_data, "chunking_mode") != "auto":
         return default_chunk_options, default_chunking_plan
 
@@ -430,17 +448,32 @@ async def async_resolve_chunking_for_result(
     allow_llm_assist: bool = True,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """Async final chunking resolver for completed process results."""
+    form_data = _form_values(form_data)
     if _get_raw_form_value(form_data, "chunking_mode") != "auto":
         return default_chunk_options, default_chunking_plan
-    if not allow_llm_assist:
-        return default_chunk_options, default_chunking_plan
-
     extracted_text = result.get("content")
     if not isinstance(extracted_text, str):
         extracted_text = None
     source_name = result.get("input_ref") or result.get("processing_source")
     if source_name is not None:
         source_name = str(source_name)
+
+    if not allow_llm_assist:
+        # Reuse the batch decision, never the evidence that prompted it. Legacy
+        # callers may supply only the selected settings, without a profile.
+        if not default_chunking_plan or "profile" not in default_chunking_plan:
+            return default_chunk_options, default_chunking_plan
+        source = _profile_from_form_source(
+            form_data,
+            media_type=media_type or _get_raw_form_value(form_data, "media_type"),
+            source_name=source_name,
+            use_form_source=False,
+        )
+        return default_chunk_options, {
+            **default_chunking_plan,
+            "profile": asdict(merge_profiles(source, profile_from_text(extracted_text))),
+            "rationale": "Reused the batch chunking recommendation.",
+        }
 
     chunk_options, chunking_plan = await async_resolve_chunking_options_and_plan(
         form_data,
@@ -460,8 +493,9 @@ def _profile_from_form_source(
     *,
     media_type: str | None,
     source_name: str | None,
+    use_form_source: bool = True,
 ) -> AutoChunkingProfile:
-    source = source_name or _first_form_source_name(form_data)
+    source = source_name or (_first_form_source_name(form_data) if use_form_source else None)
     filename: str | None = None
     url: str | None = None
     if source:
