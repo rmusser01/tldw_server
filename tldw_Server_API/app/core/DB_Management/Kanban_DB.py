@@ -39,6 +39,7 @@ from loguru import logger  # noqa: E402
 
 from tldw_Server_API.app.core.config import settings  # noqa: E402
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths  # noqa: E402
+from tldw_Server_API.app.core.DB_Management.kanban_schema import ensure_kanban_schema  # noqa: E402
 from tldw_Server_API.app.core.exceptions import StorageUnavailableError  # noqa: E402
 from tldw_Server_API.app.core.testing import is_test_context  # noqa: E402
 
@@ -153,30 +154,34 @@ def _kanban_card_indexable(
     card_id: int,
     expected_version: Any | None = None,
 ) -> bool:
-    """Return True when a card exists, is not deleted/archived, and matches the expected version."""
+    """Check the card and its board owner on a read-only connection to an existing store."""
     try:
-        db_path = DatabasePaths.get_kanban_db_path(user_id)
-        db = KanbanDB(db_path=str(db_path), user_id=str(user_id))
+        user_id = str(user_id)
+        db_path, _ = _normalize_db_path(str(DatabasePaths.resolve_kanban_db_path(user_id)), user_id, existing_only=True)
+        path = Path(db_path)
         try:
-            card = db.get_card(card_id, include_deleted=True)
-            if not card:
+            with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=30)) as conn:
+                row = conn.execute(
+                    """SELECT c.version, c.deleted, c.archived FROM kanban_cards c
+                       JOIN kanban_boards b ON b.id = c.board_id WHERE c.id = ? AND b.user_id = ?""",
+                    (card_id, _normalize_user_id_for_records(user_id)),
+                ).fetchone()
+        except sqlite3.OperationalError as exc:
+            if str(exc) in {"no such table: kanban_cards", "no such table: kanban_boards"}:
                 return False
-            if card.get("deleted") or card.get("archived"):
+            if exc.sqlite_errorcode == sqlite3.SQLITE_CANTOPEN and not path.exists():
                 return False
-            if expected_version is not None:
-                try:
-                    expected_version = int(expected_version)
-                except (TypeError, ValueError):
-                    expected_version = None
-            return not (expected_version is not None and int(card.get("version") or 0) != expected_version)
-        finally:
-            try:
-                db.close()
-            except _KANBAN_NONCRITICAL_EXCEPTIONS as exc:
-                logger.warning(
-                    "Error closing db in _kanban_card_indexable during db.close(): "
-                    f"user_id={user_id}, card_id={card_id}, error={exc}"
-                )
+            raise
+        if row is None:
+            return False
+        version, deleted, archived = row
+        if deleted or archived:
+            return False
+        try:
+            expected = int(expected_version) if expected_version is not None else None
+        except (TypeError, ValueError):
+            expected = None
+        return expected is None or int(version or 0) == expected
     except _KANBAN_NONCRITICAL_EXCEPTIONS as exc:
         logger.warning(f"Kanban card indexability check failed: {exc}")
         return False
@@ -455,18 +460,13 @@ class KanbanDB:
                 yield conn
 
     def _ensure_schema(self) -> None:
-        """Create all tables, indexes, and triggers if they don't exist."""
-        with self._lock:
-            conn = self._connect()
+        """Initialize or repair the versioned schema before serving Kanban operations."""
+        with self._lock, contextlib.closing(self._connect()) as conn:
             try:
-                conn.executescript(self._get_schema_sql())
-                conn.commit()
-                logger.debug("Kanban schema ensured")
-            except _KANBAN_NONCRITICAL_EXCEPTIONS as e:
+                ensure_kanban_schema(conn, self._get_schema_sql)
+            except (sqlite3.Error, *_KANBAN_NONCRITICAL_EXCEPTIONS) as e:
                 logger.error(f"Failed to ensure schema: {e}")
                 raise KanbanDBError(f"Schema creation failed: {e}") from e  # noqa: TRY003
-            finally:
-                conn.close()
 
     def close(self) -> None:
         """
@@ -511,7 +511,7 @@ class KanbanDB:
         self.close()
 
     def _get_schema_sql(self) -> str:
-        """Return the complete schema SQL."""
+        """Return the base tables and indexes installed by the Kanban schema migration."""
         return """
 -- Boards
 CREATE TABLE IF NOT EXISTS kanban_boards (
@@ -792,41 +792,6 @@ CREATE TABLE IF NOT EXISTS kanban_card_links (
 CREATE INDEX IF NOT EXISTS idx_card_links_card ON kanban_card_links(card_id);
 CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_type, linked_id);
 
--- FTS5 for card search
-CREATE VIRTUAL TABLE IF NOT EXISTS kanban_cards_fts USING fts5(
-    title,
-    description,
-    content='kanban_cards',
-    content_rowid='id'
-);
-
--- Triggers for FTS sync (handles archive and soft delete)
--- Only index cards that are neither archived nor deleted
-DROP TRIGGER IF EXISTS kanban_cards_ai;
-CREATE TRIGGER kanban_cards_ai AFTER INSERT ON kanban_cards
-WHEN NEW.deleted = 0 AND NEW.archived = 0 BEGIN
-    INSERT INTO kanban_cards_fts(rowid, title, description)
-    VALUES (NEW.id, NEW.title, NEW.description);
-END;
-
-DROP TRIGGER IF EXISTS kanban_cards_ad;
-CREATE TRIGGER kanban_cards_ad AFTER DELETE ON kanban_cards BEGIN
-    INSERT INTO kanban_cards_fts(kanban_cards_fts, rowid, title, description)
-    VALUES ('delete', OLD.id, OLD.title, OLD.description);
-END;
-
--- Handle content updates, archive, and soft delete/restore
-DROP TRIGGER IF EXISTS kanban_cards_au;
-CREATE TRIGGER kanban_cards_au AFTER UPDATE ON kanban_cards BEGIN
-    -- Only remove old entry if it was previously indexed (not deleted and not archived)
-    INSERT INTO kanban_cards_fts(kanban_cards_fts, rowid, title, description)
-    SELECT 'delete', OLD.id, OLD.title, OLD.description
-    WHERE OLD.deleted = 0 AND OLD.archived = 0;
-    -- Only re-add if not deleted AND not archived
-    INSERT INTO kanban_cards_fts(rowid, title, description)
-    SELECT NEW.id, NEW.title, NEW.description
-    WHERE NEW.deleted = 0 AND NEW.archived = 0;
-END;
 """
 
     # =========================================================================
