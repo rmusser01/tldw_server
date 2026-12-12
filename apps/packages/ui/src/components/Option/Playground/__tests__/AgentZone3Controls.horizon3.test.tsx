@@ -33,11 +33,13 @@ describe("Horizon 3.6 Zone 3 Agent Controls & Hyphenated Slash Grammar", () => {
         ]}
       />
     )
-    expect(screen.getByTestId("agent-plan-strip")).toBeTruthy()
-    expect(screen.getByText(/Plan: 1\/2/)).toBeTruthy()
+    expect(screen.getByTestId("agent-plan-strip")).toHaveClass("text-caption")
+    expect(screen.getByText(/Plan: 1\/2/)).toHaveClass("tabular-nums")
     expect(screen.queryByTestId("agent-plan-task-list")).toBeNull()
 
-    fireEvent.click(screen.getByRole("button"))
+    const disclosure = screen.getByRole("button")
+    expect(disclosure).toHaveClass("min-h-8")
+    fireEvent.click(disclosure)
     expect(screen.getByTestId("agent-plan-task-list")).toBeTruthy()
     expect(screen.getByText("Vitest unit suite")).toBeTruthy()
   })
