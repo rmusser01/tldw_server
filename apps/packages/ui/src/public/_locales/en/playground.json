@@ -5298,6 +5298,18 @@
   "instructions_sourceLibrary": {
     "message": "Library · {{title}}"
   },
+  "instructions_characterOwnPrompt": {
+    "message": "{{name}}'s own prompt"
+  },
+  "instructions_characterReplaces": {
+    "message": "In a saved character chat, these instructions replace {{name}}'s own prompt. Leave the box empty to keep it."
+  },
+  "instructions_characterAfter": {
+    "message": "{{name}}'s prompt is sent after these instructions."
+  },
+  "instructions_savedPromptAsTyped": {
+    "message": "A saved character chat can't send a saved prompt, so Save keeps its text as typed instructions."
+  },
   "instructions_sourceTyped": {
     "message": "Typed"
   },

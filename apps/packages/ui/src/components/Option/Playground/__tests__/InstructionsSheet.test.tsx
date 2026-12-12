@@ -141,6 +141,53 @@ describe("InstructionsSheet", () => {
     expect(box().value).toBe("Half-written rules")
   })
 
+  it("says a saved character chat's prompt is replaced", () => {
+    renderSheet({
+      characterNote: { name: "Ada", saved: true },
+      defaultText: "Be kind.",
+      current: { typedText: "Speak plainly.", templateId: null, libraryId: null }
+    })
+    expect(
+      screen.getByText("In a saved character chat, these instructions replace Ada's own prompt. Leave the box empty to keep it.")
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/Also sent first/)).toBeNull()
+  })
+
+  it("says the character's own prompt is sent when nothing is typed", () => {
+    renderSheet({
+      characterNote: { name: "Ada", saved: true },
+      defaultText: "Be kind.",
+      current: { typedText: "", templateId: null, libraryId: null }
+    })
+    expect(source()).toHaveTextContent("Ada's own prompt")
+  })
+
+  it("saves a saved prompt as typed text in a saved character chat", async () => {
+    const props = renderSheet({ characterNote: { name: "Ada", saved: true } })
+    fireEvent.click(screen.getByRole("tab", { name: /My library/ }))
+    fireEvent.click(within(rowOf("Research brief")).getByRole("button", { name: "Use" }))
+    expect(
+      screen.getByText("A saved character chat can't send a saved prompt, so Save keeps its text as typed instructions.")
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    await vi.waitFor(() => expect(props.onClose).toHaveBeenCalled())
+    expect(props.onSave).toHaveBeenCalledWith({
+      selectedSystemPrompt: null,
+      systemPrompt: "Be brief.",
+      systemPromptTemplateId: null
+    })
+  })
+
+  it("says the character's prompt follows in other chats", () => {
+    renderSheet({ characterNote: { name: "Ada", saved: false } })
+    expect(screen.getByText("Ada's prompt is sent after these instructions.")).toBeInTheDocument()
+  })
+
+  it("says nothing about a character when there is none", () => {
+    renderSheet()
+    expect(screen.queryByText(/own prompt|prompt is sent after/)).toBeNull()
+  })
+
   it("disables Save while the library prompt resolves", () => {
     renderSheet({
       current: { typedText: "", templateId: null, libraryId: "p1" },

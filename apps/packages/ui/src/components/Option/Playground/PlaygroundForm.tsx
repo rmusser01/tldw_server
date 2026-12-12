@@ -1159,6 +1159,13 @@ export const PlaygroundForm = ({
     () => assistantSelectionToCharacter<Character>(activeAssistantSelection),
     [activeAssistantSelection]
   );
+  // In a saved character chat typed instructions replace the character's prompt; elsewhere it follows them.
+  const instructionsCharacter = React.useMemo(() => {
+    const mode = effectiveAssistantState?.mode;
+    if (mode !== "tracked_character" && mode !== "overlay") return null;
+    const name = activeAssistantSelection?.name || selectedCharacter?.name || effectiveAssistantState?.displayName || "";
+    return { name, saved: mode === "tracked_character" };
+  }, [activeAssistantSelection?.name, effectiveAssistantState?.displayName, effectiveAssistantState?.mode, selectedCharacter?.name]);
   const setSelectedCharacter = React.useCallback(
     async (next: Character | null) => {
       const nextSelection = characterToAssistantSelection(
@@ -7687,6 +7694,7 @@ export const PlaygroundForm = ({
           setSelectedSystemPrompt={setSelectedSystemPromptForComposer}
           promptLibrary={promptLibrary}
           formattingGuideOn={Boolean(appendFormattingGuidePrompt)}
+          character={instructionsCharacter}
           improve={{ selectedModel, currentProvider: currentChatModelSettings.apiProvider,
             promptAssistContextKey, promptAssistBackendKey, promptAssistAuthorizationRevision }}
         />
@@ -7714,6 +7722,7 @@ export const PlaygroundForm = ({
               }
               currentSystemPrompt={systemPrompt}
               onEditInstructions={openInstructionsFromRolePlaySetup}
+              instructionsCharacter={instructionsCharacter}
               ragPinnedResultIds={ragPinnedResults.map((result) =>
                 String(result.id)
               )}

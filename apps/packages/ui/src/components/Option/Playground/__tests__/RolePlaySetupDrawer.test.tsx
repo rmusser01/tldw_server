@@ -896,6 +896,13 @@ describe("RolePlaySetupDrawer", () => {
     await readBehavior("None")
   })
 
+  it("names the character's own prompt in a saved character chat", async () => {
+    renderDrawer({ instructionsCharacter: { name: "Mira", saved: true }, onEditInstructions: vi.fn() })
+    await waitFor(() =>
+      expect(screen.getByTestId("role-play-behavior")).toHaveTextContent("Mira's own prompt")
+    )
+  })
+
   it("hides Avatar while the avatar host isn't ready", async () => {
     renderDrawer()
     await screen.findByText(/\d+ tokens/)

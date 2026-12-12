@@ -19,11 +19,17 @@ import {
 } from "./instructions-state"
 import { PROMPT_TEMPLATES, getPromptTemplateById } from "./SystemPromptTemplates"
 
+/** The chat's character: in a saved character chat (`saved`) typed instructions replace its own prompt. */
+export type InstructionsCharacter = { name: string; saved: boolean }
+
 /** Where the instructions come from, as the sheet names it; "(edited)" is shown separately. */
 export function instructionsSourceLabel(
   summary: InstructionsSummary,
-  t: TFunction<["playground", "common", "option"]>
+  t: TFunction<["playground", "common", "option"]>,
+  character?: InstructionsCharacter | null
 ): string {
+  if (character?.saved && (summary.kind === "default" || summary.kind === "none"))
+    return t("playground:instructions.characterOwnPrompt", { defaultValue: "{{name}}'s own prompt", name: character.name })
   return {
     template: t("playground:instructions.sourceTemplate", { defaultValue: "Template · {{title}}", title: summary.title }),
     library: t("playground:instructions.sourceLibrary", { defaultValue: "Library · {{title}}", title: summary.title }),
@@ -44,6 +50,8 @@ export type InstructionsSheetProps = {
   libraryPrompts: Prompt[]
   defaultText: string
   formattingGuideOn: boolean
+  /** The chat's character, if any, so the sheet can say how its prompt combines with these. */
+  characterNote?: InstructionsCharacter | null
   onSave: (write: InstructionsWrite) => void | Promise<void>
   /** Footer control; `bodyTarget` is where it shows its review and recipe panels. */
   renderImprove?: (draft: {
@@ -97,6 +105,7 @@ export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
   libraryPrompts,
   defaultText,
   formattingGuideOn,
+  characterNote,
   onSave,
   renderImprove,
   renderServerLibrary
@@ -201,7 +210,7 @@ export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
     if (!draft || saving) return
     setSaving(true)
     try {
-      await onSave(resolveInstructionsSave(draft, refFor(draft)))
+      await onSave(resolveInstructionsSave(draft, refFor(draft), { savedCharacterChat: characterNote?.saved }))
     } catch {
       setSaving(false)
       notification.error({
@@ -223,7 +232,7 @@ export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
     onClose()
   }
 
-  const sourceLabel = summary ? instructionsSourceLabel(summary, t) : null
+  const sourceLabel = summary ? instructionsSourceLabel(summary, t, characterNote) : null
   const useLabel = t("playground:instructions.use", "Use")
   const inUseLabel = t("playground:instructions.inUse", "In use")
 
@@ -272,7 +281,29 @@ export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
           rows={6}
         />
         <div ref={setAssistBody} />
-        {summary?.defaultSentFirst ? (
+        {characterNote ? (
+          <p className="text-xs text-text-muted">
+            {characterNote.saved
+              ? t("playground:instructions.characterReplaces", {
+                  defaultValue: "In a saved character chat, these instructions replace {{name}}'s own prompt. Leave the box empty to keep it.",
+                  name: characterNote.name
+                })
+              : t("playground:instructions.characterAfter", {
+                  defaultValue: "{{name}}'s prompt is sent after these instructions.",
+                  name: characterNote.name
+                })}
+          </p>
+        ) : null}
+        {characterNote?.saved && summary?.kind === "library" ? (
+          <p className="text-xs text-text-muted">
+            {t(
+              "playground:instructions.savedPromptAsTyped",
+              "A saved character chat can't send a saved prompt, so Save keeps its text as typed instructions."
+            )}
+          </p>
+        ) : null}
+        {/* In a saved character chat the character's prompt replaces the default too. */}
+        {summary?.defaultSentFirst && !characterNote?.saved ? (
           <p className="text-xs text-text-muted">
             {t("playground:instructions.alsoSentDefault", "Also sent first: your default instructions")}
           </p>

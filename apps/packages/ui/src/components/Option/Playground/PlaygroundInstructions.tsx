@@ -17,7 +17,7 @@ import {
 } from "@/utils/instructions-events"
 import { InstructionsImprove, type InstructionsImproveProps } from "./InstructionsImprove"
 import { InstructionsServerLibrary } from "./InstructionsServerLibrary"
-import { InstructionsSheet } from "./InstructionsSheet"
+import { InstructionsSheet, type InstructionsCharacter } from "./InstructionsSheet"
 import {
   describeInstructions,
   promptSystemText,
@@ -96,6 +96,7 @@ type PlaygroundInstructionsProps = {
   setSelectedSystemPrompt: (id: string | undefined) => void
   promptLibrary: Prompt[]
   formattingGuideOn: boolean
+  character?: InstructionsCharacter | null
   /** Omit to leave Improve out of the sheet. */
   improve?: Omit<InstructionsImproveProps, "text" | "setText" | "bodyTarget">
 }
@@ -122,6 +123,7 @@ const OpenInstructions: React.FC<PlaygroundInstructionsProps & { onClose: () => 
   setSelectedSystemPrompt,
   promptLibrary,
   formattingGuideOn,
+  character,
   improve,
   onClose
 }) => {
@@ -174,6 +176,7 @@ const OpenInstructions: React.FC<PlaygroundInstructionsProps & { onClose: () => 
       libraryPrompts={libraryPrompts}
       defaultText={sources.defaultText}
       formattingGuideOn={formattingGuideOn}
+      characterNote={character ?? null}
       onSave={onSave}
       renderImprove={improve ? (draft) => <InstructionsImprove {...draft} {...improve} /> : undefined}
       renderServerLibrary={({ search, beginUse }) => (

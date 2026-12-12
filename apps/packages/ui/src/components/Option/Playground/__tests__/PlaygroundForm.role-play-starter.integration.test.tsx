@@ -221,6 +221,9 @@ const playgroundFormConnectionState = vi.hoisted(() => ({
   phase: "connected",
   isConnected: true
 }))
+// A chat with no saved character, for tests of ordinary chats; the default fixture's chat has one.
+const plainChat = { serverChatAssistantKind: null, serverChatAssistantId: null, serverChatCharacterId: null }
+
 const selectedAssistantMock = vi.hoisted(() => ({
   isLoading: false,
   defaultCharacter: null as Character | null,
@@ -7179,7 +7182,7 @@ describe("PlaygroundForm role-play starter", () => {
     const user = userEvent.setup()
     instructionsFixture.getPromptById = async (id) =>
       id === "prompt-1" ? { id, title: "House", content: "House rules.", is_system: true, system_prompt: "House rules.", createdAt: 0 } : null
-    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), selectedSystemPrompt: "prompt-1" }
+    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), ...plainChat, selectedSystemPrompt: "prompt-1" }
     chatModelSettingsState.systemPrompt = "Conversation override"
     render(<PlaygroundForm droppedFiles={[]} />)
 
@@ -7201,6 +7204,26 @@ describe("PlaygroundForm role-play starter", () => {
       ["systemPromptTemplateId", undefined],
       ["systemPrompt", undefined]
     ]))
+  })
+
+  it("tells Instructions when a saved character chat replaces the character's prompt", async () => {
+    const user = userEvent.setup()
+    // The fixture's chat is saved with character char-original; the selection names it.
+    selectedAssistantMock.initialSelection = {
+      kind: "character",
+      id: "char-original",
+      name: "Ada",
+      metadata: { selectionMode: "tracked" }
+    }
+    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), selectedSystemPrompt: null }
+    chatModelSettingsState.systemPrompt = ""
+    render(<PlaygroundForm droppedFiles={[]} />)
+
+    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    const sheet = await screen.findByRole("dialog", { name: "Instructions" })
+    expect(
+      within(sheet).getByText("In a saved character chat, these instructions replace Ada's own prompt. Leave the box empty to keep it.")
+    ).toBeInTheDocument()
   })
 
   it("keeps typed instructions when no library prompt was selected", async () => {
@@ -7239,7 +7262,7 @@ describe("PlaygroundForm role-play starter", () => {
     const user = userEvent.setup()
     instructionsFixture.getPromptById = async (id) =>
       id === "p-lib" ? { id, title: "Brief", content: "Summarize.", is_system: false, system_prompt: "Be brief.", createdAt: 0 } : null
-    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), selectedSystemPrompt: "p-lib" }
+    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), ...plainChat, selectedSystemPrompt: "p-lib" }
     chatModelSettingsState.systemPrompt = ""
     render(<PlaygroundForm droppedFiles={[]} />)
 
@@ -7287,7 +7310,7 @@ describe("PlaygroundForm role-play starter", () => {
   it("opens on a dangling library id without crashing", async () => {
     const user = userEvent.setup()
     instructionsFixture.getPromptById = async () => null
-    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), selectedSystemPrompt: "missing" }
+    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), ...plainChat, selectedSystemPrompt: "missing" }
     chatModelSettingsState.systemPrompt = ""
     render(<PlaygroundForm droppedFiles={[]} />)
 

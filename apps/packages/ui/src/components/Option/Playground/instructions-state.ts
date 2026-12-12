@@ -76,10 +76,15 @@ export function describeInstructions({
 
 export function resolveInstructionsSave(
   draft: InstructionsDraft,
-  library: InstructionsPromptRef | null
+  library: InstructionsPromptRef | null,
+  options: { savedCharacterChat?: boolean } = {}
 ): InstructionsWrite {
   if (!draft.text.trim()) {
     return { selectedSystemPrompt: null, systemPrompt: "", systemPromptTemplateId: null }
+  }
+  // A saved character chat can't send a selected prompt, so its text is kept as typed instructions.
+  if (options.savedCharacterChat && (draft.serverPrompt || draft.libraryId)) {
+    return { selectedSystemPrompt: null, systemPrompt: draft.text, systemPromptTemplateId: null }
   }
   if (draft.serverPrompt) {
     return {
