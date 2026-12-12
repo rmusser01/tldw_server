@@ -1,6 +1,6 @@
 # Ingestion_Media_Processing
 
-The ingestion and media processing hub for video, audio, PDF, EPUB, documents (txt/md/html/xml/docx/rtf), email, and MediaWiki dumps. Processors are DB‑agnostic: they validate inputs, extract content/metadata, optionally chunk and analyze, and return structured results. FastAPI endpoints handle auth, quotas/rate‑limits, and persistence.
+The ingestion and media processing hub for video, audio, PDF, EPUB, documents (txt/md/html/xhtml/xml/docx/rtf), email, and MediaWiki dumps. Processors are DB‑agnostic: they validate inputs, extract content/metadata, optionally chunk and analyze, and return structured results. FastAPI endpoints handle auth, quotas/rate‑limits, and persistence.
 
 
 ## 1. Descriptive of Current Feature Set
@@ -9,7 +9,8 @@ The ingestion and media processing hub for video, audio, PDF, EPUB, documents (t
 - Capabilities:
   - Video/audio: yt‑dlp downloads; ffmpeg conversion; STT via faster‑whisper and NVIDIA NeMo/Parakeet; optional diarization/VAD; timestamps; batch processing.
   - PDFs: PyMuPDF/pymupdf4llm and Docling parsing; optional OCR (Tesseract, dots.ocr, POINTS-Reader, HunyuanOCR, Nemotron-Parse) and VLM table extraction; robust metadata extraction.
-  - Documents: txt/md/html/xml/docx/rtf conversion (pandoc for RTF/DOCX); HTML/XML sanitized; consistent text output.
+  - Document conversion supports TXT, Markdown, HTML, XHTML, XML, JSON, DOCX and RTF. RTF requires Pandoc.
+    Document uploads and URL downloads with `.html`, `.htm` and `.xhtml` use the HTML converter. It reads the title and author before converting the body to Markdown. The `sanitize_html_uploads` setting controls HTML tag, attribute and link filtering. The converter strips scripts, styles, noscript blocks and comments even when this setting is off. XML and SVG keep their separate validation policy.
   - Books: EPUB extraction; TOC → Markdown; bulk ZIP of EPUBs.
   - MediaWiki: streaming dump parsing with NDJSON events; optional persistence and checkpointing.
   - Email: RFC822/mbox/PST/OST parsing; header/body extraction.
