@@ -4689,9 +4689,6 @@ async def _verify_claims_with_fva_for(
         budget = ClaimsJobBudget(max_cost_usd=float(max_budget_usd))
     job_context = ClaimsJobContext(user_id=owner_user_id)  # the claims_verify usage rows, by id
 
-    # The user_id picks the vector store (collection user_{id}_media_embeddings).
-    retriever = MultiDatabaseRetriever({}, user_id=str(owner_user_id), media_db=db)
-
     # Build data sources
     data_sources: list[DataSource] = []
     if sources:
@@ -4700,24 +4697,6 @@ async def _verify_claims_with_fva_for(
                 data_sources.append(DataSource(src))
     if not data_sources:
         data_sources = [DataSource.MEDIA_DB]
-
-    # Retrieve base documents
-    retrieval_config = RetrievalConfig(max_results=top_k)  # FTS and vector, merged: the hybrid search
-    base_documents = await retriever.retrieve(
-        query=query,
-        sources=data_sources,
-        config=retrieval_config,
-    )
-
-    # Create claims engine with a sync analyze function that matches ClaimsEngine call contract.
-    claims_engine = ClaimsEngine(analyze_fn=_fva_claims_analyze_call)
-
-    # Create FVA pipeline
-    pipeline = FVAPipeline(
-        claims_engine=claims_engine,
-        retriever=retriever,
-        config=fva_cfg,
-    )
 
     # Convert input claims to Claim objects
     claim_objects: list[Claim] = []
@@ -4742,15 +4721,36 @@ async def _verify_claims_with_fva_for(
             )
         )
 
-    # Process claims through FVA pipeline
-    batch_result = await pipeline.process_batch(
-        claims=claim_objects,
-        query=query,
-        documents=base_documents,
-        user_id=str(owner_user_id),
-        budget=budget,
-        job_context=job_context,
-    )
+    # The request owns the media DB. The retriever closes its own adapters
+    # on success, failure or cancellation after the last counterevidence query.
+    with MultiDatabaseRetriever({}, user_id=str(owner_user_id), media_db=db) as retriever:
+        # Retrieve base documents
+        retrieval_config = RetrievalConfig(max_results=top_k)  # FTS and vector, merged: the hybrid search
+        base_documents = await retriever.retrieve(
+            query=query,
+            sources=data_sources,
+            config=retrieval_config,
+        )
+
+        # Create claims engine with a sync analyze function that matches ClaimsEngine call contract.
+        claims_engine = ClaimsEngine(analyze_fn=_fva_claims_analyze_call)
+
+        # Create FVA pipeline
+        pipeline = FVAPipeline(
+            claims_engine=claims_engine,
+            retriever=retriever,
+            config=fva_cfg,
+        )
+
+        # Process claims through FVA pipeline
+        batch_result = await pipeline.process_batch(
+            claims=claim_objects,
+            query=query,
+            documents=base_documents,
+            user_id=str(owner_user_id),
+            budget=budget,
+            job_context=job_context,
+        )
 
     # Convert results to response format
     results: list[dict[str, Any]] = []
