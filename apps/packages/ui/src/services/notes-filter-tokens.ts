@@ -23,20 +23,18 @@ const dedupeTokens = (values: readonly unknown[]): string[] => {
 }
 
 /**
- * A saved filter's first 20 tags, and how many more it had. A filter trimmed
- * earlier passes its earlier count, so the count survives being stored.
+ * A saved filter's first 20 tags, and the tags it had past them. A filter
+ * trimmed earlier passes the tags it left out, so their names survive the
+ * filter being stored and read again, until the reader saves it anew.
  */
 export const capSavedFilterKeywords = (
   values: readonly unknown[],
-  droppedEarlier: unknown = 0
-): { keywords: string[]; droppedKeywordCount: number } => {
-  const keywords = dedupeTokens(values)
-  const earlier = Number(droppedEarlier)
+  droppedEarlier: unknown = []
+): { keywords: string[]; droppedKeywords: string[] } => {
+  const all = dedupeTokens([...values, ...(Array.isArray(droppedEarlier) ? droppedEarlier : [])])
   return {
-    keywords: keywords.slice(0, NOTES_MAX_FILTER_TOKENS),
-    droppedKeywordCount:
-      Math.max(0, keywords.length - NOTES_MAX_FILTER_TOKENS) +
-      (Number.isInteger(earlier) && earlier > 0 ? earlier : 0)
+    keywords: all.slice(0, NOTES_MAX_FILTER_TOKENS),
+    droppedKeywords: all.slice(NOTES_MAX_FILTER_TOKENS)
   }
 }
 
@@ -47,6 +45,8 @@ export type NotesFilterTokenLimit = {
   omitted: string[]
   /** How many more tags fit. */
   room: number
+  /** How many picked tags the search sends, beyond the required ones. */
+  pickedApplied: number
 }
 
 /**
@@ -61,10 +61,13 @@ export const limitNotesFilterTokens = ({
   required: readonly unknown[]
   picked: readonly unknown[]
 }): NotesFilterTokenLimit => {
+  const requiredCount = dedupeTokens(required).length
   const combined = dedupeTokens([...required, ...picked])
+  const tokens = combined.slice(0, NOTES_MAX_FILTER_TOKENS)
   return {
-    tokens: combined.slice(0, NOTES_MAX_FILTER_TOKENS),
+    tokens,
     omitted: combined.slice(NOTES_MAX_FILTER_TOKENS),
-    room: Math.max(0, NOTES_MAX_FILTER_TOKENS - combined.length)
+    room: Math.max(0, NOTES_MAX_FILTER_TOKENS - combined.length),
+    pickedApplied: Math.max(0, tokens.length - requiredCount)
   }
 }

@@ -109,7 +109,7 @@ describe("useNotesListManagement filter token cap (W7-4)", () => {
     await act(async () => {})
     act(() => {
       result.current.setNotebookOptions([
-        { id: 7, name: "Old", keywords: tags(20, "s"), droppedKeywordCount: 3 }
+        { id: 7, name: "Old", keywords: tags(20, "s"), droppedKeywords: ["s21", "s22", "s23"] }
       ])
     })
 

@@ -814,7 +814,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                               'Save the picked tags as a saved filter. A saved filter shows notes that have all of its tags.'
                           })}
                     </Typography.Text>
-                    {selectedNotebook?.droppedKeywordCount ? (
+                    {selectedNotebook?.droppedKeywords?.length ? (
                       // An older filter trimmed to the search's 20 tags on load (W7-4).
                       <Typography.Text
                         type="secondary"
@@ -823,9 +823,10 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       >
                         {t('option:notesSearch.notebookTrimmedNotice', {
                           defaultValue:
-                            'This saved filter had {{total}} tags. Notes search takes at most {{max}}, so it uses the first {{max}}.',
-                          total: selectedNotebook.keywords.length + selectedNotebook.droppedKeywordCount,
-                          max: NOTES_MAX_FILTER_TOKENS
+                            'This saved filter had {{total}} tags. Notes search takes at most {{max}}, so it uses the first {{max}}. Left out: {{tags}}.',
+                          total: selectedNotebook.keywords.length + selectedNotebook.droppedKeywords.length,
+                          max: NOTES_MAX_FILTER_TOKENS,
+                          tags: selectedNotebook.droppedKeywords.join(', ')
                         })}
                       </Typography.Text>
                     ) : null}

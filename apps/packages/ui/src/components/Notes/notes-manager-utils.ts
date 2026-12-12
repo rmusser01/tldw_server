@@ -1446,15 +1446,15 @@ export const toKeywordTestIdSegment = (keyword: string) =>
 export const normalizeNotebookKeywords = (value: unknown): string[] =>
   Array.isArray(value) ? capSavedFilterKeywords(value).keywords : []
 
-/** A saved filter with its tags capped at 20, remembering how many it lost (W7-4). */
+/** A saved filter with its tags capped at 20, keeping the names it left out (W7-4). */
 const toNotebookOption = (
   id: number,
   name: string,
   rawKeywords: unknown[],
   droppedEarlier?: unknown
 ): NotebookFilterOption => {
-  const { keywords, droppedKeywordCount } = capSavedFilterKeywords(rawKeywords, droppedEarlier)
-  return { id, name, keywords, ...(droppedKeywordCount > 0 ? { droppedKeywordCount } : {}) }
+  const { keywords, droppedKeywords } = capSavedFilterKeywords(rawKeywords, droppedEarlier)
+  return { id, name, keywords, ...(droppedKeywords.length > 0 ? { droppedKeywords } : {}) }
 }
 
 export const normalizeNotebookName = (value: unknown): string => String(value || '').trim()
@@ -1476,7 +1476,7 @@ export const normalizeNotebookOptions = (value: unknown): NotebookFilterOption[]
     seenNames.add(key)
     const keywords = (entry as any).keywords
     out.push(
-      toNotebookOption(id, name, Array.isArray(keywords) ? keywords : [], (entry as any).droppedKeywordCount)
+      toNotebookOption(id, name, Array.isArray(keywords) ? keywords : [], (entry as any).droppedKeywords)
     )
     if (out.length >= 100) break
   }

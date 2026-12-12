@@ -18,17 +18,24 @@ describe("notes filter token cap", () => {
     expect(NOTES_MAX_FILTER_TOKENS).toBe(20)
   })
 
-  it("keeps a saved filter's first 20 tags and counts the ones it drops", () => {
+  it("keeps a saved filter's first 20 tags and the names of the ones it leaves out", () => {
     expect(capSavedFilterKeywords([" T1 ", "", ...tags(23)])).toEqual({
       keywords: tags(20),
-      droppedKeywordCount: 3
+      droppedKeywords: ["t21", "t22", "t23"]
+    })
+  })
+
+  it("keeps the left-out names when a trimmed filter is read again", () => {
+    expect(capSavedFilterKeywords(tags(20), ["t21", "t22", "t23"])).toEqual({
+      keywords: tags(20),
+      droppedKeywords: ["t21", "t22", "t23"]
     })
   })
 
   it("keeps a saved filter of 20 tags or fewer whole", () => {
     expect(capSavedFilterKeywords(tags(20))).toEqual({
       keywords: tags(20),
-      droppedKeywordCount: 0
+      droppedKeywords: []
     })
   })
 
@@ -60,6 +67,14 @@ describe("notes filter token cap", () => {
     expect(limit.tokens).toHaveLength(4)
     expect(limit.omitted).toEqual([])
     expect(limit.room).toBe(16)
+    expect(limit.pickedApplied).toBe(3)
+  })
+
+  it("counts no picked tags when the required ones fill the cap", () => {
+    const limit = limitNotesFilterTokens({ required: ["captured", ...tags(19, "s")], picked: [] })
+
+    expect(limit.room).toBe(0)
+    expect(limit.pickedApplied).toBe(0)
   })
 
   it("drops a saved filter's last tag when Inbox makes 21", () => {

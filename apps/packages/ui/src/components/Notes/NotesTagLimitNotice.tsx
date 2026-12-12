@@ -13,21 +13,30 @@ import {
  */
 const NotesTagLimitNotice: React.FC<{ limit: NotesFilterTokenLimit }> = ({ limit }) => {
   const { t } = useTranslation(['option'])
-  const text =
-    limit.omitted.length > 0
-      ? t('option:notesSearch.tagLimitOmitted', {
-          defaultValue:
-            'Up to {{max}} tags can filter the list at once, counting Inbox and the saved filter. Not applied: {{tags}}.',
-          max: NOTES_MAX_FILTER_TOKENS,
-          tags: limit.omitted.join(', ')
-        })
-      : limit.room === 0
-        ? t('option:notesSearch.tagLimitReached', {
-            defaultValue:
-              'Up to {{max}} tags can filter the list at once, counting Inbox and the saved filter. Remove a tag to pick another.',
-            max: NOTES_MAX_FILTER_TOKENS
-          })
-        : ''
+  const text = (() => {
+    if (limit.omitted.length > 0) {
+      return t('option:notesSearch.tagLimitOmitted', {
+        defaultValue:
+          'Up to {{max}} tags can filter the list at once, counting Inbox and the saved filter. Not applied: {{tags}}.',
+        max: NOTES_MAX_FILTER_TOKENS,
+        tags: limit.omitted.join(', ')
+      })
+    }
+    if (limit.room > 0) return ''
+    // With no picked tag to remove, the saved filter (and Inbox) fill the cap.
+    if (limit.pickedApplied === 0) {
+      return t('option:notesSearch.tagLimitFilledBySavedFilter', {
+        defaultValue:
+          'Up to {{max}} tags can filter the list at once, counting Inbox and the saved filter. The saved filter leaves no room for more, so clear it to pick tags.',
+        max: NOTES_MAX_FILTER_TOKENS
+      })
+    }
+    return t('option:notesSearch.tagLimitReached', {
+      defaultValue:
+        'Up to {{max}} tags can filter the list at once, counting Inbox and the saved filter. Remove a tag to pick another.',
+      max: NOTES_MAX_FILTER_TOKENS
+    })
+  })()
   return (
     <p
       role="status"

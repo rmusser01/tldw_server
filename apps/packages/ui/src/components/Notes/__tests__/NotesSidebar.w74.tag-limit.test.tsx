@@ -17,11 +17,11 @@ vi.mock('react-i18next', () => ({
 const tags = (count: number, prefix: string) =>
   Array.from({ length: count }, (_value, index) => `${prefix}${index + 1}`)
 
-const savedFilter = (keywords: string[], droppedKeywordCount?: number) => ({
+const savedFilter = (keywords: string[], droppedKeywords?: string[]) => ({
   id: 3,
   name: 'Reading',
   keywords,
-  ...(droppedKeywordCount ? { droppedKeywordCount } : {})
+  ...(droppedKeywords ? { droppedKeywords } : {})
 })
 
 const renderWithFilter = (
@@ -83,6 +83,15 @@ describe('NotesSidebar tag limit (W7-4)', () => {
     )
   })
 
+  // No picked tag to remove: the saved filter alone (with Inbox) fills the cap.
+  it('says the saved filter fills the limit when no tag is picked', () => {
+    renderWithFilter(tags(19, 's'), [], { listViewMode: 'inbox' })
+
+    expect(screen.getByTestId('notes-tag-limit-notice')).toHaveTextContent(
+      'Up to 20 tags can filter the list at once, counting Inbox and the saved filter. The saved filter leaves no room for more, so clear it to pick tags.'
+    )
+  })
+
   it('lets the reader keep picking under the limit', async () => {
     renderWithFilter(tags(3, 's'), tags(2, 'p'))
 
@@ -92,8 +101,8 @@ describe('NotesSidebar tag limit (W7-4)', () => {
     expect(extra).not.toHaveClass('ant-select-item-option-disabled')
   })
 
-  it('says when an older saved filter was trimmed to 20 tags', () => {
-    const notebook = savedFilter(tags(20, 's'), 3)
+  it('names the tags an older saved filter left out when it was trimmed to 20', () => {
+    const notebook = savedFilter(tags(20, 's'), ['s21', 's22', 's23'])
     render(
       <NotesSidebar
         {...buildNotesSidebarProps({
@@ -106,7 +115,7 @@ describe('NotesSidebar tag limit (W7-4)', () => {
     openOrganize()
 
     expect(screen.getByTestId('notes-notebook-trimmed-notice')).toHaveTextContent(
-      'This saved filter had 23 tags. Notes search takes at most 20, so it uses the first 20.'
+      'This saved filter had 23 tags. Notes search takes at most 20, so it uses the first 20. Left out: s21, s22, s23.'
     )
   })
 

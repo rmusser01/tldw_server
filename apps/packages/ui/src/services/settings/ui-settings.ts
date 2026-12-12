@@ -1052,8 +1052,11 @@ export type NotesNotebookSetting = {
   id: number
   name: string
   keywords: string[]
-  /** Tags an older saved filter lost when it was trimmed to the search's 20 (W7-4). */
-  droppedKeywordCount?: number
+  /**
+   * An older saved filter's tags past the search's 20 (W7-4). Kept, so storing
+   * the trimmed filter loses none, and named in the sidebar.
+   */
+  droppedKeywords?: string[]
 }
 
 const coerceNotesNotebookSettings = (value: unknown): NotesNotebookSetting[] => {
@@ -1074,9 +1077,9 @@ const coerceNotesNotebookSettings = (value: unknown): NotesNotebookSetting[] => 
     const keywordsRaw = Array.isArray((entry as any).keywords)
       ? (entry as any).keywords
       : []
-    const { keywords, droppedKeywordCount } = capSavedFilterKeywords(
+    const { keywords, droppedKeywords } = capSavedFilterKeywords(
       keywordsRaw,
-      (entry as any).droppedKeywordCount
+      (entry as any).droppedKeywords
     )
     seenIds.add(id)
     seenNames.add(nameKey)
@@ -1084,7 +1087,7 @@ const coerceNotesNotebookSettings = (value: unknown): NotesNotebookSetting[] => 
       id,
       name,
       keywords,
-      ...(droppedKeywordCount > 0 ? { droppedKeywordCount } : {})
+      ...(droppedKeywords.length > 0 ? { droppedKeywords } : {})
     })
     if (out.length >= 100) break
   }
