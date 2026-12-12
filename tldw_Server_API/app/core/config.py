@@ -27,6 +27,7 @@ from dotenv import load_dotenv
 from loguru import logger
 
 from tldw_Server_API.app.core.config_paths import resolve_config_file
+from tldw_Server_API.app.core.config_sections import stt
 from tldw_Server_API.app.core.config_sections.auth import (
     api_key_env,
     load_auth_config,
@@ -45,7 +46,6 @@ from tldw_Server_API.app.core.config_sections.rag import (
     resolve_rag_llm_settings,
 )
 from tldw_Server_API.app.core.config_sections.redis import resolve_redis_url
-from tldw_Server_API.app.core.config_sections.stt import ExternalProviderConfig, load_external_stt_config
 from tldw_Server_API.app.core.config_sections.types import ConfigParserLike
 from tldw_Server_API.app.core.custom_openai_providers import (
     custom_openai_api_key_env_keys,
@@ -975,9 +975,9 @@ class _RawConfigView:
 
 
 # --- Helper Function (Optional but can keep dictionary creation clean) ---
-def get_external_stt_config(provider_name: str) -> ExternalProviderConfig | None:
+def get_external_stt_config(provider_name: str) -> stt.ExternalProviderConfig | None:
     """Read named STT options literally, including percent signs in prompts, keys and URLs."""
-    return load_external_stt_config(_RawConfigView(_load_config_parser()), provider_name)
+    return stt.load_external_stt_config(_RawConfigView(_load_config_parser()), provider_name)
 
 
 def _load_claims_review_metrics_settings(parser: configparser.ConfigParser | None) -> dict[str, Any]:
