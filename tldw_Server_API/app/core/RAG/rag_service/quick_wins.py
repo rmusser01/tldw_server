@@ -9,9 +9,11 @@ result highlighting, cost tracking, and query templates.
 import json
 import os
 import re
-from collections import defaultdict
+from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from threading import Lock
 from typing import Any, Optional
 
 import tiktoken
@@ -281,12 +283,54 @@ class LLMCost:
     input_cost_per_1k: float
     output_cost_per_1k: float
     total_cost: float
-    timestamp: datetime = field(default_factory=datetime.now)
+    timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass
+class _CostTotals:
+    """Incremental totals for one reporting window, independent of event retention."""
+
+    total_cost: Decimal = Decimal(0)
+    call_count: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    by_provider: dict[str, Decimal] = field(default_factory=dict)
+    by_model: dict[str, Decimal] = field(default_factory=dict)
+    last_updated: Optional[datetime] = None
+
+    def add(self, cost: LLMCost) -> None:
+        """Count one call, limiting distinct labels even for custom providers."""
+        amount = Decimal(str(cost.total_cost))
+        self.total_cost += amount
+        self.call_count += 1
+        self.input_tokens += cost.input_tokens
+        self.output_tokens += cost.output_tokens
+        self.last_updated = cost.timestamp
+        for groups, label in (
+            (self.by_provider, cost.provider),
+            (self.by_model, f"{cost.provider}/{cost.model}"),
+        ):
+            if len(groups) >= 256 and label not in groups:
+                label = "__other__"
+            groups[label] = groups.get(label, Decimal(0)) + amount
+
+    def snapshot(self) -> dict[str, Any]:
+        """Return detached, JSON-compatible values for this window."""
+        return {
+            "total_cost": float(self.total_cost),
+            "call_count": self.call_count,
+            "avg_cost_per_call": float(self.total_cost / self.call_count) if self.call_count else 0.0,
+            "total_input_tokens": self.input_tokens,
+            "total_output_tokens": self.output_tokens,
+            "by_provider": {k: float(v) for k, v in self.by_provider.items()},
+            "by_model": {k: float(v) for k, v in self.by_model.items()},
+            "last_updated": self.last_updated.isoformat() if self.last_updated else None,
+        }
+
+
 class CostTracker:
-    """Tracks LLM API costs."""
+    """Track process-lifetime and current UTC day costs plus recent calls."""
 
     # Pricing per 1K tokens (update as needed)
     PRICING = {
@@ -313,9 +357,11 @@ class CostTracker:
 
     def __init__(self):
         """Initialize cost tracker."""
-        self.costs: list[LLMCost] = []
-        self.total_by_provider = defaultdict(float)
-        self.total_by_model = defaultdict(float)
+        self._lock = Lock()
+        self.costs: deque[LLMCost] = deque(maxlen=1024)
+        self._lifetime = _CostTotals()
+        self._daily = _CostTotals()
+        self._day_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
 
         # Initialize tokenizer for counting
         try:
@@ -358,27 +404,26 @@ class CostTracker:
         input_cost_per_1k = pricing["input"]
         output_cost_per_1k = pricing["output"]
 
-        # Calculate cost
-        input_cost = (input_tokens / 1000) * input_cost_per_1k
-        output_cost = (output_tokens / 1000) * output_cost_per_1k
-        total_cost = input_cost + output_cost
+        # Decimal arithmetic keeps repeated fractional charges at the exact budget boundary.
+        input_cost = Decimal(str(input_cost_per_1k)) * input_tokens / 1000
+        output_cost = Decimal(str(output_cost_per_1k)) * output_tokens / 1000
+        total_cost = float(input_cost + output_cost)
 
-        # Create cost record
-        cost = LLMCost(
-            provider=provider,
-            model=model,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            input_cost_per_1k=input_cost_per_1k,
-            output_cost_per_1k=output_cost_per_1k,
-            total_cost=total_cost,
-            metadata=metadata or {}
-        )
-
-        # Track
-        self.costs.append(cost)
-        self.total_by_provider[provider] += total_cost
-        self.total_by_model[f"{provider}/{model}"] += total_cost
+        with self._lock:
+            cost = LLMCost(
+                provider=provider,
+                model=model,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                input_cost_per_1k=input_cost_per_1k,
+                output_cost_per_1k=output_cost_per_1k,
+                total_cost=total_cost,
+                metadata=metadata or {},
+            )
+            self._roll_day(cost.timestamp)
+            self.costs.append(cost)
+            self._lifetime.add(cost)
+            self._daily.add(cost)
 
         logger.debug(
             f"LLM cost: {provider}/{model} - "
@@ -389,27 +434,39 @@ class CostTracker:
 
         return cost
 
+    def _roll_day(self, now: datetime) -> None:
+        """Advance the UTC day on reads and writes under the tracker lock."""
+        if now.date() != self._day_start.date():
+            self._day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            self._daily = _CostTotals()
+
     def get_summary(self, last_n: Optional[int] = None) -> dict[str, Any]:
-        """Get cost summary."""
-        costs_to_analyze = self.costs[-last_n:] if last_n else self.costs
+        """Return lifetime totals or the last N calls available in bounded history."""
+        with self._lock:
+            if not last_n:
+                return self._lifetime.snapshot()
+            recent = list(self.costs)[-last_n:]
 
-        if not costs_to_analyze:
-            return {"total_cost": 0, "call_count": 0}
+        totals = _CostTotals()
+        for cost in recent:
+            totals.add(cost)
+        return totals.snapshot()
 
-        total_cost = sum(c.total_cost for c in costs_to_analyze)
-        total_input_tokens = sum(c.input_tokens for c in costs_to_analyze)
-        total_output_tokens = sum(c.output_tokens for c in costs_to_analyze)
-
-        return {
-            "total_cost": total_cost,
-            "call_count": len(costs_to_analyze),
-            "avg_cost_per_call": total_cost / len(costs_to_analyze),
-            "total_input_tokens": total_input_tokens,
-            "total_output_tokens": total_output_tokens,
-            "by_provider": dict(self.total_by_provider),
-            "by_model": dict(self.total_by_model),
-            "last_updated": self.costs[-1].timestamp.isoformat() if self.costs else None
-        }
+    def get_report(self) -> dict[str, Any]:
+        """Snapshot lifetime and daily costs together, including the exclusive day end."""
+        with self._lock:
+            now = datetime.now(UTC)
+            self._roll_day(now)
+            return {
+                "timestamp": now.isoformat(),
+                "summary_period": "lifetime",
+                "summary": self._lifetime.snapshot(),
+                "daily": {
+                    "window_start": self._day_start.isoformat(),
+                    "window_end": (self._day_start + timedelta(days=1)).isoformat(),
+                    **self._daily.snapshot(),
+                },
+            }
 
 
 # 4. DEBUG MODE
@@ -714,6 +771,7 @@ class WebhookNotifier:
 _spell_checker = None
 _highlighter = None
 _cost_tracker = None
+_cost_tracker_lock = Lock()
 _debug_mode = None
 _template_library = None
 _webhook_notifier = None
@@ -738,9 +796,10 @@ def get_highlighter() -> ResultHighlighter:
 def get_cost_tracker() -> CostTracker:
     """Get global cost tracker instance."""
     global _cost_tracker
-    if _cost_tracker is None:
-        _cost_tracker = CostTracker()
-    return _cost_tracker
+    with _cost_tracker_lock:
+        if _cost_tracker is None:
+            _cost_tracker = CostTracker()
+        return _cost_tracker
 
 
 def get_debug_mode() -> DebugMode:

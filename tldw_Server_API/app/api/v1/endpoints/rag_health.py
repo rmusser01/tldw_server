@@ -347,7 +347,7 @@ async def get_metrics_summary() -> dict[str, Any]:
     dependencies=[Depends(RequirePermission(SYSTEM_LOGS))],
 )
 async def get_cost_summary() -> dict[str, Any]:
-    """Get summary of LLM API costs."""
+    """Report process-lifetime costs and warn only on spend since UTC midnight."""
     try:
         # Lazy import to avoid hard dependency during module import
         try:
@@ -360,23 +360,20 @@ async def get_cost_summary() -> dict[str, Any]:
                 "warnings": [{"level": "info", "message": "Cost tracking not available"}]
             }
 
-        tracker = get_cost_tracker()
-        summary = tracker.get_summary()
-
-        # Add budget warnings if configured
+        report = get_cost_tracker().get_report()
+        daily_cost = report["daily"]["total_cost"]
+        daily_budget = 10.0
         budget_warnings = []
-        daily_budget = 10.0  # Example: $10/day
-
-        if summary["total_cost"] > daily_budget:
+        if daily_cost > daily_budget:
             budget_warnings.append({
                 "level": "warning",
-                "message": f"Daily budget exceeded: ${summary['total_cost']:.2f} > ${daily_budget:.2f}"
+                "message": f"Daily budget exceeded: ${daily_cost:.2f} > ${daily_budget:.2f}"
             })
 
         return {
-            "timestamp": datetime.now().isoformat(),
-            "summary": summary,
-            "warnings": budget_warnings
+            **report,
+            "daily_budget": {"amount_usd": daily_budget, "source": "default"},
+            "warnings": budget_warnings,
         }
 
     except Exception as e:  # noqa: BLE001 - surface as HTTP 500 with context
