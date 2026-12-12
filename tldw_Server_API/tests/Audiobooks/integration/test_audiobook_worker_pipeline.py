@@ -970,7 +970,7 @@ def test_merge_package_and_temporary_segments_belong_to_each_job(
         book = run_owned_book("Repeated book", [source], output=output)
         assert paths.isdisjoint(previous_paths)
         previous_paths.update(paths)
-        assert len([p for p in paths if p.parent == temp_paths]) >= 3
+        assert len([p for p in paths if p.is_relative_to(temp_paths)]) >= 3
         rows, _ = CollectionsDatabase(1).list_output_artifacts(job_id=book["job_id"])
         audio = [r for r in rows if r.format in {"wav", "mp3", "m4b"}]
         assert {r.format for r in audio} == {"wav", "mp3", "m4b"}

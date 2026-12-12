@@ -23,50 +23,6 @@ class _LoggerStub:
         self.warning_messages.append(message.format(*args) if args else message)
 
 
-class _SubtitleCollectionsDb:
-    def __init__(
-        self,
-        *,
-        cached_missing_output: bool = False,
-        fail_prune: bool = False,
-        fail_usage: bool = False,
-        fail_artifact_link: bool = False,
-    ) -> None:
-        self.cached_missing_output = cached_missing_output
-        self.fail_prune = fail_prune
-        self.fail_usage = fail_usage
-        self.fail_artifact_link = fail_artifact_link
-
-    def get_output_artifact_by_title(
-        self,
-        title: str,
-        *,
-        format_: str,
-        include_deleted: bool,
-    ) -> SimpleNamespace | None:
-        if self.cached_missing_output:
-            return SimpleNamespace(id=11, storage_path="missing_cached_subtitle.srt")
-        return None
-
-    def delete_output_artifact(self, output_id: int, *, hard: bool = False) -> None:
-        if self.fail_prune:
-            raise RuntimeError("subtitle cache prune leaked /private/audiobooks/cache.db")
-
-    def create_output_artifact(self, **kwargs: Any) -> SimpleNamespace:
-        return SimpleNamespace(id=42, storage_path=kwargs["storage_path"])
-
-    def update_audiobook_output_usage(self, size_bytes: int) -> None:
-        if self.fail_usage:
-            raise RuntimeError("subtitle usage ledger leaked /private/audiobooks/quota.db")
-
-    def get_audiobook_project_by_project_id(self, project_id: str) -> SimpleNamespace:
-        return SimpleNamespace(id=7)
-
-    def create_audiobook_artifact(self, **kwargs: Any) -> None:
-        if self.fail_artifact_link:
-            raise RuntimeError("subtitle artifact link leaked /private/audiobooks/artifacts.db")
-
-
 class _BrokenPayloadItem:
     def pop(self, *args: Any, **kwargs: Any) -> None:
         raise AttributeError("subtitle override leaked /private/audiobooks/request.json")
@@ -109,63 +65,31 @@ def _user() -> User:
 
 
 @pytest.mark.asyncio
-async def test_export_subtitles_sanitizes_usage_increment_failure_log(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path,
-) -> None:
+@pytest.mark.parametrize("failure", ["update_audiobook_output_usage", "create_audiobook_artifact", "delete_output_artifact"])
+async def test_export_subtitles_rolls_back_and_sanitizes_failure(monkeypatch, tmp_path, failure):
     logger = _LoggerStub()
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "user_dbs"))
     monkeypatch.setattr(ab, "logger", logger)
+    db = ab.CollectionsDatabase(1)
+    db.create_audiobook_project(project_id="abk_test", title="Book", source_ref=None, status="completed", settings_json=None)
+    request = _subtitle_request(project_id="abk_test")
+    if failure == "delete_output_artifact":
+        response = await ab.export_subtitles(request=request, _current_user=_user(), collections_db=db)
+        row = db.get_output_artifact(int(response.headers["X-Subtitle-Output-Id"]))
+        (ab.DatabasePaths.get_user_outputs_dir(1) / row.storage_path).unlink()
 
-    response = await ab.export_subtitles(
-        request=_subtitle_request(),
-        _current_user=_user(),
-        collections_db=_SubtitleCollectionsDb(fail_usage=True),
-    )
+    def fail(*_args, **_kwargs):
+        raise RuntimeError("sensitive path /private/audiobooks/cache.db")
 
-    assert response.status_code == 200
-    assert logger.warning_messages == ["audiobook_quota: failed to increment subtitle usage"]
-    assert "/private/audiobooks/quota.db" not in logger.warning_messages[0]
-
-
-@pytest.mark.asyncio
-async def test_export_subtitles_sanitizes_missing_cache_prune_failure_log(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path,
-) -> None:
-    logger = _LoggerStub()
-    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "user_dbs"))
-    monkeypatch.setattr(ab, "logger", logger)
-
-    response = await ab.export_subtitles(
-        request=_subtitle_request(),
-        _current_user=_user(),
-        collections_db=_SubtitleCollectionsDb(cached_missing_output=True, fail_prune=True),
-    )
-
-    assert response.status_code == 200
-    assert logger.warning_messages == ["audiobook subtitles: failed to prune missing cache output"]
-    assert "/private/audiobooks/cache.db" not in logger.warning_messages[0]
-
-
-@pytest.mark.asyncio
-async def test_export_subtitles_sanitizes_artifact_link_failure_log(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path,
-) -> None:
-    logger = _LoggerStub()
-    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "user_dbs"))
-    monkeypatch.setattr(ab, "logger", logger)
-
-    response = await ab.export_subtitles(
-        request=_subtitle_request(project_id="abk_test"),
-        _current_user=_user(),
-        collections_db=_SubtitleCollectionsDb(fail_artifact_link=True),
-    )
-
-    assert response.status_code == 200
-    assert logger.warning_messages == ["audiobook subtitles: failed to link artifact"]
-    assert "/private/audiobooks/artifacts.db" not in logger.warning_messages[0]
+    monkeypatch.setattr(db, failure, fail)
+    with pytest.raises(ab.HTTPException) as rejected:
+        await ab.export_subtitles(request=request, _current_user=_user(), collections_db=db)
+    assert rejected.value.status_code == 500
+    assert rejected.value.detail == "subtitle_publication_failed"
+    assert len(logger.warning_messages) == 1
+    assert "/private/audiobooks" not in logger.warning_messages[0]
+    if failure != "delete_output_artifact":
+        assert db.list_output_artifacts_by_types(types=["audiobook_subtitle"])[1] == 0
 
 
 @pytest.mark.asyncio

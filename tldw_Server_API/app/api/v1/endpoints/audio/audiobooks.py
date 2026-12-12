@@ -10,7 +10,9 @@ import asyncio
 import hashlib
 import json
 import os
+import tempfile
 import threading
+from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path as PathlibPath
 from typing import Annotated, Any
@@ -49,6 +51,7 @@ from tldw_Server_API.app.api.v1.schemas.audiobook_schemas import (
 )
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.Audiobooks.chapter_detection import detect_chapters as _detect_chapters
+from tldw_Server_API.app.core.Audiobooks.publication import AudiobookJobError, audiobook_quota, publish_audiobook_output
 from tldw_Server_API.app.core.Audiobooks.subtitle_generator import generate_subtitles
 from tldw_Server_API.app.core.Audiobooks.subtitle_parser import normalize_subtitle_source
 from tldw_Server_API.app.core.Audiobooks.tag_parser import (
@@ -56,6 +59,7 @@ from tldw_Server_API.app.core.Audiobooks.tag_parser import (
     parse_tagged_text,
 )
 from tldw_Server_API.app.core.config import get_config_value
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Books.Book_Processing_Lib import (
@@ -480,6 +484,16 @@ def _safe_json_loads(raw: str | None) -> dict:
 
 def _project_row_to_info(row) -> AudiobookProjectInfo:
     settings = _safe_json_loads(row.settings_json)
+    job_uuid = settings.pop("worker_job_uuid", None)
+    settings.pop("worker_result", None)
+    status = row.status
+    if status == "processing" and job_uuid:
+        # Recover a completed Jobs acknowledgement lost before the catalog status update.
+        job = _get_job_manager().get_job_or_archived_by_uuid(
+            job_uuid, domain="audiobooks", owner_user_id=str(row.user_id),
+        )
+        if job and job["status"] in {"queued", "completed", "failed", "quarantined", "cancelled"}:
+            status = "failed" if job["status"] == "quarantined" else job["status"]
     source_ref = _safe_json_loads(row.source_ref)
     project_id_val = None
     if getattr(row, "project_id", None):
@@ -492,7 +506,7 @@ def _project_row_to_info(row) -> AudiobookProjectInfo:
         project_db_id=int(row.id),
         project_id=project_id_val,
         title=row.title,
-        status=row.status,
+        status=status,
         source_ref=source_ref or None,
         settings=settings or None,
         created_at=row.created_at,
@@ -1001,6 +1015,7 @@ async def list_audiobook_project_artifacts(
     has_more = len(artifact_rows) > limit
     for row in artifact_rows[:limit]:
         metadata = _safe_json_loads(row.metadata_json)
+        metadata.pop("worker_output_path", None)
         artifacts.append(
             ArtifactInfo(
                 artifact_type=str(row.artifact_type),
@@ -1201,8 +1216,9 @@ async def export_subtitles(
                 return response
             try:
                 collections_db.delete_output_artifact(cached_row.id, hard=True)
-            except _AUDIOBOOKS_DB_OPERATION_EXCEPTIONS:
+            except (DatabaseError, *_AUDIOBOOKS_DB_OPERATION_EXCEPTIONS) as exc:
                 logger.warning("audiobook subtitles: failed to prune missing cache output")
+                raise HTTPException(status_code=500, detail="subtitle_publication_failed") from exc
 
     try:
         content = generate_subtitles(
@@ -1221,9 +1237,6 @@ async def export_subtitles(
         return PlainTextResponse(content)
 
     storage_filename = _subtitle_storage_filename(cache_key, request.format)
-    subtitle_path = outputs_dir / storage_filename
-    subtitle_path.write_text(content, encoding="utf-8")
-    size_bytes = subtitle_path.stat().st_size
     retention_until = None
     if ttl_hours is not None:
         retention_until = (datetime.now(timezone.utc) + timedelta(hours=ttl_hours)).isoformat()
@@ -1251,38 +1264,30 @@ async def export_subtitles(
             "subtitle_variant": request.variant,
             "alignment_output_id": alignment_output_id,
             "cache_key": cache_key,
-            "byte_size": size_bytes,
         }
     )
 
-    row = collections_db.create_output_artifact(
-        type_="audiobook_subtitle",
-        title=cache_title,
-        format_=request.format,
-        storage_path=storage_filename,
-        metadata_json=json.dumps(metadata),
-        retention_until=retention_until,
-    )
+    project_db_id = None
+    if project_id := metadata.get("project_id"):
+        with suppress(KeyError):
+            project_db_id = collections_db.get_audiobook_project_by_project_id(str(project_id)).id
     try:
-        collections_db.update_audiobook_output_usage(size_bytes)
-    except _AUDIOBOOKS_DB_OPERATION_EXCEPTIONS:
-        logger.warning("audiobook_quota: failed to increment subtitle usage")
-
-    project_id = metadata.get("project_id")
-    if project_id:
-        try:
-            project_row = collections_db.get_audiobook_project_by_project_id(str(project_id))
-            collections_db.create_audiobook_artifact(
-                project_id=int(project_row.id),
-                artifact_type="subtitle",
-                format_=request.format,
-                output_id=int(row.id),
-                metadata_json=json.dumps(metadata),
+        with tempfile.TemporaryDirectory(dir=outputs_dir, prefix=".subtitle-") as directory:
+            stage = PathlibPath(directory)
+            (stage / storage_filename).write_text(content, encoding="utf-8")
+            row = publish_audiobook_output(
+                collections_db, output_type="audiobook_subtitle", title=cache_title,
+                format_=request.format, storage_path=storage_filename, metadata_json=json.dumps(metadata),
+                job_id=None, project_db_id=project_db_id, outputs_dir=stage, publish_dir=outputs_dir,
+                quota_tracker=audiobook_quota(collections_db), retention_until=retention_until,
             )
-        except KeyError:
-            pass
-        except _AUDIOBOOKS_DB_OPERATION_EXCEPTIONS:
-            logger.warning("audiobook subtitles: failed to link artifact")
+    except AudiobookJobError as exc:
+        if not exc.retryable:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
+        raise HTTPException(status_code=500, detail="subtitle_publication_failed") from exc
+    except (DatabaseError, *_AUDIOBOOKS_DB_OPERATION_EXCEPTIONS) as exc:
+        logger.warning("audiobook subtitles: failed to publish subtitle")
+        raise HTTPException(status_code=500, detail="subtitle_publication_failed") from exc
 
     response = PlainTextResponse(content)
     response.headers["X-Subtitle-Output-Id"] = str(row.id)
