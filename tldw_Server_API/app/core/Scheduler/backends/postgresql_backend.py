@@ -134,7 +134,7 @@ class PostgreSQLBackend(QueueBackend):
                     queue_name TEXT NOT NULL DEFAULT 'default',
                     scheduled_at TIMESTAMPTZ,
                     depends_on TEXT[],
-                    idempotency_key TEXT UNIQUE,
+                    idempotency_key TEXT,
                     max_retries INTEGER DEFAULT 3,
                     retry_count INTEGER DEFAULT 0,
                     retry_delay INTEGER DEFAULT 60,
@@ -238,6 +238,17 @@ class PostgreSQLBackend(QueueBackend):
                       AND worker_id IS NULL AND lease_id IS NULL;
                 """)
 
+            installed = await conn.fetchval("""
+                INSERT INTO schema_version (version) VALUES (3)
+                ON CONFLICT DO NOTHING RETURNING version
+            """)
+            if installed:
+                await conn.execute("""
+                    CREATE UNIQUE INDEX IF NOT EXISTS idx_task_owner_key
+                    ON tasks (idempotency_key, (COALESCE(metadata->>'user_id', '')));
+                    ALTER TABLE tasks DROP CONSTRAINT IF EXISTS tasks_idempotency_key_key;
+                """)
+
     async def create_schema(self) -> None:
         """Create database schema (idempotent)."""
         await self._initialize_schema()
@@ -271,9 +282,13 @@ class PostgreSQLBackend(QueueBackend):
 
         values = []
         external = {}
-        keyed = [task.idempotency_key for task in tasks if task.idempotency_key is not None]
+        keyed = [task for task in tasks if task.idempotency_key is not None]
+        # Concurrent batches must acquire overlapping unique keys in the same order.
+        # Keep unkeyed rows in their original slots and preserve first-wins for equal keys.
+        admission_order = iter(sorted(keyed, key=lambda task: (task.idempotency_key, task.idempotency_owner)))
         external_task_ids = []
-        for task in tasks:
+        for proposed in tasks:
+            task = next(admission_order) if proposed.idempotency_key is not None else proposed
             data = json.dumps(task.payload)
             ref = None
             if len(data) > self.config.payload_threshold_bytes:
@@ -290,28 +305,38 @@ class PostgreSQLBackend(QueueBackend):
 
         canonical = {}
         async with self.pool.acquire() as conn, conn.transaction():
-            await conn.executemany("""
+            insert = """
                 INSERT INTO tasks (
                     id, handler, payload, payload_ref, status, priority, queue_name, scheduled_at,
                     depends_on, idempotency_key, max_retries, retry_delay, timeout, metadata
                 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
-                ON CONFLICT (idempotency_key) DO NOTHING
-            """, values)
+            """
+            if keyed:
+                insert += " ON CONFLICT (idempotency_key, (COALESCE(metadata->>'user_id', ''))) DO NOTHING"
+            await conn.executemany(insert, values)
             if keyed or external:
                 rows = await conn.fetch("""
-                    SELECT id, idempotency_key, payload_ref FROM tasks
-                    WHERE id = ANY($1::text[]) OR idempotency_key = ANY($2::text[])
-                """, external_task_ids, keyed)
+                    SELECT id, idempotency_key, COALESCE(metadata->>'user_id', '') AS owner, payload_ref FROM tasks
+                    WHERE id = ANY($1::text[])
+                    UNION
+                    SELECT t.id, t.idempotency_key, requested.owner, t.payload_ref
+                    FROM unnest($2::text[], $3::text[]) AS requested(key, owner)
+                    JOIN tasks t ON t.idempotency_key = requested.key
+                                AND COALESCE(t.metadata->>'user_id', '') = requested.owner
+                """, external_task_ids, [t.idempotency_key for t in keyed], [t.idempotency_owner for t in keyed])
                 for row in rows:
                     if row["idempotency_key"] is not None:
-                        canonical[row["idempotency_key"]] = row["id"]
+                        canonical[row["idempotency_key"], row["owner"]] = row["id"]
                     # Only a newly inserted owner has this submission's fresh reference.
                     ref = row["payload_ref"]
                     if ref in external:
                         await self._store_external_payload(conn, row["id"], ref, external[ref])
             for queue in {task.queue_name or self.config.default_queue_name for task in tasks}:
                 await self._notify_queue(conn, queue)
-        return [canonical[t.idempotency_key] if t.idempotency_key is not None else t.id for t in tasks]
+            return [
+                canonical[task.idempotency_key, task.idempotency_owner] if task.idempotency_key is not None else task.id
+                for task in tasks
+            ]
 
     async def dequeue_atomic(self, queue_name: str, worker_id: str) -> Optional[Task]:
         """
@@ -517,13 +542,15 @@ class PostgreSQLBackend(QueueBackend):
                 return None
             return await self._row_to_task(conn, row)
 
-    async def get_task_by_idempotency_key(self, idempotency_key: str) -> Optional[str]:
-        """Get task ID by idempotency key."""
+    async def get_task_by_idempotency_key(self, idempotency_key: str, owner_id: Optional[str] = None) -> Optional[str]:
+        """Get the scoped task, or an unambiguous legacy lookup when the owner is omitted."""
         async with self.pool.acquire() as conn:
-            return await conn.fetchval(
-                "SELECT id FROM tasks WHERE idempotency_key = $1",
-                idempotency_key
-            )
+            if owner_id is not None:
+                return await conn.fetchval("""
+                    SELECT id FROM tasks WHERE idempotency_key = $1 AND COALESCE(metadata->>'user_id', '') = $2
+                """, idempotency_key, owner_id)
+            rows = await conn.fetch("SELECT id FROM tasks WHERE idempotency_key = $1 LIMIT 2", idempotency_key)
+            return rows[0]["id"] if len(rows) == 1 else None
 
     async def update_task(self, task: Task) -> bool:
         """Update task state."""
