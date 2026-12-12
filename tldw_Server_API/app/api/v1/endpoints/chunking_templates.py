@@ -18,7 +18,6 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 
 # Dependencies for user-specific database access
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-from tldw_Server_API.app.api.v1.endpoints import chunking as _chunking
 from tldw_Server_API.app.api.v1.schemas.chunking_templates_schemas import (
     ApplyTemplateRequest,
     ApplyTemplateResponse,
@@ -30,6 +29,7 @@ from tldw_Server_API.app.api.v1.schemas.chunking_templates_schemas import (
     TemplateValidationError,
     TemplateValidationResponse,
 )
+from tldw_Server_API.app.api.v1.utils import chunking_provider as _chunking
 from tldw_Server_API.app.core.Chunking.templates import TemplateClassifier, TemplateLearner
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, InputError, TemplateNameConflict
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.chunking_templates import (

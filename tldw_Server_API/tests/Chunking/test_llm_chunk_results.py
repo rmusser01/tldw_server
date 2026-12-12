@@ -12,6 +12,7 @@ from tldw_Server_API.app.api.v1.endpoints import chunking, chunking_templates
 from tldw_Server_API.app.core.Chunking import chunk_for_embedding, improved_chunking_process
 from tldw_Server_API.app.core.Chunking.exceptions import ProcessingError
 from tldw_Server_API.app.core.LLM_Calls import Summarization_General_Lib as analyzer
+from tldw_Server_API.app.core.Provider_Credentials import byok_helpers
 
 SOURCE = "Dr.   Gray filed notes.\n\nAnother report arrived."
 SENTENCES = ["Dr.   Gray filed notes.", "Another report arrived."]
@@ -41,7 +42,7 @@ def recorded_route(monkeypatch):
 
     registry = SimpleNamespace(get_adapter=lambda provider: Adapter() if provider == "ollama" else None)
     monkeypatch.setattr(analyzer, "get_registry", lambda: registry)
-    monkeypatch.setattr(chunking._byok_helpers, "load_server_config_snapshot", lambda: config)
+    monkeypatch.setattr(byok_helpers, "load_server_config_snapshot", lambda: config)
     from tldw_Server_API.app.core.AuthNZ.settings import get_settings
     from tldw_Server_API.app.core.Provider_Credentials import llm_provider_overrides
 
