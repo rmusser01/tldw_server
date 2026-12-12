@@ -1114,6 +1114,7 @@ async def evaluate_geval(
                     explanation=explanations_fallback.get(metric_name, ""),
                 )
 
+        # The service emits completion after storing the evaluation.
         resp_payload = GEvalResponse(
             metrics=formatted_metrics,
             average_score=fmean(metric.score for metric in formatted_metrics.values()) if formatted_metrics else 0.0,
@@ -1293,6 +1294,7 @@ async def evaluate_rag(
                     explanation=""
                 )
 
+        # The service emits completion after storing the evaluation.
         resp_payload = RAGEvaluationResponse(
             metrics=formatted_metrics,
             overall_score=result["results"].get("overall_score"),
@@ -1477,6 +1479,7 @@ async def evaluate_response_quality(
             else:
                 format_compliance = None
 
+        # The service emits completion after storing the evaluation.
         resp_payload = ResponseQualityResponse(
             metrics=metrics,
             overall_quality=result["results"].get("overall_quality", 0.0),

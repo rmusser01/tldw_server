@@ -2,13 +2,13 @@
 
 import asyncio
 import json
+import sys
 from collections import Counter
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-from tldw_Server_API.app.api.v1.endpoints.evaluations import evaluations_unified
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Evaluations import ms_g_eval
 from tldw_Server_API.app.core.Evaluations import unified_evaluation_service as service_module
@@ -25,7 +25,8 @@ _ENDPOINTS = ("https://subscriber.example.com/one", "https://subscriber.example.
 async def deliveries(monkeypatch, override_unified_service):
     """Use the real subscription and delivery database with an in-memory HTTP recipient."""
     monkeypatch.setenv("OPENAI_API_KEY", "test_recording_judge")
-    monkeypatch.setattr(evaluations_unified, "_estimate_tokens_from_texts", lambda *args, **kwargs: 10)
+    # Exercise the offline token estimate without loading a tokenizer vocabulary.
+    monkeypatch.setitem(sys.modules, "tiktoken", None)
     monkeypatch.setattr(service_module, "is_test_mode", lambda: True)
 
     def judge(*, summary, **kwargs):
