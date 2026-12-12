@@ -14,6 +14,7 @@ from tldw_Server_API.app.core.Context_Integrity.prompt_loader import load_prompt
 
 from ..base import BaseChunkingStrategy, ChunkMetadata, ChunkResult
 from ..exceptions import ProcessingError
+from ._windows import window_starts
 from .provider_call import LLM_USAGE_SUCCEEDED_KEY, LLM_USAGE_TRACKER_KEY, call_chunk_analyzer
 
 
@@ -134,14 +135,11 @@ class RollingSummarizeStrategy(BaseChunkingStrategy):
         sentences_with_spans = self._split_into_sentences_with_spans(text)
         if not sentences_with_spans:
             return []
-        segments = []
-        step = max(1, max_size - overlap)
-        for start in range(0, len(sentences_with_spans), step):
-            window = sentences_with_spans[start:start + max_size]
-            segment = " ".join(sentence for sentence, _, _ in window)
-            segments.append((segment, window[0][1], window[-1][2], len(window)))
-            if start + len(window) == len(sentences_with_spans):
-                break
+        segments: list[tuple[str, int, int, int]] = []
+        for start in window_starts(len(sentences_with_spans), max_size, overlap):
+            current = sentences_with_spans[start:start + max_size]
+            seg_text = " ".join(sentence for sentence, _, _ in current)
+            segments.append((seg_text, current[0][1], current[-1][2], len(current)))
         return segments
 
     def _create_summarization_prompt(self,

@@ -12,6 +12,7 @@ from typing import Any, Optional
 from loguru import logger
 
 from ..base import BaseChunkingStrategy, ChunkMetadata, ChunkResult
+from ._windows import window_starts
 
 _SENTENCE_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AttributeError,
@@ -328,9 +329,8 @@ class SentenceChunkingStrategy(BaseChunkingStrategy):
             combined = self._combine_short_sentences_with_spans(combined, min_length)
 
         records: list[dict[str, Any]] = []
-        step = max(1, max_size - overlap)
 
-        for i in range(0, len(combined), step):
+        for i in window_starts(len(combined), max_size, overlap):
             window = combined[i:i + max_size]
             if not window:
                 continue

@@ -95,6 +95,8 @@ def test_split_utf8_returns_exact_source_windows_in_both_modes(tokenizers, size,
         while end < len(text) and unicodedata.combining(text[end]):
             end += 1
         expected.append((text[positions[0] : end], positions[0], end, len(positions)))
+        if i + size >= len(byte_chars):
+            break
 
     chunker = Chunker()
     options = {"method": "tokens", "max_size": size, "overlap": overlap, "tokenizer_name": "gpt2"}
@@ -215,6 +217,8 @@ def test_slow_transformers_byte_tokens_share_scalars_and_preserve_whitespace(tok
     for i in range(0, len(byte_chars), size - overlap):
         positions = byte_chars[i : i + size]
         expected.append((text[positions[0] : positions[-1] + 1], positions[0], positions[-1] + 1, len(positions)))
+        if i + size >= len(byte_chars):
+            break
     strategy = TokenChunkingStrategy(tokenizer_name=model)
     rows = strategy.chunk_with_metadata(text, size, overlap)
     assert [(r.text, r.metadata.start_char, r.metadata.end_char, r.metadata.token_count) for r in rows] == expected

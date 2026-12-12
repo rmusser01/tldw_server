@@ -33,6 +33,7 @@ from tldw_Server_API.app.core.Context_Integrity.prompt_loader import load_prompt
 
 from ..base import BaseChunkingStrategy, ChunkMetadata, ChunkResult
 from ..exceptions import ProcessingError
+from ._windows import window_starts
 from .provider_call import LLM_USAGE_SUCCEEDED_KEY, LLM_USAGE_TRACKER_KEY, call_chunk_analyzer
 
 
@@ -100,9 +101,8 @@ class PropositionChunkingStrategy(BaseChunkingStrategy):
 
     def _pack_propositions(self, propositions: list[str], max_size: int, overlap: int) -> list[str]:
         """Pack consecutive claims into the same windows for text and metadata callers."""
-        step = max(1, max_size - overlap)
         chunks: list[str] = []
-        for i in range(0, len(propositions), step):
+        for i in window_starts(len(propositions), max_size, overlap):
             window = propositions[i:i + max_size]
             if not window:
                 continue
@@ -174,10 +174,9 @@ class PropositionChunkingStrategy(BaseChunkingStrategy):
             return [ChunkResult(text=text, metadata=md)]
 
         results: list[ChunkResult] = []
-        step = max(1, max_size - overlap)
         total_props = len(spans)
 
-        for i in range(0, total_props, step):
+        for i in window_starts(total_props, max_size, overlap):
             window = spans[i:i + max_size]
             if not window:
                 continue
@@ -195,7 +194,7 @@ class PropositionChunkingStrategy(BaseChunkingStrategy):
                 word_count=len(chunk_text.split()) if chunk_text else 0,
                 language=self.language,
                 overlap_with_previous=overlap if i > 0 else 0,
-                overlap_with_next=overlap if (i + step) < total_props else 0,
+                overlap_with_next=overlap if i + max_size < total_props else 0,
                 method='propositions',
                 options={
                     'engine': engine,
