@@ -47,10 +47,10 @@ async function openRolePlaySetup(page: Page): Promise<void> {
 
   if (!openedDirectly) {
     await page.getByRole("button", { name: "More options", exact: true }).click()
-    await page.getByRole("button", { name: "Role-play setup", exact: true }).filter({ visible: true }).first().click()
+    await page.getByRole("button", { name: "Character & scene", exact: true }).filter({ visible: true }).first().click()
   }
 
-  const dialog = page.getByRole("dialog", { name: "Role-play setup" })
+  const dialog = page.getByRole("dialog", { name: "Character & scene" })
   await expect(dialog).toBeVisible({
     timeout: 15_000,
   })
@@ -66,7 +66,7 @@ async function openRolePlaySetup(page: Page): Promise<void> {
       },
       {
         timeout: 5_000,
-        message: "Role-play setup drawer should settle inside the viewport",
+        message: "Character & scene sheet should settle inside the viewport",
       },
     )
     .toBe(true)
@@ -140,7 +140,7 @@ test.describe("Character Chat Phase 6 signoff", () => {
       await waitForVisualSettle(page)
       await expectNoHorizontalOverflow(
         page,
-        `${viewport.label} role-play setup drawer`,
+        `${viewport.label} Character & scene sheet`,
       )
 
       await assertNoCriticalErrors(diagnostics)

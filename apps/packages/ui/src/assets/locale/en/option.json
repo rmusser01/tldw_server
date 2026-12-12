@@ -2777,7 +2777,8 @@
     "label": "Prompt",
     "favorites": "Favorites",
     "system": "System prompts",
-    "quick": "Quick prompts"
+    "quick": "Quick prompts",
+    "savedPrompts": "Saved prompts"
   },
   "moderationReview": {
     "nav": "Moderation Review",

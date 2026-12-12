@@ -70,9 +70,6 @@ vi.mock("@/components/Common/PromptSelect", () => ({
     return <button type="button">Choose system prompt</button>
   }
 }))
-vi.mock("@/components/Common/PersonaBuddy/BuddyManagementButton", () => ({
-  BuddyManagementButton: () => <button type="button">Avatar</button>
-}))
 vi.mock("@/components/Layouts/ConnectionStatus", () => ({
   ConnectionStatus: () => <span>Connection status</span>
 }))
@@ -85,10 +82,6 @@ vi.mock("../playground-features", () => ({
   }) => (
     <button onClick={() => onChange?.("balanced")}>Balanced generation</button>
   ),
-  SystemPromptTemplatesButton: () => (
-    <button type="button">System prompt templates</button>
-  ),
-  SystemPromptTemplatesModal: () => null,
   SessionCostEstimation: () => <button type="button">Session cost</button>
 }))
 
@@ -114,11 +107,6 @@ const props = (overrides: Partial<Props> = {}): Props => ({
   toolsButton: <button type="button">More tools</button>,
   voiceChatButton: <button type="button">Voice chat</button>,
   modelUsageBadge: null,
-  selectedSystemPrompt: undefined,
-  systemPrompt: "",
-  setSystemPrompt: vi.fn(),
-  setSelectedSystemPrompt: vi.fn(),
-  setSelectedQuickPrompt: vi.fn(),
   temporaryChat: false,
   onToggleTemporaryChat: vi.fn(),
   privateChatLocked: false,
@@ -140,9 +128,8 @@ const props = (overrides: Partial<Props> = {}): Props => ({
   voiceChatEnabled: false,
   speechTooltip: "Dictation",
   onDictationToggle: vi.fn(),
-  onTemplateSelect: vi.fn(),
+  onOpenInstructions: vi.fn(),
   selectedModel: "mira-model",
-  currentProvider: "openai",
   resolvedProviderKey: "openai",
   messages: [],
   selectedDocumentsCount: 0,
@@ -220,13 +207,13 @@ describe("Casual task-based customization", () => {
       within(region).getByRole("button", { name: "Search & Context" })
     ).toBeVisible()
     expect(
-      within(region).getByRole("button", { name: "Role-play setup" })
+      within(region).getByRole("button", { name: "Character & scene" })
     ).toBeVisible()
     expect(
       within(region).getByRole("button", { name: "Generation style" })
     ).toBeVisible()
     expect(
-      within(region).getByRole("button", { name: "System prompts" })
+      within(region).getByRole("button", { name: "Instructions" })
     ).toBeVisible()
   })
 
@@ -421,7 +408,7 @@ describe("Casual task-based customization", () => {
               compareFeatureEnabled
               onToggleCompare={noop}
               selectedCharacterName={null}
-              onOpenActorSettings={noop}
+              onOpenCharacterScene={noop}
               onModeAnnouncement={noop}
               t={t}
             />
@@ -561,13 +548,10 @@ describe("Casual task-based customization", () => {
         })
       ).toBeVisible()
       expect(
-        within(character).getByRole("button", { name: "Role-play setup" })
+        within(character).getByRole("button", { name: "Character & scene" })
       ).toBeVisible()
       expect(
         within(region).getByRole("button", { name: "Compare models" })
-      ).toBeVisible()
-      expect(
-        within(response).getByRole("button", { name: "Choose system prompt" })
       ).toBeVisible()
       expect(customize()).toHaveAttribute("aria-expanded", "true")
     }
@@ -701,7 +685,6 @@ describe("Casual task-based customization", () => {
     expect(screen.getByText("Story instructions")).toBeVisible()
     expect(screen.getByText("Object responses")).toBeVisible()
     expect(value.onToggleWebSearch).not.toHaveBeenCalled()
-    expect(value.setSystemPrompt).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -861,7 +844,6 @@ describe("Casual task-based customization", () => {
     expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue(
       "unsent character opening"
     )
-    expect(value.setSystemPrompt).not.toHaveBeenCalled()
     expect(value.onToggleTemporaryChat).not.toHaveBeenCalled()
   })
 })

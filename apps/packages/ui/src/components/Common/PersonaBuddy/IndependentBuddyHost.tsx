@@ -253,15 +253,22 @@ export const IndependentBuddySession = ({
       poll?.stop()
     }
   }, [revision, profilePages, conversationPages, setAttached])
-  React.useEffect(
-    () => () => {
-      useBuddyManagementStore.getState().setAttached(false)
-      useBuddyManagementStore.getState().close()
-    },
-    []
-  )
+  React.useEffect(() => {
+    useBuddyManagementStore.getState().setHostReady(true)
+    return () => {
+      const store = useBuddyManagementStore.getState()
+      store.setAttached(false)
+      store.setHostReady(false)
+      store.setCurrentName(null)
+      store.close()
+    }
+  }, [])
   const binding = attachment.attachment
   const profile = profiles.find((p) => p.id === binding?.buddy_id)
+  const profileName = profile?.name ?? null
+  React.useEffect(() => {
+    useBuddyManagementStore.getState().setCurrentName(profileName)
+  }, [profileName])
   const assets = React.useMemo(
     () => (profile ? buddyAssets(profile) : {}),
     [profile]

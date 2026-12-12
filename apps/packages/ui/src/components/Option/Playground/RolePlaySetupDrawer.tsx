@@ -1,6 +1,7 @@
 import React from "react"
-import { Button, Drawer, Input, Modal, Skeleton, Switch } from "antd"
+import { Button, Input, Modal, Skeleton, Switch } from "antd"
 import { useTranslation } from "react-i18next"
+import { useShallow } from "zustand/react/shallow"
 import { X } from "lucide-react"
 
 import { AssistantSelect } from "@/components/Common/AssistantSelect"
@@ -23,16 +24,14 @@ import {
   type ActorSceneRecord
 } from "@/services/actor-settings"
 
-import { RolePlaySetupPreview } from "./RolePlaySetupPreview"
 import type { RolePlayState } from "./role-play-state"
-import { getDefaultRolePlayGenerationStyle } from "./role-play-state"
 import { SavedRolePlaySetupsPanel } from "./SavedRolePlaySetupsPanel"
-import {
-  PRESETS,
-  SystemPromptTemplatesModal,
-  type PresetKey,
-  type PromptTemplate
-} from "./playground-features"
+import { assistantSwitchStartsNewChat, type SwitchChat } from "./character-switch"
+import { openActorSettings } from "./playground-cockpit-actions"
+import { useInstructionsSummary } from "./PlaygroundInstructions"
+import { instructionsSourceLabel, type InstructionsCharacter } from "./InstructionsSheet"
+import { useBuddyManagementStore } from "@/store/buddy-management"
+import { PRESETS, type PresetKey } from "./playground-features"
 import {
   clearRolePlayScene,
   resetRolePlayScene,
@@ -46,13 +45,6 @@ import type {
 export type RolePlaySetupApplyPayload = {
   identitySelection?: AssistantSelection
   clearIdentity?: boolean
-  clearBehavior?: boolean
-  resetGenerationStyle?: boolean
-  behaviorTemplate?: Pick<
-    PromptTemplate,
-    "id" | "title" | "content" | "category"
-  >
-  generationPresetKey?: PresetKey
   sceneSettings?: ActorSettings
 }
 
@@ -95,6 +87,8 @@ type RolePlaySetupDrawerProps = {
   savedSetupDraftName?: string
   savedSetupNameFallback?: string
   onClose: () => void
+  /** Behavior is this chat's instructions: edited in the Instructions sheet. */
+  onEditInstructions?: () => void
   onApply: (payload: RolePlaySetupApplyPayload, context?: RolePlayApplyContext) => boolean | void | Promise<boolean | void>
   /** Retain the initiating action; admit only its exact synchronous producer receipts. */
   captureApplyGuard?: () => RolePlayApplyGuard
@@ -106,6 +100,8 @@ type RolePlaySetupDrawerProps = {
   onRenameSavedSetup?: (id: string, name: string) => void
   onDeleteSavedSetup?: (id: string) => void
   returnFocusRef?: React.RefObject<HTMLElement>
+  /** Lets Behavior say "{{name}}'s own prompt" when a saved character chat sends the character's. */
+  instructionsCharacter?: InstructionsCharacter | null
 }
 
 const recomputeActive = (state: Omit<RolePlayState, "active">): RolePlayState => ({
@@ -136,8 +132,9 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
   ragPinnedResultIds = [],
   savedRolePlaySetups = [],
   savedSetupDraftName = "",
-  savedSetupNameFallback = "New role-play setup",
+  savedSetupNameFallback = "New setup",
   onClose,
+  onEditInstructions,
   onApply,
   captureApplyGuard,
   onSavedSetupDraftNameChange,
@@ -147,10 +144,20 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
   onSavedSetupApplied,
   onRenameSavedSetup,
   onDeleteSavedSetup,
-  returnFocusRef
+  returnFocusRef,
+  instructionsCharacter
 }) => {
   const { t } = useTranslation(["playground", "common", "option"])
   const personaGuidanceId = React.useId()
+  const savedSetupsId = React.useId()
+  const [savedSetupsOpen, setSavedSetupsOpen] = React.useState(false)
+  // False when the sheet closes so another surface (the Scene Director) can take focus.
+  const returnFocusOnCloseRef = React.useRef(true)
+  React.useEffect(() => {
+    if (!open) return
+    setSavedSetupsOpen(false)
+    returnFocusOnCloseRef.current = true
+  }, [open])
   const applyScene = useActorStore(state => state.applyScene)
   const [modal, modalContextHolder] = Modal.useModal()
   const editRevisionRef = React.useRef(0)
@@ -205,9 +212,6 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     React.useState<AssistantSelection | null>(null)
   const [applyError, setApplyError] = React.useState<string | null>(null)
   const [clearIdentity, setClearIdentity] = React.useState(false)
-  const [clearBehavior, setClearBehavior] = React.useState(false)
-  const [resetGenerationStyle, setResetGenerationStyle] = React.useState(false)
-  const [templatesOpen, setTemplatesOpen] = React.useState(false)
   const [sceneLoadError, setSceneLoadError] = React.useState<string | null>(null)
   const [sceneReadRevision, setSceneReadRevision] = React.useState(0)
   const readSourceRef = React.useRef<(() => boolean) | null>(null)
@@ -223,6 +227,28 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
   const historySelection = useHistorySelectionContext()
   const { sceneHistoryId, isSceneHistoryIdCurrent } = useActorSceneHistoryId(historySelection, historyId, serverChatId)
   const personaIdentityUnavailable = isProtectedTrackedPersonaUnavailable(Boolean(historySelection), stagedIdentity?.kind, getAssistantSelectionMode(stagedIdentity))
+  // The same rule Apply routes by, so a row says "Starts a new chat" only when it will.
+  const switchChat = useStoreMessageOption(
+    useShallow((state): SwitchChat => ({
+      serverChatId: state.serverChatId,
+      historyId: state.historyId,
+      temporaryChat: state.temporaryChat,
+      serverChatMetaLoaded: state.serverChatMetaLoaded,
+      serverChatAssistantKind: state.serverChatAssistantKind,
+      serverChatAssistantId: state.serverChatAssistantId,
+      serverChatCharacterId: state.serverChatCharacterId
+    }))
+  )
+  const switchHistory = {
+    present: Boolean(historySelection),
+    ownerKind: historySelection?.getCurrent().owner?.kind ?? null
+  }
+  const startsNewChat = (selection: AssistantSelection | null) =>
+    assistantSwitchStartsNewChat(selection, switchChat, switchHistory)
+  const newChatNote = t("playground:composer.startsNewChat", "Starts a new chat")
+  const instructionsSummary = useInstructionsSummary()
+  const avatarHostReady = useBuddyManagementStore((state) => state.hostReady)
+  const avatarName = useBuddyManagementStore((state) => state.currentName)
   const historySelectionRef = React.useRef(historySelection)
   historySelectionRef.current = historySelection
   const selectionSignal = historySelection?.getSignal()
@@ -251,10 +277,6 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     sceneViewRef.current = sceneView
   const renderedSceneView = sceneViewRef.current
 
-  const [stagedBehaviorTemplate, setStagedBehaviorTemplate] =
-    React.useState<RolePlaySetupApplyPayload["behaviorTemplate"]>(null)
-  const [stagedGenerationKey, setStagedGenerationKey] =
-    React.useState<PresetKey | null>(null)
 
   const dismissalSource = dismissalSourceRef.current
   const loadedScene = loadedSceneRef.current
@@ -267,15 +289,18 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     change()
   }, [isDraftCurrent])
 
-  const closeAndReturnFocus = React.useCallback(() => {
+  const closeAndReturnFocus = React.useCallback((returnFocus = true) => {
     if (applyingRef.current) return
+    returnFocusOnCloseRef.current = returnFocus
     onClose()
     // The parent can unmount the drawer immediately; restore after its portal
     // has released background focus suppression.
-    window.requestAnimationFrame(() => returnFocusRef?.current?.focus())
+    if (returnFocus)
+      window.requestAnimationFrame(() => returnFocusRef?.current?.focus())
   }, [onClose, returnFocusRef])
 
-  const requestClose = React.useCallback(() => {
+  /** `then` runs after the sheet closes (never on "Keep editing"), and takes focus instead of the opener. */
+  const requestClose = React.useCallback((then?: () => void) => {
     if (
       !mountedRef.current ||
       !scopeRef.current.open ||
@@ -288,13 +313,13 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     const dirty =
       stagedIdentity !== null ||
       clearIdentity ||
-      clearBehavior ||
-      resetGenerationStyle ||
-      stagedBehaviorTemplate !== null ||
-      stagedGenerationKey !== null ||
       (baselineSceneRef.current !== undefined &&
         JSON.stringify(sceneDraft) !== baselineSceneRef.current)
-    if (!dirty) return closeAndReturnFocus()
+    if (!dirty) {
+      closeAndReturnFocus(!then)
+      then?.()
+      return
+    }
     const revision = editRevisionRef.current
     const lifetimeRevision = lifetimeRef.current.revision
     const canDismiss = () =>
@@ -309,35 +334,33 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     modal.confirm({
       title: t(
         "playground:composer.discardSetupTitle",
-        "Discard unsaved role-play setup?"
+        "Discard unsaved changes?"
       ),
       content: t(
         "playground:composer.discardSetupHelp",
-        "Your staged setup will be discarded. Identity and behavior already applied remain in effect."
+        "Your character and scene changes will be discarded."
       ),
       okText: t("common:discard", "Discard"),
       cancelText: t("common:keepEditing", "Keep editing"),
       onOk: () => {
-        if (canDismiss()) closeAndReturnFocus()
+        if (!canDismiss()) return
+        closeAndReturnFocus(!then)
+        then?.()
       }
     })
   }, [
-    clearBehavior,
     clearIdentity,
     closeAndReturnFocus,
     dismissalSource,
     modal,
     renderedSceneView,
-    resetGenerationStyle,
     sceneDraft,
-    stagedBehaviorTemplate,
-    stagedGenerationKey,
     stagedIdentity,
     t
   ])
 
   React.useEffect(() => {
-    if (!open || saving || templatesOpen) return
+    if (!open || saving) return
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing) return
       const content = contentRef.current
@@ -353,7 +376,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     }
     window.addEventListener("keydown", handleEscape, true)
     return () => window.removeEventListener("keydown", handleEscape, true)
-  }, [open, saving, templatesOpen, requestClose])
+  }, [open, saving, requestClose])
 
   React.useEffect(() => {
     if (!open) return
@@ -459,11 +482,6 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     setSceneDraft(null)
     setStagedIdentity(null)
     setClearIdentity(false)
-    setClearBehavior(false)
-    setResetGenerationStyle(false)
-    setStagedBehaviorTemplate(null)
-    setStagedGenerationKey(null)
-    setTemplatesOpen(false)
     setSceneLoadError(null)
 
     const load = async () => {
@@ -521,40 +539,16 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
   )
 
   const afterState = React.useMemo(() => {
-    const stagedPreset = stagedGenerationKey
-      ? PRESETS.find((preset) => preset.key === stagedGenerationKey)
-      : null
     const next = {
       identity: clearIdentity ? null : stagedIdentity ?? beforeState.identity,
-      behavior: clearBehavior
-        ? null
-        : stagedBehaviorTemplate
-          ? {
-              source: "template" as const,
-              templateId: stagedBehaviorTemplate.id,
-              title: stagedBehaviorTemplate.title,
-              modified: false
-            }
-          : beforeState.behavior,
+      behavior: beforeState.behavior,
       scene: scenePreview.active
         ? {
             active: true,
             summary: scenePreview.summary
           }
         : null,
-      generationStyle: resetGenerationStyle
-        ? getDefaultRolePlayGenerationStyle()
-        : stagedPreset
-          ? {
-              key: stagedPreset.key,
-              label: String(
-                t(
-                  `playground:presets.${stagedPreset.key}.label`,
-                  stagedPreset.label
-                )
-              )
-            }
-          : beforeState.generationStyle,
+      generationStyle: beforeState.generationStyle,
       context: beforeState.context
     }
     return recomputeActive(next)
@@ -563,18 +557,11 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     beforeState.context,
     beforeState.generationStyle,
     beforeState.identity,
-    clearBehavior,
     clearIdentity,
-    resetGenerationStyle,
     scenePreview.active,
     scenePreview.summary,
-    stagedBehaviorTemplate,
-    stagedGenerationKey,
-    stagedIdentity,
-    t
+    stagedIdentity
   ])
-  const previewChanged = (["identity", "behavior", "scene", "generationStyle", "context"] as const)
-    .some(key => JSON.stringify(beforeState[key]) !== JSON.stringify(afterState[key]))
 
   const updateSceneEnabled = React.useCallback((checked: boolean) => {
     stage(() => setSceneDraft((current) => ({ ...getDraft(current), isEnabled: checked })))
@@ -584,21 +571,6 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     (event: React.ChangeEvent<HTMLTextAreaElement>) => {
       const value = event.target.value
       stage(() => setSceneDraft((current) => ({ ...getDraft(current), notes: value })))
-    },
-    [stage]
-  )
-
-  const updateAspectValue = React.useCallback(
-    (aspectId: string, value: string) => {
-      stage(() => setSceneDraft((current) => {
-        const base = getDraft(current)
-        return {
-          ...base,
-          aspects: (base.aspects || []).map((aspect) =>
-            aspect.id === aspectId ? { ...aspect, value } : aspect
-          )
-        }
-      }))
     },
     [stage]
   )
@@ -890,14 +862,6 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     const payload: RolePlaySetupApplyPayload = {}
     if (clearIdentity) payload.clearIdentity = true
     else if (stagedIdentity) payload.identitySelection = stagedIdentity
-    if (clearBehavior) payload.clearBehavior = true
-    if (!clearBehavior && stagedBehaviorTemplate) {
-      payload.behaviorTemplate = stagedBehaviorTemplate
-    }
-    if (resetGenerationStyle) payload.resetGenerationStyle = true
-    if (!resetGenerationStyle && stagedGenerationKey) {
-      payload.generationPresetKey = stagedGenerationKey
-    }
 
     const intent = JSON.stringify(payload)
     if (sceneDraft) {
@@ -908,14 +872,10 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
       clearIdentity || stagedIdentity?.kind === "persona" ? null : stagedIdentity?.id)
   }, [
     applyWithScene,
-    clearBehavior,
     clearIdentity,
     onApply,
     personaIdentityUnavailable,
-    resetGenerationStyle,
     sceneDraft,
-    stagedBehaviorTemplate,
-    stagedGenerationKey,
     stagedIdentity
   ])
 
@@ -1000,26 +960,6 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     }
   }, [isDraftCurrent, modal, reviewingScene, t])
 
-  const handleBehaviorTemplateSelect = React.useCallback((template: PromptTemplate) => {
-    stage(() => {
-    setStagedBehaviorTemplate({
-      id: template.id,
-      title: template.title,
-      content: template.content,
-      category: template.category
-    })
-    setClearBehavior(false)
-    setTemplatesOpen(false)
-    })
-  }, [stage])
-
-  const selectGenerationPreset = React.useCallback((presetKey: PresetKey) => {
-    stage(() => {
-      setStagedGenerationKey(presetKey)
-      setResetGenerationStyle(false)
-    })
-  }, [stage])
-
   const buildRolePlaySetupSavePayload =
     React.useCallback((): RolePlaySetupSavePayload => {
       const identity =
@@ -1034,18 +974,21 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
               name: afterState.identity.name
             }
           : null
-      const behavior = afterState.behavior
-        ? {
-            source: afterState.behavior.source,
-            templateId: afterState.behavior.templateId ?? null,
-            templateTitle: afterState.behavior.title ?? null,
-            templateCategory: stagedBehaviorTemplate?.category ?? null,
-            systemPrompt:
-              stagedBehaviorTemplate?.content ??
-              String(currentSystemPrompt || "").trim(),
-            modified: afterState.behavior.modified
-          }
-        : null
+      const behaviorPrompt = String(currentSystemPrompt || "").trim()
+      // A library prompt alone has no text here to save; saving its name
+      // would label a setup that restores nothing.
+      const behavior =
+        afterState.behavior &&
+        !(afterState.behavior.source === "custom" && !behaviorPrompt)
+          ? {
+              source: afterState.behavior.source,
+              templateId: afterState.behavior.templateId ?? null,
+              templateTitle: afterState.behavior.title ?? null,
+              templateCategory: null,
+              systemPrompt: behaviorPrompt,
+              modified: afterState.behavior.modified
+            }
+          : null
       const generationKey = isPresetKey(afterState.generationStyle?.key)
         ? afterState.generationStyle.key
         : null
@@ -1087,8 +1030,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
       savedSetupDraftName,
       savedSetupNameFallback,
       sceneDraft,
-      scenePreview.active,
-      stagedBehaviorTemplate
+      scenePreview.active
     ])
 
   const handleSaveCurrentRolePlaySetup = React.useCallback(() => {
@@ -1133,36 +1075,17 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
             }
           : null
       )
-  const visibleAspects = (draft.aspects ?? []).slice(0, 4)
-  const activeGenerationKey =
-    stagedGenerationKey ??
-    (isPresetKey(beforeState.generationStyle?.key)
-      ? beforeState.generationStyle.key
-      : null)
 
   return (
-    <Drawer
-      placement="right"
+    <Modal
       closeIcon={<X className="h-4 w-4 text-text-muted" aria-hidden="true" />}
-      size={480}
-      styles={{
-        wrapper: { maxWidth: "100vw" },
-        section: {
-          background: "rgb(var(--color-surface))",
-          color: "rgb(var(--color-text))"
-        },
-        header: { borderColor: "rgb(var(--color-border))" },
-        body: { padding: 16 },
-        footer: {
-          borderColor: "rgb(var(--color-border))",
-          padding: "12px 16px max(12px, env(safe-area-inset-bottom))"
-        }
-      }}
+      width={600}
       open={open}
-      onClose={requestClose}
-      keyboard={!saving && !templatesOpen}
-      afterOpenChange={(isOpen) => {
-        if (!isOpen) returnFocusRef?.current?.focus()
+      onCancel={() => requestClose()}
+      maskClosable={false}
+      keyboard={!saving}
+      afterClose={() => {
+        if (returnFocusOnCloseRef.current) returnFocusRef?.current?.focus()
       }}
       footer={
         <div className="space-y-2">
@@ -1184,7 +1107,22 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
               )}
             </p>
           ) : null}
-          <div className="flex flex-wrap justify-end gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {onSaveRolePlaySetup &&
+            onSavedSetupDraftNameChange &&
+            onPreviewSavedSetup &&
+            onApplySavedSetup &&
+            onRenameSavedSetup &&
+            onDeleteSavedSetup ? (
+              <Button
+                type="text"
+                aria-expanded={savedSetupsOpen}
+                aria-controls={savedSetupsId}
+                onClick={() => setSavedSetupsOpen((current) => !current)}>
+                {t("playground:composer.savedSetups", "Saved setups")}
+              </Button>
+            ) : <span />}
+            <div className="flex flex-wrap justify-end gap-2">
             {applyError && acceptedSettingsRef.current?.destination.isCurrent() ? (
               <Button loading={reviewingScene} disabled={saving || !isDraftCurrent()} onClick={() => void reviewSavedScene()}>
                 {t("playground:composer.sceneReviewAction", "Review saved scene")}
@@ -1201,7 +1139,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
                 {t("common:retry", "Retry")}
               </Button>
             ) : null}
-            <Button disabled={saving} onClick={closeAndReturnFocus}>
+            <Button disabled={saving} onClick={() => closeAndReturnFocus()}>
               {t("common:cancel", "Cancel")}
             </Button>
             <Button
@@ -1213,10 +1151,11 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
               onClick={handleApply}>
               {t("common:apply", "Apply")}
             </Button>
+            </div>
           </div>
         </div>
       }
-      title={t("playground:composer.rolePlaySetup", "Role-play setup")}>
+      title={t("playground:composer.characterScene", "Character & scene")}>
       {modalContextHolder}
       <fieldset
         ref={contentRef}
@@ -1256,29 +1195,89 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
                 variant="dropdown"
                 selection={selectedIdentity}
                 onSelectionChange={(selection) => stage(() => {
-                  setStagedIdentity(selection)
+                  // The chat's own character keeps it as it is; re-applying it as tracked could start a new chat no row labelled.
+                  const current = beforeState.identity
+                  const same = Boolean(
+                    selection && current?.id && current.kind === selection.kind && current.id === String(selection.id)
+                  )
+                  setStagedIdentity(same ? null : selection)
                   setClearIdentity(false)
                 })}
+                noneOption={{
+                  label: t("playground:composer.noCharacter", "No character"),
+                  selected: afterState.identity == null,
+                  note: startsNewChat(null) ? newChatNote : null,
+                  onSelect: () => stage(() => {
+                    setStagedIdentity(null)
+                    setClearIdentity(Boolean(beforeState.identity))
+                  })
+                }}
+                entryNote={(candidate) => (startsNewChat(candidate) ? newChatNote : null)}
+                hideActorSettings
                 showLabel
                 className="inline-flex min-h-9 w-full items-center justify-start gap-2 rounded-md border border-border bg-surface2 px-3 py-2 text-text"
                 iconClassName="h-4 w-4"
               />
+              {/* Tracked: the sheet passes no selectionModePreference, so its character picks apply as tracked. */}
+              {startsNewChat({ kind: "character", id: "", name: "", metadata: { selectionMode: "tracked" } }) ? (
+                <p className="text-xs text-text-subtle">
+                  {switchChat.temporaryChat
+                    ? t(
+                        "playground:composer.switchStartsNewChatTemporary",
+                        "Switching character starts a new chat, and this temporary chat isn't kept."
+                      )
+                    : t(
+                        "playground:composer.switchStartsNewChat",
+                        "Switching character starts a new chat. This one stays in History, and your draft comes with you."
+                      )}
+                </p>
+              ) : null}
             </div>
-            <div className="space-y-1">
+            <div className="space-y-1" data-testid="role-play-behavior">
               <div className="text-xs font-medium text-text">
                 {t("playground:composer.context.behavior", "Behavior")}
               </div>
-              <Button block onClick={() => { if (isDraftCurrent()) setTemplatesOpen(true) }}>
-                {stagedBehaviorTemplate
-                  ? stagedBehaviorTemplate.title
-                  : t(
-                      "playground:composer.chooseBehaviorTemplate",
-                      "Choose behavior template"
-                    )}
-              </Button>
+              <div className="flex min-h-9 items-center justify-between gap-2 rounded-md border border-border bg-surface2 px-3 py-1.5">
+                {instructionsSummary ? (
+                  <span className="flex min-w-0 items-center gap-1 text-sm text-text">
+                    <span className="truncate">{instructionsSourceLabel(instructionsSummary, t, instructionsCharacter)}</span>
+                    {instructionsSummary.edited ? (
+                      <span className="shrink-0 text-text-muted">{t("playground:instructions.edited", "(edited)")}</span>
+                    ) : null}
+                  </span>
+                ) : <span />}
+                {onEditInstructions ? (
+                  <Button size="small" onClick={onEditInstructions}>
+                    {t("playground:composer.editInInstructions", "Edit in Instructions")}
+                  </Button>
+                ) : null}
+              </div>
             </div>
           </div>
         </section>
+
+        {avatarHostReady ? (
+          <section
+            aria-label={t("playground:composer.avatar", "Avatar")}
+            className="flex items-center justify-between gap-3 rounded-md border border-border bg-surface p-3">
+            <div className="min-w-0">
+              <h3 className="text-sm font-semibold text-text">{t("playground:composer.avatar", "Avatar")}</h3>
+              <p className="truncate text-sm text-text">{avatarName ?? t("playground:composer.avatarNone", "No avatar")}</p>
+              <p className="text-xs text-text-muted">
+                {t("playground:composer.avatarDecoration", "Decoration only; doesn't change the conversation")}
+              </p>
+            </div>
+            {/* Opens over the sheet, so the draft here stays. */}
+            <Button
+              onClick={() =>
+                useBuddyManagementStore
+                  .getState()
+                  .show(serverChatId ? { scope_type: "conversation", scope_id: serverChatId } : null, null)
+              }>
+              {t("playground:composer.avatarChange", "Change")}
+            </Button>
+          </section>
+        ) : null}
 
         <section
           aria-label={t("playground:composer.context.scene", "Scene")}
@@ -1303,11 +1302,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
             />
           </div>
 
-          <details open={draft.isEnabled} className="space-y-3">
-            <summary className="cursor-pointer text-xs font-medium text-text-muted">
-              {t("playground:composer.sceneDetails", "Scene details")}
-            </summary>
-            <Input.TextArea
+          <Input.TextArea
               aria-label={t("playground:composer.sceneNotes", "Scene notes")}
               value={draft.notes}
               onChange={updateSceneNotes}
@@ -1318,21 +1313,6 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
               )}
             />
 
-            <div className="grid gap-2 sm:grid-cols-2">
-              {visibleAspects.map((aspect) => (
-                <label key={aspect.id} className="space-y-1 text-xs text-text-muted">
-                  <span>{aspect.name}</span>
-                  <Input
-                    aria-label={aspect.name}
-                    value={aspect.value}
-                    onChange={(event) =>
-                      updateAspectValue(aspect.id, event.target.value)
-                    }
-                  />
-                </label>
-              ))}
-            </div>
-
             <div className="flex flex-wrap gap-2">
               <Button onClick={() => stage(() => setSceneDraft(clearRolePlayScene(sceneDraft)))}>
                 {t("playground:composer.clearScene", "Clear scene")}
@@ -1340,91 +1320,20 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
               <Button onClick={() => stage(() => setSceneDraft(resetRolePlayScene()))}>
                 {t("playground:composer.resetScene", "Reset scene")}
               </Button>
+              <Button type="link" onClick={() => requestClose(openActorSettings)}>
+                {t("playground:composer.openSceneDirector", "Open Scene Director")}
+              </Button>
             </div>
-          </details>
         </section>
-
-        <section
-          aria-label={t("playground:presets.generationStyle", "Generation style")}
-          className="space-y-3 rounded-md border border-border bg-surface p-3">
-          <h3 className="text-sm font-semibold text-text">
-            {t("playground:presets.generationStyle", "Generation style")}
-          </h3>
-          <div
-            role="radiogroup"
-            aria-label={t(
-              "playground:presets.generationStyle",
-              "Generation style"
-            )}
-            className="grid gap-2 sm:grid-cols-4">
-            {PRESETS.map((preset) => {
-              const selected = activeGenerationKey === preset.key
-              const label = String(
-                t(
-                  `playground:presets.${preset.key}.label`,
-                  preset.label
-                )
-              )
-              return (
-                <label
-                  key={preset.key}
-                  className={`flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-left text-xs transition ${
-                    selected
-                      ? "border-primary bg-primary/10 text-primaryStrong"
-                      : "border-border bg-surface2 text-text-muted hover:border-primary/50 hover:text-text"
-                  }`}>
-                  <input
-                    type="radio"
-                    name="role-play-generation-style"
-                    value={preset.key}
-                    checked={selected}
-                    onChange={() => selectGenerationPreset(preset.key)}
-                    className="h-3.5 w-3.5 accent-primary"
-                  />
-                  <span className="font-medium">
-                    {label}
-                  </span>
-                </label>
-              )
-            })}
-          </div>
-
-          <div className="flex flex-wrap gap-2">
-            <Button
-              disabled={!afterState.identity}
-              onClick={() => stage(() => setClearIdentity(true))}>
-              {t("playground:composer.clearIdentity", "Clear identity")}
-            </Button>
-            <Button
-              disabled={!beforeState.behavior}
-              onClick={() => stage(() => setClearBehavior(true))}>
-              {t("playground:composer.clearBehavior", "Clear behavior")}
-            </Button>
-            <Button
-              disabled={!beforeState.generationStyle}
-              onClick={() => stage(() => setResetGenerationStyle(true))}>
-              {t("playground:composer.resetGeneration", "Reset generation")}
-            </Button>
-          </div>
-        </section>
-
-        <details open={previewChanged} className="space-y-2">
-          <summary className="cursor-pointer rounded-md border border-border bg-surface p-3 text-sm font-semibold text-text">
-            {t("playground:composer.previewChanges", "Preview changes")}
-          </summary>
-          <RolePlaySetupPreview before={beforeState} after={afterState} />
-        </details>
 
         {onSaveRolePlaySetup &&
         onSavedSetupDraftNameChange &&
         onPreviewSavedSetup &&
         onApplySavedSetup &&
         onRenameSavedSetup &&
-        onDeleteSavedSetup ? (
-          <details open={savedRolePlaySetups.length > 0} className="space-y-2">
-            <summary className="cursor-pointer rounded-md border border-border bg-surface p-3 text-sm font-semibold text-text">
-              {t("playground:composer.savedRolePlaySetups", "Saved role-play setups")}
-            </summary>
+        onDeleteSavedSetup &&
+        savedSetupsOpen ? (
+          <div id={savedSetupsId} className="space-y-2">
             <SavedRolePlaySetupsPanel
               setups={savedRolePlaySetups}
               draftName={savedSetupDraftName}
@@ -1437,14 +1346,9 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
               onDeleteSetup={onDeleteSavedSetup}
               t={t}
             />
-          </details>
+          </div>
         ) : null}
       </fieldset>
-      <SystemPromptTemplatesModal
-        open={templatesOpen}
-        onClose={() => { if (isDraftCurrent()) setTemplatesOpen(false) }}
-        onSelect={handleBehaviorTemplateSelect}
-      />
-    </Drawer>
+    </Modal>
   )
 }

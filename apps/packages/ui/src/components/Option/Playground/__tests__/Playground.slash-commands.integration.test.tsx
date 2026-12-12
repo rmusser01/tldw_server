@@ -8,6 +8,7 @@
 import {
   completionMessages,
   createFakeTldwServer,
+  getHarnessDb,
   HARNESS_WAIT,
   renderPlayground,
   resetPlaygroundHarness,
@@ -17,9 +18,10 @@ import {
   waitForChatIdle
 } from "./harness/playground-harness"
 import React from "react"
-import { fireEvent } from "@testing-library/react"
+import { act, fireEvent, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it } from "vitest"
 import { isMac } from "@/hooks/useKeyboardShortcuts"
+import { useStoreChatModelSettings } from "@/store/model"
 import { useStoreMessageOption } from "@/store/option"
 import { useSelectServerChat } from "@/hooks/chat/useSelectServerChat"
 
@@ -60,6 +62,18 @@ const ReopenSourceChat = () => {
     </button>
   )
 }
+
+// A saved message prompt and the chat's selected library instructions.
+const seedSavedPrompts = async () => {
+  await getHarnessDb().prompts.add({ id: "brief-1", title: "Research brief", content: "Be brief.", is_system: false, createdAt: 1 } as never)
+  await getHarnessDb().prompts.add({ id: "p1", title: "House rules", content: "Follow the house style.", system_prompt: "Follow the house style.", is_system: true, createdAt: 2 } as never)
+}
+
+const instructionsState = () => ({
+  selectedSystemPrompt: useStoreMessageOption.getState().selectedSystemPrompt,
+  systemPrompt: useStoreChatModelSettings.getState().systemPrompt,
+  systemPromptTemplateId: useStoreChatModelSettings.getState().systemPromptTemplateId
+})
 
 describe("Playground slash commands", { timeout: 60_000 }, () => {
   beforeEach(async () => {
@@ -232,6 +246,45 @@ describe("Playground slash commands", { timeout: 60_000 }, () => {
     await waitForChatIdle()
     expect(server.completionRequests()).toHaveLength(0)
     expect(view.composer).toHaveValue("")
+  })
+
+  it("inserts through the review from the attach menu and keeps instructions", async () => {
+    await seedSavedPrompts()
+    const view = await renderPlayground({ server: createFakeTldwServer() })
+    act(() => {
+      useStoreMessageOption.getState().setSelectedSystemPrompt("p1")
+      useStoreChatModelSettings.getState().updateSetting("systemPromptTemplateId", "concise")
+    })
+    const before = instructionsState()
+
+    await view.user.click(view.composer)
+    await view.user.type(view.composer, "Hello")
+    await view.user.click(screen.getByRole("button", { name: "More attachments" }))
+    await view.user.click(await screen.findByRole("button", { name: /Insert saved prompt…/ }, HARNESS_WAIT))
+    const menu = await screen.findByRole("menu", {}, HARNESS_WAIT)
+    await view.user.click(await within(menu).findByRole("menuitem", { name: /Research brief/ }, HARNESS_WAIT))
+    await view.user.click(await screen.findByRole("button", { name: "Append" }, HARNESS_WAIT))
+
+    await waitFor(() => expect(view.composer).toHaveValue("Hello\n\nBe brief."), HARNESS_WAIT)
+    expect(instructionsState()).toEqual(before)
+    expect(before.selectedSystemPrompt).toBe("p1")
+  })
+
+  it("/prompt opens the message picker with its search", async () => {
+    await seedSavedPrompts()
+    const view = await renderPlayground({ server: createFakeTldwServer() })
+    act(() => useStoreMessageOption.getState().setSelectedSystemPrompt("p1"))
+    const before = instructionsState()
+
+    await view.user.click(view.composer)
+    await view.user.type(view.composer, "/prompt brief")
+    await view.user.keyboard("{Enter}")
+
+    expect(await screen.findByPlaceholderText("Search prompts...", {}, HARNESS_WAIT)).toHaveValue("brief")
+    const menu = screen.getByRole("menu")
+    expect(await within(menu).findByRole("menuitem", { name: /Research brief/ }, HARNESS_WAIT)).toBeInTheDocument()
+    expect(within(menu).queryByRole("menuitem", { name: "Edit system prompt" })).toBeNull()
+    expect(instructionsState()).toEqual(before)
   })
 
   it("lists the server's chat commands and sends a picked one as typed", async () => {

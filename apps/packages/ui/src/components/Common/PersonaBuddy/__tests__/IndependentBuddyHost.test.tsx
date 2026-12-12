@@ -739,3 +739,28 @@ it("isolates distinct JWTs with empty or whitespace-only sub claims via opaque t
   const input2 = await screen.findByLabelText("Draft reply")
   expect((input2 as HTMLInputElement).value).toBe("")
 })
+it("marks the avatar host ready only while a session runs", async () => {
+  const { unmount } = render(<IndependentBuddyHost />)
+  await waitFor(() => expect(useBuddyManagementStore.getState().hostReady).toBe(true))
+  unmount()
+  expect(useBuddyManagementStore.getState().hostReady).toBe(false)
+})
+it("keeps the host not ready offline and in demo mode", async () => {
+  mocks.demoEnabled = true
+  const demo = render(<IndependentBuddyHost />)
+  await act(async () => {})
+  expect(useBuddyManagementStore.getState().hostReady).toBe(false)
+  demo.unmount()
+  mocks.demoEnabled = false
+  mocks.verifiedConnection = { phase: "disconnected", isConnected: false, mode: "normal", offlineBypass: false }
+  render(<IndependentBuddyHost />)
+  await act(async () => {})
+  expect(useBuddyManagementStore.getState().hostReady).toBe(false)
+})
+it("publishes the attached avatar's name", async () => {
+  const { unmount } = render(<IndependentBuddySession />)
+  await screen.findByRole("button", { name: "Open Duck — Research" })
+  expect(useBuddyManagementStore.getState().currentName).toBe("Duck")
+  unmount()
+  expect(useBuddyManagementStore.getState().currentName).toBeNull()
+})
