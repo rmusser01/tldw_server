@@ -475,8 +475,9 @@ async def main() -> None:
                 limits = await load_limits(user_id, **kwargs)
                 loads.append(limits)
                 return limits
-            register = StorageQuotaService._register_and_account_generated_file
-            async def cold_registration(self: StorageQuotaService, *args: Any, **kwargs: Any) -> Any:
+            # VN enforces quota before preparing bytes or registering a new file.
+            check_quota = StorageQuotaService.check_combined_quota
+            async def cold_quota_check(self: StorageQuotaService, *args: Any, **kwargs: Any) -> Any:
                 """Resolve cold and warm only after entering the real owning transaction."""
                 nonlocal quota_denied
                 assert self.db_pool is not pool
@@ -490,12 +491,12 @@ async def main() -> None:
                     assert actual == limit
                 assert len(loads) == 1, 'Cold lookup must succeed; warm lookup must use the cache'
                 try:
-                    return await register(self, *args, **kwargs)
+                    return await check_quota(self, *args, **kwargs)
                 except QuotaExceededError:
                     quota_denied = True
                     raise
             with patch.object(quota_resolver, '_load_limits', observe_load), patch.object(
-                StorageQuotaService, '_register_and_account_generated_file', cold_registration,
+                StorageQuotaService, 'check_combined_quota', cold_quota_check,
             ):
                 if limit == 0:
                     try:
@@ -534,34 +535,37 @@ async def main() -> None:
             failures = 0
             fallbacks = []
             usable = []
-            register = StorageQuotaService._register_and_account_generated_file
-            async def register_with_failed_reads(self: StorageQuotaService, *args: Any, **kwargs: Any) -> Any:
-                """Keep actual admission/accounting after failed reads on its owning connection."""
-                async with self.db_pool.acquire() as conn:
-                    async def canceled_read(*_args: Any, **_kwargs: Any) -> Any:
-                        """Inject a real server cancellation at the selected read boundary."""
-                        nonlocal failures
-                        try:
-                            await cancel_postgres_quota_read(conn)
-                        except QueryCanceledError:
-                            failures += 1
-                            raise
-                    target = overrides_repo if case == 'lookup_error_readiness' else self.db_pool
-                    method = 'validate_postgres_profile_candidate_schema' if target is overrides_repo else 'fetchall'
-                    with patch.object(target, method, canceled_read):
-                        for _ in range(2):
-                            fallbacks.append(await quota_resolver.user_quota(
-                                owner, 'limits.storage_quota_mb', db_pool=self.db_pool,
-                            ))
-                        try:
+            transaction = StorageQuotaService._vn_item_storage_transaction
+            @contextlib.asynccontextmanager
+            async def transaction_with_failed_reads(
+                self: StorageQuotaService, **kwargs: Any,
+            ) -> AsyncIterator[tuple[StorageQuotaService, AuthnzGeneratedFilesRepo]]:
+                """Keep cancellation active across both admission and usage accounting."""
+                async with transaction(self, **kwargs) as (bound, repo):
+                    async with bound.db_pool.acquire() as conn:
+                        async def canceled_read(*_args: Any, **_kwargs: Any) -> Any:
+                            """Inject a real server cancellation at the selected read boundary."""
+                            nonlocal failures
+                            try:
+                                await cancel_postgres_quota_read(conn)
+                            except QueryCanceledError:
+                                failures += 1
+                                raise
+                        target = overrides_repo if case == 'lookup_error_readiness' else bound.db_pool
+                        method = 'validate_postgres_profile_candidate_schema' if target is overrides_repo else 'fetchall'
+                        with patch.object(target, method, canceled_read):
+                            for _ in range(2):
+                                fallbacks.append(await quota_resolver.user_quota(
+                                    owner, 'limits.storage_quota_mb', db_pool=bound.db_pool,
+                                ))
+                            try:
+                                usable.append(await postgres_connection_usable(conn))
+                            except InFailedSQLTransactionError:
+                                usable.append(False)
+                            yield bound, repo
                             usable.append(await postgres_connection_usable(conn))
-                        except InFailedSQLTransactionError:
-                            usable.append(False)
-                        record = await register(self, *args, **kwargs)
-                        usable.append(await postgres_connection_usable(conn))
-                    return record
             admitted = False
-            with patch.object(StorageQuotaService, '_register_and_account_generated_file', register_with_failed_reads):
+            with patch.object(StorageQuotaService, '_vn_item_storage_transaction', transaction_with_failed_reads):
                 try:
                     await service.register_generated_file(
                         user_id=owner, filename='lookup-error.png', storage_path='vn_assets/lookup-error.png',
@@ -590,7 +594,7 @@ async def main() -> None:
             denials = 0
             loads = 0
             lock = AuthnzGeneratedFilesRepo.lock_quota_scopes
-            register = StorageQuotaService._register_and_account_generated_file
+            check_quota = StorageQuotaService.check_combined_quota
             load_limits = quota_resolver._load_limits
             async def synchronize(self: AuthnzGeneratedFilesRepo, **kwargs: Any) -> None:
                 """Let all real transactions lease connections before taking the user lock."""
@@ -611,7 +615,7 @@ async def main() -> None:
                 """Require a real quota exception, not a generic transaction failure."""
                 nonlocal denials
                 try:
-                    return await register(self, *args, **kwargs)
+                    return await check_quota(self, *args, **kwargs)
                 except QuotaExceededError:
                     denials += 1
                     raise
@@ -630,7 +634,7 @@ async def main() -> None:
             completed = False
             outcomes = []
             with patch.object(AuthnzGeneratedFilesRepo, 'lock_quota_scopes', synchronize), patch.object(
-                StorageQuotaService, '_register_and_account_generated_file', observe_denial,
+                StorageQuotaService, 'check_combined_quota', observe_denial,
             ), patch.object(quota_resolver, '_load_limits', observe_load):
                 try:
                     outcomes = await asyncio.wait_for(
