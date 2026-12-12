@@ -910,6 +910,31 @@ describe("RolePlaySetupDrawer", () => {
     )
   })
 
+  it("orders the sections Character, Scene, Avatar, Behavior", async () => {
+    useBuddyManagementStore.setState({ hostReady: true, currentName: "Clockwork owl" })
+    renderDrawer()
+    await screen.findByText(/\d+ tokens/)
+    const sheet = screen.getByRole("dialog", { name: "Character & scene" })
+    expect(within(sheet).getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual([
+      "Character",
+      "Scene",
+      "Avatar",
+      "Behavior"
+    ])
+  })
+
+  it("keeps Avatar Change and Open Scene Director enabled when the scene fails to load", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined)
+    actorSettingsMocks.getActorSceneForChat.mockRejectedValueOnce(new Error("load failed"))
+    useBuddyManagementStore.setState({ hostReady: true, currentName: "Clockwork owl" })
+    renderDrawer()
+    expect(await screen.findByRole("alert")).toHaveTextContent("Scene settings could not be loaded.")
+    expect(screen.getByRole("button", { name: "Change" })).toBeEnabled()
+    expect(screen.getByRole("button", { name: "Open Scene Director" })).toBeEnabled()
+    expect(screen.getByRole("checkbox", { name: "Scene enabled" })).toBeDisabled()
+    consoleError.mockRestore()
+  })
+
   it("hides Avatar while the avatar host isn't ready", async () => {
     renderDrawer()
     await screen.findByText(/\d+ tokens/)
