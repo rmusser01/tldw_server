@@ -151,6 +151,7 @@ def collect_vz_reconciliation(
     *,
     helper_client: Any | None = None,
     active_session_checker: Callable[[str], bool] | None = None,
+    include_active_runs: bool = False,
     live: Any | None = None,
     live_failure_reason: str | None = None,
 ) -> dict[str, object]:
@@ -167,7 +168,8 @@ def collect_vz_reconciliation(
         report["reasons"] = [REASON_RECONCILIATION_UNAVAILABLE]
         return report
 
-    lister = getattr(orchestrator, "list_vz_session_controls", None)
+    listing = "list_vz_session_controls_with_activity" if include_active_runs else "list_vz_session_controls"
+    lister = getattr(orchestrator, listing, None)
     if not callable(lister):
         report["reasons"] = [REASON_RECONCILIATION_UNAVAILABLE]
         return report
@@ -231,8 +233,11 @@ def collect_vz_reconciliation(
     items: list[dict[str, object]] = []
 
     for session_id, vm_id in persisted_vm_by_session.items():
-        is_active_session = active_session_checker is not None and active_session_checker(session_id)
-        persisted_row = persisted_row_by_session.get(session_id, {})
+        persisted_row = persisted_row_by_session[session_id]
+        is_active_session = (
+            (include_active_runs and persisted_row["active_runs"] > 0)
+            or (active_session_checker is not None and active_session_checker(session_id))
+        )
         persisted_template_id = _clean_id(persisted_row.get("template_id")) or None
         vm = live_vm_by_id.get(vm_id)
         if vm is None:
