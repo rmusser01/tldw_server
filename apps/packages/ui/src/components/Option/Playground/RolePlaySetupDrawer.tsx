@@ -25,6 +25,7 @@ import {
 } from "@/services/actor-settings"
 
 import { openCharactersWorkspace } from "@/utils/characters-route"
+import { PlayerPersonaControl } from "./PlayerPersonaControl"
 import { RolePlaySetupPreview, playerRoleGuidance } from "./RolePlaySetupPreview"
 import type { RolePlayState } from "./role-play-state"
 import { getDefaultRolePlayGenerationStyle } from "./role-play-state"
@@ -91,6 +92,7 @@ type RolePlaySetupDrawerProps = {
   historyId: string | null
   serverChatId: string | null
   characterId?: string | number | null
+  trackedCharacterDraft?: boolean
   currentSystemPrompt?: string | null
   ragPinnedResultIds?: string[]
   savedRolePlaySetups?: StartupTemplateBundle[]
@@ -134,6 +136,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
   historyId,
   serverChatId,
   characterId,
+  trackedCharacterDraft,
   currentSystemPrompt,
   ragPinnedResultIds = [],
   savedRolePlaySetups = [],
@@ -482,8 +485,8 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
         baselineSceneRef.current = JSON.stringify(read.settings)
         setSceneDraft(read.settings)
       } catch (error) {
-        console.error("Failed to load role-play scene settings", error)
         if (isCurrent()) {
+          console.error("Failed to load role-play scene settings", error)
           setSceneLoadError(
             translationRef.current(
               "playground:composer.sceneLoadError",
@@ -1136,6 +1139,18 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
           : null
       )
   const aspects = draft.aspects ?? []
+  const liveDraft = useStoreMessageOption(state => state.chatDraftAddress)
+  const nativeCharacter = useStoreMessageOption(state => state.serverChatCharacterId)
+  const owner = historySelection?.getCurrent().owner
+  const account = historySelection?.draftAccount
+  const playerScope = serverChatId
+    ? isSavedRoleplayConversation(historySelection) && owner?.kind === "native" &&
+      owner.conversation_id === serverChatId && owner.validate_lease() &&
+      String(nativeCharacter) === selectedIdentity?.id ? owner.request_scope : null
+    : trackedCharacterDraft && !historyId && liveDraft?.kind === "fresh" &&
+      !liveDraft.temporary && liveDraft.scope.type === "global" && account?.isCurrent()
+        ? account.requestScope : null
+  const playerOwner = playerScope ? chatDraftOwnerKey(playerScope) : null
   const playerAspect = aspects.find(aspect => aspect.target === "user" && aspect.key === "user_role")
   const playerRoleHint = playerRoleGuidance({
     savedCharacter: isSavedRoleplayConversation(historySelection),
@@ -1279,8 +1294,17 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
                 iconClassName="h-4 w-4"
               />
             </div>
+            {open && selectedIdentity?.kind === "character" && (
+              stagedIdentity && getAssistantSelectionMode(stagedIdentity) !== "overlay" && historySelection
+                ? <p className="text-xs text-text-muted">Apply the character first, then reopen role-play to choose who you play.</p>
+                : !stagedIdentity && playerOwner && <PlayerPersonaControl
+                    key={JSON.stringify([playerOwner, selectedIdentity.id, historyId, serverChatId, draftRevision])}
+                    ownerKey={playerOwner} historyId={historyId} serverChatId={serverChatId}
+                    characterId={selectedIdentity.id} characterName={selectedIdentity.name}
+                  />
+            )}
             {playerAspect && <label className="space-y-1 text-xs text-text">
-              <span className="font-medium">{t("playground:composer.youPlay", "You play")}</span>
+              <span className="font-medium">{t("playground:composer.sceneRole", "Scene role")}</span>
               <Input value={playerAspect.value} disabled={!draft.isEnabled}
                 onChange={event => updateAspectValue(playerAspect.id, event.target.value)}
                 placeholder={t("playground:composer.playerRoleHint", "Your role in this scene")} />

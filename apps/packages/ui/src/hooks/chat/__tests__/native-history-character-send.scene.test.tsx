@@ -11,6 +11,7 @@ import {
   captureCurrentActorSceneTarget,
   captureActorSceneSend
 } from "../actor-scene-source"
+import { chatDraftOwnerKey } from "@/utils/chat-draft-owner"
 import { sendNativeHistoryCharacter } from "../native-history-character-send"
 import {
   useHistorySelection,
@@ -27,6 +28,8 @@ import type {
 import type { ServicePromptSnapshot } from "@/services/service-prompts"
 
 const io = vi.hoisted(() => ({
+  library: vi.fn(),
+  player: vi.fn(),
   snapshot: vi.fn(),
   create: vi.fn(),
   bareSettings: vi.fn(),
@@ -35,6 +38,8 @@ const io = vi.hoisted(() => ({
   stream: vi.fn(),
   spec: vi.fn()
 }))
+vi.mock("@/services/player-personas", () => ({ readPlayerLibrary: io.library }))
+vi.mock("@/services/player-draft-pin", () => ({ resolveDraftPlayer: io.player }))
 vi.mock("@/services/service-prompts", () => ({
   loadServicePromptSnapshot: io.snapshot
 }))
@@ -74,11 +79,11 @@ const snapshot = (scope = requestScope): ServicePromptSnapshot => ({
   release: vi.fn()
 })
 const t = ((key: string) => key) as TFunction
-const prepare = async (enabled = false) => {
+const prepare = async (enabled = false, accountIsCurrent = () => true) => {
   const controller = {
     getCurrent: () => ({ status: "idle", owner: null, view: null }),
     fence: () => () => true,
-    draftAccount: { requestScope, isCurrent: () => true },
+    draftAccount: { requestScope, isCurrent: accountIsCurrent },
     loadConversation: vi.fn()
   } as unknown as HistorySelectionController
   const target = captureCurrentActorSceneTarget(controller)!
@@ -101,7 +106,7 @@ const prepare = async (enabled = false) => {
 const dispatch = ({
   controller,
   actorSceneSend
-}: Awaited<ReturnType<typeof prepare>>) =>
+}: Awaited<ReturnType<typeof prepare>>, overrides: Partial<Parameters<typeof sendNativeHistoryCharacter>[0]> = {}) =>
   sendNativeHistoryCharacter({
     controller,
     actorSceneSend,
@@ -117,7 +122,8 @@ const dispatch = ({
     t,
     setServerChatId: vi.fn(),
     setMessages: vi.fn(),
-    releaseActivity: vi.fn()
+    releaseActivity: vi.fn(),
+    ...overrides
   } as Parameters<typeof sendNativeHistoryCharacter>[0])
 
 beforeEach(() => {
@@ -131,6 +137,8 @@ beforeEach(() => {
   })
   useStoreMessageOption.getState().startNewChatDraft()
   useStoreMessageOption.setState({ historyId: null, serverChatId: null })
+  io.library.mockResolvedValue({})
+  io.player.mockReturnValue(null)
   io.bareSettings.mockResolvedValue(createDefaultActorSettings())
   io.create.mockRejectedValue(new Error("fixture stops before creation"))
   io.snapshot.mockResolvedValue(snapshot())
@@ -172,6 +180,79 @@ it("refuses a native snapshot for another account before creation", async () => 
   const result = await dispatch(await prepare()).catch((error) => error)
   expect(result).toMatchObject({ message: "request_config_scope_changed" })
   expect(io.create).not.toHaveBeenCalled()
+})
+
+describe("player on fresh tracked character creation", () => {
+  const player = { id: "p-1", name: "Rin {{char}}", description: "A shipwright" }
+  const pin = { profile: { ...player, portrait: "data:private" }, source: "chat" }
+  const greeting = { greetingStrategy: "default" as const, rawText: "Hi {{user}}" }
+
+  it.each(["message", "greeting", "popup"])("uses the scoped player without the portrait on %s startup", async entry => {
+    const prepared = await prepare()
+    const ownerHash = chatDraftOwnerKey(requestScope)
+    const address = useStoreMessageOption.getState().chatDraftAddress!
+    io.player.mockReturnValue(pin)
+    const options = entry === "greeting" ? {
+      message: "", greetingSeed: { ...greeting, playerPreview: player }
+    } : entry === "popup" ? {
+      privateDraft: { handle: { ownerHash, address }, requestScope, isCurrent: () => true }
+    } : {}
+    await expect(dispatch(prepared, options)).rejects.toMatchObject({ code: "chat_creation_unconfirmed" })
+    expect(io.library).toHaveBeenCalledWith(ownerHash)
+    expect(io.player).toHaveBeenCalledWith({}, ownerHash, "12", address)
+    expect(io.create.mock.calls[0][0].player_persona).toStrictEqual(player)
+    expect(JSON.stringify(io.create.mock.calls[0])).not.toContain("data:private")
+    if (entry === "greeting") {
+      expect(io.create.mock.calls[0][1]).toMatchObject({ seedFirstMessage: true, greetingStrategy: "default" })
+    }
+    io.player.mockReturnValue(null)
+    await expect(dispatch(prepared)).rejects.toMatchObject({ code: "chat_creation_unconfirmed" })
+    expect(io.create).toHaveBeenCalledOnce()
+  })
+
+  it("omits the optional creation field without a default", async () => {
+    await expect(dispatch(await prepare())).rejects.toMatchObject({ code: "chat_creation_unconfirmed" })
+    expect(io.create.mock.calls[0][0]).not.toHaveProperty("player_persona")
+  })
+
+  it("does not consult a personal library for workspace creation", async () => {
+    const scope = { type: "workspace" as const, workspaceId: "workspace-a" }
+    const address = useStoreMessageOption.getState().chatDraftAddress!
+    if (address.kind !== "fresh") throw new Error("Expected fresh workspace draft")
+    useStoreMessageOption.setState({ chatDraftAddress: { ...address, scope } })
+    io.player.mockReturnValue(pin)
+    await expect(dispatch(await prepare(), { scope })).rejects.toMatchObject({ code: "chat_creation_unconfirmed" })
+    expect(io.create.mock.calls[0][0]).not.toHaveProperty("player_persona")
+    expect(io.library).not.toHaveBeenCalled()
+  })
+
+  it("refuses a different player from the one shown on the greeting", async () => {
+    io.player.mockReturnValue(pin)
+    await expect(dispatch(await prepare(), {
+      message: "", greetingSeed: { ...greeting, playerPreview: null }
+    })).rejects.toThrow("native_history_player_changed")
+    expect(io.create).not.toHaveBeenCalled()
+  })
+
+  it("keeps the draft before dispatch when the library is unavailable", async () => {
+    io.library.mockRejectedValueOnce(new Error("storage error"))
+    await expect(dispatch(await prepare())).rejects.toThrow("native_history_player_unavailable")
+    expect(io.create).not.toHaveBeenCalled()
+  })
+
+  it.each(["draft", "account"])("does not dispatch a late player read after switching %s", async boundary => {
+    let release!: () => void
+    io.library.mockReturnValueOnce(new Promise<void>(done => { release = done }))
+    let accountCurrent = true
+    io.player.mockReturnValue(pin)
+    const result = dispatch(await prepare(false, () => accountCurrent)).catch(error => error)
+    await vi.waitFor(() => expect(io.library).toHaveBeenCalledOnce())
+    if (boundary === "account") accountCurrent = false
+    else useStoreMessageOption.getState().startNewChatDraft()
+    release()
+    expect(await result).toMatchObject({ message: "stale_selection" })
+    expect(io.create).not.toHaveBeenCalled()
+  })
 })
 
 // Real H1/parser/store/scene/journal; capture and provider I/O use declared
@@ -422,6 +503,7 @@ describe("native admitted reasoning progress", () => {
     try {
       await waitFor(() => expect(mounted.entered()).toBe(true))
       expect(io.stream).toHaveBeenCalledOnce()
+      expect(io.library).not.toHaveBeenCalled()
       expect(mounted.params.actorSceneSend!.isCurrent()).toBe(true)
       expect(mounted.controller.getCurrent().capture).toBe(
         mounted.originalCapture

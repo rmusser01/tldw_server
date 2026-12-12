@@ -9,10 +9,16 @@ import { createDefaultActorSettings } from "@/types/actor"
 import { chatDraftOwnerKey } from "@/hooks/useChatDraftOwner"
 
 const mocks = vi.hoisted(() => ({
-  create: vi.fn(), complete: vi.fn(), deleteChat: vi.fn(), nativeSend: vi.fn(),
+  player: vi.fn(), library: vi.fn(), create: vi.fn(), complete: vi.fn(), deleteChat: vi.fn(), nativeSend: vi.fn(),
   navigate: vi.fn(), selectCharacter: vi.fn(), retain: vi.fn(),
   ownerGeneration: 0, ownerReady: true, retryOwner: vi.fn(), getCharacter: vi.fn(), preparePath: vi.fn(), requestScope: { config: { serverUrl: "https://private-scene-command.example", authMode: "single-user" as const }, userId: 1 }, scene: vi.fn<typeof import("@/services/actor-settings").getActorSceneForChat>(), accountClear: undefined as undefined | (() => void),
   selection: null as null | Record<string, unknown>, reset: vi.fn(), getReference: vi.fn(), copy: vi.fn(), requestNavigation: vi.fn(),
+}))
+vi.mock("@/services/player-personas", () => ({
+  readPlayerLibrary: mocks.library, watchPlayerLibrary: () => () => {}
+}))
+vi.mock("@/services/player-draft-pin", () => ({
+  resolveDraftPlayer: mocks.player, watchDraftPlayer: () => () => {}
 }))
 vi.mock("react-router-dom", () => ({ useNavigate: () => mocks.navigate }))
 vi.mock("@/hooks/useSelectedCharacter", () => ({ useSelectedCharacter: () => [null, mocks.selectCharacter] }))
@@ -53,6 +59,8 @@ const held = <T,>() => { let resolve!: (value: T) => void; const promise = new P
 beforeEach(() => {
   vi.clearAllMocks()
   useStoreChatModelSettings.getState().reset()
+  mocks.library.mockResolvedValue({})
+  mocks.player.mockReturnValue(null)
   mocks.ownerGeneration = 0
   mocks.selection = null
   mocks.reset.mockImplementation(() => { mocks.selection = null })
@@ -121,6 +129,23 @@ describe("Character Quick Chat owned lifetime", () => {
       expect(mocks.nativeSend).toHaveBeenCalledOnce()
       expect(mocks.deleteChat).not.toHaveBeenCalled()
     } finally { turns.resolve([]); await sending; hook.unmount(); vi.mocked(loadHistoryTurnRecoveries).mockReset().mockResolvedValue([]) }
+  })
+
+  it("uses its own scoped player in the opening and only on the first send", async () => {
+    const player = { id: "alex", name: "Alex {{char}}", description: "Navigator" }
+    mocks.getCharacter.mockResolvedValue({ id: 4, name: "Guide", first_message: "Hello {{user}} from {{char}}" })
+    mocks.player.mockReturnValue({ profile: { ...player, portrait: "private" }, source: "account" })
+    const { result } = renderHook(() => useCharacterQuickChat(deps))
+    await start(result)
+    expect(result.current.quickChatMessages[0]).toMatchObject({ preview: true, content: "Hello Alex {{char}} from Guide" })
+    expect(result.current.quickChatPlayer).toEqual({ name: player.name, source: "account" })
+    await act(async () => { await result.current.sendQuickChatMessage() })
+    const command = mocks.nativeSend.mock.calls[0][0]
+    expect(mocks.player).toHaveBeenCalledWith({}, chatDraftOwnerKey(mocks.requestScope), "4", command.privateDraft.handle.address)
+    expect(command.playerPreview).toStrictEqual(player)
+    act(() => result.current.setQuickChatDraft("Next input"))
+    await act(async () => { await result.current.sendQuickChatMessage() })
+    expect(mocks.nativeSend.mock.calls[1][0].playerPreview).toBeUndefined()
   })
 
   it("freezes the popup's own scene before retention while main New remains irrelevant", async () => {

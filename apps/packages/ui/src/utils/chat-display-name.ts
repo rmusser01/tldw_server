@@ -15,3 +15,12 @@ export const replaceUserDisplayNamePlaceholders = (
       placeholder,
   );
 };
+
+/** Use the immutable name for this turn, even after a different player takes over. */
+export const playerDisplayName = (
+  metadata: Record<string, unknown> | undefined,
+  fallback: string,
+): string => {
+  const name = metadata?.roleplayPlayerName;
+  return typeof name === "string" && name.trim() ? name.trim() : fallback;
+};

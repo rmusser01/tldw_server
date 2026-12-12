@@ -1145,6 +1145,11 @@ export const nativeHistoryMessagePayload = (
     (message.metadataExtra &&
       Object.entries(message.metadataExtra).some(
         ([key, value]) => !(key === "sender_role" && value === message.role) &&
+          // Server-owned turn labels are display data. Re-sends use the current
+          // saved player and must never forward a prior (or client-supplied) name.
+          !(key === "roleplayPlayerName" && message.role === "user" &&
+            typeof value === "string" && value.trim() && [...value].length <= 128 &&
+            !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(value)) &&
           !(key === DOCUMENT_CHAT_SOURCES && citations)
       ))
   )

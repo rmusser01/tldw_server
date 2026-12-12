@@ -1,5 +1,6 @@
 import { isSavedRoleplayConversation } from "./roleplay-resume-source"
 import type { NativeHistoryEditResend, NativeHistoryRegenerate } from "@/types/chat-modes"
+import { readPlayerForStart, type PlayerIdentity } from "./player-startup"
 import type { GreetingSeed } from "@/utils/character-greetings"
 import { createChatWithRecovery, acknowledgeChatCreation, markChatCreationBound, readChatCreationRecovery, markChatCreationSettled } from "@/services/pending-chat-promotion"
 import { chatDraftOwnerKey } from "@/hooks/useChatDraftOwner"
@@ -94,6 +95,8 @@ export type NativeHistoryCharacterSendParams = {
   image: string
   /** Explicit assistant-only startup; never submitted as a user turn. */
   greetingSeed?: GreetingSeed
+  /** Quick chat also shows a preview before starting with a user message. */
+  playerPreview?: PlayerIdentity | null
   greetingIsCurrent?: () => boolean
   historyEditResend?: NativeHistoryEditResend
   historyRegenerate?: NativeHistoryRegenerate
@@ -313,6 +316,14 @@ export const sendNativeHistoryCharacter = async (
           throw new Error("native_history_character_required")
         if (!sourceDraft || sourceDraft.kind !== "fresh") throw new Error("chat_creation_source_invalid")
         creationHandle = privateHandle ?? { address: sourceDraft, ownerHash: chatDraftOwnerKey(snapshot.requestScope) }
+        const player = creationScope?.type === "workspace" ? null :
+          (await readPlayerForStart(creationHandle.ownerHash, String(params.characterId), sourceDraft))?.profile ?? null
+        const preview = greetingSeed ? greetingSeed.playerPreview : params.playerPreview
+        if (preview !== undefined && (preview?.id !== player?.id || preview?.name !== player?.name ||
+            preview?.description !== player?.description))
+          throw new Error("native_history_player_changed")
+        const startupCurrent = () =>
+          actorSceneSend.isCurrent() && params.originIsCurrent() && greetingCurrent() && leaseValid()
         const created = await createChatWithRecovery({
           snapshot,
           handle: creationHandle,
@@ -326,13 +337,13 @@ export const sendNativeHistoryCharacter = async (
             temperature: settings.temperature,
             topP: settings.topP
           },
-          isCurrent: () =>
-            params.originIsCurrent() && greetingCurrent() && leaseValid(),
+          isCurrent: startupCurrent,
           create: (id) =>
             tldwClient.createChat(
               {
                 id,
                 character_id: params.characterId,
+                ...(player ? { player_persona: player } : {}),
                 provider,
                 model,
                 ...(settings.temperature != null
@@ -358,7 +369,7 @@ export const sendNativeHistoryCharacter = async (
         })
 
         // A late creation ACK must never bind the newly opened view or account.
-        if (!params.originIsCurrent() || !greetingCurrent() || !leaseValid())
+        if (!startupCurrent())
           throw new Error("stale_selection")
         // The acknowledged conversation now owns its greeting, not draft settings.
         greetingCommitted = true

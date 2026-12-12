@@ -8,6 +8,8 @@ import { useSimpleForm } from "@/hooks/useSimpleForm"
 import { captureActorSettingsTarget } from "@/utils/actor-settings-target"
 import { captureActorSceneSendForTarget, type ActorSceneSend } from "@/hooks/chat/actor-scene-source"
 import { useHistorySelection } from "@/hooks/chat/useHistorySelection"
+import { useDraftPlayerPreview } from "@/hooks/chat/player-startup"
+import { replaceUserDisplayNamePlaceholders } from "@/utils/chat-display-name"
 import { sendNativeHistoryCharacter } from "@/hooks/chat/native-history-character-send"
 import { NativeHistoryRoleplaySendError, nativeCharacterPreflightMessage, validateNativeCharacterConfiguration } from "@/hooks/chat/native-character-preflight"
 import { classifyCharacterChatFailureRecovery } from "@/hooks/chat/useCharacterChatMode"
@@ -131,7 +133,13 @@ export function useCharacterQuickChat(deps: UseCharacterQuickChatDeps) {
       selected.owner.validate_lease() && owner.isCurrent()
       ? { owner: selected.owner, view: selected.view } : null
   }
-  const popupSendBlocked = !verified.current || !owner.isCurrent() || !persistence.draftReady || quickChatSending || quickChatNeedsReview
+  const playerPreview = useDraftPlayerPreview(
+    owner.ownerKey,
+    quickChatCharacter && verified.current && !quickChatSessionId ? String(numericId(quickChatCharacter)) : null,
+    address
+  )
+  const player = playerPreview.player
+  const popupSendBlocked = playerPreview.loading || playerPreview.unavailable || !verified.current || !owner.isCurrent() || !persistence.draftReady || quickChatSending || quickChatNeedsReview
   const quickChatReadiness = quickChatSessionId
     ? buildCharacterChatSendReadiness({ isServerConnected, isSendBlocked: popupSendBlocked || !readBoundPrivateSource(quickChatSessionId) })
     : buildCharacterChatReadiness({ isServerConnected, selectedCharacter: quickChatCharacter,
@@ -183,6 +191,7 @@ export function useCharacterQuickChat(deps: UseCharacterQuickChatDeps) {
   }
   const retryQuickChat = async () => {
     if (!owner.isCurrent()) { owner.retryVerification(); return }
+    if (playerPreview.unavailable) { playerPreview.retry(); return }
     const id = quickChatCharacter && numericId(quickChatCharacter)
     if (id && !verified.current && !request.current) await loadQuickCard(id, current)
   }
@@ -279,6 +288,7 @@ export function useCharacterQuickChat(deps: UseCharacterQuickChatDeps) {
       if (!boundSource && !actorSceneSend?.isCurrent()) return
       await sendNativeHistoryCharacter({ controller, actorSceneSend, privateDraft: { handle, requestScope: owner.requestScope!, isCurrent: popupCurrent }, surface: "playground",
         originIsCurrent: preparing, signal: operation.abort.signal, temporary: false,
+        playerPreview: boundSource ? undefined : player?.profile ?? null,
         serverChatId: sessionId.current, scope: { type: "global" }, characterId: numericId(quickChatCharacter),
         model: activeQuickChatModel!, settings, toolChoice: "none", message: raw, image: "", t,
         setServerChatId: id => { if (popupCurrent() && request.current === operation) { sessionId.current = id; setQuickChatSessionId(id) } },
@@ -340,7 +350,15 @@ export function useCharacterQuickChat(deps: UseCharacterQuickChatDeps) {
     }
   }
 
-  return { quickChatCharacter, quickChatMessages, quickChatDraft: form.values.message,
+  const previewMessages = player && quickChatCharacter
+    ? quickChatMessages.map(row => row.preview ? {
+        ...row,
+        content: replaceUserDisplayNamePlaceholders(row.content, player.profile.name, String(quickChatCharacter.name ?? ""))
+      } : row)
+    : quickChatMessages
+  return { quickChatCharacter, quickChatMessages: previewMessages, quickChatDraft: form.values.message,
+    quickChatPlayer: player && { name: player.profile.name, source: player.source },
+    quickChatPlayerUnavailable: playerPreview.unavailable,
     setQuickChatDraft: (message: string) => form.setValues({ message }), quickChatSessionId,
     quickChatSending, quickChatError, quickChatNeedsReview, quickChatReadiness, quickChatLoading, quickChatCopied,
     quickChatOwnerReady: owner.isCurrent(), quickChatCardReady: verified.current, quickChatCanRetry: Boolean(quickChatCharacter && !verified.current && numericId(quickChatCharacter)),

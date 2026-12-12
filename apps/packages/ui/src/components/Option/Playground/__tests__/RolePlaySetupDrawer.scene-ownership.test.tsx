@@ -171,6 +171,14 @@ afterEach(() => {
 })
 
 describe("actual role-play Scene ownership and original-read Save", () => {
+  it("does not report an obsolete scene read as a failure when the player drawer remounts", async () => {
+    const view = renderDrawer()
+    view.unmount()
+    renderDrawer()
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Scene notes" })).toHaveValue(originalScene.notes))
+    expect(console.error).not.toHaveBeenCalledWith(expect.stringContaining("Failed to load"), expect.anything())
+  })
+
   it("loads the original qualified fresh Scene without adopting ambiguous scratch", async () => {
     io.values.set("actorSettings:scratch", structuredClone(foreignScene))
     renderDrawer()

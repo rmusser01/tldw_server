@@ -3652,6 +3652,7 @@ export const SidepanelForm = ({
       <ChatGreetingPicker selectedCharacter={storedCharacter} selectedCharacterMode={getAssistantSelectionMode(characterToAssistantSelection(storedCharacter))}
         messages={messages} historyId={historyId} serverChatId={serverChatId}
         ready={draftReady && !characterMeta?.isLoading && !temporaryChat && greetingHistorySelection?.getCurrent().status === "idle" && !greetingHistorySelection.getCurrent().owner}
+        draftOwnerKey={draftOwnerKey} draftAddress={draftAddress}
         scope={draftAddress?.kind === "fresh" ? draftAddress.scope : undefined}
         viewKey={String(useStoreMessageOption.getState().chatDraftRevision)}
         disabled={isSending || streaming || greetingStarting}

@@ -160,7 +160,7 @@ export const RolePlaySetupPreview: React.FC<RolePlaySetupPreviewProps> = ({
         ) : null}
       </div>
       <div className="grid gap-1 rounded-md border border-border bg-surface2 p-2 text-xs sm:grid-cols-[120px_1fr]">
-        <div className="font-medium text-text">{t("playground:composer.youPlay", "You play")}</div>
+        <div className="font-medium text-text">{t("playground:composer.sceneRole", "Scene role")}</div>
         <div className="break-words text-text-muted">
           <p>{playerRole?.trim() || t("playground:composer.noPlayerRoleDraft", "No player role in the scene draft")}</p>
           {playerRoleHint && <p className="mt-1 text-xs">{playerRoleHint}</p>}

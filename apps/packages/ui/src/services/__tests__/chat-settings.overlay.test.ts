@@ -74,6 +74,18 @@ describe("chat settings assistant overlay", () => {
     vi.clearAllMocks()
   })
 
+  it("updates only the player snapshot and retains it on reload", async () => {
+    const target = { historyId: null, serverChatId: "native-1" }
+    const patch = { roleplayPlayerId: "26d7967e-7e44-42c0-bced-77b08883172f", roleplayPlayerName: "Jo", roleplayPlayerDescription: "Engineer" }
+    const previous = { conversation_id: "native-1", settings: { authorNote: "Keep" } }
+    const saved = { ...previous, settings: { ...previous.settings, ...patch } }
+    storageState.getChatSettings.mockResolvedValueOnce(previous).mockResolvedValueOnce(saved)
+    storageState.updateChatSettings.mockResolvedValueOnce(saved)
+    await expect(applyChatSettingsPatch({ ...target, patch })).resolves.toMatchObject(saved.settings)
+    expect(storageState.updateChatSettings).toHaveBeenCalledWith("native-1", { schemaVersion: expect.any(Number), ...patch })
+    await expect(syncChatSettingsForServerChat(target)).resolves.toMatchObject(saved.settings)
+  })
+
   it("accepts assistantOverlay.system_prompt_snapshot during normalization", () => {
     const settings = normalizeChatSettingsRecord({
       schemaVersion: 2,
