@@ -310,9 +310,17 @@ class TestCasesRepository:
         if is_golden is not None:
             conditions.append("is_golden = ?")
             params.append(bool(is_golden))
-        if tags:
-            conditions.append("(" + " OR ".join("tags LIKE ?" for _ in tags) + ")")
-            params.extend(f"%{tag}%" for tag in tags)
+        requested_tags = list(dict.fromkeys(tag.strip() for tag in tags or () if tag.strip()))
+        if requested_tags:
+            if db.backend_type == BackendType.POSTGRESQL:
+                conditions.append('public.tldw_studio_case_tags(tags, tag_list_json) COLLATE "C" && CAST(? AS text[])')
+                params.append(requested_tags)
+            else:
+                conditions.append(
+                    "EXISTS (SELECT 1 FROM json_each(tldw_studio_case_tags(tags, tag_list_json)) AS stored "
+                    "WHERE stored.value IN (SELECT value FROM json_each(?)))"
+                )
+                params.append(json.dumps(requested_tags))
         if search:
             comparator = "ILIKE" if db.backend_type == BackendType.POSTGRESQL else "LIKE"
             conditions.append(f"(name {comparator} ? OR description {comparator} ?)")
@@ -480,3 +488,62 @@ class TestCasesRepository:
             return run_with_contention_retry(_read)
         except DB_ERRORS as exc:
             raise DatabaseError(f"Failed to compute test case stats for project {project_id}: {exc}") from exc  # noqa: TRY003
+
+    @staticmethod
+    def sqlite_tag_array(tags: str | bytes | None, boundaries: str | None) -> str:
+        """Expose the same tag list to SQLite membership queries as the public row decoder."""
+        return json.dumps(_parse_tags(tags, boundaries))
+
+    @staticmethod
+    def ensure_postgres_tag_function(backend: Any, conn: Any) -> None:
+        """Install exact tag projection once, including on old PostgreSQL versions without IS JSON."""
+        exists = "SELECT 1 WHERE pg_catalog.to_regprocedure('public.tldw_studio_case_tags(text,text)') IS NOT NULL"
+        if backend.execute(exists, connection=conn).rows:
+            return
+        # Keep installation under the advisory lock even when the backend autocommits individual statements.
+        backend.execute(
+            r"""
+            DO $install$
+            BEGIN
+                PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('public.tldw_studio_case_tags(text,text)'));
+                IF pg_catalog.to_regprocedure('public.tldw_studio_case_tags(text,text)') IS NOT NULL THEN
+                    RETURN;
+                END IF;
+                CREATE FUNCTION public.tldw_studio_case_tags(raw_tags text, boundaries text) RETURNS text[]
+                LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog AS $tags$
+                DECLARE
+                    decoded jsonb;
+                    members text[];
+                    -- The Unicode whitespace recognized by Python str.strip(), independent of database locale.
+                    whitespace CONSTANT text :=
+                        U&'\0009\000A\000B\000C\000D\001C\001D\001E\001F\0020\0085\00A0\1680'
+                        || U&'\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000';
+                BEGIN
+                    IF boundaries IS NOT NULL THEN
+                        BEGIN
+                            decoded := boundaries::jsonb;
+                            IF jsonb_typeof(decoded) = 'array' THEN
+                                SELECT array_agg(value #>> '{}' ORDER BY ordinality)
+                                  INTO members FROM jsonb_array_elements(decoded) WITH ORDINALITY
+                                  HAVING bool_and(jsonb_typeof(value) = 'string');
+                                IF array_to_string(members, ',') COLLATE "C" = raw_tags THEN
+                                    RETURN members;
+                                END IF;
+                            END IF;
+                        EXCEPTION WHEN data_exception OR program_limit_exceeded THEN
+                            NULL; -- Unusable historical boundaries fall back to the legacy comma-separated text.
+                        END;
+                    END IF;
+                    RETURN ARRAY(SELECT member FROM (
+                        SELECT btrim(tag, whitespace) AS member FROM unnest(string_to_array(raw_tags, ',')) AS tag
+                    ) AS legacy WHERE member <> '');
+                END;
+                $tags$;
+            EXCEPTION WHEN duplicate_function THEN
+                -- A concurrent installer can commit after this transaction took its catalog snapshot.
+                NULL;
+            END;
+            $install$
+            """,
+            connection=conn,
+        )

@@ -448,7 +448,7 @@ async def list_test_cases(
         page: Page number
         per_page: Items per page
         is_golden: Filter by golden status
-        tags: Filter by tags
+        tags: Match any comma-separated whole tag. Case, percent signs and underscores are literal.
         search: Search query
         signature_id: Filter by signature
         db: Database instance

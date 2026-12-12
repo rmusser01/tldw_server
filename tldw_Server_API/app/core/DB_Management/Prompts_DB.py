@@ -369,6 +369,9 @@ class PromptsDatabase:
             return None
         return "WAL"
 
+    def _register_sqlite_functions(self, conn: sqlite3.Connection) -> None:
+        conn.create_function("unicode_contains", 2, self._unicode_contains, deterministic=True)
+
     def _get_thread_connection(self) -> sqlite3.Connection:
         conn = getattr(self._local, 'conn', None)
         is_closed = True
@@ -406,12 +409,7 @@ class PromptsDatabase:
                     use_wal=False,
                     busy_timeout_ms=1000,
                 )
-                conn.create_function(
-                    "unicode_contains",
-                    2,
-                    self._unicode_contains,
-                    deterministic=True,
-                )
+                self._register_sqlite_functions(conn)
                 self._local.conn = conn
                 logging.debug(
                     f"Opened/Reopened SQLite connection to {self.db_path_str} [Client: {self.client_id}, Thread: {threading.current_thread().name}]")
