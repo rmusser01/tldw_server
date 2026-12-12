@@ -154,8 +154,8 @@ def _is_array_unsupported_error(exc: Exception) -> bool:
     return isinstance(exc, NetworkError) and _embedding_error_status(exc) in {400, 422}
 
 
-def _is_auth_failure(exc: Exception) -> bool:
-    return _embedding_error_status(exc) in {401, 403}
+def _is_auth_or_rate_limit_failure(exc: Exception) -> bool:
+    return _embedding_error_status(exc) in {401, 403, 429}
 
 
 def _normalize_embedding_response(payload: Any) -> list[float]:
@@ -1077,7 +1077,7 @@ class AsyncEmbeddingService:
 
         # Use batching if enabled
         primary_provider_dispatched = False
-        if use_batching and self.batcher.enabled:
+        if use_batching and self.config.batching.enabled and self.batcher.enabled:
             embedding = await self.batcher.submit_request(
                 text=text,
                 model=model,
@@ -1120,7 +1120,7 @@ class AsyncEmbeddingService:
                         code=error_code,
                         status_code=error_status,
                     ) from None
-                if _is_auth_failure(e):
+                if isinstance(e, (EmbeddingCredentialError, EmbeddingEndpointError)) or _is_auth_or_rate_limit_failure(e):
                     raise
                 # Try fallback provider
                 embedding, actual_provider, actual_model = await self._try_fallback_providers(
@@ -1363,12 +1363,12 @@ class AsyncEmbeddingService:
         """Try fallback providers when primary fails"""
 
         # Get provider config
-        provider_config = self.config.get_provider(failed_provider)
+        provider_config = self._get_provider_config(failed_provider)
 
         if provider_config and provider_config.fallback_provider:
-            fallback = provider_config.fallback_provider
+            fallback = self._resolve_provider_alias(provider_config.fallback_provider)
 
-            if fallback in self.providers:
+            if fallback != failed_provider and fallback in self.providers:
                 logger.warning(
                     f"Provider {failed_provider} failed, trying fallback {fallback}"
                 )
@@ -1376,8 +1376,10 @@ class AsyncEmbeddingService:
                 try:
                     provider_instance = self.providers[fallback]
                     fallback_model = model
-                    fallback_config = self.config.get_provider(fallback)
-                    if fallback_config and fallback_config.fallback_model:
+                    fallback_config = self._get_provider_config(fallback)
+                    if provider_config.fallback_model:
+                        fallback_model = provider_config.fallback_model
+                    elif fallback_config and fallback_config.fallback_model:
                         fallback_model = fallback_config.fallback_model
                     else:
                         available_models = (fallback_config.models or []) if fallback_config else []
@@ -1402,8 +1404,8 @@ class AsyncEmbeddingService:
                     embedding = await provider_instance.create_embedding(**call_kwargs)
                     used_model = fallback_model or model
                     return embedding, fallback, used_model
-                except _ASYNC_EMBEDDINGS_NONCRITICAL_EXCEPTIONS as e:
-                    logger.error(f"Fallback provider {fallback} also failed: {e}")
+                except _ASYNC_EMBEDDINGS_PROVIDER_EXCEPTIONS as e:
+                    logger.error("Fallback provider {} also failed ({})", fallback, type(e).__name__)
 
         # No fallback available or fallback failed
         raise original_error
