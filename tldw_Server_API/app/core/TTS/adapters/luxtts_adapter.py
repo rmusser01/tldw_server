@@ -266,6 +266,7 @@ class LuxTTSAdapter(TTSAdapter):
             ) from exc
 
         extras = request.extra_params if isinstance(request.extra_params, dict) else {}
+        target_rate = self._requested_sample_rate(request, extras)
         voice_bytes = self._extract_voice_reference(request.voice_reference)
         voice_bytes = await self._prepare_voice_reference(voice_bytes, extras)
         voice_path = self._write_temp_audio(voice_bytes)
@@ -307,10 +308,13 @@ class LuxTTSAdapter(TTSAdapter):
                     speed=request.speed,
                     return_smooth=return_smooth,
                 )
+                native_rate = self._native_sample_rate(return_smooth)
 
             audio_np = self._coerce_audio_array(wav)
+            sample_rate = target_rate or native_rate
+            if sample_rate != native_rate:
+                audio_np = await asyncio.to_thread(self._resample, audio_np, native_rate, sample_rate)
             audio_i16 = self._audio_normalizer.normalize(audio_np, target_dtype=np.int16)
-            sample_rate = self._resolve_output_sample_rate(return_smooth, extras)
 
             if request.stream:
                 return TTSResponse(
@@ -504,12 +508,37 @@ class LuxTTSAdapter(TTSAdapter):
                 details={"error": str(exc)},
             ) from exc
 
-    def _resolve_output_sample_rate(self, return_smooth: bool, extras: dict[str, Any]) -> int:
-        for key in ("sample_rate", "output_sample_rate"):
-            if key in extras:
-                coerced = self._coerce_int(extras.get(key), default=None)
-                if coerced:
-                    return coerced
+    def _requested_sample_rate(self, request: TTSRequest, extras: dict[str, Any]) -> int | None:
+        """Validate the target before encoding the reference or synthesizing audio."""
+        raw = self._first_non_null(
+            request.target_sample_rate,
+            extras.get("target_sample_rate"),
+            extras.get("sample_rate"),
+            extras.get("output_sample_rate"),
+        )
+        if raw is None:
+            return None
+        # Bound conversion ratios and reject rates the selected encoder cannot use.
+        rates = (8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000)
+        if request.format == AudioFormat.OPUS:
+            rates = (8000, 12000, 16000, 24000, 48000)
+        if isinstance(raw, str):
+            raw = self._coerce_int(raw, default=None)
+        if not isinstance(raw, int) or raw not in rates:
+            raise TTSValidationError("Unsupported LuxTTS sample rate", provider=self.PROVIDER_KEY)
+        return raw
+
+    @staticmethod
+    def _resample(audio: np.ndarray, source: int, target: int) -> np.ndarray:
+        """Filter and resample the mono float waveform before quantizing or chunking."""
+        from scipy.signal import resample_poly
+
+        return resample_poly(audio, up=target, down=source)
+
+    def _native_sample_rate(self, return_smooth: bool) -> int:
+        """Determine the waveform rate independently of the requested output."""
+        if return_smooth:
+            return self.DEFAULT_PROMPT_SAMPLE_RATE
         engine = self._engine
         vocos = getattr(engine, "vocos", None) if engine else None
         if vocos is not None:
@@ -520,8 +549,6 @@ class LuxTTSAdapter(TTSAdapter):
                     "LuxTTS sample-rate probe failed; using fallback; exception_type={}",
                     _safe_exception_label(sample_rate_error),
                 )
-        if return_smooth:
-            return self.DEFAULT_PROMPT_SAMPLE_RATE
         return int(self.sample_rate)
 
     def _stream_audio(
