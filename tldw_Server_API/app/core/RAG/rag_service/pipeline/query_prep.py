@@ -650,6 +650,11 @@ async def prepare_hyde_and_temporal_filters(rcfg: RagRunConfig, state: "Pipeline
                     credential_runtime=rcfg.runtime.credential_runtime,
                     stage_metadata=hyde_embedding_metadata,
                 )
+            from ..hyde import _heuristic_hypothetical_answer
+
+            state.result.metadata["hyde_generation"] = (
+                "heuristic" if hypo == _heuristic_hypothetical_answer(state.query) else "llm"
+            )
             if hyde_embedding_metadata:
                 state.result.metadata["hyde_embedding"] = hyde_embedding_metadata
             if vec:
