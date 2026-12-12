@@ -190,3 +190,17 @@ class JobsQueueStatsRepository:
             f"FROM jobs WHERE {where_sql}"
         )
         return self._fetch_one(sql, [warn_param, *params])
+
+    def queued_owners_for_types(self, *, domain: str, queue: str, job_types: tuple[str, ...]) -> list[Any]:
+        """Sample owners in claim order after excluding jobs handled by other workers."""
+        if not job_types:
+            return []
+        where, params = self._filters(domain, queue, None)
+        placeholders = ", ".join(["%s" if self._pg else "?"] * len(job_types))
+        rows = self._fetch_all(
+            f"SELECT owner_user_id FROM jobs WHERE {where} AND status='queued' "  # nosec B608 - bound values
+            f"AND owner_user_id IS NOT NULL AND job_type IN ({placeholders}) "
+            "ORDER BY priority ASC, COALESCE(available_at, created_at) ASC, created_at ASC LIMIT 50",
+            [*params, *job_types],
+        )
+        return [row["owner_user_id"] for row in rows]
