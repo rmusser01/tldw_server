@@ -138,7 +138,7 @@ Provenance jargon where there is no provenance. **Fix:** show the provenance foo
 **R2-WRI-06. Escape in the editor throws focus to the notes list.** P2 · S · `[Observed live]` · Unknown baseline.
 *Keyboard user.* **Fix:** Escape in the editor only closes popups. decision: none.
 
-**R2-WRI-07. Untitled saved notes show "Note <uuid>" as the heading; a dirty-draft recovery can hijack `?note=`.** P2 · S/M · `[Observed live]` `NotesEditorHeader.tsx:142` · New.
+**R2-WRI-07. Untitled saved notes show "Note <uuid>" as the heading; a dirty-draft recovery can hijack `?note=`.** P1 (raised from P2 in Phase 2: after a reload, `?new=1` opened the last note and appended typing to it, `out/p09.json` runs 2 and 4) · S/M · `[Observed live]` `NotesEditorHeader.tsx:142` · New.
 **Fix:** show "Untitled note"; honour an explicit `?note=` over draft recovery. decision: none.
 
 **R2-WRI-08. Mobile formatting toolbar overflows with no affordance; "Keyboard shortcuts" is shown on touch.** P3 · S · `[Observed live]` (code button at x=474 on a 390 viewport) · New.
@@ -225,3 +225,92 @@ Differences: 409 is a toast in the dock (`:705-711`) vs a diff bar in /notes. No
 4. **Inspector default for new users** (R2-WRI-04). *Recommended:* closed by default; it opens automatically only when the note has tasks, links or files.
 5. **Rich mode for notes with tables or code** (R2-WRI-01, Horizon 1). *Recommended:* keep the guard until the converter passes a round-trip corpus test; then lift it note type by note type.
 6. **Study entry points** (R2-TSK-06). *Recommended:* one "Study ▾" menu (Studio, Flashcards, Quiz, Study pack).
+
+---
+
+## 9. Improvements shipped (Phase 2)
+
+Branch `feat/notes-ux-round2`. Not pushed. Nine slices, in severity order, each with a Backlog task, a red-first Vitest test, and a live re-measure on the audit stack. All live checks ran on the Next dev build: backend :8010 single-user, lived-in corpus of about 600 notes.
+
+### 9a. Per-slice results
+
+| # | Finding | Task | Commit | Tests added | Before → after (live unless marked) |
+|---|---|---|---|---|---|
+| 1 | R2-WRI-01 (P0) | TASK-16185 | `7d1562b103`, `f71bac7709` | 10 unit tests (`richEditKeepsMarkdown`, including every built-in template), 1 page test, e2e | Before: a one-character Rich edit to the table note produced a 6-hunk byte diff. After: the note stays in Markdown with a toast, and the saved bytes are the original plus "Z". A plain note still opens in Rich and round-trips (`p08b`). So does a note with text directly under a heading (`p08c`). |
+| 2 | R2-TSK-01 (P1) | TASK-16186 | `f0e3df53ad` | 1 route test, e2e | Before: `/notes?view=tasks` was rewritten to `/notes` and showed the list. After: the address holds and the Tasks workspace renders (`p04b`). |
+| 3 | R2-LNK-01, R2-LNK-02 (P1) | TASK-16187 | `196c605afc` | 2 Vitest, e2e | Before: Rich `[[` searched only the loaded page, and Markdown never offered create. After: Rich `[[Long` finds "Long-form manuscript draft (10k words)", which is not on the loaded page, and Markdown offers `+ Create note "Zebra quantum xyz"` (`p06b`). |
+| 4 | R2-WRI-10 (P1, new) | TASK-16188 | `c5f88cb364`, `f08c76939c` | 3 route tests, e2e | Before: text typed while `?new=1` was still pending got saved away, or focus jumped to the Title mid-sentence. After: the text stays in the body (`p09c`), and the e2e passed 3 of 3 with `--repeat-each=3`. A second "New note" while typing still starts a fresh note. |
+| 5 | R2-SAF-01, R2-SAF-02 (P1) | TASK-16189 | `e2ac5e0319` | 3 Vitest, e2e | Before: the dialogs promised "cloud backup history remains governed by your sync retention policy", and nothing mentioned retention. After: "Synced devices remove their copies too. This can't be undone.", and Trash says "Notes in Trash are deleted permanently after 30 days." (`p07b`). |
+| 6 | R2-XS-01 (P1), R2-VIS-03 (P2) | TASK-16190 | `63590fb5c8` | 1 dock test, e2e | Before: Open in Notes jumped to `/notes` with no modal and dropped the dock edit (`p07d`). After: the page stays on `/chat` and the Unsaved notes choice appears; Discard or Save then opens `/notes?note=…` (`p07c`). `text-warning` and `bg-warning` became `warn`. |
+| 7 | R2-XS-03 (P1, new) | TASK-16191 | `761adec4af` | 1 dock test, 2 mocks moved to the real contract, e2e (shared with 6) | Before: a dock save of an existing note sent `PUT …?expected_version=1` and got 422 "header expected-version: Field required", so dock edits never reached the server. After: the PUT returns 200, the server holds the edit at v2, and `/notes` shows it (`p07c`, `p07d-check`). |
+| 8 | R2-VIS-01, R2-VIS-02 (P1) | TASK-16192 | `eff1c7f7ca` | 2 guard tests, 2 Vitest, e2e | Axe before: light had collection color-contrast×1 and target-size×1. Dark had collection color-contrast×2, target-size×1, editor color-contrast×2 and tasks color-contrast×2. Closing the rail left focus on `BODY`. After: zero axe violations on default, editor, tasks, trash, graph, collection and studio, in both themes; focus returns to `notes-inspector-toggle` (`p03b`). |
+| 9 | R2-TSK-02 (P1) | TASK-16193 | `9769ed3d4b` | 1 Vitest, e2e | Before (from code): a failed fetch rendered "No tasks match the current filters". After: with `GET /notes/tasks` blocked by a 503, both themes show the alert "Couldn't load tasks." with Retry and no empty state, and Retry recovers (`p04c`). |
+
+All paths above are relative to `ux-audit/notes-round2/out/` (gitignored). `e2e/ux-regression/notes-round2.spec.ts` now holds 8 tests, all passing against the audit stack.
+
+### 9b. New findings in Phase 2
+
+- **R2-WRI-10** (P1, fixed): see slice 4.
+- **R2-XS-03** (P1, fixed): see slice 7. It was pre-existing on `dev`, and the dock tests mocked the same wrong query-string path, so they passed.
+- **R2-WRI-07** raised to P1: see section 6.
+- **R2-ORG-06** (P2): while the account is still being verified, the sidebar shows "NOTES 0 TOTAL" and "No notes yet / Getting started" to a user with 600+ notes.
+- **R2-WRI-11** (P2): a note with a title and no body is rejected, and the UI shows the raw validation text "String should have at least 1 character".
+- **R2-LNK-05** (P3): "+ Create note" leaves the typed `[[Title` unclosed in both modes.
+- Two unnamed comboboxes in the Tasks create form. Phase 1's axe pass never reached Tasks, because R2-TSK-01 sent it back to the list. Fixed under slice 8.
+
+### 9c. ADR-142 claim scorecard after Phase 2
+
+| # | Claim | Before | After | What changed / what remains |
+|---|---|---|---|---|
+| 1 | 4-concept organization | Partial | Partial | Unchanged. Waits on owner decisions 1–2 and R2-ORG-01. |
+| 2a | Zero-click blank draft | Partial | Partial | Typing during a slow `?new=1` is no longer lost (R2-WRI-10). A cold load still leaves focus on `<body>`, and R2-WRI-07 remains. |
+| 2b | Canvas not squeezed | Not delivered at 1024 | Not delivered at 1024 | R2-WRI-02 is backlogged (TASK-16196). |
+| 2c | Collapsible Inspector, a11y kept | Partial | Partial | Focus loss is fixed. It still forgets its state and shows empty or jargon sections (TASK-16195). |
+| 3 | Dark-Paper Studio | Delivered | Delivered | Axe-clean in both themes. |
+| 4 | Rich and wikilink parity, ADR-031 lossless | Not delivered | **Partial** | Both modes now search the whole library and offer create. Lossless holds because Rich refuses notes it would rewrite, but those notes cannot use Rich until the Horizon 1 converter lands. Suggestions are still pinned to the editor's bottom edge (R2-LNK-03). |
+| 5 | Permanent delete, Sync-aware copy | Partial | **Delivered** | Copy matches the 2026-12-10 amendment, and the retention period is shown. Purge defaults to on outside pytest, so default installs see it. |
+| 6 | `/notes?view=tasks` | Partial | Partial | The deep link and error state are fixed, and the create form is named. Still open: "Reconcile" on every row, projection jargon, and literal backticks (R2-TSK-03/05). |
+| + | NotesDock handoff (cross-surface) | Not scored | **Delivered for save and Open in Notes** | Unsaved guard (R2-XS-01) and working saves (R2-XS-03). Conflict and wikilink parity remain (R2-XS-02). |
+| + | Conflict diff, Attachments, Graph | Partial | Partial | Not in Phase 2 scope. |
+
+### 9d. Skipped owner items, with recommended defaults
+
+These are unchanged from section 8 and were not implemented:
+- R2-ORG-03: keep "Collections" in /notes, and rename the reading-list page "Reading lists".
+- R2-ORG-02: three labelled sidebar rows (Scope, View, Go to).
+- R2-WRI-03: show secondary chrome after the first successful save.
+- R2-TSK-06: one "Study ▾" menu.
+- Inspector default for new users (owner decision 4, part of R2-WRI-04): closed until the note has tasks, links or files.
+- Rich for tables and code (owner decision 5): keep the slice-1 guard until a converter passes a round-trip corpus test.
+
+### 9e. Remaining backlog, ranked
+
+1. **R2-WRI-07** (P1, TASK-16194): honour `?new=1` and `?note=` over draft and last-note restore. This is the last known way typing can land in the wrong note.
+2. **R2-WRI-04** (P1, TASK-16195): Inspector remembers its state and hides empty sections.
+3. **R2-WRI-02** (P1, M, TASK-16196): canvas at 1024; the S part is dropping the shortcuts row.
+4. **R2-ORG-06** (P2, TASK-16197): the false "No notes yet" while verifying.
+5. **R2-WRI-11** (P2, TASK-16198): plain-language empty-body save.
+6. **R2-ORG-04** (P2, S): a failed Smart Rule save discards the edits.
+7. **R2-WRI-06**, **R2-TSK-03**, **R2-SAF-03**, **R2-ORG-05** (P2, S).
+8. **R2-LNK-03**, **R2-LNK-04**, **R2-TSK-04**, **R2-XS-02**, **R2-ORG-01** (P2, M; Horizon 1).
+9. **R2-LNK-05** (TASK-16199) and the other P3s (TASK-16200).
+
+Two tests outside the Notes gate were already failing on `origin/dev`, and this branch does not touch those paths:
+- `CommandPalette.xp06`, "runs the command it highlights"
+- `option-notes-route-identity`, whose source-string assertion predates the ADR-142 view props
+
+### 9f. Known gaps in verification
+
+- **A regression the slice gate missed.** The first version of the slice-1 guard compared bytes exactly. That refused Rich for every built-in template and any note with text directly under a heading, because the bridge only adds a blank line there. Slice 1's own gate ran two test files and missed it. The full gate at the end caught it (`stage38`, `stage40`), and `f71bac7709` fixes it by forgiving only that blank line and a single trailing space, outside code fences.
+- **Gate cadence.** The required gate (`vitest run src/components/Notes src/components/Common/NotesDock --no-file-parallelism`) was not run after every slice: other sessions' pytest and vitest runs held the machine at load 13–21, and one full run took over 20 minutes for 8 of 189 files. Each slice ran its own files plus its neighbours. The full gate ran at the end: the first run found 2 failures (the guard regression above). After `f71bac7709` it passed: **190 files, 1648 tests, 0 failures** (1261 s). Typecheck: no new diagnostics against the 32-error baseline.
+- **Dev build only.** Live checks ran on the Next dev build, not a production build. Mobile (390 px) was not re-measured in Phase 2.
+- **Browsers.** Another process deleted the shared Chromium headless shell mid-session. The scratch specs used the cached chromium-1248 executable, and the repo e2e used a private `PLAYWRIGHT_BROWSERS_PATH`. Neither is CI.
+- **Contrast scope.** jsdom cannot compute contrast, so the token choice is pinned by a source guard, and the real check is live axe on the seven surfaces listed in slice 8. Modals, the dock and mobile were not axe-scanned.
+- **Global CSS.** The danger-button change is in `tailwind-shared.css`, so it applies app-wide. It raises contrast and was only measured on Notes surfaces.
+- **Simulated states.**
+  - The Rich wikilink Vitest sets the caret on a text node by hand; jsdom does not place it.
+  - R2-TSK-02's "before" comes from reading the code; Phase 2 simulated the failure with a route block.
+  - The R2-XS-03 e2e was not re-run against reverted code. The pre-fix scratch run showed the 422 and the modal staying open.
+- **Backend environment.** The audit backend logged 232 "unable to open database file" errors (sandbox EPERM on file opens). One dock run hit a 500 from this; reruns passed.
+- **Bandit.** No Python was changed, so it did not apply.
+

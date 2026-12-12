@@ -16,7 +16,12 @@
       "heuristic": "Nielsen #5 Error prevention",
       "personas": "long-form writer, student",
       "fix": "Allow Rich editing only when the converter round-trips the note; fix converter in Horizon 1",
-      "status": "open"
+      "status": "mitigated",
+      "fixed_in": {
+        "task": "TASK-16185",
+        "commit": "7d1562b103, f71bac7709"
+      },
+      "phase2_note": "Guard only: notes the converter cannot round-trip stay in Markdown. Converter fix remains Horizon 1."
     },
     {
       "id": "R2-TSK-01",
@@ -31,7 +36,11 @@
       "heuristic": "Nielsen #1 Visibility of system status",
       "personas": "student, PKM user",
       "fix": "Skip the stale first view report while the route-driven Tasks view is pending",
-      "status": "open"
+      "status": "fixed",
+      "fixed_in": {
+        "task": "TASK-16186",
+        "commit": "f0e3df53ad"
+      }
     },
     {
       "id": "R2-LNK-01",
@@ -46,7 +55,11 @@
       "heuristic": "Nielsen #5 Error prevention",
       "personas": "PKM user",
       "fix": "Use server-backed suggestions as Markdown does",
-      "status": "open"
+      "status": "fixed",
+      "fixed_in": {
+        "task": "TASK-16187",
+        "commit": "196c605afc"
+      }
     },
     {
       "id": "R2-LNK-02",
@@ -61,7 +74,11 @@
       "heuristic": "Flexibility and efficiency",
       "personas": "PKM user",
       "fix": "Open the list when a create option exists",
-      "status": "open"
+      "status": "fixed",
+      "fixed_in": {
+        "task": "TASK-16187",
+        "commit": "196c605afc"
+      }
     },
     {
       "id": "R2-SAF-01",
@@ -76,7 +93,11 @@
       "heuristic": "Nielsen #5 Error prevention",
       "personas": "all",
       "fix": "State that synced devices remove their copies and it cannot be undone",
-      "status": "open"
+      "status": "fixed",
+      "fixed_in": {
+        "task": "TASK-16189",
+        "commit": "e2ac5e0319"
+      }
     },
     {
       "id": "R2-SAF-02",
@@ -91,7 +112,11 @@
       "heuristic": "Nielsen #1 Visibility of system status",
       "personas": "all",
       "fix": "Show retention days in Trash when reported",
-      "status": "open"
+      "status": "fixed",
+      "fixed_in": {
+        "task": "TASK-16189",
+        "commit": "e2ac5e0319"
+      }
     },
     {
       "id": "R2-WRI-02",
@@ -136,7 +161,11 @@
       "heuristic": "Nielsen #1 Visibility of system status",
       "personas": "student",
       "fix": "Error state with Retry",
-      "status": "open"
+      "status": "fixed",
+      "fixed_in": {
+        "task": "TASK-16193",
+        "commit": "9769ed3d4b"
+      }
     },
     {
       "id": "R2-VIS-01",
@@ -151,7 +180,12 @@
       "heuristic": "WCAG 1.4.3, 2.5.8",
       "personas": "low-vision, touch",
       "fix": "Use primary-foreground and AA danger token; 24px targets",
-      "status": "open"
+      "status": "fixed",
+      "fixed_in": {
+        "task": "TASK-16192",
+        "commit": "eff1c7f7ca"
+      },
+      "phase2_note": "Also covers two unnamed Tasks comboboxes that axe could only reach once R2-TSK-01 was fixed."
     },
     {
       "id": "R2-VIS-02",
@@ -166,7 +200,11 @@
       "heuristic": "WCAG 2.4.3 Focus order",
       "personas": "keyboard user",
       "fix": "Return focus to the header toggle",
-      "status": "open"
+      "status": "fixed",
+      "fixed_in": {
+        "task": "TASK-16192",
+        "commit": "eff1c7f7ca"
+      }
     },
     {
       "id": "R2-XS-01",
@@ -181,7 +219,11 @@
       "heuristic": "Nielsen #5 Error prevention",
       "personas": "dock user",
       "fix": "Route through handleRequestClose",
-      "status": "open"
+      "status": "fixed",
+      "fixed_in": {
+        "task": "TASK-16190",
+        "commit": "63590fb5c8"
+      }
     },
     {
       "id": "R2-ORG-01",
@@ -290,7 +332,7 @@
     },
     {
       "id": "R2-WRI-07",
-      "priority": "P2",
+      "priority": "P1",
       "effort": "S",
       "cluster": "WRI",
       "title": "Untitled notes show 'Note <uuid>'; draft recovery can override ?note=",
@@ -301,7 +343,8 @@
       "heuristic": "Match system and real world",
       "personas": "all",
       "fix": "Show 'Untitled note'; honour explicit ?note=",
-      "status": "open"
+      "status": "open",
+      "phase2_note": "Raised from P2: after a reload, /notes?new=1 opened the previous session's last note and appended the new typing to it (ux-audit out/p09.json runs 2 and 4)."
     },
     {
       "id": "R2-SAF-03",
@@ -391,7 +434,11 @@
       "heuristic": "Visibility",
       "personas": "dock user",
       "fix": "Use the warn token",
-      "status": "open"
+      "status": "fixed",
+      "fixed_in": {
+        "task": "TASK-16190",
+        "commit": "63590fb5c8"
+      }
     },
     {
       "id": "R2-XS-02",
@@ -526,6 +573,89 @@
       "heuristic": "Maintainability",
       "personas": "maintainers",
       "fix": "Delete",
+      "status": "open"
+    },
+    {
+      "id": "R2-WRI-10",
+      "priority": "P1",
+      "effort": "S",
+      "cluster": "WRI",
+      "title": "Text typed right after opening /notes?new=1 is saved away or lands in the Title when the late new-note request is handled",
+      "evidence_tag": "observed-live+code",
+      "location": "NotesManagerPage.tsx new-note request effect",
+      "baseline": "New (Phase 2)",
+      "decision": "none",
+      "heuristic": "Nielsen #3 User control and freedom",
+      "personas": "quick capturer",
+      "fix": "Treat the load-time request as satisfied when the user is already typing in or focused on the blank draft",
+      "status": "fixed",
+      "fixed_in": {
+        "task": "TASK-16188",
+        "commit": "c5f88cb364, f08c76939c"
+      }
+    },
+    {
+      "id": "R2-XS-03",
+      "priority": "P1",
+      "effort": "S",
+      "cluster": "XS",
+      "title": "Notes Dock saves of existing notes fail with 422: version sent as a query parameter, server requires the expected-version header",
+      "evidence_tag": "observed-live+code",
+      "location": "NotesDockPanel.tsx save (PUT); notes.py update_note Header(...)",
+      "baseline": "New (Phase 2), pre-existing on dev",
+      "decision": "none",
+      "heuristic": "Nielsen #9 Help users recover from errors",
+      "personas": "chat-side note taker",
+      "fix": "Send expected-version as a header",
+      "status": "fixed",
+      "fixed_in": {
+        "task": "TASK-16191",
+        "commit": "761adec4af"
+      }
+    },
+    {
+      "id": "R2-WRI-11",
+      "priority": "P2",
+      "effort": "S",
+      "cluster": "WRI",
+      "title": "A note with a title and an empty body is rejected with the raw validation message 'String should have at least 1 character'",
+      "evidence_tag": "observed-live",
+      "location": "Notes save error bar; server NoteCreate content min_length",
+      "baseline": "New (Phase 2)",
+      "decision": "none",
+      "heuristic": "Nielsen #9 Help users recover from errors",
+      "personas": "quick capturer",
+      "fix": "Allow title-only notes or say 'Add some text to save this note' in plain words",
+      "status": "open"
+    },
+    {
+      "id": "R2-ORG-06",
+      "priority": "P2",
+      "effort": "S",
+      "cluster": "ORG",
+      "title": "While the account is still being verified, the list shows 'No notes yet / Getting started' to a user with 600+ notes",
+      "evidence_tag": "observed-live",
+      "location": "NotesSidebar empty state during owner verification",
+      "baseline": "New (Phase 2)",
+      "decision": "none",
+      "heuristic": "Nielsen #1 Visibility of system status",
+      "personas": "all",
+      "fix": "Show the loading state until the first list fetch for the verified owner settles",
+      "status": "open"
+    },
+    {
+      "id": "R2-LNK-05",
+      "priority": "P3",
+      "effort": "S",
+      "cluster": "LNK",
+      "title": "'+ Create note' from a [[ query creates the note but leaves the typed '[[Title' unclosed in the source",
+      "evidence_tag": "observed-live",
+      "location": "NotesEditorPane wikilink create path (both modes)",
+      "baseline": "New (Phase 2), pre-existing",
+      "decision": "none",
+      "heuristic": "Nielsen #4 Consistency and standards",
+      "personas": "PKM user",
+      "fix": "Replace the query with [[Title]] when the note is created, as choosing an existing suggestion does",
       "status": "open"
     }
   ],
