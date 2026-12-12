@@ -15,6 +15,9 @@ from tldw_Server_API.app.core.Chunking.process_text.models import (
     ResolvedProcessOptions,
 )
 
+MULTI_LEVEL_METHODS = ("words", "sentences")
+NON_ADAPTIVE_METHODS = ("semantic", "json", "xml", "ebook_chapters", "rolling_summarize")
+
 METHOD_OPTION_EXCLUDES = {
     "method",
     "max_size",
@@ -35,6 +38,7 @@ METHOD_OPTION_EXCLUDES = {
     "max_adaptive_overlap",
     "code_mode",
     "align_text_to_source",
+    "source_metadata",
 }
 
 
@@ -116,7 +120,7 @@ def resolve_process_options(
         method_options_for_chunk["code_mode"] = code_mode_for_method
 
     adaptive = _coerce_bool_option(options.get("adaptive"), False)
-    if adaptive and method_lower not in ("semantic", "json", "xml", "ebook_chapters", "rolling_summarize"):
+    if adaptive and method_lower not in NON_ADAPTIVE_METHODS:
         try:
             base_adaptive = int(options.get("base_adaptive_chunk_size") or max_size)
             min_adaptive = int(options.get("min_adaptive_chunk_size") or max_size)
@@ -142,7 +146,7 @@ def resolve_process_options(
     hier_template = options.get("hierarchical_template") if isinstance(options.get("hierarchical_template"), dict) else None
     multi_level = (
         _coerce_bool_option(options.get("multi_level"), False)
-        and method_lower in ("words", "sentences")
+        and method_lower in MULTI_LEVEL_METHODS
         and not (hierarchical or hier_template)
     )
     align_text_to_source = _coerce_bool_option(options.get("align_text_to_source"), True)
@@ -160,4 +164,5 @@ def resolve_process_options(
         code_mode_for_method=code_mode_for_method,
         method_options_for_chunk=method_options_for_chunk,
         align_text_to_source=align_text_to_source,
+        source_metadata=_coerce_bool_option(options.get("source_metadata"), False),
     )

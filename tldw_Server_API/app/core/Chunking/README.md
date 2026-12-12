@@ -260,6 +260,15 @@ JSON and XML offsets index the Unicode string passed to the strategy. The `Chunk
 
 ## 3. Developer Guide for Contributors
 
+### Chunking request options
+
+`POST /api/v1/chunking/chunk_text` takes JSON with `text_content`, an optional `file_name` and an `options` object. `POST /api/v1/chunking/chunk_file` takes a UTF-8 `file` and individual multipart fields. Both routes use the same option validation for requests without a named template. Invalid ranges, incompatible sizes and overlaps, or invalid code modes return HTTP 422 before the handler reads the upload or starts provider work. Supply internal LLM settings in JSON under `llm_options_for_internal_steps`. The form fields `llm_step_temperature`, `llm_step_system_prompt` and `llm_step_max_tokens` map to `temperature`, `system_prompt_for_step` and `max_tokens_per_step`.
+
+- Missing or null options use the defaults of `words`, `max_size=400`, `overlap=200` and `language=en`. Set a smaller overlap when reducing the word window to 200 or less. An explicit language takes precedence over a recognized filename extension. With `method=code` and `code_mode=auto`, a `.py` filename selects Python AST chunking when language is omitted.
+- `multi_level=true` splits words or sentences within each paragraph and adds zero-based `paragraph_index` and `paragraph_kind` metadata. The public `index` runs across the document.
+- `adaptive=true` uses `max_size` as the base window. The core heuristic grows the window by 20% per 10,000 characters of prepared text, rounding down and capping growth at 60%. A 10,000-character body with base 100 gets a window of 120. Both chunk metadata and `applied_options.max_size` report 120. Overlap stays fixed. Semantic, JSON, XML, ebook chapter and rolling summary strategies do not use adaptive sizing. Both adaptive and multilevel flags default to false and report false for unsupported methods.
+- Frontmatter parsing defaults to enabled. A leading JSON object such as `{"__tldw_frontmatter__":true,"topic":"news"}` is removed from chunk text. The first chunk carries the remaining fields in `initial_document_json_metadata` and any extracted transcription header in `initial_document_header_text`. Set `frontmatter_sentinel_key` to choose a different truthy marker or `enable_frontmatter_parsing=false` to retain the object. Both are optional on either route. `start_index` and exclusive `end_index` remain character positions in the source, including the removed prefix.
+
 ### Related Endpoints
 - Chunking API router (mounted under `/api/v1/chunking`):
   - `/chunk_text` JSON endpoint: tldw_Server_API/app/api/v1/endpoints/chunking.py:62
