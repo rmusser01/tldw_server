@@ -287,7 +287,11 @@ async def list_bundles(
 async def import_bundle(
     request: Request,
     file: UploadFile = File(...),
-    user_id: int | None = Query(None),
+    user_id: int | None = Query(
+        None,
+        ge=1,
+        description="Destination account. Required for per-user datasets in multi-user mode, including dry runs.",
+    ),
     dry_run: bool = Query(False),
     allow_downgrade: bool = Query(False),
     principal: AuthPrincipal = Depends(get_auth_principal),
@@ -338,7 +342,7 @@ async def import_bundle(
                 action="backup.bundle.import",
                 metadata={
                     "datasets_restored": result.get("datasets_restored", []),
-                    "user_id": user_id,
+                    "user_id": result.get("user_id", user_id),
                     "dry_run": dry_run,
                 },
             )
