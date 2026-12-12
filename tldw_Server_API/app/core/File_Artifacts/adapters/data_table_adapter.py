@@ -3,12 +3,14 @@ from __future__ import annotations
 import csv
 import json
 from io import StringIO
+from numbers import Number
 from typing import Any, ClassVar
 
 from tldw_Server_API.app.core.exceptions import FileArtifactsValidationError
 from tldw_Server_API.app.core.File_Artifacts.adapters.base import ExportResult, ValidationIssue
 from tldw_Server_API.app.core.File_Artifacts.adapters.table_adapter_base import TableAdapterBase
 from tldw_Server_API.app.core.File_Artifacts.adapters.xlsx_adapter import XlsxAdapter
+from tldw_Server_API.app.core.Utils.spreadsheet import spreadsheet_safe
 
 
 class DataTableAdapter(TableAdapterBase):
@@ -80,7 +82,4 @@ class DataTableAdapter(TableAdapterBase):
         if value is None:
             return ""
         text = str(value).replace("\n", " ")
-        stripped = text.lstrip()
-        if stripped.startswith(("=", "+", "-", "@")):
-            return "'" + text
-        return text
+        return text if isinstance(value, Number) else spreadsheet_safe(text)

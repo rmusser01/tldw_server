@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import csv
+from collections.abc import Iterable
 from datetime import datetime
+from io import StringIO
 from typing import Any
 
 from fastapi import HTTPException
@@ -23,6 +26,7 @@ from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
+from tldw_Server_API.app.core.Utils.spreadsheet import spreadsheet_safe
 from tldw_Server_API.app.services import admin_scope_service
 from tldw_Server_API.app.services.llm_usage_aggregator import aggregate_llm_usage_daily
 from tldw_Server_API.app.services.usage_aggregator import aggregate_usage_daily
@@ -79,13 +83,14 @@ def _is_postgres_connection(db: Any) -> bool:
     return callable(getattr(db, "fetchrow", None))
 
 
-def _fmt_csv_value(x: Any) -> str:
-    if x is None:
-        return ""
-    s = str(x)
-    if "," in s or "\n" in s or '"' in s:
-        return '"' + s.replace('"', '""') + '"'
-    return s
+def _usage_csv(header: list[str], rows: Iterable[Iterable[Any]]) -> str:
+    """Quote embedded CR and LF without changing multiline diagnostic text."""
+    output = StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(header)
+    for row in rows:
+        writer.writerow(spreadsheet_safe(cell) for cell in row)
+    return output.getvalue()
 
 
 async def fetch_usage_daily(
@@ -260,12 +265,11 @@ async def export_usage_daily_csv_text(
         page=1,
         limit=limit,
     )
-    header = ["user_id","day","requests","errors","bytes_total","bytes_in_total","latency_avg_ms"]
-    lines = [",".join(header)]
-    for r in rows:
-        row = [r.get("user_id"), r.get("day"), r.get("requests"), r.get("errors"), r.get("bytes_total"), (r.get("bytes_in_total") if has_in else None), r.get("latency_avg_ms")]
-        lines.append(",".join(_fmt_csv_value(c) for c in row))
-    return "\n".join(lines) + "\n"
+    header = ["user_id", "day", "requests", "errors", "bytes_total", "bytes_in_total", "latency_avg_ms"]
+    return _usage_csv(
+        header,
+        ([row.get(key) if has_in or key != "bytes_in_total" else None for key in header] for row in rows),
+    )
 
 
 async def fetch_usage_top(
@@ -413,11 +417,8 @@ async def export_usage_top_csv_text(
     org_ids: list[int] | None,
 ) -> str:
     rows = await fetch_usage_top(db, start=start, end=end, limit=limit, metric=metric, org_ids=org_ids)
-    header = ["user_id","requests","errors","bytes_total","bytes_in_total","latency_avg_ms"]
-    out = [",".join(header)]
-    for r in rows:
-        out.append(",".join(_fmt_csv_value(r.get(k)) for k in ["user_id","requests","errors","bytes_total","bytes_in_total","latency_avg_ms"]))
-    return "\n".join(out) + "\n"
+    header = ["user_id", "requests", "errors", "bytes_total", "bytes_in_total", "latency_avg_ms"]
+    return _usage_csv(header, ([row.get(key) for key in header] for row in rows))
 
 
 async def fetch_llm_usage(
@@ -1208,11 +1209,7 @@ async def export_llm_usage_csv(
             "cached_input_tokens","cache_write_input_tokens","cache_read_input_tokens","billable_input_tokens","estimate_source",
             "currency","estimated","request_id"
         ]
-        lines = [",".join(header)]
-
-        for row in data:
-            lines.append(",".join(_fmt_csv_value(c) for c in row))
-        return "\n".join(lines) + "\n"
+        return _usage_csv(header, data)
     except _ADMIN_USAGE_NONCRITICAL_EXCEPTIONS as exc:
         logger.error(f"Failed to export llm usage CSV: {exc}")
         raise HTTPException(status_code=500, detail="Failed to export CSV") from exc
