@@ -201,6 +201,12 @@ function SnapshotPreview({ item }: { item: StudioSnapshot }) {
         item.preview_text !== item.summary && (
           <p className="text-text-muted">{item.preview_text}</p>
         )}
+      {data.mermaid && data.mermaid !== item.content && <p>{data.mermaid}</p>}
+      {data.table && (
+        <p>
+          {[data.table.headers, ...data.table.rows].map((cells) => cells.join(" | ")).join("\n")}
+        </p>
+      )}
       {data.flashcards?.map(({ front, back }, index) => (
         <div className="space-y-1 border-t border-border pt-2" key={index}>
           <p className="font-semibold">{front}</p>

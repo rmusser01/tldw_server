@@ -10,7 +10,7 @@ FEATURE = "research_workspace_studio_v1"
 ROUTE = "/api/v1/sync/research-workspace-studio"
 MAX_BYTES = 4 * 1024 * 1024
 MAX_ENTRIES = 4096
-ARTIFACT_TYPES = ("summary", "report", "compare_sources", "flashcards", "quiz")
+ARTIFACT_TYPES = ("summary", "report", "compare_sources", "flashcards", "quiz", "mindmap", "timeline", "data_table")
 _FIELDS = {
     "artifact_type",
     "title",
@@ -94,7 +94,26 @@ def _data(kind: str, data: dict, refs: dict, portable: bool) -> None:
     allowed = {"sourceMediaIds"}
     if kind in ("quiz", "flashcards"):
         allowed.add("questions" if kind == "quiz" else "flashcards")
+    if kind == "mindmap":
+        allowed.add("mermaid")
+    if kind == "data_table":
+        allowed.add("table")
     _check(isinstance(data, dict) and data.keys() <= allowed)
+    if "mermaid" in data:
+        _text(data["mermaid"])
+    if "table" in data:
+        table = data["table"]
+        _check(isinstance(table, dict) and table.keys() == {"headers", "rows"})
+        headers = _rows(table["headers"])
+        _check(headers)
+        for name in headers:
+            _text(name)
+        rows = _rows(table["rows"])
+        _check(rows)
+        for cells in rows:
+            _check(len(_rows(cells)) == len(headers))
+            for cell in cells:
+                _text(cell, empty=True)
     targets = set(refs.values())
 
     def media(value):

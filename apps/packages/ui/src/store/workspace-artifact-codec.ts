@@ -269,7 +269,7 @@ export const canViewStudioHistory = (artifact: GeneratedArtifact): boolean => {
       return false
     }
   }
-  if (["summary", "report", "compare_sources", "flashcards", "quiz"].includes(type))
+  if (["summary", "report", "compare_sources", "flashcards", "quiz", "mindmap", "timeline", "data_table"].includes(type))
     return !!artifact.content?.trim()
   const ref = exportRefs?.[0]
   if (!ref || exportRefs.length !== 1 || ref.status !== "ready" ||
