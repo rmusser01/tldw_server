@@ -2,6 +2,8 @@
 
 import asyncio
 import time
+from dataclasses import replace
+from itertools import zip_longest
 from typing import TYPE_CHECKING
 
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
@@ -278,6 +280,9 @@ async def run_numeric_fidelity(rcfg: RagRunConfig, state: "PipelineState") -> No
 
 async def verify_answer(rcfg: RagRunConfig, state: "PipelineState") -> None:
     """Run the post-generation verifier and record its outcome."""
+    from .claims import media_evidence
+
+    evidence = media_evidence(rcfg, state, getattr(state, "retriever", None))
     verifier = up.PostGenerationVerifier(
         max_retries=rcfg.verification.adaptive_max_retries,
         unsupported_threshold=rcfg.verification.adaptive_unsupported_threshold,
@@ -290,6 +295,7 @@ async def verify_answer(rcfg: RagRunConfig, state: "PipelineState") -> None:
         query=state.query,
         answer=state.result.generated_answer,
         base_documents=state.result.documents or [],
+        evidence=evidence,
         media_db_path=state.media_db_path,
         notes_db_path=rcfg.runtime.notes_db_path,
         character_db_path=rcfg.runtime.character_db_path,
@@ -298,7 +304,7 @@ async def verify_answer(rcfg: RagRunConfig, state: "PipelineState") -> None:
         generation_provider=rcfg.generation.generation_provider,
         existing_claims=state.claims_payload,
         existing_summary=state.factuality_payload,
-        search_mode=rcfg.retrieval.search_mode,
+        search_mode=state.retrieval_search_mode,
         hybrid_alpha=state.hybrid_alpha,
         top_k=state.top_k,
     )
@@ -350,6 +356,28 @@ async def verify_answer(rcfg: RagRunConfig, state: "PipelineState") -> None:
         state.result.generated_answer = state.vres.new_answer
         state.citation_candidate_answer = state.result.generated_answer
         state.answer_declined = False
+        if getattr(state.vres, "original", None) is not None:
+            state.result.metadata["post_verification"]["original"] = state.vres.original
+            state.claims_payload = state.result.metadata["claims"] = state.vres.claims
+            state.factuality_payload = state.result.metadata["factuality"] = state.vres.summary
+            for key in ("hard_citations", "quote_citations", "evidence_chains"):
+                state.result.metadata.pop(key, None)
+            if state.vres.documents is not None and any(
+                a is not b for a, b in zip_longest(state.vres.documents, state.result.documents or [])
+            ):
+                from .post_retrieval import build_citations_and_chains
+
+                state.result.documents = state.vres.documents
+                state.result.citations = []
+                for key in ("academic_citations", "chunk_citations", "inline_citations", "citation_map"):
+                    state.result.metadata.pop(key, None)
+                # Refresh only document citations. Avoid a second extraction or filtering pass.
+                citation_config = replace(
+                    rcfg,
+                    citations=replace(rcfg.citations, enable_evidence_chains=False),
+                    self_correct=replace(rcfg.self_correct, enable_knowledge_strips=False),
+                )
+                await build_citations_and_chains(citation_config, state)
     # Behavior toggles on low confidence and not fixed
     state.low_confidence = (state.vres.unsupported_ratio > rcfg.verification.adaptive_unsupported_threshold) and (not state.vres.fixed)
     if state.low_confidence:

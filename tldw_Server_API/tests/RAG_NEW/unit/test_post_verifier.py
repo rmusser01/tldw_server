@@ -510,6 +510,8 @@ def test_embedding_degradation_preserves_invalid_configuration_code() -> None:
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_post_verifier_metrics_increment_on_unsupported(monkeypatch):
+    # The metric test must not invoke a live generation provider.
+    monkeypatch.setattr(verifier_module, "AnswerGenerator", None)
     # Stub claims runner returning unsupported ratio above threshold
     async def _fake_runner(**kwargs):
         return {
@@ -589,8 +591,8 @@ async def test_claims_verification_fallback_log_redacts_exception_details(monkey
         base_documents=_base_docs(),
     )
 
-    assert out.reason == "threshold_not_exceeded"
-    assert out.unsupported_ratio == 0.0
+    assert out.reason == "verification_unavailable"
+    assert out.verification_available is False
     assert out.total_claims == 0
     _assert_no_sensitive_log_leak(logger.messages)
 
@@ -866,6 +868,7 @@ async def test_adaptive_recheck_fallback_log_redacts_exception_details(monkeypat
     # ADR-145: Failed/empty recheck must never silently mark an unverified answer as fixed.
     assert out.fixed is False
     assert out.new_answer is None
+    assert out.reason == "verification_unavailable"
     assert out.unsupported_ratio == 1.0
     _assert_no_sensitive_log_leak(logger.messages)
 
