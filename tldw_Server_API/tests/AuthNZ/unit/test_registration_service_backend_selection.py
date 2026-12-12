@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import secrets
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -78,6 +80,8 @@ class _SQLiteRegisterConn:
         self.execute_calls: list[tuple[str, Any]] = []
         self.committed = False
         self.membership_inserted = False
+        self.create_savepoint = AsyncMock()
+        self.release_savepoint = AsyncMock()
 
     async def execute(self, query: object, params: Any) -> _CursorStub:
         concrete = _guard_sql(
@@ -99,7 +103,7 @@ class _SQLiteRegisterConn:
             return _CursorStub(lastrowid=1)
         if "insert into password_history" in lowered:
             return _CursorStub(lastrowid=1)
-        if "insert into audit_log" in lowered:
+        if "insert into audit_logs (" in lowered:
             return _CursorStub(lastrowid=1)
         raise AssertionError(f"Unexpected SQLite query: {query!r}")
 
@@ -147,6 +151,10 @@ class _PostgresRegisterConn:
         self.fetchval_calls: list[tuple[str, tuple[Any, ...]]] = []
         self.execute_calls: list[tuple[str, tuple[Any, ...]]] = []
         self.membership_inserted = False
+        self.savepoint = AsyncMock()
+
+    def transaction(self) -> AsyncMock:
+        return self.savepoint
 
     async def fetchrow(self, query: str, *params: Any) -> None:  # noqa: ARG002
         assert "select username, email" in query.lower()
@@ -175,7 +183,7 @@ class _PostgresRegisterConn:
         if "insert into user_roles" in lowered:
             self.membership_inserted = params == (31, 13)
             return
-        if "insert into password_history" in lowered or "insert into audit_log" in lowered:
+        if "insert into password_history" in lowered or "insert into audit_logs (" in lowered:
             return
         raise AssertionError(f"Unexpected PostgreSQL execute query: {query!r}")
 
@@ -292,6 +300,7 @@ async def test_register_user_system_provisioning_bypasses_disabled_registration_
     assert payload["is_verified"] is True
     assert payload["registration_code_id"] is None
     assert conn.committed is False
+    assert conn.create_savepoint.await_count == conn.release_savepoint.await_count == 2
     assert conn.membership_inserted is True
     assert not any("from registration_codes" in query for query, _ in conn.execute_calls)
     assert any("lower(previous_email)" in q for q, _ in conn.execute_calls)
@@ -310,6 +319,7 @@ async def test_register_user_postgres_persists_role_membership_before_returning(
     )
 
     assert payload["user_id"] == 31
+    assert conn.savepoint.start.await_count == conn.savepoint.commit.await_count == 2
     assert payload["role"] == "user"
     assert conn.membership_inserted is True
     assert any("select id from roles where name = $1" in query for query, _ in conn.fetchval_calls)
@@ -375,3 +385,28 @@ async def test_registration_rollback_failure_does_not_render_backend_exception(
     assert rolled_back is False
     assert secret not in rendered
     assert "RuntimeError" in rendered
+
+
+@pytest.mark.asyncio
+async def test_postgres_registration_propagates_failed_audit_rollback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed savepoint rollback cannot be treated as a recovered optional error."""
+    conn = _PostgresRegisterConn()
+    execute = conn.execute
+
+    async def fail_audit(query: str, *params: Any) -> None:
+        if "insert into audit_logs" in query.lower():
+            raise RuntimeError("audit unavailable")
+        await execute(query, *params)
+
+    conn.savepoint.rollback.side_effect = RuntimeError("rollback failed")
+    monkeypatch.setattr(conn, "execute", fail_audit)
+    service = _make_service(_PoolStub(conn, postgres=True))
+    monkeypatch.setattr(service, "_create_user_directories", lambda _user_id: True)
+    cleaned: list[int] = []
+    monkeypatch.setattr(service, "_cleanup_user_directories", cleaned.append)
+
+    with pytest.raises(RuntimeError, match="rollback failed"):
+        await service.register_user(
+            username="failed-savepoint", email="fixture@example.org", password=secrets.token_urlsafe()
+        )
+    assert cleaned == [31]
