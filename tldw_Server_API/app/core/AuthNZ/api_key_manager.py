@@ -1093,6 +1093,12 @@ class APIKeyManager:
                 if expires_in_days is not None:
                     expires_at = datetime.now(timezone.utc) + timedelta(days=expires_in_days)
 
+                if old_key.get("is_virtual") and old_key.get("expires_at") is not None:
+                    deadline = self._parse_expires_at(old_key["expires_at"])
+                    if deadline is None or deadline <= datetime.now(timezone.utc):
+                        raise APIKeyRotationRejected()
+                    expires_at = min(expires_at, deadline) if expires_at else deadline
+
                 new_name = f"{old_key['name']} (rotated)" if old_key['name'] else "Rotated key"
                 new_metadata = self._coerce_json_field(old_key.get('metadata'))
 

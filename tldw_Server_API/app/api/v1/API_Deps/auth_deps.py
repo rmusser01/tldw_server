@@ -1998,6 +1998,19 @@ async def _consume_or_defer_token_quota(
     await _consume_token_quota_plan(plan, db_pool=db_pool)
 
 
+async def _api_key_quota_id(db_pool: DatabasePool, info: Mapping[str, Any]) -> int | str:
+    """Resolve rotated keys before quota fallback so lookup failures never open a fresh bucket."""
+    if not info.get("is_virtual") or info.get("rotated_from") is None:
+        return info["id"]
+
+    from tldw_Server_API.app.core.DB_Management.virtual_key_lineage import virtual_key_counter_id
+
+    try:
+        return await virtual_key_counter_id(db_pool, info)
+    except Exception as exc:  # noqa: BLE001 - a verified lineage is mandatory
+        raise HTTPException(status_code=503, detail="Token quota validation is unavailable") from exc
+
+
 def require_token_scope(
     scope: str,
     *,
@@ -2422,12 +2435,11 @@ def require_token_scope(
                     if count_as:
                         key_id = info.get("id")
                         if key_id is not None:
-                            quota = None
-                            if str(count_as) == "run":
-                                quota = meta.get("max_runs")
+                            quota = meta.get("max_runs") if str(count_as) == "run" else None
                             if quota is None:
                                 quota = meta.get("max_calls")
                             if isinstance(quota, int) and quota >= 0:
+                                key_id = await _api_key_quota_id(db_pool, info)
                                 try:
                                     await _consume_or_defer_token_quota(
                                         request,
