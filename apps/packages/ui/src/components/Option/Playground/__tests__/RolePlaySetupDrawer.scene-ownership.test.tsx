@@ -38,6 +38,11 @@ vi.mock("@/utils/safe-storage", async (original) => ({
 vi.mock("@/hooks/chat/useHistorySelection", () => ({
   useHistorySelectionContext: () => io.controller
 }))
+// The Behavior row's Instructions sources are outside Scene storage; keep them off the storage double.
+vi.mock("@/services/tldw-server", async (original) => ({
+  ...(await original<typeof import("@/services/tldw-server")>()),
+  systemPromptForNonRagOption: async () => ""
+}))
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (_key: string, fallback: string) => fallback })
 }))

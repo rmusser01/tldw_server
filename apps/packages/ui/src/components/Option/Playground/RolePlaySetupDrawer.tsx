@@ -28,6 +28,9 @@ import type { RolePlayState } from "./role-play-state"
 import { SavedRolePlaySetupsPanel } from "./SavedRolePlaySetupsPanel"
 import { assistantSwitchStartsNewChat, type SwitchChat } from "./character-switch"
 import { openActorSettings } from "./playground-cockpit-actions"
+import { useInstructionsSummary } from "./PlaygroundInstructions"
+import { instructionsSourceLabel } from "./InstructionsSheet"
+import { useBuddyManagementStore } from "@/store/buddy-management"
 import { PRESETS, type PresetKey } from "./playground-features"
 import {
   clearRolePlayScene,
@@ -240,6 +243,9 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
   const startsNewChat = (selection: AssistantSelection | null) =>
     assistantSwitchStartsNewChat(selection, switchChat, switchHistory)
   const newChatNote = t("playground:composer.startsNewChat", "Starts a new chat")
+  const instructionsSummary = useInstructionsSummary()
+  const avatarHostReady = useBuddyManagementStore((state) => state.hostReady)
+  const avatarName = useBuddyManagementStore((state) => state.currentName)
   const historySelectionRef = React.useRef(historySelection)
   historySelectionRef.current = historySelection
   const selectionSignal = historySelection?.getSignal()
@@ -1219,9 +1225,14 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
                 {t("playground:composer.context.behavior", "Behavior")}
               </div>
               <div className="flex min-h-9 items-center justify-between gap-2 rounded-md border border-border bg-surface2 px-3 py-1.5">
-                <span className="truncate text-sm text-text">
-                  {beforeState.behavior?.title ?? t("playground:composer.behaviorDefault", "Default")}
-                </span>
+                {instructionsSummary ? (
+                  <span className="flex min-w-0 items-center gap-1 text-sm text-text">
+                    <span className="truncate">{instructionsSourceLabel(instructionsSummary, t)}</span>
+                    {instructionsSummary.edited ? (
+                      <span className="shrink-0 text-text-muted">{t("playground:instructions.edited", "(edited)")}</span>
+                    ) : null}
+                  </span>
+                ) : <span />}
                 {onEditInstructions ? (
                   <Button size="small" onClick={onEditInstructions}>
                     {t("playground:composer.editInInstructions", "Edit in Instructions")}
@@ -1231,6 +1242,29 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
             </div>
           </div>
         </section>
+
+        {avatarHostReady ? (
+          <section
+            aria-label={t("playground:composer.avatar", "Avatar")}
+            className="flex items-center justify-between gap-3 rounded-md border border-border bg-surface p-3">
+            <div className="min-w-0">
+              <h3 className="text-sm font-semibold text-text">{t("playground:composer.avatar", "Avatar")}</h3>
+              <p className="truncate text-sm text-text">{avatarName ?? t("playground:composer.avatarNone", "No avatar")}</p>
+              <p className="text-xs text-text-muted">
+                {t("playground:composer.avatarDecoration", "Decoration only; doesn't change the conversation")}
+              </p>
+            </div>
+            {/* Opens over the sheet, so the draft here stays. */}
+            <Button
+              onClick={() =>
+                useBuddyManagementStore
+                  .getState()
+                  .show(serverChatId ? { scope_type: "conversation", scope_id: serverChatId } : null, null)
+              }>
+              {t("playground:composer.avatarChange", "Change")}
+            </Button>
+          </section>
+        ) : null}
 
         <section
           aria-label={t("playground:composer.context.scene", "Scene")}
