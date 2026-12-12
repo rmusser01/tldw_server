@@ -199,6 +199,9 @@ export const OverviewTab: React.FC = () => {
   const [pipelineSessionKey, setPipelineSessionKey] = useState(0)
   const previousBriefingRef = useRef<WatchlistBriefingProjection | null>(null)
   const explicitPoliteAnnouncementRef = useRef(false)
+  const [pendingStage, setPendingStage] = useState<WatchlistBriefingRetryStage | null>(null)
+  const [startingRun, setStartingRun] = useState(false)
+  const runToken = useRef<symbol | null>(null)
   const briefingActionGenerationRef = useRef(0)
   const briefingActionControllerRef = useRef<AbortController | null>(null)
   const briefingActionKeyRef = useRef<BriefingActionKey | null>(null)
@@ -236,11 +239,16 @@ export const OverviewTab: React.FC = () => {
     briefingActionControllerRef.current?.abort()
     briefingActionControllerRef.current = null
     briefingActionKeyRef.current = null
+    setPendingStage(null)
+    setStartingRun(false)
     previousBriefingRef.current = null
     explicitPoliteAnnouncementRef.current = false
     setPoliteAnnouncement("")
     setAssertiveAnnouncement("")
-    return () => { briefingActionControllerRef.current?.abort() }
+    return () => {
+      runToken.current = null
+      briefingActionControllerRef.current?.abort()
+    }
   }, [selectedWatchlistId])
 
   const announceBriefingTransition = useCallback((next: WatchlistBriefingProjection | null) => {
@@ -264,6 +272,7 @@ export const OverviewTab: React.FC = () => {
       briefingActionControllerRef.current?.abort()
       briefingActionControllerRef.current = null
       briefingActionKeyRef.current = null
+      setPendingStage(null)
     }
     const polite = transitionAnnouncement(previous, next, t)
     const assertive = blockingFailureAnnouncement(previous, next, t)
@@ -362,7 +371,8 @@ export const OverviewTab: React.FC = () => {
     const target = previousBriefingRef.current
     if (selectedWatchlistId == null || !target || target.run_id !== runId) return
 
-    briefingActionControllerRef.current?.abort()
+    if (briefingActionControllerRef.current || runToken.current) return
+    setPendingStage(stage)
     const controller = new AbortController()
     const generation = ++briefingActionGenerationRef.current
     const actionKey: BriefingActionKey = {
@@ -404,6 +414,7 @@ export const OverviewTab: React.FC = () => {
       if (generation === briefingActionGenerationRef.current) {
         briefingActionControllerRef.current = null
         briefingActionKeyRef.current = null
+        setPendingStage(null)
       }
     }
   }, [applyBriefingProjection, invalidate, selectedWatchlistId, t])
@@ -481,9 +492,22 @@ export const OverviewTab: React.FC = () => {
       openPipelineSetup()
       return
     }
+    if (runToken.current || briefingActionControllerRef.current) return
+    const token = Symbol()
+    runToken.current = token
+    setStartingRun(true)
+    const finish = () => {
+      if (runToken.current !== token) return
+      runToken.current = null
+      setStartingRun(false)
+    }
     const run = async () => {
+      if (runToken.current !== token) return
       try {
+        assertCurrentAccount()
         await triggerWatchlistRun(jobId)
+        if (runToken.current !== token) return
+        message.success(t("watchlists:jobs.runTriggered", "Run triggered"))
         explicitPoliteAnnouncementRef.current = true
         setPoliteAnnouncement(t(
           "watchlists:overview.latest.announcements.testQueued",
@@ -494,12 +518,17 @@ export const OverviewTab: React.FC = () => {
         if ((err as { name?: string } | null)?.name === "AbortError") return
         console.error("Failed to start watchlists briefing run:", err)
         message.error(t("watchlists:overview.latest.testError", "Could not start the run."))
+      } finally {
+        finish()
       }
     }
     let destinations: string[]
     try {
       destinations = externalDeliveryLabels(await getWatchlistJob(jobId), t)
+      if (runToken.current !== token) return
+      assertCurrentAccount()
     } catch (err) {
+      finish()
       console.error("Failed to check watchlists delivery settings before running:", err)
       message.error(t("watchlists:overview.latest.testError", "Could not start the run."))
       return
@@ -521,9 +550,10 @@ export const OverviewTab: React.FC = () => {
       ),
       okText: t("watchlists:overview.runNow.confirm", "Run and deliver"),
       cancelText: t("common:cancel", "Cancel"),
+      onCancel: finish,
       onOk: run
     })
-  }, [invalidate, modal, openPipelineSetup, t])
+  }, [assertCurrentAccount, invalidate, modal, openPipelineSetup, t])
 
   const closePipelineSetup = useCallback(() => {
     if (pipelineSetupSubmitting) return
@@ -875,6 +905,8 @@ export const OverviewTab: React.FC = () => {
           onInspectRun={handleOpenRun}
           onRetryStage={handleRetryBriefingStage}
           onRegenerate={handleRegenerateBriefing}
+          startingRun={startingRun}
+          pendingStage={pendingStage}
           onTestNow={handleTestLatest}
           onViewReports={handleOpenAttentionOutputs}
           onReviewDeliverySettings={handleReviewDeliverySettings}

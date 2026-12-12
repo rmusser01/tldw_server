@@ -7438,5 +7438,17 @@
   },
   "reports_combined_one": {
     "message": "{{count}} اجرا ({{runs}}). زیر اجرای شماره {{primary}} ذخیره می‌شود. فقط مقاله‌های انتخابی در گزارش می‌آیند."
+  },
+  "reports_sourceChoice": {
+    "message": "کدام به‌روزرسانی‌ها در گزارش قرار بگیرند؟"
+  },
+  "alerts_exactHint": {
+    "message": "کل متن ترکیبی، حساس به بزرگی و کوچکی حروف"
+  },
+  "alerts_caseHint": {
+    "message": "به‌طور پیش‌فرض بزرگی و کوچکی حروف نادیده گرفته می‌شود."
+  },
+  "reports_fixedCount_one": {
+    "message": "{{count}} به‌روزرسانی انتخاب‌شده"
   }
 }

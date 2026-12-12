@@ -1195,7 +1195,9 @@
       "unknown": "Outcome unknown",
       "label": "Notification"
     },
-    "invalidExpiry": "Choose a future time in UTC or clear the end date."
+    "invalidExpiry": "Choose a future time in UTC or clear the end date.",
+    "exactHint": "Entire combined text, case-sensitive",
+    "caseHint": "Ignores case by default."
   },
   "healthBar": {
     "toggleLabel": "Toggle health bar",
@@ -2603,7 +2605,9 @@
     "reviewSelection": "Review selection in Updates",
     "combined": "{{count}} runs ({{runs}}). Saved under run #{{primary}}. Only checked articles are included.",
     "itemRun": "Run #{{id}}",
-    "combined_one": "{{count}} run ({{runs}}). Saved under run #{{primary}}. Only checked articles are included."
+    "combined_one": "{{count}} run ({{runs}}). Saved under run #{{primary}}. Only checked articles are included.",
+    "sourceChoice": "Which updates should this report include?",
+    "fixedCount_one": "{{count}} selected update"
   },
   "outputs": {
     "title": "Reports",

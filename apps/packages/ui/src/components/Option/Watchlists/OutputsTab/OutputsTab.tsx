@@ -134,6 +134,7 @@ export const OutputsTab: React.FC = () => {
   const outputMetadataLabels = useMemo(() => createOutputMetadataLabels(t), [t])
 
   // Store state
+  const reportSelection = useWatchlistsStore(s => s.reportSelection)
   const outputsPage = useWatchlistsStore((s) => s.outputsPage)
   const outputsPageSize = useWatchlistsStore((s) => s.outputsPageSize)
   const outputsJobFilter = useWatchlistsStore((s) => s.outputsJobFilter)
@@ -1124,6 +1125,7 @@ export const OutputsTab: React.FC = () => {
           selectedWatchlist={selectedWatchlist}
           scopeId={selectedWatchlistId ?? undefined}
           defaultRunId={outputsRunFilter}
+          checkedItems={reportSelection?.generation === accountGeneration ? reportSelection.items : undefined}
           onClose={() => setReportBuilderOpen(false)}
           onOpenUpdates={() => {
             setReportBuilderOpen(false)

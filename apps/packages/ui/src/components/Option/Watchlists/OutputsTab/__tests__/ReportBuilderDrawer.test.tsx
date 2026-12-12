@@ -456,3 +456,19 @@ it("recovers report options for the same IDs without storing article bodies", as
   expect(screen.getByTestId("report-builder-title")).toHaveValue("First edition")
   fireEvent.click(screen.getByText("Discard draft"))
 })
+
+it.each(["selected", "queued"])("requires a source choice before generating from %s updates", async source => {
+  setupQueueMocks()
+  render(<ReportBuilderDrawer open selectedWatchlist={newsWatchlist}
+    checkedItems={[excludedItem]} onClose={vi.fn()} onCreated={vi.fn()} />)
+  const generate = () => screen.getByRole("button", { name: /Proceed with warnings|Generate report/ })
+  const queued = await screen.findByRole("radio", { name: /1 queued/ })
+  expect(generate()).toBeDisabled()
+  fireEvent.click(source === "selected" ? screen.getByRole("radio", { name: /1 selected/ }) : queued)
+  await waitFor(() => expect(generate()).toBeEnabled())
+  expect(screen.getByTestId("report-submit-scope")).toHaveTextContent("1 " + source)
+  fireEvent.click(generate())
+  await waitFor(() => expect(serviceMocks.createWatchlistOutput).toHaveBeenCalledWith(
+    expect.objectContaining({ item_ids: [source === "selected" ? 102 : 101] })
+  ))
+})

@@ -178,6 +178,8 @@ const severityColor = (severity: WatchlistContentAlertSeverity): string => {
 
 export const AlertsTab: React.FC = () => {
   const { t } = useTranslation(["watchlists", "common"])
+  const exactHint = t("watchlists:alerts.exactHint", "Entire combined text, case-sensitive")
+  const matchModes = MATCH_MODE_OPTIONS.map(mode => mode.value === "exact" ? { ...mode, label: exactHint } : mode)
   const selectedWatchlistId = useWatchlistsStore((s) => s.selectedWatchlistId)
   const setActiveTab = useWatchlistsStore(s => s.setActiveTab)
   const alertSeed = useWatchlistsStore(s => s.alertSeed)
@@ -521,11 +523,20 @@ export const AlertsTab: React.FC = () => {
       )}
 
       <section className="rounded-lg border border-border bg-surface p-4" aria-label={t("watchlists:alerts.rulesTitle", "Content alert rules")}>
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div>
-            <h3 className="m-0 text-base font-semibold text-text">
-              {t("watchlists:alerts.rulesTitle", "Content alert rules")}
-            </h3>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h3 className="m-0 text-base font-semibold text-text">
+            {t("watchlists:alerts.rulesTitle", "Content alert rules")}
+          </h3>
+          <div className="flex flex-wrap gap-2">
+            <Button type="primary" icon={<Plus className="h-4 w-4" />} disabled={dirty} onClick={event => { opener.current = event.currentTarget; openCreateRule() }}>
+              {t("watchlists:alerts.createRule", "Create rule")}
+            </Button>
+            <Button icon={<RefreshCw className="h-4 w-4" />} onClick={() => void reloadRules()} loading={rulesLoading}>
+              {t("common:refresh", "Refresh")}
+            </Button>
+          </div>
+        </div>
+        <div className="mt-2 space-y-2">
             <p className="mt-1 max-w-3xl text-sm text-text-muted">
               {t(
                 "watchlists:alerts.monitoringDescription",
@@ -536,15 +547,6 @@ export const AlertsTab: React.FC = () => {
               <Button disabled={dirty} onClick={() => setActiveTab("jobs")}>{t("watchlists:alerts.checkMonitors", "Check monitor schedules")}</Button>
               <Button disabled={dirty} onClick={() => setActiveTab("runs")}>{t("watchlists:alerts.checkActivity", "Review Activity")}</Button>
             </div>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <Button icon={<RefreshCw className="h-4 w-4" />} onClick={() => void reloadRules()} loading={rulesLoading}>
-              {t("common:refresh", "Refresh")}
-            </Button>
-            <Button type="primary" icon={<Plus className="h-4 w-4" />} disabled={dirty} onClick={event => { opener.current = event.currentTarget; openCreateRule() }}>
-              {t("watchlists:alerts.createRule", "Create rule")}
-            </Button>
-          </div>
         </div>
 
         {savedRule && savedRule.owner === selectedWatchlistId && (
@@ -553,8 +555,8 @@ export const AlertsTab: React.FC = () => {
           </p>
         )}
         {ruleFormOwner === selectedWatchlistId && (
-          <div className="mt-4 rounded-md border border-border bg-background p-3" data-testid="watchlists-alert-rule-form">
-            <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_180px_160px_150px]">
+          <div className="mt-4 rounded-md border border-border bg-background p-3 text-text" data-testid="watchlists-alert-rule-form">
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_160px_minmax(240px,1fr)_140px]">
               <label className="text-sm font-medium text-text">
                 {t("watchlists:alerts.form.name", "Rule name")}
                 <Input
@@ -585,9 +587,17 @@ export const AlertsTab: React.FC = () => {
                   className="mt-1 w-full"
                   disabled={ruleForm.rule_kind === "regex"}
                   value={ruleForm.rule_kind === "regex" ? "regex" : ruleForm.match_mode}
-                  options={MATCH_MODE_OPTIONS}
+                  aria-describedby="alert-match-description"
+                  virtual={false}
+                  optionRender={option => <span className="block whitespace-normal break-words">{option.label}</span>}
+                  options={matchModes}
                   onChange={value => updateRuleField("match_mode", value as WatchlistContentAlertMatchMode)}
                 />
+                <span id="alert-match-description" className="mt-1 block whitespace-normal text-xs font-normal text-text">
+                  {ruleForm.rule_kind !== "regex" && ruleForm.match_mode === "exact"
+                    ? exactHint
+                    : t("watchlists:alerts.caseHint", "Ignores case by default.")}
+                </span>
               </label>
               <label className="text-sm font-medium text-text">
                 {t("watchlists:alerts.form.severity", "Severity")}
@@ -690,7 +700,7 @@ export const AlertsTab: React.FC = () => {
                       <span className="font-medium text-text">{rule.name}</span>
                       <Tag color={severityColor(rule.severity)}>{rule.severity}</Tag>
                       <Tag>{rule.rule_kind}</Tag>
-                      <Tag>{rule.rule_kind === "regex" ? "regex" : MATCH_MODE_OPTIONS.find(mode => mode.value === rule.match_mode)?.label}</Tag>
+                      <Tag>{rule.rule_kind === "regex" ? "regex" : matchModes.find(mode => mode.value === rule.match_mode)?.label}</Tag>
                       {snoozeValue(rule.metadata) && <Tag>{t("watchlists:alerts.until", "Notifications muted until {{time}}", { time: formatTimestamp(snoozeValue(rule.metadata)) })}</Tag>}
                       {expiry && <RuleExpiry value={expiry} expired={expired} />}
                       {!rule.enabled && <Tag>{t("watchlists:alerts.disabled", "Disabled")}</Tag>}

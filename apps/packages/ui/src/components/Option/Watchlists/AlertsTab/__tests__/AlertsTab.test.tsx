@@ -48,7 +48,7 @@ vi.mock("antd", async () => {
   const Input = ({ value, onChange, ...rest }: any) => (
     <input value={value ?? ""} onChange={(event) => onChange?.(event)} {...rest} />
   )
-  const Select = ({ value, options = [], onChange, "aria-label": ariaLabel, ...rest }: any) => (
+  const Select = ({ value, options = [], onChange, "aria-label": ariaLabel, optionRender: _render, virtual: _virtual, ...rest }: any) => (
     <select
       aria-label={ariaLabel}
       value={value == null ? "" : String(value)}
@@ -398,6 +398,17 @@ describe("AlertsTab", () => {
     await waitFor(() =>
       expect(mocks.updateAlert).toHaveBeenCalledWith(42, 99, { status: "read" })
     )
+  })
+
+  it("prioritizes creation and keeps the exact matching qualifier visible", async () => {
+    render(<AlertsTab />)
+    const create = await screen.findByRole("button", { name: "Create rule" })
+    expect(screen.getAllByRole("button")[0]).toBe(create)
+    fireEvent.click(create)
+    const mode = screen.getByLabelText("Match mode")
+    fireEvent.change(mode, { target: { value: "exact" } })
+    expect(mode).toHaveAccessibleDescription(/case-sensitive/)
+    expect(screen.getByTestId("watchlists-alert-rule-form")).toHaveClass("text-text")
   })
 
   it("prevents empty content alert rules before save", async () => {

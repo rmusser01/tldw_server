@@ -7438,5 +7438,17 @@
   },
   "reports_combined_one": {
     "message": "共 {{count}} 次运行（{{runs}}）。保存到运行 #{{primary}} 下。仅包含勾选的文章。"
+  },
+  "reports_sourceChoice": {
+    "message": "此报告应包含哪些更新？"
+  },
+  "alerts_exactHint": {
+    "message": "匹配合并后的全部文本，区分大小写"
+  },
+  "alerts_caseHint": {
+    "message": "默认不区分大小写。"
+  },
+  "reports_fixedCount_one": {
+    "message": "已选择 {{count}} 条更新"
   }
 }

@@ -218,7 +218,7 @@ export const ReportEvidencePanel: React.FC<ReportEvidencePanelProps> = ({
 
           {safeUrl ? (
             <div className="mt-3">
-              <a href={safeUrl} target="_blank" rel="noreferrer" className="text-sm text-primary hover:underline">
+              <a href={safeUrl} target="_blank" rel="noreferrer" className="text-sm !text-text underline underline-offset-2 hover:decoration-2 focus-visible:outline">
                 {t("watchlists:reports.evidence.openSource", "Open source")}
               </a>
             </div>

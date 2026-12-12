@@ -910,7 +910,13 @@ test.describe("Watchlists demo readiness gate", () => {
 
     await wizard.getByLabel("Monitor name").fill("Demo Sportscast")
     await expect(wizard.getByText(/Saturday, July 11 at 8:00 AM/)).toBeVisible()
-    await expect(wizard.getByText("America/Los_Angeles")).toBeVisible()
+    await expect(wizard.getByTestId("schedule-clock")).toHaveText("08:00 · America/Los_Angeles")
+    await expect(wizard.getByText(/Saturday, July 11 at 8:00 AM/)).toContainText("America/Los_Angeles")
+    await wizard.getByRole("button", { name: "07:00" }).click()
+    await expect(wizard.getByTestId("schedule-clock")).toHaveText("07:00 · America/Los_Angeles")
+    await wizard.getByLabel("Hour", { exact: true }).fill("8")
+    await wizard.getByLabel("Hour", { exact: true }).blur()
+    await expect(wizard.getByTestId("schedule-clock")).toHaveText("08:00 · America/Los_Angeles")
     await page.getByTestId("watchlists-pipeline-next-step").click()
 
     await wizard.getByRole("radio", { name: "Sportscast" }).check()

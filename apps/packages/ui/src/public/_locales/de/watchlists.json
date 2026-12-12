@@ -7438,5 +7438,17 @@
   },
   "reports_combined_one": {
     "message": "{{count}} Durchlauf ({{runs}}). Gespeichert unter Durchlauf Nr. {{primary}}. Nur markierte Artikel werden einbezogen."
+  },
+  "reports_sourceChoice": {
+    "message": "Welche Aktualisierungen soll der Bericht enthalten?"
+  },
+  "alerts_exactHint": {
+    "message": "Gesamter kombinierter Text, Groß- und Kleinschreibung beachten"
+  },
+  "alerts_caseHint": {
+    "message": "Groß- und Kleinschreibung wird standardmäßig ignoriert."
+  },
+  "reports_fixedCount_one": {
+    "message": "{{count}} ausgewählte Aktualisierung"
   }
 }

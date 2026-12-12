@@ -7447,5 +7447,17 @@
   },
   "reports_combined_one": {
     "message": "{{count}} esecuzione ({{runs}}). Salvataggio nell’esecuzione n. {{primary}}. Sono inclusi solo gli articoli selezionati."
+  },
+  "reports_sourceChoice": {
+    "message": "Quali aggiornamenti includere nel rapporto?"
+  },
+  "alerts_exactHint": {
+    "message": "Intero testo combinato, distingue maiuscole e minuscole"
+  },
+  "alerts_caseHint": {
+    "message": "Per impostazione predefinita ignora maiuscole e minuscole."
+  },
+  "reports_fixedCount_one": {
+    "message": "{{count}} aggiornamento selezionato"
   }
 }

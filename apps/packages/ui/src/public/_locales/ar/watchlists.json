@@ -8242,5 +8242,17 @@
   },
   "reports_combined_one": {
     "message": "عدد عمليات التشغيل {{count}} ({{runs}}). يُحفظ التقرير ضمن التشغيل رقم {{primary}} ويشمل المقالات المحددة فقط."
+  },
+  "reports_sourceChoice": {
+    "message": "ما التحديثات التي تريد تضمينها في التقرير؟"
+  },
+  "alerts_exactHint": {
+    "message": "النص المجمّع بالكامل مع مراعاة حالة الأحرف"
+  },
+  "alerts_caseHint": {
+    "message": "يتجاهل حالة الأحرف تلقائيًا."
+  },
+  "reports_fixedCount_one": {
+    "message": "عدد التحديثات المحددة {{count}}"
   }
 }

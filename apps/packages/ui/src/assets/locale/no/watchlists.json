@@ -1190,7 +1190,9 @@
       "unknown": "Ukjent resultat",
       "label": "Varsel"
     },
-    "invalidExpiry": "Velg et fremtidig tidspunkt i UTC, eller fjern sluttdatoen."
+    "invalidExpiry": "Velg et fremtidig tidspunkt i UTC, eller fjern sluttdatoen.",
+    "exactHint": "Hele den samlede teksten, skiller mellom store og små bokstaver",
+    "caseHint": "Skiller som standard ikke mellom store og små bokstaver."
   },
   "healthBar": {
     "toggleLabel": "Vis/skjul statuslinjen",
@@ -2598,7 +2600,9 @@
     "reviewSelection": "Se gjennom utvalget i Oppdateringer",
     "combined": "{{count}} kjøringer ({{runs}}). Lagres under kjøring nr. {{primary}}. Bare avmerkede artikler tas med.",
     "itemRun": "Kjøring nr. {{id}}",
-    "combined_one": "{{count}} kjøring ({{runs}}). Lagres under kjøring nr. {{primary}}. Bare avmerkede artikler tas med."
+    "combined_one": "{{count}} kjøring ({{runs}}). Lagres under kjøring nr. {{primary}}. Bare avmerkede artikler tas med.",
+    "sourceChoice": "Hvilke oppdateringer skal rapporten inneholde?",
+    "fixedCount_one": "{{count}} valgt oppdatering"
   },
   "outputs": {
     "title": "Rapporter",

@@ -177,6 +177,14 @@ describe("PipelineWizard", () => {
     expect(inDialog().getAllByRole("button").filter((button) => button.classList.contains("ant-btn-primary"))).toHaveLength(1)
   })
 
+  it("shows a 24-hour time with its zone and offers a 7 am shortcut", () => {
+    const props = renderWizard({ initialStep: "cadence", initialDraft: { ...sportscastDraft, scheduleMode: "daily" } })
+    fireEvent.click(inDialog().getByRole("button", { name: "07:00" }))
+    expect(inDialog().getByTestId("schedule-clock")).toHaveTextContent("07:00")
+    expect(inDialog().getByTestId("schedule-clock")).toHaveTextContent(sportscastDraft.timezone)
+    expect(props.onSaveDraft).toHaveBeenLastCalledWith(expect.objectContaining({ scheduleHour: 7, scheduleMinute: 0 }))
+  })
+
   it("persists multiple existing source selections before cadence", async () => {
     const props = renderWizard({ initialDraft: { sourceIds: [] } })
 

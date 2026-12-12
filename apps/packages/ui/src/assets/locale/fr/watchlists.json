@@ -1193,7 +1193,9 @@
       "unknown": "Résultat inconnu",
       "label": "Notification"
     },
-    "invalidExpiry": "Choisissez une heure future en UTC ou effacez la date de fin."
+    "invalidExpiry": "Choisissez une heure future en UTC ou effacez la date de fin.",
+    "exactHint": "Tout le texte combiné, en respectant la casse",
+    "caseHint": "Ignore la casse par défaut."
   },
   "healthBar": {
     "toggleLabel": "Afficher ou masquer la barre d’état",
@@ -2601,7 +2603,9 @@
     "reviewSelection": "Vérifier la sélection dans Nouveautés",
     "combined": "{{count}} exécutions ({{runs}}). Enregistré sous l’exécution n° {{primary}}. Seuls les articles cochés sont inclus.",
     "itemRun": "Exécution n° {{id}}",
-    "combined_one": "{{count}} exécution ({{runs}}). Enregistré sous l’exécution n° {{primary}}. Seuls les articles cochés sont inclus."
+    "combined_one": "{{count}} exécution ({{runs}}). Enregistré sous l’exécution n° {{primary}}. Seuls les articles cochés sont inclus.",
+    "sourceChoice": "Quelles actualités inclure dans ce rapport ?",
+    "fixedCount_one": "{{count}} actualité sélectionnée"
   },
   "outputs": {
     "title": "Rapports",

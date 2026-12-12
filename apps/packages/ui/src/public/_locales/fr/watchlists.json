@@ -7447,5 +7447,17 @@
   },
   "reports_combined_one": {
     "message": "{{count}} exécution ({{runs}}). Enregistré sous l’exécution n° {{primary}}. Seuls les articles cochés sont inclus."
+  },
+  "reports_sourceChoice": {
+    "message": "Quelles actualités inclure dans ce rapport ?"
+  },
+  "alerts_exactHint": {
+    "message": "Tout le texte combiné, en respectant la casse"
+  },
+  "alerts_caseHint": {
+    "message": "Ignore la casse par défaut."
+  },
+  "reports_fixedCount_one": {
+    "message": "{{count}} actualité sélectionnée"
   }
 }

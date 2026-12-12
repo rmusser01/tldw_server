@@ -7840,5 +7840,17 @@
   },
   "reports_combined_one": {
     "message": "Запусков — {{count}} ({{runs}}). Отчёт сохраняется в запуске №{{primary}}. В него войдут только отмеченные статьи."
+  },
+  "reports_sourceChoice": {
+    "message": "Какие обновления включить в отчёт?"
+  },
+  "alerts_exactHint": {
+    "message": "Весь объединённый текст с учётом регистра"
+  },
+  "alerts_caseHint": {
+    "message": "По умолчанию регистр игнорируется."
+  },
+  "reports_fixedCount_one": {
+    "message": "Выбрано {{count}} обновление"
   }
 }

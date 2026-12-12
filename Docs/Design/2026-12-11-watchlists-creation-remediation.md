@@ -2,6 +2,19 @@
 
 [Original review and acceptance criteria](../Reviews/WATCHLISTS_CREATION_UX_HCI_REVIEW_2026_12_11.md) · [API behavior](../API-related/Watchlists_API.md)
 
+## Mobile report scope and alert follow-up · TASK-16349
+
+The paired evaluation of 96 sessions at `5d7382d6c7` included 18 attempts with independent request checks. One mobile path sent the two queued articles after twelve different updates had been checked. The remaining 78 sessions were exploratory. The model's first clicks provide hypotheses for usability testing.
+
+- **F04**. In Updates, **Report from** still targets the current checks. In Reports, **Create report** asks which updates to include when checks exist. Choose the checked set or the queue for the displayed run. The count beside Generate identifies the source. Neither choice edits the queue. Selection stays in memory within this Watchlists session and clears when switching Watchlists or changing pages or filters.
+- **F05, F10 and F20**. Create rule precedes refresh and diagnostic shortcuts. The selected match behavior remains visible under the control. Trial, snooze and expiry guidance and report links use the theme foreground. Measure contrast on custom themes separately.
+- **F08**. Set the time with 24-hour presets or change the hour and minute manually. Check the time zone and the separate next occurrence before activating.
+- **F13**. Run now shows progress while checking delivery settings, confirming and starting the run. Repeated requests for the same monitor or retry operation share the pending request in this client and account. After settlement, a user can try again. Check Activity after an uncertain outcome. Other tabs, reconnects and later attempts require server-side protection for stronger guarantees.
+
+The 390-pixel Chromium replay checked twelve updates, previewed the two queued articles, switched back to the checked set and submitted exactly IDs 1–12. The report link and three alert instructions measured 14.36:1 in the dark fixture. The briefing test checks the 07:00 shortcut, manual hour editing and the next occurrence. All eleven browser cases passed with intercepted requests. Human first-click, screen-reader and live delivery studies remain separate.
+
+ADR required: no. [Proposed ADR-155](../ADR/155-watchlists-creation-boundaries.md) describes existing input ownership. These changes preserve API, persistence and scheduler contracts.
+
 ## Follow-up · TASK-16348
 
 The table below records the first implementation. These changes extend it under [proposed ADR-155](../ADR/155-watchlists-creation-boundaries.md). An ADR is warranted because draft ownership and cross-run provenance affect the contract between editors, storage and the API. ADR-069 still governs generated API types.

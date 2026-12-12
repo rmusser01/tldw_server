@@ -7438,5 +7438,17 @@
   },
   "reports_combined_one": {
     "message": "실행 {{count}}건({{runs}}). 실행 #{{primary}}에 저장됩니다. 체크한 기사만 포함됩니다."
+  },
+  "reports_sourceChoice": {
+    "message": "보고서에 어떤 업데이트를 포함할까요?"
+  },
+  "alerts_exactHint": {
+    "message": "합친 전체 텍스트 일치, 대소문자 구분"
+  },
+  "alerts_caseHint": {
+    "message": "기본적으로 대소문자를 구분하지 않습니다."
+  },
+  "reports_fixedCount_one": {
+    "message": "선택한 업데이트 {{count}}개"
   }
 }

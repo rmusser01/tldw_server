@@ -1190,7 +1190,9 @@
       "unknown": "結果不明",
       "label": "通知"
     },
-    "invalidExpiry": "請選擇未來的 UTC 時間或清除結束日期。"
+    "invalidExpiry": "請選擇未來的 UTC 時間或清除結束日期。",
+    "exactHint": "比對合併後的完整文字，區分大小寫",
+    "caseHint": "預設不區分大小寫。"
   },
   "healthBar": {
     "toggleLabel": "切換狀態列",
@@ -2598,7 +2600,9 @@
     "reviewSelection": "在「更新」中檢查所選項目",
     "combined": "共執行 {{count}} 次（{{runs}}）。儲存於執行 #{{primary}} 下。只包含勾選的文章。",
     "itemRun": "執行 #{{id}}",
-    "combined_one": "共執行 {{count}} 次（{{runs}}）。儲存於執行 #{{primary}} 下。只包含勾選的文章。"
+    "combined_one": "共執行 {{count}} 次（{{runs}}）。儲存於執行 #{{primary}} 下。只包含勾選的文章。",
+    "sourceChoice": "這份報告應包含哪些更新？",
+    "fixedCount_one": "已選取 {{count}} 則更新"
   },
   "outputs": {
     "title": "報告",

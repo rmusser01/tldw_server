@@ -7438,5 +7438,17 @@
   },
   "reports_combined_one": {
     "message": "実行 {{count}} 件（{{runs}}）。実行 #{{primary}} に保存されます。チェックした記事のみが対象です。"
+  },
+  "reports_sourceChoice": {
+    "message": "どの更新をレポートに含めますか？"
+  },
+  "alerts_exactHint": {
+    "message": "結合した全文に一致（大文字と小文字を区別）"
+  },
+  "alerts_caseHint": {
+    "message": "既定では大文字と小文字を区別しません。"
+  },
+  "reports_fixedCount_one": {
+    "message": "選択した更新 {{count}} 件"
   }
 }

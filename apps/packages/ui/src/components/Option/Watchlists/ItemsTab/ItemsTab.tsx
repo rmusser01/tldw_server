@@ -373,7 +373,10 @@ export const ItemsTab: React.FC = () => {
 
   const invalidateWatchlists = useInvalidateWatchlists()
   const [sourceSearch, setSourceSearch] = useState("")
-  const [queueRunFilter, setQueueRunFilter] = useState<number | null>(selectedRunId)
+  const accountGeneration = useWatchlistsAccountGeneration()
+  const selection = useWatchlistsStore(s => s.reportSelection)
+  const handoff = selection?.generation === accountGeneration ? selection : null
+  const [queueRunFilter, setQueueRunFilter] = useState<number | null>(() => handoff ? handoff.queueRun : selectedRunId)
   const [visibleSourceCount, setVisibleSourceCount] = useState(SOURCE_LIST_INITIAL_RENDER_COUNT)
   const [selectedItemId, setSelectedItemId] = useState<number | null>(null)
   const [articlePreviewId, setArticlePreviewId] = useState<number | null>(null)
@@ -386,7 +389,7 @@ export const ItemsTab: React.FC = () => {
     }
     return DEFAULT_DESCRIPTION_ROWS
   })
-  const [itemsPage, setItemsPage] = useState(1)
+  const [itemsPage, setItemsPage] = useState(() => handoff?.page ?? 1)
   const [itemsPageSize, setItemsPageSize] = useState<number>(() =>
     loadPersistedItemPageSize(
       typeof window !== "undefined" ? window.localStorage : undefined
@@ -401,13 +404,15 @@ export const ItemsTab: React.FC = () => {
     () => typeof window !== "undefined" && window.localStorage.getItem(ITEMS_GROUP_STORIES_STORAGE_KEY) === "1"
   )
   const [updatingItemId, setUpdatingItemId] = useState<number | null>(null)
-  const accountGeneration = useWatchlistsAccountGeneration()
   const setAlertSeed = useWatchlistsStore((s) => s.setAlertSeed)
   const [report, setReport] = useState<{ runId: number, ids?: number[], combined?: ScrapedItem[] } | null>(null)
   useEffect(() => setReport(null), [selectedWatchlistId, accountGeneration])
   const containers = useWatchlistsQuery("containers", { page: 1, size: 100 },
     ({ signal }) => fetchWatchlists({ page: 1, size: 100 }, signal), { enabled: !!report })
-  const [selectedItemIds, setSelectedItemIds] = useState<number[]>([])
+  const setReportSelection = useWatchlistsStore(s => s.setReportSelection)
+  const [selectedItemIds, setSelectedItemIds] = useState<number[]>(() =>
+    handoff?.items.map(item => item.id) ?? []
+  )
   const [batchReviewScope, setBatchReviewScope] = useState<BatchReviewScope | null>(null)
   const [batchReviewProgress, setBatchReviewProgress] = useState<BatchReviewProgress | null>(null)
   const [collectingAllFiltered, setCollectingAllFiltered] = useState(false)
@@ -880,22 +885,30 @@ export const ItemsTab: React.FC = () => {
   }, [saveViewModalOpen])
 
   useEffect(() => {
+    if (itemsLoading) return
     const visibleIds = new Set(sortedItems.map((item) => item.id))
     setSelectedItemIds((prev) => {
       if (prev.length === 0) return prev
       const filtered = prev.filter((id) => visibleIds.has(id))
       return filtered.length === prev.length ? prev : filtered
     })
-  }, [sortedItems])
+  }, [sortedItems, itemsLoading])
 
   useEffect(() => {
     if (itemsLoading) return
     setSelectedItemId((prev) => resolveSelectedItemId(prev, sortedItems))
   }, [itemsLoading, sortedItems])
 
+  const pageScope = JSON.stringify([
+    accountGeneration, selectedWatchlistId, selectedSourceId, smartFilter, statusFilter,
+    searchQuery, itemsPage, itemsPageSize, smartFilter === "queued" ? queueRunFilter : null
+  ])
+  const previousScope = useRef(pageScope)
   useEffect(() => {
-    setSelectedItemIds((prev) => (prev.length === 0 ? prev : []))
-  }, [selectedWatchlistId, selectedSourceId, smartFilter, statusFilter, searchQuery, itemsPage])
+    if (previousScope.current === pageScope) return
+    previousScope.current = pageScope
+    setSelectedItemIds(prev => prev.length ? [] : prev)
+  }, [pageScope])
 
   useEffect(() => {
     if (selectedRunId && queueRunFilter == null) {
@@ -1007,7 +1020,13 @@ export const ItemsTab: React.FC = () => {
     [selectedItemIds]
   )
 
-  const checkedUpdates = items.filter(item => selectedItemIdSet.has(item.id))
+  const checkedUpdates = useMemo(() => items.filter(item => selectedItemIdSet.has(item.id)), [items, selectedItemIdSet])
+  useEffect(() => {
+    if (itemsLoading && selectedItemIds.length) return
+    setReportSelection(checkedUpdates.length ? {
+      generation: accountGeneration, page: itemsPage, queueRun: queueRunFilter, items: checkedUpdates
+    } : null)
+  }, [accountGeneration, checkedUpdates, itemsLoading, itemsPage, queueRunFilter, selectedItemIds.length, setReportSelection])
   const checkedRun = checkedUpdates[0]?.run_id
   const combinesRuns = checkedUpdates.some(item => item.run_id !== checkedRun)
   const canReport = !!checkedRun && checkedUpdates.length === selectedItemIds.length &&

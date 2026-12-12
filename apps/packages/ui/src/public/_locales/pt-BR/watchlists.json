@@ -7447,5 +7447,17 @@
   },
   "reports_combined_one": {
     "message": "{{count}} execução ({{runs}}). Salvo na execução nº {{primary}}. Apenas os artigos marcados serão incluídos."
+  },
+  "reports_sourceChoice": {
+    "message": "Quais atualizações incluir no relatório?"
+  },
+  "alerts_exactHint": {
+    "message": "Todo o texto combinado, diferencia maiúsculas e minúsculas"
+  },
+  "alerts_caseHint": {
+    "message": "Por padrão, ignora maiúsculas e minúsculas."
+  },
+  "reports_fixedCount_one": {
+    "message": "{{count}} atualização selecionada"
   }
 }

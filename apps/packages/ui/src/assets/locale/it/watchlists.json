@@ -1193,7 +1193,9 @@
       "unknown": "Esito sconosciuto",
       "label": "Notifica"
     },
-    "invalidExpiry": "Scegli un orario futuro in UTC o cancella la data di fine."
+    "invalidExpiry": "Scegli un orario futuro in UTC o cancella la data di fine.",
+    "exactHint": "Intero testo combinato, distingue maiuscole e minuscole",
+    "caseHint": "Per impostazione predefinita ignora maiuscole e minuscole."
   },
   "healthBar": {
     "toggleLabel": "Mostra o nascondi la barra di stato",
@@ -2601,7 +2603,9 @@
     "reviewSelection": "Verifica la selezione in Aggiornamenti",
     "combined": "{{count}} esecuzioni ({{runs}}). Salvataggio nell’esecuzione n. {{primary}}. Sono inclusi solo gli articoli selezionati.",
     "itemRun": "Esecuzione n. {{id}}",
-    "combined_one": "{{count}} esecuzione ({{runs}}). Salvataggio nell’esecuzione n. {{primary}}. Sono inclusi solo gli articoli selezionati."
+    "combined_one": "{{count}} esecuzione ({{runs}}). Salvataggio nell’esecuzione n. {{primary}}. Sono inclusi solo gli articoli selezionati.",
+    "sourceChoice": "Quali aggiornamenti includere nel rapporto?",
+    "fixedCount_one": "{{count}} aggiornamento selezionato"
   },
   "outputs": {
     "title": "Report",

@@ -1190,7 +1190,9 @@
       "unknown": "Okänt resultat",
       "label": "Avisering"
     },
-    "invalidExpiry": "Välj en framtida tid i UTC eller rensa slutdatumet."
+    "invalidExpiry": "Välj en framtida tid i UTC eller rensa slutdatumet.",
+    "exactHint": "Hela den kombinerade texten, skiftlägeskänsligt",
+    "caseHint": "Ignorerar skiftläge som standard."
   },
   "healthBar": {
     "toggleLabel": "Visa/dölj statusfältet",
@@ -2598,7 +2600,9 @@
     "reviewSelection": "Granska urvalet i Uppdateringar",
     "combined": "{{count}} körningar ({{runs}}). Sparas under körning nr {{primary}}. Bara markerade artiklar ingår.",
     "itemRun": "Körning nr {{id}}",
-    "combined_one": "{{count}} körning ({{runs}}). Sparas under körning nr {{primary}}. Bara markerade artiklar ingår."
+    "combined_one": "{{count}} körning ({{runs}}). Sparas under körning nr {{primary}}. Bara markerade artiklar ingår.",
+    "sourceChoice": "Vilka uppdateringar ska rapporten innehålla?",
+    "fixedCount_one": "{{count}} vald uppdatering"
   },
   "outputs": {
     "title": "Rapporter",

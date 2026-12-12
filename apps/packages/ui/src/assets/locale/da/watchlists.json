@@ -1190,7 +1190,9 @@
       "unknown": "Ukendt resultat",
       "label": "Notifikation"
     },
-    "invalidExpiry": "Vælg et fremtidigt tidspunkt i UTC, eller fjern slutdatoen."
+    "invalidExpiry": "Vælg et fremtidigt tidspunkt i UTC, eller fjern slutdatoen.",
+    "exactHint": "Hele den samlede tekst, med forskel på store og små bogstaver",
+    "caseHint": "Skelner som standard ikke mellem store og små bogstaver."
   },
   "healthBar": {
     "toggleLabel": "Vis/skjul statuslinjen",
@@ -2598,7 +2600,9 @@
     "reviewSelection": "Gennemgå valget i Opdateringer",
     "combined": "{{count}} kørsler ({{runs}}). Gemmes under kørsel nr. {{primary}}. Kun markerede artikler medtages.",
     "itemRun": "Kørsel nr. {{id}}",
-    "combined_one": "{{count}} kørsel ({{runs}}). Gemmes under kørsel nr. {{primary}}. Kun markerede artikler medtages."
+    "combined_one": "{{count}} kørsel ({{runs}}). Gemmes under kørsel nr. {{primary}}. Kun markerede artikler medtages.",
+    "sourceChoice": "Hvilke opdateringer skal rapporten indeholde?",
+    "fixedCount_one": "{{count}} valgt opdatering"
   },
   "outputs": {
     "title": "Rapporter",

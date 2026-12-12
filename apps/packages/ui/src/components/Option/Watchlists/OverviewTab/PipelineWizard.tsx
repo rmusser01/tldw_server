@@ -1325,6 +1325,18 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
               )}
               {(["daily", "weekdays", "weekly"] as PipelineWizardScheduleMode[]).includes(draft.scheduleMode) && (
                 <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="col-span-full flex flex-wrap items-center gap-2 text-text">
+                    <output className="me-auto font-medium tabular-nums" data-testid="schedule-clock">
+                      {String(draft.scheduleHour).padStart(2, "0")}:{String(draft.scheduleMinute).padStart(2, "0")} · {draft.timezone}
+                    </output>
+                    {[7, 12, 18].map(hour => (
+                      <Button key={hour} htmlType="button" className={TOUCH_TARGET_CLASS}
+                        aria-pressed={draft.scheduleHour === hour && draft.scheduleMinute === 0}
+                        onClick={() => updateDraft({ scheduleHour: hour, scheduleMinute: 0, nextRunAt: undefined, followingRunAt: undefined })}>
+                        {String(hour).padStart(2, "0")}:00
+                      </Button>
+                    ))}
+                  </div>
                   {draft.scheduleMode === "weekly" && (
                     <Form.Item label={t("watchlists:overview.pipelineSetup.fields.weekday", "Weekday")}>
                       <Select className={TOUCH_TARGET_CLASS} aria-label={t("watchlists:overview.pipelineSetup.fields.weekday", "Weekday")} value={draft.scheduleWeekday} options={weekdayOptions} onChange={(value) => updateDraft({ scheduleWeekday: value, nextRunAt: undefined, followingRunAt: undefined })} />
@@ -1347,7 +1359,7 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
                 </details>
               )}
             </Form>
-            <div className="border-t border-border pt-3 text-sm">
+            <div role="status" className="rounded-lg border border-border bg-surface p-3 text-sm text-text">
               <span className="font-medium">{t("watchlists:overview.pipelineSetup.nextOccurrence", "Next occurrence")}</span>{" "}
               {schedulePreviewLoading
                 ? t("watchlists:overview.pipelineSetup.schedulePreview.loading", "Calculating the exact schedule…")

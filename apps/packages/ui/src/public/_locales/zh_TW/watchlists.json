@@ -7438,5 +7438,17 @@
   },
   "reports_combined_one": {
     "message": "共執行 {{count}} 次（{{runs}}）。儲存於執行 #{{primary}} 下。只包含勾選的文章。"
+  },
+  "reports_sourceChoice": {
+    "message": "這份報告應包含哪些更新？"
+  },
+  "alerts_exactHint": {
+    "message": "比對合併後的完整文字，區分大小寫"
+  },
+  "alerts_caseHint": {
+    "message": "預設不區分大小寫。"
+  },
+  "reports_fixedCount_one": {
+    "message": "已選取 {{count}} 則更新"
   }
 }

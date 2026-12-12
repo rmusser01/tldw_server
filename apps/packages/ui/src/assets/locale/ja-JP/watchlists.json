@@ -1190,7 +1190,9 @@
       "unknown": "結果不明",
       "label": "通知"
     },
-    "invalidExpiry": "UTC で未来の日時を指定するか、終了日時を消去してください。"
+    "invalidExpiry": "UTC で未来の日時を指定するか、終了日時を消去してください。",
+    "exactHint": "結合した全文に一致（大文字と小文字を区別）",
+    "caseHint": "既定では大文字と小文字を区別しません。"
   },
   "healthBar": {
     "toggleLabel": "状態バーの表示を切り替え",
@@ -2598,7 +2600,9 @@
     "reviewSelection": "「更新」で選択内容を確認",
     "combined": "実行 {{count}} 件（{{runs}}）。実行 #{{primary}} に保存されます。チェックした記事のみが対象です。",
     "itemRun": "実行 #{{id}}",
-    "combined_one": "実行 {{count}} 件（{{runs}}）。実行 #{{primary}} に保存されます。チェックした記事のみが対象です。"
+    "combined_one": "実行 {{count}} 件（{{runs}}）。実行 #{{primary}} に保存されます。チェックした記事のみが対象です。",
+    "sourceChoice": "どの更新をレポートに含めますか？",
+    "fixedCount_one": "選択した更新 {{count}} 件"
   },
   "outputs": {
     "title": "レポート",

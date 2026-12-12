@@ -1190,7 +1190,9 @@
       "unknown": "结果未知",
       "label": "通知"
     },
-    "invalidExpiry": "请选择未来的 UTC 时间或清除结束日期。"
+    "invalidExpiry": "请选择未来的 UTC 时间或清除结束日期。",
+    "exactHint": "匹配合并后的全部文本，区分大小写",
+    "caseHint": "默认不区分大小写。"
   },
   "healthBar": {
     "toggleLabel": "切换状态栏",
@@ -2598,7 +2600,9 @@
     "reviewSelection": "在“更新”中检查所选内容",
     "combined": "共 {{count}} 次运行（{{runs}}）。保存到运行 #{{primary}} 下。仅包含勾选的文章。",
     "itemRun": "运行 #{{id}}",
-    "combined_one": "共 {{count}} 次运行（{{runs}}）。保存到运行 #{{primary}} 下。仅包含勾选的文章。"
+    "combined_one": "共 {{count}} 次运行（{{runs}}）。保存到运行 #{{primary}} 下。仅包含勾选的文章。",
+    "sourceChoice": "此报告应包含哪些更新？",
+    "fixedCount_one": "已选择 {{count}} 条更新"
   },
   "outputs": {
     "title": "报告",

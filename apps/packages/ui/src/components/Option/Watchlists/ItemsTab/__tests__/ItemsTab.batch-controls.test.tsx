@@ -1181,6 +1181,19 @@ describe("ItemsTab batch throughput controls", () => {
     expect(uiMocks.messageSuccess).toHaveBeenCalledWith("Removed from the report queue.")
   })
 
+  it("returns from Reports to the page with the checked articles", async () => {
+    window.localStorage.setItem(ITEMS_PAGE_SIZE_STORAGE_KEY, "25")
+    const rows = Array.from({ length: 27 }, (_, i) => ({ ...makeItems()[0], id: i + 1 }))
+    setupFetchScrapedItemsMock(rows)
+    const view = render(<ItemsTab />)
+    await screen.findByTestId("watchlists-item-select-1")
+    fireEvent.click(screen.getByText("2", { selector: "li[title] > a" }))
+    fireEvent.click(await screen.findByTestId("watchlists-item-select-27"))
+    view.unmount()
+    render(<ItemsTab />)
+    expect(await screen.findByTestId("watchlists-item-select-27")).toBeChecked()
+  })
+
   it("freezes checked updates without adding other queued articles", async () => {
     setupFetchScrapedItemsMock(makeItems().map(item => ({ ...item, queued_for_briefing: item.id === 103 })))
     render(<ItemsTab />)

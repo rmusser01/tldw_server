@@ -7840,5 +7840,17 @@
   },
   "reports_combined_one": {
     "message": "Запусків: {{count}} ({{runs}}). Звіт буде збережено в запуску №{{primary}}. До нього ввійдуть лише позначені статті."
+  },
+  "reports_sourceChoice": {
+    "message": "Які оновлення включити до звіту?"
+  },
+  "alerts_exactHint": {
+    "message": "Увесь об’єднаний текст з урахуванням регістру"
+  },
+  "alerts_caseHint": {
+    "message": "Типово регістр ігнорується."
+  },
+  "reports_fixedCount_one": {
+    "message": "Вибрано {{count}} оновлення"
   }
 }

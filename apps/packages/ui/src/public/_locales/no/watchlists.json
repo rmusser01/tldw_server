@@ -7438,5 +7438,17 @@
   },
   "reports_combined_one": {
     "message": "{{count}} kjøring ({{runs}}). Lagres under kjøring nr. {{primary}}. Bare avmerkede artikler tas med."
+  },
+  "reports_sourceChoice": {
+    "message": "Hvilke oppdateringer skal rapporten inneholde?"
+  },
+  "alerts_exactHint": {
+    "message": "Hele den samlede teksten, skiller mellom store og små bokstaver"
+  },
+  "alerts_caseHint": {
+    "message": "Skiller som standard ikke mellom store og små bokstaver."
+  },
+  "reports_fixedCount_one": {
+    "message": "{{count}} valgt oppdatering"
   }
 }

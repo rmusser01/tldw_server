@@ -1190,7 +1190,9 @@
       "unknown": "Ergebnis unbekannt",
       "label": "Benachrichtigung"
     },
-    "invalidExpiry": "Wähle einen zukünftigen Zeitpunkt in UTC oder lösche das Enddatum."
+    "invalidExpiry": "Wähle einen zukünftigen Zeitpunkt in UTC oder lösche das Enddatum.",
+    "exactHint": "Gesamter kombinierter Text, Groß- und Kleinschreibung beachten",
+    "caseHint": "Groß- und Kleinschreibung wird standardmäßig ignoriert."
   },
   "healthBar": {
     "toggleLabel": "Statusleiste ein-/ausblenden",
@@ -2598,7 +2600,9 @@
     "reviewSelection": "Auswahl unter „Updates“ prüfen",
     "combined": "{{count}} Durchläufe ({{runs}}). Gespeichert unter Durchlauf Nr. {{primary}}. Nur markierte Artikel werden einbezogen.",
     "itemRun": "Durchlauf Nr. {{id}}",
-    "combined_one": "{{count}} Durchlauf ({{runs}}). Gespeichert unter Durchlauf Nr. {{primary}}. Nur markierte Artikel werden einbezogen."
+    "combined_one": "{{count}} Durchlauf ({{runs}}). Gespeichert unter Durchlauf Nr. {{primary}}. Nur markierte Artikel werden einbezogen.",
+    "sourceChoice": "Welche Aktualisierungen soll der Bericht enthalten?",
+    "fixedCount_one": "{{count}} ausgewählte Aktualisierung"
   },
   "outputs": {
     "title": "Berichte",

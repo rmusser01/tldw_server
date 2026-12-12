@@ -1193,7 +1193,9 @@
       "unknown": "Resultado desconocido",
       "label": "Notificación"
     },
-    "invalidExpiry": "Elige una hora futura en UTC o borra la fecha de fin."
+    "invalidExpiry": "Elige una hora futura en UTC o borra la fecha de fin.",
+    "exactHint": "Todo el texto combinado, distingue mayúsculas y minúsculas",
+    "caseHint": "Por defecto, ignora mayúsculas y minúsculas."
   },
   "healthBar": {
     "toggleLabel": "Mostrar u ocultar la barra de estado",
@@ -2601,7 +2603,9 @@
     "reviewSelection": "Revisar selección en Novedades",
     "combined": "{{count}} ejecuciones ({{runs}}). Se guarda en la ejecución n.º {{primary}}. Solo se incluyen los artículos marcados.",
     "itemRun": "Ejecución n.º {{id}}",
-    "combined_one": "{{count}} ejecución ({{runs}}). Se guarda en la ejecución n.º {{primary}}. Solo se incluyen los artículos marcados."
+    "combined_one": "{{count}} ejecución ({{runs}}). Se guarda en la ejecución n.º {{primary}}. Solo se incluyen los artículos marcados.",
+    "sourceChoice": "¿Qué novedades debe incluir el informe?",
+    "fixedCount_one": "{{count}} novedad seleccionada"
   },
   "outputs": {
     "title": "Informes",

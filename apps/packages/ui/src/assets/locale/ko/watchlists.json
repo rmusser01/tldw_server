@@ -1190,7 +1190,9 @@
       "unknown": "결과 알 수 없음",
       "label": "알림"
     },
-    "invalidExpiry": "UTC 기준으로 미래 시각을 선택하거나 종료일을 지우세요."
+    "invalidExpiry": "UTC 기준으로 미래 시각을 선택하거나 종료일을 지우세요.",
+    "exactHint": "합친 전체 텍스트 일치, 대소문자 구분",
+    "caseHint": "기본적으로 대소문자를 구분하지 않습니다."
   },
   "healthBar": {
     "toggleLabel": "상태 표시줄 전환",
@@ -2598,7 +2600,9 @@
     "reviewSelection": "업데이트에서 선택 항목 검토",
     "combined": "실행 {{count}}건({{runs}}). 실행 #{{primary}}에 저장됩니다. 체크한 기사만 포함됩니다.",
     "itemRun": "실행 #{{id}}",
-    "combined_one": "실행 {{count}}건({{runs}}). 실행 #{{primary}}에 저장됩니다. 체크한 기사만 포함됩니다."
+    "combined_one": "실행 {{count}}건({{runs}}). 실행 #{{primary}}에 저장됩니다. 체크한 기사만 포함됩니다.",
+    "sourceChoice": "보고서에 어떤 업데이트를 포함할까요?",
+    "fixedCount_one": "선택한 업데이트 {{count}}개"
   },
   "outputs": {
     "title": "보고서",

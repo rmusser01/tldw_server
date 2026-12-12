@@ -7438,5 +7438,17 @@
   },
   "reports_combined_one": {
     "message": "{{count}} körning ({{runs}}). Sparas under körning nr {{primary}}. Bara markerade artiklar ingår."
+  },
+  "reports_sourceChoice": {
+    "message": "Vilka uppdateringar ska rapporten innehålla?"
+  },
+  "alerts_exactHint": {
+    "message": "Hela den kombinerade texten, skiftlägeskänsligt"
+  },
+  "alerts_caseHint": {
+    "message": "Ignorerar skiftläge som standard."
+  },
+  "reports_fixedCount_one": {
+    "message": "{{count}} vald uppdatering"
   }
 }

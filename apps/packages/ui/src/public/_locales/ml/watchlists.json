@@ -7438,5 +7438,17 @@
   },
   "reports_combined_one": {
     "message": "{{count}} റൺ ({{runs}}). റൺ #{{primary}} എന്നതിൽ സൂക്ഷിക്കും. തിരഞ്ഞെടുത്ത ലേഖനങ്ങൾ മാത്രം ഉൾപ്പെടും."
+  },
+  "reports_sourceChoice": {
+    "message": "ഈ റിപ്പോർട്ടിൽ ഏതൊക്കെ അപ്‌ഡേറ്റുകൾ ഉൾപ്പെടുത്തണം?"
+  },
+  "alerts_exactHint": {
+    "message": "ചേർത്ത പാഠം മുഴുവൻ, വലിയക്ഷരവും ചെറിയക്ഷരവും വേർതിരിക്കും"
+  },
+  "alerts_caseHint": {
+    "message": "സാധാരണയായി അക്ഷരവലുപ്പം പരിഗണിക്കില്ല."
+  },
+  "reports_fixedCount_one": {
+    "message": "തിരഞ്ഞെടുത്ത അപ്‌ഡേറ്റ് {{count}}"
   }
 }

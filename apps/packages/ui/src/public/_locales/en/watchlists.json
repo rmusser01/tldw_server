@@ -7561,5 +7561,17 @@
   },
   "reports_combined_one": {
     "message": "{{count}} run ({{runs}}). Saved under run #{{primary}}. Only checked articles are included."
+  },
+  "reports_sourceChoice": {
+    "message": "Which updates should this report include?"
+  },
+  "alerts_exactHint": {
+    "message": "Entire combined text, case-sensitive"
+  },
+  "alerts_caseHint": {
+    "message": "Ignores case by default."
+  },
+  "reports_fixedCount_one": {
+    "message": "{{count}} selected update"
   }
 }
