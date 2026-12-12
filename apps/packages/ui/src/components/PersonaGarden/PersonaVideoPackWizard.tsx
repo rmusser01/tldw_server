@@ -1,6 +1,7 @@
 import React from "react"
-import { Alert, Button, Checkbox, Input, Modal } from "antd"
+import { Button, Checkbox, Input, Modal } from "antd"
 import { useTranslation } from "react-i18next"
+import { Alert } from "@/components/ui/primitives/Alert"
 
 import {
   analyzePersonaVideoSource,
@@ -457,8 +458,9 @@ function PersonaVideoPackWizard({ personaId, onOpenDraft, isOpen }: CreatorProps
     <div className="space-y-4 text-sm text-text">
       {published ? (
         <>
-          <Alert type="success" showIcon title={copy("savedTitle", "Inactive draft saved")}
-            description={copy("savedDescription", "{{title}} is ready to open in Visual Packs. Activate it there when ready.", { title: title.trim() })} />
+          <Alert variant="success" title={copy("savedTitle", "Inactive draft saved")}>
+            {copy("savedDescription", "{{title}} is ready to open in Visual Packs. Activate it there when ready.", { title: title.trim() })}
+          </Alert>
           <div className="flex flex-wrap gap-2">
             <Button type="primary" loading={openingDraft} onClick={() => void openDraft()}>
               {copy("openDraft", "Open saved draft")}
@@ -506,8 +508,9 @@ function PersonaVideoPackWizard({ personaId, onOpenDraft, isOpen }: CreatorProps
                 })}
               </p>
               {analysis.requires_manual_confirmation ? (
-                <Alert type="warning" showIcon title={copy("lowConfidence", "Low confidence")}
-                  description={copy("lowConfidenceHelp", "Adjust at least one setting, create a preview, and confirm the result before saving.")} />
+                <Alert variant="warning" title={copy("lowConfidence", "Low confidence")}>
+                  {copy("lowConfidenceHelp", "Adjust at least one setting, create a preview, and confirm the result before saving.")}
+                </Alert>
               ) : null}
               <VideoControls controls={controls} disabled={publishing} onChange={changeControls} />
               {!controlsValid ? (
@@ -589,7 +592,7 @@ function PersonaVideoPackWizard({ personaId, onOpenDraft, isOpen }: CreatorProps
           ) : null}
         </div>
       ) : null}
-      {error ? <Alert type="error" showIcon title={error} /> : null}
+      {error ? <Alert variant="error" title={error} /> : null}
     </div>
   )
 }
