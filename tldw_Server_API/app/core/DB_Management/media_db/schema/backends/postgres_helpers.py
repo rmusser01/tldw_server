@@ -92,6 +92,33 @@ $function$;
 """
 
 
+_SAFE_METADATA_FIELD_SQL = """
+CREATE OR REPLACE FUNCTION public.tldw_safe_metadata_field(document TEXT, field TEXT)
+RETURNS TEXT
+LANGUAGE plpgsql
+IMMUTABLE STRICT
+SET search_path = pg_catalog
+AS $function$
+DECLARE
+    parsed JSON;
+    selected JSON;
+BEGIN
+    parsed := document::JSON;
+    IF json_typeof(parsed) <> 'object' THEN
+        RETURN NULL;
+    END IF;
+    selected := COALESCE(parsed -> field, parsed -> 'provider_ids' -> field);
+    IF json_typeof(selected) IN ('string', 'number', 'boolean') THEN
+        RETURN selected #>> '{}';
+    END IF;
+    RETURN NULL;
+EXCEPTION WHEN data_exception THEN
+    RETURN NULL;
+END;
+$function$;
+"""
+
+
 def _ensure_postgres_safe_transcript_extractor(
     db: SupportsPostgresPostCoreStructures,
     conn: Any,
@@ -117,6 +144,7 @@ def ensure_postgres_post_core_structures(
     db._ensure_postgres_audio_presets(conn)
     db._ensure_postgres_data_tables(conn)
     _ensure_postgres_safe_transcript_extractor(db, conn)
+    db.backend.execute(_SAFE_METADATA_FIELD_SQL, connection=conn)
     ensure_postgres_document_workspace_schema(conn)
     from tldw_Server_API.app.core.DB_Management.media_db.schema.postgres_runtime_validation import (
         validate_postgres_annotation_replay_index,
