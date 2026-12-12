@@ -1148,26 +1148,11 @@ class SandboxOrchestrator:
                 except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
                     continue
 
-        usage_users: set[str] = set(disk_by_user.keys())
-        offset = 0
-        page_size = 500
-        while True:
-            try:
-                rows = self._store.list_usage(limit=page_size, offset=offset, sort_desc=False)
-            except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                rows = []
-            if not rows:
-                break
-            for row in rows:
-                try:
-                    uid = str(row.get("user_id") or "").strip()
-                    if uid:
-                        usage_users.add(uid)
-                except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                    continue
-            if len(rows) < page_size:
-                break
-            offset += page_size
+        usage_users = set(disk_by_user)
+        try:
+            usage_users.update(uid.strip() for uid in self._store.usage_owner_ids() if uid.strip())
+        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS as exc:
+            logger.debug("Unable to enumerate artifact usage owners: {}", type(exc).__name__)
 
         corrected_users = 0
         corrected_bytes = 0
