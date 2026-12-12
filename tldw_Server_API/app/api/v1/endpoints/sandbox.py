@@ -10,10 +10,11 @@ import os
 import tempfile
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from functools import lru_cache
-from typing import Any
+from typing import Any, TypeVar
 
+import anyio
 from fastapi import (
     APIRouter,
     Body,
@@ -395,15 +396,24 @@ def _prepare_temp_target_sync(target: str) -> tuple[int, str, int]:
 
 
 def _write_fd_chunk_sync(fd: int, chunk: bytes) -> None:
-    os.write(fd, chunk)
+    """Write the complete chunk before either upload path can credit its length."""
+    remaining = memoryview(chunk)
+    while remaining:
+        written = os.write(fd, remaining)
+        if written <= 0:
+            raise OSError("Upload write made no progress")
+        remaining = remaining[written:]
 
 
 def _finalize_temp_target_sync(fd: int, temp_path: str, target: str) -> None:
+    """Take ownership of the descriptor and publish only after a successful close."""
     try:
         os.close(fd)
-    except _SANDBOX_NONCRITICAL_EXCEPTIONS:
-        pass
-    os.replace(temp_path, target)
+        os.replace(temp_path, target)
+    except OSError:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temp_path)
+        raise
 
 
 def _cleanup_temp_target_sync(fd: int, temp_path: str) -> None:
@@ -417,18 +427,45 @@ def _make_directory_sync(path: str) -> None:
     os.makedirs(path, exist_ok=True)
 
 
+_UploadResult = TypeVar("_UploadResult")
+
+
+async def _settle_upload_io(
+    operation: Awaitable[_UploadResult], *, cancelled: threading.Event | None = None
+) -> _UploadResult:
+    """Keep descriptors and archive members alive until the submitted worker stops."""
+    pending = asyncio.ensure_future(operation)
+    try:
+        return await asyncio.shield(pending)
+    except asyncio.CancelledError:
+        if cancelled is not None:
+            cancelled.set()
+        # A second Task.cancel() must not cancel the worker future while the
+        # underlying thread still owns the file descriptor.
+        with anyio.CancelScope(shield=True):
+            settled = asyncio.gather(pending, return_exceptions=True)
+            while not settled.done():
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.shield(settled)
+        raise
+
+
 def _stream_reader_to_target_sync(
     target: str,
-    read_chunk,
+    read_chunk: Callable[[int], bytes],
     *,
     chunk_size: int,
     workspace_used: int,
     cap_bytes: int,
+    cancelled: threading.Event | None = None,
 ) -> tuple[int, int]:
+    """Stage an archive member in one worker and stop before commit on cancellation."""
     fd, temp_path, existing_size = _prepare_temp_target_sync(target)
     file_bytes = 0
     try:
         while True:
+            if cancelled is not None and cancelled.is_set():
+                raise asyncio.CancelledError
             chunk = read_chunk(chunk_size)
             if not chunk:
                 break
@@ -437,11 +474,43 @@ def _stream_reader_to_target_sync(
                 raise HTTPException(status_code=413, detail="workspace_cap_exceeded")
             _write_fd_chunk_sync(fd, chunk)
             file_bytes += len(chunk)
-        _finalize_temp_target_sync(fd, temp_path, target)
-        return file_bytes, workspace_used - existing_size + file_bytes
-    except Exception:
+        if cancelled is not None and cancelled.is_set():
+            raise asyncio.CancelledError
+    except BaseException:
         _cleanup_temp_target_sync(fd, temp_path)
         raise
+    _finalize_temp_target_sync(fd, temp_path, target)
+    return file_bytes, workspace_used - existing_size + file_bytes
+
+
+async def _stream_archive_member(target: str, read_chunk: Callable[[int], bytes], **limits: int) -> tuple[int, int]:
+    """Hand off one member, signalling the worker if the caller disconnects."""
+    cancelled = threading.Event()
+    worker = asyncio.to_thread(_stream_reader_to_target_sync, target, read_chunk, cancelled=cancelled, **limits)
+    return await _settle_upload_io(worker, cancelled=cancelled)
+
+
+async def _stream_upload_to_target(
+    upload: UploadFile, target: str, *, workspace_used: int, chunk_size: int, cap_bytes: int
+) -> tuple[int, int]:
+    """Stage an ordinary upload, including cleanup on cancellation during open or write."""
+    prepared = asyncio.create_task(asyncio.to_thread(_prepare_temp_target_sync, target))
+    file_bytes = 0
+    try:
+        fd, temp_path, existing_size = await _settle_upload_io(prepared)
+        while chunk := await upload.read(chunk_size):
+            if workspace_used - existing_size + file_bytes + len(chunk) > cap_bytes:
+                raise HTTPException(status_code=413, detail="workspace_cap_exceeded")
+            await _settle_upload_io(asyncio.to_thread(_write_fd_chunk_sync, fd, chunk))
+            file_bytes += len(chunk)
+    except BaseException:
+        if not prepared.cancelled() and prepared.exception() is None:
+            fd, temp_path, _ = prepared.result()
+            with anyio.CancelScope(shield=True):
+                await _settle_upload_io(asyncio.to_thread(_cleanup_temp_target_sync, fd, temp_path))
+        raise
+    await _settle_upload_io(asyncio.to_thread(_finalize_temp_target_sync, fd, temp_path, target))
+    return file_bytes, workspace_used - existing_size + file_bytes
 
 
 async def _resolve_sandbox_ws_user_id(websocket: WebSocket, *, signed_url_token: bool = False) -> int:
@@ -1028,30 +1097,6 @@ async def upload_files(
             import tarfile
             import zipfile
 
-            async def _stream_upload_to_target(
-                upload: UploadFile,
-                target: str,
-                *,
-                workspace_used: int,
-            ) -> tuple[int, int]:
-                fd, temp_path, existing_size = await asyncio.to_thread(_prepare_temp_target_sync, target)
-                file_bytes = 0
-                try:
-                    while True:
-                        chunk = await upload.read(chunk_size)
-                        if not chunk:
-                            break
-                        next_total = workspace_used - existing_size + file_bytes + len(chunk)
-                        if next_total > cap_bytes:
-                            raise HTTPException(status_code=413, detail="workspace_cap_exceeded")
-                        await asyncio.to_thread(_write_fd_chunk_sync, fd, chunk)
-                        file_bytes += len(chunk)
-                    await asyncio.to_thread(_finalize_temp_target_sync, fd, temp_path, target)
-                    return file_bytes, workspace_used - existing_size + file_bytes
-                except Exception:
-                    await asyncio.to_thread(_cleanup_temp_target_sync, fd, temp_path)
-                    raise
-
             workspace_used = await asyncio.to_thread(_workspace_usage_bytes_sync, ws_root)
 
             for up in files:
@@ -1074,8 +1119,7 @@ async def upload_files(
                                 if fileobj is None:
                                     continue
                                 try:
-                                    file_bytes, workspace_used = await asyncio.to_thread(
-                                        _stream_reader_to_target_sync,
+                                    file_bytes, workspace_used = await _stream_archive_member(
                                         target,
                                         fileobj.read,
                                         chunk_size=chunk_size,
@@ -1105,8 +1149,7 @@ async def upload_files(
                                 if target is None:
                                     continue
                                 with zf.open(member) as fileobj:
-                                    file_bytes, workspace_used = await asyncio.to_thread(
-                                        _stream_reader_to_target_sync,
+                                    file_bytes, workspace_used = await _stream_archive_member(
                                         target,
                                         fileobj.read,
                                         chunk_size=chunk_size,
@@ -1130,6 +1173,8 @@ async def upload_files(
                             up,
                             target,
                             workspace_used=workspace_used,
+                            chunk_size=chunk_size,
+                            cap_bytes=cap_bytes,
                         )
                     except HTTPException:
                         raise
