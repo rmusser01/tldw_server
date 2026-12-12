@@ -397,7 +397,10 @@ async def get_password_service_dep() -> PasswordService:
 
 
 async def get_jwt_service_dep() -> JWTService:
-    """Get JWT service dependency"""
+    """Warm server keys before synchronous JWT signing or password-reset hashing."""
+    from tldw_Server_API.app.core.AuthNZ.crypto_utils import prepare_current_hmac_keys
+
+    await prepare_current_hmac_keys()
     return get_jwt_service()
 
 

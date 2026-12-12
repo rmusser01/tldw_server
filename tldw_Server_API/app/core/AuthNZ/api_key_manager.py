@@ -31,6 +31,8 @@ from tldw_Server_API.app.core.AuthNZ.api_key_crypto import (
 from tldw_Server_API.app.core.AuthNZ.crypto_utils import (
     derive_hmac_key,
     derive_hmac_key_candidates,
+    prepare_current_hmac_keys,
+    prepare_hmac_keys,
 )
 
 #
@@ -154,10 +156,9 @@ def _compute_hmac_fingerprint(settings: Settings) -> str:
         candidates = derive_hmac_key_candidates(settings)
         if not candidates:
             return ""
-        # Use the current key candidate (first entry) as fingerprint material.
-        # The candidate is already a 32-byte SHA256 digest; hash once more and
-        # return a hex string to avoid exposing raw key bytes.
-        return hashlib.sha256(candidates[0]).hexdigest()
+        # All candidates have fixed width. Include their order and secondary
+        # material so dropping a rotation key cannot keep an old manager alive.
+        return hashlib.sha256(b"".join(candidates)).hexdigest()
     except (TypeError, ValueError, AttributeError) as exc:
         # Preserve previous behavior: on any settings/derivation issue, return
         # an empty string rather than raising during manager initialization.
@@ -611,6 +612,7 @@ class APIKeyManager:
                 _api_key_verify_cache_put(cache_key)
             return key_info, None
 
+        await prepare_hmac_keys(self.settings)
         hash_candidates = self.hash_candidates(api_key)
         if not hash_candidates:
             return None
@@ -624,6 +626,7 @@ class APIKeyManager:
         repo: "AuthnzApiKeysRepo",
     ) -> Optional[tuple[dict[str, Any], Optional[str]]]:
         """Verify legacy key without embedded key_id."""
+        await prepare_hmac_keys(self.settings)
         hash_candidates = self.hash_candidates(api_key)
         if not hash_candidates:
             return None
@@ -1410,7 +1413,7 @@ async def get_api_key_manager() -> APIKeyManager:
     global _api_key_manager
     # If an instance exists but the HMAC key material has changed (env/settings), recreate it
     try:
-        current_settings = get_settings()
+        current_settings = await prepare_current_hmac_keys()
         current_fp = _compute_hmac_fingerprint(current_settings)
     except Exception as exc:  # noqa: BLE001
         logger.debug("Failed to compute HMAC fingerprint; will recreate manager: {}", exc)

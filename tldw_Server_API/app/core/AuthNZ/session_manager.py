@@ -47,6 +47,8 @@ from tldw_Server_API.app.core.AuthNZ.account_lock_errors import (
 from tldw_Server_API.app.core.AuthNZ.crypto_utils import (
     derive_hmac_key,
     derive_hmac_key_candidates,
+    prepare_current_hmac_keys,
+    prepare_hmac_keys,
 )
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool, reset_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
@@ -938,14 +940,27 @@ class SessionManager:
                 # Re-raise to allow callers to handle invalid-migration errors explicitly
                 raise
 
+    async def _prepare_token_keys(self) -> None:
+        """Warm all token sources, following settings replacement for the shared manager."""
+        if getattr(self, "_provided_settings", None) is None and not getattr(self, "_external_db_pool", False):
+            await prepare_current_hmac_keys()
+        else:
+            await prepare_hmac_keys(*self._token_settings())
+
+    def _token_settings(self) -> tuple[Settings, ...]:
+        """Honor injected rotation candidates, never stale settings on a shared pool."""
+        provided = getattr(self, "_provided_settings", None)
+        if provided is None and not getattr(self, "_external_db_pool", False):
+            return (get_settings(),)
+        pool_settings = getattr(self.db_pool, "settings", None)
+        return tuple(s for s in (provided, self.settings, pool_settings) if s is not None)
+
     def _token_hash_candidates(self, token: str) -> list[str]:
         """Return ordered hash candidates for a token across active/legacy secrets."""
         hashes: list[str] = []
         candidate_keys: list[bytes] = []
 
-        def _extend_from_settings(s: Optional[Settings]) -> None:
-            if not s:
-                return
+        for s in self._token_settings():
             try:
                 keys = derive_hmac_key_candidates(s)
             except _SESSION_MANAGER_NONCRITICAL_EXCEPTIONS:
@@ -953,13 +968,6 @@ class SessionManager:
             for key in keys:
                 if key not in candidate_keys:
                     candidate_keys.append(key)
-
-        if self._provided_settings is not None:
-            _extend_from_settings(self._provided_settings)
-        _extend_from_settings(self.settings)
-        pool_settings = getattr(self.db_pool, "settings", None)
-        if pool_settings is not None:
-            _extend_from_settings(pool_settings)
 
         for key in candidate_keys:
             digest = hmac.new(key, token.encode("utf-8"), hashlib.sha256).hexdigest()
@@ -1126,6 +1134,7 @@ class SessionManager:
             await self.initialize()
 
         # Hash tokens for indexing/lookup
+        await self._prepare_token_keys()
         access_hash = self.hash_token(access_token)
         refresh_hash = self.hash_token(refresh_token)
 
@@ -1286,6 +1295,7 @@ class SessionManager:
         if not self._initialized:
             await self.initialize()
 
+        await self._prepare_token_keys()
         token_hash_candidates = self._token_hash_candidates(access_token)
         if not token_hash_candidates:
             logger.debug("validate_session received token with no hash candidates; treating as invalid")
@@ -1543,6 +1553,7 @@ class SessionManager:
         if not self._initialized:
             await self.initialize()
 
+        await self._prepare_token_keys()
         refresh_hash_candidates = self._token_hash_candidates(refresh_token)
         if not refresh_hash_candidates:
             raise InvalidSessionError()
@@ -1670,6 +1681,7 @@ class SessionManager:
 
         try:
             # Hash tokens for storage
+            await self._prepare_token_keys()
             access_token_hash = self.hash_token(access_token)
             refresh_token_hash = self.hash_token(refresh_token)
             access_jti, access_exp = self._extract_token_metadata(access_token)
@@ -1774,6 +1786,7 @@ class SessionManager:
                 logger.error(f"Token blacklist check failed; treating token as revoked: {exc}")
                 return True
 
+            await self._prepare_token_keys()
             token_hashes = self._token_hash_candidates(token)
 
             # Check Redis cache first if available (JTI-aligned with TokenBlacklist)
@@ -1811,6 +1824,7 @@ class SessionManager:
                 reason = await AuthnzTokenBlacklistRepo(db_pool).get_reason_for_jti(jti)
                 if reason:
                     return reason
+            await self._prepare_token_keys()
             return await AuthnzSessionsRepo(db_pool).fetch_revoke_reason_for_token_hash_candidates(
                 self._token_hash_candidates(token)
             )
@@ -2266,7 +2280,7 @@ async def get_session_manager() -> SessionManager:
         return services.session_manager
     async with services.session_manager_lock:
         if not services.session_manager:
-            manager = SessionManager()
+            manager = await asyncio.to_thread(SessionManager)
             await manager.initialize()
             # Publish only after initialize() succeeds; a failure leaves nothing behind.
             services.session_manager = manager
