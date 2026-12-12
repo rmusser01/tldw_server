@@ -495,3 +495,17 @@ def test_missing_extractor_reports_actual_fallback(engine, monkeypatch):
         md = chunk["metadata"]
         assert (md["requested_engine"], md["engine"]) == (engine, "heuristic")
         assert SOURCE[md["start_index"] : md["end_index"]] == chunk["text"]
+
+
+@pytest.mark.parametrize("engine", ["heuristic", "llm"])
+@pytest.mark.parametrize("count", [2, 4, 5])
+def test_proposition_windows_stop_at_final_claim(engine: str, count: int) -> None:
+    """A retained overlap must never create another result without a new claim."""
+    from tldw_Server_API.app.core.Chunking.strategies.propositions import PropositionChunkingStrategy
+
+    sentences = [f"Example number {i} is meaningful." for i in range(count)]
+    strategy = PropositionChunkingStrategy(llm_call_func=lambda *args, **kwargs: json.dumps(sentences))
+    rows = strategy.chunk_with_metadata(" ".join(sentences), 4, 3, engine=engine)
+    assert [row.metadata.options["engine"] for row in rows] == [engine] * max(1, count - 3)
+    assert [row.metadata.overlap_with_next for row in rows] == ([3] if count == 5 else []) + [0]
+    assert rows[-1].text.endswith(sentences[-1])

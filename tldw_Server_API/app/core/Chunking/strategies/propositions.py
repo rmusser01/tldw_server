@@ -31,6 +31,7 @@ from tldw_Server_API.app.core.Context_Integrity.prompt_loader import load_prompt
 
 from ..base import BaseChunkingStrategy, ChunkMetadata, ChunkResult
 from ..exceptions import ProcessingError
+from ._windows import window_starts
 from .provider_call import LLM_USAGE_SUCCEEDED_KEY, LLM_USAGE_TRACKER_KEY, call_chunk_analyzer
 
 
@@ -111,8 +112,7 @@ class PropositionChunkingStrategy(BaseChunkingStrategy):
         extracted = self._extract(text, requested, aggressiveness, minimum, profile)
         total = len(extracted.spans or extracted.claims or [])
         results: list[ChunkResult] = []
-        step = max_size - overlap
-        for i in range(0, total, step):
+        for i in window_starts(total, max_size, overlap):
             if extracted.spans is not None:
                 window = extracted.spans[i:i + max_size]
                 start = window[0][0]
@@ -128,7 +128,7 @@ class PropositionChunkingStrategy(BaseChunkingStrategy):
                 word_count=len(value.split()),
                 language=self.language,
                 overlap_with_previous=min(overlap, total - i) if i else 0,
-                overlap_with_next=min(overlap, max(0, total - i - step)),
+                overlap_with_next=overlap if i + max_size < total else 0,
                 method="propositions",
                 options={
                     "requested_engine": requested,
