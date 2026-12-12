@@ -291,3 +291,88 @@ async def test_structured_response_generation_uses_writer_transformed_context(mo
     assert captured["prompt_template"] == "base prompt\n\nSYSTEM::balanced::500"
     ga = getattr(res, "generated_answer", None) or (res.get("generated_answer") if isinstance(res, dict) else None)
     assert ga == "writer answer"
+
+
+_AURORA = "Aurora lights glow over the horizon."
+_WEATHER = "Clouds form above the mountains."
+_SECOND = "Aurora colors vary with altitude."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("enabled", "contents", "selected"),
+    [
+        pytest.param(True, [_WEATHER], {}, id="all-rejected"),
+        pytest.param(True, [_WEATHER, f"{_AURORA} {_WEATHER}"], {1: _AURORA}, id="one-match"),
+        pytest.param(True, [_AURORA, _SECOND], {0: _AURORA, 1: _SECOND}, id="all-match"),
+        pytest.param(True, [], {}, id="no-input"),
+        pytest.param(False, [_WEATHER], {0: _WEATHER}, id="disabled"),
+    ],
+)
+async def test_pipeline_generates_and_cites_only_retained_strips(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool, contents: list[str], selected: dict[int, str]
+) -> None:
+    """Strip selection constrains generated context, source diagnostics and both citation views."""
+    from unittest.mock import AsyncMock, Mock
+
+    documents = [
+        Document(
+            id=f"chunk-{i}",
+            content=content,
+            score=0.9 - 0.1 * i,
+            metadata={"title": f"Article {i}"},
+            source_document_id=f"source-{i}",
+            source_document_metadata={"title": f"Source title {i}"},
+            page_number=i + 1,
+        )
+        for i, content in enumerate(contents)
+    ]
+    retriever = Mock(retrievers={DataSource.MEDIA_DB: object()}, retrieve=AsyncMock(return_value=documents))
+    monkeypatch.setattr(up, "MultiDatabaseRetriever", Mock(return_value=retriever))
+    contexts: list[str] = []
+
+    async def record_generation(*, context: str, **_kwargs: object) -> dict[str, str]:
+        contexts.append(context)
+        return {"answer": "Recorded."}
+
+    monkeypatch.setattr(up, "AnswerGenerator", Mock(return_value=Mock(generate=record_generation)))
+    result = await up.unified_rag_pipeline(
+        query="aurora",
+        sources=["media_db"],
+        enable_cache=False,
+        enable_reranking=False,
+        enable_generation=True,
+        enable_citations=True,
+        enable_chunk_citations=True,
+        include_retrieval_diagnostics=True,
+        enable_knowledge_strips=enabled,
+        strip_size_tokens=5,
+        strip_min_relevance=0.9,
+    )
+
+    metadata = result.metadata
+    assert contexts == (["\n\n".join(selected.values())] if selected else [])
+    if not selected:
+        assert result.generated_answer is None
+        assert metadata["answer_generation_skipped"] == "no_documents"
+    if enabled and contents:
+        assert metadata["knowledge_strips"]["resulting_docs"] == len(selected)
+        assert metadata["knowledge_strips"]["filtered_strips"] == len(selected)
+    else:
+        assert "knowledge_strips" not in metadata
+
+    ids = [f"chunk-{i}_filtered" if enabled else f"chunk-{i}" for i in selected]
+    assert [doc["id"] for doc in result.documents] == ids
+    assert metadata["documents_retrieved"] == len(selected)
+    assert metadata["source_status"]["media_db"]["count"] == len(selected)
+    assert [d["id"] for d in metadata.get("why_these_sources", {}).get("top_contexts", [])] == ids
+    assert list(metadata.get("inline_citations", {}).values()) == ids
+    assert metadata.get("citation_map", {}) == {f"source-{i}": [chunk] for i, chunk in zip(selected, ids, strict=True)}
+    assert [c["chunk_id"] for c in metadata.get("chunk_citations", [])] == ids
+    assert [c["chunk_id"] for c in result.citations if c["type"] == "chunk"] == ids
+    assert [c["location"] for c in metadata.get("chunk_citations", [])] == [f"Page {i + 1}" for i in selected]
+    assert len(metadata.get("academic_citations", [])) == len(selected)
+    for i in selected:
+        assert any(f"Source title {i}" in citation for citation in metadata["academic_citations"])
+    if enabled:
+        assert _WEATHER not in repr(result.citations)
