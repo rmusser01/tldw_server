@@ -613,13 +613,28 @@ class NotePinsImportResponse(BaseModel):
     skipped: list[str] = Field(..., description="Ids of missing or trashed notes, which stay unpinned")
 
 
+class NoteListItem(NoteResponse):
+    """A note in a list or search page, whose body the request may have cut (W7-9c)."""
+
+    content_truncated: bool = Field(
+        default=False,
+        description=(
+            "True when `content_preview_chars` cut this note's `content`, so it holds only the start "
+            "of the body. Always present, and false whenever the body is whole, including when the "
+            "request did not pass `content_preview_chars`. A client that reuses a listed note, for "
+            "example to seed an editor or a cache, must fetch the note before it edits or saves it: "
+            "saving a cut body would replace the note with its start."
+        ),
+    )
+
+
 class NotesListResponse(BaseModel):
-    notes: list[NoteResponse] | None = Field(
+    notes: list[NoteListItem] | None = Field(
         default=None,
         description="Deprecated copy of `items`; null when the request passes legacy_aliases=false",
     )
-    items: list[NoteResponse]
-    results: list[NoteResponse] | None = Field(
+    items: list[NoteListItem]
+    results: list[NoteListItem] | None = Field(
         default=None,
         description="Deprecated copy of `items`; null when the request passes legacy_aliases=false",
     )
@@ -661,7 +676,7 @@ class NoteSearchSnippetSegment(BaseModel):
     match: bool = Field(..., description="True when this run is a matched search term")
 
 
-class NoteSearchResult(NoteResponse):
+class NoteSearchResult(NoteListItem):
     snippet: list[NoteSearchSnippetSegment] | None = Field(
         default=None,
         description=(
