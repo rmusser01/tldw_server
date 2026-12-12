@@ -7,8 +7,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user, require_api_key_scope
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user_id
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
-from tldw_Server_API.app.api.v1.utils.storage_helpers import _normalize_folder_tag, _to_generated_file
 from tldw_Server_API.app.api.v1.schemas.storage_schemas import (
     BulkDeleteRequest,
     BulkDeleteResponse,
@@ -21,7 +19,13 @@ from tldw_Server_API.app.api.v1.schemas.storage_schemas import (
     SourceFeature,
     StorageDeleteResponse,
 )
-from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import SOURCE_FEATURE_VN_ASSETS
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
+from tldw_Server_API.app.api.v1.utils.storage_helpers import _normalize_folder_tag, _to_generated_file
+from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError, StorageError
+from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import (
+    RETENTION_POLICY_PURGE_PENDING,
+    SOURCE_FEATURE_VN_ASSETS,
+)
 from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository
 from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService
 
@@ -60,6 +64,16 @@ async def _load_owned_file_records(
         if file_record.get("user_id") != user_id:
             raise HTTPException(status_code=403, detail=f"Access denied for file {file_record.get('id')}")
     return file_records
+
+
+async def _purge_owned_files(
+    service: StorageQuotaService, records: list[dict[str, Any]], *, trash_only: bool = False,
+) -> int:
+    """Keep database and filesystem details out of permanent deletion failures."""
+    try:
+        return await service.purge_generated_files(records, trash_only=trash_only)
+    except (DatabaseError, StorageError, OSError, ValueError) as exc:
+        raise HTTPException(status_code=500, detail="Could not permanently delete file. Retry deletion.") from exc
 
 
 async def _require_import_files_published(file_records: list[dict[str, Any]], user_id: int) -> None:
@@ -180,10 +194,10 @@ async def bulk_delete_files(
     file_records = await _load_owned_file_records(files_repo, request.file_ids, user.id)
     await _require_import_files_published(file_records, user.id)
 
-    deleted_count = await service.unregister_generated_files(
-        file_records,
-        hard_delete=request.hard_delete,
-    )
+    if request.hard_delete:
+        deleted_count = await _purge_owned_files(service, file_records)
+    else:
+        deleted_count = await service.unregister_generated_files(file_records, hard_delete=False)
 
     return BulkDeleteResponse(
         deleted_count=deleted_count,
@@ -275,7 +289,10 @@ async def delete_file(
         raise HTTPException(status_code=403, detail="Access denied")
 
     await _require_import_files_published([file_record], user.id)
-    success = await service.unregister_generated_file(file_id, hard_delete=hard_delete)
+    if hard_delete:
+        success = bool(await _purge_owned_files(service, [file_record]))
+    else:
+        success = await service.unregister_generated_file(file_id, hard_delete=False)
 
     if not success:
         raise HTTPException(status_code=500, detail="Failed to delete file")
@@ -306,6 +323,8 @@ async def update_file(
         raise HTTPException(status_code=403, detail="Access denied")
 
     await _require_import_files_published([file_record], user.id)
+    if file_record.get("retention_policy") == RETENTION_POLICY_PURGE_PENDING:
+        raise HTTPException(status_code=409, detail="File is pending permanent deletion")
     updated = await files_repo.update_file(
         file_id,
         folder_tag=update.folder_tag,
