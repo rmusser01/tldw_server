@@ -915,7 +915,7 @@ class AsyncEmbeddingService:
         """Initialize async embedding service"""
         self.config = config or get_config()
         self.pool_manager = get_pool_manager()
-        self.cache = get_multi_tier_cache()
+        self.cache = get_multi_tier_cache(getattr(self.config, "cache", None))
         self.batcher = get_batcher()
         self.recovery_manager = get_recovery_manager()
         self.metrics = get_metrics()
@@ -1031,7 +1031,7 @@ class AsyncEmbeddingService:
             credentials_resolved is True
             or runtime_boundary_requested
         )
-        cache_enabled = use_cache and not explicit_credentials
+        cache_enabled = use_cache and self.cache is not None and not explicit_credentials
         effective_base_url = base_url_override if explicit_credentials else None
         if (
             not explicit_credentials
@@ -1178,6 +1178,7 @@ class AsyncEmbeddingService:
         on_provider_success: Callable[[], Awaitable[None]] | None = None,
         _provider_call_credentials: object | None = None,
         _require_provider_call_credentials: bool = False,
+        use_cache: bool = True,
     ) -> list[list[float]]:
         """
         Create embeddings for multiple texts.
@@ -1188,6 +1189,7 @@ class AsyncEmbeddingService:
             provider: Provider to use
             user_id: User identifier
             parallel: Whether to process in parallel
+            use_cache: Allow cache lookup and write when enabled in service settings.
             on_provider_success: Zero-argument callback awaited once per direct
                 primary-provider success; skipped on cache hit, failure, or fallback.
 
@@ -1230,7 +1232,7 @@ class AsyncEmbeddingService:
                 raise EmbeddingCredentialError(effective_provider)
 
             effective_model = model or self.config.default_model
-            cache_enabled = self.cache is not None and not explicit_credentials
+            cache_enabled = use_cache and self.cache is not None and not explicit_credentials
             effective_base_url = base_url_override if explicit_credentials else None
             if (
                 not explicit_credentials
@@ -1319,6 +1321,7 @@ class AsyncEmbeddingService:
                     model,
                     provider,
                     user_id,
+                    use_cache=use_cache,
                     api_key_override=api_key_override,
                     base_url_override=base_url_override,
                     credentials_resolved=credentials_resolved,
@@ -1338,6 +1341,7 @@ class AsyncEmbeddingService:
                     model,
                     provider,
                     user_id,
+                    use_cache=use_cache,
                     api_key_override=api_key_override,
                     base_url_override=base_url_override,
                     credentials_resolved=credentials_resolved,
