@@ -16,6 +16,7 @@ from fastapi import (
     status,
 )
 from loguru import logger
+from starlette.concurrency import run_in_threadpool
 
 import tldw_Server_API.app.core.DB_Management.media_db.api as _api
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequirePermission, User, get_request_user, rbac_rate_limit
@@ -44,6 +45,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     DatabaseError,
     InputError,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.session import MediaDbSession
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Utils.metadata_utils import normalize_safe_metadata
 
@@ -231,8 +233,17 @@ async def list_media_keywords(
     db: Any = Depends(get_media_db_for_user),
 ) -> dict[str, list[str]]:
     normalized_query = str(query or "").strip()
+
+    def read_in_worker() -> list[str]:
+        with db.worker_connection_scope():
+            return _api.search_keywords(db, query=normalized_query, limit=limit)
+
     try:
-        keywords = _api.search_keywords(db, query=normalized_query, limit=limit)
+        if isinstance(db, MediaDbSession) and db.can_offload_read():
+            keywords = await run_in_threadpool(read_in_worker)
+        else:
+            # Preserve the caller's transaction, private SQLite anchor, or injected reader.
+            keywords = _api.search_keywords(db, query=normalized_query, limit=limit)
     except (DatabaseError, InputError) as exc:
         logger.error("Failed to search media keywords" if normalized_query else "Failed to list media keywords")
         raise map_db_error_to_http(

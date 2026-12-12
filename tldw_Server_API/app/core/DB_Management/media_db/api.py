@@ -47,6 +47,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.factory import (
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.factory import (
     create_media_database as runtime_create_media_database,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.postgres_literal_substring import postgres_lowered_position
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.session import (
     MediaDbFactory,
     MediaDbSession,
@@ -55,6 +56,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import (
     MediaDbLike,
     MediaDbReadLike,
     is_media_database_like,
+    media_read_transaction,
     unwrap_media_database_like,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.services import (
@@ -1476,9 +1478,9 @@ def search_keywords(db: MediaDbLike | MediaDbReadLike, query: str, limit: int = 
     """Return up to ``limit`` active keywords matching ``query`` (TASK-13516).
 
     An empty query returns the first page in the backend's keyword order.
-    Filtered suggestions match a literal case-insensitive substring and rank
-    prefixes first, preserving the same order within each group. Native reads
-    transfer at most ``limit`` rows across both groups.
+    Native suggestions use Python Unicode lowercasing for literal substring matches
+    on both databases. Prefixes come first, with the backend's keyword order inside
+    each group. The two queries transfer at most ``limit`` rows in total.
     """
     if limit is None or limit <= 0:
         return []
@@ -1486,25 +1488,41 @@ def search_keywords(db: MediaDbLike | MediaDbReadLike, query: str, limit: int = 
     db_instance = unwrap_media_database_like(db)
     if is_media_database_like(db_instance):
         order_expr = db_instance._keyword_order_expression("keyword")
-        select = "SELECT keyword FROM Keywords WHERE deleted = ?"
         order_limit = f"ORDER BY {order_expr} LIMIT ?"
-        if not normalized_query:
-            cursor = db_instance.execute_query(f"{select} {order_limit}", (False, limit))
-            return [row["keyword"] for row in cursor.fetchall()]
+        postgres = getattr(db_instance, "backend_type", None) == BackendType.POSTGRESQL
+        if postgres and "\x00" in normalized_query:
+            return []  # PostgreSQL text cannot contain NUL.
+        with media_read_transaction(db_instance) if postgres else contextlib.nullcontext() as conn:
+            binary_display = postgres and conn.info.encoding != "utf-8"
+            # A bytea projection carries every display spelling through a limited client
+            # codec. The ORDER BY still names the original text column and collation.
+            select = (
+                "SELECT convert_to(keyword, 'UTF8') AS keyword_utf8 FROM Keywords WHERE deleted = ?"
+                if binary_display else "SELECT keyword FROM Keywords WHERE deleted = ?"
+            )
+            predicates: tuple[str, ...] = ("",)
+            search_params: tuple[str, ...] = ()
+            if normalized_query:
+                if postgres:
+                    unicode_text = conn.info.parameter_status("server_encoding") == "UTF8" and not binary_display
+                    position, search_params = postgres_lowered_position(normalized_query, unicode_text=unicode_text)
+                else:
+                    position = "instr(media_unicode_lower(keyword), media_unicode_lower(?))"
+                    search_params = (normalized_query,)
+                # Position 1 is a prefix; any later position is an infix-only match.
+                predicates = (f" AND {position} = 1", f" AND {position} > 1")
 
-        if getattr(db_instance, "backend_type", None) == BackendType.POSTGRESQL:
-            position = "strpos(lower(keyword), lower(?))"
-        else:
-            position = "instr(media_unicode_lower(keyword), media_unicode_lower(?))"
-        results = []
-        # Position 1 is a prefix; any later position is an infix-only match.
-        for comparison in ("= 1", "> 1"):
-            sql = f"{select} AND {position} {comparison} {order_limit}"
-            cursor = db_instance.execute_query(sql, (False, normalized_query, limit - len(results)))
-            results.extend(row["keyword"] for row in cursor.fetchall())
-            if len(results) == limit:
-                break
-        return results
+            results = []
+            for predicate in predicates:
+                sql = f"{select}{predicate} {order_limit}"
+                cursor = db_instance.execute_query(sql, (False, *search_params, limit - len(results)))
+                results.extend(
+                    bytes(row["keyword_utf8"]).decode("utf-8") if binary_display else row["keyword"]
+                    for row in cursor.fetchall()
+                )
+                if len(results) == limit:
+                    break
+            return results
 
     # A reader that has not adopted ``search_keywords`` but still lists its
     # keywords: filter that list here, ranking prefix matches before infix ones.
