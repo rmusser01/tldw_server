@@ -58,20 +58,6 @@ label `nei`. Document-only verification without evidence returns `citation_not_f
 - Notification list and digest pages show the newest visible workspace notifications first. Higher IDs come first when timestamps tie. Reviewers see notifications addressed to them or to one of their review groups. Platform administrators can see every notification in the selected workspace. Digest counts and acknowledgments cover the returned page.
 - Embeddings/Chroma support semantic claim clustering and refresh flows.
 
-## Webhook retries
-
-Alerts and review notifications share the POST policy in `claims_webhook.py`.
-Each delivery makes up to five attempts with a five-second timeout per attempt.
-Timeouts, transient connection errors, HTTP 408, 425, 429 and 5xx responses
-can trigger another attempt. Other HTTP failures, DNS and TLS failures,
-invalid URLs and egress denials end the delivery immediately.
-
-The four waits use [ADR-051](../../../../Docs/ADR/051-retry-backoff-schedules.md)
-decorrelated jitter or a positive `Retry-After`, capped at 5, 15, 45 and 120
-seconds respectively. Each sender records its own attempt metrics. Alerts also
-record a `webhook_delivery` monitoring event per attempt. Jobs can still retry a
-failed delivery separately under the configured job policy.
-
 ## Provider execution
 
 APS extraction admits each sentence window against the shared provider pool,
@@ -85,6 +71,20 @@ and fallback work. An already running synchronous provider retains its permit
 until it exits. The engine accounts for its actual outcome before propagating
 cancellation. An adapter that itself cancels produces a usage row with status
 499 and contributes no provider-health sample.
+
+## Webhook retries
+
+Alerts and review notifications share the POST policy in `claims_webhook.py`.
+Each delivery makes up to five attempts with a five-second timeout per attempt.
+Timeouts, transient connection errors, HTTP 408, 425, 429 and 5xx responses
+can trigger another attempt. Other HTTP failures, DNS and TLS failures,
+invalid URLs and egress denials end the delivery immediately.
+
+The four waits use [ADR-051](../../../../Docs/ADR/051-retry-backoff-schedules.md)
+decorrelated jitter or a positive `Retry-After`, capped at 5, 15, 45 and 120
+seconds respectively. Each sender records its own attempt metrics. Alerts also
+record a `webhook_delivery` monitoring event per attempt. Jobs can still retry a
+failed delivery separately under the configured job policy.
 
 ## Extension Points
 
