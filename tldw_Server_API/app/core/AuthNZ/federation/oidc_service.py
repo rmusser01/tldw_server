@@ -176,9 +176,11 @@ async def _resolve_byok_secret_ref_with_options(
         used_at = datetime.now(timezone.utc)
         try:
             if scope_type == "user":
-                await repo.touch_last_used(scope_id, provider, used_at)
+                await repo.touch_last_used(scope_id, str(secret_row["provider"]), used_at, encrypted_blob)
             else:
-                await repo.touch_last_used(scope_type, scope_id, provider, used_at)
+                await repo.touch_last_used(
+                    scope_type, scope_id, str(secret_row["provider"]), used_at, encrypted_blob
+                )
         except Exception as exc:
             logger.debug("OIDC BYOK secret touch_last_used failed for {}:{}:{}: {}", scope_type, scope_id, provider, exc)
     return client_secret

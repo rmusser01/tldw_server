@@ -193,30 +193,6 @@ def normalize_credential_fields(
     return credential_fields
 
 
-async def touch_shared_last_used_if_match(
-    repo: AuthnzOrgProviderSecretsRepo,
-    *,
-    scope_type: str,
-    scope_id: int,
-    provider: str,
-    api_key: str,
-) -> None:
-    row = await repo.fetch_secret(scope_type, scope_id, provider)
-    if not row:
-        return
-    encrypted_blob = row.get("encrypted_blob")
-    if not encrypted_blob:
-        return
-    try:
-        payload = decrypt_byok_payload(loads_envelope(encrypted_blob))
-    except (ValueError, KeyError, TypeError):
-        logger.debug("BYOK: failed to decrypt shared secret")
-        return
-    if payload.get("api_key") != api_key:
-        return
-    await repo.touch_last_used(scope_type, scope_id, provider, datetime.now(timezone.utc))
-
-
 async def list_user_keys(
     principal: AuthPrincipal,
     user_id: int,
@@ -452,12 +428,9 @@ async def test_shared_key(
         )
 
     try:
-        await touch_shared_last_used_if_match(
-            repo,
-            scope_type=payload.scope_type,
-            scope_id=payload.scope_id,
-            provider=provider_norm,
-            api_key=api_key,
+        await repo.touch_last_used(
+            payload.scope_type, payload.scope_id, str(row.get("provider") or provider_norm),
+            datetime.now(timezone.utc), encrypted_blob,
         )
     except ProviderCredentialAliasConflictError as exc:
         raise HTTPException(status_code=409, detail="Conflicting provider credential aliases") from exc
