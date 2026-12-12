@@ -367,3 +367,20 @@ async def test_redis_outage_at_startup_and_clean_restart(monkeypatch, request) -
     hub.start_redis_fanout()
     await _wait_until(lambda: hub.get_redis_status()["connected"])
     assert attempts == 3
+
+
+@pytest.mark.asyncio
+async def test_application_shutdown_closes_enabled_listener(synthetic_hub, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Normal lifespan teardown releases both the active subscription and its client."""
+    from tldw_Server_API.app.api.v1.endpoints import sandbox
+    from tldw_Server_API.app.core.Sandbox import default_service, streams
+
+    client = FakeRedis()
+    hub = synthetic_hub(client)
+    monkeypatch.setattr(streams, "_HUB", hub)
+    monkeypatch.setattr(default_service.sandbox_service, "shutdown", lambda: None)
+    await _wait_until(lambda: hub.get_redis_status()["connected"])
+    await sandbox._sandbox_shutdown()
+    assert not hub.get_redis_status()["connected"]
+    assert client.subscriptions[0].closed.is_set()
+    assert client.closed.is_set()
