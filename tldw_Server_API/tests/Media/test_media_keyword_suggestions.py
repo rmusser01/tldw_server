@@ -55,7 +55,9 @@ def test_keyword_suggestions_transfer_only_the_page(suggestion_db, monkeypatch):
             FROM numbers
             """
         )
-    assert len(db.fetch_all_keywords()) == 100_000
+    # Preserve the native collation, which may sort accented terms before filler rows.
+    ordered = db.fetch_all_keywords()
+    assert len(ordered) == 100_000
 
     # Count the rows already materialized by the native DB driver, before any
     # API filtering or slicing. A statement count alone would miss overfetch.
@@ -69,9 +71,9 @@ def test_keyword_suggestions_transfer_only_the_page(suggestion_db, monkeypatch):
     monkeypatch.setattr(BackendCursorAdapter, "__init__", count_rows)
     with _suggestion_client(db) as client:
         for params, expected in (
-            ({}, [f"filler{n:06d}" for n in range(1, 101)]),
-            ({"limit": 1}, ["filler000001"]),
-            ({"query": "  ", "limit": 500}, [f"filler{n:06d}" for n in range(1, 501)]),
+            ({}, ordered[:100]),
+            ({"limit": 1}, ordered[:1]),
+            ({"query": "  ", "limit": 500}, ordered[:500]),
             ({"query": "Needle", "limit": 1}, ["Needle"]),
             ({"query": "Needle", "limit": 500}, ["Needle", "z-needle"]),
             ({"query": "écl", "limit": 500}, ["Éclair-sparse"]),
