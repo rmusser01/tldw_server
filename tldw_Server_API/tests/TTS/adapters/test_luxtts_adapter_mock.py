@@ -1,13 +1,15 @@
+import io
 import sys
 import types
+import wave
 
 import numpy as np
 import pytest
 
-from tldw_Server_API.app.core.TTS.adapters.base import AudioFormat, TTSRequest
 from tldw_Server_API.app.core.TTS.adapters import luxtts_adapter as luxtts_mod
+from tldw_Server_API.app.core.TTS.adapters.base import AudioFormat, TTSRequest
 from tldw_Server_API.app.core.TTS.adapters.luxtts_adapter import LuxTTSAdapter
-from tldw_Server_API.app.core.TTS.tts_exceptions import TTSGenerationError
+from tldw_Server_API.app.core.TTS.tts_exceptions import TTSGenerationError, TTSValidationError
 
 
 class _FakeLuxTTS:
@@ -169,7 +171,7 @@ def test_luxtts_sample_rate_probe_log_sanitizes_exception_extra():
     messages, sink_id = _capture_luxtts_logs()
 
     try:
-        sample_rate = adapter._resolve_output_sample_rate(return_smooth=False, extras={})
+        sample_rate = adapter._native_sample_rate(return_smooth=False)
     finally:
         luxtts_mod.logger.remove(sink_id)
 
@@ -310,3 +312,138 @@ async def test_luxtts_streaming_chunks(monkeypatch):
     assert all(isinstance(c, (bytes, bytearray)) for c in chunks)
 
     await adapter.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("audio_format", [AudioFormat.PCM, AudioFormat.WAV])
+@pytest.mark.parametrize(
+    ("smooth", "extras", "target", "expected_rate"),
+    [
+        (False, {"sample_rate": 24000}, None, 24000),
+        (False, {"output_sample_rate": "24000"}, None, 24000),
+        (False, {}, 44100, 44100),
+        (True, {"sample_rate": 48000}, None, 48000),
+        (False, {}, None, 48000),
+        (True, {}, None, 24000),
+    ],
+)
+async def test_luxtts_tone_preserves_duration_and_pitch(
+    monkeypatch, stream, audio_format, smooth, extras, target, expected_rate
+):
+    """Exercise the real encoder and waveform conversion without model weights."""
+    native_rate = 24000 if smooth else 48000
+    tone = (0.5 * np.sin(2 * np.pi * 440 * np.arange(native_rate) / native_rate)).astype(np.float32)
+
+    class ToneEngine(_FakeLuxTTS):
+        def generate_speech(self, *args, **kwargs):
+            assert kwargs["return_smooth"] is smooth
+            return tone[None, :]
+
+    _install_luxtts(monkeypatch, ToneEngine)
+    adapter = LuxTTSAdapter({"device": "cpu", "validate_reference": False, "convert_reference": False})
+    request = TTSRequest(
+        text="One second",
+        voice_reference=_VOICE_REF,
+        format=audio_format,
+        stream=stream,
+        target_sample_rate=target,
+        extra_params={"return_smooth": smooth, **extras},
+    )
+    try:
+        response = await adapter.generate(request)
+        if stream:
+            data = b"".join([chunk async for chunk in response.audio_stream])
+        else:
+            data = response.audio_data
+    finally:
+        await adapter.close()
+
+    assert response.sample_rate == expected_rate
+    if audio_format == AudioFormat.WAV:
+        with wave.open(io.BytesIO(data), "rb") as wav:
+            assert wav.getframerate() == expected_rate
+            assert wav.getnframes() == expected_rate
+            data = wav.readframes(wav.getnframes())
+    pcm = np.frombuffer(data, dtype="<i2")
+    assert pcm.size == expected_rate
+    assert np.argmax(np.abs(np.fft.rfft(pcm))) == 440
+    if native_rate == expected_rate:
+        np.testing.assert_array_equal(pcm, (tone * 32767).astype(np.int16))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rate", [0, -1, True, 24000.5, "invalid", 10**9])
+async def test_luxtts_rejects_invalid_rates_before_generation(monkeypatch, rate):
+    """Reject unsupported conversions before processing the voice prompt."""
+    holder = _install_luxtts(monkeypatch, _FakeLuxTTS)
+    adapter = LuxTTSAdapter({"device": "cpu", "validate_reference": False, "convert_reference": False})
+    try:
+        with pytest.raises(TTSValidationError, match="sample rate"):
+            await adapter.generate(
+                TTSRequest(
+                    text="Invalid rate",
+                    voice_reference=_VOICE_REF,
+                    format=AudioFormat.PCM,
+                    extra_params={"sample_rate": rate},
+                )
+            )
+        assert not holder["instance"].calls
+    finally:
+        await adapter.close()
+
+
+@pytest.mark.asyncio
+async def test_luxtts_discards_frequencies_above_the_target_nyquist_limit(monkeypatch):
+    """A 16 kHz tone must not alias to 8 kHz after conversion to 24 kHz."""
+
+    class HighToneEngine(_FakeLuxTTS):
+        def generate_speech(self, *args, **kwargs):
+            return 0.5 * np.sin(2 * np.pi * 16000 * np.arange(48000) / 48000)
+
+    _install_luxtts(monkeypatch, HighToneEngine)
+    adapter = LuxTTSAdapter({"device": "cpu", "validate_reference": False, "convert_reference": False})
+    try:
+        response = await adapter.generate(
+            TTSRequest(
+                text="Low pass",
+                voice_reference=_VOICE_REF,
+                format=AudioFormat.PCM,
+                stream=False,
+                extra_params={"target_sample_rate": 24000, "sample_rate": 48000},
+            )
+        )
+    finally:
+        await adapter.close()
+    pcm = np.frombuffer(response.audio_data, dtype="<i2")
+    assert pcm.size == 24000
+    # Ignore the filter's start and end transients.
+    assert np.max(np.abs(pcm[100:-100].astype(float))) < 100
+
+
+@pytest.mark.asyncio
+async def test_luxtts_honors_a_native_24k_vocoder_and_explicit_target(monkeypatch):
+    """The engine can be configured for 24 kHz even outside smooth mode."""
+
+    class Native24kEngine(_FakeLuxTTS):
+        def generate_speech(self, *args, **kwargs):
+            self.vocos.return_48k = False
+            return np.ones(24000, dtype=np.float32) * 0.25
+
+    _install_luxtts(monkeypatch, Native24kEngine)
+    adapter = LuxTTSAdapter({"device": "cpu", "validate_reference": False, "convert_reference": False})
+    try:
+        response = await adapter.generate(
+            TTSRequest(
+                text="Native rate",
+                voice_reference=_VOICE_REF,
+                format=AudioFormat.PCM,
+                stream=False,
+                target_sample_rate=48000,
+                extra_params={"sample_rate": 24000},
+            )
+        )
+    finally:
+        await adapter.close()
+    assert response.sample_rate == 48000
+    assert len(response.audio_data) == 48000 * 2
