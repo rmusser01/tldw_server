@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_CEILING, Decimal
 from typing import Any
 
+import asyncpg
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
@@ -15,6 +17,7 @@ from tldw_Server_API.app.core.AuthNZ.repos.provider_usage_reservations_repo impo
     ProviderUsageReservation,
     ReservationActuals,
 )
+from tldw_Server_API.app.core.AuthNZ.repos.usage_day_ranges import usage_day_filter
 
 COST_UNITS_PER_USD = 1_000_000_000
 _MAX_ACCOUNTING_UNITS = (1 << 63) - 1
@@ -477,146 +480,31 @@ class AuthnzUsageRepo:
         )
         return int(result or 0)
 
-    async def summarize_key_day(
-        self,
-        *,
-        key_id: int,
-        day: date | None = None,
-    ) -> dict[str, Any]:
-        """
-        Summarize token and USD usage for a key over a specific UTC day.
+    async def summarize_key_day(self, *, key_id: int, day: date | None = None) -> dict[str, Any]:
+        """Summarize token and USD usage for a key across all users on a UTC day."""
+        return await self._summarize_day(day, key_id, by_key=True)
 
-        Returns a dict with:
-        - ``tokens`` (int)
-        - ``usd`` (float)
-        """
+    async def summarize_user_day(self, *, user_id: int, day: date | None = None) -> dict[str, Any]:
+        """Summarize token and USD usage for a user across all keys on a UTC day."""
+        return await self._summarize_day(day, user_id, by_key=False)
+
+    async def _summarize_day(self, day: date | None, owner_id: int, *, by_key: bool) -> dict[str, Any]:
+        """Read both aggregates from a single indexed selection and snapshot."""
+        owner = "key_id" if by_key else "user_id"
+        _, predicate, params = usage_day_filter(day, postgres=self._is_postgres_backend())
         try:
-            day_val: date
-            if isinstance(day, date):
-                day_val = day
-            else:
-                # Default to "today" in UTC; Date() on Postgres is always UTC.
-                day_val = datetime.now(timezone.utc).date()
-
-            if getattr(self.db_pool, "pool", None) is not None:
-                total_tokens = await self.db_pool.fetchval(
-                    """
-                    SELECT COALESCE(SUM(total_tokens),0)
-                    FROM llm_usage_log
-                    WHERE date(ts AT TIME ZONE 'UTC') = $1
-                      AND key_id = $2
-                    """,
-                    day_val,
-                    key_id,
-                )
-                total_cost = await self.db_pool.fetchval(
-                    """
-                    SELECT COALESCE(SUM(total_cost_usd),0)
-                    FROM llm_usage_log
-                    WHERE date(ts AT TIME ZONE 'UTC') = $1
-                      AND key_id = $2
-                    """,
-                    day_val,
-                    key_id,
-                )
-            else:
-                day_str = day_val.isoformat()
-                total_tokens = await self.db_pool.fetchval(
-                    """
-                    SELECT COALESCE(SUM(total_tokens),0)
-                    FROM llm_usage_log
-                    WHERE DATE(datetime(ts)) = ?
-                      AND key_id = ?
-                    """,
-                    day_str,
-                    key_id,
-                )
-                total_cost = await self.db_pool.fetchval(
-                    """
-                    SELECT COALESCE(SUM(total_cost_usd),0)
-                    FROM llm_usage_log
-                    WHERE DATE(datetime(ts)) = ?
-                      AND key_id = ?
-                    """,
-                    day_str,
-                    key_id,
-                )
-
-            return {
-                "tokens": int(total_tokens or 0),
-                "usd": float(total_cost or 0.0),
-            }
+            row = await self.db_pool.fetchone(
+                f"""
+                SELECT COALESCE(SUM(total_tokens), 0) AS tokens,
+                       COALESCE(SUM(total_cost_usd), 0) AS usd
+                FROM llm_usage_log
+                WHERE {owner} = ? AND {predicate}
+                """,  # nosec B608 - fixed column and dialect fragments, all values bound
+                owner_id, *params,
+            )
+            return {"tokens": int(row["tokens"]), "usd": float(row["usd"])} if row else {"tokens": 0, "usd": 0.0}
         except Exception as exc:  # pragma: no cover - surfaced via callers
-            logger.error(f"AuthnzUsageRepo.summarize_key_day failed: {exc}")
-            raise
-
-    async def summarize_user_day(
-        self,
-        *,
-        user_id: int,
-        day: date | None = None,
-    ) -> dict[str, Any]:
-        """
-        Summarize token and USD usage for a user over a specific UTC day.
-
-        Returns a dict with:
-        - ``tokens`` (int)
-        - ``usd`` (float)
-        """
-        try:
-            day_val: date
-            day_val = day if isinstance(day, date) else datetime.now(timezone.utc).date()
-
-            if getattr(self.db_pool, "pool", None) is not None:
-                total_tokens = await self.db_pool.fetchval(
-                    """
-                    SELECT COALESCE(SUM(total_tokens),0)
-                    FROM llm_usage_log
-                    WHERE date(ts AT TIME ZONE 'UTC') = $1
-                      AND user_id = $2
-                    """,
-                    day_val,
-                    user_id,
-                )
-                total_cost = await self.db_pool.fetchval(
-                    """
-                    SELECT COALESCE(SUM(total_cost_usd),0)
-                    FROM llm_usage_log
-                    WHERE date(ts AT TIME ZONE 'UTC') = $1
-                      AND user_id = $2
-                    """,
-                    day_val,
-                    user_id,
-                )
-            else:
-                day_str = day_val.isoformat()
-                total_tokens = await self.db_pool.fetchval(
-                    """
-                    SELECT COALESCE(SUM(total_tokens),0)
-                    FROM llm_usage_log
-                    WHERE DATE(datetime(ts)) = ?
-                      AND user_id = ?
-                    """,
-                    day_str,
-                    user_id,
-                )
-                total_cost = await self.db_pool.fetchval(
-                    """
-                    SELECT COALESCE(SUM(total_cost_usd),0)
-                    FROM llm_usage_log
-                    WHERE DATE(datetime(ts)) = ?
-                      AND user_id = ?
-                    """,
-                    day_str,
-                    user_id,
-                )
-
-            return {
-                "tokens": int(total_tokens or 0),
-                "usd": float(total_cost or 0.0),
-            }
-        except Exception as exc:  # pragma: no cover - surfaced via callers
-            logger.error(f"AuthnzUsageRepo.summarize_user_day failed: {exc}")
+            logger.error(f"AuthnzUsageRepo daily summary for {owner} failed: {exc}")
             raise
 
     async def _sum_llm_column_since(self, column: str, *, user_id: int, since: datetime) -> float:
@@ -1068,105 +956,35 @@ class AuthnzUsageRepo:
             return None
 
     async def aggregate_usage_daily_for_day(self, *, day: date | None = None) -> None:
-        """
-        Aggregate per-request usage from ``usage_log`` into ``usage_daily`` for a UTC day.
+        """Upsert HTTP metrics for one UTC day, supporting legacy schemas without inbound bytes."""
+        day_param, predicate, params = usage_day_filter(day, postgres=self._is_postgres_backend())
 
-        This mirrors the logic previously in app/services/usage_aggregator.py.
-        """
+        async def write_http(*, bytes_in: bool) -> None:
+            column = ", bytes_in_total" if bytes_in else ""
+            total = ", COALESCE(SUM(bytes_in), 0)" if bytes_in else ""
+            update = ", bytes_in_total = excluded.bytes_in_total" if bytes_in else ""
+            await self.db_pool.execute(
+                f"""
+                INSERT INTO usage_daily (user_id, day, requests, errors, bytes_total, latency_avg_ms{column})
+                SELECT user_id, ?, COUNT(*), SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),
+                       COALESCE(SUM(bytes), 0), AVG(latency_ms){total}
+                FROM usage_log
+                WHERE user_id IS NOT NULL AND {predicate}
+                GROUP BY user_id
+                ON CONFLICT (user_id, day) DO UPDATE SET
+                    requests = excluded.requests, errors = excluded.errors,
+                    bytes_total = excluded.bytes_total, latency_avg_ms = excluded.latency_avg_ms{update}
+                """,  # nosec B608 - fixed report columns and dialect fragments
+                day_param, *params,
+            )
+
         try:
-            day_val = day if isinstance(day, date) else datetime.now(timezone.utc).date()
-            day_str = day_val.isoformat()
-
-            if getattr(self.db_pool, "pool", None) is not None:
-                # Postgres: use date(ts AT TIME ZONE 'UTC') and ON CONFLICT upsert.
-                try:
-                    await self.db_pool.execute(
-                        """
-                        INSERT INTO usage_daily (user_id, day, requests, errors, bytes_total, bytes_in_total, latency_avg_ms)
-                        SELECT
-                            user_id as user_id,
-                            ?::date as day,
-                            COUNT(*) as requests,
-                            SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) as errors,
-                            COALESCE(SUM(COALESCE(bytes, 0)), 0) as bytes_total,
-                            COALESCE(SUM(COALESCE(bytes_in, 0)), 0) as bytes_in_total,
-                            AVG(latency_ms)::float as latency_avg_ms
-                        FROM usage_log
-                        WHERE user_id IS NOT NULL AND date(ts AT TIME ZONE 'UTC') = ?::date
-                        GROUP BY user_id
-                        ON CONFLICT (user_id, day) DO UPDATE SET
-                            requests = EXCLUDED.requests,
-                            errors = EXCLUDED.errors,
-                            bytes_total = EXCLUDED.bytes_total,
-                            bytes_in_total = EXCLUDED.bytes_in_total,
-                            latency_avg_ms = EXCLUDED.latency_avg_ms
-                        """,
-                        day_val,
-                        day_val,
-                    )
-                except Exception:
-                    # Fallback to legacy schema without bytes_in_total
-                    await self.db_pool.execute(
-                        """
-                        INSERT INTO usage_daily (user_id, day, requests, errors, bytes_total, latency_avg_ms)
-                        SELECT
-                            user_id as user_id,
-                            ?::date as day,
-                            COUNT(*) as requests,
-                            SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) as errors,
-                            COALESCE(SUM(COALESCE(bytes, 0)), 0) as bytes_total,
-                            AVG(latency_ms)::float as latency_avg_ms
-                        FROM usage_log
-                        WHERE user_id IS NOT NULL AND date(ts AT TIME ZONE 'UTC') = ?::date
-                        GROUP BY user_id
-                        ON CONFLICT (user_id, day) DO UPDATE SET
-                            requests = EXCLUDED.requests,
-                            errors = EXCLUDED.errors,
-                            bytes_total = EXCLUDED.bytes_total,
-                            latency_avg_ms = EXCLUDED.latency_avg_ms
-                        """,
-                        day_val,
-                        day_val,
-                    )
-            else:
-                # SQLite: INSERT OR REPLACE grouped aggregates.
-                try:
-                    await self.db_pool.execute(
-                        """
-                        INSERT OR REPLACE INTO usage_daily (user_id, day, requests, errors, bytes_total, bytes_in_total, latency_avg_ms)
-                        SELECT
-                            user_id as user_id,
-                            ? as day,
-                            COUNT(*) as requests,
-                            SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) as errors,
-                            IFNULL(SUM(IFNULL(bytes, 0)), 0) as bytes_total,
-                            IFNULL(SUM(IFNULL(bytes_in, 0)), 0) as bytes_in_total,
-                            AVG(latency_ms) as latency_avg_ms
-                        FROM usage_log
-                        WHERE user_id IS NOT NULL AND DATE(ts) = ?
-                        GROUP BY user_id
-                        """,
-                        day_str,
-                        day_str,
-                    )
-                except Exception:
-                    await self.db_pool.execute(
-                        """
-                        INSERT OR REPLACE INTO usage_daily (user_id, day, requests, errors, bytes_total, latency_avg_ms)
-                        SELECT
-                            user_id as user_id,
-                            ? as day,
-                            COUNT(*) as requests,
-                            SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) as errors,
-                            IFNULL(SUM(IFNULL(bytes, 0)), 0) as bytes_total,
-                            AVG(latency_ms) as latency_avg_ms
-                        FROM usage_log
-                        WHERE user_id IS NOT NULL AND DATE(ts) = ?
-                        GROUP BY user_id
-                        """,
-                        day_str,
-                        day_str,
-                    )
+            try:
+                await write_http(bytes_in=True)
+            except (sqlite3.OperationalError, asyncpg.UndefinedColumnError) as exc:
+                if "bytes_in" not in str(exc).lower():
+                    raise
+                await write_http(bytes_in=False)
         except Exception as exc:  # pragma: no cover - surfaced via callers
             if _looks_like_sqlite_corruption(exc):
                 _log_sqlite_corruption_skip_once(
@@ -1179,77 +997,30 @@ class AuthnzUsageRepo:
             raise
 
     async def aggregate_llm_usage_daily_for_day(self, *, day: date | None = None) -> None:
-        """
-        Aggregate per-request LLM usage from ``llm_usage_log`` into ``llm_usage_daily`` for a UTC day.
-
-        Mirrors app/services/llm_usage_aggregator.py.
-        """
+        """Upsert LLM metrics by user, operation, provider and model for one UTC day."""
+        day_param, predicate, params = usage_day_filter(day, postgres=self._is_postgres_backend())
         try:
-            day_val = day if isinstance(day, date) else datetime.now(timezone.utc).date()
-            day_str = day_val.isoformat()
-
-            if getattr(self.db_pool, "pool", None) is not None:
-                await self.db_pool.execute(
-                    """
-                    INSERT INTO llm_usage_daily (
-                        day, user_id, operation, provider, model,
-                        requests, errors, input_tokens, output_tokens, total_tokens, total_cost_usd, latency_avg_ms
-                    )
-                    SELECT
-                        ?::date as day,
-                        user_id as user_id,
-                        COALESCE(operation,'') as operation,
-                        COALESCE(provider,'') as provider,
-                        COALESCE(model,'') as model,
-                        COUNT(*) as requests,
-                        SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) as errors,
-                        COALESCE(SUM(COALESCE(prompt_tokens,0)),0) as input_tokens,
-                        COALESCE(SUM(COALESCE(completion_tokens,0)),0) as output_tokens,
-                        COALESCE(SUM(COALESCE(total_tokens,0)),0) as total_tokens,
-                        COALESCE(SUM(COALESCE(total_cost_usd,0)),0) as total_cost_usd,
-                        AVG(latency_ms)::float as latency_avg_ms
-                    FROM llm_usage_log
-                    WHERE user_id IS NOT NULL AND date(ts AT TIME ZONE 'UTC') = ?::date
-                    GROUP BY user_id, COALESCE(operation,''), COALESCE(provider,''), COALESCE(model,'')
-                    ON CONFLICT (day, user_id, operation, provider, model) DO UPDATE SET
-                        requests = EXCLUDED.requests,
-                        errors = EXCLUDED.errors,
-                        input_tokens = EXCLUDED.input_tokens,
-                        output_tokens = EXCLUDED.output_tokens,
-                        total_tokens = EXCLUDED.total_tokens,
-                        total_cost_usd = EXCLUDED.total_cost_usd,
-                        latency_avg_ms = EXCLUDED.latency_avg_ms
-                    """,
-                    day_val,
-                    day_val,
+            await self.db_pool.execute(
+                f"""
+                INSERT INTO llm_usage_daily (
+                    day, user_id, operation, provider, model,
+                    requests, errors, input_tokens, output_tokens, total_tokens, total_cost_usd, latency_avg_ms
                 )
-            else:
-                await self.db_pool.execute(
-                    """
-                    INSERT OR REPLACE INTO llm_usage_daily (
-                        day, user_id, operation, provider, model,
-                        requests, errors, input_tokens, output_tokens, total_tokens, total_cost_usd, latency_avg_ms
-                    )
-                    SELECT
-                        ? as day,
-                        user_id as user_id,
-                        IFNULL(operation,'') as operation,
-                        IFNULL(provider,'') as provider,
-                        IFNULL(model,'') as model,
-                        COUNT(*) as requests,
-                        SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) as errors,
-                        IFNULL(SUM(IFNULL(prompt_tokens,0)),0) as input_tokens,
-                        IFNULL(SUM(IFNULL(completion_tokens,0)),0) as output_tokens,
-                        IFNULL(SUM(IFNULL(total_tokens,0)),0) as total_tokens,
-                        IFNULL(SUM(IFNULL(total_cost_usd,0)),0) as total_cost_usd,
-                        AVG(latency_ms) as latency_avg_ms
-                    FROM llm_usage_log
-                    WHERE user_id IS NOT NULL AND DATE(ts) = ?
-                    GROUP BY user_id, IFNULL(operation,''), IFNULL(provider,''), IFNULL(model,'')
-                    """,
-                    day_str,
-                    day_str,
-                )
+                SELECT ?, user_id, COALESCE(operation, ''), COALESCE(provider, ''), COALESCE(model, ''),
+                       COUNT(*), SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),
+                       COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(completion_tokens), 0),
+                       COALESCE(SUM(total_tokens), 0), COALESCE(SUM(total_cost_usd), 0), AVG(latency_ms)
+                FROM llm_usage_log
+                WHERE user_id IS NOT NULL AND {predicate}
+                GROUP BY user_id, COALESCE(operation, ''), COALESCE(provider, ''), COALESCE(model, '')
+                ON CONFLICT (day, user_id, operation, provider, model) DO UPDATE SET
+                    requests = excluded.requests, errors = excluded.errors,
+                    input_tokens = excluded.input_tokens, output_tokens = excluded.output_tokens,
+                    total_tokens = excluded.total_tokens, total_cost_usd = excluded.total_cost_usd,
+                    latency_avg_ms = excluded.latency_avg_ms
+                """,  # nosec B608 - fixed dialect fragments, all values bound
+                day_param, *params,
+            )
         except Exception as exc:  # pragma: no cover - surfaced via callers
             if _looks_like_sqlite_corruption(exc):
                 _log_sqlite_corruption_skip_once(
