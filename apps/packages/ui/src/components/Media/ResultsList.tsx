@@ -129,6 +129,7 @@ const ResultRow = memo(function ResultRow({
 
   return (
     <div
+      data-testid="media-result-row"
       className={`w-full ${isCompact ? 'py-2' : 'py-2.5'} px-3 flex items-start gap-2 transition-colors ${
         showSelectedStyle
           ? 'bg-primary/10 ring-1 ring-inset ring-primary/30'

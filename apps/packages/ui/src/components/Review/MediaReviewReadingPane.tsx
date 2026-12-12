@@ -407,7 +407,7 @@ export const MediaReviewReadingPane: React.FC<MediaReviewReadingPaneProps> = ({ 
                   }
                 >
                   {t("mediaPage.generateAnalysisInMedia", {
-                    defaultValue: "Generate analysis in Media",
+                    defaultValue: "Open item to generate analysis",
                   })}
                 </Button>
               )}
@@ -429,7 +429,7 @@ export const MediaReviewReadingPane: React.FC<MediaReviewReadingPaneProps> = ({ 
               }}
             >
               {t("mediaPage.generateAnalysisInMedia", {
-                defaultValue: "Generate analysis in Media",
+                defaultValue: "Open item to generate analysis",
               })}
             </Button>
           </div>
