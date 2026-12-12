@@ -122,8 +122,17 @@ async def is_key_over_budget(key_id: int) -> dict[str, Any]:
     if not limits or not limits.get("is_virtual"):
         return {"over": False, "reasons": [], "day": {}, "month": {}, "limits": limits or {}}
 
-    day = await summarize_usage_for_key_day(key_id)
-    month = await summarize_usage_for_key_month(key_id)
+    if limits.get("rotated_from") is None:
+        day = await summarize_usage_for_key_day(key_id)
+        month = await summarize_usage_for_key_month(key_id)
+    else:
+        from tldw_Server_API.app.core.DB_Management.virtual_key_lineage import rotation_budget_usage
+
+        try:
+            day, month = await rotation_budget_usage(await get_db_pool(), key_id, limits["rotated_from"])
+        except Exception:  # noqa: BLE001 - an unverified lineage cannot authorize a fresh budget
+            logger.error("Unable to verify rotated virtual key usage")
+            return {"over": True, "reasons": ["budget_check_failed"], "day": {}, "month": {}, "limits": limits}
 
     reasons = []
     d_tok = limits.get("llm_budget_day_tokens")
