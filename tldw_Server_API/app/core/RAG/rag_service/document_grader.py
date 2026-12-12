@@ -247,11 +247,7 @@ class DocumentGrader:
                     pool=SYNC_ADAPTER_CALL_POOL,
                     exhaustion_message="RAG grader adapter capacity is exhausted",
                 )
-                if (
-                    credential_handle is not None
-                    and isinstance(response, str)
-                    and response.startswith("Error:")
-                ):
+                if isinstance(response, str) and response.lstrip().lower().startswith("error:"):
                     raise SummaryProviderError(
                         code="provider_failure",
                         provider=use_provider,

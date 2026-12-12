@@ -50,12 +50,13 @@ def _heuristic_hypothetical_answer(query: str) -> str:
 
 def _hyde_response_text(response: Any) -> str:
     """Coerce supported provider response shapes into HyDE text."""
-    if isinstance(response, str):
-        return response
     if isinstance(response, dict):
-        value = response.get("text") or response.get("content")
-        return value if isinstance(value, str) else ""
-    return ""
+        if response.get("error"):
+            return ""
+        response = response.get("text") or response.get("content")
+    if not isinstance(response, str) or response.lstrip().lower().startswith("error:"):
+        return ""
+    return response
 
 
 async def _mark_runtime_used_for_hyde(
@@ -66,7 +67,7 @@ async def _mark_runtime_used_for_hyde(
 ) -> None:
     """Mark credentials only after the provider returns usable, non-error text."""
     text = _hyde_response_text(response).strip()
-    if not text or text.startswith("Error:"):
+    if not text:
         raise RuntimeError("HyDE provider request failed")
     await credential_runtime.mark_used(handle)
 
@@ -79,45 +80,27 @@ def _generate_with_llm(prompt: str, provider: Optional[str], model: Optional[str
     try:
         # Lazy import to avoid startup overhead
         import tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib as sgl
+    except ImportError:
+        logger.debug("HyDE LLM utility unavailable")
+        return None
 
-        class _LLMClient:
-            def __init__(self, provider: Optional[str], model: Optional[str]):
-                self.provider = (provider or "openai").strip()
-                self.model = (model or "gpt-4o-mini").strip()
-
-            def generate(self, prompt_text: str) -> str:
-                try:
-                    resp = sgl.analyze(
-                        api_name=self.provider,
-                        input_data="",
-                        custom_prompt_arg=prompt_text,
-                        api_key=None,
-                        system_message=None,
-                        temp=None,
-                        model_override=self.model,
-                        llm_surface="rag.auxiliary",
-                    )
-                    # sgl.analyze returns string content
-                    if isinstance(resp, str):
-                        return resp
-                    # If dict-like, try common fields
-                    if isinstance(resp, dict):
-                        return resp.get("text") or resp.get("content") or str(resp)
-                    return str(resp)
-                except LLMPolicyRefusal:
-                    raise  # a refusal is not a reason to fall back to the heuristic answer
-                except Exception:  # pragma: no cover - defensive
-                    logger.warning("HyDE LLM generation failed")
-                    return ""
-
-        client = _LLMClient(provider, model)
-        out = client.generate(prompt)
-        return out.strip() if isinstance(out, str) else None
+    try:
+        response = sgl.analyze(
+            api_name=(provider or "openai").strip(),
+            input_data=prompt,
+            input_is_literal_text=True,
+            custom_prompt_arg=None,
+            system_message="Follow the retrieval instructions in the request.",
+            model_override=(model or "gpt-4o-mini").strip(),
+            raise_on_error=True,
+            llm_surface="rag.auxiliary",
+        )
+        return _hyde_response_text(response).strip()
     except LLMPolicyRefusal:
         raise
     except Exception:
-        logger.debug("HyDE LLM utility unavailable")
-        return None
+        logger.warning("HyDE LLM generation failed")
+        return ""
 
 
 def generate_hypothetical_answer(query: str, provider: Optional[str] = None, model: Optional[str] = None) -> str:
@@ -153,7 +136,9 @@ async def generate_hypothetical_answer_async(
                 input_data=query,
                 custom_prompt_arg=_hyde_instruction_prompt(),
                 api_key=handle.api_key,
-                system_message=None,
+                system_message="Follow the retrieval instructions in the request.",
+                input_is_literal_text=True,
+                llm_surface="rag.auxiliary",
                 temp=None,
                 model_override=effective_model,
                 app_config=handle.app_config,
@@ -170,7 +155,7 @@ async def generate_hypothetical_answer_async(
         text = _hyde_response_text(response)
         if len(text.split()) >= 5:
             return text.strip()
-    except asyncio.CancelledError:
+    except (asyncio.CancelledError, LLMPolicyRefusal):
         raise
     except Exception as exc:  # noqa: BLE001 - optional stage degrades to heuristic
         _record_embedding_degraded(stage_metadata, exc)

@@ -181,12 +181,14 @@ async def run_gap_analysis(rcfg: RagRunConfig, state: "PipelineState") -> None:
                         api_name=_prov,
                         input_data=prompt,
                         custom_prompt_arg=None,
+                        input_is_literal_text=True,
+                        system_message="Identify gaps in the evidence and return only the requested queries.",
                         model_override=_model,
                         api_key=(gap_handle.api_key if gap_handle is not None else None),
                         app_config=(gap_handle.app_config if gap_handle is not None else None),
                         credentials_resolved=gap_handle is not None,
                         provider_credentials=gap_handle,
-                        raise_on_error=gap_handle is not None,
+                        raise_on_error=True,
                         llm_surface="rag.auxiliary",
                     )
                     return up._consume_bound_sgl_response(
@@ -196,7 +198,7 @@ async def run_gap_analysis(rcfg: RagRunConfig, state: "PipelineState") -> None:
                             "content",
                             True,
                         ),
-                        fail_closed=gap_handle is not None,
+                        fail_closed=True,
                     )
 
                 async def _run_gap_analyzer() -> Any:

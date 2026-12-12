@@ -8,6 +8,10 @@
 
 In-tree callers build a `RagRunConfig` and call `run_rag_pipeline(rcfg)`; `unified_rag_pipeline(...)` is the kwargs shim over it (see Pipeline Layout in `Docs/Code_Documentation/RAG-Developer-Guide.md`).
 
+## Auxiliary model calls
+
+HyDE reports `hyde_generation` as `llm` or `heuristic`. The separate `hyde_applied` flag records whether a vector was produced. Provider errors cannot supply search terms, scores, critiques or verification. Check `verification_available` before using a fallback grade or score.
+
 ## Active Entrypoints
 
 - `unified_pipeline.py` - `unified_rag_pipeline(...)`
