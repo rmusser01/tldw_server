@@ -27,6 +27,10 @@ from tldw_Server_API.tests.Sync.test_sync_v2_unversioned_completion_save import 
     _conversation_id,
     _outbox,
     _rows,
+    wait_for_inline_drain,
+)
+from tldw_Server_API.tests.Sync.test_sync_v2_unversioned_completion_save import (
+    _inline_drain_settled as _inline_drain_settled,
 )
 from tldw_Server_API.tests.Sync.test_sync_v2_unversioned_completion_save import chat_db as chat_db
 from tldw_Server_API.tests.Sync.test_sync_v2_unversioned_completion_save import client as client
@@ -59,7 +63,9 @@ def test_a_driver_error_in_the_outbox_write_rolls_back_that_row_and_the_reply_st
     assert REPLY in response.text
     if stream:
         assert response.text.rstrip().endswith("data: [DONE]")
-    # The save went on to its end, where the inline drain runs; a raw error used to skip it in the stream.
+    # The save went on to its end, where the inline drain starts; a raw error used to skip it in the stream.
+    # The reply doesn't wait for the drain, so let it finish before counting.
+    wait_for_inline_drain()
     assert len(inline_drains) == 1
     conversation_id = _conversation_id(response)
     # The assistant's row rolled back with its outbox row; the rows before it are saved and enqueued.
