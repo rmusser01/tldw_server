@@ -21,6 +21,7 @@ class WebSubSubscriptionResponse(BaseModel):
     lease_seconds: int | None = None
     verified_at: str | None = None
     expires_at: str | None = None
+    last_push_received_at: str | None = None
     last_push_at: str | None = None
     created_at: str | None = None
 

@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import io
 import os
 import secrets
 import sqlite3
@@ -177,50 +178,78 @@ _SUPPORTED_ALGORITHMS = {
 }
 
 
-def verify_hub_signature(
-    body: bytes,
-    signature_header: str | None,
-    secret: str,
-) -> bool:
-    """Validate the ``X-Hub-Signature`` header using HMAC.
+def signature_verifier(signature_header: str | None, secret: str) -> tuple[hmac.HMAC, str] | None:
+    """Prepare an incremental hub MAC without inspecting any feed content."""
+    algorithm, _, digest = (signature_header or "").partition("=")
+    hash_fn = _SUPPORTED_ALGORITHMS.get(algorithm.strip().lower())
+    if hash_fn is None or not digest.isascii():
+        return None
+    return hmac.new(secret.encode("utf-8"), digestmod=hash_fn), digest.strip()
 
-    Supports ``sha256=<hex>``, ``sha1=<hex>``, ``sha384=<hex>``, ``sha512=<hex>``.
-    Returns False if the header is missing or doesn't match.
-    """
-    if not signature_header:
+
+def verify_hub_signature(body: bytes, signature_header: str | None, secret: str) -> bool:
+    """Verify a complete message using the same signature formats as streamed pushes."""
+    verifier = signature_verifier(signature_header, secret)
+    if verifier is None:
         return False
+    mac, digest = verifier
+    mac.update(body)
+    return hmac.compare_digest(mac.hexdigest(), digest)
 
+
+class PushLimitExceeded(ValueError):
+    """The hub sent more than the configured byte or item budget."""
+
+
+class InvalidPush(ValueError):
+    """Malformed or unsafe XML cannot be acknowledged as an empty delivery."""
+
+
+def _push_limit(name: str, default: int) -> int:
+    """An invalid limit falls back to the bounded default."""
     try:
-        algo_name, _, hex_digest = signature_header.partition("=")
-        algo_name = algo_name.strip().lower()
-        hex_digest = hex_digest.strip()
-    except _WEBSUB_NONCRITICAL_EXCEPTIONS:
-        return False
-
-    hash_fn = _SUPPORTED_ALGORITHMS.get(algo_name)
-    if hash_fn is None:
-        logger.debug(f"WebSub: unsupported signature algorithm '{algo_name}'")
-        return False
-
-    expected = hmac.new(secret.encode("utf-8"), body, hash_fn).hexdigest()
-    return hmac.compare_digest(expected, hex_digest)
+        value = int(os.getenv(name, ""))
+    except ValueError:
+        return default
+    return value if value > 0 else default
 
 
-# ---------------------------------------------------------------------------
-# Push notification XML parsing
-# ---------------------------------------------------------------------------
+def push_byte_limit() -> int:
+    """Use the same byte ceiling on streamed requests and direct parser calls."""
+    return _push_limit("WEBSUB_PUSH_MAX_BYTES", 4 * 1024 * 1024)
 
-def parse_push_items(xml_bytes: bytes) -> list[dict[str, Any]]:
-    """Parse feed XML from a hub push notification into normalized item dicts.
 
-    Reuses the same ET + item extraction pattern as ``fetchers.fetch_rss_feed``.
-    Returns ``[{"title", "url", "summary", "published", "guid"?}, ...]``.
+def parse_push_items(xml_bytes: bytes | bytearray, *, strict: bool = False) -> list[dict[str, Any]]:
+    """Parse bounded RSS or Atom, rejecting excess entries before materializing them.
+
+    An empty signed ping is valid. Existing direct callers can still request a
+    best-effort parse of malformed XML, while hub delivery uses strict mode.
     """
-    try:
-        text = xml_bytes.decode("utf-8", errors="replace")
-        root = ET.fromstring(text)
-    except _WEBSUB_NONCRITICAL_EXCEPTIONS:
+    if not xml_bytes:
         return []
+    if len(xml_bytes) > push_byte_limit():
+        raise PushLimitExceeded
+    maximum = _push_limit("WEBSUB_PUSH_MAX_ITEMS", 1000)
+    items: list[dict[str, Any]] = []
+    try:
+        for _, node in ET.iterparse(io.BytesIO(xml_bytes), events=("end",), forbid_dtd=True):
+            if node.tag not in ("item", "{http://www.w3.org/2005/Atom}entry"):
+                continue
+            if len(items) >= maximum:
+                raise PushLimitExceeded
+            items.append(_push_item(node))
+            node.clear()
+    except PushLimitExceeded:
+        raise
+    except (ET.ParseError, DefusedXmlException, LookupError, ValueError) as exc:
+        if strict:
+            raise InvalidPush from exc
+        return []
+    return items
+
+
+def _push_item(it: Any) -> dict[str, Any]:
+    """Extract one complete RSS item or Atom entry, preferring alternate links."""
 
     def _find_text(node, names):
         for n in names:
@@ -228,10 +257,6 @@ def parse_push_items(xml_bytes: bytes) -> list[dict[str, Any]]:
             if x is not None and (x.text or "").strip():
                 return x.text.strip()
         return None
-
-    items_nodes = root.findall(".//item")
-    if not items_nodes:
-        items_nodes = root.findall(".//{http://www.w3.org/2005/Atom}entry")
 
     atom_link_tag = "{http://www.w3.org/2005/Atom}link"
     atom_title_tag = "{http://www.w3.org/2005/Atom}title"
@@ -241,35 +266,31 @@ def parse_push_items(xml_bytes: bytes) -> list[dict[str, Any]]:
     atom_published_tag = "{http://www.w3.org/2005/Atom}published"
     atom_id_tag = "{http://www.w3.org/2005/Atom}id"
 
-    items: list[dict[str, Any]] = []
-    for it in items_nodes:
-        title = _find_text(it, ["title", atom_title_tag]) or ""
+    title = _find_text(it, ["title", atom_title_tag]) or ""
 
-        link = ""
-        link_nodes = list(it.findall("link")) + list(it.findall(atom_link_tag))
-        preferred_link = ""
-        fallback_link = ""
-        for node in link_nodes:
-            candidate = (node.get("href") or (node.text or "")).strip()
-            if not candidate:
-                continue
-            rel = (node.get("rel") or "").lower()
-            if rel == "alternate" and not preferred_link:
-                preferred_link = candidate
-            elif rel not in {"self"} and not fallback_link:
-                fallback_link = candidate
-        link = preferred_link or fallback_link or _find_text(it, ["link", atom_link_tag]) or ""
+    link = ""
+    link_nodes = list(it.findall("link")) + list(it.findall(atom_link_tag))
+    preferred_link = ""
+    fallback_link = ""
+    for node in link_nodes:
+        candidate = (node.get("href") or (node.text or "")).strip()
+        if not candidate:
+            continue
+        rel = (node.get("rel") or "").lower()
+        if rel == "alternate" and not preferred_link:
+            preferred_link = candidate
+        elif rel not in {"self"} and not fallback_link:
+            fallback_link = candidate
+    link = preferred_link or fallback_link or _find_text(it, ["link", atom_link_tag]) or ""
 
-        summary = _find_text(it, ["description", atom_summary_tag, atom_content_tag]) or ""
-        published = _find_text(it, ["pubDate", atom_updated_tag, atom_published_tag]) or None
-        guid = _find_text(it, ["guid", atom_id_tag]) or None
+    summary = _find_text(it, ["description", atom_summary_tag, atom_content_tag]) or ""
+    published = _find_text(it, ["pubDate", atom_updated_tag, atom_published_tag]) or None
+    guid = _find_text(it, ["guid", atom_id_tag]) or None
 
-        rec: dict[str, Any] = {"title": title, "url": link or "", "summary": summary, "published": published}
-        if guid:
-            rec["guid"] = guid
-        items.append(rec)
-
-    return items
+    rec: dict[str, Any] = {"title": title, "url": link or "", "summary": summary, "published": published}
+    if guid:
+        rec["guid"] = guid
+    return rec
 
 
 # ---------------------------------------------------------------------------

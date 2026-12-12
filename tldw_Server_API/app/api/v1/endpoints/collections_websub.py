@@ -9,11 +9,13 @@ Two routers:
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import sqlite3
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Path, Query, Request, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request, Response
 from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
@@ -25,7 +27,7 @@ from tldw_Server_API.app.api.v1.schemas.collections_websub_schemas import (
 )
 from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
-from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
+from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase, WebSubRow
 from tldw_Server_API.app.core.exceptions import EgressPolicyError, NetworkError
 from tldw_Server_API.app.core.Watchlists import websub
 
@@ -71,6 +73,7 @@ def _sub_to_response(sub) -> WebSubSubscriptionResponse:
         verified_at=sub.verified_at,
         expires_at=sub.expires_at,
         last_push_at=sub.last_push_at,
+        last_push_received_at=sub.last_push_received_at,
         created_at=sub.created_at,
     )
 
@@ -238,7 +241,12 @@ async def websub_verify_callback(
         raise HTTPException(status_code=400, detail="unsupported_hub_mode")
     lease = hub_lease_seconds if hub_lease_seconds and hub_lease_seconds > 0 else sub.lease_seconds or websub._DEFAULT_LEASE_SECONDS
     confirmed = await asyncio.to_thread(
-        websub.existing_websub_operation, user_id, WatchlistsDatabase.confirm_websub_subscription, sub, hub_mode, lease,
+        websub.existing_websub_operation,
+        user_id,
+        WatchlistsDatabase.confirm_websub_subscription,
+        sub,
+        hub_mode,
+        lease,
     )
     if not confirmed:
         raise HTTPException(status_code=404, detail="subscription_intent_changed")
@@ -257,26 +265,12 @@ async def websub_verify_callback(
 )
 async def websub_push_callback(
     request: Request,
-    background_tasks: BackgroundTasks,
     user_id: int = Path(..., ge=1),
     callback_token: str = Path(...),
 ) -> Response:
-    """Receive a push notification from a WebSub hub.
-
-    Validates HMAC signature, parses feed XML, and upserts items into Collections.
-    Item processing runs in a background task so the hub gets a fast 200 ack.
-    """
+    """Acknowledge an authenticated delivery only after the whole batch commits."""
     sub = await asyncio.to_thread(_active_subscription_by_token, callback_token, user_id)
-
-    body = await request.body()
-
-    # Validate HMAC signature
-    from tldw_Server_API.app.core.Watchlists.websub import verify_hub_signature
-
-    signature_header = request.headers.get("X-Hub-Signature")
-    if not verify_hub_signature(body, signature_header, sub.secret):
-        logger.warning("WebSub: invalid signature")
-        raise HTTPException(status_code=403, detail="invalid_signature")
+    body = await _read_signed_push(request, sub.secret)
 
     # A locked or deactivated owner: the hub is asked to send the push again later and nothing is stored. Checked
     # only after the token and the signature, so the answer tells an anonymous caller nothing about the account.
@@ -289,28 +283,27 @@ async def websub_push_callback(
             headers={"Retry-After": str(_BLOCKED_OWNER_RETRY_AFTER_SECONDS)},
         )
 
-    # Unsubscribe may have committed while the signed request body or owner check was pending.
-    sub = await asyncio.to_thread(_active_subscription_by_token, callback_token, user_id)
+    try:
+        items = await asyncio.to_thread(websub.parse_push_items, body, strict=True)
+    except websub.PushLimitExceeded:
+        raise HTTPException(status_code=413, detail="push_too_large") from None
+    except websub.InvalidPush:
+        raise HTTPException(status_code=400, detail="invalid_feed") from None
 
-    # Parse items from push XML
-    from tldw_Server_API.app.core.Watchlists.websub import parse_push_items
-
-    items = parse_push_items(body)
-    logger.debug(f"WebSub: received {len(items)} items for source {sub.source_id}")
-
-    # Schedule item processing + last_push_at update as a background task so
-    # the 200 is returned immediately (hubs expect a fast ack).
-    if items:
-        background_tasks.add_task(_process_and_record_push, sub, items)
-    else:
-        background_tasks.add_task(_record_push_timestamp, sub)
-
+    try:
+        committed = await asyncio.to_thread(_process_push_items, sub, items)
+    except websub._WEBSUB_STORAGE_ERRORS:
+        logger.warning("WebSub: error processing push items")
+        raise HTTPException(status_code=503, detail="temporarily_unavailable", headers={"Retry-After": "60"}) from None
+    if not committed:
+        raise HTTPException(status_code=410, detail="subscription_not_active")
     return Response(status_code=200)
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def _lookup_subscription_by_token(callback_token: str, *, user_id: int):
     """Look up a WebSub subscription by its unique callback token.
@@ -319,7 +312,9 @@ def _lookup_subscription_by_token(callback_token: str, *, user_id: int):
     correct per-user database (fixing the previous hard-coded ``user_id=1``).
     """
     try:
-        return websub.existing_websub_operation(user_id, WatchlistsDatabase.get_websub_subscription_by_token, callback_token)
+        return websub.existing_websub_operation(
+            user_id, WatchlistsDatabase.get_websub_subscription_by_token, callback_token
+        )
     except (DatabaseError, sqlite3.Error, OSError) as exc:
         logger.bind(error_type=type(exc).__name__).warning("WebSub callback storage unavailable")
         raise HTTPException(status_code=503, detail="temporarily_unavailable") from None
@@ -334,94 +329,66 @@ def _active_subscription_by_token(callback_token: str, user_id: int):
     return sub
 
 
-def _record_push_timestamp(sub) -> None:
-    """Update ``last_push_at`` for a subscription (runs in background)."""
-    from datetime import datetime, timezone
-
-    try:
-        db = WatchlistsDatabase(user_id=sub.user_id)
-        db.update_websub_subscription(sub.id, {"last_push_at": datetime.now(timezone.utc).isoformat()})
-    except _WEBSUB_NONCRITICAL_EXCEPTIONS:
-        pass
-
-
-def _process_and_record_push(sub, items: list[dict[str, Any]]) -> None:
-    """Process push items and update timestamp (runs in background)."""
-
-    try:
-        _process_push_items(sub, items)
-    except _WEBSUB_NONCRITICAL_EXCEPTIONS:
-        logger.warning("WebSub: error processing push items")
-
-    _record_push_timestamp(sub)
-
-
-def _process_push_items(sub, items: list[dict[str, Any]]) -> int:
-    """Upsert push items into the Collections content_items table.
-
-    Reuses the same sanitize -> dedupe -> upsert path as polled items.
-    """
-    from tldw_Server_API.app.core.Collections.utils import hash_text_sha256, truncate_text, word_count
-    from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
-    from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
-
-    collections_db = CollectionsDatabase.for_user(int(sub.user_id))
-    watchlists_db = WatchlistsDatabase(user_id=sub.user_id)
-
-    count = 0
-    for item in items:
-        url = item.get("url") or ""
-        title = item.get("title") or "Untitled"
-        summary = item.get("summary") or ""
-        published = item.get("published")
-        guid = item.get("guid")
-
-        # Dedupe: check if we've seen this item
-        dedupe_key = guid or url
-        if dedupe_key and watchlists_db.has_seen_item(sub.source_id, dedupe_key):
-            continue
-
-        # Sanitize HTML
+async def _read_signed_push(request: Request, secret: str) -> bytearray:
+    """Stop at the first over-budget chunk and verify the MAC before parsing."""
+    limit = websub.push_byte_limit()
+    length = request.headers.get("Content-Length")
+    if length is not None:
         try:
-            from tldw_Server_API.app.core.Watchlists.pipeline import _sanitize_feed_html
-            summary = _sanitize_feed_html(summary) or ""
-        except _WEBSUB_NONCRITICAL_EXCEPTIONS:
-            pass
+            size = int(length)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="invalid_content_length") from None
+        if size < 0:
+            raise HTTPException(status_code=400, detail="invalid_content_length")
+        if size > limit:
+            raise HTTPException(status_code=413, detail="push_too_large")
 
-        metadata = {
-            "source_id": sub.source_id,
-            "origin": "feed",
-            "websub_push": True,
-        }
+    verifier = websub.signature_verifier(request.headers.get("X-Hub-Signature"), secret)
+    if verifier is None:
+        logger.warning("WebSub: invalid signature")
+        raise HTTPException(status_code=403, detail="invalid_signature")
+    mac, digest = verifier
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > limit:
+            raise HTTPException(status_code=413, detail="push_too_large")
+        mac.update(chunk)
+        body.extend(chunk)
+    if not hmac.compare_digest(mac.hexdigest(), digest):
+        logger.warning("WebSub: invalid signature")
+        raise HTTPException(status_code=403, detail="invalid_signature")
+    return body
 
-        try:
-            collections_db.upsert_content_item(
-                origin="feed",
-                origin_type="rss",
-                origin_id=sub.source_id,
-                url=url,
-                canonical_url=url,
-                domain=None,
-                title=title,
-                summary=truncate_text(summary, 600),
-                content_hash=hash_text_sha256(summary),
-                word_count=word_count(summary),
-                published_at=published,
-                status="new",
-                favorite=False,
-                metadata=metadata,
-                source_id=sub.source_id,
-            )
-            count += 1
-        except _WEBSUB_NONCRITICAL_EXCEPTIONS:
-            logger.debug("WebSub: upsert failed")
-            continue
 
-        # Mark seen
-        if dedupe_key:
-            try:
-                watchlists_db.mark_seen_item(sub.source_id, dedupe_key)
-            except _WEBSUB_NONCRITICAL_EXCEPTIONS:
-                pass
+def _process_push_items(sub: WebSubRow, items: list[dict[str, Any]]) -> bool:
+    """Use the existing owner store and let the hub retry any uncommitted batch."""
+    with WatchlistsDatabase.existing_websub_owner(sub.user_id) as db:
+        if db is None or not db.record_websub_receipt(sub):
+            return False
+        prepared = [_prepare_push_item(sub.source_id, item) for item in items]
+        return db.commit_websub_push(sub, prepared)
 
-    return count
+
+def _prepare_push_item(source_id: int, item: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Normalize outside the writer transaction. Equal summaries can describe distinct entries."""
+    from tldw_Server_API.app.core.Collections.utils import truncate_text, word_count
+    from tldw_Server_API.app.core.Watchlists.pipeline import _sanitize_feed_html
+
+    url = item.get("url") or None
+    title = item.get("title") or "Untitled"
+    summary = _sanitize_feed_html(item.get("summary")) or ""
+    key = item.get("guid") or url
+    if not key:
+        key = "websub:" + hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest()
+    identity = json.dumps([source_id, key, summary]).encode()
+    return key, {
+        "url": url,
+        "canonical_url": url,
+        "domain": None,
+        "title": title,
+        "summary": truncate_text(summary, 600),
+        "content_hash": hashlib.sha256(identity).hexdigest(),
+        "word_count": word_count(summary),
+        "published_at": item.get("published"),
+        "metadata": {"source_id": source_id, "origin": "feed", "websub_push": True},
+    }

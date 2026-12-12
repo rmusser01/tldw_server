@@ -28,6 +28,14 @@ Watchlist fields:
 
 Existing unscoped data is associated with a default `Imported Watchlist`. New source and job create calls that omit `watchlist_id` are attached to that default container for backward compatibility.
 
+## WebSub push delivery
+
+Hubs send signed RSS or Atom to the callback URL supplied during subscription. An empty HTTP 200 confirms that the full delivery committed, including its per-source seen keys. A retry after a lost response skips entries already committed. A storage failure returns 503 with a retry delay. Hubs should resend the complete signed message.
+
+- The default maximum delivery is 4 MiB and 1,000 entries. Set positive integers in `WEBSUB_PUSH_MAX_BYTES` and `WEBSUB_PUSH_MAX_ITEMS` to adjust them. Exceeding either limit returns 413 without importing a prefix.
+- A bad signature returns 403. Malformed XML and XML with a DTD return 400. Signed empty pings remain supported.
+- `GET /api/v1/collections/feeds/{feed_id}/websub` reports `last_push_received_at` for the latest valid receipt and `last_push_at` for the most recent successful commit. A new receipt with an older or absent completion can indicate an in-flight or failed delivery. Legacy records have no receipt timestamp until the next valid push.
+
 ## Endpoints
 
 Watchlists:

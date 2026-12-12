@@ -529,6 +529,7 @@ class WebSubRow:
     last_push_at: str | None
     created_at: str
     updated_at: str
+    last_push_received_at: str | None = None
 
 
 @dataclass
@@ -1265,6 +1266,7 @@ class WatchlistsDatabase:
                 verified_at TEXT,
                 expires_at TEXT,
                 last_push_at TEXT,
+                last_push_received_at TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -1629,6 +1631,7 @@ class WatchlistsDatabase:
                 verified_at TEXT,
                 expires_at TEXT,
                 last_push_at TEXT,
+                last_push_received_at TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -1700,6 +1703,7 @@ class WatchlistsDatabase:
                     "ALTER TABLE scraped_items ADD COLUMN queued_for_briefing INTEGER NOT NULL DEFAULT 0",
                     (),
                 )
+        self._ensure_websub_receipt_column()
         self._ensure_preference_default_indexes()
 
     def _ensure_preference_default_indexes(self) -> None:
@@ -7119,6 +7123,92 @@ class WatchlistsDatabase:
             if local is not None:
                 local.get_pool().close_all()
 
+    def _ensure_websub_receipt_column(self) -> None:
+        """Upgrade old stores, including a callback before the owner's next login."""
+
+        def present() -> bool:
+            return any(
+                column["name"] == "last_push_received_at"
+                for column in self.backend.get_table_info("feed_websub_subscriptions")
+            )
+
+        if not present():
+            try:
+                self.backend.execute("ALTER TABLE feed_websub_subscriptions ADD COLUMN last_push_received_at TEXT")
+            except (_DatabaseError, sqlite3.Error):
+                if not present():  # Another process may have added the column first.
+                    raise
+
+    def _lock_websub_delivery(self, sub: WebSubRow, conn: Any) -> bool:
+        """Revalidate the exact signed subscription under the writer lock."""
+        # Inspect the latest generation, including cancelled ones. Filtering on
+        # active state before LIMIT could accidentally revive an older token.
+        query = (
+            "SELECT s.id, s.callback_token, s.secret, s.state FROM feed_websub_subscriptions s "
+            "JOIN sources src ON src.id = s.source_id AND src.user_id = s.user_id "
+            "WHERE s.user_id = ? AND s.source_id = ? ORDER BY s.id DESC LIMIT 1"
+        )
+        if self.backend.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE OF s"
+        row = self.backend.execute(query, (self.user_id, sub.source_id), connection=conn).first
+        return (
+            sub.user_id == self.user_id
+            and row is not None
+            and row["id"] == sub.id
+            and row["state"] in ("pending", "verified", "subscribe_failed")
+            and row["callback_token"] == sub.callback_token
+            and row["secret"] == sub.secret
+        )
+
+    def record_websub_receipt(self, sub: WebSubRow) -> bool:
+        """Persist receipt independently so a failed delivery never looks completed."""
+        self._ensure_websub_receipt_column()
+        with self.transaction() as conn:
+            if not self._lock_websub_delivery(sub, conn):
+                return False
+            self.backend.execute(
+                "UPDATE feed_websub_subscriptions SET last_push_received_at = ? WHERE id = ? AND user_id = ?",
+                (_utcnow_iso(), sub.id, self.user_id),
+                connection=conn,
+            )
+            return True
+
+    def commit_websub_push(self, sub: WebSubRow, items: list[tuple[str, dict[str, Any]]]) -> bool:
+        """Publish the complete batch, dedupe keys and completion time on one Media connection."""
+        from .Collections_DB import CollectionsDatabase
+
+        # Construct before entering the transaction. Collections initializes its own schema.
+        content = CollectionsDatabase.from_backend(self.user_id, self.backend) if items else None
+        with self.transaction() as conn:
+            if not self._lock_websub_delivery(sub, conn):
+                return False
+            if content is not None:
+                for key, fields in items:
+                    now = _utcnow_iso()
+                    claimed = self.backend.execute(
+                        "INSERT INTO source_seen_items (source_id, item_key, first_seen_at, last_seen_at) "
+                        "VALUES (?, ?, ?, ?) ON CONFLICT (source_id, item_key) DO NOTHING RETURNING item_key",
+                        (sub.source_id, key, now, now),
+                        connection=conn,
+                    ).first
+                    if claimed:
+                        content.upsert_content_item(
+                            origin="feed",
+                            origin_type="rss",
+                            origin_id=sub.source_id,
+                            source_id=sub.source_id,
+                            preserve_existing_on_null=True,
+                            connection=conn,
+                            **fields,
+                        )
+            # updated_at belongs to subscription intent and drives confirmation retries.
+            self.backend.execute(
+                "UPDATE feed_websub_subscriptions SET last_push_at = ? WHERE id = ? AND user_id = ?",
+                (_utcnow_iso(), sub.id, self.user_id),
+                connection=conn,
+            )
+        return True
+
     def _row_to_websub(self, row: dict[str, Any]) -> WebSubRow:
         return WebSubRow(
             id=int(row["id"]),
@@ -7133,6 +7223,7 @@ class WatchlistsDatabase:
             verified_at=row.get("verified_at"),
             expires_at=row.get("expires_at"),
             last_push_at=row.get("last_push_at"),
+            last_push_received_at=row.get("last_push_received_at"),
             created_at=str(row["created_at"]),
             updated_at=str(row["updated_at"]),
         )
