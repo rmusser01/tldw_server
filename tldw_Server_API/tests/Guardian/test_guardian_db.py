@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
+from contextlib import closing
 from datetime import datetime, timezone, timedelta
 
 import pytest
@@ -51,6 +52,18 @@ class TestSchemaCreation:
         path = str(tmp_path / "dup.db")
         GuardianDB(path)
         GuardianDB(path)
+
+    def test_current_schema_reopens_while_another_writer_is_active(self, db):
+        class NoWaitGuardianDB(GuardianDB):
+            def _connect(self):
+                conn = super()._connect()
+                conn.execute("PRAGMA busy_timeout = 0")
+                return conn
+
+        with closing(db._connect()) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            reopened = NoWaitGuardianDB(db.db_path)
+            assert reopened.list_activation_runs("unused") == []
 
     def test_legacy_schema_without_governance_policy_id_migrates_cleanly(self, tmp_path):
         path = tmp_path / "legacy_guardian.db"
@@ -112,7 +125,8 @@ class TestSchemaCreation:
         finally:
             conn.close()
 
-    def test_legacy_family_wizard_tables_migrate_before_optional_indexes(self, tmp_path):
+    @pytest.fixture
+    def legacy_wizard_db(self, tmp_path):
         path = tmp_path / "legacy_family_wizard_guardian.db"
         conn = sqlite3.connect(path)
         try:
@@ -183,7 +197,14 @@ class TestSchemaCreation:
         finally:
             conn.close()
 
-        GuardianDB(str(path))
+        return path
+
+    def test_legacy_family_wizard_tables_migrate_before_optional_indexes(self, legacy_wizard_db):
+        path = legacy_wizard_db
+        guardian = GuardianDB(str(path))
+        household = guardian.create_household_draft("owner", "family", "Home")
+        run = guardian.record_activation_run(household, None, None, None, "queued")
+        assert guardian.list_activation_runs(household)[0]["id"] == run
 
         conn = sqlite3.connect(path)
         try:
@@ -206,9 +227,169 @@ class TestSchemaCreation:
             plan_indexes = {
                 row[1] for row in conn.execute("PRAGMA index_list(guardian_guardrail_plan_drafts)").fetchall()
             }
-            assert "idx_ggpd_member" in plan_indexes
+            assert {
+                "idx_ggpd_member", "idx_ggpd_household", "idx_ggpd_relationship", "idx_ggpd_status",
+            } <= plan_indexes
         finally:
             conn.close()
+
+    @pytest.fixture
+    def wizard_db_with_history(self, legacy_wizard_db, db):
+        # Supply the existing relationship table absent from the abbreviated legacy fixture.
+        with closing(db._connect()) as current:
+            relationship_ddl = current.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'guardian_relationships'"
+            ).fetchone()[0]
+        with closing(sqlite3.connect(legacy_wizard_db)) as conn:
+            conn.execute(relationship_ddl)
+            conn.executescript("""
+                PRAGMA foreign_keys = ON;
+                INSERT INTO guardian_household_drafts
+                    (id, owner_user_id, name, created_at, updated_at)
+                    VALUES ('home', 'owner', 'Home', 't', 't');
+                INSERT INTO guardian_household_member_drafts
+                    (id, household_draft_id, role, display_name, created_at, updated_at)
+                    VALUES ('parent', 'home', 'guardian', 'Parent', 't', 't'),
+                           ('child', 'home', 'dependent', 'Child', 't', 't');
+                INSERT INTO guardian_relationship_drafts
+                    (id, household_draft_id, guardian_member_draft_id, dependent_member_draft_id,
+                     created_at, updated_at) VALUES ('rel', 'home', 'parent', 'child', 't', 't');
+                INSERT INTO guardian_guardrail_plan_drafts
+                    (id, household_draft_id, relationship_draft_id, dependent_user_id,
+                     template_id, created_at, updated_at)
+                    VALUES ('plan', 'home', 'rel', 'user', 'template', 't', 't');
+                CREATE TABLE guardian_activation_runs (
+                    id TEXT PRIMARY KEY, household_draft_id TEXT NOT NULL,
+                    relationship_id TEXT, dependent_user_id TEXT, plan_draft_id TEXT,
+                    status TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', metadata TEXT,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (household_draft_id) REFERENCES guardian_household_drafts(id)
+                        ON DELETE CASCADE,
+                    FOREIGN KEY (relationship_id) REFERENCES guardian_relationships(id),
+                    FOREIGN KEY (plan_draft_id) REFERENCES guardian_guardrail_plan_drafts(id)
+                );
+                CREATE INDEX local_run_status ON guardian_activation_runs(status);
+                INSERT INTO guardian_activation_runs VALUES
+                    ('old-run', 'home', NULL, 'user', 'plan', 'active',
+                     'preserved', '{"v":1}', '2020-01-01');
+            """)
+        return legacy_wizard_db
+
+    def test_upgrade_keeps_plan_and_activation_history_on_reopen(self, wizard_db_with_history):
+        for _ in range(2):
+            guardian = GuardianDB(str(wizard_db_with_history))
+            [plan] = guardian.list_guardrail_plan_drafts("home")
+            assert (plan["id"], plan["dependent_member_draft_id"]) == ("plan", "child")
+            run = next(row for row in guardian.list_activation_runs("home") if row["id"] == "old-run")
+            assert (run["plan_draft_id"], run["detail"], run["metadata"]) == (
+                "plan", "preserved", {"v": 1},
+            )
+            with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
+                guardian.record_activation_run("home", None, "user", "missing", "active")
+            new_run = guardian.record_activation_run("home", None, "user", "plan", "active")
+            assert new_run in {item["id"] for item in guardian.list_activation_runs("home")}
+            with closing(sqlite3.connect(wizard_db_with_history)) as conn:
+                # A healthy activation table and its indexes stay in place across a parent-only upgrade.
+                assert "local_run_status" in {row[1] for row in conn.execute(
+                    "PRAGMA index_list(guardian_activation_runs)"
+                )}
+                assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+                assert {row[1] for row in conn.execute(
+                    "PRAGMA index_list(guardian_guardrail_plan_drafts)"
+                ) if row[1].startswith("idx_ggpd_")} == {
+                    "idx_ggpd_household", "idx_ggpd_member", "idx_ggpd_relationship", "idx_ggpd_status",
+                }
+
+    def test_repair_stale_activation_foreign_key(self, wizard_db_with_history):
+        GuardianDB(str(wizard_db_with_history))
+        # Recreate the on-disk outcome of the former rename-first migration.
+        with closing(sqlite3.connect(wizard_db_with_history)) as conn:
+            conn.executescript("""
+                PRAGMA foreign_keys = OFF;
+                ALTER TABLE guardian_guardrail_plan_drafts RENAME TO guardian_guardrail_plan_drafts_legacy;
+                PRAGMA legacy_alter_table = ON;
+                ALTER TABLE guardian_guardrail_plan_drafts_legacy RENAME TO guardian_guardrail_plan_drafts;
+                DROP INDEX idx_ggpd_status;
+            """)
+            violation = conn.execute("PRAGMA foreign_key_check").fetchone()
+            assert violation[2] == "guardian_guardrail_plan_drafts_legacy"
+
+        guardian = GuardianDB(str(wizard_db_with_history))
+        new_run = guardian.record_activation_run("home", None, "user", "plan", "active")
+        assert {x["id"] for x in guardian.list_activation_runs("home")} == {"old-run", new_run}
+        with closing(sqlite3.connect(wizard_db_with_history)) as conn:
+            assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+            assert "idx_ggpd_status" in {row[1] for row in conn.execute(
+                "PRAGMA index_list(guardian_guardrail_plan_drafts)"
+            )}
+
+    @pytest.mark.parametrize("stage", ["renamed", "created", "copied"])
+    def test_recovers_plans_after_older_upgrade_stopped(self, wizard_db_with_history, db, stage):
+        with closing(db._connect()) as current:
+            plan_ddl = current.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'guardian_guardrail_plan_drafts'"
+            ).fetchone()[0]
+        with closing(sqlite3.connect(wizard_db_with_history)) as conn:
+            conn.execute(
+                "ALTER TABLE guardian_guardrail_plan_drafts RENAME TO guardian_guardrail_plan_drafts_legacy"
+            )
+            if stage != "renamed":
+                conn.execute(plan_ddl)
+            if stage == "copied":
+                conn.executescript("""
+                    INSERT INTO guardian_guardrail_plan_drafts
+                        (id, household_draft_id, relationship_draft_id, dependent_member_draft_id,
+                         dependent_user_id, template_id, created_at, updated_at)
+                        VALUES ('plan', 'home', 'rel', 'child', 'user', 'updated', 't', 'later');
+                """)
+
+        guardian = GuardianDB(str(wizard_db_with_history))
+        plan = guardian.get_guardrail_plan_draft("plan")
+        assert plan["dependent_member_draft_id"] == "child"
+        assert plan["template_id"] == ("updated" if stage == "copied" else "template")
+        assert guardian.list_activation_runs("home")[0]["plan_draft_id"] == "plan"
+        with closing(sqlite3.connect(wizard_db_with_history)) as conn:
+            assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+    def test_invalid_history_rolls_back_schema_upgrade(self, wizard_db_with_history):
+        with closing(sqlite3.connect(wizard_db_with_history)) as conn:
+            conn.executescript("""
+                PRAGMA foreign_keys = OFF;
+                UPDATE guardian_activation_runs SET plan_draft_id = 'absent';
+            """)
+        with pytest.raises(sqlite3.IntegrityError, match="references"):
+            GuardianDB(str(wizard_db_with_history))
+        with closing(sqlite3.connect(wizard_db_with_history)) as conn:
+            assert "dependent_member_draft_id" not in {
+                row[1] for row in conn.execute("PRAGMA table_info(guardian_guardrail_plan_drafts)")
+            }
+            assert conn.execute("SELECT id FROM guardian_guardrail_plan_drafts").fetchall() == [("plan",)]
+            assert conn.execute("SELECT id FROM guardian_activation_runs").fetchall() == [("old-run",)]
+
+    def test_interrupted_plan_copy_leaves_original_available_for_retry(self, wizard_db_with_history):
+        def deny_plan_copy(action, table, column, database, trigger):
+            if (action == sqlite3.SQLITE_READ and (table or "").startswith("guardian_guardrail_plan_drafts")
+                    and column == "template_id"):
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        class InterruptedUpgrade(GuardianDB):
+            def _connect(self):
+                conn = super()._connect()
+                conn.set_authorizer(deny_plan_copy)
+                return conn
+
+        with pytest.raises(sqlite3.DatabaseError, match="prohibited"):
+            InterruptedUpgrade(str(wizard_db_with_history))
+        with closing(sqlite3.connect(wizard_db_with_history)) as conn:
+            assert "dependent_member_draft_id" not in {
+                row[1] for row in conn.execute("PRAGMA table_info(guardian_guardrail_plan_drafts)")
+            }
+            assert conn.execute("SELECT id FROM guardian_guardrail_plan_drafts").fetchall() == [("plan",)]
+            assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+        guardian = GuardianDB(str(wizard_db_with_history))
+        assert guardian.list_activation_runs("home")[0]["id"] == "old-run"
 
 
 # ---------------------------------------------------------------------------
