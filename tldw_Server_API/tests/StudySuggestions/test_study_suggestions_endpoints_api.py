@@ -121,24 +121,6 @@ class _FailingJobManager:
         raise RuntimeError("study suggestions backend exploded at /private/study-jobs.db")
 
 
-class _FailingFlashcardDeckDB:
-    flashcard_store = property(lambda self: self)  # the fake defines the flashcard methods itself
-    def __init__(self) -> None:
-        self.deleted_deck_ids: list[int] = []
-
-    def get_deck_by_name(self, name: str) -> None:
-        return None
-
-    def add_deck(self, name: str, description: str) -> int:
-        return 42
-
-    def add_flashcards_bulk(self, flashcards: list[dict[str, Any]]) -> None:
-        raise RuntimeError("flashcard insert failed at /private/study-suggestions.db")
-
-    def soft_delete_deck_by_id(self, deck_id: int) -> None:
-        self.deleted_deck_ids.append(int(deck_id))
-
-
 def _test_user() -> User:
     return User(id=1, username="tester", email="t@example.com", is_active=True, roles=["admin"], is_admin=True)
 
@@ -526,27 +508,6 @@ def test_flashcard_suggestions_enqueue_failure_log_is_sanitized(monkeypatch):
     assert "/private/study-jobs.db" not in warning_text  # nosec B101
 
 
-def test_flashcard_follow_up_insert_failure_log_is_sanitized(monkeypatch):
-    endpoints_mod, _quizzes_mod, _flashcards_mod, _snapshot_service_mod, _jobs_mod, _actions_mod = _load_modules()
-    logger = _LoggerStub()
-    monkeypatch.setattr(endpoints_mod, "logger", logger)
-    note_db = _FailingFlashcardDeckDB()
-
-    with pytest.raises(RuntimeError, match="flashcard insert failed"):
-        endpoints_mod._persist_flashcard_deck(
-            note_db=note_db,
-            snapshot_row={"id": 99},
-            selected_topics=["renal basics"],
-            raw_flashcards=[{"front": "What filters blood?", "back": "Kidney."}],
-        )
-
-    assert note_db.deleted_deck_ids == [42]  # nosec B101
-    assert logger.warnings == ["Flashcard follow-up generation cleanup deleted deck after insert failure"]  # nosec B101
-    warning_text = "\n".join(logger.warnings)
-    assert "flashcard insert failed" not in warning_text  # nosec B101
-    assert "/private/study-suggestions.db" not in warning_text  # nosec B101
-
-
 def test_review_session_end_completes_session_and_enqueues_suggestions(
     client: TestClient,
     db: CharactersRAGDB,
@@ -756,7 +717,7 @@ def test_snapshot_actions_use_selected_topic_edits_and_manual_labels_for_generat
         generator_version="v2",
     )
 
-    async def fake_dispatch_action(*, note_db, snapshot_row, request_body, media_db=None):
+    async def fake_dispatch_action(*, note_db, snapshot_row, request_body, media_db=None, publish):
         assert int(snapshot_row["id"]) == snapshot_id  # nosec B101
         assert request_body["selected_topics"] == expected_topics  # nosec B101
         assert request_body["selected_topic_edits"] == [{"id": "topic-2", "label": " Acid Base Remix "}]  # nosec B101
@@ -764,7 +725,7 @@ def test_snapshot_actions_use_selected_topic_edits_and_manual_labels_for_generat
         return {
             "target_service": "quiz",
             "target_type": "quiz",
-            "target_id": "quiz-77",
+            "target_id": publish(lambda: "quiz-77"),
         }
 
     monkeypatch.setattr(endpoints_mod, "_dispatch_follow_up_action", fake_dispatch_action)
@@ -819,13 +780,13 @@ def test_snapshot_actions_respect_explicit_empty_selection_without_falling_back_
         generator_version="v1",
     )
 
-    async def fake_dispatch_action(*, note_db, snapshot_row, request_body, media_db=None):
+    async def fake_dispatch_action(*, note_db, snapshot_row, request_body, media_db=None, publish):
         assert int(snapshot_row["id"]) == snapshot_id  # nosec B101
         assert request_body["selected_topics"] == []  # nosec B101
         return {
             "target_service": "quiz",
             "target_type": "quiz",
-            "target_id": "quiz-empty",
+            "target_id": publish(lambda: "quiz-empty"),
         }
 
     monkeypatch.setattr(endpoints_mod, "_dispatch_follow_up_action", fake_dispatch_action)
@@ -880,13 +841,13 @@ def test_snapshot_actions_force_regenerate_bypasses_duplicate_open_behavior(
         selection_fingerprint=fingerprint,
     )
 
-    async def fake_dispatch_action(*, note_db, snapshot_row, request_body, media_db=None):
+    async def fake_dispatch_action(*, note_db, snapshot_row, request_body, media_db=None, publish):
         assert int(snapshot_row["id"]) == snapshot_id  # nosec B101
         assert request_body["force_regenerate"] is True  # nosec B101
         return {
             "target_service": "quiz",
             "target_type": "quiz",
-            "target_id": "quiz-99",
+            "target_id": publish(lambda: "quiz-99"),
         }
 
     monkeypatch.setattr(endpoints_mod, "_dispatch_follow_up_action", fake_dispatch_action)
@@ -982,7 +943,7 @@ def test_flashcard_follow_up_force_regenerate_creates_real_deck_and_link(
     assert linked is not None  # nosec B101
 
 
-def test_flashcard_follow_up_finalization_failure_soft_deletes_generated_deck(
+def test_flashcard_follow_up_finalization_failure_rolls_back_generated_deck(
     client: TestClient,
     db: CharactersRAGDB,
     monkeypatch: pytest.MonkeyPatch,
@@ -1025,11 +986,10 @@ def test_flashcard_follow_up_finalization_failure_soft_deletes_generated_deck(
         for deck in db.flashcard_store.list_decks(include_deleted=True)
         if str(deck.get("name") or "").startswith(f"Study Suggestions {snapshot_id}")
     ]
-    assert len(generated_decks) == 1  # nosec B101
-    assert bool(generated_decks[0]["deleted"]) is True  # nosec B101
+    assert generated_decks == []  # nosec B101
 
 
-def test_action_failure_logs_cleanup_and_reservation_release_failures(
+def test_action_failure_logs_reservation_release_failures(
     client: TestClient,
     db: CharactersRAGDB,
     monkeypatch: pytest.MonkeyPatch,
@@ -1056,13 +1016,9 @@ def test_action_failure_logs_cleanup_and_reservation_release_failures(
     def fail_release_generation_link_reservation(*args, **kwargs):
         raise RuntimeError("reservation release failed")
 
-    def fail_cleanup_generated_action_target(*args, **kwargs):
-        raise RuntimeError("cleanup failed")
-
     monkeypatch.setattr(endpoints_mod, "run_flashcard_generate_adapter", fake_generate_flashcards)
     monkeypatch.setattr(endpoints_mod, "finalize_generation_link", fail_finalize_generation_link)
     monkeypatch.setattr(endpoints_mod, "release_generation_link_reservation", fail_release_generation_link_reservation)
-    monkeypatch.setattr(endpoints_mod, "cleanup_generated_action_target", fail_cleanup_generated_action_target)
 
     with pytest.raises(RuntimeError, match="link finalization failed"):
         client.post(
@@ -1079,7 +1035,7 @@ def test_action_failure_logs_cleanup_and_reservation_release_failures(
 
     warning_text = "\n".join(logger.warnings)
     assert "Failed to release study suggestion generation reservation" in warning_text  # nosec B101
-    assert "Failed to cleanup generated study suggestion target" in warning_text  # nosec B101
+    assert "reservation release failed" not in warning_text  # nosec B101
     assert f"snapshot_id={snapshot_id}" in warning_text  # nosec B101
 
 
@@ -1117,7 +1073,7 @@ def test_flashcard_session_snapshot_can_generate_follow_up_quiz(
     async def fake_generate_quiz_from_sources(**kwargs):
         assert kwargs["sources"] == [{"source_type": "flashcard_deck", "source_id": str(deck_id)}]  # nosec B101
         assert kwargs["focus_topics"] == ["renal basics"]  # nosec B101
-        return {"quiz": {"id": 88}}
+        return kwargs["publish_questions"](lambda: {"quiz": {"id": 88}})
 
     monkeypatch.setattr(endpoints_mod, "generate_quiz_from_sources", fake_generate_quiz_from_sources)
 
@@ -1267,14 +1223,14 @@ def test_snapshot_actions_use_snapshot_semantics_for_fingerprint_and_edit_labels
     snapshot_id_value = snapshot_id
     monkeypatch.setattr(endpoints_mod, "build_selection_fingerprint", fake_build_selection_fingerprint)
 
-    async def fake_dispatch_action(*, note_db, snapshot_row, request_body, media_db=None):
+    async def fake_dispatch_action(*, note_db, snapshot_row, request_body, media_db=None, publish):
         assert int(snapshot_row["id"]) == snapshot_id  # nosec B101
         assert request_body["selected_topics"] == ["renal remix"]  # nosec B101
         assert request_body["selected_topic_edits"] == [{"id": "topic-1", "label": "Renal Remix"}]  # nosec B101
         return {
             "target_service": "quiz",
             "target_type": "quiz",
-            "target_id": "quiz-77",
+            "target_id": publish(lambda: "quiz-77"),
         }
 
     monkeypatch.setattr(endpoints_mod, "_dispatch_follow_up_action", fake_dispatch_action)
@@ -1337,12 +1293,12 @@ def test_snapshot_actions_reopen_existing_links_written_before_normalization_ver
         selection_fingerprint=legacy_fingerprint,
     )
 
-    async def fake_dispatch_action(*, note_db, snapshot_row, request_body, media_db=None):
+    async def fake_dispatch_action(*, note_db, snapshot_row, request_body, media_db=None, publish):
         assert int(snapshot_row["id"]) == snapshot_id  # nosec B101
         return {
             "target_service": "quiz",
             "target_type": "quiz",
-            "target_id": "quiz-generated",
+            "target_id": publish(lambda: "quiz-generated"),
         }
 
     monkeypatch.setattr(endpoints_mod, "_dispatch_follow_up_action", fake_dispatch_action)
@@ -1437,12 +1393,12 @@ def test_snapshot_actions_prefer_live_legacy_links_when_stale_current_fingerprin
         selection_fingerprint=legacy_fingerprint,
     )
 
-    async def fake_dispatch_action(*, note_db, snapshot_row, request_body, media_db=None):
+    async def fake_dispatch_action(*, note_db, snapshot_row, request_body, media_db=None, publish):
         assert int(snapshot_row["id"]) == snapshot_id  # nosec B101
         return {
             "target_service": "flashcards",
             "target_type": "deck",
-            "target_id": "deck-generated",
+            "target_id": publish(lambda: "deck-generated"),
         }
 
     monkeypatch.setattr(endpoints_mod, "_dispatch_follow_up_action", fake_dispatch_action)
@@ -1530,12 +1486,12 @@ def test_snapshot_actions_reserve_conflict_rechecks_live_legacy_links_before_ope
     def fake_reserve_generation_link(*args, **kwargs):
         raise RuntimeError("simulated reservation race")
 
-    async def fake_dispatch_action(*, note_db, snapshot_row, request_body, media_db=None):
+    async def fake_dispatch_action(*, note_db, snapshot_row, request_body, media_db=None, publish):
         assert int(snapshot_row["id"]) == snapshot_id  # nosec B101
         return {
             "target_service": "flashcards",
             "target_type": "deck",
-            "target_id": "deck-generated",
+            "target_id": publish(lambda: "deck-generated"),
         }
 
     monkeypatch.setattr(endpoints_mod, "reserve_generation_link", fake_reserve_generation_link)
@@ -1649,12 +1605,12 @@ def test_snapshot_actions_reopen_refreshed_ancestor_link_without_writing_child_a
         refreshed_from_snapshot_id=original_snapshot_id,
     )
 
-    async def fake_dispatch_action(*, note_db, snapshot_row, request_body, media_db=None):
+    async def fake_dispatch_action(*, note_db, snapshot_row, request_body, media_db=None, publish):
         assert int(snapshot_row["id"]) == child_snapshot_id  # nosec B101
         return {
             "target_service": "quiz",
             "target_type": "quiz",
-            "target_id": "quiz-generated",
+            "target_id": publish(lambda: "quiz-generated"),
         }
 
     monkeypatch.setattr(endpoints_mod, "_dispatch_follow_up_action", fake_dispatch_action)
@@ -1754,12 +1710,12 @@ def test_snapshot_actions_reopen_refreshed_ancestor_links_written_before_normali
         refreshed_from_snapshot_id=original_snapshot_id,
     )
 
-    async def fake_dispatch_action(*, note_db, snapshot_row, request_body, media_db=None):
+    async def fake_dispatch_action(*, note_db, snapshot_row, request_body, media_db=None, publish):
         assert int(snapshot_row["id"]) == child_snapshot_id  # nosec B101
         return {
             "target_service": "quiz",
             "target_type": "quiz",
-            "target_id": "quiz-generated",
+            "target_id": publish(lambda: "quiz-generated"),
         }
 
     monkeypatch.setattr(endpoints_mod, "_dispatch_follow_up_action", fake_dispatch_action)
@@ -1836,12 +1792,12 @@ def test_snapshot_actions_ignore_deleted_targets_when_reopening_existing_links(
 
     monkeypatch.setattr(endpoints_mod, "build_selection_fingerprint", lambda **_: fingerprint)
 
-    async def fake_dispatch_action(*, note_db, snapshot_row, request_body, media_db=None):
+    async def fake_dispatch_action(*, note_db, snapshot_row, request_body, media_db=None, publish):
         assert int(snapshot_row["id"]) == snapshot_id  # nosec B101
         return {
             "target_service": "flashcards",
             "target_type": "deck",
-            "target_id": "deck-999",
+            "target_id": publish(lambda: "deck-999"),
         }
 
     monkeypatch.setattr(endpoints_mod, "_dispatch_follow_up_action", fake_dispatch_action)
@@ -1938,12 +1894,12 @@ def test_snapshot_actions_ignore_deleted_ancestor_targets_in_refreshed_lineage_l
 
     monkeypatch.setattr(endpoints_mod, "build_selection_fingerprint", lambda **_: fingerprint)
 
-    async def fake_dispatch_action(*, note_db, snapshot_row, request_body, media_db=None):
+    async def fake_dispatch_action(*, note_db, snapshot_row, request_body, media_db=None, publish):
         assert int(snapshot_row["id"]) == child_snapshot_id  # nosec B101
         return {
             "target_service": "flashcards",
             "target_type": "deck",
-            "target_id": "deck-1234",
+            "target_id": publish(lambda: "deck-1234"),
         }
 
     monkeypatch.setattr(endpoints_mod, "_dispatch_follow_up_action", fake_dispatch_action)
@@ -2028,12 +1984,12 @@ def test_snapshot_actions_generate_new_output_for_refreshed_ancestor_requests_wi
         refreshed_from_snapshot_id=original_snapshot_id,
     )
 
-    async def fake_dispatch_action(*, note_db, snapshot_row, request_body, media_db=None):
+    async def fake_dispatch_action(*, note_db, snapshot_row, request_body, media_db=None, publish):
         assert int(snapshot_row["id"]) == child_snapshot_id  # nosec B101
         return {
             "target_service": "quiz",
             "target_type": "quiz",
-            "target_id": "quiz-generated",
+            "target_id": publish(lambda: "quiz-generated"),
         }
 
     monkeypatch.setattr(endpoints_mod, "_dispatch_follow_up_action", fake_dispatch_action)
@@ -2110,13 +2066,13 @@ def test_snapshot_actions_force_regenerate_replaces_active_direct_link(
 
     monkeypatch.setattr(endpoints_mod, "build_selection_fingerprint", lambda **_: fingerprint)
 
-    async def fake_dispatch_action(*, note_db, snapshot_row, request_body, media_db=None):
+    async def fake_dispatch_action(*, note_db, snapshot_row, request_body, media_db=None, publish):
         assert int(snapshot_row["id"]) == snapshot_id  # nosec B101
         assert request_body["force_regenerate"] is True  # nosec B101
         return {
             "target_service": "quiz",
             "target_type": "quiz",
-            "target_id": "quiz-99",
+            "target_id": publish(lambda: "quiz-99"),
         }
 
     monkeypatch.setattr(endpoints_mod, "_dispatch_follow_up_action", fake_dispatch_action)
@@ -2208,8 +2164,8 @@ def test_refreshed_unicode_topic_selections_reopen_only_their_own_persisted_targ
         principal=AuthPrincipal(kind="user", user_id=1, roles=["admin"], permissions=["*"], is_admin=True),
     )
 
-    async def generate_quiz(*, note_db, snapshot_row, request_body, media_db=None):
-        target_id = note_db.create_quiz(name=request_body["selected_topics"][0], source_bundle_json=[])
+    async def generate_quiz(*, note_db, snapshot_row, request_body, media_db=None, publish):
+        target_id = publish(lambda: note_db.create_quiz(name=request_body["selected_topics"][0], source_bundle_json=[]))
         return {"target_type": "quiz", "target_service": "quiz", "target_id": str(target_id)}
 
     monkeypatch.setattr(endpoints, "_dispatch_follow_up_action", generate_quiz)
