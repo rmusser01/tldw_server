@@ -563,7 +563,7 @@ describe("Notes checkbox original ownership", () => {
     const user = userEvent.setup()
     mountOwnedDock()
     await user.click(await screen.findByRole("button", { name: "New note" }))
-    await user.type(screen.getByPlaceholderText("Note title..."), "New task note")
+    await user.type(screen.getByPlaceholderText("Title"), "New task note")
     await user.type(dockContentEditor(), "- [[ ] New task")
     await user.click(screen.getByRole("button", { name: "Save" }))
     await waitFor(() => expect(dockRow(103)?.isDirty).toBe(false))

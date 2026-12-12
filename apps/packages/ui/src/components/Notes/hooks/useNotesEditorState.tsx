@@ -1531,7 +1531,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       const expectedNoteVersion = selectedVersion ?? task.projection?.note_version ?? null
       if (expectedNoteVersion == null) {
         setTaskConflictNotice(
-          t('option:notesSearch_taskConflictNotice', {
+          t('option:notesSearch.taskConflictNotice', {
             defaultValue: 'Task changed on the server. Reload the note and try again.'
           })
         )
@@ -1573,7 +1573,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       } catch (error: any) {
         if (!isCurrent()) return
         setTaskConflictNotice(
-          t('option:notesSearch_taskConflictNotice', {
+          t('option:notesSearch.taskConflictNotice', {
             defaultValue: 'Task changed on the server. Reload the note and try again.'
           })
         )

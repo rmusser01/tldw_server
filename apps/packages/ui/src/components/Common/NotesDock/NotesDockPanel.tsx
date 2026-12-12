@@ -653,7 +653,7 @@ export const NotesDockPanel: React.FC = () => {
       if (!operation.isCurrent()) return false
       const ownedRequest = dockRequestOptions(snapshot)
       const payload: Record<string, unknown> = {
-        title: note.title.trim() || "Untitled Note",
+        title: note.title.trim() || t("option:notesSearch.untitledNote", "Untitled note"),
         content: note.originalNote
           ? retainKnowledgeNoteProvenance(note.content, note.originalNote)
           : note.content,
@@ -753,7 +753,7 @@ export const NotesDockPanel: React.FC = () => {
       if (expectedNoteVersion == null) {
         message.error(
           t(
-            "option:notesSearch_taskConflictNotice",
+            "option:notesSearch.taskConflictNotice",
             "Task changed on the server. Reload the note and try again."
           )
         )
@@ -798,12 +798,12 @@ export const NotesDockPanel: React.FC = () => {
         if (error?.status === 409 || error?.message?.includes("version")) {
           message.error(
             t(
-              "option:notesSearch_taskConflictNotice",
+              "option:notesSearch.taskConflictNotice",
               "Task changed on the server. Reload the note and try again."
             )
           )
         } else {
-          message.error(t("option:notesSearch_taskUpdateError", "Task update failed"))
+          message.error(t("option:notesSearch.taskUpdateError", "Task update failed"))
         }
       } finally { operation.release() }
     },
@@ -838,7 +838,7 @@ export const NotesDockPanel: React.FC = () => {
         if (!isCurrent()) return
         setTaskActivityEvents((current) => current.filter((item) => item !== event))
       } catch {
-        if (isCurrent()) message.error(t("option:notesSearch_taskActivityDismissError", "Failed to dismiss task activity"))
+        if (isCurrent()) message.error(t("option:notesSearch.taskActivityDismissError", "Failed to dismiss task activity"))
       } finally {
         operation.release()
         if (dismissingTaskActivityOperationRef.current === operation) {
@@ -1181,7 +1181,7 @@ export const NotesDockPanel: React.FC = () => {
                           <StickyNote className="mt-0.5 h-3.5 w-3.5 text-text-muted" />
                           <div className="min-w-0 flex-1">
                             <p className="truncate text-xs font-medium text-text">
-                              {note.title || t("option:notesDock.untitled", "Untitled")}
+                              {note.title || t("option:notesSearch.untitledNote", "Untitled note")}
                             </p>
                             <p className="line-clamp-2 text-[11px] text-text-subtle">
                               {archivePreviews.get(note) || t("option:notesDock.empty", "No content")}
@@ -1230,7 +1230,8 @@ export const NotesDockPanel: React.FC = () => {
               <div className="flex-1 min-w-[200px]">
                 <Input
                   size="small"
-                  placeholder={t("option:notesDock.titlePlaceholder", "Note title...")}
+                  placeholder={t("option:notesDock.titlePlaceholder", "Title")}
+                  aria-label={t("option:notesSearch.titleInputAriaLabel", "Note title")}
                   value={activeNote?.title ?? ""}
                   onChange={(event) =>
                     activeNote &&
@@ -1257,8 +1258,9 @@ export const NotesDockPanel: React.FC = () => {
                 size="small"
                 placeholder={t(
                   "option:notesDock.tagsPlaceholder",
-                  "Keywords (comma-separated)"
+                  "Tags, separated by commas"
                 )}
+                aria-label={t("option:notesDock.tagsLabel", "Tags")}
                 value={
                   activeNote
                     ? keywordsInput[activeNote.localId] ??
@@ -1313,7 +1315,7 @@ export const NotesDockPanel: React.FC = () => {
             {hasIncompleteTaskReconciliation && (
               <div className="mt-2 text-[11px] text-warn" data-testid="notes-dock-task-reconciliation-warning">
                 {t(
-                  "option:notesSearch_taskIncompleteReconciliationWarning",
+                  "option:notesSearch.taskIncompleteReconciliationWarning",
                   "Some task updates are still reconciling."
                 )}
               </div>
@@ -1386,7 +1388,7 @@ export const NotesDockPanel: React.FC = () => {
                       )}
                     >
                       <span className="max-w-[120px] truncate">
-                        {note.title || t("option:notesDock.untitled", "Untitled")}
+                        {note.title || t("option:notesSearch.untitledNote", "Untitled note")}
                       </span>
                       {note.isDirty && (
                         <span className="h-1.5 w-1.5 rounded-full bg-warn" />

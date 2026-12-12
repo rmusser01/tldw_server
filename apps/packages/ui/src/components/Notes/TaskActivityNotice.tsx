@@ -53,12 +53,12 @@ const TaskActivityNotice: React.FC<TaskActivityNoticeProps> = ({
     extraActors > 0 || extraTools > 0
       ? `Actors: ${uniqueActors.join(", ")} · Tools: ${uniqueTools.join(", ")}`
       : undefined
-  const affectedLabel = noteTitle?.trim() || t("option:notesSearch_taskActivityThisNote", {
+  const affectedLabel = noteTitle?.trim() || t("option:notesSearch.taskActivityThisNote", {
     defaultValue: "this note"
   })
   const countLabel = taskCountLabel(events.length)
   const summaryDefault = `${actorLabel} via ${toolLabel} changed ${countLabel} in ${affectedLabel}.`
-  const summary = t("option:notesSearch_taskActivitySummary", {
+  const summary = t("option:notesSearch.taskActivitySummary", {
     defaultValue: summaryDefault,
     actor: actorLabel,
     tool: toolLabel,
@@ -93,12 +93,12 @@ const TaskActivityNotice: React.FC<TaskActivityNoticeProps> = ({
             size="small"
             type="link"
             className="h-auto !px-0 text-[12px]"
-            aria-label={t("option:notesSearch_taskActivityInspectAria", {
+            aria-label={t("option:notesSearch.taskActivityInspectAria", {
               defaultValue: "Inspect task activity"
             })}
             onClick={onInspect}
           >
-            {t("option:notesSearch_taskActivityInspect", { defaultValue: "Inspect" })}
+            {t("option:notesSearch.taskActivityInspect", { defaultValue: "Inspect" })}
           </Button>
         ) : null}
         {onDismiss || onDismissAll ? (
@@ -107,14 +107,14 @@ const TaskActivityNotice: React.FC<TaskActivityNoticeProps> = ({
             type="link"
             className="h-auto !px-0 text-[12px]"
             loading={dismissingEventId === firstEvent.id || dismissingEventId === "all"}
-            aria-label={t("option:notesSearch_taskActivityDismissAria", {
+            aria-label={t("option:notesSearch.taskActivityDismissAria", {
               defaultValue: "Dismiss task activity"
             })}
             onClick={handleDismiss}
           >
             {events.length > 1 && onDismissAll
-              ? t("option:notesSearch_taskActivityDismissAll", { defaultValue: "Dismiss all" })
-              : t("option:notesSearch_taskActivityDismiss", { defaultValue: "Dismiss" })}
+              ? t("option:notesSearch.taskActivityDismissAll", { defaultValue: "Dismiss all" })
+              : t("option:notesSearch.taskActivityDismiss", { defaultValue: "Dismiss" })}
           </Button>
         ) : null}
       </div>

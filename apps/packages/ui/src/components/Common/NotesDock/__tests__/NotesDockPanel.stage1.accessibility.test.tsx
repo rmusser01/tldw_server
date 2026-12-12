@@ -142,6 +142,13 @@ describe("NotesDockPanel stage 1 accessibility", () => {
     })
   })
 
+  it("names the title and tags fields the way /notes does (R2-XS-02)", () => {
+    render(<NotesDockPanel />)
+
+    expect(screen.getByRole("textbox", { name: "Note title" })).toHaveAttribute("placeholder", "Title")
+    expect(screen.getByRole("textbox", { name: "Tags" })).toHaveAttribute("placeholder", "Tags, separated by commas")
+  })
+
   it("asks about unsaved dock notes before opening the Notes page (R2-XS-01)", async () => {
     render(<NotesDockPanel />)
 
