@@ -689,7 +689,16 @@ class UserDatabase:
 
         permissions = {row['name'] for row in role_perms.rows}
 
-        # Get direct permissions (add granted, remove revoked)
+        for name, granted in self.get_active_permission_overrides(user_id).items():
+            if granted:
+                permissions.add(name)
+            else:
+                permissions.discard(name)
+
+        return list(permissions)
+
+    def get_active_permission_overrides(self, user_id: int) -> dict[str, bool]:
+        """Return only unexpired direct grants and denials, using the database clock."""
         direct_perms = self.backend.execute(
             """
             SELECT p.name, up.granted
@@ -700,13 +709,7 @@ class UserDatabase:
             (user_id,)
         )
 
-        for row in direct_perms.rows:
-            if row['granted']:
-                permissions.add(row['name'])
-            else:
-                permissions.discard(row['name'])
-
-        return list(permissions)
+        return {row["name"]: bool(row["granted"]) for row in direct_perms.rows}
 
     def has_permission(self, user_id: int, permission: str) -> bool:
         """Check if user has a specific permission."""
