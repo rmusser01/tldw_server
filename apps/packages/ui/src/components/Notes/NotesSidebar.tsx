@@ -689,7 +689,12 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     })}
                   </MetaText>
                 )}
-                <div className="grid grid-cols-2 gap-2">
+                {/* Scope, View and Go to are separate groups, so eight equal toggles read as three choices (R2-ORG-02). */}
+                <div
+                  className="grid grid-cols-2 gap-2"
+                  role="group"
+                  aria-label={t('option:notesSearch.sidebarScopeGroup', { defaultValue: 'Scope' })}
+                >
                   <Button
                     size="small"
                     className={isMobileViewport ? 'min-h-[40px]' : undefined}
@@ -719,7 +724,13 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     })}
                   </Button>
                 </div>
-                <div className="grid grid-cols-2 gap-2">
+                {listMode === 'active' ? (
+                <>
+                <div
+                  className="grid grid-cols-2 gap-2"
+                  role="group"
+                  aria-label={t('option:notesSearch.sidebarViewGroup', { defaultValue: 'View' })}
+                >
                   <Button
                     size="small"
                     className={isMobileViewport ? 'min-h-[40px]' : undefined}
@@ -769,7 +780,30 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                   <Button
                     size="small"
                     className={isMobileViewport ? 'min-h-[40px]' : undefined}
-                    type={listViewMode === 'moodboard' ? 'primary' : 'default'}
+                    type={listViewMode === 'graph' ? 'primary' : 'default'}
+                    aria-pressed={listViewMode === 'graph'}
+                    onClick={() => switchViewMode('graph')}
+                    disabled={listMode !== 'active'}
+                    icon={<NetworkIcon size={14} aria-hidden="true" />}
+                    data-testid="notes-view-mode-graph"
+                  >
+                    {t('option:notesSearch.viewModeGraph', {
+                      defaultValue: 'Graph'
+                    })}
+                  </Button>
+                </div>
+                <div
+                  className="flex flex-wrap items-center gap-x-1 text-xs text-text-muted"
+                  role="group"
+                  aria-label={t('option:notesSearch.sidebarGoToGroup', { defaultValue: 'Go to' })}
+                >
+                  <span aria-hidden="true">
+                    {t('option:notesSearch.sidebarGoToGroup', { defaultValue: 'Go to' })}
+                  </span>
+                  <Button
+                    size="small"
+                    type="link"
+                    className={`px-1 ${listViewMode === 'moodboard' ? 'font-semibold' : ''} ${isMobileViewport ? 'min-h-[40px]' : ''}`}
                     aria-pressed={listViewMode === 'moodboard'}
                     onClick={() => {
                       switchViewMode('moodboard')
@@ -783,22 +817,8 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                   </Button>
                   <Button
                     size="small"
-                    className={isMobileViewport ? 'min-h-[40px]' : undefined}
-                    type={listViewMode === 'graph' ? 'primary' : 'default'}
-                    aria-pressed={listViewMode === 'graph'}
-                    onClick={() => switchViewMode('graph')}
-                    disabled={listMode !== 'active'}
-                    icon={<NetworkIcon size={14} aria-hidden="true" />}
-                    data-testid="notes-view-mode-graph"
-                  >
-                    {t('option:notesSearch.viewModeGraph', {
-                      defaultValue: 'Graph'
-                    })}
-                  </Button>
-                  <Button
-                    size="small"
-                    className={isMobileViewport ? 'min-h-[40px]' : undefined}
-                    type={listViewMode === 'tasks' ? 'primary' : 'default'}
+                    type="link"
+                    className={`px-1 ${listViewMode === 'tasks' ? 'font-semibold' : ''} ${isMobileViewport ? 'min-h-[40px]' : ''}`}
                     aria-pressed={listViewMode === 'tasks'}
                     onClick={() => switchViewMode('tasks')}
                     disabled={listMode !== 'active'}
@@ -809,6 +829,8 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     })}
                   </Button>
                 </div>
+                </>
+                ) : null}
                 <CollapsibleSection
                   headingLevel={3}
                   title={t('option:notesSearch.organizeSectionTitle', {
@@ -1259,6 +1281,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       pageSize={pageSize}
                       total={total}
                       showSizeChanger={false}
+                      showLessItems
                       onChange={(nextPage) => setPage(nextPage)}
                     />
                   </div>

@@ -41,6 +41,20 @@ describe('NotesSidebar Collection view (NL-13)', () => {
     expect(within(view).getByTestId('notes-moodboard-create')).toBeInTheDocument()
   })
 
+  it('groups the sidebar into Scope, View and Go to, and hides views in Trash (R2-ORG-02)', () => {
+    const { rerender } = render(<NotesSidebar {...buildNotesSidebarProps({ listMode: 'active' })} />)
+    const names = (group: string) =>
+      within(screen.getByRole('group', { name: group })).getAllByRole('button').map((b) => b.textContent?.trim())
+    expect(names('Scope')).toEqual(['Notes', 'Trash'])
+    expect(names('View')).toEqual(['List', 'Timeline', 'Inbox', 'Graph'])
+    expect(names('Go to')).toEqual(['Collection', 'Tasks'])
+
+    rerender(<NotesSidebar {...buildNotesSidebarProps({ listMode: 'trash' })} />)
+    expect(screen.queryByRole('group', { name: 'View' })).toBeNull()
+    expect(screen.queryByRole('group', { name: 'Go to' })).toBeNull()
+    expect(screen.queryByTestId('notes-view-mode-list')).toBeNull()
+  })
+
   it('uses one plain term for automatic matching (R2-ORG-03)', () => {
     render(
       <NotesSidebar

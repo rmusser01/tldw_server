@@ -981,7 +981,8 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
       {/* Pagination Footer */}
       {hasNotes && (
         <div className="flex-shrink-0 px-4 py-3 border-t border-border bg-surface">
-          <div className="flex items-center justify-between text-xs text-text-muted">
+          {/* Wraps and shows fewer page buttons so the page-size picker stays inside the sidebar (R2-ORG-02). */}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-muted">
             <div>
               {t('option:notesSearch.showingRange', {
                 defaultValue: 'Showing {{start}}-{{end}} of {{total}}',
@@ -999,6 +1000,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                 onChangePage(p, ps)
               }}
               showSizeChanger
+              showLessItems
               pageSizeOptions={["20", "50", "100"]}
             />
           </div>

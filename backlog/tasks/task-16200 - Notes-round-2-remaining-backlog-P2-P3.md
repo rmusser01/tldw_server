@@ -78,6 +78,17 @@ ADR check: per item.
     - `out/p19-after.json`: the /collections heading reads "Reading List", and the Collection view shows "Match notes automatically" with no "smart rule".
     - `out/p19b.json`: the pages menu shows "Reading List", and "Collections" appears 0 times.
   - Already failing before this branch, unaffected by the locale change: `src/components/Option/Collections` has 22 failures in 3 files (missing Router context; stale "Collections" text expectations), the same with the committed locale.
+- R2-ORG-02 (sidebar concepts, overlays). Owner default: regroup.
+  - The Views block is now three labelled groups (role=group): Scope (Notes · Trash), View (List · Timeline · Inbox · Graph), and a one-line "Go to: Collection · Tasks" in link style.
+  - View and Go to are hidden in Trash.
+  - The list pager wraps and uses `showLessItems`, as does the timeline pager.
+  - Inbox stays in View until R2-ORG-01 makes it a real scope (its own task): placing it under Scope while it still behaves as a view would mislead.
+  - Not done: moving saved filters into the tag menu, and the NO-01 "More filters below" cue. Its zero-height overlay still covers whichever row sits at the scroll edge (1024: the Go to row; 1280/1440: a section toggle), and its button is a tested NO-01 contract. Both are in the follow-up task.
+  - Tests: new collection-view test, red then green. 16 sidebar and pager files: 135/135. e2e notes-round2: 9/9. Typecheck: no new diagnostics.
+  - Live (`out/p20-before-*` vs `out/p20-after-*`):
+    - Pager and page-size select overflowed the sidebar at 1024, 1280 and 1440 before; none do now.
+    - Trash showed 8 view buttons before; now only Notes and Trash.
+    - Groups present: Scope, View, Go to.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Definition of Done
