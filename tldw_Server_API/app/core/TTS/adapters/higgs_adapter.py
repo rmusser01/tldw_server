@@ -19,6 +19,7 @@ from ...testing import env_flag_enabled, is_test_context
 from ..tts_exceptions import (
     TTSGPUError,
     TTSInsufficientMemoryError,
+    TTSInvalidVoiceReferenceError,
     TTSModelLoadError,
     TTSProviderInitializationError,
     TTSProviderNotConfiguredError,
@@ -346,8 +347,12 @@ class HiggsAdapter(TTSAdapter):
         voice_reference_path = None
         if request.voice_reference:
             voice_reference_path = await self._prepare_voice_reference(request.voice_reference)
+            if not voice_reference_path:
+                raise TTSInvalidVoiceReferenceError(
+                    "Voice reference preparation failed", provider=self.provider_name,
+                )
             # Use "cloned" as voice identifier when using reference
-            voice = "cloned" if voice_reference_path else voice
+            voice = "cloned"
 
         logger.info(
             f"{self.provider_name}: Generating speech with voice={voice}, "

@@ -25,6 +25,7 @@ from ..tts_exceptions import (
     TTSGPUError,
     TTSInsufficientMemoryError,
     TTSInvalidInputError,
+    TTSInvalidVoiceReferenceError,
     TTSModelLoadError,
     TTSModelNotFoundError,
     TTSProviderInitializationError,
@@ -842,8 +843,12 @@ class VibeVoiceAdapter(TTSAdapter):
         # Otherwise check if voice reference bytes provided
         elif request.voice_reference:
             voice_reference_path = await self._prepare_voice_reference(request.voice_reference)
+            if not voice_reference_path:
+                raise TTSInvalidVoiceReferenceError(
+                    "Voice reference preparation failed", provider=self.provider_name,
+                )
             # Use "cloned" as voice identifier when using reference
-            voice = "cloned" if voice_reference_path else voice
+            voice = "cloned"
         # If no voice reference, generate synthetic voice
         elif not voice_reference_path and voice.startswith("speaker_"):
             voice_reference_path = await self._generate_synthetic_voice(speaker_id)
@@ -1168,9 +1173,6 @@ class VibeVoiceAdapter(TTSAdapter):
         try:
             import tempfile
 
-            import librosa
-            import soundfile as sf
-
             from tldw_Server_API.app.core.TTS.audio_utils import process_voice_reference_async
 
             # Process voice reference for VibeVoice requirements
@@ -1178,7 +1180,9 @@ class VibeVoiceAdapter(TTSAdapter):
                 voice_reference,
                 provider='vibevoice',
                 validate=True,
-                convert=True
+                convert=True,
+                target_sample_rate=24000,
+                trim_seconds=10,
             )
 
             if error:
@@ -1193,32 +1197,6 @@ class VibeVoiceAdapter(TTSAdapter):
             ) as tmp_file:
                 tmp_file.write(processed_audio)
                 tmp_path = tmp_file.name
-
-            # Validate duration (3-10 seconds recommended)
-            try:
-                # Load audio to check duration
-                audio_data, sr = sf.read(tmp_path)
-                duration = len(audio_data) / sr
-
-                if duration < 3.0:
-                    logger.warning(f"Voice reference is {duration:.1f}s, recommended minimum is 3s for better quality")
-                elif duration > 10.0:
-                    logger.info(f"Voice reference is {duration:.1f}s, truncating to 10s for optimal performance")
-                    # Truncate to 10 seconds
-                    max_samples = int(10.0 * sr)
-                    audio_data = audio_data[:max_samples]
-                    sf.write(tmp_path, audio_data, sr)
-                else:
-                    logger.info(f"Voice reference duration: {duration:.1f}s (optimal)")
-
-                # Resample to 24kHz if needed (VibeVoice standard)
-                if sr != 24000:
-                    logger.info(f"Resampling voice reference from {sr}Hz to 24000Hz")
-                    audio_resampled = librosa.resample(audio_data, orig_sr=sr, target_sr=24000)
-                    sf.write(tmp_path, audio_resampled, 24000)
-
-            except _VIBEVOICE_NONCRITICAL_EXCEPTIONS as e:
-                logger.warning(f"Could not validate voice reference duration: {e}")
 
             logger.info("Voice reference prepared for VibeVoice")
             return tmp_path
