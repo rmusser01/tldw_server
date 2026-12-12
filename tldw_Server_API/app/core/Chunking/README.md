@@ -145,7 +145,15 @@ Add a simple classifier (top-level or under `chunking.config`) for `/chunking/te
    - `hierarchical: true` + `hierarchical_template.boundaries` (if you want seeded/learned rules)
    - `classifier` for auto-matching
    - `tags`, `metadata.seed_source`, etc. for traceability
-3) On startup, `ensure_templates_initialized()` seeds or updates the DB-wide built-ins.
+3) On startup, `ensure_templates_initialized()` creates missing built-ins, restores retired
+   built-ins and upgrades changed content, tags or descriptions. Repeated startup leaves
+   unchanged versions intact. The bundled fallback definitions apply when no JSON files ship.
+   A malformed JSON file leaves the stored catalog intact and reports incomplete startup.
+4) Startup reports ready only after reading back every expected built-in. A live custom
+   template with the same name keeps its content and makes the catalog incomplete. A deleted
+   custom template stays deleted. Public updates and deletes remain restricted to custom rows.
+5) For explicit maintenance, `update_builtin_templates()` refreshes only existing live
+   built-ins. Pass `force=True` to intentionally rewrite an unchanged definition.
 
 ## Integration Points
 - HTTP APIs:
