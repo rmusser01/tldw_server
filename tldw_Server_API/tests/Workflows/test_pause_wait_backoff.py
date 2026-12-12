@@ -1,9 +1,7 @@
 """Tests for Batch 5 Stages 2-3 (TASK-13517): SLO gauge aggregation + pause backoff.
 
-S2: the SLO loop's SQL aggregates are aliased per column (Postgres dict rows
-carry distinct keys — the unaliased duplicate count/avg/max names collapsed),
-row extraction is name-keyed, NULL/empty owners coalesce cleanly, reconcile_once
-filters active statuses, and _estimate_percentiles handles degenerate inputs.
+S2: reconcile_once filters active statuses. Native SLO fixtures in Jobs cover
+percentiles, PostgreSQL dict rows and NULL/empty owner grouping.
 S3: paused-run polling backs off exponentially to a cap, clamps invalid env
 values, caps sleep below heartbeat TTL/2 when holding a step lock, and advances
 next_heartbeat only after a successful heartbeat write.
@@ -12,14 +10,11 @@ next_heartbeat only after a successful heartbeat write.
 from __future__ import annotations
 
 import asyncio
-import re
 import types
 from pathlib import Path
 from typing import Any
 
 import pytest
-
-from tldw_Server_API.app.services import jobs_metrics_service as svc
 
 pytestmark = [pytest.mark.unit, pytest.mark.performance]
 
@@ -28,35 +23,12 @@ def test_slo_aggregate_columns_aliased_for_dict_rows() -> None:
     """PG rows are dicts keyed by column name; every SQL aggregate must carry an
     explicit alias, owners must coalesce NULL/empty, and reconcile_once must
     filter to active statuses."""
+    sql = Path("tldw_Server_API/app/core/DB_Management/jobs_queue_stats_repository.py").read_text()
+    for metric in ("latency", "duration"):
+        for percentile in (50, 90, 99):
+            assert f" AS {metric}_p{percentile}" in sql
     source = Path("tldw_Server_API/app/services/jobs_metrics_service.py").read_text()
-    assert "AS qlat_avg" in source and "AS qlat_max" in source
-    assert "AS dur_avg" in source and "AS dur_max" in source
-    assert "COALESCE(owner_user_id, '') AS owner_user_id" in source
-    assert "GROUP BY COALESCE(owner_user_id, ''), domain, queue, job_type" in source
     assert source.count("WHERE status IN ('queued', 'processing')") >= 2
-    assert "qlat_n" not in source and "dur_n" not in source
-    assert "def _percentiles(" not in source
-
-    # Every AVG/MAX aggregate line in SQL literals must end with an AS alias.
-    agg_lines = [
-        line.strip()
-        for line in source.splitlines()
-        if re.search(r'"(?:AVG|MAX)\(', line)
-    ]
-    assert len(agg_lines) == 8, agg_lines  # 4 PG + 4 SQLite
-    for line in agg_lines:
-        assert re.search(r"\bAS (?:qlat|dur)_(?:avg|max)\b", line), line
-
-
-def test_estimate_degenerate_cases() -> None:
-    """Real _estimate_percentiles: all-equal, single sample, None, bad input, max < avg."""
-    assert svc._estimate_percentiles(5.0, 5.0) == (5.0, 5.0, 5.0)  # all-equal
-    assert svc._estimate_percentiles(7.0, 7.0) == (7.0, 7.0, 7.0)  # single sample
-    assert svc._estimate_percentiles(None, None) == (0.0, 0.0, 0.0)
-    assert svc._estimate_percentiles("bad", 10.0) == (0.0, 0.0, 0.0)
-    assert svc._estimate_percentiles(1.0, 101.0) == (1.0, 81.0, 97.0)
-    # Clamped spread: max < avg must never produce descending percentiles.
-    assert svc._estimate_percentiles(10.0, 4.0) == (10.0, 10.0, 10.0)
 
 
 def _paused_run_engine(

@@ -185,7 +185,7 @@ Audio Studio job payloads are sanitized before persistence. Client requests must
   - Request/Trace correlation:
     - `X-Request-ID` is propagated from API → job row (request_id) when passed to `create_job` by endpoints (audio jobs wired; others can adopt).
     - A `trace_id` is generated per job when not provided; metrics can attach sampled exemplars with `JOBS_METRICS_EXEMPLARS=true` and `JOBS_METRICS_EXEMPLAR_SAMPLING` (default 0.01).
-  - SLOs (owner/job_type): enable with `JOBS_SLO_ENABLE=true`, window `JOBS_SLO_WINDOW_HOURS` (default 6).
+  - SLOs (owner/job_type): enable with `JOBS_SLO_ENABLE=true`, window `JOBS_SLO_WINDOW_HOURS` (default 24).
 - TTL (optional):
   - `JOBS_TTL_ENFORCE` (default false): Enable periodic TTL sweeps in the metrics loop.
   - `JOBS_TTL_AGE_SECONDS`: Max age for queued jobs (by `created_at`).
@@ -363,6 +363,8 @@ When upgrading a deployment with multiple Jobs writers, stop the old writers, ru
   - Per-owner SLO gauges: queue latency and duration P50/P90/P99 per `{domain,queue,job_type,owner_user_id}`:
     - `jobs.queue_latency_p50_seconds` / `_p90_` / `_p99_`
     - `jobs.duration_p50_seconds` / `_p90_` / `_p99_`
+    - Every `JOBS_METRICS_INTERVAL_SEC` seconds (default 60), the worker refreshes up to `JOBS_SLO_MAX_GROUPS` groups (default 100). It visits groups in label order, wraps at the end and starts from the beginning after a service restart. A nonpositive cap disables these reads.
+    - Queue latency runs from creation to acquisition. Duration runs from start to completion, falling back to acquisition when the start time is missing. For each metric, the gauge takes the sample at zero-based rank `floor((n - 1) * percentile / 100)` among its sorted non-null samples. A group with no samples for that metric reports zero. SQLite uses whole epoch seconds and PostgreSQL preserves fractional seconds.
   - Structured failure timeline stored on job rows: `failure_timeline` JSON (last ~10 entries) with `{ts, error_code, retry_backoff}` for WebUI analytics.
 
 - Counters vs Reconcile:
