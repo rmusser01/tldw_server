@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import sqlite3
-from contextlib import suppress
 from typing import Any
 
 from loguru import logger
@@ -74,7 +72,7 @@ def search_claims(
     owner_user_id: int | None = None,
     include_total: bool = False,
 ) -> list[dict[str, Any]] | tuple[list[dict[str, Any]], int]:
-    """Search claims using the configured backend."""
+    """Search the maintained index without reserving the SQLite writer slot."""
     cleaned_query = (query or "").strip()
     if not cleaned_query:
         return ([], 0) if include_total else []
@@ -97,10 +95,10 @@ def search_claims(
         scope = None
 
     try:
-        with self.transaction() as conn:
+        with self.transaction(immediate=False) as conn:
             if self.backend_type == BackendType.SQLITE:
-                with suppress(sqlite3.Error):
-                    conn.execute("INSERT INTO claims_fts(claims_fts) VALUES('rebuild')")
+                # Triggers maintain active claims. Legacy indexes can be repaired
+                # explicitly via MediaDatabase.rebuild_claims_fts (/claims/rebuild_fts).
 
                 conditions: list[str] = ["c.deleted = 0"]
                 params: list[Any] = []

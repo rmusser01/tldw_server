@@ -224,7 +224,7 @@ def test_claims_search_helper_postgres_branch_uses_tsquery_and_ilike_fallback(
     fetchall_calls: list[tuple[str, tuple[object, ...]]] = []
 
     @contextmanager
-    def fake_transaction():
+    def fake_transaction(*, immediate=True):
         yield object()
 
     def fake_fetchall(_connection, sql, params):
