@@ -230,10 +230,10 @@ class SQLiteConnectionPool(ConnectionPool):
             else:
                 connection.close()
 
-    def clear_thread_local_connection(self) -> None:
+    def clear_thread_local_connection(self, *, strict: bool = False) -> None:
         """Close and detach the current thread's cached connection.
 
-        Ordinary exceptions from close are logged with connection/thread context
+        Unless strict, ordinary exceptions from close are logged with connection/thread context
         and exception type. The failed handle is still detached so subsequent borrows
         create a fresh connection; its underlying resource may remain open. This
         method does not retry or reuse that handle.
@@ -253,6 +253,8 @@ class SQLiteConnectionPool(ConnectionPool):
                     try:
                         conn.close()
                     except Exception as exc:  # noqa: BLE001 - detach after any ordinary close failure
+                        if strict:
+                            raise
                         logger.error(  # noqa: TRY400 - privacy boundary excludes exception details
                             "Failed to close rejected SQLite connection {connection_id} "
                             "on thread {thread_id}; detaching it to prevent reuse (error_type={error_type})",

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import math
 import os
 import re
 import stat
+import time
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
@@ -18,8 +20,13 @@ import yaml
 from yaml.events import AliasEvent, CollectionEndEvent, CollectionStartEvent, DocumentStartEvent, ScalarEvent
 from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
 
+from tldw_Server_API.app.core.Context_Integrity.resolver import ContextIntegrityBlocked, ContextIntegrityResolver
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.Infrastructure.distributed_lock import _acquire_platform_file_lock
 from tldw_Server_API.app.core.Skills.exceptions import SkillsError
 from tldw_Server_API.app.core.Skills.skill_parser import MAX_SKILL_MD_BYTES, SKILL_NAME_PATTERN
+from tldw_Server_API.app.core.Skills.skills_service import skill_asset_id, skill_digest
 
 _MAIN_FILE = "SKILL.md"
 _FRONTMATTER_DIVIDER = re.compile(rb"^---\r?(?:\n|\Z)", re.MULTILINE)
@@ -53,6 +60,10 @@ class _SnapshotFailure(StrEnum):
     NOT_FOUND = "not_found"
     CHANGED = "changed"
     UNAVAILABLE = "unavailable"
+    INTEGRITY_UNAVAILABLE = "integrity_unavailable"
+    REQUIRES_FORK = "requires_fork"
+    TOOLS_UNSUPPORTED = "tools_unsupported"
+    MODEL_SELECTOR_UNSUPPORTED = "model_selector_unsupported"
 
 
 class _SnapshotError(SkillsError):
@@ -82,6 +93,7 @@ class _SkillCapture:
     file_hash: str
     parsed: _StrictSkill
     revalidate: Callable[[], None]
+    check_replacement: Callable[[str | None], None]
 
 
 def _check_yaml_budget(header: str) -> None:
@@ -279,8 +291,42 @@ def _read_main(file_fd: int, expected_size: int) -> bytes:
     return bytes(data)
 
 
+def _remaining(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if not math.isfinite(remaining) or remaining <= 0:
+        raise _SnapshotError(_SnapshotFailure.UNAVAILABLE)
+    return remaining
+
+
+def _check_lock(skills_fd: int, lock_fd: int) -> None:
+    named = os.stat(".trash.lock", dir_fd=skills_fd, follow_symlinks=False)
+    if named.st_nlink != 1 or _identity(named) != _identity(os.fstat(lock_fd)):
+        raise _SnapshotError(_SnapshotFailure.CHANGED)
+
+
+def _lock_registry(handles: ExitStack, skills_fd: int, deadline: float) -> int:
+    """Use the CRUD lock inode; closing the owned descriptor releases flock."""
+    try:
+        _remaining(deadline)
+        flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = _open_owned_at(handles, ".trash.lock", flags, skills_fd)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise _SnapshotError(_SnapshotFailure.UNAVAILABLE)
+        while True:
+            try:
+                _acquire_platform_file_lock(fd)
+                break
+            except BlockingIOError:
+                time.sleep(min(0.05, _remaining(deadline)))
+        _remaining(deadline)
+        _check_lock(skills_fd, fd)
+        return fd
+    except OSError:
+        raise _SnapshotError(_SnapshotFailure.UNAVAILABLE) from None
+
+
 @contextmanager
-def _capture_execution_skill(owner_dir: Path, name: str) -> Iterator[_SkillCapture]:
+def _capture_execution_skill(owner_dir: Path, name: str, *, deadline: float | None = None) -> Iterator[_SkillCapture]:
     """Hold the captured identity through the caller's final in-scope check."""
     if not _supports_capture() or owner_dir.anchor != "/" or ".." in owner_dir.parts:
         raise _SnapshotError(_SnapshotFailure.UNAVAILABLE)
@@ -292,6 +338,7 @@ def _capture_execution_skill(owner_dir: Path, name: str) -> Iterator[_SkillCaptu
         try:
             owner_fd = handles.enter_context(_open_owner_directory(owner_dir, directory_flags))
             skills_fd = _open_owned_at(handles, "skills", directory_flags, owner_fd)
+            lock_fd = _lock_registry(handles, skills_fd, deadline) if deadline is not None else None
             skill_fd = _open_owned_at(handles, name, directory_flags, skills_fd)
             owner_identity = _identity(os.fstat(owner_fd))
             skills_identity = _identity(os.fstat(skills_fd))
@@ -315,12 +362,27 @@ def _capture_execution_skill(owner_dir: Path, name: str) -> Iterator[_SkillCaptu
 
         active = True
 
+        def check_replacement(row_uuid: str | None) -> None:
+            """Only CRUD recovery may decide whether an interrupted swap committed."""
+            if not active:
+                raise _SnapshotError(_SnapshotFailure.UNAVAILABLE)
+            with os.scandir(skills_fd) as entries:
+                for index, entry in enumerate(entries):
+                    if index >= _MAX_SKILL_DIRECTORY_NAMES:
+                        raise _SnapshotError(_SnapshotFailure.UNAVAILABLE)
+                    if entry.name.startswith(".replacing-"):
+                        identifier = entry.name.removeprefix(".replacing-").partition(".")[0]
+                        if identifier in (name, row_uuid):
+                            raise _SnapshotError(_SnapshotFailure.CHANGED)
+
         def revalidate() -> None:
             if not active:
                 raise _SnapshotError(_SnapshotFailure.UNAVAILABLE)
             try:
                 # Reopen the owner by name to detect replacement above the captured subtree.
                 with _open_owner_directory(owner_dir, directory_flags) as current_owner:
+                    if lock_fd is not None:
+                        _check_lock(skills_fd, lock_fd)
                     _require_exact_skill_entry(skills_fd, name, directory_stat.st_ino, _SnapshotFailure.CHANGED)
                     _require_single_main(skill_fd, _SnapshotFailure.CHANGED)
                     if (
@@ -349,6 +411,118 @@ def _capture_execution_skill(owner_dir: Path, name: str) -> Iterator[_SkillCaptu
 
             file_hash = hashlib.sha256(raw).hexdigest()
             revalidate()
-            yield _SkillCapture(raw, file_hash, parsed, revalidate)
+            yield _SkillCapture(raw, file_hash, parsed, revalidate, check_replacement)
         finally:
             active = False
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class SkillRunSnapshot:
+    """Verified execution input with no file handles or database references."""
+
+    name: str
+    version: int
+    content: str
+    execution_mode: str = "fork"
+    allowed_tools: tuple[str, ...] = ()
+    single_file: bool = True
+
+
+def _verify_digest(resolver: ContextIntegrityResolver, user_id: int, captured: _SkillCapture) -> None:
+    name = captured.parsed.name
+    try:
+        resolver.require_digest_allowed(
+            skill_asset_id(user_id, name),
+            current_digest=skill_digest(user_id, name, {_MAIN_FILE: captured.raw_bytes}),
+            purpose="skill_execution",
+        )
+    except ContextIntegrityBlocked:
+        raise _SnapshotError(_SnapshotFailure.NOT_FOUND) from None
+    except Exception:  # noqa: BLE001 - shared resolver failures must not expose asset details
+        raise _SnapshotError(_SnapshotFailure.INTEGRITY_UNAVAILABLE) from None
+
+
+def _reconcile(db: CharactersRAGDB, captured: _SkillCapture, directory: Path, deadline: float) -> SkillRunSnapshot:
+    parsed = captured.parsed
+    name = parsed.name
+    row = db.get_skill_registry(name, include_deleted=True)
+    if row is not None and (row["deleted"] or not row["user_invocable"] or row["disable_model_invocation"]):
+        raise _SnapshotError(_SnapshotFailure.NOT_FOUND)
+    captured.check_replacement(row["uuid"] if row else None)
+    if parsed.context != "fork":
+        raise _SnapshotError(_SnapshotFailure.REQUIRES_FORK)
+    if parsed.allowed_tools:
+        raise _SnapshotError(_SnapshotFailure.TOOLS_UNSUPPORTED)
+    if parsed.model is not None:
+        raise _SnapshotError(_SnapshotFailure.MODEL_SELECTOR_UNSUPPORTED)
+
+    payload = {
+        "name": name,
+        "description": parsed.description,
+        "argument_hint": parsed.argument_hint,
+        "context": parsed.context,
+        "allowed_tools": None,
+        "model": None,
+        "disable_model_invocation": False,
+        "user_invocable": True,
+        "directory_path": str(directory),
+        "file_hash": captured.file_hash,
+    }
+    captured.revalidate()
+    _remaining(deadline)
+    if row is None:
+        uuid, version = db.insert_skill_registry(payload), 1
+    else:
+        uuid, version = row["uuid"], row["version"]
+        if not uuid or type(version) is not int or version < 1 or row["name"] != name:
+            raise _SnapshotError(_SnapshotFailure.CHANGED)
+        if row["file_hash"] != captured.file_hash or row["directory_path"] != str(directory):
+            db.update_skill_registry(name, payload, expected_version=version, expected_uuid=uuid)
+            version += 1
+    current = db.get_skill_registry(name, include_deleted=True)
+    if (
+        not current
+        or current["deleted"]
+        or not current["user_invocable"]
+        or current["disable_model_invocation"]
+        or (current["name"], current["uuid"], current["version"], current["file_hash"], current["directory_path"])
+        != (name, uuid, version, captured.file_hash, str(directory))
+    ):
+        raise _SnapshotError(_SnapshotFailure.CHANGED)
+    captured.check_replacement(uuid)
+    captured.revalidate()
+    _remaining(deadline)
+    return SkillRunSnapshot(name, version, parsed.content)
+
+
+def load_skill_run_snapshot(
+    *, user_id: int, db_path: Path, name: str, resolver: ContextIntegrityResolver | None, deadline: float
+) -> SkillRunSnapshot:
+    """Capture, verify, reconcile and release synchronously on one worker."""
+    from tldw_Server_API.app.core.DB_Management.chacha.skill_execution import skill_execution_database
+
+    if type(user_id) is not int or user_id <= 0:
+        raise _SnapshotError(_SnapshotFailure.UNAVAILABLE)
+    if resolver is None or resolver.boot_state.mode not in ("enforce", "hardened") or resolver.boot_state.degraded:
+        raise _SnapshotError(_SnapshotFailure.INTEGRITY_UNAVAILABLE)
+    try:
+        _remaining(deadline)
+        owner = DatabasePaths.resolve_user_db_base_dir() / str(user_id)
+        if db_path != owner / DatabasePaths.CHACHA_DB_NAME:
+            raise _SnapshotError(_SnapshotFailure.UNAVAILABLE)
+        with _capture_execution_skill(owner, name, deadline=deadline) as captured:
+            if not captured.parsed.user_invocable or captured.parsed.disable_model_invocation:
+                raise _SnapshotError(_SnapshotFailure.NOT_FOUND)
+            _verify_digest(resolver, user_id, captured)
+            _remaining(deadline)
+            with skill_execution_database(user_id, db_path) as db, db.transaction():
+                result = _reconcile(db, captured, owner / "skills" / name, deadline)
+            captured.revalidate()
+        _remaining(deadline)
+        return result
+    except _SnapshotError:
+        raise
+    except ConflictError:
+        raise _SnapshotError(_SnapshotFailure.CHANGED) from None
+    except Exception:  # noqa: BLE001 - contain backend and release failures at the worker boundary
+        raise _SnapshotError(_SnapshotFailure.UNAVAILABLE) from None

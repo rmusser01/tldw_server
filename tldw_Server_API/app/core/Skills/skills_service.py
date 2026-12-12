@@ -145,6 +145,19 @@ def _read_regular_file_bytes_no_follow(path: Path) -> bytes:
             os.close(fd)
 
 
+def skill_asset_id(user_id: int, name: str) -> str:
+    """Canonical Context Integrity identity for a user Skill."""
+    return f"skill:user:{user_id}/{name}"
+
+
+def skill_digest(user_id: int, name: str, files: dict[str, bytes]) -> str:
+    """Bind the exact file map to the owner and canonical Skill name."""
+    return canonical_filesystem_digest(
+        source_type="skill_file", asset_id=skill_asset_id(user_id, name),
+        files=files, metadata={"skill_name": name},
+    )
+
+
 class SkillMetadata:
     """Metadata for a stored skill."""
 
@@ -1024,7 +1037,7 @@ class SkillsService:
 
     def _skill_asset_id(self, name: str) -> str:
         """Return the Context Integrity asset id for a user skill."""
-        return f"skill:user:{self.user_id}/{name}"
+        return skill_asset_id(self.user_id, name)
 
     def _relative_skill_path(self, skill_dir: Path, path: Path) -> str:
         try:
@@ -1167,12 +1180,7 @@ class SkillsService:
 
     def _skill_digest(self, name: str, files: dict[str, bytes]) -> str:
         """Compute the same canonical digest used by startup skill inventory."""
-        return canonical_filesystem_digest(
-            source_type="skill_file",
-            asset_id=self._skill_asset_id(name),
-            files=files,
-            metadata={"skill_name": name},
-        )
+        return skill_digest(self.user_id, name, files)
 
     def _is_skill_allowed(self, name: str, *, purpose: str) -> bool:
         """Return whether a skill can be advertised for a model-facing purpose."""

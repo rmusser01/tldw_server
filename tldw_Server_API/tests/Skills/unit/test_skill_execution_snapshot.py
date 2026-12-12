@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import hashlib
 import os
+import time
 from contextlib import contextmanager
 from dataclasses import FrozenInstanceError
 from pathlib import Path
@@ -14,7 +15,12 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from tldw_Server_API.app.core.Context_Integrity.models import ContextIntegrityBootState
+from tldw_Server_API.app.core.Context_Integrity.resolver import ContextIntegrityResolver
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock
 from tldw_Server_API.app.core.Skills import execution_snapshot as snapshot
+from tldw_Server_API.app.core.Skills.skills_service import SkillsService
 
 
 def _document(header: str, body: str = "Summarize the record.") -> bytes:
@@ -22,6 +28,208 @@ def _document(header: str, body: str = "Summarize the record.") -> bytes:
 
 
 _VALID = _document("context: fork")
+
+
+@pytest.fixture
+def registry(owner_dir, monkeypatch):
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(owner_dir.parent))
+    db = CharactersRAGDB(owner_dir / "ChaChaNotes.db", client_id="42")
+    try:
+        yield SkillsService(42, owner_dir, db=db)
+    finally:
+        db.close_all_connections()
+
+
+def _approved(service, raw=_VALID, mode="enforce", degraded=False):
+    resolver = ContextIntegrityResolver(ContextIntegrityBootState(mode, degraded, None, None))
+    resolver.approve_asset_digest(
+        service._skill_asset_id("review"), digest=service._skill_digest("review", {"SKILL.md": raw})
+    )
+    return resolver
+
+
+def _load(service, resolver, seconds=5):
+    return snapshot.load_skill_run_snapshot(
+        user_id=service.user_id,
+        db_path=service.base_path / "ChaChaNotes.db",
+        name="review",
+        resolver=resolver,
+        deadline=time.monotonic() + seconds,
+    )
+
+
+def test_targeted_insert_reuse_and_refresh(registry, monkeypatch):
+    resolver = _approved(registry, mode="hardened")
+    purposes = []
+    check = resolver.require_digest_allowed
+
+    def record(*args, **kwargs):
+        purposes.append(kwargs["purpose"])
+        return check(*args, **kwargs)
+
+    monkeypatch.setattr(resolver, "require_digest_allowed", record)
+    monkeypatch.setattr(CharactersRAGDB, "list_skill_registry", lambda *_a, **_kw: pytest.fail("catalog scan"))
+    db = registry.db
+    db.insert_skill_registry({"name": "other", "directory_path": "unused"})
+    before = db.get_skill_registry("other")
+    result = _load(registry, resolver)
+    assert result.version == 1
+    assert result.content == "Summarize the record."
+    assert purposes == ["skill_execution"]
+    assert _load(registry, resolver) == result
+    row = db.get_skill_registry("review")
+    assert row["file_hash"] == hashlib.sha256(_VALID).hexdigest()
+    db.update_skill_registry("review", {"directory_path": "unused"}, 1)
+    raw = _document("context: fork", "New instructions")
+    (registry.skills_dir / "review" / "SKILL.md").write_bytes(raw)
+    updated = _load(registry, _approved(registry, raw))
+    assert (updated.version, updated.content) == (3, "New instructions")
+    assert db.get_skill_registry("review")["uuid"] == row["uuid"]
+    assert db.get_skill_registry("other") == before
+
+
+@pytest.mark.parametrize("mode,degraded", [(None, False), ("audit_only", False), ("enforce", True)])
+def test_non_enforcing_resolver_never_indexes(registry, mode, degraded):
+    resolver = _approved(registry, mode=mode, degraded=degraded) if mode else None
+    with pytest.raises(snapshot._SnapshotError, match="integrity_unavailable"):
+        _load(registry, resolver)
+    assert registry.db.get_skill_registry("review") is None
+
+
+@pytest.mark.parametrize(
+    "header,reason",
+    [
+        ("context: fork\nuser-invocable: false", "not_found"),
+        ("context: fork\ndisable-model-invocation: true", "not_found"),
+        ("context: fork\nmodel: 1", "not_found"),
+        ("context: inline\nallowed-tools: [Read]", "requires_fork"),
+        ("context: fork\nallowed-tools: [Read]\nmodel: custom", "tools_unsupported"),
+        ("context: fork\nmodel: custom", "model_selector_unsupported"),
+    ],
+)
+def test_visibility_precedes_eligibility_and_rejection_never_writes(registry, header, reason):
+    raw = _document(header)
+    (registry.skills_dir / "review" / "SKILL.md").write_bytes(raw)
+    with pytest.raises(snapshot._SnapshotError, match="not_found"):
+        _load(registry, _approved(registry))
+    with pytest.raises(snapshot._SnapshotError, match=reason):
+        _load(registry, _approved(registry, raw))
+    assert registry.db.get_skill_registry("review") is None
+
+
+def test_deleted_skill_stays_deleted_even_if_current_bytes_are_approved(registry):
+    db = registry.db
+    db.insert_skill_registry({"name": "review", "directory_path": "unused", "deleted": True})
+    before = db.get_skill_registry("review", include_deleted=True)
+    raw = _document("context: inline")
+    (registry.skills_dir / "review" / "SKILL.md").write_bytes(raw)
+    with pytest.raises(snapshot._SnapshotError, match="not_found"):
+        _load(registry, _approved(registry, raw))
+    assert db.get_skill_registry("review", include_deleted=True) == before
+
+
+@pytest.mark.parametrize("change", ["file", "lock", "row"])
+def test_change_after_write_aborts_snapshot_transaction(registry, monkeypatch, change):
+    insert = CharactersRAGDB.insert_skill_registry
+
+    def changed(db, payload):
+        uuid = insert(db, payload)
+        if change == "file":
+            (registry.skills_dir / "review" / "SKILL.md").write_bytes(b"changed")
+        elif change == "lock":
+            registry.trash_lock_path.unlink()
+            registry.trash_lock_path.touch()
+        else:
+            db.update_skill_registry("review", {"description": "changed"}, 1)
+        return uuid
+
+    monkeypatch.setattr(CharactersRAGDB, "insert_skill_registry", changed)
+    with pytest.raises(snapshot._SnapshotError, match="changed"):
+        _load(registry, _approved(registry))
+    assert registry.db.get_skill_registry("review") is None
+
+
+def test_existing_mutation_lock_blocks_capture_until_deadline(registry):
+    lock = FileLock(registry.trash_lock_path)
+    assert lock.acquire()
+    try:
+        with pytest.raises(snapshot._SnapshotError, match="unavailable"):
+            _load(registry, _approved(registry), seconds=0.03)
+    finally:
+        lock.release()
+    assert registry.db.get_skill_registry("review") is None
+
+
+def test_lock_must_be_regular_and_not_linked(registry):
+    registry.trash_lock_path.symlink_to(registry.skills_dir / "review" / "SKILL.md")
+    with pytest.raises(snapshot._SnapshotError, match="unavailable"):
+        _load(registry, _approved(registry))
+    assert registry.db.get_skill_registry("review") is None
+
+
+def test_owner_mismatch_rejected_before_lock_or_database(registry):
+    with pytest.raises(snapshot._SnapshotError, match="unavailable"):
+        snapshot.load_skill_run_snapshot(
+            user_id=43,
+            db_path=registry.base_path / "ChaChaNotes.db",
+            name="review",
+            resolver=_approved(registry),
+            deadline=time.monotonic() + 1,
+        )
+    assert not registry.trash_lock_path.exists()
+
+
+def test_snapshot_expired_before_open_never_acquires_lock(registry):
+    with pytest.raises(snapshot._SnapshotError, match="unavailable"):
+        _load(registry, _approved(registry), seconds=-1)
+    assert not registry.trash_lock_path.exists()
+
+
+@pytest.mark.parametrize("versioned", [True, False])
+def test_unresolved_replacement_does_not_advance_registry(registry, versioned):
+    _load(registry, _approved(registry))
+    before = registry.db.get_skill_registry("review")
+    backup = registry.skills_dir / (".replacing-" + before["uuid"] + (".v1" if versioned else ""))
+    active = registry.skills_dir / "review"
+    active.rename(backup)
+    active.mkdir()
+    raw = _document("context: fork", "pending replacement")
+    (active / "SKILL.md").write_bytes(raw)
+    with pytest.raises(snapshot._SnapshotError, match="changed"):
+        _load(registry, _approved(registry, raw))
+    assert registry.db.get_skill_registry("review") == before
+    assert (backup / "SKILL.md").read_bytes() == _VALID
+
+
+def test_path_resolution_warning_omits_fallback_path(monkeypatch):
+    from loguru import logger
+
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+
+    monkeypatch.delenv("USER_DB_BASE_DIR", raising=False)
+    messages = []
+    sink = logger.add(messages.append, level="WARNING")
+    try:
+        base = DatabasePaths.resolve_user_db_base_dir()
+    finally:
+        logger.remove(sink)
+    assert str(base) not in "".join(messages)
+
+
+def test_failed_checkout_release_cannot_publish_capture(registry, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.chacha import skill_execution
+
+    real_db = skill_execution.skill_execution_database
+
+    @contextmanager
+    def failed_release(*args):
+        with real_db(*args) as db:
+            yield db
+        raise RuntimeError("private-release-detail")
+
+    monkeypatch.setattr(skill_execution, "skill_execution_database", failed_release)
+    with pytest.raises(snapshot._SnapshotError, match="^unavailable$"):
+        _load(registry, _approved(registry))
 
 
 @pytest.fixture

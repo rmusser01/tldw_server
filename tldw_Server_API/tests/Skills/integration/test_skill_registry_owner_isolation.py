@@ -1,9 +1,15 @@
 """Shared Skill registry ownership must survive another user's filesystem sync."""
 
+import time
+
 import pytest
 
+from tldw_Server_API.app.core.Context_Integrity.models import ContextIntegrityBootState
+from tldw_Server_API.app.core.Context_Integrity.resolver import ContextIntegrityResolver
+from tldw_Server_API.app.core.DB_Management import ChaChaNotes_DB as chacha
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.Skills.execution_snapshot import load_skill_run_snapshot
 from tldw_Server_API.app.core.Skills.skills_service import SkillsService
 
 pytestmark = pytest.mark.integration
@@ -34,6 +40,33 @@ def skill_owners(pg_restricted_backend, tmp_path):
 def registry(service, name):
     with service.db.transaction():
         return service.db.get_skill_registry(name, include_deleted=True)
+
+
+def test_execution_snapshots_keep_same_name_revisions_owner_scoped(skill_owners, pg_restricted_backend, monkeypatch):
+    alice, bob = skill_owners
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(alice.base_path.parent.resolve()))
+    monkeypatch.setattr(chacha, "get_content_backend", lambda config: pg_restricted_backend)
+    resolver = ContextIntegrityResolver(ContextIntegrityBootState("enforce", False, None, None))
+
+    def load(service, content):
+        directory = service.skills_dir / "review"
+        directory.mkdir(exist_ok=True)
+        raw = f"---\ncontext: fork\n---\n{content}".encode()
+        (directory / "SKILL.md").write_bytes(raw)
+        resolver.approve_asset_digest(
+            service._skill_asset_id("review"), digest=service._skill_digest("review", {"SKILL.md": raw})
+        )
+        return load_skill_run_snapshot(
+            user_id=service.user_id, db_path=service.base_path.resolve() / "ChaChaNotes.db",
+            name="review", resolver=resolver, deadline=time.monotonic() + 5,
+        )
+
+    assert load(alice, "first").version == 1
+    assert load(bob, "second").content == "second"
+    before = registry(bob, "review")
+    assert load(alice, "updated").version == 2
+    assert registry(bob, "review") == before
+    assert registry(alice, "review")["uuid"] != before["uuid"]
 
 
 @pytest.mark.asyncio

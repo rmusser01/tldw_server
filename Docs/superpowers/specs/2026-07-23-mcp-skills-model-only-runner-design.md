@@ -244,7 +244,10 @@ does not restore, tombstone, or adopt any row. The loader never trusts a stored
 directory path over the expected owner-scoped path. It writes nothing for a
 hidden, denied, or ineligible Skill. After a row mutation, filesystem
 identity/inventory and the selected registry row are revalidated before the
-immutable snapshot can escape the lock.
+immutable snapshot can escape the lock. Do not advance a revision with
+pending replacement evidence for that name or UUID. Only the existing
+Skills recovery process may resolve that state. If the bounded parent
+inventory cannot establish absence of a pending replacement, fail closed.
 
 The execution snapshot path requires an available Context Integrity resolver in
 `enforce` or `hardened` mode and a positive digest-allowed decision for the

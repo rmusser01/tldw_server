@@ -90,15 +90,15 @@ after a failed close; both SQLite and PostgreSQL retain isolation.
 and the Skills integration suites for registry owner isolation, PostgreSQL
 schema, and checkouts.
 
-**Status**: Not Started
+**Status**: In Progress
 
-- [ ] Add tests for audit-only/missing/degraded resolver, purpose and digest
+- [x] Add tests for audit-only/missing/degraded resolver, purpose and digest
   binding, no aggregate sync, exact owner identity, ignored stored paths, no
   write for invalid/hidden/ineligible files, insert and active-row CAS, deleted
   row refusal, a same-name replacement at the same version, and final
   revalidation after mutation. Include two owners with the same name and an
   unowned legacy row under the existing PostgreSQL fixture/role.
-- [ ] Add the targeted operation in `execution_snapshot.py`; reuse the
+- [x] Add the targeted operation in `execution_snapshot.py`; reuse the
   canonical asset ID and filesystem-digest construction from
   `Skills/skills_service.py`. Do not call the bundle walk, discovery cache,
   sync, or constructor side effects of the read-only service. Require an
@@ -106,15 +106,16 @@ schema, and checkouts.
   single-file digest with `purpose="skill_execution"`, and verify the distinct
   raw-byte SHA-256 against the active row before returning a snapshot.
   Distinguish resolver unavailability from ordinary per-asset denial.
-- [ ] Serialize read and selected-row write using the same `skills/.trash.lock`
+- [x] Serialize read and selected-row write using the same `skills/.trash.lock`
   and OS lock primitive as existing mutations. If needed, add a narrow
   descriptor-relative acquisition path to
   `tldw_Server_API/app/core/Infrastructure/distributed_lock.py` for a regular,
   identity-checked lock file; keep the existing callers unchanged. Bound the
   lock wait by the caller's remaining snapshot time, not the Trash default.
   Hold directory/file identity through row revalidation; fail closed on
-  mutation, conflict, or replacement without retrying.
-- [ ] Use explicit trusted `RequestContext.user_id` and
+  mutation, conflict, or replacement without retrying. Refuse pending
+  replacement backups for this name or UUID; CRUD recovery owns those files.
+- [x] Use explicit trusted `RequestContext.user_id` and
   `RequestContext.db_paths["chacha"]` in the MCP loader added in Stage 3. Validate
   the canonical positive user identity and owner-bound DB target before opening
   it; pass `client_id=str(user_id)` for PostgreSQL RLS. In
@@ -124,7 +125,7 @@ schema, and checkouts.
   update the captured active UUID/version; never restore, tombstone, or adopt
   any row. Verify returned name, UUID, version, hash and file evidence before
   handing out the frozen snapshot.
-- [ ] Build/capture/release in a single synchronous operation. Use
+- [x] Build/capture/release in a single synchronous operation. Use
   `chacha_operation(independent=True)` for PostgreSQL; never close the shared
   pool or borrow the caller's active checkout. It owns PG only. For SQLite,
   release the task-owned checkout on the same worker, propagating errors; add
@@ -137,6 +138,11 @@ schema, and checkouts.
   runner call paths. Verify SQLite and the real PostgreSQL fixture path;
   document fixture-reported unavailability and run the PG cases in CI before
   declaring this stage qualified.
+
+Stage 2 local verification (2026-12-11): 603 passed, 22 PostgreSQL cases
+skipped by the fixture; the final focused rerun including SQLite replacement
+passed 105 tests. Compilation and Bandit passed. Restricted-role PostgreSQL
+qualification is still required before marking this stage complete.
 
 ## Stage 3: Bounded Rendering, Dispatch, And Worker Ownership
 **Goal**: Validate, capture/release, render, and call one managed completion port.

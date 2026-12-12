@@ -480,12 +480,10 @@ class DatabasePaths:
                 base_path = (
                     Path(tempfile.gettempdir()) / "tldw_user_databases_test" / safe_run_tag
                 ).resolve()
-                logger.warning(
-                    f"USER_DB_BASE_DIR not configured in tests, using isolated fallback: {base_path}"
-                )
+                logger.warning("USER_DB_BASE_DIR not configured in tests, using isolated fallback")
             else:
                 base_path = (project_root / "Databases" / "user_databases").resolve()
-                logger.warning(f"USER_DB_BASE_DIR not configured, using fallback: {base_path}")
+                logger.warning("USER_DB_BASE_DIR not configured, using fallback")
         else:
             base_path = _normalize_user_db_base_dir(Path(user_db_base))
         return base_path

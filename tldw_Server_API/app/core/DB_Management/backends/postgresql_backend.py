@@ -247,8 +247,12 @@ class PostgreSQLConnectionPool(ConnectionPool):
             raise
         return conn
 
-    def return_connection(self, connection: Any) -> None:
+    def return_connection(self, connection: Any, *, strict: bool = False) -> None:
+        """Return a checkout, optionally surfacing reset and check-in failures."""
         if self._closed or connection is None:
+            if strict and connection is not None:
+                connection.close()
+                return
             with suppress(*_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
                 connection.close()
             return
@@ -259,7 +263,7 @@ class PostgreSQLConnectionPool(ConnectionPool):
             _reset_pooled_connection(connection)
         except BaseException as exc:
             self.discard_connection(connection)
-            if not isinstance(exc, _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
+            if strict or not isinstance(exc, _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
                 raise
             logger.bind(exception_type=type(exc).__name__).warning(
                 "Discarding PostgreSQL checkout after return cleanup failed"
@@ -270,6 +274,8 @@ class PostgreSQLConnectionPool(ConnectionPool):
         except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS:
             with suppress(*_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
                 connection.close()
+            if strict:
+                raise
 
     def invalidate_connection(self, connection: Any) -> None:
         """Discard a failed checkout while preserving pool capacity bookkeeping.
