@@ -87,43 +87,30 @@ def _request_fields_set(request: Any) -> set[str]:
         return set()
 
 
-def _resolve_implicit_feedback_user_id(
+def resolve_rag_user_id(
     request_user_id: Optional[str],
     current_user: Optional[Any],
     *,
-    single_user_id_resolver: Callable[[], Any],
+    single_user_id_resolver: Callable[[], Any] = _default_single_user_id_resolver,
 ) -> Optional[str]:
-    raw_request = str(request_user_id).strip() if request_user_id is not None else ""
-    if raw_request:
-        if raw_request.lower() == "single_user":
-            if current_user is not None:
-                current_id = getattr(current_user, "id_int", None)
-                if isinstance(current_id, int):
-                    return str(current_id)
-                fallback_id = getattr(current_user, "id", None)
-                if fallback_id is not None:
-                    fallback_raw = str(fallback_id).strip()
-                    if fallback_raw:
-                        return fallback_raw
-            try:
-                return str(single_user_id_resolver())
-            except (RuntimeError, ValueError, OSError, TypeError):
-                return None
-        return raw_request
-
-    if current_user is None:
+    """Use the trusted owner, reserving explicit IDs for principal-free internal calls."""
+    candidate: Any = request_user_id
+    if current_user is not None:
+        candidate = getattr(current_user, "id_int", None)
+        if not isinstance(candidate, int):
+            candidate = getattr(current_user, "id", None)
+        if candidate is None:
+            candidate = getattr(current_user, "user_id", None)
+    if isinstance(candidate, bool) or not isinstance(candidate, (int, str)):
         return None
-
-    current_id = getattr(current_user, "id_int", None)
-    if isinstance(current_id, int):
-        return str(current_id)
-
-    fallback_id = getattr(current_user, "id", None)
-    if fallback_id is None:
+    raw = str(candidate).strip()
+    if raw.lower() != "single_user":
+        return raw or None
+    try:
+        configured = int(str(single_user_id_resolver()).strip())
+    except (RuntimeError, ValueError, OSError, TypeError):
         return None
-
-    fallback_raw = str(fallback_id).strip()
-    return fallback_raw or None
+    return str(configured) if configured > 0 else None
 
 
 def apply_search_agent_defaults(
@@ -259,26 +246,19 @@ def resolve_rag_request(
                 continue
             payload[field_name] = value
 
-    resolved_storage_user_id = _resolve_implicit_feedback_user_id(
+    resolved_storage_user_id = resolve_rag_user_id(
         payload.get("user_id"),
         current_user,
         single_user_id_resolver=single_user_id_resolver,
     )
-    if resolved_storage_user_id is None:
-        resolved_storage_user_id = _resolve_implicit_feedback_user_id(
-            None,
-            current_user,
-            single_user_id_resolver=single_user_id_resolver,
-        )
+    if current_user is not None and resolved_storage_user_id is None:
+        raise ValueError("An authenticated RAG request requires a storage owner")
 
-    if payload.get("feedback_user_id") is not None:
-        resolved_feedback_user_id = _resolve_implicit_feedback_user_id(
-            payload.get("feedback_user_id"),
-            current_user,
-            single_user_id_resolver=single_user_id_resolver,
+    resolved_feedback_user_id = resolved_storage_user_id
+    if current_user is None and payload.get("feedback_user_id") is not None:
+        resolved_feedback_user_id = resolve_rag_user_id(
+            payload["feedback_user_id"], None, single_user_id_resolver=single_user_id_resolver,
         )
-    else:
-        resolved_feedback_user_id = resolved_storage_user_id
 
     payload["user_id"] = resolved_storage_user_id
     payload["feedback_user_id"] = resolved_feedback_user_id

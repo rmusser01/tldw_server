@@ -24,6 +24,7 @@ from tldw_Server_API.app.core.RAG.rag_service.request_bundle import (
 from tldw_Server_API.app.core.RAG.rag_service.request_resolution import (
     ResolvedRAGRequest,
     resolve_rag_request,
+    resolve_rag_user_id,
 )
 from tldw_Server_API.app.core.RAG.rag_service.retrieval_plan import (
     RetrievalPlan,
@@ -180,25 +181,9 @@ def build_standard_request_bundle(
 
 def resolve_source_health_user_id(current_user: Optional[Any], request_user_id: Optional[str] = None) -> Optional[str]:
     """Resolve a filesystem-safe user directory component without creating storage."""
-    candidates: list[Any] = []
-    if current_user is not None:
-        for attr in ("id", "id_int"):
-            candidates.append(getattr(current_user, attr, None))
-    candidates.append(request_user_id)
-
-    for candidate in candidates:
-        if candidate is None:
-            continue
-        raw = str(candidate).strip()
-        if raw.isdigit() and int(raw) > 0:
-            return raw
-    try:
-        fallback = DatabasePaths.get_single_user_id()
-        fallback_raw = str(fallback).strip()
-        if fallback_raw.isdigit() and int(fallback_raw) > 0:
-            return fallback_raw
-    except (RuntimeError, ValueError, OSError, TypeError):
-        logger.debug("Failed to resolve single-user ID for source health path", exc_info=True)
+    owner = resolve_rag_user_id(request_user_id or "single_user", current_user)
+    if owner and owner.isdecimal() and int(owner) > 0:
+        return owner
     return None
 
 
