@@ -5,8 +5,10 @@
 import asyncio
 import contextlib
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
+from hmac import compare_digest
 from typing import Any, Optional, Union
 from uuid import UUID
 
@@ -500,6 +502,90 @@ def credential_checked_at(request: Request) -> Optional[datetime]:
     return datetime.fromtimestamp(value, tz=timezone.utc) if isinstance(value, int) else None
 
 
+class AccessTokenDecodeError(HTTPException):
+    """A credential rejection during decoding, before any user or authorization lookup."""
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _VerifiedAccessUser:
+    """Request-local binding for JWT-only callers. Never retain the bearer itself."""
+
+    digest: bytes
+    context: AuthContext
+    user: User
+    authority: AuthPrincipal
+
+
+def verified_access_user(request: Request, token: str) -> Optional[User]:
+    """Reuse a completed JWT check only for its original context, user and bearer."""
+    verified = getattr(request.state, "_verified_access_user", None)
+    if not isinstance(verified, _VerifiedAccessUser):
+        return None
+    if getattr(request.state, "auth", None) is not verified.context:
+        return None
+    cached_user = getattr(request.state, "_auth_user", None)
+    if cached_user is not None and cached_user is not verified.user:
+        return None
+    if not compare_digest(verified.digest, sha256(token.encode()).digest()):
+        return None
+    # Both downstream objects are mutable. Never reuse permissions changed
+    # since verification, even if the same objects are still attached.
+    if not verified.user.is_active or verified.context.principal != verified.authority:
+        return None
+    if _access_principal(verified.user) != verified.authority:
+        return None
+    return verified.user
+
+
+def _access_principal(user: User) -> AuthPrincipal:
+    """Build the request principal from the verified account and its effective permissions."""
+    return AuthPrincipal(
+        kind="user",
+        user_id=user.id_int,
+        api_key_id=None,
+        username=getattr(user, "username", None),
+        email=getattr(user, "email", None),
+        subject=None,
+        token_type="access",
+        jti=None,
+        impersonation=user.impersonation,
+        impersonated_by=user.impersonated_by,
+        roles=list(user.roles or []),
+        permissions=list(user.permissions or []),
+        is_admin=bool(user.is_admin),
+        org_ids=user.org_ids,
+        team_ids=user.team_ids,
+        active_org_id=user.active_org_id,
+        active_team_id=user.active_team_id,
+    )
+
+
+def _attach_access_user(request: Request, token: str, user: User, *, unscoped_access: bool) -> None:
+    """Attach the shared auth context and separate proof for unscoped personal access."""
+    try:
+        principal = _access_principal(user)
+        ip = request.client.host if getattr(request, "client", None) else None
+        user_agent = request.headers.get("User-Agent") if getattr(request, "headers", None) else None
+        request_id = (
+            request.headers.get("X-Request-ID") if getattr(request, "headers", None) else None
+        ) or getattr(request.state, "request_id", None)
+        request.state.auth = AuthContext(
+            principal=principal,
+            ip=ip,
+            user_agent=user_agent,
+            request_id=request_id,
+        )
+        digest = sha256(token.encode()).digest()
+        authority = principal.model_copy(deep=True)
+        request.state._verified_access_user = _VerifiedAccessUser(digest, request.state.auth, user, authority)
+        if unscoped_access and not principal.impersonation:
+            # Keep the verified authority detached from mutable downstream request claims.
+            request.state._verified_unscoped_access_bearer_digest = digest
+            request.state._verified_unscoped_access_principal = authority
+    except _USER_DB_NONCRITICAL_EXCEPTIONS:
+        logger.exception("Unable to populate AuthContext in verify_jwt_and_fetch_user")
+
+
 async def verify_jwt_and_fetch_user(request: Request, token: str = Depends(oauth2_scheme)) -> User:
     """
     Dependency to verify JWT and fetch user details.
@@ -511,6 +597,7 @@ async def verify_jwt_and_fetch_user(request: Request, token: str = Depends(oauth
     if getattr(request, "state", None) is not None:  # before the account read: see credential_checked_at
         request.state.credential_checked_at = int(time.time())
     try:
+        request.state._verified_access_user = None
         request.state._verified_unscoped_access_principal = None
         request.state._verified_unscoped_access_bearer_digest = None
     except _USER_DB_NONCRITICAL_EXCEPTIONS:
@@ -542,6 +629,14 @@ async def verify_jwt_and_fetch_user(request: Request, token: str = Depends(oauth
         raise credentials_exception
     try:
         payload = jwt_service.decode_access_token(token)
+    except _USER_DB_NONCRITICAL_EXCEPTIONS as exc:
+        logger.warning("Access token decoding failed: {}", type(exc).__name__)
+        raise AccessTokenDecodeError(
+            status_code=credentials_exception.status_code,
+            detail=credentials_exception.detail,
+            headers=credentials_exception.headers,
+        ) from exc
+    try:
         raw_subject = payload.get("user_id") or payload.get("sub")  # Handle both formats
         if raw_subject is None:
             logger.warning("Token payload missing user_id/sub claim")
@@ -905,44 +1000,7 @@ async def verify_jwt_and_fetch_user(request: Request, token: str = Depends(oauth
         else:
             logger.debug(f"Failed to set scope context for user {user.id}: {scope_exc}")
 
-    # Populate AuthContext for compatibility with the new principal model
-    try:
-        principal = AuthPrincipal(
-            kind="user",
-            user_id=user.id_int,
-            api_key_id=None,
-            username=getattr(user, "username", None),
-            email=getattr(user, "email", None),
-            subject=None,
-            token_type="access",
-            jti=None,
-            impersonation=user.impersonation,
-            impersonated_by=user.impersonated_by,
-            roles=list(user.roles or []),
-            permissions=list(user.permissions or []),
-            is_admin=bool(user.is_admin),
-            org_ids=org_ids,
-            team_ids=team_ids,
-            active_org_id=active_org_id,
-            active_team_id=active_team_id,
-        )
-        ip = request.client.host if getattr(request, "client", None) else None
-        user_agent = request.headers.get("User-Agent") if getattr(request, "headers", None) else None
-        request_id = (
-            request.headers.get("X-Request-ID") if getattr(request, "headers", None) else None
-        ) or getattr(request.state, "request_id", None)
-        request.state.auth = AuthContext(
-            principal=principal,
-            ip=ip,
-            user_agent=user_agent,
-            request_id=request_id,
-        )
-        if unscoped_access and not principal.impersonation:
-            # Keep the verified authority detached from mutable downstream request claims.
-            request.state._verified_unscoped_access_bearer_digest = sha256(token.encode()).digest()
-            request.state._verified_unscoped_access_principal = principal.model_copy(deep=True)
-    except _USER_DB_NONCRITICAL_EXCEPTIONS:
-        logger.exception("Unable to populate AuthContext in verify_jwt_and_fetch_user")
+    _attach_access_user(request, token, user, unscoped_access=unscoped_access)
 
     if pii_redact_logs:
         logger.info("Authenticated active user (details redacted)")
