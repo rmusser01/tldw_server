@@ -231,13 +231,13 @@ def test_set_flashcard_tags_postgres_uses_on_conflict():
         def execute(self, sql: str, params: Any = None) -> _Cursor:
             self.calls.append(sql)
             sql_upper = sql.strip().upper()
-            if sql_upper.startswith("SELECT ID FROM FLASHCARDS"):
-                return _Cursor(rows=[{"id": 1}])
+            if sql_upper.startswith(("SELECT ID FROM FLASHCARDS", "SELECT ID, VERSION FROM FLASHCARDS")):
+                return _Cursor(rows=[{"id": 1, "version": 1}])
             if sql_upper.startswith("SELECT KEYWORD_ID FROM FLASHCARD_KEYWORDS"):
                 return _Cursor(rows=[])
-            if sql_upper.startswith("SELECT ID, DELETED FROM CHACHA_KEYWORDS"):
+            if sql_upper.startswith("SELECT ID, KEYWORD, DELETED FROM CHACHA_KEYWORDS"):
                 assert params == ("pg-test", "Alpha")
-                return _Cursor(rows=[{"id": 7, "deleted": False}])
+                return _Cursor(rows=[{"id": 7, "keyword": "Alpha", "deleted": False}])
             if "INSERT INTO FLASHCARD_KEYWORDS" in sql_upper:
                 return _Cursor(rowcount=1)
             if sql_upper.startswith("UPDATE FLASHCARDS SET"):
@@ -247,7 +247,7 @@ def test_set_flashcard_tags_postgres_uses_on_conflict():
     conn = _Conn()
 
     @contextmanager
-    def fake_transaction():
+    def fake_transaction(*, preserve_existing: bool = False):  # the signature of CharactersRAGDB.transaction
         yield conn
 
     db.transaction = fake_transaction  # type: ignore[assignment]
