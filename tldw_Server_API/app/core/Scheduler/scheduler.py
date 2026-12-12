@@ -457,25 +457,26 @@ class Scheduler:
         Returns:
             Completed task or None if timeout
         """
-        start = datetime.now(timezone.utc).replace(tzinfo=None)
-
-        while True:
-            task = await self.backend.get_task(task_id)
-
-            if not task:
-                return None
-
-            if task.status in _TERMINAL_STATUSES:
-                return task
-
-            # Check timeout
-            if timeout:
-                elapsed = (datetime.now(timezone.utc).replace(tzinfo=None) - start).total_seconds()
-                if elapsed >= timeout:
-                    return None
-
-            # Wait before checking again
-            await asyncio.sleep(1)
+        deadline = asyncio.timeout(timeout)
+        try:
+            async with deadline:
+                while True:
+                    # A flush can finish while get_task is returning a stale miss.
+                    buffer = self.write_buffer
+                    pending = buffer.pending_flush(task_id) if buffer is not None else None
+                    task = await self.backend.get_task(task_id)
+                    if task is None:
+                        if pending is None:
+                            return None
+                        await pending.wait()
+                    elif task.status in _TERMINAL_STATUSES:
+                        return task
+                    else:
+                        await asyncio.sleep(1)
+        except TimeoutError:
+            if not deadline.expired():
+                raise
+            return None
 
     async def get_queue_status(self, queue_name: Optional[str] = None) -> dict[str, Any]:
         """
