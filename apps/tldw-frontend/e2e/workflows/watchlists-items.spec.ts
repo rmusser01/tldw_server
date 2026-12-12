@@ -490,7 +490,7 @@ test.describe("Watchlists Items Reader", () => {
     await waitForConnection(page)
     for (const item of items.slice(0, 12)) await page.getByTestId("watchlists-item-select-" + item.id).check()
     await page.getByTestId("watchlists-constrained-nav-trigger").click()
-    await page.getByTestId("watchlists-constrained-nav-drawer").getByRole("button", { name: "Reports", exact: true }).click()
+    await page.getByTestId("watchlists-constrained-nav-drawer").getByRole("button", { name: /^Reports\b/ }).click()
     await page.getByRole("button", { name: "Create report", exact: true }).first().click()
     const builder = page.getByRole("dialog", { name: "Create report" })
     const generate = builder.getByRole("button", { name: /Proceed with warnings|Generate report/ })
