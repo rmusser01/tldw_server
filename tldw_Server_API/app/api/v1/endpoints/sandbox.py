@@ -1180,6 +1180,25 @@ async def upload_files(
     return SandboxFileUploadResponse(session_id=session_id, bytes_received=written, file_count=count)
 
 
+async def _prepare_inline_files(payload: SandboxRunCreateRequest) -> list[tuple[str, bytes]]:
+    """Prepare the bounded batch off-loop and retain the REST error contract."""
+    try:
+        return await asyncio.to_thread(
+            _sandbox_default.sandbox_service.parse_inline_files,
+            [{"path": f.path, "content_b64": f.content_b64} for f in payload.files or ()],
+        )
+    except ValueError as e:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": {
+                    "code": "invalid_inline_file",
+                    "message": str(e),
+                }
+            },
+        ) from e
+
+
 @router.post("/runs", response_model=SandboxRunStatus, summary="Start a sandbox run (one-shot or for a session)")
 async def start_run(
     request: Request,
@@ -1209,21 +1228,7 @@ async def start_run(
     """
     if payload.session_id:
         _require_session_owner(payload.session_id, current_user)
-    try:
-        files_inline = await asyncio.to_thread(
-            _sandbox_default.sandbox_service.parse_inline_files,
-            [{"path": f.path, "content_b64": f.content_b64} for f in payload.files or ()],
-        )
-    except ValueError as e:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "error": {
-                    "code": "invalid_inline_file",
-                    "message": str(e),
-                }
-            },
-        ) from e
+    files_inline = await _prepare_inline_files(payload)
     try:
         default_exec_to = int(getattr(app_settings, "SANDBOX_DEFAULT_EXEC_TIMEOUT_SEC", 300))
     except _SANDBOX_NONCRITICAL_EXCEPTIONS:
