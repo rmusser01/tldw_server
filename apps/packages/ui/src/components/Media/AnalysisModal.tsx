@@ -303,9 +303,9 @@ function OwnedAnalysisModal({
         if (!cancelled) {
           setModels(allModels || [])
         }
-      } catch (err) {
-        console.warn('Failed to load models:', err)
+      } catch {
         if (!cancelled) {
+          console.warn('Analysis model catalog unavailable')
           setModels([])
         }
       } finally {

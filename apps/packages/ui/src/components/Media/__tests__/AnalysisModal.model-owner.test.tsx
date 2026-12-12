@@ -178,6 +178,12 @@ vi.mock("@/hooks/useAntdMessage", () => ({
 const streamChunk = (text: string) =>
   `data: ${JSON.stringify({ tldw_media_source_sha256: "a".repeat(64), choices: [{ delta: { content: text } }] })}`;
 
+const failedStream = (failure: Error) => ({
+  [Symbol.asyncIterator]: () => ({
+    next: async () => { throw failure; },
+  }),
+});
+
 describe("AnalysisModal explicit model with the mounted shared owner", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -205,12 +211,31 @@ describe("AnalysisModal explicit model with the mounted shared owner", () => {
     expect(mocks.bgStream).not.toHaveBeenCalled();
   });
 
+  it("rechecks the catalog on reopen without logging a provider error or reusing stale models", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const props = { onClose: vi.fn(), mediaId: 42 };
+      const view = render(<AnalysisModal {...props} open />);
+      const generate = () => screen.getByRole("button", { name: "Generate Analysis" });
+      await waitFor(() => expect(generate()).toBeEnabled());
+      view.rerender(<AnalysisModal {...props} open={false} />);
+      mocks.getChatModels.mockRejectedValueOnce(new Error("private-upstream-sentinel"));
+      view.rerender(<AnalysisModal {...props} open />);
+      await screen.findByText(/check your server connection and provider setup/i);
+      expect(mocks.getChatModels).toHaveBeenLastCalledWith(true, { requireFresh: true });
+      expect(generate()).toBeDisabled();
+      expect(warn.mock.calls.flat().map(String).join(" ")).not.toContain("private-upstream-sentinel");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("offers recovery when the selected model becomes unavailable", async () => {
     const failure = Object.assign(new Error("Provider rejected the request"), {
       status: 400,
       details: { detail: { error_code: "model_not_available" } },
     });
-    mocks.bgStream.mockImplementation(() => (async function* () { throw failure; })());
+    mocks.bgStream.mockReturnValue(failedStream(failure));
     mocks.bgRequest.mockRejectedValue(failure);
     render(<AnalysisModal open onClose={vi.fn()} mediaId={42} />);
     const generate = screen.getByRole("button", { name: "Generate Analysis" });
@@ -226,7 +251,7 @@ describe("AnalysisModal explicit model with the mounted shared owner", () => {
       status: 402,
       details: { detail: { error: "limit_exceeded", category: "llm_tokens_month" } },
     });
-    mocks.bgStream.mockImplementation(() => (async function* () { throw failure; })());
+    mocks.bgStream.mockReturnValue(failedStream(failure));
     mocks.bgRequest.mockRejectedValue(failure);
     render(<AnalysisModal open onClose={vi.fn()} mediaId={42} />);
     const generate = screen.getByRole("button", { name: "Generate Analysis" });
