@@ -126,7 +126,7 @@ Installer flags:
 | Chatterbox | Local PyTorch | Manual runtime deps + `pip install chatterbox-tts` (+ `.[TTS_chatterbox_lang]` for multilingual preprocessing) | Yes (5–20 s) | [Chatterbox Runbook](https://github.com/rmusser01/tldw_server/blob/main/Docs/STT-TTS/CHATTERBOX_SETUP.md) |
 | VibeVoice | Local PyTorch | `pip install -e ".[TTS_vibevoice]"` + clone [VibeVoice](https://github.com/microsoft/VibeVoice) | Yes (3–30 s) | [VibeVoice Guide](https://github.com/rmusser01/tldw_server/blob/main/Docs/STT-TTS/VIBEVOICE_GETTING_STARTED.md) |
 | Higgs Audio V2 | Local PyTorch | `pip install -e ".[TTS_higgs]"` + install `bosonai/higgs-audio` | Yes (3–10 s) | [TTS Setup Guide](https://github.com/rmusser01/tldw_server/blob/main/Docs/STT-TTS/TTS-SETUP-GUIDE.md#higgs-audio-v2-setup) |
-| Dia | Local PyTorch | `pip install torch transformers accelerate nltk spacy` | Yes (dialogue prompts) | [TTS Setup Guide](https://github.com/rmusser01/tldw_server/blob/main/Docs/STT-TTS/TTS-SETUP-GUIDE.md#dia-setup) |
+| Dia | Local PyTorch | `python Helper_Scripts/TTS_Installers/install_tts_dia.py` | Yes (dialogue prompts) | [TTS Setup Guide](https://github.com/rmusser01/tldw_server/blob/main/Docs/STT-TTS/TTS-SETUP-GUIDE.md#dia-setup) |
 | IndexTTS2 | Local PyTorch | Download checkpoints to `checkpoints/index_tts2/` | Yes (zero-shot, 12 GB+ VRAM) | [TTS README](https://github.com/rmusser01/tldw_server/blob/main/tldw_Server_API/app/core/TTS/TTS-README.md#indextts2-adapter) |
 | PocketTTS | Local ONNX | `pip install -e ".[TTS_pocket_tts]"` | **Required** (reference audio) | [TTS Setup Guide](https://github.com/rmusser01/tldw_server/blob/main/Docs/STT-TTS/TTS-SETUP-GUIDE.md#pockettts-onnx-setup) |
 | LuxTTS | Local PyTorch | Follow LuxTTS runbook (manual install + clone `LuxTTS` repo) | Yes (48kHz ZipVoice) | [LuxTTS Setup](https://github.com/rmusser01/tldw_server/blob/main/Docs/STT-TTS/LUXTTS_TTS_SETUP.md) |
@@ -338,18 +338,19 @@ Each section highlights installation, configuration, and a smoke test.
 - **Reference**: [Higgs section](https://github.com/rmusser01/tldw_server/blob/main/Docs/STT-TTS/TTS-SETUP-GUIDE.md#higgs-audio-v2-setup).
 
 ### Dia
-- **Install**: `pip install torch torchaudio transformers accelerate nltk spacy` plus `python -m spacy download en_core_web_sm`.
-- **Config**:
+
+Run `python Helper_Scripts/TTS_Installers/install_tts_dia.py` to install the checkpoint and its 44.1 kHz DAC codec.
+
   ```yaml
   providers:
     dia:
       enabled: true
-      model_path: "nari-labs/dia"
+      model_path: "nari-labs/Dia-1.6B-0626"
       device: "cuda"
       auto_detect_speakers: true
-      max_speakers: 5
   ```
-- **Usage**: best for dialogue transcripts (`Speaker 1:`, `Speaker 2:`). Supports voice cloning with per-speaker references.
+
+Mark dialogue turns with `[S1]` and `[S2]`. The request accepts one reference clip and an optional transcript in `extra_params.voice_reference_text`.
 
 ### IndexTTS2
 - **Install/Assets**: place model checkpoints + configs under `checkpoints/index_tts2/`. Follow the adapter instructions in [TTS-README](https://github.com/rmusser01/tldw_server/blob/main/tldw_Server_API/app/core/TTS/TTS-README.md#indextts2-adapter) for expected filenames.
