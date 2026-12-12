@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from tldw_Server_API.app.core.TTS.voice_manager import VoiceManager, VOICE_RATE_LIMITS
+from tldw_Server_API.app.core.TTS.voice_manager import VOICE_RATE_LIMITS, VoiceManager
 
 
 class _RuntimeVoiceManager:
@@ -68,13 +68,14 @@ class _TimedProbeProcess:
         stderr_bytes: bytes = b"",
     ):
         self.stdout = _TimedProbeStdout(chunks)
-        self.stderr_bytes = stderr_bytes
+        self.stderr = _TimedProbeStdout([(0, stderr_bytes)])
         self.returncode = None
         self._returncode = returncode
 
-    async def communicate(self):
-        self.returncode = self._returncode
-        return b"", self.stderr_bytes
+    async def wait(self):
+        if self.returncode is None:
+            self.returncode = self._returncode
+        return self.returncode
 
     def kill(self):
         self.returncode = -9
@@ -819,13 +820,13 @@ def test_pocket_tts_cpp_transient_cache_cleanup_failure_log_is_sanitized(tmp_pat
 
 
 def test_pocket_tts_cpp_prune_keeps_active_registered_voice_path(tmp_path):
+    from tldw_Server_API.app.core.TTS.adapters import pocket_tts_cpp_runtime as runtime_module
     from tldw_Server_API.app.core.TTS.adapters.pocket_tts_cpp_runtime import (
         PROVIDER_MANAGED_VOICE_LEASE_DIRNAME,
         prune_materialized_voice_cache,
-        resolve_provider_managed_voice_path,
         register_provider_managed_voice_path,
+        resolve_provider_managed_voice_path,
     )
-    from tldw_Server_API.app.core.TTS.adapters import pocket_tts_cpp_runtime as runtime_module
 
     runtime_dir = tmp_path / "voices" / "providers" / "pocket_tts_cpp"
     runtime_dir.mkdir(parents=True, exist_ok=True)

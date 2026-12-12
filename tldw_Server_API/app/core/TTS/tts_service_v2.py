@@ -42,9 +42,9 @@ from .adapters.base import AudioFormat, TTSAdapter, TTSCapabilities, TTSRequest,
 from .adapters.omnivoice_sidecar_supervisor import OmniVoiceSidecarSupervisor
 from .adapters.pocket_tts_cpp_runtime import (
     PROVIDER_MANAGED_VOICE_TOKEN_KEY,
+    cached_custom_voice,
     cleanup_transient_voice_reference,
     get_runtime_dir,
-    materialize_custom_voice_reference,
     materialize_direct_voice_reference,
     prune_materialized_voice_cache,
     register_provider_managed_voice_path,
@@ -487,16 +487,19 @@ class TTSServiceV2:
 
         voice_path = None
         is_transient = False
+        trust_token = None
         voice_name = request.voice or ""
         if isinstance(voice_name, str) and voice_name.startswith("custom:"):
             voice_id = voice_name.split("custom:", 1)[-1].strip()
             if voice_id:
-                voice_path = await materialize_custom_voice_reference(
-                    voice_manager=voice_manager,
+                async with cached_custom_voice(
+                    runtime_dir=get_runtime_dir(voice_manager=voice_manager, user_id=user_id),
                     user_id=user_id,
                     voice_id=voice_id,
-                    cache_max_bytes=provider_cfg.get("cache_max_bytes_per_user"),
-                )
+                    voice_bytes=request.voice_reference,
+                    cache_ttl_hours=provider_cfg.get("cache_ttl_hours"),
+                ) as voice_path:
+                    trust_token = register_provider_managed_voice_path(voice_path)
         elif request.voice_reference:
             voice_path, is_transient = await materialize_direct_voice_reference(
                 voice_manager=voice_manager,
@@ -516,7 +519,8 @@ class TTSServiceV2:
         if reference_text is None and metadata is not None:
             reference_text = getattr(metadata, "reference_text", None)
 
-        trust_token = register_provider_managed_voice_path(voice_path)
+        if trust_token is None:
+            trust_token = register_provider_managed_voice_path(voice_path)
         runtime_dir = get_runtime_dir(voice_manager=voice_manager, user_id=user_id)
         prune_materialized_voice_cache(
             runtime_dir,
@@ -3018,7 +3022,8 @@ class TTSServiceV2:
 
             voice_manager = get_voice_manager()
             metadata = None
-            if raw_id and request.voice_reference is None:
+            # A caller-supplied clip must never seed a stored voice's cache.
+            if raw_id and (request.voice_reference is None or provider_key == "pocket_tts_cpp"):
                 request.voice_reference = await voice_manager.load_voice_reference_audio(user_id, raw_id)
 
             extras = request.extra_params or {}

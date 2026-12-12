@@ -27,12 +27,13 @@ from ..tts_validation import validate_tts_request
 from ..utils import parse_bool
 from .base import AudioFormat, ProviderStatus, TTSAdapter, TTSCapabilities, TTSRequest, TTSResponse
 from .pocket_tts_cpp_runtime import (
-    PROVIDER_KEY,
     PROVIDER_MANAGED_VOICE_TOKEN_KEY,
     VALID_PRECISIONS,
     build_cli_command,
+    discard_cli_stdout,
     probe_cli_streaming_incremental,
     resolve_provider_managed_voice_path,
+    supervise_cli,
     validate_runtime_assets,
 )
 
@@ -209,34 +210,26 @@ class PocketTTSCppAdapter(TTSAdapter):
                 profile=self.profile,
             )
 
-            process = await asyncio.create_subprocess_exec(
-                *command,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
+            async with supervise_cli(command) as process:
+                try:
+                    async with asyncio.timeout(self.timeout):
+                        if use_stdout:
+                            stdout = await process.stdout.read()
+                        else:
+                            await discard_cli_stdout(process.stdout)
+                        returncode = await process.wait()
+                except TimeoutError as exc:
+                    raise TTSTimeoutError(
+                        "Timed out waiting for PocketTTS.cpp CLI output",
+                        provider=self.PROVIDER_KEY,
+                        details={"timeout_seconds": self.timeout},
+                    ) from exc
 
-            try:
-                stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=self.timeout)
-            except asyncio.TimeoutError as exc:
-                with contextlib.suppress(ProcessLookupError):
-                    process.kill()
-                with contextlib.suppress(Exception):
-                    await process.communicate()
-                raise TTSTimeoutError(
-                    "Timed out waiting for PocketTTS.cpp CLI output",
-                    provider=self.PROVIDER_KEY,
-                    details={"timeout_seconds": self.timeout},
-                ) from exc
-
-            if process.returncode != 0:
-                stderr_text = stderr.decode("utf-8", errors="ignore").strip()
+            if returncode != 0:
                 raise TTSGenerationError(
                     "PocketTTS.cpp CLI exited with an error",
                     provider=self.PROVIDER_KEY,
-                    details={
-                        "returncode": process.returncode,
-                        "stderr": stderr_text,
-                    },
+                    details={"returncode": returncode},
                 )
 
             if use_stdout:
@@ -265,7 +258,7 @@ class PocketTTSCppAdapter(TTSAdapter):
                 model=request.model or self.PROVIDER_KEY,
                 metadata={"transport": transport},
             )
-        except (TTSValidationError, TTSModelNotFoundError, TTSUnsupportedFormatError, TTSTimeoutError):
+        except (TTSValidationError, TTSModelNotFoundError, TTSUnsupportedFormatError, TTSTimeoutError, TTSGenerationError):
             raise
         except Exception as exc:
             logger.error(
@@ -384,7 +377,7 @@ class PocketTTSCppAdapter(TTSAdapter):
                     "PocketTTS.cpp CLI streaming probe failed; exception_type={}",
                     _safe_exception_label(exc),
                 )
-                self._cli_streaming_supported = False
+                # Keep the probe uncached on transport errors or timeouts.
                 return False
             finally:
                 self._cli_stream_probe_voice_path = None
@@ -442,11 +435,6 @@ class PocketTTSCppAdapter(TTSAdapter):
                 verbose=self.verbose,
                 profile=self.profile,
             )
-            process = await asyncio.create_subprocess_exec(
-                *command,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
             writer = StreamingAudioWriter(
                 format=request.format.value,
                 sample_rate=self.DEFAULT_SAMPLE_RATE,
@@ -454,58 +442,34 @@ class PocketTTSCppAdapter(TTSAdapter):
             )
             remainder = bytearray()
             try:
-                if process.stdout is None:
-                    raise TTSGenerationError(
-                        "PocketTTS.cpp CLI stdout stream is unavailable",
-                        provider=self.PROVIDER_KEY,
-                    )
-
-                while True:
-                    try:
+                async with supervise_cli(command) as process:
+                    while True:
                         chunk = await asyncio.wait_for(process.stdout.read(4096), timeout=self.timeout)
-                    except asyncio.TimeoutError as exc:
-                        raise TTSTimeoutError(
-                            "Timed out waiting for PocketTTS.cpp CLI stream chunk",
+                        if not chunk:
+                            break
+                        data = self._write_stream_chunk(chunk, remainder, writer)
+                        if data:
+                            yield data
+
+                    returncode = await asyncio.wait_for(process.wait(), timeout=self.timeout)
+                    if returncode != 0:
+                        raise TTSGenerationError(
+                            "PocketTTS.cpp CLI streaming exited with an error",
                             provider=self.PROVIDER_KEY,
-                            details={"timeout_seconds": self.timeout},
-                        ) from exc
-                    if not chunk:
-                        break
-                    data = self._write_stream_chunk(chunk, remainder, writer)
-                    if data:
-                        yield data
-
-                try:
-                    _, stderr = await asyncio.wait_for(process.communicate(), timeout=self.timeout)
-                except asyncio.TimeoutError as exc:
-                    raise TTSTimeoutError(
-                        "Timed out waiting for PocketTTS.cpp CLI stream completion",
-                        provider=self.PROVIDER_KEY,
-                        details={"timeout_seconds": self.timeout},
-                    ) from exc
-
-                if process.returncode != 0:
-                    stderr_text = stderr.decode("utf-8", errors="ignore").strip()
-                    raise TTSGenerationError(
-                        "PocketTTS.cpp CLI streaming exited with an error",
-                        provider=self.PROVIDER_KEY,
-                        details={"returncode": process.returncode, "stderr": stderr_text},
-                    )
+                            details={"returncode": returncode},
+                        )
 
                 tail = writer.write_chunk(finalize=True)
                 if tail:
                     yield tail
-            except asyncio.CancelledError:
-                with contextlib.suppress(ProcessLookupError):
-                    process.kill()
-                raise
+            except TimeoutError as exc:
+                raise TTSTimeoutError(
+                    "Timed out waiting for PocketTTS.cpp CLI stream",
+                    provider=self.PROVIDER_KEY,
+                    details={"timeout_seconds": self.timeout},
+                ) from exc
             finally:
                 writer.close()
-                if process.returncode is None:
-                    with contextlib.suppress(ProcessLookupError):
-                        process.kill()
-                    with contextlib.suppress(Exception):
-                        await process.communicate()
 
         return stream()
 
