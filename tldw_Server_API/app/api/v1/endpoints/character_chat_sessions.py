@@ -306,6 +306,12 @@ from tldw_Server_API.app.core.Streaming.streams import SSEStream
 from tldw_Server_API.app.core.Sync.v2.chat_payloads import (
     conversation_sync_payload as _conversation_sync_payload,  # the old name, kept for its importers
 )
+from tldw_Server_API.app.core.Sync.v2.chat_payloads import (
+    conversation_tombstone_payload,
+)
+from tldw_Server_API.app.core.Sync.v2.chat_payloads import (
+    message_tombstone_payload as _message_tombstone_payload,
+)
 from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
 from tldw_Server_API.app.core.Sync.v2.server_origin import (
     AppliedServerOriginObject,
@@ -8739,33 +8745,43 @@ async def delete_chat_session(
                 owner = str(current_user.id)
 
                 def message_tombstone_payload(message_id: str) -> dict[str, object]:
-                    return {
-                        "id": message_id,
-                        "deleted": True,
-                        "conversation_id": chat_id,
-                        "client_id": owner,
-                        "owner_user_id": owner,
-                    }
+                    return _message_tombstone_payload(message_id, chat_id, owner)
 
-                chat_tombstone_payload: dict[str, object] = {
-                    "id": chat_id,
-                    "deleted": True,
-                    "client_id": owner,
-                    "owner_user_id": owner,
-                }
+                chat_tombstone_payload = conversation_tombstone_payload(chat_id, owner)
 
+                # Each direct delete records its id-only tombstones in its own transaction
+                # (owner decision 35). Whether Sync takes them is known only after it commits:
+                # if the dataset is blocked or Sync fails, the outbox drain publishes them
+                # later, messages before the chat; if they are published at once, the drain
+                # finds them and drops the records.
                 def delete_messages_directly(unpublished: Sequence[tuple[str, str]]) -> None:
                     # The chat is in the list when it is unpublished too. It goes last, below.
                     with db.transaction() as conn:
                         for domain, message_id in unpublished:
                             if domain == "chat.message":
                                 db.soft_delete_message(message_id, message_versions[message_id], conn=conn)
+                                db.sync_outbox.enqueue(
+                                    conn,
+                                    owner_id=owner,
+                                    domain="chat.message",
+                                    object_id=message_id,
+                                    conversation_id=chat_id,
+                                    tombstone_payload=message_tombstone_payload(message_id),
+                                )
 
                 def delete_chat_directly(_unpublished: Sequence[tuple[str, str]]) -> None:
-                    db.soft_delete_conversation(
-                        chat_id,
-                        expected_version if expected_version is not None else conversation.get('version', 1),
-                    )
+                    with db.transaction() as conn:
+                        db.soft_delete_conversation(
+                            chat_id,
+                            expected_version if expected_version is not None else conversation.get('version', 1),
+                        )
+                        db.sync_outbox.enqueue(
+                            conn,
+                            owner_id=owner,
+                            domain="chat.conversation",
+                            object_id=chat_id,
+                            tombstone_payload=chat_tombstone_payload,
+                        )
 
                 # One check covers the whole chat, so a dataset that cannot take a needed
                 # tombstone refuses the request before anything is deleted.

@@ -173,6 +173,10 @@ def test_postgres_chat_sync_never_saw_is_deleted_and_published_by_id(
         ("chat.conversation", "tombstone", LEGACY_CHAT, "applied"),
     ]
     assert sync_service.store.list_conflicts(_dataset_id(sync_service)) == []
+    # Published at once, so the drain drops the outbox records the deletes left (decision 35).
+    assert _drain(chacha_db, sync_service) == SyncOutboxDrainResult(dropped=3)
+    assert len(_log(sync_service)) == 3
+    assert _outbox(chacha_db) == []
 
 
 def test_postgres_a_direct_delete_while_blocked_publishes_nothing_until_the_conflict_is_resolved(
@@ -225,6 +229,36 @@ def test_postgres_a_direct_delete_whose_tombstone_sync_could_not_record_is_publi
     assert _drain(chacha_db, sync_service) == SyncOutboxDrainResult(published=1)
 
     assert _log(sync_service) == [("chat.message", "tombstone", LEGACY_QUESTION, "applied")]
+    assert _outbox(chacha_db) == []
+
+
+def test_postgres_a_direct_chat_delete_while_blocked_publishes_its_ids_once_the_conflict_is_resolved(
+    stack: tuple[TestClient, CharactersRAGDB, SyncV2Service],
+) -> None:
+    client, chacha_db, sync_service = stack
+    _legacy_chat(chacha_db, messages=(LEGACY_QUESTION, LEGACY_ANSWER))
+    _block_dataset(sync_service)
+    before = _log(sync_service)
+
+    deleted = _delete_chat(client, chacha_db, LEGACY_CHAT)
+
+    assert deleted.status_code == 204, deleted.text
+    assert chacha_db.get_conversation_by_id(LEGACY_CHAT) is None
+    assert _log(sync_service) == before
+    assert _outbox(chacha_db) == [
+        ("chat.message", LEGACY_QUESTION, "tombstone", "pending"),
+        ("chat.message", LEGACY_ANSWER, "tombstone", "pending"),
+        ("chat.conversation", LEGACY_CHAT, "tombstone", "pending"),
+    ]
+
+    _resolve_blocker(sync_service)
+    assert _drain(chacha_db, sync_service) == SyncOutboxDrainResult(published=3)
+
+    assert _log(sync_service)[-3:] == [
+        ("chat.message", "tombstone", LEGACY_QUESTION, "applied"),
+        ("chat.message", "tombstone", LEGACY_ANSWER, "applied"),
+        ("chat.conversation", "tombstone", LEGACY_CHAT, "applied"),
+    ]
     assert _outbox(chacha_db) == []
 
 
