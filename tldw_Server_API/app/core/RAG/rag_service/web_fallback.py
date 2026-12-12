@@ -52,43 +52,45 @@ def _truncate_content_by_tokens(
     max_tokens: int,
     model: str | None = None,
 ) -> str:
-    """Truncate text by token budget using binary search with fallback."""
-    text = str(content or "")
-    if not text:
+    """Limit the final evidence, including labels and any truncation marker."""
+    max_tokens = int(max_tokens)
+    if not content or max_tokens <= 0:
         return ""
 
-    token_budget = max(1, int(max_tokens))
-
+    marker = "\n...[truncated]"
     try:
         import tiktoken  # type: ignore
 
-        if model:
-            try:
-                encoding = tiktoken.encoding_for_model(model)
-            except Exception:
-                encoding = tiktoken.get_encoding("cl100k_base")
-        else:
+        try:
+            encoding = tiktoken.encoding_for_model(model) if model else tiktoken.get_encoding("cl100k_base")
+        except KeyError:
             encoding = tiktoken.get_encoding("cl100k_base")
 
-        if len(encoding.encode(text)) <= token_budget:
-            return text
+        # Treat untrusted special-token spellings as literal evidence.
+        tokens = encoding.encode(content, disallowed_special=())
+        if len(tokens) <= max_tokens:
+            return content
 
-        left, right = 0, len(text)
-        while left < right:
-            mid = (left + right + 1) // 2
-            if len(encoding.encode(text[:mid])) <= token_budget:
-                left = mid
-            else:
-                right = mid - 1
+        marker_cost = len(encoding.encode(marker))
+        suffix = marker if marker_cost < max_tokens else ""
+        limit = max_tokens - marker_cost if suffix else max_tokens
+        # A token boundary can bisect a Unicode code point. Drop its incomplete bytes.
+        prefix = encoding.decode(tokens[:limit], errors="ignore").rstrip()
+        candidate = prefix + suffix
+        # Joining the suffix can change token boundaries. Check once, without
+        # searching over and re-encoding increasingly large prefixes.
+        if len(encoding.encode(candidate, disallowed_special=())) <= max_tokens:
+            return candidate
+    except (ImportError, KeyError, OSError, RuntimeError, ValueError):
+        logger.debug("Web evidence tokenizer unavailable, using UTF-8 byte limit")
 
-        truncated = text[:left].rstrip()
-        return f"{truncated}\n...[truncated]" if left < len(text) else truncated
-
-    except Exception:
-        char_budget = max(1, token_budget) * 4
-        if len(text) <= char_budget:
-            return text
-        return f"{text[:char_budget].rstrip()}\n...[truncated]"
+    # Each BPE token represents at least one byte. This conservative limit
+    # also handles an unavailable tokenizer without splitting a character.
+    data = content[:max_tokens + 1].encode("utf-8")
+    if len(data) <= max_tokens:
+        return content
+    suffix = marker if len(marker) < max_tokens else ""
+    return data[:max_tokens - len(suffix)].decode("utf-8", errors="ignore").rstrip() + suffix
 
 
 async def web_search_fallback(
@@ -217,6 +219,9 @@ def _convert_web_results_to_documents(
         List of Document objects
     """
     documents = []
+    token_budget = max_content_tokens
+    if token_budget is None:
+        token_budget = max(32, max_content_chars // 4)
 
     for idx, result in enumerate(raw_results):
         try:
@@ -233,14 +238,11 @@ def _convert_web_results_to_documents(
             if snippet:
                 content_parts.append(f"Summary: {snippet}")
             if body:
-                # Prefer token-aware truncation with max_content_chars fallback.
-                token_budget = max_content_tokens
-                if token_budget is None:
-                    token_budget = max(32, int(max(1, max_content_chars) / 4))
-                truncated_body = _truncate_content_by_tokens(str(body), token_budget, model=tokenizer_model)
-                content_parts.append(f"Content: {truncated_body}")
+                content_parts.append(f"Content: {body}")
 
-            content = "\n\n".join(content_parts)
+            content = _truncate_content_by_tokens(
+                "\n\n".join(content_parts), token_budget, model=tokenizer_model
+            )
 
             if not content.strip():
                 continue
