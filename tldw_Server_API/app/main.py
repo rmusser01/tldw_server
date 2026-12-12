@@ -2029,7 +2029,11 @@ from tldw_Server_API.app.api.v1.utils.exception_handlers import (  # noqa: E402,
     global_unhandled_exception_handler as _global_handler,
     tts_public_http_exception_handler as _tts_public_http_handler,
 )
-from tldw_Server_API.app.core.exceptions import ChatConfigurationError, TTSPublicHTTPException  # noqa: E402
+from tldw_Server_API.app.core.exceptions import (  # noqa: E402
+    ChatConfigurationError,
+    SystemOpsStoreUnavailable,
+    TTSPublicHTTPException,
+)
 
 
 def _run_startup_config_validation() -> None:
@@ -2101,6 +2105,15 @@ async def _standalone_response_validation_exception_handler(
 @app.exception_handler(ClientDisconnect)
 async def _client_disconnect_exception_handler(request: Request, exc: ClientDisconnect):
     response = await _client_disconnect_handler(request, exc)
+    return _apply_runtime_cors_headers(request, response)
+
+
+@app.exception_handler(SystemOpsStoreUnavailable)
+async def _system_ops_store_unavailable(request: Request, exc: SystemOpsStoreUnavailable):
+    """Keep storage details private and distinguish a failed snapshot from invalid input."""
+    if is_standalone_sensitive_route(request.method, request.url.path):
+        raise exc
+    response = JSONResponse(status_code=503, content={"detail": "system_ops_store_unavailable"})
     return _apply_runtime_cors_headers(request, response)
 
 
