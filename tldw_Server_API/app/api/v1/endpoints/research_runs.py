@@ -22,6 +22,7 @@ from tldw_Server_API.app.api.v1.schemas.research_runs_schemas import (
     ResearchRunResponse,
     ResearchWorkspaceRunResponse,
 )
+from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchCheckpointConflict
 from tldw_Server_API.app.core.Infrastructure.distributed_lock import LockAcquisitionError
 from tldw_Server_API.app.core.Research.artifact_store import ResearchCleanupPending
 from tldw_Server_API.app.core.Research.service import ResearchService
@@ -386,6 +387,11 @@ async def get_research_artifact(
     "/runs/{session_id}/checkpoints/{checkpoint_id}/patch-and-approve",
     response_model=ResearchRunResponse,
     summary="Patch and approve a deep research checkpoint",
+    description=(
+        "Repeat the same approval to recover its phase job while that decision remains current. "
+        "A different patch or an obsolete decision returns a conflict."
+    ),
+    responses={409: {"description": "The checkpoint is no longer current or already has a different decision."}},
 )
 async def patch_and_approve_research_checkpoint(
     session_id: str = Path(..., min_length=1),
@@ -404,6 +410,8 @@ async def patch_and_approve_research_checkpoint(
         )
     except LockAcquisitionError:
         raise HTTPException(status_code=503, detail="research_artifact_store_busy") from None
+    except ResearchCheckpointConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
     except (KeyError, ValueError) as exc:
         _raise_research_http_error(exc)
     with contextlib.suppress(Exception):
