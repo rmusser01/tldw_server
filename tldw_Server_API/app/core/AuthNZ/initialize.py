@@ -548,11 +548,9 @@ async def setup_database():
         if not status['is_up_to_date']:
             print(f"   Pending migrations: {len(status['pending_migrations'])}")
 
-            # Apply migrations
-            ensure_authnz_tables(db_path)
-            print("✅ Database migrations applied")
-        else:
-            print("✅ Database is up to date")
+        # Additive runtime tables are also ensured on already-current ledgers.
+        await asyncio.to_thread(ensure_authnz_tables, db_path)
+        print("✅ Database is up to date" if status["is_up_to_date"] else "✅ Database migrations applied")
     else:
         # Basic Postgres bootstrap: ensure required tables exist
         print("⚙️  Non-SQLite database detected - attempting basic schema bootstrap (users, sessions, api_keys, RBAC)...")

@@ -17,6 +17,7 @@ from loguru import logger
 from tldw_Server_API.app.core.DB_Management.authnz_session_schema import (
     ensure_postgres_session_last_activity,
 )
+from tldw_Server_API.app.core.DB_Management.authnz_usage_rollup_schema import USAGE_ROLLUP_RETENTION_DDL
 from tldw_Server_API.app.core.DB_Management.backends.pg_sharing_schema import (
     apply_postgres_sharing_schema,
     postgres_sharing_schema_issues,
@@ -1917,6 +1918,7 @@ _CREATE_LLM_PROVIDER_OVERRIDES = [
 
 
 _CREATE_USAGE_TABLES = [
+    (USAGE_ROLLUP_RETENTION_DDL, ()),
     # usage_log + usage_daily
     (
         """

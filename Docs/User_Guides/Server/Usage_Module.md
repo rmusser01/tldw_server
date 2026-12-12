@@ -57,6 +57,14 @@ LLM_USAGE_ENABLED=false
 - HTTP: `usage_aggregator` populates `usage_daily` by user and day. It is started automatically at app startup if `USAGE_LOG_ENABLED` is true.
 - LLM: `llm_usage_aggregator` aggregates into `llm_usage_daily`. Background aggregation runs if `LLM_USAGE_AGGREGATOR_ENABLED=true`.
 
+Each background tick refreshes the current UTC day, then repairs up to seven closed days within that stream’s daily retention window. The worker compares retained request counts with stored counts for each reporting group. After catching up, it checks yesterday for requests committed around midnight.
+
+Raw-log cleanup uses a rolling UTC timestamp. Before deleting events, it computes still-reportable daily totals from the same database snapshot. AuthNZ keeps a separate last potentially partial UTC day for HTTP and LLM in `usage_rollup_retention`. Existing summaries on or before that day survive worker restarts, manual rebuilds, and increases to raw retention. A group with no report can still be populated from surviving events. A historical import, or a transaction held open beyond raw retention, can commit into an already closed day after the cleanup snapshot. Such events can remain outside its stored total.
+
+When upgrading multiple instances, replace or pause older cleanup schedulers before the upgraded workers initialize coverage. PostgreSQL deployments with separate migration and runtime roles must run owner schema setup and grant the runtime role `SELECT`, `INSERT`, and `UPDATE` on `usage_rollup_retention`. On first use, existing reports for the earliest surviving raw day and earlier may already include deleted events. Their original overlap with the surviving events is unknown. On SQLite, the older cleanup used a text comparison, so mixed offsets and timestamp separators can also leave the neighboring UTC day uncertain. These reports keep their recorded totals. Later days with complete raw coverage can be rebuilt exactly.
+
+PostgreSQL stores usage timestamps as UTC wall time in native `timestamp` columns. Older versions could record the session’s local time when PostgreSQL used another time zone. Those older rows carry no offset. Correcting their dates requires knowing the writer’s time zone at the time of each request.
+
 Manual triggers (Admin API):
 
 - `POST /api/v1/admin/usage/aggregate?day=YYYY-MM-DD`
