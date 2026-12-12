@@ -118,6 +118,26 @@ def migrated_runtime(pg_restricted_backend, pg_database_config, monkeypatch, req
                 admin.get_pool().close_all()
 
 
+@pytest.fixture
+def preview_backend(migrated_runtime, monkeypatch, request):
+    """Give the preview worker and its caller the same isolated two-slot pool."""
+    from tldw_Server_API.app.core.DB_Management import ChaChaNotes_DB as chacha_module
+    from tldw_Server_API.app.core.DB_Management import content_backend
+
+    config = configparser.ConfigParser()
+    config.read_dict({"Database": {"pg_pool_size": "2"}})
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "postgresql")
+    monkeypatch.setenv("TLDW_CONTENT_PG_DSN", migrated_runtime.backend.config.postgres_connection_string())
+    monkeypatch.setattr(content_backend, "_cached_backend", None)
+    monkeypatch.setattr(content_backend, "_cached_backend_signature", None)
+    monkeypatch.setattr(chacha_module, "load_comprehensive_config", lambda: config)
+    backend = content_backend.get_content_backend(config)
+    assert backend is not None
+    pool = backend.get_pool()
+    request.addfinalizer(pool.close_all)
+    return config, pool
+
+
 def test_migrated_media_supports_nonowner_runtime_reads_search_and_writes(migrated_runtime):
     """Routine Media construction must not replay owner-only schema changes."""
     f = migrated_runtime
@@ -200,26 +220,6 @@ def test_migrated_chacha_supports_nonowner_runtime_as_connected_control(migrated
         assert db.get_note_by_id(created)["content"] == "New note after migration"  # nosec B101
     finally:
         db.close_all_connections()
-
-
-@pytest.fixture
-def preview_backend(migrated_runtime, monkeypatch, request):
-    """Give the preview worker and its caller the same isolated two-slot pool."""
-    from tldw_Server_API.app.core.DB_Management import ChaChaNotes_DB as chacha_module
-    from tldw_Server_API.app.core.DB_Management import content_backend
-
-    config = configparser.ConfigParser()
-    config.read_dict({"Database": {"pg_pool_size": "2"}})
-    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "postgresql")
-    monkeypatch.setenv("TLDW_CONTENT_PG_DSN", migrated_runtime.backend.config.postgres_connection_string())
-    monkeypatch.setattr(content_backend, "_cached_backend", None)
-    monkeypatch.setattr(content_backend, "_cached_backend_signature", None)
-    monkeypatch.setattr(chacha_module, "load_comprehensive_config", lambda: config)
-    backend = content_backend.get_content_backend(config)
-    assert backend is not None
-    pool = backend.get_pool()
-    request.addfinalizer(pool.close_all)
-    return config, pool
 
 
 @pytest.mark.asyncio
