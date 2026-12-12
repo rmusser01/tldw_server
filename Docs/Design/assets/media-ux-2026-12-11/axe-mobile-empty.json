@@ -1,0 +1,69 @@
+{
+ "mobileResults": [
+  {
+   "id": "color-contrast",
+   "impact": "serious",
+   "help": "Elements must meet minimum color contrast ratio thresholds",
+   "nodes": 1,
+   "details": [
+    {
+     "t": ".border-b-2",
+     "m": "Element has insufficient color contrast of 3.6 (foreground color: #3e6ae0, background color: #171a1f, font size: 10.5pt (14px), font weight: normal). Expected contrast ratio of 4.5:1"
+    }
+   ]
+  }
+ ],
+ "mobileContent": [
+  {
+   "id": "aria-required-children",
+   "impact": "critical",
+   "help": "Certain ARIA roles must contain particular children",
+   "nodes": 1,
+   "details": [
+    {
+     "t": "div[role=\"tree\"]",
+     "m": "Element has children which are not allowed: button[tabindex]"
+    }
+   ]
+  },
+  {
+   "id": "color-contrast",
+   "impact": "serious",
+   "help": "Elements must meet minimum color contrast ratio thresholds",
+   "nodes": 1,
+   "details": [
+    {
+     "t": ".border-b-2",
+     "m": "Element has insufficient color contrast of 3.6 (foreground color: #3e6ae0, background color: #171a1f, font size: 10.5pt (14px), font weight: normal). Expected contrast ratio of 4.5:1"
+    }
+   ]
+  }
+ ],
+ "emptyBackend": [],
+ "itemOpen": [
+  {
+   "id": "aria-required-children",
+   "impact": "critical",
+   "help": "Certain ARIA roles must contain particular children",
+   "nodes": 1,
+   "details": [
+    {
+     "t": "div[role=\"tree\"]",
+     "m": "Element has children which are not allowed: button[tabindex]"
+    }
+   ]
+  },
+  {
+   "id": "color-contrast",
+   "impact": "serious",
+   "help": "Elements must meet minimum color contrast ratio thresholds",
+   "nodes": 1,
+   "details": [
+    {
+     "t": ".hover\\:bg-primary\\/20",
+     "m": "Element has insufficient color contrast of 3.13 (foreground color: #3e6ae0, background color: #1e2635, font size: 9.0pt (12px), font weight: normal). Expected contrast ratio of 4.5:1"
+    }
+   ]
+  }
+ ]
+}

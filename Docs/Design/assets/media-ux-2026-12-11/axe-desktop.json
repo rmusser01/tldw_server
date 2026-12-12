@@ -1,0 +1,99 @@
+{
+ "load": [],
+ "itemOpen": [
+  {
+   "id": "aria-required-children",
+   "impact": "critical",
+   "help": "Certain ARIA roles must contain particular children",
+   "nodes": 1,
+   "targets": [
+    "div[role=\"tree\"]"
+   ]
+  },
+  {
+   "id": "color-contrast",
+   "impact": "serious",
+   "help": "Elements must meet minimum color contrast ratio thresholds",
+   "nodes": 1,
+   "targets": [
+    ".hover\\:bg-primary\\/20"
+   ]
+  }
+ ],
+ "bulk": [
+  {
+   "id": "aria-required-children",
+   "impact": "critical",
+   "help": "Certain ARIA roles must contain particular children",
+   "nodes": 1,
+   "targets": [
+    "div[role=\"tree\"]"
+   ]
+  },
+  {
+   "id": "color-contrast",
+   "impact": "serious",
+   "help": "Elements must meet minimum color contrast ratio thresholds",
+   "nodes": 2,
+   "targets": [
+    "button[data-testid=\"media-bulk-mode-toggle\"]",
+    ".hover\\:bg-primary\\/20"
+   ]
+  }
+ ],
+ "noMatch": [
+  {
+   "id": "aria-required-children",
+   "impact": "critical",
+   "help": "Certain ARIA roles must contain particular children",
+   "nodes": 1,
+   "targets": [
+    "div[role=\"tree\"]"
+   ]
+  },
+  {
+   "id": "color-contrast",
+   "impact": "serious",
+   "help": "Elements must meet minimum color contrast ratio thresholds",
+   "nodes": 2,
+   "targets": [
+    ".shadow-sm",
+    ".hover\\:bg-primary\\/20"
+   ]
+  },
+  {
+   "id": "target-size",
+   "impact": "serious",
+   "help": "All touch targets must be 24px large, or leave sufficient space",
+   "nodes": 1,
+   "targets": [
+    ".right-3"
+   ]
+  }
+ ],
+ "compare": [
+  {
+   "id": "color-contrast",
+   "impact": "serious",
+   "help": "Elements must meet minimum color contrast ratio thresholds",
+   "nodes": 2,
+   "targets": [
+    ".ant-radio-button-wrapper-checked.ant-radio-button-wrapper.ant-radio-css-var > .ant-radio-button-label > .opacity-70.ml-1.text-xs",
+    ".text-text-muted\\/60"
+   ]
+  },
+  {
+   "id": "nested-interactive",
+   "impact": "serious",
+   "help": "Interactive controls must not be nested",
+   "nodes": 13,
+   "targets": [
+    "div[data-media-id=\"1091\"]",
+    "div[data-media-id=\"1090\"]",
+    "div[data-media-id=\"1124\"]",
+    "div[data-media-id=\"1123\"]",
+    "div[data-media-id=\"1122\"]"
+   ]
+  }
+ ]
+}
