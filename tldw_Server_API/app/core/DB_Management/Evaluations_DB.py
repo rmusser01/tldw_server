@@ -20,7 +20,7 @@ from collections.abc import Iterator
 from contextlib import ExitStack, closing, contextmanager, suppress
 from datetime import datetime, timezone
 from functools import partial
-from typing import Any, Literal, NotRequired, Optional, TypedDict
+from typing import Any, Literal, LiteralString, NotRequired, Optional, TypedDict
 
 from loguru import logger
 
@@ -298,6 +298,58 @@ class ABTestCleanupResult(TypedDict):
     collections_deleted: int
     abtests_deleted: int
     receipt: NotRequired[Literal["replay", "conflict"]]
+
+
+# The index, conflict target and predicates must use the same expression. Older
+# JWT writes used user_<number>. Preserve stored IDs, including NULL for legacy
+# ownerless rows, while reserving the empty lookup key for that namespace.
+_SQLITE_PRESET_OWNER = """
+    CASE WHEN trim(user_id) GLOB 'user_[0-9]*' AND substr(trim(user_id), 6) NOT GLOB '*[^0-9]*'
+         THEN substr(trim(user_id), 6) ELSE coalesce(trim(user_id), '') END
+"""
+_POSTGRES_PRESET_OWNER = """
+    CASE WHEN trim(user_id) ~ '^user_[0-9]+$'
+         THEN substr(trim(user_id), 6) ELSE coalesce(trim(user_id), '') END
+"""
+
+
+def _preset_sql(statement: LiteralString, backend: BackendType) -> str:
+    """Expand only the fixed backend expression. All caller values stay bound parameters."""
+    expression = _POSTGRES_PRESET_OWNER if backend == BackendType.POSTGRESQL else _SQLITE_PRESET_OWNER
+    return statement.replace("{preset_owner}", expression)
+
+
+_PRESET_INDEX = """
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_pipeline_presets_owner_name
+    ON pipeline_presets (({preset_owner}), name);
+"""
+
+
+def _ensure_sqlite_pipeline_presets(cursor: sqlite3.Cursor) -> None:
+    """Replace the name-only SQLite primary key atomically, including on concurrent startup."""
+    ddl = """
+        CREATE TABLE IF NOT EXISTS pipeline_presets (
+            name TEXT NOT NULL,
+            config TEXT NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            user_id TEXT
+        )
+    """
+    cursor.execute(ddl)
+    legacy = "SELECT 1 FROM pragma_table_info('pipeline_presets') WHERE name = 'name' AND pk = 1"
+    if cursor.execute(legacy).fetchone():
+        if not cursor.connection.in_transaction:
+            cursor.execute("BEGIN IMMEDIATE")
+        if cursor.execute(legacy).fetchone():
+            cursor.execute("ALTER TABLE pipeline_presets RENAME TO pipeline_presets_legacy")
+            cursor.execute(ddl)
+            cursor.execute("""
+                INSERT INTO pipeline_presets (name, config, created_at, updated_at, user_id)
+                SELECT name, config, created_at, updated_at, user_id FROM pipeline_presets_legacy
+            """)
+            cursor.execute("DROP TABLE pipeline_presets_legacy")
+    cursor.execute(_preset_sql(_PRESET_INDEX, BackendType.SQLITE))
 
 
 class EvaluationsDatabase:
@@ -596,16 +648,7 @@ class EvaluationsDatabase:
                 )
             """)
 
-            # Pipeline presets for RAG pipeline evaluations
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS pipeline_presets (
-                    name TEXT PRIMARY KEY,
-                    config TEXT NOT NULL,
-                    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-                    updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
-                    user_id TEXT
-                )
-            """)
+            _ensure_sqlite_pipeline_presets(cursor)
 
             # Ephemeral collections registry for TTL cleanup
             cursor.execute("""
@@ -965,12 +1008,26 @@ class EvaluationsDatabase:
             embedding_model TEXT
         );
         CREATE TABLE IF NOT EXISTS pipeline_presets (
-            name TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
             config JSONB NOT NULL,
             created_at TIMESTAMPTZ DEFAULT NOW(),
             updated_at TIMESTAMPTZ DEFAULT NOW(),
             user_id TEXT
         );
+        -- Only an actual upgrade needs an exclusive table lock. Match the key
+        -- by its column, since restored databases may have renamed constraints.
+        DO $preset_upgrade$
+        DECLARE legacy_key name;
+        BEGIN
+            SELECT c.conname INTO legacy_key
+            FROM pg_constraint c
+            JOIN pg_attribute a ON a.attrelid = c.conrelid AND c.conkey = ARRAY[a.attnum]
+            WHERE c.conrelid = 'pipeline_presets'::regclass AND c.contype = 'p' AND a.attname = 'name';
+            IF legacy_key IS NOT NULL THEN
+                EXECUTE format('ALTER TABLE pipeline_presets DROP CONSTRAINT IF EXISTS %I', legacy_key);
+            END IF;
+        END
+        $preset_upgrade$;
         CREATE TABLE IF NOT EXISTS ephemeral_collections (
             collection_name TEXT PRIMARY KEY,
             namespace TEXT,
@@ -1138,6 +1195,7 @@ class EvaluationsDatabase:
         """Create or upgrade evaluation-owned tables in the caller's transaction."""
         schema = (
             EvaluationsDatabase._POSTGRES_SCHEMA_DDL
+            + _preset_sql(_PRESET_INDEX, BackendType.POSTGRESQL)
             + SCORE_RUNS_DDL
             + ";\n"
             + "\n".join(build_owned_ephemeral_collections_rls_sql())
@@ -3623,77 +3681,74 @@ class EvaluationsDatabase:
 
     # ============= Pipeline Presets Operations =============
 
+    @staticmethod
+    def _preset_owner(user_id: Optional[str]) -> str:
+        """Resolve numeric JWT aliases only. An omitted owner selects only unowned presets."""
+        if user_id is None:
+            return ""
+        owner = str(user_id).strip()
+        if not owner:
+            raise ValueError("Evaluations user scope is required")
+        suffix = owner.removeprefix("user_")
+        return suffix if suffix.isascii() and suffix.isdecimal() else owner
+
     def upsert_pipeline_preset(self, name: str, config: dict[str, Any], user_id: Optional[str] = None) -> bool:
+        """Save a configuration without changing the existing preset owner or creation time."""
+        owner = self._preset_owner(user_id)
         with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
+            query = _preset_sql(
                 """
                 INSERT INTO pipeline_presets (name, config, user_id)
                 VALUES (?, ?, ?)
-                ON CONFLICT(name) DO UPDATE SET
+                ON CONFLICT (({preset_owner}), name) DO UPDATE SET
                     config = excluded.config,
-                    updated_at = CURRENT_TIMESTAMP,
-                    user_id = COALESCE(excluded.user_id, pipeline_presets.user_id)
+                    updated_at = CURRENT_TIMESTAMP
                 """,
-                (name, json.dumps(config), user_id),
+                self.backend_type,
             )
+            conn.execute(query, (name, json.dumps(config), owner or None))
             conn.commit()
             return True
 
     def get_pipeline_preset(self, name: str, *, user_id: Optional[str] = None) -> Optional[dict[str, Any]]:
+        """Return only a preset from the requested namespace."""
+        owner = self._preset_owner(user_id)
         with self.get_connection() as conn:
-            cursor = conn.cursor()
-            query = "SELECT * FROM pipeline_presets WHERE name = ?"
-            params: list[Any] = [name]
-            query, params = self._append_user_filter(query, params, "user_id", user_id)
-            cursor.execute(query, params)
-            row = cursor.fetchone()
+            query = _preset_sql(
+                "SELECT * FROM pipeline_presets WHERE ({preset_owner}) = ? AND name = ?", self.backend_type
+            )
+            row = conn.execute(query, (owner, name)).fetchone()
             if not row:
                 return None
-            return {
-                "name": row["name"],
-                "config": self._json_maybe(row["config"], default={}),
-                "created_at": row["created_at"],
-                "updated_at": row["updated_at"],
-                "user_id": row["user_id"],
-            }
+            return {**dict(row), "config": self._json_maybe(row["config"], default={})}
 
-    def list_pipeline_presets(self, limit: int = 50, offset: int = 0, *, user_id: Optional[str] = None) -> tuple[list[dict[str, Any]], int]:
+    def list_pipeline_presets(
+        self, limit: int = 50, offset: int = 0, *, user_id: Optional[str] = None
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Count and page one namespace with a deterministic order on timestamp ties."""
+        owner = self._preset_owner(user_id)
         with self.get_connection() as conn:
-            cursor = conn.cursor()
-            count_query = "SELECT COUNT(*) AS total FROM pipeline_presets WHERE 1=1"
-            count_params: list[Any] = []
-            count_query, count_params = self._append_user_filter(count_query, count_params, "user_id", user_id)
-            cursor.execute(count_query, count_params)
-            total = cursor.fetchone()["total"]
-            list_query = (
-                "SELECT * FROM pipeline_presets WHERE 1=1"
+            count_query = _preset_sql(
+                "SELECT COUNT(*) AS total FROM pipeline_presets WHERE ({preset_owner}) = ?", self.backend_type
             )
-            list_params: list[Any] = []
-            list_query, list_params = self._append_user_filter(list_query, list_params, "user_id", user_id)
-            list_query += " ORDER BY updated_at DESC LIMIT ? OFFSET ?"
-            list_params.extend([limit, offset])
-            cursor.execute(list_query, list_params)
-            rows = cursor.fetchall()
-            items = [
-                {
-                    "name": r["name"],
-                    "config": self._json_maybe(r["config"], default={}),
-                    "created_at": r["created_at"],
-                    "updated_at": r["updated_at"],
-                    "user_id": r["user_id"],
-                }
-                for r in rows
-            ]
+            total = conn.execute(count_query, (owner,)).fetchone()["total"]
+            list_query = _preset_sql(
+                "SELECT * FROM pipeline_presets WHERE ({preset_owner}) = ? "
+                "ORDER BY updated_at DESC, name LIMIT ? OFFSET ?",
+                self.backend_type,
+            )
+            rows = conn.execute(list_query, (owner, limit, offset)).fetchall()
+            items = [{**dict(row), "config": self._json_maybe(row["config"], default={})} for row in rows]
             return items, total
 
     def delete_pipeline_preset(self, name: str, *, user_id: Optional[str] = None) -> bool:
+        """Remove only the requested owner's preset."""
+        owner = self._preset_owner(user_id)
         with self.get_connection() as conn:
-            cursor = conn.cursor()
-            query = "DELETE FROM pipeline_presets WHERE name = ?"
-            params: list[Any] = [name]
-            query, params = self._append_user_filter(query, params, "user_id", user_id)
-            cursor.execute(query, params)
+            query = _preset_sql(
+                "DELETE FROM pipeline_presets WHERE ({preset_owner}) = ? AND name = ?", self.backend_type
+            )
+            cursor = conn.execute(query, (owner, name))
             conn.commit()
             return cursor.rowcount > 0
 
