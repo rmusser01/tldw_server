@@ -20,6 +20,7 @@ from tldw_Server_API.app.core.Jobs.operations.contracts import (
 
 from ...resource_contracts import ResourceAdmission, ResourceAdmissionRequest
 from ...resource_policy import reject_resource_required, validate_resource_command
+from ...study_anchors import stored_anchor_key
 from ..resource import ResourceCreation, lookup_resource_admission
 from .resource import SQLiteResourceAdmissionStore
 
@@ -276,7 +277,13 @@ def _insert_job(
     if int(getattr(conn, "total_changes", 0)) <= before_changes:
         return None
     row = conn.execute("SELECT last_insert_rowid()").fetchone()
-    return int(row[0]) if row else None
+    if row is None:
+        return None
+    job_id = int(row[0])
+    key = stored_anchor_key(command.domain, command.job_type, command.payload)
+    if key is not None:
+        conn.execute("UPDATE jobs SET study_anchor_key = ? WHERE id = ?", (key, job_id))
+    return job_id
 
 
 def create_job_admission(

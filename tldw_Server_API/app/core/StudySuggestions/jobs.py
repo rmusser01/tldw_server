@@ -5,9 +5,8 @@ from __future__ import annotations
 import os
 from typing import Any
 
-
-STUDY_SUGGESTIONS_DOMAIN = "study_suggestions"
-STUDY_SUGGESTIONS_REFRESH_JOB_TYPE = "study_suggestions_refresh"
+from tldw_Server_API.app.core.Jobs.study_anchors import DOMAIN as STUDY_SUGGESTIONS_DOMAIN
+from tldw_Server_API.app.core.Jobs.study_anchors import REFRESH as STUDY_SUGGESTIONS_REFRESH_JOB_TYPE
 
 
 def study_suggestions_jobs_queue() -> str:
