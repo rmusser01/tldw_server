@@ -412,3 +412,132 @@ def test_duplicate_name_conflict(client):
     # Try to duplicate A using name of B
     d = client.post(f"/api/v1/vector_stores/{aid}/duplicate", json={'new_name': 'DupConflictB'})
     assert d.status_code == 409
+
+
+@pytest.fixture
+def registry_reads(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """Trace the actual metadata SELECTs, including the owner passed into the connection factory."""
+    from tldw_Server_API.app.core.Embeddings import vector_store_meta_db as registry
+
+    reads = []
+    connect = registry._connect
+
+    def traced_connect(owner):
+        connection = connect(owner)
+
+        def trace(statement: str) -> None:
+            sql = " ".join(statement.split())
+            if sql.upper().startswith("SELECT ") and "FROM VECTOR_STORES" in sql.upper():
+                reads.append((str(owner), sql))
+
+        connection.set_trace_callback(trace)
+        return connection
+
+    monkeypatch.setattr(registry, "_connect", traced_connect)
+    return reads
+
+
+def _seed_registry(owner: str, size: int) -> None:
+    """Populate unrelated metadata without instantiating extra collections."""
+    from contextlib import closing
+
+    from tldw_Server_API.app.core.Embeddings import vector_store_meta_db as registry
+
+    registry.init_meta_db(owner)
+    with closing(registry._connect(owner)) as connection, connection:
+        connection.executemany(
+            "INSERT INTO vector_stores (id, name, name_lower, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            ((f"vs_{i}", f"Store {i}", f"store {i}", i, i) for i in range(size)),
+        )
+
+
+def _assert_single_id_lookup(reads: list[tuple[str, str]], store_id: str) -> None:
+    """EXPLAIN the exact SELECT observed at the registry boundary."""
+    from contextlib import closing
+
+    from tldw_Server_API.app.core.Embeddings import vector_store_meta_db as registry
+
+    assert len(reads) == 1
+    owner, statement = reads.pop()
+    assert owner == "1"
+    assert store_id in statement
+    with closing(registry._connect(owner)) as connection:
+        plan = connection.execute("EXPLAIN QUERY PLAN " + statement).fetchall()
+    assert len(plan) == 1
+    assert "SEARCH vector_stores USING INDEX" in plan[0][3]
+    assert "(id=?)" in plan[0][3]
+
+
+@pytest.mark.parametrize("operation", ["get", "delete"])
+def test_registry_point_routes_use_one_owner_index_search(client, registry_reads, operation: str) -> None:
+    from tldw_Server_API.app.core.Embeddings import vector_store_meta_db as registry
+
+    _seed_registry("1", 512)
+    created = client.post("/api/v1/vector_stores", json={"name": "Adapter name", "dimensions": 8})
+    assert created.status_code == 200, created.text
+    store_id = created.json()["id"]
+    path = f"/api/v1/vector_stores/{store_id}"
+    registry.rename_store("1", store_id, "Registry name")
+    registry.init_meta_db("2")
+    registry.register_store("2", store_id, "Different owner")
+    if operation == "delete":
+        record = {"id": "one", "values": [0.25] * 8, "content": "example"}
+        assert client.post(f"{path}/vectors", json={"records": [record]}).status_code == 200
+    registry_reads.clear()
+
+    if operation == "get":
+        response = client.get(path)
+        assert response.status_code == 200
+        assert response.json()["name"] == response.json()["metadata"]["name"] == "Registry name"
+    else:
+        response = client.delete(f"{path}/vectors/one")
+        assert response.status_code == 200
+        assert response.json() == {"id": "one", "deleted": True}
+    _assert_single_id_lookup(registry_reads, store_id)
+
+
+def test_legacy_collection_keeps_read_fallback_and_requires_registration_for_vector_delete(client, registry_reads):
+    from tldw_Server_API.app.core.Embeddings import vector_store_meta_db as registry
+
+    store_id = client.post("/api/v1/vector_stores", json={"name": "Legacy", "dimensions": 8}).json()["id"]
+    path = f"/api/v1/vector_stores/{store_id}"
+    registry.delete_store("1", store_id)
+    registry.init_meta_db("2")
+    registry.register_store("2", store_id, "Other")
+    assert client.get(path).json()["name"] == "Legacy"
+    missing = client.delete(f"{path}/vectors/missing")
+    assert missing.status_code == 404
+    assert missing.json()["detail"] == "Vector store not found"
+
+    for name in ("Registered", "Renamed"):
+        registry_reads.clear()
+        updated = client.patch(path, json={"name": name})
+        assert updated.status_code == 200
+        assert updated.json()["name"] == name
+        # Rename also performs an indexed uniqueness check by normalized name.
+        _assert_single_id_lookup([read for read in registry_reads if "WHERE name_lower" not in read[1]], store_id)
+        assert registry.find_store_by_name("1", name)["id"] == store_id
+    assert registry.find_store_by_name("2", "Other")["id"] == store_id
+
+
+def test_admin_registry_counts_return_one_scalar_per_owner(client, registry_reads) -> None:
+    from contextlib import closing
+
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.Embeddings import vector_store_meta_db as registry
+
+    sizes = {"1": 513, "2": 1, "3": 0}
+    for owner, size in sizes.items():
+        _seed_registry(owner, size)
+    DatabasePaths.get_user_base_directory("4")
+    registry_reads.clear()
+    response = client.get("/api/v1/vector_stores/admin/users")
+    assert response.status_code == 200, response.text
+    rows = {row["user_id"]: row for row in response.json()["data"]}
+    assert {owner: rows[owner]["store_count"] for owner in sizes} == sizes
+    assert rows["4"]["store_count"] == 0
+    assert sorted(owner for owner, _ in registry_reads) == sorted(sizes)
+    for owner, statement in registry_reads.copy():
+        assert "COUNT(" in statement.upper()
+        with closing(registry._connect(owner)) as connection:
+            assert connection.execute(statement).fetchall() == [(sizes[owner],)]
