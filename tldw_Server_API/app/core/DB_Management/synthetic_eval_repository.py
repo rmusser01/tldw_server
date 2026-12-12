@@ -233,7 +233,8 @@ class SyntheticEvalRepository:
             clauses.append(
                 "sample_metadata_json ->> 'generation_batch_id' = ?"
                 if self._db.backend_type == BackendType.POSTGRESQL
-                else "json_extract(sample_metadata_json, '$.generation_batch_id') = ?"
+                else "CASE WHEN json_valid(sample_metadata_json) "
+                "THEN json_extract(sample_metadata_json, '$.generation_batch_id') END = ?"
             )
             params.append(generation_batch_id)
         owner = self._owner(created_by)
