@@ -931,7 +931,7 @@ class TransportAdapter(Protocol):
         timeout: Any | None = None,
         proxies: str | dict[str, str] | None = None,
         retry: RetryPolicy | None = None,
-        chunk_size: int = 65536,
+        chunk_size: int | None = 65536,
         cert_pinning: dict[str, set[str]] | None = None,
         sensitive_observability: bool = False,
         on_response: ResponseHeadersCallback | None = None,
@@ -1083,7 +1083,7 @@ class HttpxAdapter:
         timeout: float | httpx.Timeout | None = None,
         proxies: str | dict[str, str] | None = None,
         retry: RetryPolicy | None = None,
-        chunk_size: int = 65536,
+        chunk_size: int | None = 65536,
         cert_pinning: dict[str, set[str]] | None = None,
         sensitive_observability: bool = False,
         on_response: ResponseHeadersCallback | None = None,
@@ -1241,7 +1241,7 @@ class AiohttpAdapter:
         timeout: Any | None = None,
         proxies: str | dict[str, str] | None = None,
         retry: RetryPolicy | None = None,
-        chunk_size: int = 65536,
+        chunk_size: int | None = 65536,
         cert_pinning: dict[str, set[str]] | None = None,
         sensitive_observability: bool = False,
         on_response: ResponseHeadersCallback | None = None,
@@ -5907,7 +5907,7 @@ async def _astream_bytes_httpx(
     timeout: float | httpx.Timeout | None = None,
     proxies: str | dict[str, str] | None = None,
     retry: RetryPolicy | None = None,
-    chunk_size: int = 65536,
+    chunk_size: int | None = 65536,
     cert_pinning: dict[str, set[str]] | None = None,
     sensitive_observability: bool = False,
     on_response: ResponseHeadersCallback | None = None,
@@ -6195,7 +6195,7 @@ async def _astream_bytes_aiohttp(
     timeout: Any | None = None,
     proxies: str | dict[str, str] | None = None,
     retry: RetryPolicy | None = None,
-    chunk_size: int = 65536,
+    chunk_size: int | None = 65536,
     cert_pinning: dict[str, set[str]] | None = None,
     sensitive_observability: bool = False,
     on_response: ResponseHeadersCallback | None = None,
@@ -6463,7 +6463,7 @@ async def astream_bytes(
     timeout: Any | None = None,
     proxies: str | dict[str, str] | None = None,
     retry: RetryPolicy | None = None,
-    chunk_size: int = 65536,
+    chunk_size: int | None = 65536,
     cert_pinning: dict[str, set[str]] | None = None,
     max_response_bytes: int | None = None,
     sensitive_observability: bool = False,
@@ -6473,7 +6473,10 @@ async def astream_bytes(
     verify: bool | str | ssl.SSLContext | None = None,
     configured_endpoint: ConfiguredEndpointScope | None = None,
 ) -> AsyncGenerator[bytes, None]:
-    """Stream decoded bytes, optionally stopping after the first overflow byte."""
+    """Stream decoded bytes, optionally stopping after the first overflow byte.
+
+    Set chunk_size to None to forward native frames without re-buffering.
+    """
     if max_response_bytes is not None and (type(max_response_bytes) is not int or max_response_bytes < 0):
         raise ValueError("max_response_bytes must be a non-negative integer")
     native_ready_kwargs: dict[str, Any] = (
