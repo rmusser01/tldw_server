@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -73,6 +73,7 @@ def _normalize_voice_record(record: Mapping[str, Any]) -> dict[str, Any]:
         "provider": provider,
         "created_at": created_at,
         "file_hash": file_hash,
+        "file_identity": record.get("file_identity") or None,
     }
 
 
@@ -164,6 +165,7 @@ class VoiceRegistryDB:
     def _ensure_compat_columns(cls, conn: sqlite3.Connection) -> None:
         expected_columns = {
             "description": "TEXT",
+            "file_identity": "TEXT",
             "sample_rate": "INTEGER",
             "file_hash": "TEXT NOT NULL DEFAULT ''",
             "updated_at": "TEXT NOT NULL DEFAULT ''",
@@ -188,8 +190,8 @@ class VoiceRegistryDB:
         return (
             "INSERT INTO voice_registry ("
             "user_id, voice_id, name, description, file_path, format, duration, sample_rate, "
-            "size_bytes, provider, created_at, file_hash, updated_at"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP) "
+            "size_bytes, provider, created_at, file_hash, file_identity, updated_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP) "
             "ON CONFLICT(user_id, voice_id) DO UPDATE SET "
             "name = excluded.name, "
             "description = excluded.description, "
@@ -201,6 +203,7 @@ class VoiceRegistryDB:
             "provider = excluded.provider, "
             "created_at = excluded.created_at, "
             "file_hash = excluded.file_hash, "
+            "file_identity = excluded.file_identity, "
             "updated_at = CURRENT_TIMESTAMP"
         )
 
@@ -219,6 +222,7 @@ class VoiceRegistryDB:
             record["provider"],
             record["created_at"],
             record.get("file_hash") or "",
+            record.get("file_identity"),
         )
 
     def upsert_voice(self, user_id: int, record: Mapping[str, Any]) -> None:
@@ -260,29 +264,68 @@ class VoiceRegistryDB:
                     )
                 conn.commit()
 
+    def reconcile_voice(
+        self,
+        user_id: int,
+        voice_id: str,
+        previous: Mapping[str, Any] | None,
+        replacement: Mapping[str, Any] | None,
+        file_still_matches: Callable[[], bool],
+    ) -> bool:
+        """Apply one discovery only if neither the file nor the row changed during probing."""
+        expected = _normalize_voice_record(previous) if previous else None
+        payload = _normalize_voice_record(replacement) if replacement else None
+        if payload and payload["voice_id"] != voice_id:
+            raise ValueError("Voice identity mismatch")
+        with self._lock, self._connect() as conn:
+            begin_immediate_if_needed(conn)
+            row = conn.execute(
+                "SELECT * FROM voice_registry WHERE user_id = ? AND voice_id = ?",
+                (int(user_id), voice_id),
+            ).fetchone()
+            current = _normalize_voice_record(dict(row)) if row else None
+            if current != expected or not file_still_matches():
+                return False
+            if payload:
+                conn.execute(self._upsert_stmt(), self._params(user_id, payload))
+            else:
+                conn.execute(
+                    "DELETE FROM voice_registry WHERE user_id = ? AND voice_id = ?",
+                    (int(user_id), voice_id),
+                )
+            return True
+
+    @staticmethod
+    def _record(row: sqlite3.Row) -> dict[str, Any]:
+        """Preserve the original shape for clients without a file identity."""
+        record = dict(row)
+        if record.get("file_identity") is None:
+            record.pop("file_identity", None)
+        return record
+
     def get_voice(self, user_id: int, voice_id: str) -> dict[str, Any] | None:
         with self._lock:
             with self._connect() as conn:
                 row = conn.execute(
                     "SELECT voice_id, name, description, file_path, format, duration, sample_rate, "
-                    "size_bytes, provider, created_at, file_hash "
+                    "size_bytes, provider, created_at, file_hash, file_identity "
                     "FROM voice_registry WHERE user_id = ? AND voice_id = ?",
                     (int(user_id), str(voice_id)),
                 ).fetchone()
                 if row is None:
                     return None
-                return dict(row)
+                return self._record(row)
 
     def list_voices(self, user_id: int) -> list[dict[str, Any]]:
         with self._lock:
             with self._connect() as conn:
                 rows = conn.execute(
                     "SELECT voice_id, name, description, file_path, format, duration, sample_rate, "
-                    "size_bytes, provider, created_at, file_hash "
+                    "size_bytes, provider, created_at, file_hash, file_identity "
                     "FROM voice_registry WHERE user_id = ? ORDER BY created_at DESC, voice_id ASC",
                     (int(user_id),),
                 ).fetchall()
-                return [dict(row) for row in rows]
+                return [self._record(row) for row in rows]
 
     def delete_voice(self, user_id: int, voice_id: str) -> bool:
         with self._lock:

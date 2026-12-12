@@ -133,11 +133,27 @@ Provider support snapshot (indicative): OpenAI (cloud), ElevenLabs (cloud, cloni
   - adapter_registry.py — registry/factory and provider enum
   - tts_config.py — unified configuration manager (env/config.txt/YAML)
   - voice_manager.py — user voice storage/validation/quotas + preview
+  - voice_reference_store.py — atomic transcript and provider artifact updates
   - app/core/DB_Management/Voice_Registry_DB.py — persistent per-user voice registry (`voice_registry.db`)
   - audio_converter.py, streaming_audio_writer.py — format conversion and stream shaping
   - audio_utils.py — text segmentation and mono PCM crossfades for chunked synthesis
 
 When the service or upstream Qwen adapter chunks speech, the configured maximum and the provider's text limit bound each segment in Unicode code points. The splitter prefers whole sentences, then words. It folds word separators in oversized sentences and preserves grapheme clusters in long tokens whenever a cluster fits. Use `crossfade_audio_parts` to join a series of generated mono segments.
+
+### Custom voice refresh and encoding
+
+List requests check the processed directory for additions, replacements and removals.
+Detail and preview requests look up one voice by ID. Unchanged recordings reuse their
+stored duration, including after restarting with the persistent registry enabled.
+Legacy rows acquire a file identity on their first refresh. With the registry disabled,
+the in-memory cache lasts for the current process.
+
+Use `POST /api/v1/audio/voices/encode` with a new `reference_text` to correct the
+transcript. For unchanged audio, NeuTTS can reuse the saved numeric codes while
+committing the new transcript. A cached result can therefore include a text edit.
+A replaced recording invalidates saved artifacts. An older sidecar without an audio
+identity is refreshed on its next encode. Provider edits merge under a local file
+lock and use an atomic rename. A corrupt document or failed write fails the request.
 
 - Extension Points:
   - Add a provider by creating `adapters/<name>_adapter.py` implementing `TTSAdapter` methods, register in `adapter_registry.py` (enum + DEFAULT_ADAPTERS), and add defaults to YAML.
