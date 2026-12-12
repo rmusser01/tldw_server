@@ -25,6 +25,7 @@ STUDY_TABLES = (
     "flashcard_templates",
     "deck_shares",
     "study_packs",
+    "study_pack_job_receipts",
     "study_pack_cards",
     "flashcard_citations",
 )
@@ -46,6 +47,7 @@ def _seed_every_study_table(db: CharactersRAGDB) -> None:
         source_bundle_json={"items": [{"source_type": "note", "source_id": "alice-note"}]},
         generation_options_json={"deck_mode": "new"},
     )
+    db.flashcard_store.publish_study_pack_job(db.client_id, "uuid:shared", lambda: {"pack_id": pack})
     db.flashcard_store.add_study_pack_cards(pack, [card])
     db.flashcard_store.add_flashcard_citations(
         card, [{"source_type": "note", "source_id": "alice-note", "citation_text": "Alice evidence"}]
@@ -76,6 +78,11 @@ def test_second_user_cannot_read_first_users_study_rows(
         assert all(seen_by_owner.values()), f"seed missed a table: {seen_by_owner}"
 
         assert _owned_counts(bob, alice.client_id) == dict.fromkeys(STUDY_TABLES, 0)
+
+        assert bob.flashcard_store.get_study_pack_job_result(alice.client_id, "uuid:shared") is None
+        bob_result = {"pack_id": 702}
+        assert bob.flashcard_store.publish_study_pack_job(bob.client_id, "uuid:shared", lambda: bob_result) == bob_result
+        assert alice.flashcard_store.get_study_pack_job_result(alice.client_id, "uuid:shared") != bob_result
 
         with bob.transaction() as conn:
             forced = {

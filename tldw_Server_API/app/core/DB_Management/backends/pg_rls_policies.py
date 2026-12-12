@@ -811,6 +811,23 @@ def build_dictionary_rls_sql() -> list[str]:
     ]
 
 
+def build_study_owner_policy(table: str) -> str:
+    """Build the private owner policy for an internal Study table."""
+    study_owner = "client_id = current_setting('app.current_user_id', true)"
+    return f"""
+        DO $study_rls$
+        BEGIN
+          IF to_regclass('{table}') IS NULL THEN RETURN; END IF;
+          ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;
+          ALTER TABLE {table} FORCE ROW LEVEL SECURITY;
+          DROP POLICY IF EXISTS {table}_tenant_isolation ON {table};
+          CREATE POLICY {table}_tenant_isolation ON {table}
+            USING ({study_owner}) WITH CHECK ({study_owner});
+        END
+        $study_rls$;
+    """.strip()
+
+
 def _build_guarded_chacha_owner_rls_sql() -> list[str]:
     """Build owner policies safe to replay before study and Media tables exist."""
     stmts: list[str] = []
@@ -850,7 +867,6 @@ def _build_guarded_chacha_owner_rls_sql() -> list[str]:
     """.strip())
 
     # Version migrations replay this set before post-migration study tables exist.
-    study_owner = "client_id = current_setting('app.current_user_id', true)"
     for table in (
         "decks",
         "flashcards",
@@ -860,21 +876,11 @@ def _build_guarded_chacha_owner_rls_sql() -> list[str]:
         "flashcard_templates",
         "deck_shares",
         "study_packs",
+        "study_pack_job_receipts",
         "study_pack_cards",
         "flashcard_citations",
     ):
-        stmts.append(f"""
-            DO $study_rls$
-            BEGIN
-              IF to_regclass('{table}') IS NULL THEN RETURN; END IF;
-              ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;
-              ALTER TABLE {table} FORCE ROW LEVEL SECURITY;
-              DROP POLICY IF EXISTS {table}_tenant_isolation ON {table};
-              CREATE POLICY {table}_tenant_isolation ON {table}
-                USING ({study_owner}) WITH CHECK ({study_owner});
-            END
-            $study_rls$;
-        """.strip())
+        stmts.append(build_study_owner_policy(table))
 
     # Publication metadata stays owner-only, even for app admins, before Media v27.
     for table in ("claims_cluster_publication_heads", "claims_cluster_publication_receipts"):
