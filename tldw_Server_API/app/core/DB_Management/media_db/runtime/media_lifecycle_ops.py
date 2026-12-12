@@ -388,7 +388,11 @@ def mark_as_trash(self: Any, media_id: int) -> bool:
 
 
 def restore_from_trash(self: Any, media_id: int) -> bool:
-    """Restore a media row from trash without affecting FTS."""
+    """Restore the row and make formerly indexed media eligible for reindexing.
+
+    Trash retires the vectors. Preserve pending and failed states and leave
+    provider selection and admission to the normal embedding pipeline.
+    """
     current_time = self._get_current_utc_timestamp_str()
     client_id = self.client_id
     logger.debug(f"Restoring media {media_id} from trash.")
@@ -412,7 +416,8 @@ def restore_from_trash(self: Any, media_id: int) -> bool:
             update_cursor = self._execute_with_connection(
                 conn,
                 "UPDATE Media SET is_trash=0, trash_date=NULL, last_modified=?, version=?, "
-                "client_id=? WHERE id=? AND version=? AND system_operation_id IS NULL",
+                "vector_processing=CASE WHEN vector_processing=1 THEN 0 ELSE vector_processing END, "
+                "client_id=? WHERE id=? AND version=? AND is_trash=1 AND deleted=0 AND system_operation_id IS NULL",
                 (current_time, new_version, client_id, media_id, current_version),
             )
             if update_cursor.rowcount == 0:
