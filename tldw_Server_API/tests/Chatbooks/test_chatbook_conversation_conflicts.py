@@ -6,11 +6,18 @@ the archive was 1.1 or later and the chat's id was already local. Default export
 voice fallback title from another device) was skipped or renamed. Now a chat that
 carries an id conflicts only with the local chat of that id; title matching is kept
 for chats without one.
+
+Imported chats get new local ids, so the id alone cannot tell that an archive was
+imported before. When no local chat has the archive chat's id, a live local chat
+with the same title and the same messages (role and text, in order) is taken to be
+an earlier import of it, and the conflict policy applies; same-title chats with
+other messages still import beside each other.
 """
 
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -35,19 +42,32 @@ SHARED_TITLE = "New chat"
 
 
 @pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
-def service(request, tmp_path):
+def open_db(request, tmp_path):
+    """Open the shared test database as a given owner (one file, or one PostgreSQL schema)."""
     backend = (
         DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
         if request.param == "postgres"
         else None
     )
-    db = CharactersRAGDB(tmp_path / "chatbook-conflicts.db", client_id=CLIENT_ID, backend=backend)
+    opened: list[CharactersRAGDB] = []
+
+    def _open(client_id: str) -> CharactersRAGDB:
+        db = CharactersRAGDB(tmp_path / "chatbook-conflicts.db", client_id=client_id, backend=backend)
+        opened.append(db)
+        return db
+
     try:
-        yield ChatbookService(user_id=CLIENT_ID, db=db)
+        yield _open
     finally:
-        db.close_all_connections()
+        for db in opened:
+            db.close_all_connections()
         if backend:
             backend.get_pool().close_all()
+
+
+@pytest.fixture
+def service(open_db):
+    return ChatbookService(user_id=CLIENT_ID, db=open_db(CLIENT_ID))
 
 
 def _import_one_chat(
@@ -73,20 +93,58 @@ def _import_one_chat(
     return job
 
 
-def _chat(title: str, body: str, *, chat_id: str | None = None) -> dict:
+def _chat(title: str, body: str, *, chat_id: str | None = None, messages: list[dict] | None = None) -> dict:
     payload = {
         "name": title,
         "neutral_chat": True,
         "character_id": None,
-        "messages": [{"id": "message-1", "role": "user", "content": body}],
+        "messages": [{"id": "message-1", "role": "user", "content": body}] if messages is None else messages,
     }
     if chat_id is not None:
         payload["id"] = chat_id
     return payload
 
 
+def _exported_messages(*turns: tuple[str, str]) -> list[dict]:
+    """Messages as an export writes them: ids, parent links and timestamps in order."""
+    return [
+        {
+            "id": f"archive-message-{index}",
+            "parent_message_id": f"archive-message-{index - 1}" if index else None,
+            "role": role,
+            "content": content,
+            "timestamp": f"2026-12-01T10:00:0{index}.000Z",
+        }
+        for index, (role, content) in enumerate(turns)
+    ]
+
+
+def _add_local_chat(db: CharactersRAGDB, title: str, *turns: tuple[str, str]) -> str:
+    conversation_id = db.add_conversation({"title": title, "character_id": None})
+    for role, content in turns:
+        db.add_message({"conversation_id": conversation_id, "sender": role, "content": content})
+    return conversation_id
+
+
 def _local_titles(service: ChatbookService) -> list[str]:
     return sorted(row["title"] for row in service.db.get_conversations_for_user(CLIENT_ID))
+
+
+def _count_message_fetches(service: ChatbookService, monkeypatch) -> list[str]:
+    """Record each chat whose messages the store is asked for."""
+    store = service.db.message_store
+    fetch = store.get_messages_for_conversation
+    fetched: list[str] = []
+
+    def counting_fetch(conversation_id, *args, **kwargs):
+        fetched.append(conversation_id)
+        return fetch(conversation_id, *args, **kwargs)
+
+    monkeypatch.setattr(store, "get_messages_for_conversation", counting_fetch)
+    return fetched
+
+
+TURNS = (("user", "Plan the trip to Lisbon"), ("assistant", "Here is a three-day plan."))
 
 
 @pytest.mark.parametrize("version", [ChatbookVersion.V1, ChatbookVersion.V1_1])
@@ -139,3 +197,116 @@ def test_a_chat_without_an_id_still_conflicts_by_title(service, tmp_path):
 
     assert (job.successful_items, job.skipped_items) == (0, 1)
     assert _local_titles(service) == [SHARED_TITLE]
+
+
+@pytest.mark.parametrize("version", [ChatbookVersion.V1, ChatbookVersion.V1_1])
+def test_importing_the_same_archive_twice_skips_the_second_copy(service, tmp_path, version):
+    archive = _chat(SHARED_TITLE, "", chat_id="remote-chat-1", messages=_exported_messages(*TURNS))
+
+    first = _import_one_chat(service, tmp_path, archive, version=version, resolution=ConflictResolution.SKIP)
+    second = _import_one_chat(service, tmp_path, archive, version=version, resolution=ConflictResolution.SKIP)
+
+    assert (first.successful_items, first.skipped_items) == (1, 0), first.warnings
+    assert (second.successful_items, second.skipped_items) == (0, 1), second.warnings
+    assert _local_titles(service) == [SHARED_TITLE]
+
+
+def test_a_second_import_of_the_same_archive_follows_rename(service, tmp_path):
+    archive = _chat(SHARED_TITLE, "", chat_id="remote-chat-1", messages=_exported_messages(*TURNS))
+
+    _import_one_chat(service, tmp_path, archive, version=ChatbookVersion.V1, resolution=ConflictResolution.SKIP)
+    second = _import_one_chat(
+        service, tmp_path, archive, version=ChatbookVersion.V1, resolution=ConflictResolution.RENAME
+    )
+
+    assert (second.successful_items, second.skipped_items) == (1, 0), second.warnings
+    assert _local_titles(service) == [SHARED_TITLE, f"{SHARED_TITLE} (1)"]
+
+
+def test_role_case_and_trailing_whitespace_do_not_hide_a_reimport(service, tmp_path):
+    _add_local_chat(service.db, SHARED_TITLE, *TURNS)
+    archive = _chat(
+        SHARED_TITLE,
+        "",
+        chat_id="remote-chat-1",
+        messages=_exported_messages(("User", "Plan the trip to Lisbon  \n"), ("assistant", "Here is a three-day plan.")),
+    )
+
+    job = _import_one_chat(service, tmp_path, archive, version=ChatbookVersion.V1, resolution=ConflictResolution.SKIP)
+
+    assert (job.successful_items, job.skipped_items) == (0, 1), job.warnings
+
+
+@pytest.mark.parametrize(
+    "local_turns, archive_turns",
+    [
+        pytest.param((("user", "Hello from this device"),), (("user", "Hello from the phone"),), id="other-text"),
+        pytest.param((("user", "Hello"),), (("assistant", "Hello"),), id="other-role"),
+        pytest.param(TURNS, TURNS[:1], id="fewer-messages"),
+        pytest.param((), (), id="both-empty"),
+    ],
+)
+def test_same_title_chats_with_other_messages_import_side_by_side(service, tmp_path, local_turns, archive_turns):
+    _add_local_chat(service.db, SHARED_TITLE, *local_turns)
+    archive = _chat(SHARED_TITLE, "", chat_id="remote-chat-1", messages=_exported_messages(*archive_turns))
+
+    job = _import_one_chat(service, tmp_path, archive, version=ChatbookVersion.V1, resolution=ConflictResolution.SKIP)
+
+    assert (job.successful_items, job.skipped_items) == (1, 0), job.warnings
+    assert _local_titles(service) == [SHARED_TITLE, SHARED_TITLE]
+
+
+def test_an_archive_chat_edited_after_its_first_import_imports_as_new(service, tmp_path):
+    archive = _chat(SHARED_TITLE, "", chat_id="remote-chat-1", messages=_exported_messages(*TURNS))
+    _import_one_chat(service, tmp_path, archive, version=ChatbookVersion.V1, resolution=ConflictResolution.SKIP)
+    edited = _chat(
+        SHARED_TITLE,
+        "",
+        chat_id="remote-chat-1",
+        messages=_exported_messages(*TURNS, ("user", "Add a day in Sintra")),
+    )
+
+    job = _import_one_chat(service, tmp_path, edited, version=ChatbookVersion.V1, resolution=ConflictResolution.SKIP)
+
+    # No local chat has the archive's id, so there is no divergence check: the
+    # edited chat is a different chat from the earlier copy and is kept beside it.
+    assert (job.successful_items, job.skipped_items) == (1, 0), job.warnings
+    assert not any("Divergent" in warning for warning in job.warnings)
+    assert _local_titles(service) == [SHARED_TITLE, SHARED_TITLE]
+
+
+def test_another_owners_identical_chat_is_not_a_reimport(open_db, service, tmp_path):
+    _add_local_chat(open_db("2"), SHARED_TITLE, *TURNS)
+    archive = _chat(SHARED_TITLE, "", chat_id="remote-chat-1", messages=_exported_messages(*TURNS))
+
+    job = _import_one_chat(service, tmp_path, archive, version=ChatbookVersion.V1, resolution=ConflictResolution.SKIP)
+
+    assert (job.successful_items, job.skipped_items) == (1, 0), job.warnings
+    assert _local_titles(service) == [SHARED_TITLE]
+
+
+def test_an_import_without_a_title_match_reads_no_messages(service, tmp_path, monkeypatch):
+    _add_local_chat(service.db, "Something else", *TURNS)
+    fetched = _count_message_fetches(service, monkeypatch)
+    archive = _chat(SHARED_TITLE, "", chat_id="remote-chat-1", messages=_exported_messages(*TURNS))
+
+    job = _import_one_chat(service, tmp_path, archive, version=ChatbookVersion.V1, resolution=ConflictResolution.SKIP)
+
+    assert job.successful_items == 1, job.warnings
+    assert fetched == []
+
+
+def test_only_the_twenty_most_recent_same_title_chats_are_compared(service, tmp_path, monkeypatch):
+    earliest = _add_local_chat(service.db, SHARED_TITLE, *TURNS)
+    time.sleep(0.01)  # Every later chat is more recently modified than the matching one.
+    for index in range(20):
+        _add_local_chat(service.db, SHARED_TITLE, ("user", f"Unrelated chat {index}"))
+    fetched = _count_message_fetches(service, monkeypatch)
+    archive = _chat(SHARED_TITLE, "", chat_id="remote-chat-1", messages=_exported_messages(*TURNS))
+
+    job = _import_one_chat(service, tmp_path, archive, version=ChatbookVersion.V1, resolution=ConflictResolution.SKIP)
+
+    # The matching chat is the 21st most recent, past the cap, so it is not
+    # compared and the archive chat imports as new.
+    assert len(fetched) == 20 and earliest not in fetched
+    assert (job.successful_items, job.skipped_items) == (1, 0), job.warnings

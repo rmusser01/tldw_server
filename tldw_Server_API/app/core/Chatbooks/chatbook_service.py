@@ -167,6 +167,8 @@ _CHATBOOK_SCOPE_COUNT_EXCEPTIONS: tuple[type[BaseException], ...] = (
 )
 
 _CHATBOOK_TEMPLATE_MODES = {"pass_through", "render_on_export", "render_on_import"}
+# Same-title local chats compared when looking for an earlier import of an archive chat.
+_REIMPORT_CANDIDATE_LIMIT = 20
 MAX_OPENWEBUI_HYDRATION_RESPONSE_ITEMS = 1000
 ManifestImportPathIndex = dict[tuple[str, str], tuple[str | None, str]]
 
@@ -6819,26 +6821,25 @@ class ChatbookService:
         conv_name: str,
         canonical_id: str,
         incoming_hash: str,
+        incoming_messages: list[dict[str, Any]],
         conflict_resolution: ConflictResolution,
         status: ImportJob,
     ) -> tuple[str, str | None, str]:
         """Resolve id divergence and title conflicts before creating/updating a conversation.
 
-        A chat that carries an id conflicts only with the local chat of that id, so a
-        same-title chat with another id imports beside it (decision 42). Title matching
-        is kept for chats without an id (``canonical_id`` empty).
+        A chat that carries an id conflicts with the local chat of that id (decision
+        42). Imported chats get new local ids, so when no local chat has the id, a live
+        local chat with the same title and the same messages is taken to be an earlier
+        import of it and conflicts too. A same-title chat with other messages is a
+        different chat and imports beside it. Title matching alone is kept for chats
+        without an id (``canonical_id`` empty).
 
         Returns ``(disposition, overwrite_target_id, resolved_conv_name)`` where
         ``disposition`` is ``"proceed"`` or ``"skip"``.
         """
         if not canonical_id:
             existing = self._get_conversation_by_name(conv_name)
-            if existing and conflict_resolution == ConflictResolution.SKIP:
-                status.skipped_items += 1
-                return "skip", None, conv_name
-            if existing and conflict_resolution == ConflictResolution.RENAME:
-                conv_name = self._generate_unique_name(conv_name, "conversation")
-            return "proceed", None, conv_name
+            return self._title_conflict_disposition(bool(existing), conv_name, conflict_resolution, status)
 
         existing_by_id = None
         try:
@@ -6892,8 +6893,70 @@ class ChatbookService:
                 return "proceed", None, conv_name
             return "proceed", canonical_id, conv_name
 
-        # No local chat has this id: a same-title chat is a different chat.
+        # No local chat has this id. A same-title chat is a different chat unless it
+        # holds the same messages: then it is an earlier import of this one.
+        earlier_import = self._find_earlier_conversation_import(conv_name, incoming_messages)
+        return self._title_conflict_disposition(earlier_import is not None, conv_name, conflict_resolution, status)
+
+    def _title_conflict_disposition(
+        self,
+        conflicting: bool,
+        conv_name: str,
+        conflict_resolution: ConflictResolution,
+        status: ImportJob,
+    ) -> tuple[str, str | None, str]:
+        """Apply the conflict policy to a chat that matched a local chat other than by id."""
+        if conflicting and conflict_resolution == ConflictResolution.SKIP:
+            status.skipped_items += 1
+            return "skip", None, conv_name
+        if conflicting and conflict_resolution == ConflictResolution.RENAME:
+            conv_name = self._generate_unique_name(conv_name, "conversation")
         return "proceed", None, conv_name
+
+    @staticmethod
+    def _message_turn(role: Any, content: Any) -> tuple[str, str]:
+        """One message as the re-import check compares it: role lowercased and trimmed, text right-trimmed."""
+        return str(role or "user").strip().lower(), str(content if content is not None else "").rstrip()
+
+    def _find_earlier_conversation_import(
+        self, title: str, messages: list[dict[str, Any]]
+    ) -> str | None:
+        """Return the owner's live chat that is an earlier import of an archive chat, if any.
+
+        A candidate has exactly ``title`` and, in stored order, the same messages as
+        the archive lists: the same role and text, after ``_message_turn``. Ids,
+        parents, timestamps, attachments and metadata are not compared. Only the
+        ``_REIMPORT_CANDIDATE_LIMIT`` most recently modified candidates are read; an
+        earlier import older than those is not found and the chat imports as new.
+        An archive chat with no messages never matches: it carries nothing to tell
+        it from another empty chat with the title.
+        """
+        turns = []
+        for message in messages:
+            role = message.get("role") or message.get("sender") or message.get("author") or message.get("from")
+            content = message.get("content")
+            if content is None:
+                content = message.get("message")
+            if content is None:
+                content = message.get("text")
+            turns.append(self._message_turn(role, content))
+        if not turns:
+            return None
+        try:
+            cursor = self.db.execute_query(
+                "SELECT id FROM conversations WHERE title = ? AND client_id = ? AND deleted = FALSE "
+                "ORDER BY last_modified DESC, id DESC LIMIT ?",
+                (title, str(self.db.client_id), _REIMPORT_CANDIDATE_LIMIT),
+            )
+            candidate_ids = [str(row["id"]) for row in cursor.fetchall()]
+            for candidate_id in candidate_ids:
+                # One message more than the archive has is enough to tell a longer chat apart.
+                rows = self.db.message_store.get_messages_for_conversation(candidate_id, limit=len(turns) + 1)
+                if [self._message_turn(row.get("sender"), row.get("content")) for row in rows] == turns:
+                    return candidate_id
+        except _CHATBOOK_NONCRITICAL_EXCEPTIONS as exc:
+            logger.warning(f"Earlier-import lookup for an archive chat failed; importing it as new: {exc}")
+        return None
 
     def _load_message_image_attachments(
         self,
@@ -7188,6 +7251,7 @@ class ChatbookService:
                     conv_name=conv_name,
                     canonical_id=chat_id,
                     incoming_hash=incoming_hash,
+                    incoming_messages=messages,
                     conflict_resolution=conflict_resolution,
                     status=status,
                 )
