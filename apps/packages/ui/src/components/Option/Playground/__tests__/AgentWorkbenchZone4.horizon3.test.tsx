@@ -260,6 +260,10 @@ describe("Horizon 3.7 Zone 4 Agent Workbench Tabs & Route Consolidation", () => 
       />
     )
 
+    expect(
+      screen.getByRole("region", { name: "Workspace binding and staged sources" })
+    ).toHaveClass("text-caption")
+    expect(screen.getByText("Workspace Binding")).toHaveClass("text-body")
     expect(screen.getByTestId("workspace-binding-readiness").textContent).toBe("Bound & ready")
     fireEvent.click(screen.getByRole("button", { name: /Benchmarks\.csv/ }))
     expect(onToggleSourceStage).toHaveBeenCalledWith("src-2")
