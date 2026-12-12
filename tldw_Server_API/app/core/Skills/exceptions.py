@@ -81,6 +81,15 @@ class SkillExecutionError(SkillsError):
         self.execution_mode = execution_mode
 
 
+class SkillToolBudgetExceeded(SkillExecutionError):
+    """The provider requested more tools on the final, text-only turn."""
+
+    code = "skill_tool_budget_exhausted"
+
+    def __init__(self, skill_name: str) -> None:
+        super().__init__(self.code, skill_name=skill_name, execution_mode="fork")
+
+
 class SkillStorageError(SkillsError):
     """Raised when skill file operations fail."""
 

@@ -36,6 +36,21 @@ Skills manages user-defined skill bundles stored as `SKILL.md` plus optional sup
 - `app/core/Chat/completion_admission.py` and `completion_preparation.py` (the `/chat/completions` use cases) and `app/core/Persona/live_stream_tools.py` (the persona live stream) use skill context integration when preparing chat/persona context.
 - ChaChaNotes stores registry metadata while the canonical editable content lives in per-user files.
 
+## Invocation and fork limits
+
+Model dispatch checks the verified skill file and the current registry revision
+before execution. A skill with `disable-model-invocation: true` stays out of
+model discovery. An authorized user may still invoke it by name with `/skill`
+when `user-invocable` is true.
+
+`RequestContext.max_tool_calls` limits tool attempts across the entire fork.
+The default is five. Failed attempts count, and zero permits only an answer
+without tools. At the limit the provider receives the completed results and a
+final chance to answer without tools. If it still requests tools, the command
+and persona handlers report `skill_tool_budget_exhausted` and REST execution
+returns HTTP 502 with that code. An empty final answer without a tool request
+remains a successful result.
+
 ## Extension Points
 
 - For new skill metadata fields, update `skill_parser.py`, `skills_schemas.py`, and registry serialization in `skills_service.py`.
