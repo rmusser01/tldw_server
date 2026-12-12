@@ -1,4 +1,5 @@
 """Exercise the admin storage contracts on an ordinary migrated AuthNZ pool."""
+
 from __future__ import annotations
 
 import sqlite3
@@ -60,8 +61,19 @@ async def _check_webhooks(pool: DatabasePool, repository: AdminWebhookRepository
     assert item.event_type == "webhook.test" and len(item.attempts) == 1
     assert TARGET_URL not in repr(item) and SIGNING_SECRET not in repr(item)
     assert SIGNING_SECRET not in await pool.fetchval("SELECT secret_ciphertext_json FROM admin_webhook_registrations")
-    error = asyncpg.ForeignKeyViolationError if pool.pool is not None else sqlite3.IntegrityError
-    with pytest.raises(error):
+    # PostgreSQL can report ON DELETE RESTRICT as either 23001 or 23503.
+    errors = (
+        (asyncpg.RestrictViolationError, asyncpg.ForeignKeyViolationError)
+        if pool.pool is not None
+        else (sqlite3.IntegrityError,)
+    )
+    with pytest.raises(
+        errors,
+        check=lambda exc: (
+            not isinstance(exc, asyncpg.PostgresError)
+            or exc.constraint_name == "admin_webhook_deliveries_webhook_id_fkey"
+        ),
+    ):
         await pool.execute("DELETE FROM admin_webhook_registrations WHERE id = ?", webhook_id)
     await pool.execute("DELETE FROM admin_webhook_deliveries WHERE id = ?", item.delivery.id)
     assert await pool.fetchval("SELECT COUNT(*) FROM admin_webhook_delivery_attempts") == 0
