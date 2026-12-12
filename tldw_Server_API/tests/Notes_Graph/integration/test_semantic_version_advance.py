@@ -284,3 +284,54 @@ def test_a_text_change_after_an_advance_still_reembeds(db: CharactersRAGDB) -> N
     assert record.content_fingerprint == semantic_content_fingerprint(TITLE, "A different body.", 3)
     assert db.note_semantic_store.has_pending_index_work(DATASET_ID, generation_id) is True
     assert _visible_chunks(db, generation_id, vector_ids) == ()
+
+
+def test_a_relink_during_a_rebuild_keeps_the_note_in_the_searched_generation(db: CharactersRAGDB) -> None:
+    """While a staging generation rebuilds, the active one is searched; it must advance too."""
+    active_id, vector_ids = _index_note(db)
+    store = db.note_semantic_store
+    config = store.get_configuration(DATASET_ID)
+    assert config is not None
+    revision = config.semantic_index_revision
+    staging = store.create_generation(
+        dataset_id=DATASET_ID,
+        configuration_revision=config.configuration_revision,
+        compatibility_hash="compatibility-v1",
+        dimension_state=SemanticDimensionState.RESOLVED,
+        dimensions=2,
+        root_job_id="rebuild-job-fence",
+        now=NOW,
+        model_revision=config.model_revision,
+    )
+    assert store.seed_generation_snapshot(
+        dataset_id=DATASET_ID,
+        generation_id=staging.id,
+        expected_configuration_revision=config.configuration_revision,
+        generation_fencing_token="rebuild-job-fence",
+        seeds=(
+            SemanticSnapshotSeed(
+                note_id=NOTE_ID,
+                content_version=1,
+                content_fingerprint=semantic_content_fingerprint(TITLE, BODY, 1),
+                state="pending",
+                planned_chunk_count=len(vector_ids),
+                error_code=None,
+            ),
+        ),
+        now=NOW,
+    )
+
+    assert db.note_store.bump_note_version(NOTE_ID, 1, semantic_dataset_id=DATASET_ID) == 2
+
+    # The searched (active) generation keeps the note, re-bound to version 2.
+    active = store.get_note_state(DATASET_ID, active_id, NOTE_ID)
+    assert active is not None
+    assert (active.state, active.content_version) == (SemanticNoteState.INDEXED, 2)
+    visible = _visible_chunks(db, active_id, vector_ids)
+    assert tuple(chunk.vector_id for chunk in visible) == vector_ids
+    assert {chunk.content_version for chunk in visible} == {2}
+    assert store.get_configuration(DATASET_ID).semantic_index_revision == revision + 1
+    # The staging generation, not yet embedded, is still asked to index the new version.
+    staged = store.get_note_state(DATASET_ID, staging.id, NOTE_ID)
+    assert staged is not None
+    assert (staged.state, staged.content_version) == (SemanticNoteState.PENDING, 2)

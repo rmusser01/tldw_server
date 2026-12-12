@@ -2936,15 +2936,44 @@ class NoteSemanticStore:
     ) -> str | None:
         """Return the generation a local Note write updates: staging first, else active."""
 
-        config = tx.execute(
+        generation_ids = self._local_mutation_generations_locked(tx, dataset)
+        return generation_ids[0] if generation_ids else None
+
+    def _local_mutation_generations_locked(
+        self,
+        tx: SemanticConnection,
+        dataset: str,
+    ) -> tuple[str, ...]:
+        """Return the enabled dataset's staging generation, then its active one, where present."""
+
+        rows = tx.execute(
             "SELECT g.id AS target_generation_id FROM note_semantic_index_configs c "
             "JOIN note_semantic_generations g ON g.owner_user_id=c.owner_user_id "
             "AND g.dataset_id=c.dataset_id WHERE c.owner_user_id=? AND c.dataset_id=? "
             "AND c.desired_state='enabled' AND g.state IN ('staging','active') "
-            "ORDER BY CASE WHEN g.state='staging' THEN 0 ELSE 1 END LIMIT 1",
+            "ORDER BY CASE WHEN g.state='staging' THEN 0 ELSE 1 END, g.id",
             (self.owner_user_id, dataset),
-        ).fetchone()
-        return None if config is None else str(config["target_generation_id"])
+        ).fetchall()
+        return tuple(str(row["target_generation_id"]) for row in rows)
+
+    def local_mutation_generation_ids(
+        self,
+        *,
+        dataset_id: str | None,
+        tx: SemanticConnection,
+    ) -> tuple[str, ...]:
+        """Return the generations a local Note version change can re-bind, write target first.
+
+        The target is the staging generation during a rebuild, else the active one. During
+        a rebuild the active generation follows it: it is the one searched until promotion.
+        Empty when semantics are off for the dataset.
+        """
+
+        if dataset_id is None:
+            return ()
+        dataset = self._scope(dataset_id)
+        self._set_scope(tx, dataset)
+        return self._local_mutation_generations_locked(tx, dataset)
 
     def load_indexed_note_manifest(
         self,
@@ -2952,9 +2981,11 @@ class NoteSemanticStore:
         dataset_id: str | None,
         note_id: str,
         tx: SemanticConnection,
+        generation_id: str | None = None,
     ) -> tuple[SemanticNoteRecord, tuple[SemanticChunkRecord, ...]] | None:
-        """Lock and return one Note's indexed manifest in the generation local writes update.
+        """Lock and return one Note's indexed manifest in a generation.
 
+        The generation is ``generation_id``, or by default the one local writes update.
         Returns ``None`` when semantics are off for the dataset or the Note is not indexed
         there (pending, failed, excluded, tombstoned or absent).
         """
@@ -2963,7 +2994,8 @@ class NoteSemanticStore:
             return None
         dataset = self._scope(dataset_id)
         self._set_scope(tx, dataset)
-        generation_id = self._local_mutation_generation_locked(tx, dataset)
+        if generation_id is None:
+            generation_id = self._local_mutation_generation_locked(tx, dataset)
         if generation_id is None:
             return None
         query = (

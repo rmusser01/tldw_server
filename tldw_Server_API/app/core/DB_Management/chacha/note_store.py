@@ -307,9 +307,46 @@ class NoteStore:
         content: str,
         content_version: int,
     ) -> bool:
-        """Re-bind an indexed record whose text is unchanged; return whether it did."""
+        """Re-bind indexed records whose text is unchanged; return whether the write target's was.
+
+        Local writes target the staging generation during a rebuild, else the active one.
+        The active generation is the one searched until promotion, so during a rebuild its
+        indexed record is re-bound too, under the same check and in the same transaction;
+        otherwise a relink would hide the note from results until the rebuild is promoted.
+        """
+        generation_ids = self._ctx.db.note_semantic_store.local_mutation_generation_ids(
+            dataset_id=dataset_id, tx=conn
+        )
+        advanced = [
+            self._advance_note_semantic_generation(
+                conn,
+                dataset_id=dataset_id,
+                generation_id=generation_id,
+                note_id=note_id,
+                title=title,
+                content=content,
+                content_version=content_version,
+            )
+            for generation_id in generation_ids
+        ]
+        return bool(advanced) and advanced[0]
+
+    def _advance_note_semantic_generation(
+        self,
+        conn: sqlite3.Connection | BackendConnectionWrapper,
+        *,
+        dataset_id: str,
+        generation_id: str,
+        note_id: str,
+        title: str,
+        content: str,
+        content_version: int,
+    ) -> bool:
+        """Re-bind one generation's indexed record whose text is unchanged; return whether it did."""
         store = self._ctx.db.note_semantic_store
-        manifest = store.load_indexed_note_manifest(dataset_id=dataset_id, note_id=note_id, tx=conn)
+        manifest = store.load_indexed_note_manifest(
+            dataset_id=dataset_id, note_id=note_id, tx=conn, generation_id=generation_id
+        )
         if manifest is None:
             return False
         record, chunks = manifest
