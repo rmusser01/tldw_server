@@ -5,7 +5,9 @@ Uses a real ChaChaNotes DB with dependency overrides, matching the pattern
 in tests/Notes_NEW/integration/test_notes_graph_edges.py.
 """
 
+import asyncio
 import importlib
+import threading
 
 import pytest
 from fastapi.testclient import TestClient
@@ -451,3 +453,47 @@ def test_invalid_edge_type_returns_400(client_and_db):
     )
     assert resp.status_code == 400
     assert "Invalid edge_type" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize("route", ["graph", "neighbors"])
+def test_graph_build_runs_off_the_event_loop_and_releases_its_connection(
+    client_and_db,
+    monkeypatch,
+    route,
+):
+    """W7-2: the graph build must not block the event loop (#3101).
+
+    The build runs on a worker thread, and that thread's database
+    connection is released there, as the suggestion routes do.
+    """
+    client, db = client_and_db
+    center = _create_note(client, "Center")
+    builds: list[tuple[int, bool]] = []
+    releases: list[int] = []
+    original_generate = graph_service_module.NoteGraphService.generate_graph
+    original_close = db.close_connection
+
+    def generate(self, req):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            on_event_loop = False
+        else:
+            on_event_loop = True
+        builds.append((threading.get_ident(), on_event_loop))
+        return original_generate(self, req)
+
+    def close():
+        releases.append(threading.get_ident())
+        original_close()
+
+    monkeypatch.setattr(graph_service_module.NoteGraphService, "generate_graph", generate)
+    monkeypatch.setattr(db, "close_connection", close)
+
+    path = "/api/v1/notes/graph" if route == "graph" else f"/api/v1/notes/{center}/neighbors"
+    params = {"center_note_id": center} if route == "graph" else {}
+    response = client.get(path, params=params, headers=_headers())
+
+    assert response.status_code == 200, response.text
+    assert [on_event_loop for _, on_event_loop in builds] == [False]
+    assert builds[0][0] in releases
