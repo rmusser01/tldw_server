@@ -139,7 +139,15 @@ function QuestionForm({ onStart }: Props) {
         </p>
       )}
       {pending ? (
-        <button type="button" onClick={cancel} className="min-h-10 text-primary">
+        <button
+          type="button"
+          onClick={(event) => {
+            // React can reuse this node as Submit before click activation ends.
+            event.preventDefault()
+            cancel()
+          }}
+          className="min-h-10 text-primary"
+        >
           {t("guide.cancel", "Cancel question")}
         </button>
       ) : (

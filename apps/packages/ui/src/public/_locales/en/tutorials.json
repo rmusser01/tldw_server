@@ -300,7 +300,7 @@
     "message": "Ask a Question"
   },
   "knowledge_basics_searchContent": {
-    "message": "Ask a question your saved sources can answer, such as “What decisions were made in the last meeting?”"
+    "message": "Type a question about your saved sources in this text field. For example, “What decisions were made in the last meeting?”"
   },
   "knowledge_basics_sourcesTitle": {
     "message": "Choose Sources"
