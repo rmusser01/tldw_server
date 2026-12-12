@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -11,6 +13,7 @@ from loguru import logger
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.data_subject_requests_repo import (
     AuthnzDataSubjectRequestsRepo,
+    DataSubjectRequestConflict,
 )
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.DB_Management.chacha.workspace_chat_startup_privacy import (
@@ -421,21 +424,38 @@ async def record_data_subject_request(
 
     await requests_repo.ensure_schema()
 
-    return await requests_repo.create_or_get_request(
-        client_request_id=str(client_request_id).strip(),
-        requester_identifier=str(preview["requester_identifier"]),
-        resolved_user_id=int(preview["resolved_user_id"]),
-        request_type=request_type,
-        status="recorded",
-        selected_categories=list(preview["selected_categories"]),
-        preview_summary=list(preview["summary"]),
-        coverage_metadata=dict(preview["coverage_metadata"]),
-        requested_by_user_id=await _normalize_requested_by_user_id(
-            principal,
-            users_repo=users_repo,
-        ),
-        notes=notes,
+    # A user can act through multiple credentials or organization scopes. Keep
+    # only a digest of the binding in storage, independent of preview counts.
+    org_ids = await admin_scope_service.get_admin_org_ids(principal)
+    scope = (
+        principal.principal_id,
+        principal.api_key_id,
+        sorted(set(org_ids)) if org_ids is not None else None,
+        sorted(set(principal.org_ids)),
+        sorted(set(principal.team_ids)),
+        principal.active_org_id,
+        principal.active_team_id,
     )
+    intake_scope = hashlib.sha256(json.dumps(scope).encode("utf-8")).hexdigest()
+    try:
+        return await requests_repo.create_or_get_request(
+            client_request_id=str(client_request_id).strip(),
+            requester_identifier=str(preview["requester_identifier"]),
+            resolved_user_id=int(preview["resolved_user_id"]),
+            request_type=request_type,
+            status="recorded",
+            selected_categories=list(preview["selected_categories"]),
+            preview_summary=list(preview["summary"]),
+            coverage_metadata=dict(preview["coverage_metadata"]),
+            requested_by_user_id=await _normalize_requested_by_user_id(
+                principal,
+                users_repo=users_repo,
+            ),
+            notes=notes,
+            intake_scope=intake_scope,
+        )
+    except DataSubjectRequestConflict:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="client_request_id_conflict") from None
 
 
 async def list_data_subject_requests(
