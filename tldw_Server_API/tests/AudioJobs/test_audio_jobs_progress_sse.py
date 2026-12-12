@@ -9,6 +9,7 @@ import pytest
 from tldw_Server_API.app.api.v1.endpoints.audio import audio_jobs
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.Streaming.streams import SSEStream
 
 
 @pytest.mark.asyncio
@@ -173,7 +174,7 @@ async def test_reader_failure_ends_with_one_public_error(audio_job, monkeypatch,
 @pytest.mark.asyncio
 async def test_client_close_awaits_blocked_producer(audio_job, monkeypatch):
     manager, job_id = audio_job
-    send_event = audio_jobs.SSEStream.send_event
+    send_event = SSEStream.send_event
     producer = None
 
     async def capture_sender(self, *args, **kwargs):
@@ -181,7 +182,7 @@ async def test_client_close_awaits_blocked_producer(audio_job, monkeypatch):
         producer = asyncio.current_task()
         await send_event(self, *args, **kwargs)
 
-    monkeypatch.setattr(audio_jobs.SSEStream, "send_event", capture_sender)
+    monkeypatch.setattr(SSEStream, "send_event", capture_sender)
     iterator = await _open_progress(manager, job_id)
     async with asyncio.timeout(1):
         await iterator.__anext__()
