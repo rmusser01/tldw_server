@@ -117,3 +117,9 @@ The cross-repository check mounted Chatbook’s Library at 80×24 and 140×45 ag
 - The combined server suite passed 580 tests on Python 3.12, covering SQLite and PostgreSQL, forced row-level security, both renderers, public evaluations, Jobs wiring and typed database parity. The authenticated run-history suite passed all 23 tests. The worker suite passed 144 tests, including lease replacement during publication and access revocation during inference. The touched production code introduced no new Ruff or Bandit findings.
 - Chatbook passed 74 focused tests and its repository Ruff gate. In a separate 381-test Library comparison, the original and feature branches had the same 173 passes and 208 failures. The existing runtime migration audit failure also reproduced on the original branch.
 - The Studio scorer excludes prior training examples when scoring a saved candidate again. If demonstrations exceed the prompt length budget, it records an incomplete comparison. A human-only evaluation returns null for both the automatic score and pass rate, including through the background API.
+
+### PR #4454 verification follow-up
+
+- [x] Reproduce recommendations after cancellation or access revocation following the last score. Verify that running and stopped reports keep the original prompt.
+- [x] Render the saved legacy and structured candidates again after a source signature change. Preserve the evaluated signature independently under proposed ADR-154.
+- [x] Verified both database backends and cancellation during the completion write. All 283 selected checks passed across 17 files, including replay, access revocation and queued Jobs transitions.

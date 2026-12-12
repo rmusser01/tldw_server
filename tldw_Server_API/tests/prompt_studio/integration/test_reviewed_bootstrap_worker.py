@@ -112,6 +112,15 @@ async def test_worker_uses_approved_examples_and_frozen_answers(isolated_db, mon
     assert report["recommended_prompt_id"] == report["candidate_prompt_id"] != prompt["id"]
     assert len(calls) == report["graded_pair_count"] * 2
     assert all("frozen_owner" in str(messages) and "edited_owner" not in str(messages) for messages in calls)
+    # Render the persisted version exactly as a later Studio run would.
+    from tldw_Server_API.app.core.Prompt_Management.prompt_studio.prompt_executor import PromptExecutor
+
+    saved = db.get_prompt(report["recommended_prompt_id"])
+    saved_signature = db.get_signature(saved["signature_id"])
+    first_id = preview["held_out_ids"][0]
+    rendered = PromptExecutor._build_prompt_request(saved, saved_signature, db.get_test_case(first_id)["inputs"])
+    assert rendered["messages"] == calls[1]
+    assert db.get_signature(prompt["signature_id"])["output_schema"] == [{"name": "edited_owner"}]
     candidate_state = db.get_bootstrap_state(opt_id)
     demo_ids = {demo["source_case_id"] for demo in candidate_state["demonstrations"]}
     assert all(demo["source_task_digest"] for demo in candidate_state["demonstrations"])
@@ -123,6 +132,54 @@ async def test_worker_uses_approved_examples_and_frozen_answers(isolated_db, mon
     again = await JobProcessor(db).process_optimization_job(payload, opt_id)
     assert again["optimized_prompt_id"] == report["recommended_prompt_id"]
     assert len(calls) == report["graded_pair_count"] * 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["cancelled", "access_revoked", "cancel_on_commit"])
+async def test_final_checkpoint_cannot_publish_a_stopped_candidate(
+    prompt_studio_dual_backend_db, monkeypatch, reason: str
+) -> None:
+    """Scored pairs are evidence, but only a committed completion can recommend a change."""
+    _, db = prompt_studio_dual_backend_db
+    payload, opt_id, original, preview = await admit(db, monkeypatch)
+    pre_publish = []
+
+    def provider(_self, **kwargs) -> str:
+        messages = kwargs["messages_payload"]
+        return "Unassigned" if any(m["role"] == "assistant" for m in messages) else "Sam"
+
+    async def stop_after_scoring() -> bool:
+        pre_publish.append(db.get_optimization(opt_id)["final_metrics"]["held_out"])
+        return reason == "cancelled"
+
+    async def check_access(_actor: str) -> None:
+        if pre_publish and reason == "access_revoked":
+            raise ValueError("Prompt Studio project access is unavailable")
+
+    async def stop_at_commit(_results: dict) -> None:
+        if reason == "cancel_on_commit":
+            db.set_optimization_status(opt_id, "cancelled", mark_completed=True)
+
+    monkeypatch.setattr(StudioRunner, "_call_adapter", provider)
+    run = JobProcessor(db).process_optimization_job(
+        payload, opt_id, holdout_attempt=(1, "last-pair"), validate_holdout_lease=lambda: True,
+        before_finalize=stop_after_scoring, before_completion=stop_at_commit, validate_holdout_access=check_access,
+    )
+    if reason == "access_revoked":
+        with pytest.raises(ValueError, match="project access"):
+            await run
+    else:
+        result = await run
+        assert result["optimized_prompt_id"] == original["id"]
+
+    row = db.get_optimization(opt_id)
+    if reason == "cancel_on_commit":
+        reason = "cancelled"
+    assert row["status"] == ("cancelled" if reason == "cancelled" else "failed")
+    for report, expected in ((pre_publish[0], "running"), (row["final_metrics"]["held_out"], reason)):
+        assert report["gained"] == len(preview["held_out_ids"]) > 0
+        assert report["recommended_prompt_id"] == original["id"]
+        assert report["decision_reason"] == expected
 
 
 @pytest.mark.asyncio

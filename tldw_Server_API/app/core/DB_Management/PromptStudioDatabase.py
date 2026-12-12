@@ -1830,6 +1830,7 @@ class PromptStudioDatabase:
         modules_config: Optional[Any] = None,
         client_id: Optional[str] = None,
         allow_historical_parent: bool = False,
+        frozen_signature: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         return PromptVersionsRepository(self._impl).create(
             prompt_id,
@@ -1845,6 +1846,7 @@ class PromptStudioDatabase:
             modules_config=modules_config,
             client_id=client_id,
             allow_historical_parent=allow_historical_parent,
+            frozen_signature=frozen_signature,
         )
 
     def revert_prompt_to_version(

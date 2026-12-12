@@ -409,6 +409,10 @@ Send the detailed bootstrap create body to `POST /api/v1/prompt-studio/optimizat
 
 Submit the same body and the returned `digest` as `preview_digest` to `POST /api/v1/prompt-studio/optimizations/create`. Set an `Idempotency-Key` per confirmed launch and keep it across retries. A new launch with stale evidence returns `409 preview_changed`. Reusing a key for different content returns `409 idempotency_conflict`. Retry a `503 dispatch_pending` response with the original key to recover the accepted job.
 
+When a measured candidate uses a signature, Studio saves a separate copy of the accepted signature with that candidate. This copy appears in the project signature list. Editing the original signature leaves the candidate’s output schema unchanged. Retries reuse the same candidate and signature.
+
+A running checkpoint can contain all the scores. Studio recommends a candidate only after successful completion. Cancellation or lost access keeps the original recommendation even if the last pair was already scored.
+
 Read `final_metrics.held_out` on the authorized optimization detail. Each pair identifies its representative case and each side's outcome, score, reason and run ID. Only fully graded pairs count toward coverage. A zero is a valid grade. A tie, missing pair or lack of usable training examples retains the source version. Use the graded-pair count and both means to interpret the result on this particular held-out set.
 
 ### Create Optimization Job

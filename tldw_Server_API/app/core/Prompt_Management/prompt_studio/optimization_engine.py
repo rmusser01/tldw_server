@@ -963,8 +963,9 @@ class OptimizationEngine:
                     "Cancelled by Jobs runtime",
                 ) or self._get_optimization(optimization_id) or {}
             if str(latest.get("status") or "").lower() == "cancelled":
-                if not measured:
-                    self._update_cancelled_optimization_results(optimization_id, results)
+                if measured:
+                    return self._terminal_optimization_result(optimization_id, latest)
+                self._update_cancelled_optimization_results(optimization_id, results)
             else:
                 if before_completion is not None:
                     await before_completion(results)
@@ -972,6 +973,10 @@ class OptimizationEngine:
                     await validate_holdout_access(holdout_state["snapshot"]["actor"])
                 with transition():
                     completion_applied = self._update_optimization_results(optimization_id, results)
+                if measured and not completion_applied:
+                    # A terminal transition can win while access is being rechecked.
+                    persisted = self._get_optimization(optimization_id) or {}
+                    return self._terminal_optimization_result(optimization_id, persisted)
                 if completion_applied and on_completion_applied is not None:
                     on_completion_applied()
                 if (
