@@ -875,6 +875,7 @@ export const NotesDockPanel: React.FC = () => {
   const handleNewNote = () => {
     createDraft()
   }
+  const activeNoteIdOrNewDraft = () => activeNote?.localId ?? createDraft().localId
 
   const handleKeywordsChange = (localId: string, value: string) => {
     setKeywordsInput((prev) => ({ ...prev, [localId]: value }))
@@ -1234,10 +1235,9 @@ export const NotesDockPanel: React.FC = () => {
                   aria-label={t("option:notesSearch.titleInputAriaLabel", "Note title")}
                   value={activeNote?.title ?? ""}
                   onChange={(event) =>
-                    activeNote &&
-                    updateNote(activeNote.localId, { title: event.target.value })
+                    updateNote(activeNoteIdOrNewDraft(), { title: event.target.value })
                   }
-                  disabled={!activeNote || editorDisabled}
+                  disabled={editorDisabled}
                 />
               </div>
               <Button
@@ -1328,8 +1328,10 @@ export const NotesDockPanel: React.FC = () => {
           </div>
 
           <div className="min-h-0 flex-1 p-3">
-            {activeNote ? (
-              <div className="flex h-full min-h-0 flex-col gap-2">
+            {/* With no note open, typing starts one, as on /notes (R2-XS-02).
+                The field keeps its place in the tree, so focus survives. */}
+            <div className="flex h-full min-h-0 flex-col gap-2">
+              {activeNote ? (
                 <TaskChecklistPreview
                   content={activeNote.content}
                   tasks={activeNoteTasks}
@@ -1339,28 +1341,22 @@ export const NotesDockPanel: React.FC = () => {
                   onToggleLocal={toggleTaskCheckboxLocal}
                   onToggleTaskStatus={toggleTaskCheckboxStatus}
                 />
-                <TextArea
-                  value={activeNote.content}
-                  onChange={(event) =>
-                    updateNote(activeNote.localId, { content: event.target.value })
-                  }
-                  placeholder={t(
-                    "option:notesDock.contentPlaceholder",
-                    "Jot down notes, ideas, or observations..."
-                  )}
-                  className="min-h-0 flex-1 resize-none text-sm"
-                  style={{ height: "100%" }}
-                  disabled={editorDisabled}
-                />
-              </div>
-            ) : (
-              <div className="flex h-full items-center justify-center text-sm text-text-subtle">
-                {t(
-                  "option:notesDock.emptyState",
-                  "Select a note from the archive or create a new one."
+              ) : null}
+              <TextArea
+                value={activeNote?.content ?? ""}
+                onChange={(event) =>
+                  updateNote(activeNoteIdOrNewDraft(), { content: event.target.value })
+                }
+                placeholder={t(
+                  "option:notesDock.contentPlaceholder",
+                  "Jot down notes, ideas, or observations..."
                 )}
-              </div>
-            )}
+                aria-label={t("option:notesSearch.editorAriaLabel", "Note content")}
+                className="min-h-0 flex-1 resize-none text-sm"
+                style={{ height: "100%" }}
+                disabled={editorDisabled}
+              />
+            </div>
           </div>
 
           {notes.length > 0 && (

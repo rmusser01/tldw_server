@@ -149,6 +149,19 @@ describe("NotesDockPanel stage 1 accessibility", () => {
     expect(screen.getByRole("textbox", { name: "Tags" })).toHaveAttribute("placeholder", "Tags, separated by commas")
   })
 
+  it("starts a note when you type into an empty dock, keeping the same field (R2-XS-02)", () => {
+    useNotesDockStore.setState({ notes: [], activeNoteId: null })
+    render(<NotesDockPanel />)
+
+    const body = screen.getByRole("textbox", { name: "Note content" })
+    fireEvent.change(body, { target: { value: "Quick thought" } })
+
+    const { notes } = useNotesDockStore.getState()
+    expect(notes).toHaveLength(1)
+    expect(notes[0]).toEqual(expect.objectContaining({ content: "Quick thought", isDirty: true }))
+    expect(screen.getByRole("textbox", { name: "Note content" })).toBe(body)
+  })
+
   it("asks about unsaved dock notes before opening the Notes page (R2-XS-01)", async () => {
     render(<NotesDockPanel />)
 
