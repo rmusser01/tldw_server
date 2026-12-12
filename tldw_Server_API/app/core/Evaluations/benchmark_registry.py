@@ -253,7 +253,7 @@ class BenchmarkRegistry:
             name="simple_bench",
             description="Reasoning problems with detailed scenarios",
             evaluation_type="multiple_choice",
-            dataset_source="https://github.com/simple-bench/SimpleBench/blob/main/simple_bench_public.json",
+            dataset_source="https://raw.githubusercontent.com/simple-bench/SimpleBench/main/simple_bench_public.json",
             dataset_format="json",
             field_mappings={
                 "question": "prompt",

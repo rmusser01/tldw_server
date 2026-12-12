@@ -139,9 +139,9 @@ def test_simpleqa_loads_openais_csv_in_the_benchmarks_fields(monkeypatch):
     sources: list[str] = []
     monkeypatch.setattr(
         DatasetLoader,
-        "load_csv",
+        "iter_rows",
         staticmethod(
-            lambda source, delimiter=",": sources.append(source)
+            lambda source, data_format, **kwargs: sources.append(source)
             or [{"metadata": "{'topic': 'Art'}", "problem": "Who painted the Mona Lisa?", "answer": "Leonardo da Vinci"}]
         ),
     )
@@ -218,9 +218,9 @@ def test_a_simpleqa_row_in_openais_csv_shape_formats_for_the_judge(monkeypatch):
     """OpenAI's CSV has a string 'metadata' column; the row must still format (it raised TypeError: every run was a 500)."""
     monkeypatch.setattr(
         DatasetLoader,
-        "load_csv",
+        "iter_rows",
         staticmethod(
-            lambda source, delimiter=",": [
+            lambda source, data_format, **kwargs: [
                 {"metadata": "{'topic': 'Art'}", "problem": "Who painted the Mona Lisa?", "answer": "Leonardo da Vinci"}
             ]
         ),

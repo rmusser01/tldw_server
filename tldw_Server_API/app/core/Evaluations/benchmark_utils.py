@@ -7,7 +7,6 @@ system rather than replacing it.
 """
 
 import ast
-import contextlib
 import json
 import re
 from enum import StrEnum
@@ -1146,49 +1145,25 @@ Score Distribution:
 
 # Dataset Loading Utilities
 def load_dataset_from_json(file_path: str) -> list[dict[str, Any]]:
-    """Load dataset from JSON file."""
-    with open(file_path) as f:
-        data = json.load(f)
+    """Read the shared benchmark JSON envelopes."""
+    from tldw_Server_API.app.core.Evaluations.benchmark_loaders import DatasetLoader
 
-    # Handle different JSON structures
-    if isinstance(data, list):
-        return data
-    elif isinstance(data, dict):
-        # Check for common keys that contain the actual data
-        for key in ['data', 'items', 'questions', 'examples', 'samples']:
-            if key in data and isinstance(data[key], list):
-                return data[key]
-
-    # If structure is unclear, wrap in list
-    return [data]
+    return DatasetLoader.load_json(file_path)
 
 
 def load_dataset_from_jsonl(file_path: str) -> list[dict[str, Any]]:
-    """Load dataset from JSONL file."""
-    data = []
-    with open(file_path) as f:
-        for line in f:
-            if line.strip():
-                data.append(json.loads(line))
-    return data
+    """Read newline-delimited benchmark objects."""
+    from tldw_Server_API.app.core.Evaluations.benchmark_loaders import DatasetLoader
+
+    return DatasetLoader.load_jsonl(file_path)
 
 
 def load_dataset_from_url(url: str, format: str = "auto") -> list[dict[str, Any]]:
-    """Load dataset from URL using centralized HTTP client."""
-    from tldw_Server_API.app.core.http_client import fetch, fetch_json
+    """Use the same record parser as local datasets."""
+    from urllib.parse import urlsplit
+
+    from tldw_Server_API.app.core.Evaluations.benchmark_loaders import DatasetLoader
 
     if format == "auto":
-        # best-effort detect based on extension
-        format = "jsonl" if url.endswith('.jsonl') else "json"
-
-    if format == "jsonl":
-        r = fetch(method="GET", url=url, timeout=15)
-        try:
-            lines = r.text.strip().split('\n')
-            return [json.loads(line) for line in lines if line]
-        finally:
-            with contextlib.suppress(Exception):
-                r.close()
-    else:
-        data = fetch_json(method="GET", url=url, timeout=15)
-        return data if isinstance(data, list) else [data]
+        format = "jsonl" if urlsplit(url).path.lower().endswith(".jsonl") else "json"
+    return list(DatasetLoader.iter_rows(url, format))
