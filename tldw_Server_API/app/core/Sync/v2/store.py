@@ -1993,7 +1993,7 @@ class SyncV2Store:
     def store_attachment(self, attachment: SyncAttachmentCreate) -> SyncAttachment:
         """Store or deduplicate an encrypted attachment through the DB layer."""
 
-        return self.db.store_attachment(attachment)
+        return self.db.store_attachment(attachment, connection=self._connection)
 
     def get_attachment_revision_binding(
         self,
@@ -2182,8 +2182,13 @@ class SyncV2Store:
     def create_blob_upload_session(
         self,
         session: SyncBlobUploadSessionCreate,
+        *,
+        quota_limit_bytes: int | None = None,
+        max_active_uploads: int | None = None,
     ) -> SyncBlobUploadSession:
-        return self.db.create_blob_upload_session(session)
+        return self.db.create_blob_upload_session(
+            session, quota_limit_bytes=quota_limit_bytes, max_active_uploads=max_active_uploads
+        )
 
     def get_blob_upload_session(
         self,
@@ -2192,6 +2197,14 @@ class SyncV2Store:
         dataset_id: str | None = None,
     ) -> SyncBlobUploadSession | None:
         return self.db.get_blob_upload_session(upload_id, dataset_id=dataset_id)
+
+    def blob_upload_key_metadata(
+        self, dataset_id: str, owner_user_id: str, device_id: str | None, key: str
+    ) -> dict[str, Any] | None:
+        return self.db.blob_upload_key_metadata(dataset_id, owner_user_id, device_id, key)
+
+    def completed_upload_blob(self, upload_id: str, dataset_id: str, owner_user_id: str) -> SyncBlobObject | None:
+        return self.db.completed_upload_blob(upload_id, dataset_id, owner_user_id, connection=self._connection)
 
     def cancel_blob_upload_session(
         self,
@@ -2217,8 +2230,21 @@ class SyncV2Store:
             dataset_id=dataset_id,
         )
 
-    def complete_blob_upload(self, blob: SyncBlobObjectCreate) -> SyncBlobObject:
-        return self.db.complete_blob_upload(blob, connection=self._connection)
+    def complete_blob_upload(
+        self,
+        blob: SyncBlobObjectCreate,
+        *,
+        upload_id: str | None = None,
+        inline: bool = False,
+        quota_limit_bytes: int | None = None,
+    ) -> SyncBlobObject:
+        return self.db.complete_blob_upload(
+            blob,
+            upload_id=upload_id,
+            inline=inline,
+            quota_limit_bytes=quota_limit_bytes,
+            connection=self._connection,
+        )
 
     def require_blob_upload_completion_allowed(
         self,

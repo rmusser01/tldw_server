@@ -6192,6 +6192,7 @@ class SyncV2Service:
         payload = payload_ciphertext.encode("utf-8")
         if (
             size_bytes > self.settings.max_attachment_bytes
+            or (self.settings.max_blob_bytes is not None and size_bytes > self.settings.max_blob_bytes)
             or _ciphertext_exceeds_attachment_limit(
                 payload_ciphertext,
                 self.settings.max_attachment_bytes,
@@ -6204,50 +6205,57 @@ class SyncV2Service:
         self._validate_sha256_hash(payload_hash, field_name="payload_hash")
         self._require_blob_dataset(user_id=user_id, dataset_id=dataset_id, domain=domain)
         blob_id = self.id_factory("blob")
-        upload_id = self.id_factory("blob-upload")
-        storage_key = self._write_single_chunk_blob(
-            blob_store=blob_store,
-            upload_id=upload_id,
-            payload=payload,
-            payload_hash=payload_hash,
-        )
-        blob = self.store.complete_blob_upload(
-            SyncBlobObjectCreate(
-                blob_id=blob_id,
-                dataset_id=dataset_id,
-                owner_user_id=user_id,
-                attachment_id=attachment_id,
-                payload_hash=payload_hash,
-                content_type=content_type,
-                size_bytes=size_bytes,
-                storage_backend=self.settings.blob_storage_backend,
-                storage_key=storage_key,
-                encryption_policy=encryption_policy,
-                metadata=dict(metadata or {}),
+        # The dataset fence serializes retries. A stable, separate staging name
+        # lets an inline retry reclaim its own files after interrupted cleanup.
+        scope = json.dumps([user_id, dataset_id, attachment_id, payload_hash]).encode()
+        upload_id = "inline-" + hashlib.sha256(scope).hexdigest()
+        with self.store.blob_write_guard(dataset_id, domain, entity_id) as guarded:
+            blob = guarded.complete_blob_upload(
+                SyncBlobObjectCreate(
+                    blob_id=blob_id,
+                    dataset_id=dataset_id,
+                    owner_user_id=user_id,
+                    attachment_id=attachment_id,
+                    payload_hash=payload_hash,
+                    content_type=content_type,
+                    size_bytes=size_bytes,
+                    storage_backend=self.settings.blob_storage_backend,
+                    storage_key=blob_store.legacy_storage_key(payload_hash),
+                    encryption_policy=encryption_policy,
+                    metadata=dict(metadata or {}),
+                ),
+                inline=True,
+                quota_limit_bytes=self.settings.user_blob_quota_bytes,
             )
-        )
-        attachment_metadata = dict(metadata or {})
-        attachment_metadata.update(
-            {
-                "blob_id": blob.blob_id,
-                "storage_backend": blob.storage_backend,
-                "storage_key": blob.storage_key,
-            }
-        )
-        return self.store.store_attachment(
-            SyncAttachmentCreate(
-                attachment_id=attachment_id,
-                dataset_id=dataset_id,
-                domain=domain,
-                entity_id=entity_id,
-                content_type=content_type,
-                size_bytes=size_bytes,
-                payload_ciphertext=payload_ciphertext,
-                payload_hash=payload_hash,
-                encryption_policy=encryption_policy,
-                metadata=attachment_metadata,
+            attachment = guarded.store_attachment(
+                SyncAttachmentCreate(
+                    attachment_id=attachment_id,
+                    dataset_id=dataset_id,
+                    domain=domain,
+                    entity_id=entity_id,
+                    content_type=content_type,
+                    size_bytes=size_bytes,
+                    payload_ciphertext=payload_ciphertext,
+                    payload_hash=payload_hash,
+                    encryption_policy=encryption_policy,
+                    metadata={
+                        **(metadata or {}),
+                        "blob_id": blob.blob_id,
+                        "storage_backend": blob.storage_backend,
+                        "storage_key": blob.storage_key,
+                    },
+                )
             )
-        )
+            # Validate both durable identities and the quota before publishing any bytes.
+            actual_storage_key = self._write_single_chunk_blob(
+                blob_store=blob_store,
+                upload_id=upload_id,
+                payload=payload,
+                payload_hash=payload_hash,
+            )
+            if actual_storage_key != blob.storage_key:
+                raise SyncStoreError("Sync blob storage key changed during commit")
+        return attachment
 
     def create_blob_upload_session(
         self,
@@ -6280,9 +6288,7 @@ class SyncV2Service:
             dataset_id=dataset_id,
             domain=domain,
         )
-        self._validate_blob_limits(
-            user_id=user_id,
-            dataset_id=dataset_id,
+        self._validate_blob_shape(
             size_bytes=size_bytes,
             chunk_size=chunk_size,
             chunk_count=chunk_count,
@@ -6292,6 +6298,9 @@ class SyncV2Service:
         if domain == "attachment.ref":
             normalized_metadata = self._normalize_notes_attachment_upload_metadata(
                 dataset=dataset,
+                user_id=user_id,
+                device_id=device_id,
+                idempotency_key=idempotency_key,
                 entity_id=entity_id,
                 attachment_id=attachment_id,
                 content_type=content_type,
@@ -6327,13 +6336,18 @@ class SyncV2Service:
                     self.settings.blob_upload_session_ttl_seconds,
                     now=self.clock(),
                 ),
-            )
+            ),
+            quota_limit_bytes=self.settings.user_blob_quota_bytes,
+            max_active_uploads=self.settings.max_active_blob_uploads,
         )
 
     def _normalize_notes_attachment_upload_metadata(
         self,
         *,
         dataset: SyncDataset,
+        user_id: str,
+        device_id: str | None,
+        idempotency_key: str | None,
         entity_id: str,
         attachment_id: str,
         content_type: str,
@@ -6450,14 +6464,26 @@ class SyncV2Service:
                 )
                 != (base_cursor, base_revision, base_hash)
             ):
-                raise SyncStoreError(
-                    "Notes attachment replacement base does not match the current head"
+                # A successful replacement advances its own base. Rebuild only the
+                # server-derived names from that uploader's original receipt. The
+                # store still compares every immutable request field under lock.
+                prior = (
+                    self.store.blob_upload_key_metadata(dataset.dataset_id, user_id, device_id, idempotency_key)
+                    if idempotency_key is not None
+                    else None
                 )
-            current = parse_attachment_ref_v2_payload("upsert", head.payload)
-            bound_names = {
-                "file_name": current.file_name,
-                "original_file_name": current.original_file_name,
-            }
+                if prior is None:
+                    raise SyncStoreError("Notes attachment replacement base does not match the current head")
+                binding = prior.get("_notes_attachment_binding")
+                if not isinstance(binding, Mapping):
+                    raise SyncIdempotencyConflictError("Sync blob upload key has a different attachment intent")
+                bound_names = {key: binding.get(key) for key in ("file_name", "original_file_name")}
+            else:
+                current = parse_attachment_ref_v2_payload("upsert", head.payload)
+                bound_names = {
+                    "file_name": current.file_name,
+                    "original_file_name": current.original_file_name,
+                }
         return {
             **metadata,
             "notes_attachment_intent": canonical_intent,
@@ -6480,7 +6506,7 @@ class SyncV2Service:
 
         self._require_blob_dataset(user_id=user_id, dataset_id=dataset_id)
         session = self.store.get_blob_upload_session(upload_id, dataset_id=dataset_id)
-        if session is None:
+        if session is None or session.owner_user_id != user_id:
             raise SyncStoreError(f"Sync blob upload session not found: {upload_id}")
         if session.device_id is not None:
             self._require_registered_device(user_id, session.device_id)
@@ -6505,6 +6531,8 @@ class SyncV2Service:
             dataset_id=dataset_id,
             upload_id=upload_id,
         )
+        if session.status not in {"created", "uploading"}:
+            raise SyncStoreError("Sync blob upload session is not accepting chunks")
         self._validate_sha256_hash(chunk_hash, field_name="chunk_hash")
         if len(chunk_payload) > self.settings.max_chunk_bytes:
             raise SyncStoreError("Sync blob chunk exceeds the server size limit")
@@ -6561,8 +6589,11 @@ class SyncV2Service:
             # The deadline can pass between the check above and the store's own check.
             # The session is then dead, so discard its staged chunks rather than leave
             # them on disk until an explicit cancel that will never come.
-            if blob_upload_session_is_expired(session.expires_at, now=self.clock()):
-                blob_store.discard_upload(upload_id)
+            current = self.store.get_blob_upload_session(upload_id, dataset_id=dataset_id)
+            if (
+                current is not None and current.status not in {"created", "uploading"}
+            ) or blob_upload_session_is_expired(session.expires_at, now=self.clock()):
+                self._discard_upload_staging(blob_store, upload_id)
             raise
 
     def complete_blob_upload(
@@ -6580,15 +6611,11 @@ class SyncV2Service:
             dataset_id=dataset_id,
             upload_id=upload_id,
         )
-        if session.status == "complete" and session.blob_id is not None:
-            existing = self.store.get_blob_object(
-                dataset_id,
-                blob_id=session.blob_id,
-                owner_user_id=user_id,
-            )
-            if existing is None:
-                raise SyncStoreError("Completed Sync blob upload is unavailable")
-            return existing
+        if session.status == "complete":
+            existing = self.store.completed_upload_blob(upload_id, dataset_id, user_id)
+            if existing is not None:
+                self._discard_upload_staging(blob_store, upload_id)
+                return existing
         if session.missing_chunks:
             raise SyncStoreError("Sync blob upload session is missing chunks")
         storage_namespace_id: str | None = None
@@ -6624,27 +6651,25 @@ class SyncV2Service:
             session.domain,
             session.object_id,
         ) as guarded:
-            guarded.require_blob_upload_completion_allowed(blob_create)
-            try:
-                storage_key = blob_store.commit_upload(
-                    upload_id=upload_id,
-                    payload_hash=session.payload_hash,
-                    chunk_indexes=list(range(session.chunk_count)),
-                    storage_namespace_id=storage_namespace_id,
+            # Another caller may have completed and removed the staged chunks
+            # while this request was waiting for the dataset fence.
+            blob = guarded.completed_upload_blob(upload_id, dataset_id, user_id)
+            if blob is None:
+                blob = guarded.complete_blob_upload(
+                    blob_create, upload_id=upload_id, quota_limit_bytes=self.settings.user_blob_quota_bytes
                 )
-            except SyncBlobStoreError as exc:
-                raise SyncStoreError(str(exc)) from exc
-            if storage_key != expected_storage_key:
-                raise SyncStoreError("Sync blob storage key changed during commit")
-            blob = guarded.complete_blob_upload(blob_create)
-        try:
-            blob_store.discard_upload(upload_id)
-        except OSError as exc:
-            logger.warning(
-                "Sync blob upload completed but cleanup failed for upload_id={}: {}",
-                upload_id,
-                exc,
-            )
+                try:
+                    storage_key = blob_store.commit_upload(
+                        upload_id=upload_id,
+                        payload_hash=session.payload_hash,
+                        chunk_indexes=list(range(session.chunk_count)),
+                        storage_namespace_id=storage_namespace_id,
+                    )
+                except SyncBlobStoreError as exc:
+                    raise SyncStoreError(str(exc)) from exc
+                if storage_key != expected_storage_key:
+                    raise SyncStoreError("Sync blob storage key changed during commit")
+        self._discard_upload_staging(blob_store, upload_id)
         return blob
 
     def require_completed_notes_attachment_upload(
@@ -11284,11 +11309,9 @@ class SyncV2Service:
         return dataset
 
 
-    def _validate_blob_limits(
+    def _validate_blob_shape(
         self,
         *,
-        user_id: str,
-        dataset_id: str,
         size_bytes: int,
         chunk_size: int,
         chunk_count: int,
@@ -11300,15 +11323,6 @@ class SyncV2Service:
             raise SyncStoreError("Sync blob chunk exceeds the server size limit")
         if chunk_count <= 0 or chunk_size * chunk_count < size_bytes:
             raise SyncStoreError("Sync blob chunk shape is invalid")
-        quota = self.store.summarize_blob_quota(user_id, dataset_id=dataset_id)
-        if (
-            self.settings.user_blob_quota_bytes is not None
-            and quota.used_blob_bytes + quota.reserved_blob_bytes + size_bytes
-            > self.settings.user_blob_quota_bytes
-        ):
-            raise SyncStoreError("Sync blob quota exceeded")
-        if quota.active_upload_count >= self.settings.max_active_blob_uploads:
-            raise SyncStoreError("Sync blob active upload limit exceeded")
 
     def _validate_sha256_hash(self, value: str, *, field_name: str) -> None:
         prefix = "sha256:"
@@ -11345,6 +11359,16 @@ class SyncV2Service:
             )
         except SyncBlobStoreError as exc:
             raise SyncStoreError(str(exc)) from exc
+
+        finally:
+            self._discard_upload_staging(blob_store, upload_id)
+
+    @staticmethod
+    def _discard_upload_staging(blob_store: LocalSyncBlobStore, upload_id: str) -> None:
+        try:
+            blob_store.discard_upload(upload_id)
+        except (OSError, SyncBlobStoreError):
+            logger.warning("Sync blob staging cleanup failed for upload_id={}", upload_id)
 
     def _latest_cursor_for_domains(
         self,

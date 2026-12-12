@@ -2410,8 +2410,7 @@ def _blob_session_fingerprint_from_create(
         "payload_hash": session.payload_hash,
         "chunk_size": session.chunk_size,
         "chunk_count": session.chunk_count,
-        "reserved_quota_bytes": session.reserved_quota_bytes,
-        "metadata": session.metadata,
+        "metadata": encode_json(session.metadata, default={}),
     }
 
 
@@ -2428,8 +2427,7 @@ def _blob_session_fingerprint_from_row(row: dict[str, Any]) -> dict[str, Any]:
         "payload_hash": row["payload_hash"],
         "chunk_size": int(row["chunk_size"]),
         "chunk_count": int(row["chunk_count"]),
-        "reserved_quota_bytes": int(row["reserved_quota_bytes"]),
-        "metadata": decode_json(row.get("metadata_json"), default={}),
+        "metadata": encode_json(decode_json(row.get("metadata_json"), default={}), default={}),
     }
 
 
@@ -2581,6 +2579,8 @@ class SyncDatabase:
             if self.backend.table_exists("sync_key_records", connection=conn):
                 self._ensure_key_record_user_id_column(connection=conn)
                 self._ensure_key_record_rotation_columns(connection=conn)
+            if self.backend.table_exists("sync_blob_upload_sessions", connection=conn):
+                self._repair_legacy_blob_upload_keys(connection=conn)
             self._preflight_notes_attachment_bootstrap_tables(connection=conn)
             self._create_schema_tables(schema, connection=conn)
             self._ensure_device_lifecycle_columns(connection=conn)
@@ -11462,11 +11462,11 @@ class SyncDatabase:
             retained_range,
         )
 
-    def store_attachment(self, attachment: SyncAttachmentCreate) -> SyncAttachment:
+    def store_attachment(self, attachment: SyncAttachmentCreate, *, connection: Any | None = None) -> SyncAttachment:
         """Store or idempotently deduplicate an encrypted Sync v2 attachment."""
 
         now = utcnow_iso()
-        with self.backend.transaction() as conn:
+        with self.backend.transaction(connection) as conn:
             self._require_dataset_domain(
                 attachment.dataset_id,
                 attachment.domain,
@@ -12376,12 +12376,17 @@ class SyncDatabase:
     def create_blob_upload_session(
         self,
         session: SyncBlobUploadSessionCreate,
+        *,
+        quota_limit_bytes: int | None = None,
+        max_active_uploads: int | None = None,
     ) -> SyncBlobUploadSession:
         """Create or idempotently return a resumable blob upload session."""
 
         now = utcnow_iso()
         with self.backend.transaction() as conn:
-            dataset_row = self._require_dataset_domain(
+            # Completion takes this same dataset lock when converting a reservation
+            # into committed bytes. SQLite serializes writers with BEGIN IMMEDIATE.
+            dataset_row = self._require_dataset_domain_for_update(
                 session.dataset_id,
                 session.domain,
                 connection=conn,
@@ -12390,36 +12395,17 @@ class SyncDatabase:
                 str(dataset_row["scope_type"]) != "workspace"
                 and str(dataset_row["owner_user_id"]) != str(session.owner_user_id)
             ):
-                raise SyncDatasetNotFoundError(
-                    f"Sync dataset not found: {session.dataset_id}"
-                )
-            if session.idempotency_key:
-                existing = _first(
-                    self.execute(
-                        """
-                        SELECT * FROM sync_blob_upload_sessions
-                         WHERE dataset_id = ?
-                           AND owner_user_id = ?
-                           AND (
-                                device_id = ?
-                                OR (device_id IS NULL AND CAST(? AS TEXT) IS NULL)
-                           )
-                           AND idempotency_key = ?
-                        """,
-                        (
-                            session.dataset_id,
-                            session.owner_user_id,
-                            session.device_id,
-                            session.device_id,
-                            session.idempotency_key,
-                        ),
-                        connection=conn,
-                    )
+                raise SyncDatasetNotFoundError(f"Sync dataset not found: {session.dataset_id}")
+            if session.idempotency_key is not None:
+                existing = self._blob_upload_key_row(
+                    session.dataset_id,
+                    session.owner_user_id,
+                    session.device_id,
+                    session.idempotency_key,
+                    connection=conn,
                 )
                 if existing is not None:
-                    if _blob_session_fingerprint_from_row(
-                        existing
-                    ) != _blob_session_fingerprint_from_create(session):
+                    if _blob_session_fingerprint_from_row(existing) != _blob_session_fingerprint_from_create(session):
                         raise SyncIdempotencyConflictError(
                             "Sync blob upload idempotency key was reused with different content"
                         )
@@ -12427,6 +12413,22 @@ class SyncDatabase:
                         existing["upload_id"],
                         connection=conn,
                     )
+            if quota_limit_bytes is not None:
+                self._lock_blob_quota(session.owner_user_id, connection=conn)
+            reserved = self._admit_blob_bytes(
+                session.owner_user_id,
+                session.dataset_id,
+                session.payload_hash,
+                size_bytes=session.reserved_quota_bytes,
+                quota_limit_bytes=quota_limit_bytes,
+                connection=conn,
+            )
+            if max_active_uploads is not None:
+                dataset_usage = self.summarize_blob_quota(
+                    session.owner_user_id, dataset_id=session.dataset_id, connection=conn
+                )
+                if dataset_usage.active_upload_count >= max_active_uploads:
+                    raise SyncStoreError("Sync blob active upload limit exceeded")
             self.execute(
                 """
                 INSERT INTO sync_blob_upload_sessions (
@@ -12450,7 +12452,7 @@ class SyncDatabase:
                     session.payload_hash,
                     session.chunk_size,
                     session.chunk_count,
-                    session.reserved_quota_bytes,
+                    reserved,
                     session.status,
                     session.idempotency_key,
                     session.expires_at,
@@ -12464,6 +12466,37 @@ class SyncDatabase:
                 session.upload_id,
                 connection=conn,
             )
+
+    def _blob_upload_key_row(
+        self,
+        dataset_id: str,
+        owner_user_id: str,
+        device_id: str | None,
+        key: str,
+        *,
+        connection: Any | None = None,
+    ) -> dict[str, Any] | None:
+        return _first(
+            self.execute(
+                """
+            SELECT * FROM sync_blob_upload_sessions
+             WHERE dataset_id = ? AND owner_user_id = ? AND idempotency_key = ?
+               AND (device_id = ? OR (device_id IS NULL AND CAST(? AS TEXT) IS NULL))
+            """,
+                (dataset_id, owner_user_id, key, device_id, device_id),
+                connection=connection,
+            )
+        )
+
+    def blob_upload_key_metadata(
+        self,
+        dataset_id: str,
+        owner_user_id: str,
+        device_id: str | None,
+        key: str,
+    ) -> dict[str, Any] | None:
+        row = self._blob_upload_key_row(dataset_id, owner_user_id, device_id, key)
+        return decode_json(row["metadata_json"], default={}) if row is not None else None
 
     def get_blob_upload_session(
         self,
@@ -12494,6 +12527,30 @@ class SyncDatabase:
             return None
         return self._blob_upload_session_with_chunks(row["upload_id"])
 
+    def completed_upload_blob(
+        self, upload_id: str, dataset_id: str, owner_user_id: str, *, connection: Any | None = None
+    ) -> SyncBlobObject | None:
+        """Resolve a completed session without rebuilding its uploaded chunk list."""
+        row = _first(
+            self.execute(
+                """
+            SELECT blob.* FROM sync_blob_upload_sessions AS upload
+            LEFT JOIN sync_blob_objects AS blob ON blob.blob_id = upload.blob_id
+                AND blob.dataset_id = upload.dataset_id AND blob.owner_user_id = upload.owner_user_id
+                AND blob.status = 'available'
+            WHERE upload.upload_id = ? AND upload.dataset_id = ? AND upload.owner_user_id = ?
+                AND upload.status = 'complete'
+            """,
+                (upload_id, dataset_id, owner_user_id),
+                connection=connection,
+            )
+        )
+        if row is None:
+            return None
+        if row.get("blob_id") is None:
+            raise SyncStoreError("Completed Sync blob upload is unavailable")
+        return _blob_object_from_row(row)
+
     def cancel_blob_upload_session(
         self,
         upload_id: str,
@@ -12509,16 +12566,16 @@ class SyncDatabase:
                 dataset_id=dataset_id,
                 connection=conn,
             )
-            if row["status"] not in {"complete", "cancelled", "expired"}:
-                self.execute(
-                    """
-                    UPDATE sync_blob_upload_sessions
-                       SET status = ?, updated_at = ?
-                     WHERE upload_id = ?
-                    """,
-                    ("cancelled", now, upload_id),
-                    connection=conn,
-                )
+            self._get_dataset_row_for_update(row["dataset_id"], connection=conn)
+            self.execute(
+                """
+                UPDATE sync_blob_upload_sessions
+                   SET status = ?, updated_at = ?
+                 WHERE upload_id = ? AND status NOT IN ('complete', 'cancelled', 'expired')
+                """,
+                ("cancelled", now, upload_id),
+                connection=conn,
+            )
             return self._blob_upload_session_with_chunks(
                 upload_id,
                 connection=conn,
@@ -12763,12 +12820,14 @@ class SyncDatabase:
         blob: SyncBlobObjectCreate,
         *,
         connection: Any | None = None,
+        upload_id: str | None = None,
+        inline: bool = False,
+        quota_limit_bytes: int | None = None,
     ) -> SyncBlobObject:
         """Commit a verified blob and deduplicate by dataset plus payload hash."""
 
         if blob.status != "available":
             raise SyncStoreError("Sync blob upload completion must become available")
-        now = utcnow_iso()
         suffix = " FOR UPDATE" if self.backend_type == BackendType.POSTGRESQL else ""
         with self.backend.transaction(connection) as conn:
             dataset_row = self._get_dataset_row_for_update(
@@ -12776,15 +12835,28 @@ class SyncDatabase:
                 connection=conn,
             )
             if dataset_row is None:
-                raise SyncDatasetNotFoundError(
-                    f"Sync dataset not found: {blob.dataset_id}"
-                )
-            if (
-                str(dataset_row["scope_type"]) != "workspace"
-                and str(dataset_row["owner_user_id"]) != str(blob.owner_user_id)
+                raise SyncDatasetNotFoundError(f"Sync dataset not found: {blob.dataset_id}")
+            if str(dataset_row["scope_type"]) != "workspace" and str(dataset_row["owner_user_id"]) != str(
+                blob.owner_user_id
             ):
                 raise SyncDatasetNotFoundError(f"Sync dataset not found: {blob.dataset_id}")
-            session = self._find_active_blob_session_for_blob(blob, connection=conn)
+            if quota_limit_bytes is not None:
+                self._lock_blob_quota(blob.owner_user_id, connection=conn)
+            now = utcnow_iso()
+            session = None
+            if upload_id is not None:
+                session = self._require_blob_upload_session(upload_id, dataset_id=blob.dataset_id, connection=conn)
+                if (
+                    session["status"] not in {"created", "uploading"}
+                    or session["owner_user_id"] != blob.owner_user_id
+                    or session["attachment_id"] != blob.attachment_id
+                    or session["payload_hash"] != blob.payload_hash
+                    or session["size_bytes"] != blob.size_bytes
+                ):
+                    raise SyncStoreError("Sync blob upload session is not active for this content")
+            elif not inline:
+                # Legacy store callers do not provide a session ID.
+                session = self._find_active_blob_session_for_blob(blob, connection=conn)
             if session is not None:
                 if blob_upload_session_is_expired(session["expires_at"], now=now):
                     # summarize_blob_quota stops counting this session's reservation
@@ -12800,6 +12872,16 @@ class SyncDatabase:
                 expected = list(range(int(session["chunk_count"])))
                 if uploaded_chunks != expected:
                     raise SyncStoreError("Sync blob upload session is missing chunks")
+            if quota_limit_bytes is not None:
+                self._admit_blob_bytes(
+                    blob.owner_user_id,
+                    blob.dataset_id,
+                    blob.payload_hash,
+                    size_bytes=blob.size_bytes,
+                    quota_limit_bytes=quota_limit_bytes,
+                    reserved_credit=int(session["reserved_quota_bytes"]) if session is not None else 0,
+                    connection=conn,
+                )
             self.execute(
                 """
                 INSERT INTO sync_blob_objects (
@@ -12887,15 +12969,17 @@ class SyncDatabase:
                 raise SyncStoreError("Sync blob is not available for upload completion")
             self._resolve_pending_bindings_for_blob(row, connection=conn)
             if session is not None:
-                self.execute(
+                updated = self.execute(
                     """
                     UPDATE sync_blob_upload_sessions
                        SET status = ?, blob_id = ?, updated_at = ?
-                     WHERE upload_id = ?
+                     WHERE upload_id = ? AND status IN ('created', 'uploading')
                     """,
                     ("complete", row["blob_id"], now, session["upload_id"]),
                     connection=conn,
                 )
+                if updated.rowcount != 1:
+                    raise SyncStoreError("Sync blob upload session is no longer active")
             return _blob_object_from_row(row)
 
     def get_blob_object(
@@ -13234,11 +13318,50 @@ class SyncDatabase:
                 )
         return last_compacted_sequence
 
+    def _lock_blob_quota(self, owner_user_id: str, *, connection: Any) -> None:
+        """Serialize owner-wide admissions after the dataset fence, through commit."""
+        if self.backend_type == BackendType.POSTGRESQL:
+            self.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
+                (f"sync-blob-quota:{owner_user_id}",),
+                connection=connection,
+            )
+
+    def _admit_blob_bytes(
+        self,
+        owner_user_id: str,
+        dataset_id: str,
+        payload_hash: str,
+        *,
+        size_bytes: int,
+        quota_limit_bytes: int | None,
+        connection: Any,
+        reserved_credit: int = 0,
+    ) -> int:
+        """Return the new charge while holding the dataset and owner admission locks."""
+        existing = self.execute(
+            """
+            SELECT 1 FROM sync_blob_objects
+             WHERE dataset_id = ? AND payload_hash = ? AND owner_user_id = ?
+               AND size_bytes = ? AND status = 'available'
+            """,
+            (dataset_id, payload_hash, owner_user_id, size_bytes),
+            connection=connection,
+        ).rows
+        if existing:
+            return 0
+        if quota_limit_bytes is not None and size_bytes > reserved_credit:
+            usage = self.summarize_blob_quota(owner_user_id, connection=connection)
+            if usage.used_blob_bytes + usage.reserved_blob_bytes + size_bytes - reserved_credit > quota_limit_bytes:
+                raise SyncStoreError("Sync blob quota exceeded")
+        return size_bytes
+
     def summarize_blob_quota(
         self,
         owner_user_id: str,
         *,
         dataset_id: str | None = None,
+        connection: Any | None = None,
     ) -> SyncBlobQuotaUsage:
         """Return committed and pending blob quota usage for one user.
 
@@ -13260,6 +13383,7 @@ class SyncDatabase:
                        AND (expires_at IS NULL OR expires_at > ?)
                     """,
                     (owner_user_id, quota_as_of),
+                    connection=connection,
                 )
             )
             used_row = _first(
@@ -13271,6 +13395,7 @@ class SyncDatabase:
                        AND status = 'available'
                     """,
                     (owner_user_id,),
+                    connection=connection,
                 )
             )
         else:
@@ -13286,6 +13411,7 @@ class SyncDatabase:
                        AND (expires_at IS NULL OR expires_at > ?)
                     """,
                     (owner_user_id, dataset_id, quota_as_of),
+                    connection=connection,
                 )
             )
             used_row = _first(
@@ -13298,6 +13424,7 @@ class SyncDatabase:
                        AND status = 'available'
                     """,
                     (owner_user_id, dataset_id),
+                    connection=connection,
                 )
             )
         return SyncBlobQuotaUsage(
@@ -13382,21 +13509,20 @@ class SyncDatabase:
         *,
         connection: Any,
     ) -> dict[str, Any] | None:
-        return _first(
-            self.execute(
-                """
-                SELECT * FROM sync_blob_upload_sessions
-                 WHERE dataset_id = ?
-                   AND attachment_id = ?
-                   AND payload_hash = ?
-                   AND status IN ('created', 'uploading')
-                 ORDER BY created_at ASC
-                 LIMIT 1
-                """,
-                (blob.dataset_id, blob.attachment_id, blob.payload_hash),
-                connection=connection,
-            )
-        )
+        rows = self.execute(
+            """
+            SELECT * FROM sync_blob_upload_sessions
+             WHERE dataset_id = ? AND owner_user_id = ?
+               AND attachment_id = ? AND payload_hash = ?
+               AND status IN ('created', 'uploading')
+             LIMIT 2
+            """,
+            (blob.dataset_id, blob.owner_user_id, blob.attachment_id, blob.payload_hash),
+            connection=connection,
+        ).rows
+        if len(rows) > 1:
+            raise SyncStoreError("Sync blob completion requires an upload ID for overlapping sessions")
+        return rows[0] if rows else None
 
     def summarize_restore_manifest_dataset(
         self,
@@ -15362,7 +15488,7 @@ class SyncDatabase:
             self.execute(statement, connection=connection)
 
     def _ensure_conflict_indexes(self, *, connection: Any) -> None:
-        if self._conflict_identity_index_exists(connection=connection):
+        if self._index_exists("sync_conflicts", "uq_sync_conflicts_dataset_envelope_cursor", connection=connection):
             return
         self._dedupe_legacy_conflict_identities(connection=connection)
         self.execute(
@@ -15374,28 +15500,55 @@ class SyncDatabase:
             connection=connection,
         )
 
-    def _conflict_identity_index_exists(self, *, connection: Any) -> bool:
-        index_name = "uq_sync_conflicts_dataset_envelope_cursor"
+    def _index_exists(self, table: str, index: str, *, connection: Any) -> bool:
         if self.backend_type == BackendType.POSTGRESQL:
-            row = _first(
-                self.execute(
-                    """
-                    SELECT indexname
-                      FROM pg_indexes
-                     WHERE schemaname = current_schema()
-                       AND tablename = ?
-                       AND indexname = ?
-                    """,
-                    ("sync_conflicts", index_name),
-                    connection=connection,
-                )
-            )
-            return row is not None
-        rows = self.execute(
-            "PRAGMA index_list(sync_conflicts)",
+            sql = "SELECT 1 FROM pg_indexes WHERE schemaname = current_schema() AND tablename = ? AND indexname = ?"
+        else:
+            sql = "SELECT 1 FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND name = ?"
+        return bool(self.execute(sql, (table, index), connection=connection).rows)
+
+    def _repair_legacy_blob_upload_keys(self, *, connection: Any) -> None:
+        """Release duplicate reservations before the schema installs the unique index."""
+        if self._index_exists(
+            "sync_blob_upload_sessions",
+            "uq_sync_blob_upload_sessions_owner_key_without_device",
             connection=connection,
-        ).rows
-        return any(str(row.get("name")) == index_name for row in rows)
+        ):
+            return
+        if self.backend_type == BackendType.POSTGRESQL:
+            self.execute(
+                "LOCK TABLE sync_blob_upload_sessions IN SHARE ROW EXCLUSIVE MODE",
+                connection=connection,
+            )
+        # Keep completed mappings addressable by upload ID, including their chunks
+        # and blob IDs. Replay prefers a completion, then a still-resumable upload.
+        now = utcnow_iso()
+        self.execute(
+            """
+            WITH ranked AS (
+                SELECT upload_id, ROW_NUMBER() OVER (
+                    PARTITION BY dataset_id, owner_user_id, idempotency_key
+                    ORDER BY CASE
+                        WHEN status = 'complete' AND blob_id IS NOT NULL THEN 0
+                        WHEN status IN ('created', 'uploading')
+                             AND (expires_at IS NULL OR expires_at > ?) THEN 1
+                        ELSE 2 END,
+                        created_at, upload_id
+                ) AS position
+                FROM sync_blob_upload_sessions
+                WHERE device_id IS NULL AND idempotency_key IS NOT NULL
+            )
+            UPDATE sync_blob_upload_sessions
+               SET idempotency_key = NULL,
+                   expires_at = CASE WHEN status IN ('created', 'uploading')
+                                     AND (expires_at IS NULL OR expires_at > ?)
+                                     THEN ? ELSE expires_at END,
+                   updated_at = ?
+             WHERE upload_id IN (SELECT upload_id FROM ranked WHERE position > 1)
+            """,
+            (now, now, now, now),
+            connection=connection,
+        )
 
     def _dedupe_legacy_conflict_identities(self, *, connection: Any) -> None:
         rows = self.execute(

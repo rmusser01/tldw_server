@@ -36,7 +36,7 @@ from tldw_Server_API.app.core.Sync.v2.blob_store import LocalSyncBlobStore
 from tldw_Server_API.app.core.Sync.v2.domain_adapters.attachment_refs import (
     AttachmentRefDomainAdapter,
 )
-from tldw_Server_API.app.core.Sync.v2.errors import SyncMaterializationContractError
+from tldw_Server_API.app.core.Sync.v2.errors import SyncMaterializationContractError, SyncStoreError
 from tldw_Server_API.app.core.Sync.v2.materializers import AttachmentRefMaterializer
 from tldw_Server_API.app.core.Sync.v2.materializers.guarded_product_mutation import GuardedProductMutation
 from tldw_Server_API.app.core.Sync.v2.models import SyncDatasetCreate, SyncEnvelope, SyncOperation
@@ -168,27 +168,27 @@ def _complete_create_upload(service: SyncV2Service, payload: bytes) -> str:
     return session.upload_id
 
 
-def _complete_replace_upload(service: SyncV2Service, payload: bytes) -> str:
+def _replace_upload_request(service: SyncV2Service, payload: bytes) -> dict:
     head = service.store.get_current_head(
         DATASET_ID,
         "attachment.ref",
         ATTACHMENT_ID,
     )
     assert head is not None
-    session = service.create_blob_upload_session(
-        user_id=OWNER,
-        dataset_id=DATASET_ID,
-        device_id=None,
-        domain="attachment.ref",
-        entity_id=ATTACHMENT_ID,
-        attachment_id=ATTACHMENT_ID,
-        content_type="application/pdf",
-        size_bytes=len(payload),
-        payload_hash=_sha256(payload),
-        chunk_size=len(payload),
-        chunk_count=1,
-        idempotency_key="upload-replace-1",
-        metadata={
+    return {
+        "user_id": OWNER,
+        "dataset_id": DATASET_ID,
+        "device_id": None,
+        "domain": "attachment.ref",
+        "entity_id": ATTACHMENT_ID,
+        "attachment_id": ATTACHMENT_ID,
+        "content_type": "application/pdf",
+        "size_bytes": len(payload),
+        "payload_hash": _sha256(payload),
+        "chunk_size": len(payload),
+        "chunk_count": 1,
+        "idempotency_key": "upload-replace-1",
+        "metadata": {
             "notes_attachment_intent": {
                 "intent": "replace",
                 "note_id": NOTE_ID,
@@ -198,7 +198,11 @@ def _complete_replace_upload(service: SyncV2Service, payload: bytes) -> str:
                 "base_object_hash": head.payload_hash,
             }
         },
-    )
+    }
+
+
+def _complete_replace_upload(service: SyncV2Service, payload: bytes, request: dict) -> str:
+    session = service.create_blob_upload_session(**request)
     service.upload_blob_chunk(
         user_id=OWNER,
         dataset_id=DATASET_ID,
@@ -509,7 +513,8 @@ def test_from_upload_requires_headers_and_supports_exact_lifecycle_replay(
     assert rename_replay.json()["idempotent_replay"] is True
     assert rename_replay.json()["etag"] == renamed.json()["etag"]
 
-    replacement_upload_id = _complete_replace_upload(service, b"new payload")
+    replacement_request = _replace_upload_request(service, b"new payload")
+    replacement_upload_id = _complete_replace_upload(service, b"new payload", replacement_request)
     replaced = client.post(
         path,
         params={"dataset_id": DATASET_ID},
@@ -534,6 +539,9 @@ def test_from_upload_requires_headers_and_supports_exact_lifecycle_replay(
     assert replace_replay.status_code == 201, replace_replay.text
     assert replace_replay.json()["idempotent_replay"] is True
     assert replace_replay.json()["etag"] == replaced.json()["etag"]
+    assert service.create_blob_upload_session(**replacement_request).upload_id == replacement_upload_id
+    with pytest.raises(SyncStoreError, match="current head"):
+        service.create_blob_upload_session(**{**replacement_request, "idempotency_key": "new-replacement"})
 
     deleted = client.request(
         "DELETE",
