@@ -83,13 +83,17 @@ export const ContentViewerMetadataEditor: React.FC<ContentViewerMetadataEditorPr
   const [embeddingStatus, setEmbeddingStatus] = useState<EmbeddingStatusState | null>(null)
   const [embeddingLoading, setEmbeddingLoading] = useState(false)
   const [embeddingTriggering, setEmbeddingTriggering] = useState(false)
-  const [loadedStatusFor, setLoadedStatusFor] = useState<number | null>(null)
 
   const [linkedChats, setLinkedChats] = useState<LinkedChatItem[]>([])
   const [chatsLoading, setChatsLoading] = useState(false)
   const activeMediaIdRef = useRef(mediaId)
   const loadSeqRef = useRef(0)
   const loadAbortRef = useRef<AbortController | null>(null)
+  const chatsAbortRef = useRef<AbortController | null>(null)
+  // What the auto-load effects already asked for. Refs, not state: clearing
+  // state on an item switch re-ran the effects and requested everything twice.
+  const statusRequestedForRef = useRef<number | null>(null)
+  const chatsRequestedForRef = useRef<string | null>(null)
   activeMediaIdRef.current = mediaId
 
   const initialFields = useMemo(() => {
@@ -121,18 +125,26 @@ export const ContentViewerMetadataEditor: React.FC<ContentViewerMetadataEditorPr
     setEmbeddingStatus(null)
     setEmbeddingLoading(false)
     setEmbeddingTriggering(false)
-    setLoadedStatusFor(null)
+    statusRequestedForRef.current = null
+    chatsAbortRef.current?.abort()
+    chatsAbortRef.current = null
     setLinkedChats([])
     setChatsLoading(false)
+    chatsRequestedForRef.current = null
     return () => {
       loadAbortRef.current?.abort()
       loadAbortRef.current = null
+      chatsAbortRef.current?.abort()
+      chatsAbortRef.current = null
     }
   }, [mediaId])
 
-  const loadStatusAndChats = useCallback(async () => {
+  // Status depends on the media id only and linked chats on its uuid, which
+  // usually arrives later with the detail. Loading them together re-requested
+  // the status whenever the uuid arrived (2026-12-11 review F13), and skipped
+  // the chats when the status had already finished.
+  const loadStatus = useCallback(async () => {
     const requestMediaId = mediaId
-    const requestUuid = mediaUuid
     const requestSeq = ++loadSeqRef.current
     loadAbortRef.current?.abort()
     const controller = new AbortController()
@@ -155,35 +167,55 @@ export const ContentViewerMetadataEditor: React.FC<ContentViewerMetadataEditorPr
     } finally {
       if (isCurrent()) {
         setEmbeddingLoading(false)
-        setLoadedStatusFor(requestMediaId)
       }
     }
+  }, [mediaId])
 
-    if (requestUuid && isCurrent()) {
-      setChatsLoading(true)
-      try {
-        const items = await fetchLinkedDocumentChats(requestMediaId, requestUuid, {
-          limit: 10,
-          offset: 0,
-          signal: controller.signal
-        })
-        if (!isCurrent()) return
-        setLinkedChats(items)
-      } catch {
-        if (!isCurrent()) return
-        setLinkedChats([])
-      } finally {
-        if (isCurrent()) {
-          setChatsLoading(false)
-        }
+  const loadLinkedChats = useCallback(async () => {
+    const requestMediaId = mediaId
+    const requestUuid = mediaUuid
+    if (!requestUuid) return
+    chatsAbortRef.current?.abort()
+    const controller = new AbortController()
+    chatsAbortRef.current = controller
+    const isCurrent = () =>
+      !controller.signal.aborted && activeMediaIdRef.current === requestMediaId
+
+    setChatsLoading(true)
+    try {
+      const items = await fetchLinkedDocumentChats(requestMediaId, requestUuid, {
+        limit: 10,
+        offset: 0,
+        signal: controller.signal
+      })
+      if (!isCurrent()) return
+      setLinkedChats(items)
+    } catch {
+      if (!isCurrent()) return
+      setLinkedChats([])
+    } finally {
+      if (isCurrent()) {
+        setChatsLoading(false)
       }
     }
   }, [mediaId, mediaUuid])
 
+  const loadStatusAndChats = useCallback(
+    () => Promise.all([loadStatus(), loadLinkedChats()]),
+    [loadStatus, loadLinkedChats]
+  )
+
   useEffect(() => {
-    if (!active || loadedStatusFor === mediaId) return
-    void loadStatusAndChats()
-  }, [active, loadStatusAndChats, loadedStatusFor, mediaId])
+    if (!active || statusRequestedForRef.current === mediaId) return
+    statusRequestedForRef.current = mediaId
+    void loadStatus()
+  }, [active, loadStatus, mediaId])
+
+  useEffect(() => {
+    if (!active || !mediaUuid || chatsRequestedForRef.current === mediaUuid) return
+    chatsRequestedForRef.current = mediaUuid
+    void loadLinkedChats()
+  }, [active, loadLinkedChats, mediaUuid])
 
   const handleSaveMetadata = async () => {
     const requestMediaId = mediaId

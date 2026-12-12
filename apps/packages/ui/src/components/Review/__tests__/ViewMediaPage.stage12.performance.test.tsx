@@ -467,6 +467,39 @@ describe('ViewMediaPage stage 12 performance guardrails', () => {
     expect(mocks.refetch).toHaveBeenCalledTimes(1)
   })
 
+  it('does not repeat an identical search on Search or Enter (2026-12-11 review F13)', async () => {
+    renderMediaPage('/media')
+
+    const searchInput = await screen.findByRole('textbox', {
+      name: 'Search media (title/content)'
+    })
+    await waitFor(() => {
+      expect(mocks.refetch.mock.calls.length).toBeGreaterThan(0)
+    })
+    mocks.refetch.mockClear()
+
+    vi.useFakeTimers()
+    fireEvent.change(searchInput, { target: { value: 'marsh' } })
+    act(() => {
+      vi.advanceTimersByTime(300)
+    })
+    expect(mocks.refetch).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByTestId('media-search-submit'))
+    fireEvent.keyDown(searchInput, { key: 'Enter' })
+    expect(mocks.refetch).toHaveBeenCalledTimes(1)
+
+    // A changed query still searches straight away on Enter, and the debounce
+    // catching up afterwards does not send it a second time.
+    fireEvent.change(searchInput, { target: { value: 'marshes' } })
+    fireEvent.keyDown(searchInput, { key: 'Enter' })
+    expect(mocks.refetch).toHaveBeenCalledTimes(2)
+    act(() => {
+      vi.advanceTimersByTime(300)
+    })
+    expect(mocks.refetch).toHaveBeenCalledTimes(2)
+  })
+
   it('keeps ResultsList row props referentially stable across parent re-renders (WP-11)', async () => {
     renderMediaPage('/media')
 
