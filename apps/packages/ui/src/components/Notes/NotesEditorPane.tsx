@@ -1198,6 +1198,8 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
             <Button
               size="small"
               type="text"
+              // Touch screens have no keys to look up (R2-WRI-08).
+              className="[@media(pointer:coarse)]:!hidden"
               onClick={() => setShortcutHelpOpen(true)}
               // An icon keeps it on the title row instead of a row of its own (R2-WRI-02).
               icon={<KeyboardIcon className="w-4 h-4" aria-hidden="true" />}
@@ -1437,7 +1439,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
             aria-label={t('option:notesSearch.formattingToolbarAria', {
               defaultValue: 'Note formatting and AI assist'
             })}
-            className="mt-3 flex items-center gap-1 overflow-x-auto rounded-lg border border-border bg-surface2 p-2 sm:flex-wrap"
+            className="mt-3 flex flex-wrap items-center gap-1 rounded-lg border border-border bg-surface2 p-2"
             onMouseDownCapture={captureToolbarSelection}
             onFocusCapture={captureToolbarSelection}
           >

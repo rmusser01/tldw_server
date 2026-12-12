@@ -236,6 +236,16 @@ describe("NotesManagerPage stage 20 accessibility shortcut discovery", () => {
     expect(screen.getByTestId("notes-title-row")).toContainElement(button)
   })
 
+  // jsdom has no layout; ux-audit spec 32 measures the result on a 390px touch screen.
+  it("wraps the formatting toolbar on phones and drops the shortcuts button on touch (R2-WRI-08)", () => {
+    renderPage()
+
+    const toolbar = screen.getByRole("toolbar", { name: "Note formatting and AI assist" })
+    expect(toolbar).toHaveClass("flex-wrap")
+    expect(toolbar).not.toHaveClass("overflow-x-auto")
+    expect(screen.getByRole("button", { name: "Keyboard shortcuts" })).toHaveClass("[@media(pointer:coarse)]:!hidden")
+  })
+
   // AX-03 took the row checkbox and pin out of the Tab order; their keys must
   // be discoverable without a screen reader.
   it("documents the notes list keys for selecting, pinning and moving between notes (AX-03)", async () => {
