@@ -29,6 +29,7 @@ from fastapi.exceptions import RequestValidationError
 from loguru import logger
 
 from tldw_Server_API.app.core.Audit.unified_audit_service import MandatoryAuditWriteError
+from tldw_Server_API.app.core.AuthNZ.data_subject_request_schema import DataSubjectRequestSchema
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
     ConnectionPoolExhaustedError,
     DatabaseConcurrencyConflict,
@@ -945,6 +946,7 @@ class DatabasePool:
         self._sqlite_uri: bool = False
         self._sqlite_memory_anchor: sqlite3.Connection | None = None
         self._initialized = False
+        self.data_subject_requests_schema = DataSubjectRequestSchema()
         self._lock = asyncio.Lock()
         # Track the event loop this pool is attached to (Postgres only)
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -1864,6 +1866,7 @@ class DatabasePool:
             if self._sqlite_memory_anchor is not None:
                 self._sqlite_memory_anchor.close()
                 self._sqlite_memory_anchor = None
+            self.data_subject_requests_schema = DataSubjectRequestSchema()
             self._initialized = False
         logger.info("Database pool closed")
         if cancelled:
