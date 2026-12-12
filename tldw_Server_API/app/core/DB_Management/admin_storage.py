@@ -162,16 +162,15 @@ async def recent_services(pool: DatabasePool, range_days: int) -> list[str]:
 
 async def delete_old_probes(pool: DatabasePool, keep_days: int) -> int:
     """Delete expired observations and normalize the driver-specific row count."""
-    from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import affected_rows
-
     if _is_postgres(pool):
-        result = await pool.execute(
+        status = await pool.execute(
             "DELETE FROM admin_dependency_health_history WHERE checked_at < NOW() - make_interval(days => $1)",
             (keep_days,),
         )
-    else:
-        result = await pool.execute(
-            "DELETE FROM admin_dependency_health_history WHERE datetime(checked_at) < datetime('now', ?)",
-            (f"-{keep_days} days",),
-        )
-    return affected_rows(result)
+        return int(status.removeprefix("DELETE "))
+
+    cursor = await pool.execute(
+        "DELETE FROM admin_dependency_health_history WHERE datetime(checked_at) < datetime('now', ?)",
+        (f"-{keep_days} days",),
+    )
+    return int(cursor.rowcount)
