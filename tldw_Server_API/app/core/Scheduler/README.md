@@ -34,6 +34,10 @@ Related Services/DB
 - Per-user schedules DB: tldw_Server_API/app/core/DB_Management/Workflows_Scheduler_DB.py:1
 - Core Scheduler API (internal): tldw_Server_API/app/core/Scheduler/scheduler.py:1
 
+## Migration status
+
+Run `python -m tldw_Server_API.app.core.Scheduler.migrations.migrate status` with `SCHEDULER_DATABASE_URL` or `--database-url`. Status reports a missing database or tasks table, or prints the current task count including zero. It leaves schema initialization to `up`. A failed status query exits with code 1. This includes a SQLite WAL file with a missing shared memory index, which would require creating a file during inspection.
+
 ## Architecture Notes
 
 ### Core Flow
