@@ -17,6 +17,7 @@ from loguru import logger
 from tldw_Server_API.app.core.AuthNZ.alerting import get_security_alert_dispatcher
 from tldw_Server_API.app.core.AuthNZ.api_key_manager import get_api_key_manager
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+from tldw_Server_API.app.core.AuthNZ.exceptions import AuthnzMonitoringError
 from tldw_Server_API.app.core.AuthNZ.repos.monitoring_repo import AuthnzMonitoringRepo
 from tldw_Server_API.app.core.AuthNZ.repos.usage_repo import AuthnzUsageRepo
 from tldw_Server_API.app.core.AuthNZ.session_manager import get_session_manager
@@ -615,54 +616,41 @@ class AuthNZScheduler:
         except _AUTHNZ_SCHEDULER_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Failed to monitor auth failures: {e}")
 
-    async def _monitor_api_usage(self):
-        """Monitor API key usage patterns"""
+    async def _monitor_api_usage(self) -> None:
+        """Compare observed one-minute peaks in the last 60 complete UTC minutes."""
+        use_request_log = self.settings.USAGE_LOG_ENABLED
+        if not use_request_log and not self.settings.API_KEY_AUDIT_LOG_USAGE:
+            logger.debug("API usage monitoring skipped, observation sources disabled")
+            return
+
+        end = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        source = "usage_log" if use_request_log else "api_key_audit_log"
         try:
-            db_pool = await get_db_pool()
-
-            # Get API usage statistics for the last hour
-            time_window = datetime.now(timezone.utc) - timedelta(hours=1)
-            is_postgres = getattr(db_pool, "pool", None) is not None
-            cutoff = time_window if is_postgres else time_window.isoformat()
-
-            results = await db_pool.fetchall(
-                """
-                SELECT
-                    k.id,
-                    k.name,
-                    k.user_id,
-                    COUNT(l.id) as usage_count,
-                    k.rate_limit
-                FROM api_keys k
-                LEFT JOIN api_key_audit_log l ON k.id = l.api_key_id
-                WHERE k.status = ?
-                AND l.created_at > ?
-                GROUP BY k.id, k.name, k.user_id, k.rate_limit
-                HAVING COUNT(l.id) > 0
-                ORDER BY usage_count DESC
-                LIMIT 10
-                """,
-                ('active', cutoff),
+            repo = AuthnzMonitoringRepo(await get_db_pool())
+            rows = await repo.api_key_minute_peaks(
+                start=end - timedelta(hours=1), end=end, use_request_log=use_request_log,
             )
+        except (*_AUTHNZ_SCHEDULER_NONCRITICAL_EXCEPTIONS, AuthnzMonitoringError) as exc:
+            logger.error("Failed to monitor API usage: {}", type(exc).__name__)
+            return
 
-            for row in results:
-                usage = row['usage_count']
-                rate_limit = row['rate_limit'] or 60  # Default rate limit
-
-                # Alert if usage is approaching rate limit
-                if usage > rate_limit * 0.8:  # 80% of rate limit
-                    logger.warning(
-                        f"API key '{row['name']}' (ID: {row['id']}) "
-                        f"approaching rate limit: {usage}/{rate_limit} requests/hour"
-                    )
-
-            # Log summary
-            if results:
-                total_usage = sum(r['usage_count'] for r in results)
-                logger.info(f"API usage monitoring: {total_usage} total requests in last hour")
-
-        except _AUTHNZ_SCHEDULER_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Failed to monitor API usage: {e}")
+        shown = 0
+        for row in rows:
+            limit = row["rate_limit"]
+            if limit and limit > 0 and row["peak"] * 5 > limit * 4:
+                shown += 1
+                logger.warning(
+                    "API key ID {} approaching rate limit, peak {}/{} requests/minute",
+                    row["id"], row["peak"], limit,
+                )
+        summary = rows[0] if rows else {}
+        total = summary.get("total", 0)
+        logger.info(
+            "API usage monitoring recorded {} {} from {} across {} active keys in the last "
+            "60 complete UTC minutes, showing {} of {} alerts",
+            total, "observation" if total == 1 else "observations", source,
+            summary.get("key_count", 0), shown, summary.get("alert_count", 0),
+        )
 
     async def _send_security_alert(
         self,
