@@ -3781,9 +3781,15 @@ describe("real full and compact Scene consumers across persistence and steering"
     }
   })
 
-  // W8-4: a Stop the user asked for is not a scope change.
-  it.each(["selection read", "branch read"] as const)("a Stop during the turn's %s is quiet", async boundary => {
-    const scoped = answerSnapshot()
+  // W8-4: a Stop the user asked for is not a scope change; an account switch still is.
+  const stopDuringRead = async (
+    boundary: "selection read" | "branch read",
+    check: (consumer: ReturnType<typeof mountConsumer>, outcome: ChatSubmitResult | void) => void,
+    accountSwitch?: AbortController
+  ) => {
+    const scoped = accountSwitch
+      ? { ...answerSnapshot(), scopeInvalidatedSignal: accountSwitch.signal }
+      : answerSnapshot()
     vi.spyOn(servicePrompts, "loadServicePromptSnapshot").mockImplementation(async (_ids, options) =>
       ({ ...scoped, scopeSignal: options!.signal! }))
     declareNativeMirrorTransport(false)
@@ -3822,19 +3828,32 @@ describe("real full and compact Scene consumers across persistence and steering"
       })])
       let outcome: ChatSubmitResult | void
       await act(async () => {
+        accountSwitch?.abort()
         consumer.mounted.result.current.stopStreamingRequest()
         release()
         outcome = await pending
       })
-      expect(consumer.notification.error).not.toHaveBeenCalled()
-      // Skipped, so the composer gets the unsent question back.
-      expect(normalizeChatSubmitResult(outcome!).status).toBe("skipped")
+      check(consumer, outcome!)
       expect(tldwChat.streamMessage).not.toHaveBeenCalled()
     } finally {
       release()
       consumer.unmount()
       useConnectionStore.setState({ state: initialConnection })
     }
+  }
+
+  it.each(["selection read", "branch read"] as const)("a Stop during the turn's %s is quiet", async boundary => {
+    await stopDuringRead(boundary, (consumer, outcome) => {
+      expect(consumer.notification.error).not.toHaveBeenCalled()
+      // Skipped, so the composer gets the unsent question back.
+      expect(normalizeChatSubmitResult(outcome).status).toBe("skipped")
+    })
+  })
+
+  it("an account switch during the selection read still reports, Stop or not", async () => {
+    await stopDuringRead("selection read", consumer => {
+      expect(consumer.notification.error).toHaveBeenCalled()
+    }, new AbortController())
   })
 
   it.each((["full", "compact"] as const).flatMap(surface =>
