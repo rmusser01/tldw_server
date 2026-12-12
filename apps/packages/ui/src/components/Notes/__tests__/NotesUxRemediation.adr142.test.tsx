@@ -343,6 +343,7 @@ describe("ADR-142 Notes UX Remediation", () => {
     })
 
     // Create a new task
+    fireEvent.click(await screen.findByTestId("notes-tasks-create-open"))
     fireEvent.change(screen.getByTestId("notes-tasks-create-input"), {
       target: { value: "Ship docs" },
     })
@@ -401,8 +402,41 @@ describe("ADR-142 Notes UX Remediation", () => {
       />
     )
 
+    fireEvent.click(await screen.findByTestId("notes-tasks-create-open"))
     expect(await screen.findByRole("combobox", { name: "Target note" })).toBeInTheDocument()
     expect(screen.getByRole("combobox", { name: "Priority" })).toBeInTheDocument()
+  })
+
+  it("keeps Add task collapsed, takes a real date, and finds target notes on the server (R2-TSK-04)", async () => {
+    mockBgRequest.mockImplementation(async (request: { path?: string }) => {
+      const path = String(request.path || "")
+      if (path.startsWith("/api/v1/notes/search/")) return [{ id: "note-far", title: "Far away note" }]
+      return { tasks: [], reconciliation: { status: "clean" } }
+    })
+    renderWithQuery(
+      <NotesTasksWorkspace
+        isOnline
+        notes={[{ id: "note-1", title: "Roadmap", version: 1 }]}
+        selectedNoteId="note-1"
+        onSelectNote={vi.fn()}
+        onBackToNotes={vi.fn()}
+      />
+    )
+
+    const open = await screen.findByRole("button", { name: "Add task" })
+    expect(screen.queryByTestId("notes-tasks-create-form")).not.toBeInTheDocument()
+    fireEvent.click(open)
+    expect(screen.getByLabelText("Due date")).toHaveAttribute("type", "date")
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Target note" }), { target: { value: "Far" } })
+    await waitFor(() => {
+      expect(
+        mockBgRequest.mock.calls.some(([req]) =>
+          String((req as { path?: string }).path).startsWith("/api/v1/notes/search/?query=Far")
+        )
+      ).toBe(true)
+    })
+    expect(await screen.findByText("Far away note")).toBeInTheDocument()
   })
 
   it("says tasks failed to load and offers Retry instead of an empty list (R2-TSK-02)", async () => {
@@ -566,6 +600,7 @@ describe("ADR-142 Notes UX Remediation", () => {
       expect(onRefreshNotes).toHaveBeenCalledWith("note-7")
     })
 
+    fireEvent.click(await screen.findByTestId("notes-tasks-create-open"))
     const createInput = screen.getByTestId("notes-tasks-create-input")
     fireEvent.change(createInput, { target: { value: "Follow up" } })
     fireEvent.submit(screen.getByTestId("notes-tasks-create-form"))

@@ -1,7 +1,7 @@
 ---
 id: TASK-16205
 title: Collapse the Add task form and use a date input
-status: To Do
+status: Done
 labels:
 - ui
 - notes
@@ -21,17 +21,41 @@ ADR check: ADR-039 Tasks scope; no change expected.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The form is collapsed behind Add task
-- [ ] #2 Due date uses `<input type="date">`
-- [ ] #3 The target-note picker searches the server
+- [x] #1 The form is collapsed behind Add task
+- [x] #2 Due date uses `<input type="date">`
+- [x] #3 The target-note picker searches the server
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+- `NotesTasksWorkspace`: the create form sits behind an "Add task" button (`notes-tasks-create-open`). It opens with focus in the task field, closes with Cancel, and stays open after a save so several tasks can be added.
+- The due date is `type="date"` in both the create and edit forms, which now share the "Due date" label. The value format (YYYY-MM-DD) is unchanged.
+- The target picker is searchable. A typed query searches note titles on the server (`searchNotesByTitle`, 250 ms debounce, stale answers dropped); an empty query falls back to the loaded page. The chosen note stays listed and labelled when it is not on the page. Search results live in component state, not the shared query cache, so nothing outlives the account that asked.
+- Tests: 1 new (collapsed, date type, server search); 3 adr142 tests now open the form first. 10 task files, 275 tests. Typecheck: no new diagnostics.
+- Live (`p26-before` → `p26-after`, 1280, `/notes?view=tasks`): see the table below.
+- Bandit: no Python touched.
+
+| Measure | Before | After |
+|---|---|---|
+| Space above the task list | 146 px form | 24 px button |
+| First task row | y = 364 | y = 242 |
+| Due field | `type=text` | `type=date` |
+| "Design note 561" (not on the loaded page) | 0 requests, not offered | 1 title search, offered |
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Add task is one button until used, takes a real date, and can target any note in the library.
+<!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

@@ -20,7 +20,7 @@ import {
   type NoteTaskProjectionStatus,
   type NoteTaskStatus,
 } from "@/services/notes-tasks"
-import { fetchNoteDetailSummary } from "@/services/notes-workspace"
+import { fetchNoteDetailSummary, searchNotesByTitle, type NoteSearchOptionRow } from "@/services/notes-workspace"
 import type { NoteListItem } from "./notes-manager-types"
 
 export interface NotesTasksWorkspaceProps {
@@ -52,6 +52,12 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
   const [newTaskDueDate, setNewTaskDueDate] = React.useState("")
   const [newTaskPriority, setNewTaskPriority] = React.useState<NoteTaskPriority | "">("")
   const [newTaskEstimate, setNewTaskEstimate] = React.useState("")
+  // The form stays behind "Add task" until asked for (R2-TSK-04).
+  const [createOpen, setCreateOpen] = React.useState(false)
+  // The target picker searches the whole library, not just the loaded page.
+  const [noteSearch, setNoteSearch] = React.useState("")
+  const [searchedNotes, setSearchedNotes] = React.useState<NoteSearchOptionRow[] | null>(null)
+  const [newTaskNoteLabel, setNewTaskNoteLabel] = React.useState("")
   const [creating, setCreating] = React.useState(false)
   const [busyTaskId, setBusyTaskId] = React.useState<string | null>(null)
   const [editingTaskId, setEditingTaskId] = React.useState<string | null>(null)
@@ -69,6 +75,35 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
       )
     }
   }, [newTaskNoteId, notes, selectedNoteId])
+
+  React.useEffect(() => {
+    const query = noteSearch.trim()
+    if (!query) {
+      setSearchedNotes(null)
+      return
+    }
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      searchNotesByTitle(query, 20).then(
+        (rows) => { if (!cancelled) setSearchedNotes(rows) },
+        () => { if (!cancelled) setSearchedNotes([]) }
+      )
+    }, 250)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [noteSearch])
+
+  const targetNoteOptions = React.useMemo(() => {
+    const rows = searchedNotes ?? notes.map((n) => ({ id: String(n.id), title: n.title || `Note ${n.id}` }))
+    const options = rows.map((row) => ({ value: String(row.id), label: row.title || `Note ${row.id}` }))
+    if (newTaskNoteId && !options.some((option) => option.value === newTaskNoteId)) {
+      const known = notes.find((n) => String(n.id) === newTaskNoteId)
+      options.unshift({ value: newTaskNoteId, label: newTaskNoteLabel || known?.title || `Note ${newTaskNoteId}` })
+    }
+    return options
+  }, [newTaskNoteId, newTaskNoteLabel, notes, searchedNotes])
 
   const tasksQuery = useQuery({
     queryKey: ["notes-global-tasks", statusFilter, projectionFilter, taskLimit],
@@ -415,85 +450,106 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
           </div>
         </div>
 
-        <form
-          onSubmit={(e) => void handleCreateTask(e)}
-          className="rounded-lg border border-border bg-surface2 p-3 space-y-2"
-          data-testid="notes-tasks-create-form"
-        >
-          <div className="flex flex-wrap items-center gap-2">
-            <Input
-              size="small"
-              className="w-full sm:flex-1 sm:min-w-[200px]"
-              value={newTaskText}
-              onChange={(e) => setNewTaskText(e.target.value)}
-              placeholder={t("option:notesSearch.taskCreatePlaceholder", {
-                defaultValue: "Add a task to a note...",
-              })}
-              disabled={!isOnline || creating}
-              data-testid="notes-tasks-create-input"
-            />
-            <Select
-              size="small"
-              className="w-full sm:w-auto sm:min-w-[180px]"
-              value={newTaskNoteId || undefined}
-              onChange={(value) => setNewTaskNoteId(String(value || ""))}
-              placeholder={t("option:notesSearch.taskSelectNotePlaceholder", {
-                defaultValue: "Target note",
-              })}
-              aria-label={t("option:notesSearch.taskSelectNotePlaceholder", {
-                defaultValue: "Target note",
-              })}
-              options={notes.map((n) => ({
-                value: String(n.id),
-                label: n.title || `Note ${n.id}`,
-              }))}
-              data-testid="notes-tasks-create-note-select"
-            />
-            <Button
-              size="small"
-              type="primary"
-              htmlType="submit"
-              icon={<Plus className="h-3.5 w-3.5" />}
-              loading={creating}
-              disabled={!isOnline || !newTaskText.trim() || !newTaskNoteId}
-              data-testid="notes-tasks-create-submit"
-            >
-              {t("option:notesSearch.taskCreateSubmit", { defaultValue: "Add task" })}
-            </Button>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Input
-              size="small"
-              className="w-36"
-              value={newTaskDueDate}
-              onChange={(e) => setNewTaskDueDate(e.target.value)}
-              placeholder={t("option:notesSearch.taskDuePlaceholder", { defaultValue: "Due YYYY-MM-DD" })}
-              aria-label="Due date"
-            />
-            <Select
-              size="small"
-              allowClear
-              className="w-32"
-              value={newTaskPriority || undefined}
-              onChange={(val) => setNewTaskPriority((val as NoteTaskPriority) || "")}
-              placeholder={t("option:notesSearch.taskPriorityPlaceholder", { defaultValue: "Priority" })}
-              aria-label={t("option:notesSearch.taskPriorityPlaceholder", { defaultValue: "Priority" })}
-              options={[
-                { value: "high", label: "High" },
-                { value: "medium", label: "Medium" },
-                { value: "low", label: "Low" },
-              ]}
-            />
-            <Input
-              size="small"
-              className="w-28"
-              value={newTaskEstimate}
-              onChange={(e) => setNewTaskEstimate(e.target.value)}
-              placeholder={t("option:notesSearch.taskEstimatePlaceholder", { defaultValue: "Est. (e.g. 30m)" })}
-              aria-label="Time estimate"
-            />
-          </div>
-        </form>
+        {createOpen ? (
+          <form
+            onSubmit={(e) => void handleCreateTask(e)}
+            className="rounded-lg border border-border bg-surface2 p-3 space-y-2"
+            data-testid="notes-tasks-create-form"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                size="small"
+                className="w-full sm:flex-1 sm:min-w-[200px]"
+                value={newTaskText}
+                onChange={(e) => setNewTaskText(e.target.value)}
+                placeholder={t("option:notesSearch.taskCreatePlaceholder", {
+                  defaultValue: "Add a task to a note...",
+                })}
+                disabled={!isOnline || creating}
+                autoFocus
+                data-testid="notes-tasks-create-input"
+              />
+              <Select
+                size="small"
+                className="w-full sm:w-auto sm:min-w-[180px]"
+                value={newTaskNoteId || undefined}
+                placeholder={t("option:notesSearch.taskSelectNotePlaceholder", {
+                  defaultValue: "Target note",
+                })}
+                aria-label={t("option:notesSearch.taskSelectNotePlaceholder", {
+                  defaultValue: "Target note",
+                })}
+                showSearch
+                filterOption={false}
+                onSearch={setNoteSearch}
+                onChange={(value, option) => {
+                  setNewTaskNoteId(String(value || ""))
+                  setNewTaskNoteLabel(String((option as { label?: unknown } | undefined)?.label ?? ""))
+                  setNoteSearch("")
+                }}
+                options={targetNoteOptions}
+                data-testid="notes-tasks-create-note-select"
+              />
+              <Button
+                size="small"
+                type="primary"
+                htmlType="submit"
+                icon={<Plus className="h-3.5 w-3.5" />}
+                loading={creating}
+                disabled={!isOnline || !newTaskText.trim() || !newTaskNoteId}
+                data-testid="notes-tasks-create-submit"
+              >
+                {t("option:notesSearch.taskCreateSubmit", { defaultValue: "Add task" })}
+              </Button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                size="small"
+                type="date"
+                className="w-40"
+                value={newTaskDueDate}
+                onChange={(e) => setNewTaskDueDate(e.target.value)}
+                aria-label={t("option:notesSearch.taskDueLabel", { defaultValue: "Due date" })}
+              />
+              <Select
+                size="small"
+                allowClear
+                className="w-32"
+                value={newTaskPriority || undefined}
+                onChange={(val) => setNewTaskPriority((val as NoteTaskPriority) || "")}
+                placeholder={t("option:notesSearch.taskPriorityPlaceholder", { defaultValue: "Priority" })}
+                aria-label={t("option:notesSearch.taskPriorityPlaceholder", { defaultValue: "Priority" })}
+                options={[
+                  { value: "high", label: "High" },
+                  { value: "medium", label: "Medium" },
+                  { value: "low", label: "Low" },
+                ]}
+              />
+              <Input
+                size="small"
+                className="w-28"
+                value={newTaskEstimate}
+                onChange={(e) => setNewTaskEstimate(e.target.value)}
+                placeholder={t("option:notesSearch.taskEstimatePlaceholder", { defaultValue: "Est. (e.g. 30m)" })}
+                aria-label="Time estimate"
+              />
+              <Button size="small" className="ml-auto" onClick={() => setCreateOpen(false)} data-testid="notes-tasks-create-close">
+                {t("common:cancel", { defaultValue: "Cancel" })}
+              </Button>
+            </div>
+          </form>
+        ) : (
+          <Button
+            size="small"
+            icon={<Plus className="h-3.5 w-3.5" />}
+            className="self-start"
+            onClick={() => setCreateOpen(true)}
+            disabled={!isOnline}
+            data-testid="notes-tasks-create-open"
+          >
+            {t("option:notesSearch.taskCreateSubmit", { defaultValue: "Add task" })}
+          </Button>
+        )}
 
         {actionError && (
           <div
@@ -567,9 +623,10 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
                         <Input
                           size="small"
                           className="w-36"
+                          type="date"
                           value={editDraftDueDate}
                           onChange={(e) => setEditDraftDueDate(e.target.value)}
-                          placeholder="Due YYYY-MM-DD"
+                          aria-label={t("option:notesSearch.taskDueLabel", { defaultValue: "Due date" })}
                         />
                         <Select
                           size="small"
