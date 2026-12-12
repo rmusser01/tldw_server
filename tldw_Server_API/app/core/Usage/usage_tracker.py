@@ -13,11 +13,13 @@ import hmac
 import json
 import os
 import re
+import threading
 import uuid
 from datetime import date, datetime, timezone
 from sqlite3 import Error as SQLiteError
 from typing import Any, Mapping
 
+from cachetools import LRUCache
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
@@ -49,9 +51,33 @@ _USAGE_NONCRITICAL_EXCEPTIONS = (
     ValueError,
 )
 
+
+class _TokenBackfillCache:
+    """Bound successful checks to one ledger and UTC day without locking during I/O."""
+
+    def __init__(self, limit: int = 4096) -> None:
+        self._lock = threading.Lock()
+        self._owner: tuple[ResourceDailyLedger, date] | None = None
+        self.completed: LRUCache[str, bool] = LRUCache(maxsize=limit)
+
+    def contains(self, owner: tuple[ResourceDailyLedger, date], key: str) -> bool:
+        """Discard stale checks when storage changes or UTC rolls over."""
+        with self._lock:
+            if self._owner != owner:
+                self.completed.clear()
+                self._owner = owner
+            return self.completed.get(key, False)
+
+    def record(self, owner: tuple[ResourceDailyLedger, date], key: str) -> None:
+        """Ignore late completions from an earlier day or a replaced ledger."""
+        with self._lock:
+            if self._owner == owner:
+                self.completed[key] = True
+
+
 _tokens_daily_ledger: ResourceDailyLedger | None = None  # type: ignore[name-defined]
 _tokens_daily_ledger_lock = asyncio.Lock()
-_tokens_legacy_backfill_done: set[str] = set()
+_token_backfills = _TokenBackfillCache()
 
 
 def _safe_exception_type(exc: BaseException) -> str:
@@ -79,83 +105,79 @@ async def _get_tokens_daily_ledger() -> ResourceDailyLedger | None:
             return None
 
 
+async def _backfill_token_day(ledger: ResourceDailyLedger, scope: str, value: str, day: date, now: datetime) -> None:
+    """Seed only the gap for this UTC day. The ledger identity survives cache eviction."""
+    key = f"{scope}:{value}:{day.isoformat()}"
+    owner = (ledger, now.date())
+    if _token_backfills.contains(owner, key):
+        return
+
+    repo = AuthnzUsageRepo(await get_db_pool())
+    if scope == "user":
+        summary = await repo.summarize_user_day(user_id=int(value), day=day)
+    else:
+        summary = await repo.summarize_key_day(key_id=int(value), day=day)
+    legacy_total = int(summary["tokens"])
+    used = await ledger.total_for_day(
+        entity_scope=scope, entity_value=value, category="tokens", day_utc=day.isoformat()
+    )
+    delta = legacy_total - int(used)
+    if delta > 0:
+        # A duplicate is a successful replay of the already durable charge.
+        await ledger.add(
+            LedgerEntry(
+                entity_scope=scope,
+                entity_value=value,
+                category="tokens",
+                units=delta,
+                op_id=f"tokens-legacy:{key}",
+                occurred_at=now.replace(year=day.year, month=day.month, day=day.day),
+            )
+        )
+
+    _token_backfills.record(owner, key)
+
+
 async def backfill_legacy_tokens_to_ledger(
     *,
     entity_scope: str,
     entity_value: str,
     day_utc: str | None = None,
 ) -> None:
-    """
-    Best-effort migration helper: mirror today's tokens usage from ``llm_usage_log``
-    into the shared ResourceDailyLedger once per process/entity/day.
+    """Preserve in-progress Resource Governor token caps during upgrades.
 
-    This preserves in-progress daily token caps when upgrading from versions
-    that only wrote to ``llm_usage_log`` (and not the ledger).
-
-    This function is fail-open and never raises.
+    An unavailable ledger or failed migration leaves the next request free to
+    retry. Explicit historical requests affect only their specified UTC day.
     """
     if ResourceDailyLedger is None or LedgerEntry is None:
         return
-
     scope = str(entity_scope or "").strip()
     value = str(entity_value or "").strip()
     if scope not in {"user", "api_key"} or not value:
         return
-
-    # Only numeric api_key ids map to llm_usage_log.key_id.
-    if scope == "api_key":
-        try:
-            int(value)
-        except (TypeError, ValueError):
-            return
-
-    day = day_utc or datetime.now(timezone.utc).date().isoformat()
-    key = f"{scope}:{value}:{day}"
-    if key in _tokens_legacy_backfill_done:
+    try:
+        # Only numeric user and API key IDs map to the legacy usage log.
+        int(value)
+        requested = date.fromisoformat(day_utc) if day_utc is not None else None
+    except (TypeError, ValueError):
         return
 
     try:
         ledger = await _get_tokens_daily_ledger()
         if ledger is None:
-            _tokens_legacy_backfill_done.add(key)
             return
-
-        used = await ledger.total_for_day(
-            entity_scope=scope,
-            entity_value=value,
-            category="tokens",
-            day_utc=day,
-        )
-        used_int = int(used or 0)
-
-        try:
-            day_val = date.fromisoformat(day)
-        except (TypeError, ValueError):
-            day_val = datetime.now(timezone.utc).date()
-
-        pool: DatabasePool = await get_db_pool()
-        repo = AuthnzUsageRepo(pool)
-        legacy_total = 0
-        if scope == "user":
-            legacy_total = int((await repo.summarize_user_day(user_id=int(value), day=day_val)).get("tokens") or 0)
-        else:
-            legacy_total = int((await repo.summarize_key_day(key_id=int(value), day=day_val)).get("tokens") or 0)
-
-        delta = int(legacy_total) - int(used_int)
-        if delta > 0:
-            entry = LedgerEntry(  # type: ignore[call-arg]
-                entity_scope=scope,
-                entity_value=value,
-                category="tokens",
-                units=int(delta),
-                op_id=f"tokens-legacy:{scope}:{value}:{day}",
-                occurred_at=datetime.now(timezone.utc),
-            )
-            await ledger.add(entry)
-    except _USAGE_NONCRITICAL_EXCEPTIONS:
-        return
-    finally:
-        _tokens_legacy_backfill_done.add(key)
+        now = datetime.now(timezone.utc)
+        await _backfill_token_day(ledger, scope, value, requested or now.date(), now)
+        if requested is None:
+            # Check once more if a live admission crossed midnight during I/O.
+            finished = datetime.now(timezone.utc)
+            if finished.date() != now.date():
+                await _backfill_token_day(ledger, scope, value, finished.date(), finished)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        # The optional migration must not interrupt admission on either backend.
+        logger.debug("Legacy token backfill unavailable; exception_type={}", _safe_exception_type(exc))
 
 
 def _enabled() -> bool:

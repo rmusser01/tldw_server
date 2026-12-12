@@ -105,3 +105,28 @@ async def test_postgres_draining_worker_serializes_with_snapshot_cutover(test_db
     entry = LedgerEntry("user", owner, "tokens", 10, f"evals:{owner}:late:tokens", now)
     assert not await ledger.add(entry)  # nosec B101
     assert await ledger.total_for_day("user", owner, "tokens", day) == 70  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_postgres_legacy_token_charge_survives_concurrent_replay(test_db_pool, monkeypatch) -> None:
+    """Real PostgreSQL summaries and idempotency use the same UTC day."""
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.Usage import usage_tracker
+    from tldw_Server_API.tests.helpers.authnz_seed import ensure_test_user
+
+    user = await ensure_test_user(test_db_pool, "pg-legacy-tokens")
+    ledger = ResourceDailyLedger(test_db_pool)
+    await ledger.initialize()
+    monkeypatch.setattr(usage_tracker, "_tokens_daily_ledger", ledger)
+    monkeypatch.setattr(usage_tracker, "get_db_pool", AsyncMock(return_value=test_db_pool))
+    await test_db_pool.execute(
+        """INSERT INTO llm_usage_log (ts, user_id, endpoint, operation, provider, model, status, latency_ms, total_tokens)
+           VALUES ($1, $2, '/chat', 'chat', 'test', 'test', 200, 10, 12)""",
+        datetime(2024, 2, 29, 23, 59, 59),
+        user,
+    )
+    args = {"entity_scope": "user", "entity_value": str(user), "day_utc": "2024-02-29"}
+    await asyncio.gather(*(usage_tracker.backfill_legacy_tokens_to_ledger(**args) for _ in range(4)))
+    assert await ledger.total_for_day("user", str(user), "tokens", "2024-02-29") == 12
+    assert await ledger.total_for_day("user", str(user), "tokens", "2024-03-01") == 0

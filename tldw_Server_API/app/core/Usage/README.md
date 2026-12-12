@@ -67,6 +67,18 @@ observability, and user-facing usage summaries.
   `tests/Usage/test_pricing_catalog_overrides.py`, and
   `tests/Usage/test_llm_usage_normalizer.py`.
 
+## Resource Governor daily token upgrades
+
+Chat and embeddings requests with a daily token cap compare legacy UTC usage
+against the shared ledger. Only a positive difference is charged, using one
+stable operation ID per scope, entity and UTC day. The process caches at most
+4,096 completed checks for the active ledger and clears them on UTC rollover.
+Eviction or restart may repeat a check. The ledger prevents a second charge.
+
+Unavailable storage leaves admission on its existing best-effort path and the
+next request retries the check. Explicit historical checks charge only the
+requested day. Live checks crossing midnight also seed the new day.
+
 ## Gotchas
 
 - Avoid high-cardinality metric labels. Provider/model/operation dimensions are

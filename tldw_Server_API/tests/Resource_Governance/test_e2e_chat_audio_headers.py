@@ -131,7 +131,6 @@ async def _init_authnz_sqlite(db_path, monkeypatch) -> None:
         import tldw_Server_API.app.core.Usage.usage_tracker as _ut
 
         _ut._tokens_daily_ledger = None  # type: ignore[attr-defined]
-        _ut._tokens_legacy_backfill_done = set()  # type: ignore[attr-defined]
     except Exception:
         _ = None
 
