@@ -72,12 +72,15 @@ describe("Horizon 3.6 Zone 3 Agent Controls & Hyphenated Slash Grammar", () => {
       />
     )
 
-    expect(screen.getByText(/Approval required: write_file/)).toBeTruthy()
+    expect(screen.getByTestId("agent-approval-card")).toHaveClass("text-caption")
+    expect(screen.getByText(/Approval required: write_file/)).toHaveClass("text-body")
     expect(screen.getByText(/sha256:abc123/)).toBeTruthy()
-    expect(screen.getByText(/"src\/app\.ts"/)).toBeTruthy()
+    expect(screen.getByText(/"src\/app\.ts"/)).toHaveClass("font-mono", "leading-normal")
     expect(screen.getByText(/Steering messages cannot satisfy/)).toBeTruthy()
 
-    fireEvent.click(screen.getByRole("button", { name: "Approve exact for session" }))
+    const approveForSession = screen.getByRole("button", { name: "Approve exact for session" })
+    expect(approveForSession).toHaveClass("min-h-8")
+    fireEvent.click(approveForSession)
     expect(onApprove).toHaveBeenCalledWith(
       expect.objectContaining({
         requestId: "perm-1",
