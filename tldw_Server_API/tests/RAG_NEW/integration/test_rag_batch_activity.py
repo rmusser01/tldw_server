@@ -32,7 +32,6 @@ def app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FastAPI:
     monkeypatch.setenv("RAG_BATCH_DISABLE_CLUSTERING", "1")
     monkeypatch.setattr(CheckpointManager, "DEFAULT_CHECKPOINT_DIR", str(tmp_path / "checkpoints"))
     monkeypatch.setattr(auth_deps, "enforce_rbac_rate_limit", AsyncMock())
-    monkeypatch.setattr(rag_unified, "_trusted_credential_runtime_scope", lambda *_: (None, [], [], False))
     app = FastAPI()
     app.include_router(rag_unified.router)
     app.include_router(rag_health.router)
