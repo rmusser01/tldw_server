@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
+from tldw_Server_API.app.core.config_sections.sync_outbox import load_sync_outbox_drain_config
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     DatabasePaths,
@@ -76,6 +77,7 @@ from .notes_link_bootstrap import NotesLinkBootstrapper
 from .notes_organization_bootstrap import NotesOrganizationBootstrapper
 from .notes_task_activity_bootstrap import NotesTaskActivityBootstrapper
 from .notes_task_bootstrap import NotesTaskBootstrapper
+from .outbox_drainer import SyncOutboxRequestDrainer
 from .personal_context_relay import PersonalContextRelay
 from .security import server_trusted_encryption_status_from_env
 from .service import (
@@ -178,6 +180,7 @@ def sync_v2_service_for_user(user_id: str) -> SyncV2Service:
         adapters=adapters,
         materializers=materializers,
     )
+    outbox_config = load_sync_outbox_drain_config()
     service = SyncV2Service(
         store=store,
         adapters=adapters,
@@ -195,6 +198,12 @@ def sync_v2_service_for_user(user_id: str) -> SyncV2Service:
         personal_context_key_fingerprint=_personal_context_wrapping_key_fingerprint,
         personal_context_authority_id=os.getenv(
             "SYNC_V2_PERSONAL_CONTEXT_AUTHORITY_ID", "tldw-server"
+        ),
+        # A device's push or pull first publishes what the owner saved outside the log (#3182).
+        outbox_drainer=SyncOutboxRequestDrainer(
+            note_db,
+            limit=outbox_config.batch_size,
+            wait_sec=outbox_config.request_wait_sec,
         ),
     )
     publication_service = _personal_context_service_for_user(user_id)

@@ -1353,6 +1353,15 @@ def _safe_pull_boundary(
     return max((envelope.server_sequence for envelope in safe), default=default)
 
 
+def _is_default_personal_dataset(dataset: SyncDataset) -> bool:
+    """Whether this is the owner's Chatbook default personal dataset, where server-origin writes go."""
+    return (
+        dataset.scope_type == "personal"
+        and dataset.metadata.get("default_personal") is True
+        and dataset.metadata.get("client_family") == "chatbook"
+    )
+
+
 class SyncV2Service:
     """Core Sync v2 service with injected persistence and adapter dependencies."""
 
@@ -1378,6 +1387,7 @@ class SyncV2Service:
         personal_context_authority_id: str = "tldw-server",
         personal_context_relay: object | None = None,
         recovery_clock_ns: Callable[[], int] | None = None,
+        outbox_drainer: Callable[..., None] | None = None,
     ) -> None:
         self.store = store
         self.adapters = adapters
@@ -1405,6 +1415,8 @@ class SyncV2Service:
         )
         self.personal_context_relay = personal_context_relay
         self._recovery_clock_ns = recovery_clock_ns
+        # Called as outbox_drainer(service, user_id=...) at the start of a push or pull (#3182).
+        self.outbox_drainer = outbox_drainer
 
     def shred_authorized_personal_context_history(
         self,
@@ -4683,6 +4695,7 @@ class SyncV2Service:
             else None
         )
         device = self._require_registered_device(user_id, device_id)
+        self._drain_outbox_before_exchange(user_id=user_id, dataset=dataset)
         # A stranded tombstone would refuse every envelope below. Settling it here lets a
         # user who writes only from devices recover without a server write.
         self.recover_stranded_tombstones(user_id=user_id, dataset_id=dataset.dataset_id)
@@ -5214,6 +5227,7 @@ class SyncV2Service:
             else None
         )
         device = self._require_registered_device(user_id, device_id)
+        self._drain_outbox_before_exchange(user_id=user_id, dataset=dataset)
         verified_exchange = preverified_exchange
         streams = self._pull_adapter_streams(device, selected_domains)
         versioned_mode = any(adapter_version != 1 for _domain, adapter_version in streams) or (
@@ -10073,6 +10087,28 @@ class SyncV2Service:
                 envelope.dataset_id,
                 envelope.server_sequence,
                 type(exc).__name__,
+            )
+
+    def _drain_outbox_before_exchange(self, *, user_id: str, dataset: SyncDataset) -> None:
+        """Publish what the owner saved outside the log before a device's push or pull (#3182).
+
+        Sync doc §4.2: the outbox drains at the owner's next Sync exchange, so
+        the device receives those rows in this one. Only the owner's default
+        personal dataset, the one the outbox publishes into, and only with the
+        drainer the factory injects; a service built without one skips it.
+        The drainer bounds how long it waits, and a failure is logged here and
+        never fails the push or the pull (Q8).
+        """
+
+        drainer = self.outbox_drainer
+        if drainer is None or not _is_default_personal_dataset(dataset):
+            return
+        try:
+            drainer(self, user_id=user_id)
+        except Exception as exc:  # noqa: BLE001 - Q8: the outbox never fails a push or a pull
+            logger.bind(error_type=type(exc).__name__).warning(
+                "Sync outbox drain before a device exchange failed; the rows wait for the next drain. dataset={}",
+                dataset.dataset_id,
             )
 
     def recover_stranded_tombstones(self, *, user_id: str, dataset_id: str) -> bool:

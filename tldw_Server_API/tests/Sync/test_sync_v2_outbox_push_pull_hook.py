@@ -1,0 +1,299 @@
+"""A device's push or pull first drains the owner's Sync v2 outbox (#3182, Wave 12 lane 12D; sync doc §4.2).
+
+Rows a completion saved outside the log wait in the owner's outbox. Besides
+the inline drain after the save and the periodic sweep, the drain runs at the
+start of the owner's next device push or pull of the default personal dataset,
+so the device receives the rows in that same exchange. That drain is best
+effort and bounded (Q8): a drain that fails, finds the projection fence busy or
+runs long never fails or holds up the push or the pull. The Sync service
+factory gives every service a drainer bound to the owner's ChaChaNotes; a
+service built without one behaves as before.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
+from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
+from tldw_Server_API.app.core.Sync.v2 import factory, outbox_drainer
+from tldw_Server_API.app.core.Sync.v2.errors import SyncMaterializationBusyError
+from tldw_Server_API.app.core.Sync.v2.outbox_drainer import (
+    SyncOutboxRequestDrainer,
+    release_owner_drain,
+    try_claim_owner_drain,
+)
+from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
+from tldw_Server_API.tests.Sync.test_sync_v2_native_history_capture import (
+    CHAT_DOMAINS,
+    USER,
+    _dataset_id,
+    _pull,
+)
+from tldw_Server_API.tests.Sync.test_sync_v2_native_history_capture import chacha_db as chacha_db
+from tldw_Server_API.tests.Sync.test_sync_v2_native_history_capture import projection_db as projection_db
+from tldw_Server_API.tests.Sync.test_sync_v2_native_history_capture import sync_service as sync_service
+from tldw_Server_API.tests.Sync.test_sync_v2_outbox_drain import (
+    TURN,
+    _log,
+    _outbox,
+    _outbox_ids,
+    _patched,
+    _published_turn,
+    _save_turn,
+)
+from tldw_Server_API.tests.Sync.test_sync_v2_outbox_drain_postgres_contract import stack as stack
+
+pytestmark = pytest.mark.integration
+
+
+def _received(envelopes: list[Any]) -> list[tuple[str, str, str]]:
+    return [(item.domain, item.operation, item.object_id) for item in envelopes if item.domain in CHAT_DOMAINS]
+
+
+def _turn_as_received() -> list[tuple[str, str, str]]:
+    return [(domain, operation, object_id) for domain, operation, object_id, _status in _published_turn()]
+
+
+def _push_nothing(service: SyncV2Service) -> Any:
+    return service.push(user_id=USER, dataset_id=_dataset_id(service), device_id="offline-device", envelopes=[])
+
+
+def _fresh(db: CharactersRAGDB) -> CharactersRAGDB:
+    """Another handle on the same database, so a read sees only what was committed."""
+    if db.backend_type.value == "sqlite":
+        return CharactersRAGDB(db_path=db.db_path_str, client_id=USER)
+    return CharactersRAGDB(":memory:", client_id=USER, backend=db.backend)
+
+
+def _wait_until(condition: Any, timeout: float = 30.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.05)
+    return condition()
+
+
+@pytest.fixture()
+def drained(sync_service: SyncV2Service, projection_db: CharactersRAGDB) -> Iterator[SyncV2Service]:
+    """The active profile with the drainer the factory gives every service, on the materializers' handle."""
+    sync_service.outbox_drainer = SyncOutboxRequestDrainer(projection_db, limit=200, wait_sec=30.0)
+    yield sync_service
+
+
+# ---------------------------------------------------------------------------
+# The drain comes first
+# ---------------------------------------------------------------------------
+
+
+def test_a_pull_first_drains_pending_rows_and_the_device_receives_them_in_the_same_pull(
+    chacha_db: CharactersRAGDB, drained: SyncV2Service
+) -> None:
+    _save_turn(chacha_db)
+
+    assert _received(_pull(drained)) == _turn_as_received()
+    assert _log(drained) == _published_turn()
+    assert _outbox(chacha_db) == []
+
+
+def test_a_push_first_drains_pending_rows(chacha_db: CharactersRAGDB, drained: SyncV2Service) -> None:
+    _save_turn(chacha_db)
+
+    _push_nothing(drained)
+
+    assert _log(drained) == _published_turn()
+    assert _outbox(chacha_db) == []
+
+
+def test_a_drain_publishes_at_most_a_batch_and_later_pulls_take_the_rest(
+    chacha_db: CharactersRAGDB, sync_service: SyncV2Service, projection_db: CharactersRAGDB
+) -> None:
+    _save_turn(chacha_db)
+    sync_service.outbox_drainer = SyncOutboxRequestDrainer(projection_db, limit=3, wait_sec=30.0)
+
+    assert _received(_pull(sync_service)) == _turn_as_received()[:3]
+    assert _outbox_ids(chacha_db) == [TURN[-1]]
+    assert _received(_pull(sync_service)) == _turn_as_received()
+    assert _outbox(chacha_db) == []
+
+
+def test_a_service_built_without_a_drainer_behaves_as_before(
+    chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    _save_turn(chacha_db)
+
+    assert _received(_pull(sync_service)) == []
+    _push_nothing(sync_service)
+
+    assert _log(sync_service) == []
+    assert _outbox_ids(chacha_db) == TURN
+
+
+def test_only_a_pull_of_the_default_personal_dataset_drains(chacha_db: CharactersRAGDB, drained: SyncV2Service) -> None:
+    """The outbox publishes into the default personal dataset; an exchange on another dataset leaves it."""
+    other = drained.enroll_dataset(user_id=USER, dataset_id="ds-other", domains=CHAT_DOMAINS).dataset
+    _save_turn(chacha_db)
+
+    drained.pull(user_id=USER, dataset_id=other.dataset_id, device_id="offline-device", cursor="0")
+
+    assert _outbox_ids(chacha_db) == TURN
+    assert _log(drained) == []
+
+
+# ---------------------------------------------------------------------------
+# Never fails, never holds up the exchange (Q8)
+# ---------------------------------------------------------------------------
+
+
+def test_a_drain_that_cannot_read_the_outbox_never_fails_a_pull_or_a_push(
+    chacha_db: CharactersRAGDB, drained: SyncV2Service, projection_db: CharactersRAGDB
+) -> None:
+    _save_turn(chacha_db)
+
+    def unreadable(*_args: Any, **_kwargs: Any) -> Any:
+        raise CharactersRAGDBError("outbox unreadable")
+
+    with _patched(projection_db.sync_outbox, "list_pending", unreadable):
+        assert _received(_pull(drained)) == []
+        assert _push_nothing(drained).rejected == []
+    with _patched(projection_db.sync_outbox, "has_pending", unreadable):
+        assert _received(_pull(drained)) == []
+        assert _push_nothing(drained).rejected == []
+
+    assert _outbox_ids(chacha_db) == TURN
+    assert _received(_pull(drained)) == _turn_as_received()
+
+
+def test_a_drainer_that_raises_never_fails_a_pull_or_a_push(
+    chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    _save_turn(chacha_db)
+
+    def broken(_service: SyncV2Service, *, user_id: str) -> None:
+        raise RuntimeError(f"drainer broken for {user_id}")
+
+    sync_service.outbox_drainer = broken
+
+    assert _received(_pull(sync_service)) == []
+    assert _push_nothing(sync_service).rejected == []
+    assert _outbox_ids(chacha_db) == TURN
+
+
+def test_a_busy_fence_leaves_the_rows_pending_and_the_pull_goes_on(
+    chacha_db: CharactersRAGDB, drained: SyncV2Service
+) -> None:
+    _save_turn(chacha_db)
+
+    def busy(self: SyncDatabase, keys: Any, **kwargs: Any) -> Any:
+        raise SyncMaterializationBusyError()
+
+    with _patched(SyncDatabase, "materialization_transaction", busy):
+        assert _received(_pull(drained)) == []
+
+    assert _outbox_ids(chacha_db) == TURN
+    assert (_outbox(chacha_db)[0]["attempts"], _outbox(chacha_db)[0]["last_error_code"]) == (1, "sync_projection_busy")
+    assert _received(_pull(drained)) == _turn_as_received()
+
+
+def test_a_slow_drain_never_holds_up_the_pull_and_its_rows_follow_on_a_later_pull(
+    chacha_db: CharactersRAGDB,
+    sync_service: SyncV2Service,
+    projection_db: CharactersRAGDB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _save_turn(chacha_db)
+    sync_service.outbox_drainer = SyncOutboxRequestDrainer(projection_db, limit=200, wait_sec=0.05)
+    gate = threading.Event()
+    started = threading.Event()
+    real_drain = outbox_drainer.drain_owner_outbox
+
+    def slow_drain(*args: Any, **kwargs: Any) -> Any:
+        started.set()
+        gate.wait(timeout=60)
+        return real_drain(*args, **kwargs)
+
+    monkeypatch.setattr(outbox_drainer, "drain_owner_outbox", slow_drain)
+    try:
+        began = time.monotonic()
+        assert _received(_pull(sync_service)) == []
+        elapsed = time.monotonic() - began
+        assert started.is_set()
+        # The drain is still held at the gate, so the pull cannot have waited for it.
+        assert not gate.is_set() and elapsed < 30
+        # While that drain runs, another exchange of the owner does not start a second one.
+        assert _received(_pull(sync_service)) == []
+    finally:
+        gate.set()
+
+    assert _wait_until(lambda: not chacha_db.sync_outbox.has_pending(USER))
+    assert _received(_pull(sync_service)) == _turn_as_received()
+
+
+def test_a_drain_of_the_owner_already_running_in_this_process_is_left_to_it(
+    chacha_db: CharactersRAGDB, drained: SyncV2Service
+) -> None:
+    _save_turn(chacha_db)
+    assert try_claim_owner_drain(USER) is True
+    try:
+        assert _received(_pull(drained)) == []
+        assert _outbox_ids(chacha_db) == TURN
+    finally:
+        release_owner_drain(USER)
+
+    assert _received(_pull(drained)) == _turn_as_received()
+
+
+# ---------------------------------------------------------------------------
+# The factory
+# ---------------------------------------------------------------------------
+
+
+def test_the_factory_gives_every_service_a_drainer_bound_to_the_owners_chacha_notes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    note_db = SimpleNamespace(task_store=object())
+    monkeypatch.setattr(factory, "_sync_v2_store_for_user", lambda *args: object())
+    monkeypatch.setattr(factory, "_chacha_notes_db_for_user", lambda user_id: note_db)
+    monkeypatch.setattr(factory, "_sync_v2_blob_store_for_user", lambda user_id: None)
+    monkeypatch.setenv("SYNC_V2_OUTBOX_DRAIN_BATCH", "50")
+    monkeypatch.setenv("SYNC_V2_OUTBOX_DRAIN_REQUEST_WAIT_SEC", "0.5")
+
+    service = factory.sync_v2_service_for_user("owner-1")
+
+    drainer = service.outbox_drainer
+    assert isinstance(drainer, SyncOutboxRequestDrainer)
+    assert (drainer.db, drainer.limit, drainer.wait_sec) == (note_db, 50, 0.5)
+    assert service.materializers["chat.message"].note_db is note_db
+
+
+# ---------------------------------------------------------------------------
+# PostgreSQL
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.postgres
+def test_postgres_a_pull_first_drains_and_the_outbox_rows_are_committed(
+    stack: tuple[CharactersRAGDB, SyncV2Service],
+) -> None:
+    """The drain runs on its own thread and ChaChaNotes operation; its outbox deletes must commit."""
+    chacha_db, sync_service = stack
+    _save_turn(chacha_db)
+    sync_service.outbox_drainer = SyncOutboxRequestDrainer(chacha_db, limit=200, wait_sec=30.0)
+
+    assert _received(_pull(sync_service)) == _turn_as_received()
+
+    fresh = _fresh(chacha_db)
+    try:
+        assert fresh.sync_outbox.has_pending(USER) is False
+    finally:
+        fresh.close_all_connections()
+    assert _received(_pull(sync_service)) == _turn_as_received()
+    assert _log(sync_service) == _published_turn()
