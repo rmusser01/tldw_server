@@ -177,6 +177,9 @@ class SSEStream:
 
         _ensure_stream_metrics_registered()
         self._queue: asyncio.Queue[tuple[str, float]] = asyncio.Queue(maxsize=self.queue_maxsize)
+        self._terminal: tuple[tuple[str, float], ...] = ()
+        self._frame_open = False
+        self._writable = asyncio.Event()
         self._closed = False
         self._done_enqueued = False
         self._high_watermark = 0
@@ -232,22 +235,64 @@ class SSEStream:
         payload: dict[str, Any] = {"error": {"code": code, "message": message}}
         if data is not None:
             payload["error"]["data"] = data
-        await self.send_json(payload, force=force)
         should_close = self.close_on_error if close is None else bool(close)
+        if force and should_close:
+            self._finish_with_error(sse_data(payload))
+            return
+        await self.send_json(payload, force=force)
         if should_close:
-            await self.done(force=force)
+            await self.done()
+
+    def _finish_with_error(self, reason: str) -> None:
+        """Append a bounded terminal pair without displacing a queued event's payload."""
+        if self._closed:
+            return
+        now = time.monotonic()
+        # End a control-only frame before the error can inherit its event name.
+        prefix = (("\n", now),) if self._frame_open else ()
+        self._terminal = (*prefix, (reason, now), (sse_done(), now))
+        if self._queue.empty():
+            # Wake a subscriber blocked in get(). With data pending it will already
+            # drain the queue before reading the terminal frames.
+            self._queue.put_nowait(self._terminal[0])
+            self._terminal = self._terminal[1:]
+        self._close()
 
     async def done(self, *, force: bool = False) -> None:
-        if not self._done_enqueued:
-            self._done_enqueued = True
+        if self._closed or (self._done_enqueued and not force):
+            return
+        self._done_enqueued = True
+        try:
             await self._enqueue(sse_done(), force=force)
+        except asyncio.CancelledError:
+            self._done_enqueued = False
+            raise
+        self._close()
+
+    def _close(self) -> None:
+        """Release backpressured senders even when the subscriber disconnects."""
         self._closed = True
+        self._writable.set()
 
     async def iter_sse(self) -> AsyncIterator[str]:
+        """Emit individual SSE lines without recording their contents in diagnostics."""
+        try:
+            async for line, enq_ts in self._iter_lines():
+                if enq_ts is not None:
+                    dt_ms = max(0.0, (time.monotonic() - enq_ts) * 1000.0)
+                    with contextlib.suppress(_STREAMING_NONCRITICAL_EXCEPTIONS):
+                        get_metrics_registry().observe("sse_enqueue_to_yield_ms", dt_ms, self._labels)
+                    with contextlib.suppress(_STREAMING_NONCRITICAL_EXCEPTIONS):
+                        logger.debug("SSEStream yielding {} characters after {:.2f} ms", len(line), dt_ms)
+                yield line
+        finally:
+            self._close()
+
+    async def _iter_lines(self) -> AsyncIterator[tuple[str, float | None]]:
+        """Schedule queued lines and out-of-band heartbeats against stream deadlines."""
         start_ts = time.monotonic()
         last_emit_ts = start_ts
         last_hb_ts = start_ts
-        frame_open = False
 
         while not self._closed:
             now = time.monotonic()
@@ -256,6 +301,7 @@ class SSEStream:
                 await self.error(
                     "max_duration_exceeded",
                     "stream exceeded maximum duration",
+                    close=True,
                     force=True,
                 )
                 break
@@ -263,7 +309,11 @@ class SSEStream:
             next_heartbeat_delta = None
             # A reliable DONE may still be waiting for a queue slot. An expired
             # heartbeat timer must yield to that writer once the frame drains.
-            if self.heartbeat_interval_s and self.heartbeat_interval_s > 0 and not (frame_open or self._done_enqueued):
+            if (
+                self.heartbeat_interval_s
+                and self.heartbeat_interval_s > 0
+                and not (self._frame_open or self._done_enqueued)
+            ):
                 hb_due_at = last_hb_ts + self.heartbeat_interval_s
                 next_heartbeat_delta = max(0.0, hb_due_at - now)
 
@@ -292,21 +342,9 @@ class SSEStream:
                     line, enq_ts = await asyncio.wait_for(self._queue.get(), timeout=timeout)
                 else:
                     line, enq_ts = await self._queue.get()
+                self._writable.set()
                 last_emit_ts = time.monotonic()
-                try:
-                    dt_ms = max(0.0, (last_emit_ts - enq_ts) * 1000.0)
-                    get_metrics_registry().observe("sse_enqueue_to_yield_ms", dt_ms, self._labels)
-                except _STREAMING_NONCRITICAL_EXCEPTIONS:
-                    pass
-                with contextlib.suppress(_STREAMING_NONCRITICAL_EXCEPTIONS):
-                    logger.debug(f"SSEStream yielding line: {line.strip()[:120]}")
-                # Named events can span multiple queue entries. Dispatching a heartbeat
-                # between id/event and data would give the heartbeat the event's identity.
-                if line in ("\n", "\r\n") or line.endswith(("\n\n", "\r\n\r\n")):
-                    frame_open = False
-                elif not line.startswith(":"):
-                    frame_open = True
-                yield line
+                yield line, enq_ts
                 continue
             except asyncio.TimeoutError:
                 now = time.monotonic()
@@ -314,14 +352,13 @@ class SSEStream:
                 # Check terminal conditions first
                 if self.idle_timeout_s and self.idle_timeout_s > 0:
                     if now >= last_emit_ts + self.idle_timeout_s:
-                        await self.error("idle_timeout", "idle timeout", force=True)
-                        # error() enqueues DONE when close_on_error
+                        await self.error("idle_timeout", "idle timeout", close=True, force=True)
                         break
                 # Max duration is also enforced above to cover active-stream cases
 
                 # Heartbeat (suppressed once DONE is enqueued)
                 if self.heartbeat_interval_s and self.heartbeat_interval_s > 0 and not self._done_enqueued:
-                    if not frame_open and now >= last_hb_ts + self.heartbeat_interval_s:
+                    if not self._frame_open and now >= last_hb_ts + self.heartbeat_interval_s:
                         # A producer can fill the final slot as the timed get expires.
                         # Drain it first. Only explicitly forced messages may evict data.
                         if not self._queue.empty():
@@ -331,39 +368,38 @@ class SSEStream:
                                 f"SSEStream heartbeat emit mode={self.heartbeat_mode} interval_s={self.heartbeat_interval_s}"
                             )
                         last_emit_ts = last_hb_ts = time.monotonic()
-                        yield sse_data({"heartbeat": True}) if self.heartbeat_mode == "data" else ensure_sse_line(":")
+                        heartbeat = (
+                            sse_data({"heartbeat": True}) if self.heartbeat_mode == "data" else ensure_sse_line(":")
+                        )
+                        yield heartbeat, None
                         continue
 
         # Drain any remaining items (e.g., DONE) if the loop was closed by error/done
         while not self._queue.empty():
-            try:
-                line, enq_ts = self._queue.get_nowait()
-                try:
-                    dt_ms = max(0.0, (time.monotonic() - enq_ts) * 1000.0)
-                    get_metrics_registry().observe("sse_enqueue_to_yield_ms", dt_ms, self._labels)
-                except _STREAMING_NONCRITICAL_EXCEPTIONS:
-                    pass
-                yield line
-            except asyncio.QueueEmpty:
-                break
+            yield self._queue.get_nowait()
+        terminal, self._terminal = self._terminal, ()
+        for item in terminal:
+            yield item
 
     async def _enqueue(self, line: str, *, force: bool = False) -> None:
-        # Blocking (default) backpressure policy; force=True drops oldest to ensure termination frames.
-        if self._closed and not force:
-            return
+        """Block ordinary writers until a slot opens or the consumer goes away."""
         enq_ts = time.monotonic()
-        if not force:
-            await self._queue.put((line, enq_ts))
-        else:
-            try:
-                self._queue.put_nowait((line, enq_ts))
-            except asyncio.QueueFull:
-                with contextlib.suppress(_STREAMING_NONCRITICAL_EXCEPTIONS):
-                    _ = self._queue.get_nowait()
-                try:
-                    self._queue.put_nowait((line, enq_ts))
-                except _STREAMING_NONCRITICAL_EXCEPTIONS:
-                    return
+        while not self._closed and self._queue.full():
+            if force:
+                # Explicit force retains its lossy policy for ordinary frames.
+                self._queue.get_nowait()
+                break
+            self._writable.clear()
+            await self._writable.wait()
+        if self._closed:
+            return
+        self._queue.put_nowait((line, enq_ts))
+        # Track the queue tail, including controls yet to reach the subscriber.
+        # Neither heartbeats nor forced errors should inherit a partial event.
+        if line in ("\n", "\r\n") or line.endswith(("\n\n", "\r\n\r\n")):
+            self._frame_open = False
+        elif not line.startswith(":"):
+            self._frame_open = True
         try:
             qsize = self._queue.qsize()
             if qsize > self._high_watermark:
@@ -525,7 +561,8 @@ class WebSocketStream:
             dt_ms = max(0.0, (time.monotonic() - t0) * 1000.0)
             with contextlib.suppress(_STREAMING_NONCRITICAL_EXCEPTIONS):
                 get_metrics_registry().observe("ws_send_latency_ms", dt_ms, {**self._labels, "kind": kind})
-            if sent:
+            # A local keepalive does not acknowledge peer or application activity.
+            if sent and kind != "ping":
                 self.mark_activity()
 
     async def _ping_loop(self) -> None:
