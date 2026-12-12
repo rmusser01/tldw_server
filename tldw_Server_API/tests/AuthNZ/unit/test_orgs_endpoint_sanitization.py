@@ -859,16 +859,11 @@ async def test_redeem_invite_audit_failure_log_is_sanitized(monkeypatch):
     async def _fake_get_invite_service():
         return _InviteService()
 
-    async def _fake_fetch_active_user_by_id(_db, user_id):
-        assert user_id == 7
-        return {"email": "user@example.test"}
-
     async def _raise_audit_service(_user_id):
         raise RuntimeError("org invite redeem audit exploded at /private/org-audit.db")
 
     logger_stub = _LoggerStub()
     monkeypatch.setattr("tldw_Server_API.app.services.org_invite_service.get_invite_service", _fake_get_invite_service)
-    monkeypatch.setattr("tldw_Server_API.app.services.auth_service.fetch_active_user_by_id", _fake_fetch_active_user_by_id)
     monkeypatch.setattr(org_invites, "get_or_create_audit_service_for_user_id", _raise_audit_service)
     monkeypatch.setattr(org_invites, "logger", logger_stub)
 
@@ -876,7 +871,6 @@ async def test_redeem_invite_audit_failure_log_is_sanitized(monkeypatch):
         body=OrgInviteRedeemRequest(code="secret-code-123"),
         request=_request(path="/api/v1/invites/redeem", method="POST"),
         principal=SimpleNamespace(user_id=7),
-        db=object(),
     )
 
     assert response.success is True
@@ -924,21 +918,13 @@ async def test_redeem_invite_busy_database_returns_retryable_503(
     async def _fake_get_invite_service():
         return _InviteService()
 
-    async def _fake_fetch_active_user_by_id(_db, _user_id):
-        return {"email": "user@example.test"}
-
     monkeypatch.setattr("tldw_Server_API.app.services.org_invite_service.get_invite_service", _fake_get_invite_service)
-    monkeypatch.setattr(
-        "tldw_Server_API.app.services.auth_service.fetch_active_user_by_id",
-        _fake_fetch_active_user_by_id,
-    )
 
     with pytest.raises(HTTPException) as exc_info:
         await org_invites.redeem_invite(
             body=OrgInviteRedeemRequest(code="secret-code-123"),
             request=_request(path="/api/v1/invites/redeem", method="POST"),
             principal=SimpleNamespace(user_id=7),
-            db=object(),
         )
 
     assert exc_info.value.status_code == 503
