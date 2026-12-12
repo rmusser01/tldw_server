@@ -410,6 +410,7 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
     const searchMedia = async () => {
       const rows: MediaResultItem[] = []
       let total = 0
+      let failed = false
       if (kinds.media && !mediaApiUnavailable) {
         try {
           // Snapshot for O(1) membership checks in the row loops below; state
@@ -667,11 +668,12 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
             } else {
               console.error('Media search error:', err)
             }
+            failed = true
             message.error(t('review:mediaPage.searchError', { defaultValue: 'Failed to search media' }))
           }
         }
       }
-      return { rows, total }
+      return { rows, total, failed }
     }
 
     const searchNotes = async () => {
@@ -741,7 +743,8 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
     return {
       results: [...media.rows, ...notes.rows],
       mediaTotal: media.total,
-      notesTotal: notes.total
+      notesTotal: notes.total,
+      mediaFailed: media.failed
     }
   }, [
     searchMode,
@@ -828,6 +831,7 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
   const mediaTotal = mediaApiUnavailable ? 0 : currentPage?.mediaTotal ?? 0
   const notesTotal = currentPage?.notesTotal ?? 0
   const combinedTotal = mediaTotal + notesTotal
+  const searchFailed = Boolean(currentPage?.mediaFailed)
 
   const normalizedMetadataFilters = useMemo(
     () => normalizeMetadataSearchFilters(metadataFilters),
@@ -1221,6 +1225,7 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
     totalPages,
     // Query results
     results,
+    searchFailed,
     refetch: safeRefetch,
     isCurrent,
     isLoading,

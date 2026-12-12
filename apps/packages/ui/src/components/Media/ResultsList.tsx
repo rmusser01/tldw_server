@@ -326,6 +326,9 @@ interface ResultsListProps {
   isLoading?: boolean
   showFirstIngestTutorial?: boolean
   hasActiveFilters?: boolean
+  /** The last load failed; show a retryable error instead of empty-library guidance. */
+  loadError?: boolean
+  onRetry?: () => void
   searchQuery?: string
   onClearSearch?: () => void
   onClearFilters?: () => void
@@ -350,6 +353,8 @@ export function ResultsList({
   isLoading = false,
   showFirstIngestTutorial = true,
   hasActiveFilters = false,
+  loadError = false,
+  onRetry,
   searchQuery = '',
   onClearSearch,
   onClearFilters,
@@ -454,6 +459,20 @@ export function ResultsList({
               </div>
             ))}
           </>
+        ) : results.length === 0 && !isLoading && loadError ? (
+          <div role="alert" className="px-4 py-6 text-center">
+            <p className="text-text text-sm mb-2">
+              {t('mediaPage.resultsLoadError', "Couldn't load media")}
+            </p>
+            <p className="text-xs text-text-muted mb-3">
+              {t('mediaPage.resultsLoadErrorHint', 'Check that your tldw server is running, then try again.')}
+            </p>
+            {onRetry && (
+              <Button size="small" onClick={onRetry}>
+                {t('mediaPage.retry', 'Retry')}
+              </Button>
+            )}
+          </div>
         ) : results.length === 0 && !isLoading ? (
           <div className="px-4 py-6 text-center">
             {hasActiveFilters ? (
@@ -514,7 +533,12 @@ export function ResultsList({
             ) : (
               <>
                 <p className="text-text-muted text-sm mb-2">
-                  {t('mediaPage.noResults', 'No results found')}
+                  {hasSearchQuery
+                    ? t('mediaPage.noResultsForQuery', {
+                        defaultValue: 'No results for “{{query}}”',
+                        query: searchQuery.trim()
+                      })
+                    : t('mediaPage.noResults', 'No results found')}
                 </p>
                 <p className="text-xs text-text-muted mb-3">
                   {t('mediaPage.noResultsHint', 'Try broader terms, or ingest new content to search.')}
