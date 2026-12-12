@@ -28,6 +28,16 @@ The ingestion and media processing hub for video, audio, PDF, EPUB, documents (t
   - `tldw_Server_API/app/api/v1/endpoints/audio/audio_transcriptions.py` - POST `/api/v1/audio/transcriptions` (file STT)
   - `tldw_Server_API/app/api/v1/endpoints/audio/audio_streaming.py` - WS `/api/v1/audio/stream/transcribe` (real-time STT)
 
+### Email analysis
+
+With `perform_analysis=true` and a selected provider, each message with text
+uses the configured hosted credentials or a keyless local provider.
+`/media/process-emails` returns the analysis on the message. `/media/add`
+stores it on the corresponding document version, including for each message
+in an archive. If analysis fails, the parsed message remains usable and
+`warnings` reports the failure without provider details. Disabling analysis
+skips the provider call.
+
 ### Reprocessing stored media
 
 `POST /api/v1/media/{media_id}/reprocess` publishes replacement chunks and processing state together. If the media changes while chunking, the request returns HTTP 409. Retry to process the current revision. A storage failure preserves the previous chunks and processing state.
