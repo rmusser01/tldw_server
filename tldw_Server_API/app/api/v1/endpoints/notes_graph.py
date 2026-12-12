@@ -41,7 +41,9 @@ from tldw_Server_API.app.core.AuthNZ.permissions import (
     SYSTEM_CONFIGURE,
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.chacha.note_link_store import NotesLink
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import current_operation_is_open
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -219,25 +221,39 @@ async def _generate_graph_off_loop(
     req: NoteGraphRequest,
     db: CharactersRAGDB,
 ) -> NoteGraphResponse:
-    """Build the graph on a worker thread so its database reads do not block the event loop (W7-2).
-
-    The worker thread's database connection is released on that thread, as
-    the Notes graph suggestion routes do.
-    """
+    """Build the graph on a worker thread so its database reads do not block the event loop (W7-2)."""
 
     def build() -> NoteGraphResponse:
         try:
             return service.generate_graph(req)
         finally:
-            release = getattr(db, "release_context_connection", None)
-            close = release if callable(release) else getattr(db, "close_connection", None)
-            if callable(close):
-                try:
-                    close()
-                except Exception:  # noqa: BLE001 - a failed release must not fail a built graph
-                    logger.warning("Notes graph worker database release failed")
+            try:
+                _release_worker_checkout(db)
+            except Exception:  # noqa: BLE001 - a failed release must not fail a built graph
+                logger.warning("Notes graph worker database release failed")
 
     return await run_in_threadpool(build)
+
+
+def _release_worker_checkout(db: CharactersRAGDB) -> None:
+    """Return a PostgreSQL checkout the graph worker took for itself, and nothing else.
+
+    - Inside a ChaCha operation (every HTTP request has one, from
+      ChaChaOperationMiddleware), ``run_in_threadpool`` copied the request's
+      context, so the worker used the request's own connection state.
+      Releasing it would retire that state, and every later database call in
+      the request, such as the semantic projection, would fail. The operation
+      returns the checkout when the response ends.
+    - Outside an operation, the worker took a thread-local PostgreSQL checkout
+      that would keep its pool slot while the thread lives, so it goes back.
+    - SQLite keeps the worker thread's connection for that thread's next
+      request, as the Notes routes' worker calls do: closing it would
+      checkpoint the WAL (TRUNCATE) on every graph read.
+    """
+
+    if getattr(db, "backend_type", None) != BackendType.POSTGRESQL or current_operation_is_open():
+        return
+    db.close_connection()
 
 
 def _build_semantic_graph_projector(
