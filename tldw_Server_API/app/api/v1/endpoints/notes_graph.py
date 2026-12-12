@@ -8,6 +8,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, sta
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from loguru import logger
+from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import Response
 
@@ -120,6 +121,33 @@ def _is_semantic_graph_validation_error(exc: RequestValidationError) -> bool:
     return False
 
 
+def _refuse_nested_time_range(request: Request) -> None:
+    """Refuse the ``time_range`` spellings a graph request would otherwise ignore (#3558).
+
+    ``time_range`` was documented as a nested filter that no query string could
+    carry: it returned 422 or was silently dropped, so a client believed the
+    graph was filtered. The window is now ``time_start`` and ``time_end``.
+    """
+
+    for key in request.query_params:
+        if key.startswith("time_range") and key != "time_range_field":
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=(
+                    f"'{key}' is not a graph query parameter. Filter by time with "
+                    "time_start and time_end (ISO-8601), and time_range_field."
+                ),
+            )
+
+
+def _with_time_filter(formatted: dict[str, Any], graph: NoteGraphResponse) -> dict[str, Any]:
+    """Echo the applied time window in a cytoscape response, as the default format does."""
+
+    if graph.time_filter is not None:
+        formatted["time_filter"] = graph.time_filter.model_dump(mode="json")
+    return formatted
+
+
 def _invalid_edge_type(request: Request) -> str | None:
     valid = {edge_type.value for edge_type in EdgeType}
     for raw_value in request.query_params.getlist("edge_types"):
@@ -139,6 +167,17 @@ class _NotesGraphRoute(APIRoute):
         async def handler(request: Request) -> Response:
             try:
                 return await original(request)
+            except ValidationError as exc:
+                # The neighbors route builds NoteGraphRequest through Depends(),
+                # so its cross-field checks fail as a bare pydantic error, which
+                # would be a 500. Report them as the 422 a query error is.
+                if exc.title != NoteGraphRequest.__name__:
+                    raise
+                errors = [
+                    {**error, "loc": ("query", *error["loc"])}
+                    for error in exc.errors(include_url=False, include_context=False)
+                ]
+                raise RequestValidationError(errors) from exc
             except RequestValidationError as exc:
                 if request.method == "GET" and self.path.endswith("/graph"):
                     if _semantic_graph_query_present(request) and _is_semantic_graph_validation_error(exc):
@@ -512,6 +551,7 @@ async def get_notes_graph(
     _: None = Depends(_enforce_graph_request_rate_limit),
     principal: AuthPrincipal = Depends(RequirePermission(NOTES_GRAPH_READ)),
     ___: None = Depends(TokenScopeGuard("notes", require_if_present=True, endpoint_id="notes.graph.read")),
+    ____: None = Depends(_refuse_nested_time_range),
 ):
     """Return a bounded subgraph of notes, tags, and sources."""
     if not _graph_service.NOTES_GRAPH_ENABLED():
@@ -557,7 +597,7 @@ async def get_notes_graph(
                     "manual_link_authorized": graph.manual_link_authorized,
                 }
             )
-            return formatted
+            return _with_time_filter(formatted, graph)
         return graph
     except HTTPException:
         raise
@@ -656,6 +696,7 @@ async def get_note_neighbors(
     _: None = Depends(rbac_rate_limit("notes.graph.read")),
     __: None = Depends(RequirePermission(NOTES_GRAPH_READ)),
     ___: None = Depends(TokenScopeGuard("notes", require_if_present=True, endpoint_id="notes.graph.read")),
+    ____: None = Depends(_refuse_nested_time_range),
 ):
     """Return a radius=1 ego network for the given note."""
     if not _graph_service.NOTES_GRAPH_ENABLED():
@@ -694,7 +735,7 @@ async def get_note_neighbors(
         )
         graph = await _generate_graph_off_loop(service, req, db)
         if req.format == GraphFormat.cytoscape:
-            return to_cytoscape(graph)
+            return _with_time_filter(to_cytoscape(graph), graph)
         return graph
     except HTTPException:
         raise
