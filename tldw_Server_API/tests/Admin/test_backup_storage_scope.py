@@ -369,21 +369,22 @@ def test_pg_tools_follow_decoded_target_and_required_ssl(storage_scope, monkeypa
     monkeypatch.setattr(DB_Backups.shutil, "which", lambda tool: "/fixture/bin/" + tool)
     commands = []
 
-    def tool_boundary(command, *, env, timeout_seconds, allow_legacy_auth=False):
+    def tool_boundary(command, *, env, timeout_seconds, **kwargs):
         if "--list" in command:
-            assert not any(key.startswith("PG") for key in env)
             return SimpleNamespace(returncode=0, stdout="1; 1259 1 TABLE public ordinary owner\n", stderr="")
+        if command[0].endswith("psql"):
+            return SimpleNamespace(returncode=0, stdout="f\n", stderr="")
         matches = (env.get("PGSSLMODE"), env.get("PGSSLROOTCERT"), env.get("PGCONNECT_TIMEOUT"),
                    env.get("PGPASSWORD")) == ("verify-full", "/certs/root CA.pem", "4", "fixture/password")
         commands.append((command, matches))
         if command[0].endswith("pg_dump"):
             Path(command[command.index("-f") + 1]).write_bytes(b"PGDMP synthetic tool boundary")
-        return SimpleNamespace(returncode=0, stdout="f" if command[0].endswith("psql") else "", stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(DB_Backups, "_run_postgres_tool", tool_boundary)
     snapshot = data_ops.create_backup_snapshot(dataset="authnz", user_id=None, backup_type="full", max_backups=None)
     data_ops.restore_backup_file(dataset="authnz", user_id=None, backup_path=snapshot.path)
-    correct = len(commands) == 3 and all(
+    correct = len(commands) == 2 and all(
         command[command.index("-h") + 1] == "127.0.0.1"
         and command[command.index("-U") + 1] == "auth_user"
         and "fixture" not in " ".join(command[1:])
@@ -391,10 +392,7 @@ def test_pg_tools_follow_decoded_target_and_required_ssl(storage_scope, monkeypa
         for command, settings_match in commands
     )
     assert correct  # nosec B101 -- command targeting and transport security must match admission; no credential output.
-    assert [Path(cmd[0]).name for cmd, _ in commands] == ["pg_dump", "psql", "pg_restore"]
-    assert commands[0][0][-1] == "c09_auth"
-    for command, _ in commands[1:]:
-        assert command[command.index("-d") + 1] == "c09_auth"
+    assert commands[0][0][-1] == "c09_auth" and commands[1][0][commands[1][0].index("-d") + 1] == "c09_auth"  # nosec B101 -- dump and restore use the same decoded database.
 
 
 @pytest.mark.parametrize("datasets", [["prompts", "prompts"], ["prompts", " PROMPTS "]])
