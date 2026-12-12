@@ -51,6 +51,18 @@ Workflow WebSockets offload synchronous owner/event reads to Starlette's bounded
   - Keep endpoint rate limits and per-user quotas enabled outside tests; adjust for bursty clients.
   - Prefer batched submissions where possible; avoid thundering herds of ad-hoc runs.
 
+### Workflow OCR
+
+Each worker process limits simultaneous `ocr` steps using `OCR_PAGE_CONCURRENCY`,
+falling back to `[OCR] page_concurrency_default` and then 1. Inference also
+respects the resolved backend's lower cap, including when selected through
+`auto`. Separate processes have independent budgets.
+
+A step timeout stops waiting for the result. Synchronous inference already
+running can finish in its worker thread and retains its slot until cleanup.
+The workflow discards late results. OCR stages optional text artifacts
+privately and registers them only after a cancellation check.
+
 ## Monitoring
 
 - Scrape metrics and build dashboards/duty alerts (examples under `monitoring/`).
