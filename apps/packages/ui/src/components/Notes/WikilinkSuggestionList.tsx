@@ -15,10 +15,42 @@ type WikilinkSuggestionListProps = {
   onCreateNote?: (title: string) => void
 }
 
+/** Room the list needs below the caret before it opens above it instead (max-h-56 plus its frame). */
+const LIST_ROOM_PX = 240
+
+/**
+ * The caret line in client coordinates, or null when it can't be measured. A
+ * textarea has no caret API, so a hidden mirror lays out the text before it.
+ */
+const caretLineRect = (editor: HTMLElement): { top: number; bottom: number } | null => {
+  if (editor instanceof HTMLTextAreaElement) {
+    const style = getComputedStyle(editor)
+    const mirror = document.createElement('div')
+    for (const prop of ['boxSizing', 'width', 'paddingTop', 'paddingRight', 'paddingLeft', 'borderTopWidth', 'borderRightWidth', 'borderLeftWidth', 'fontFamily', 'fontSize', 'fontWeight', 'letterSpacing', 'lineHeight', 'tabSize'] as const) {
+      mirror.style[prop] = style[prop]
+    }
+    Object.assign(mirror.style, { position: 'absolute', visibility: 'hidden', top: '0', left: '-9999px', whiteSpace: 'pre-wrap', overflowWrap: 'break-word' })
+    mirror.textContent = editor.value.slice(0, editor.selectionEnd ?? 0)
+    const marker = mirror.appendChild(document.createElement('span'))
+    marker.textContent = '\u200b'
+    document.body.appendChild(mirror)
+    const top = editor.getBoundingClientRect().top + marker.offsetTop - editor.scrollTop
+    const height = marker.offsetHeight || parseFloat(style.lineHeight) || 20
+    mirror.remove()
+    return { top, bottom: top + height }
+  }
+  const selection = editor.ownerDocument.getSelection()
+  if (!selection?.rangeCount || !editor.contains(selection.anchorNode)) return null
+  const range = selection.getRangeAt(0)
+  const caret = range.getClientRects()[0] ?? range.getBoundingClientRect()
+  return caret && caret.height > 0 ? { top: caret.top, bottom: caret.bottom } : null
+}
+
 /**
  * The [[wikilink]] suggestions under the note editor: a listbox the editor
  * textarea points into (AX-12), with the number of matches read
  * when it opens. The keyboard stays in the textarea (useNotesWikilinks).
+ * It opens at the caret line of the editor beside it (R2-LNK-03).
  */
 export const WikilinkSuggestionList = ({
   open,
@@ -41,6 +73,28 @@ export const WikilinkSuggestionList = ({
   const canCreateNew = Boolean(onCreateNote && trimmedQuery.length > 0 && !hasExactMatch)
   const showList = open && (suggestions.length > 0 || canCreateNew)
   const optionRefs = React.useRef<Array<HTMLDivElement | null>>([])
+  const containerRef = React.useRef<HTMLDivElement>(null)
+  const [placement, setPlacement] = React.useState<React.CSSProperties | null>(null)
+
+  // Re-measured as the query changes; scrolling the editor while the list is open does not move it.
+  React.useLayoutEffect(() => {
+    if (!showList) return
+    const wrapper = containerRef.current?.parentElement
+    const editor = wrapper?.querySelector<HTMLElement>('textarea, [contenteditable="true"]')
+    const caret = editor ? caretLineRect(editor) : null
+    if (!wrapper || !caret) {
+      setPlacement(null)
+      return
+    }
+    const box = wrapper.getBoundingClientRect()
+    const below = box.bottom - caret.bottom
+    const above = caret.top - box.top
+    setPlacement(
+      below >= LIST_ROOM_PX || below >= above
+        ? { top: caret.bottom - box.top + 4 }
+        : { bottom: box.bottom - caret.top + 4 }
+    )
+  }, [showList, trimmedQuery, suggestions.length])
 
   React.useEffect(() => {
     if (!showList) return
@@ -61,7 +115,11 @@ export const WikilinkSuggestionList = ({
     <>
       <SuggestionCountStatus open={showList} text={countText} />
       {showList && (
-        <div className="absolute bottom-2 left-2 right-2 z-50 rounded-lg border border-border bg-surface p-1 shadow-lg">
+        <div
+          ref={containerRef}
+          className={`absolute left-2 right-2 z-50 rounded-lg border border-border bg-surface p-1 shadow-lg ${placement ? '' : 'bottom-2'}`}
+          style={placement ?? undefined}
+        >
           <div
             id={listboxId}
             className="max-h-56 overflow-y-auto"
