@@ -407,20 +407,22 @@ export const AgentPinnedDecisionSlot: React.FC<AgentPinnedDecisionSlotProps> = (
           key={lesson.proposal_id}
           data-testid="agent-lesson-review-card"
           data-proposal-id={lesson.proposal_id}
-          className="rounded-lg border border-border bg-surface p-3 text-xs text-text shadow-sm"
+          className="min-w-0 rounded-lg border border-border bg-surface p-3 text-caption text-text shadow-sm"
         >
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-1.5 font-semibold text-text">
-              <BookOpenCheck className="size-4 shrink-0 text-primary" aria-hidden="true" />
-              <span>Lesson proposal: {lesson.title}</span>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="flex min-w-0 items-start gap-1.5">
+              <BookOpenCheck className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
+              <span className="min-w-0 break-words text-body font-semibold">
+                Lesson proposal: {lesson.title}
+              </span>
             </div>
             {lesson.actor_role === "subagent" ? (
-              <span className="rounded bg-surface2 px-1.5 py-0.5 text-[10px] text-text-muted">
+              <span className="min-w-0 break-words rounded bg-surface2 px-1.5 py-0.5 text-text-muted">
                 Subagent draft · owner review required
               </span>
             ) : null}
           </div>
-          <p className="mt-1.5 line-clamp-3 whitespace-pre-wrap rounded border border-border bg-surface2 p-2 text-[11px] text-text">
+          <p className="mt-1.5 line-clamp-3 whitespace-pre-wrap break-words rounded border border-border bg-surface2 p-2">
             {lesson.markdown}
           </p>
           <div className="mt-2.5 flex flex-wrap items-center justify-end gap-1.5">
@@ -428,7 +430,7 @@ export const AgentPinnedDecisionSlot: React.FC<AgentPinnedDecisionSlotProps> = (
               <button
                 type="button"
                 onClick={() => onDismissLesson(lesson.proposal_id)}
-                className="rounded-md border border-border px-2 py-1 text-xs text-text-muted hover:bg-surface2"
+                className="min-h-8 rounded-md border border-border px-2 py-1 text-text-muted hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
                 Dismiss
               </button>
@@ -438,14 +440,14 @@ export const AgentPinnedDecisionSlot: React.FC<AgentPinnedDecisionSlotProps> = (
                 <button
                   type="button"
                   onClick={() => onPromoteLesson(lesson, "workspace_instructions", false)}
-                  className="rounded-md border border-border bg-surface2 px-2.5 py-1 text-xs font-medium text-text hover:bg-surface"
+                  className="min-h-8 rounded-md border border-border bg-surface2 px-2.5 py-1 font-medium hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                 >
                   Promote to AGENTS.md
                 </button>
                 <button
                   type="button"
                   onClick={() => onPromoteLesson(lesson, "managed_skill", false)}
-                  className="rounded-md border border-border bg-surface2 px-2.5 py-1 text-xs font-medium text-text hover:bg-surface"
+                  className="min-h-8 rounded-md border border-border bg-surface2 px-2.5 py-1 font-medium hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                 >
                   Promote to Skill (Untrusted)
                 </button>
@@ -455,7 +457,7 @@ export const AgentPinnedDecisionSlot: React.FC<AgentPinnedDecisionSlotProps> = (
               <button
                 type="button"
                 onClick={() => onApplyLesson(lesson)}
-                className="rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground hover:bg-primaryStrong"
+                className="min-h-8 rounded-md bg-primary px-3 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
                 Save to Note
               </button>

@@ -303,4 +303,28 @@ describe("Horizon 3.6 Zone 3 Agent Controls & Hyphenated Slash Grammar", () => {
     })
     expect(secondAttempt.allowLiteralSend).toBe(true)
   })
+
+  it("renders a pending Lesson Review card with shared typography and dismisses it from the composer", () => {
+    useAgentWorkbenchStore.getState().setLessonProposals([
+      {
+        proposal_id: "lesson-1",
+        actor_role: "subagent",
+        title: "Use concise labels",
+        markdown: "Keep note titles short.",
+        payload_sha256: "fixture-hash",
+        status: "pending_review",
+        created_at: "2026-12-05T00:00:00Z",
+      },
+    ])
+
+    render(<AgentZone3Dock />)
+
+    expect(screen.getByTestId("agent-lesson-review-card")).toHaveClass("text-caption")
+    expect(screen.getByText("Lesson proposal: Use concise labels")).toHaveClass("text-body")
+    const dismiss = screen.getByRole("button", { name: "Dismiss" })
+    expect(dismiss).toHaveClass("min-h-8")
+
+    fireEvent.click(dismiss)
+    expect(screen.queryByTestId("agent-lesson-review-card")).not.toBeInTheDocument()
+  })
 })
