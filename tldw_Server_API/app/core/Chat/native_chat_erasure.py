@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from contextlib import nullcontext
 from typing import TYPE_CHECKING
 
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
@@ -18,6 +19,7 @@ from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
     from tldw_Server_API.app.core.DB_Management.chacha.native_erasure_types import ChatErasureEpoch
+    from tldw_Server_API.app.core.DB_Management.chacha.native_import_residuals import HydrationMediaCleanup
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
     from tldw_Server_API.app.core.Jobs.manager import JobManager
     from tldw_Server_API.app.core.Sync.v2.store import SyncV2Store
@@ -113,10 +115,14 @@ async def _copy_stores(receipt: DsrExecutionReceipt) -> tuple[SyncV2Store, JobMa
 async def _redact_local(
     db: CharactersRAGDB, receipt: DsrExecutionReceipt, epoch: ChatErasureEpoch, pool: DatabasePool,
 ) -> ChatErasureEpoch:
-    from tldw_Server_API.app.core.Chatbooks.hydration_media_storage import settle_hydration_media
+    from tldw_Server_API.app.core.Chatbooks.hydration_media_storage import (
+        prepare_hydration_metadata,
+        settle_hydration_media,
+    )
     from tldw_Server_API.app.core.DB_Management.chacha.native_import_residuals import (
         acknowledge_hydration_media_cleanup,
         next_hydration_media_cleanup,
+        prepare_hydration_media_cleanup,
         redact_import_chat_payloads,
     )
     from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
@@ -144,7 +150,19 @@ async def _redact_local(
                 return epoch
     if cleanup is not None:
         await _require_single_hydration_owner(receipt, pool)
-        await asyncio.to_thread(settle_hydration_media, subject.client_id, cleanup.copies)
+        current_proofs = cleanup.metadata_proofs or {}
+        if len(current_proofs) < len(cleanup.copies):
+            prepared = await asyncio.to_thread(
+                prepare_hydration_metadata, subject.client_id, cleanup.copies, planned=current_proofs,
+            )
+            if prepared:
+                with chacha_operation(independent=True), db.transaction() as conn:
+                    _require_phase(db, receipt, closed_epoch, epoch.revision, conn=conn)
+                    prepare_hydration_media_cleanup(db, subject, cleanup, prepared, closed_epoch=closed_epoch, conn=conn)
+                return epoch
+        await asyncio.to_thread(
+            settle_hydration_media, subject.client_id, cleanup.copies, metadata_proofs=cleanup.metadata_proofs,
+        )
         with chacha_operation(independent=True), db.transaction() as conn:
             _require_phase(db, receipt, closed_epoch, epoch.revision, conn=conn)
             acknowledge_hydration_media_cleanup(db, subject, cleanup, closed_epoch=closed_epoch, conn=conn)
@@ -263,11 +281,12 @@ async def _require_single_hydration_owner(receipt: DsrExecutionReceipt, pool: Da
 
 async def _verify_hydration_media(
     db: CharactersRAGDB, receipt: DsrExecutionReceipt, epoch: ChatErasureEpoch, pool: DatabasePool,
-) -> None:
+) -> tuple[HydrationMediaCleanup, ...]:
     from tldw_Server_API.app.core.Chatbooks.hydration_media_storage import settle_hydration_media
     from tldw_Server_API.app.core.DB_Management.chacha.native_import_residuals import hydration_media_retirements
 
     after = ""
+    retained = []
     while True:
         with chacha_operation(independent=True), db.transaction() as conn:
             _require_phase(db, receipt, epoch.closed_epoch, epoch.revision, conn=conn)
@@ -276,39 +295,64 @@ async def _verify_hydration_media(
             )
         if page and not after:
             await _require_single_hydration_owner(receipt, pool)
-        for _, copies in page:
-            await asyncio.to_thread(settle_hydration_media, receipt.subject.client_id, copies, verify=True)
+        for cleanup in page:
+            await asyncio.to_thread(
+                settle_hydration_media, receipt.subject.client_id, cleanup.copies,
+                metadata_proofs=cleanup.metadata_proofs, verify=True,
+            )
+            if cleanup.metadata_proofs:
+                retained.append(cleanup)
         if len(page) < _BATCH_LIMIT:
-            return
-        after = page[-1][0]
+            return tuple(retained)
+        after = page[-1].job_id
+
+
+def _commit_erasure_finish(
+    db: CharactersRAGDB, receipt: DsrExecutionReceipt, epoch: ChatErasureEpoch,
+    retained: tuple[HydrationMediaCleanup, ...],
+) -> ChatErasureEpoch:
+    from tldw_Server_API.app.core.Chatbooks.hydration_media_storage import guard_verified_hydration_media
+    from tldw_Server_API.app.core.DB_Management.chacha.native_import_residuals import (
+        clear_hydration_media_retirements,
+        require_hydration_retirements_unchanged,
+    )
+
+    subject, closed_epoch = receipt.subject, epoch.closed_epoch
+    inventories = tuple((cleanup.copies, cleanup.metadata_proofs or {}) for cleanup in retained)
+    guard = guard_verified_hydration_media(subject.client_id, inventories) if inventories else nullcontext()
+    # Acquire the narrow SQLite MediaDB guard before ChaCha and after external awaits.
+    with guard as recheck, chacha_operation(independent=True), db.transaction() as conn:
+        _verify_local_inventory(db, receipt, epoch, conn=conn)
+        require_hydration_retirements_unchanged(subject, retained, conn=conn)
+        if epoch.phase == "verify":
+            result = db.native_erasure.mark_verified(closed_epoch, expected_revision=epoch.revision, conn=conn)
+        else:
+            clear_hydration_media_retirements(db, subject, conn=conn)
+            result = db.native_erasure.reopen_verified(closed_epoch, completion_id=epoch.completion_id, conn=conn)
+        if recheck is not None:
+            recheck()
+        return result
 
 
 async def _finish_epoch(
     db: CharactersRAGDB, receipt: DsrExecutionReceipt, epoch: ChatErasureEpoch, pool: DatabasePool,
 ) -> ChatErasureEpoch:
-    from tldw_Server_API.app.core.DB_Management.chacha.native_import_residuals import clear_hydration_media_retirements
-
     subject, closed_epoch = receipt.subject, epoch.closed_epoch
     stores = await _copy_stores(receipt)
-    await _verify_hydration_media(db, receipt, epoch, pool)
+    retained = await _verify_hydration_media(db, receipt, epoch, pool)
     if epoch.phase == "verify":
         for store in stores:
             await store.verify_owner_chat_copy_fence(subject, closed_epoch=closed_epoch)
-        await _verify_settled_assets(db, receipt, epoch, pool)
-        with chacha_operation(independent=True), db.transaction() as conn:
-            _verify_local_inventory(db, receipt, epoch, conn=conn)
-            return db.native_erasure.mark_verified(closed_epoch, expected_revision=epoch.revision, conn=conn)
-
-    # No normal writer can capture this verified epoch until every copy fence is ready.
-    if epoch.completion_id is None:
-        raise NativeForkStoreError("native_erasure_completion_stale")
-    for store in stores:
-        await store.reopen_owner_chat_copy_fence(subject, closed_epoch=closed_epoch)
+    else:
+        # No normal writer can capture this verified epoch until every copy fence is ready.
+        if epoch.completion_id is None:
+            raise NativeForkStoreError("native_erasure_completion_stale")
+        for store in stores:
+            await store.reopen_owner_chat_copy_fence(subject, closed_epoch=closed_epoch)
     await _verify_settled_assets(db, receipt, epoch, pool)
-    with chacha_operation(independent=True), db.transaction() as conn:
-        _verify_local_inventory(db, receipt, epoch, conn=conn)
-        clear_hydration_media_retirements(db, subject, conn=conn)
-        return db.native_erasure.reopen_verified(closed_epoch, completion_id=epoch.completion_id, conn=conn)
+    if retained:
+        return await asyncio.to_thread(_commit_erasure_finish, db, receipt, epoch, retained)
+    return _commit_erasure_finish(db, receipt, epoch, retained)
 
 
 async def run_chat_erasure_phase(

@@ -13,6 +13,7 @@ from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubjec
 from tldw_Server_API.app.core.Chatbooks.import_media_inventory import (
     CHATBOOK_ARCHIVE_MEDIA_INVENTORY_KEY,
     HYDRATION_COPIES_KEY,
+    HYDRATION_MEDIA_METADATA_KEY,
     HYDRATION_MEDIA_RETIREMENT_KEY,
     MAX_OBSERVED_MEDIA,
     OPENWEBUI_MEDIA_INVENTORY_KEY,
@@ -30,6 +31,9 @@ from tldw_Server_API.app.core.Chatbooks.managed_import_uploads import (
     managed_import_directory,
 )
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.media_db.repositories.hydration_media_cleanup import (
+    RetainedHydrationMetadataProof,
+)
 
 from .native_ownership_types import NativeAdmission, decode_native_admission, encode_native_admission
 
@@ -58,6 +62,7 @@ class HydrationMediaCleanup:
     job_id: str
     raw: str
     copies: tuple[HydrationMediaCopy, ...]
+    metadata_proofs: dict[str, RetainedHydrationMetadataProof] | None
 
 
 def _import_table(db: CharactersRAGDB, client_id: str, *, conn: Any) -> bool:
@@ -350,9 +355,60 @@ def next_hydration_media_cleanup(
         ):
             raise ValueError
         copies = read_hydration_cleanup_copies(metadata, job_id=row["job_id"], admission=admission)
+        metadata_proofs = None
+        if HYDRATION_MEDIA_METADATA_KEY in metadata:
+            prepared = dict(metadata[HYDRATION_MEDIA_METADATA_KEY])
+            digest = prepared.pop("digest", None)
+            if (
+                prepared.keys() != {"closed_epoch", "metadata_proofs"}
+                or type(prepared["closed_epoch"]) is not int or prepared["closed_epoch"] != closed_epoch
+                or digest != _hydration_metadata_digest(subject, row["job_id"], copies, prepared)
+            ):
+                raise ValueError
+            metadata_proofs = _read_hydration_metadata_proofs(prepared["metadata_proofs"], copies)
     except (ValueError, TypeError, KeyError, RecursionError):
         raise ValueError(_EXTERNAL_UNQUALIFIED) from None
-    return HydrationMediaCleanup(row["job_id"], raw, copies)
+    return HydrationMediaCleanup(row["job_id"], raw, copies, metadata_proofs)
+
+
+def _read_hydration_metadata_proofs(
+    raw: Any, copies: tuple[HydrationMediaCopy, ...],
+) -> dict[str, RetainedHydrationMetadataProof]:
+    if type(raw) is not dict or not raw or not raw.keys() <= {copy.identities[0] for copy in copies}:
+        raise ValueError(_UNQUALIFIED)
+    return {uid: RetainedHydrationMetadataProof.from_metadata(proof) for uid, proof in raw.items()}
+
+
+def _hydration_metadata_digest(
+    subject: FrozenChatSubject, job_id: str, copies: tuple[HydrationMediaCopy, ...], proof: dict[str, Any],
+) -> str:
+    return _retirement_digest(subject, job_id, {**proof, "copies": [copy.to_metadata() for copy in copies]})
+
+
+def prepare_hydration_media_cleanup(
+    db: CharactersRAGDB, subject: FrozenChatSubject, cleanup: HydrationMediaCleanup,
+    metadata_proofs: dict[str, RetainedHydrationMetadataProof], *, closed_epoch: int, conn: Any,
+) -> None:
+    """Persist the expected post-image before touching retained MediaDB metadata."""
+    _require_closed_import_owner(db, subject, closed_epoch, conn=conn)
+    metadata = json.loads(cleanup.raw)
+    prior = cleanup.metadata_proofs or {}
+    if prior.keys() & metadata_proofs.keys():
+        raise ValueError(_UNQUALIFIED)
+    proofs = {**prior, **metadata_proofs}
+    proof = {
+        "closed_epoch": closed_epoch, "metadata_proofs": {uid: item.to_metadata() for uid, item in proofs.items()},
+    }
+    metadata[HYDRATION_MEDIA_METADATA_KEY] = {
+        **proof, "digest": _hydration_metadata_digest(subject, cleanup.job_id, cleanup.copies, proof),
+    }
+    prepared = execution_json(metadata)
+    if len(prepared) > 65536 or conn.execute(
+        "UPDATE import_jobs SET metadata=? "
+        "WHERE user_id=? AND job_id=? AND status='completed' AND chatbook_path='' AND metadata=?",
+        (prepared, subject.client_id, cleanup.job_id, cleanup.raw),
+    ).rowcount != 1:
+        raise ValueError(_UNQUALIFIED)
 
 
 def acknowledge_hydration_media_cleanup(
@@ -361,6 +417,8 @@ def acknowledge_hydration_media_cleanup(
     """Replace the exact acceptance with the proof needed at verification and reopen."""
     _require_closed_import_owner(db, subject, closed_epoch, conn=conn)
     proof = {"closed_epoch": closed_epoch, "copies": [copy.to_metadata() for copy in cleanup.copies]}
+    if cleanup.metadata_proofs is not None:
+        proof["metadata_proofs"] = {uid: item.to_metadata() for uid, item in cleanup.metadata_proofs.items()}
     marker = execution_json({
         "chat_erasure_terminal": subject.owner_namespace_id,
         HYDRATION_MEDIA_RETIREMENT_KEY: {**proof, "digest": _retirement_digest(subject, cleanup.job_id, proof)},
@@ -379,7 +437,7 @@ def _retirement_digest(subject: FrozenChatSubject, job_id: str, proof: dict[str,
 
 def hydration_media_retirements(
     db: CharactersRAGDB, subject: FrozenChatSubject, *, closed_epoch: int, after: str, limit: int, conn: Any,
-) -> tuple[tuple[str, tuple[HydrationMediaCopy, ...]], ...]:
+) -> tuple[HydrationMediaCleanup, ...]:
     """Read bounded original-store evidence while the corresponding epoch is closed."""
     from tldw_Server_API.app.core.Chatbooks.hydration_media_storage import HydrationMediaCopy
 
@@ -402,16 +460,20 @@ def hydration_media_retirements(
             digest = proof.pop("digest", None)
             if (
                 metadata.keys() != {"chat_erasure_terminal", HYDRATION_MEDIA_RETIREMENT_KEY}
-                or proof.keys() != {"closed_epoch", "copies"} or type(proof["closed_epoch"]) is not int
+                or proof.keys() - {"metadata_proofs"} != {"closed_epoch", "copies"}
+                or type(proof["closed_epoch"]) is not int
                 or proof["closed_epoch"] != closed_epoch or execution_json(metadata) != raw
                 or type(proof["copies"]) is not list or not 1 <= len(proof["copies"]) <= MAX_OBSERVED_MEDIA
                 or digest != _retirement_digest(subject, row["job_id"], proof)
             ):
                 raise ValueError
             copies = tuple(HydrationMediaCopy.from_metadata(copy) for copy in proof["copies"])
+            metadata_proofs = (
+                _read_hydration_metadata_proofs(proof["metadata_proofs"], copies) if "metadata_proofs" in proof else None
+            )
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
             raise ValueError(_UNQUALIFIED) from None
-        checked.append((row["job_id"], copies))
+        checked.append(HydrationMediaCleanup(row["job_id"], raw, copies, metadata_proofs))
     return tuple(checked)
 
 
@@ -424,6 +486,19 @@ def clear_hydration_media_retirements(db: CharactersRAGDB, subject: FrozenChatSu
             "UPDATE import_jobs SET metadata=? WHERE user_id=? AND substr(metadata,1,?)=?",
             (terminal, subject.client_id, len(prefix), prefix),
         )
+
+
+def require_hydration_retirements_unchanged(
+    subject: FrozenChatSubject, expected: tuple[HydrationMediaCleanup, ...], *, conn: Any,
+) -> None:
+    """Check the exact receipts at the local transition held by the MediaDB guard."""
+    for cleanup in expected:
+        if conn.execute(
+            "SELECT 1 FROM import_jobs WHERE user_id=? AND job_id=? AND status='completed' "
+            "AND chatbook_path='' AND metadata=?",
+            (subject.client_id, cleanup.job_id, cleanup.raw),
+        ).fetchone() is None:
+            raise ValueError(_UNQUALIFIED)
 
 
 def redact_import_chat_payloads(

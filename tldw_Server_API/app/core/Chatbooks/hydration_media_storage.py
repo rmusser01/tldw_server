@@ -32,12 +32,16 @@ from tldw_Server_API.app.core.DB_Management.media_db.repositories.hydration_medi
     IDENTITY_MISMATCH,
     RETAINED,
     UNQUALIFIED,
+    RetainedHydrationMetadataProof,
     capture_hydration_history,
     hydration_history_for_retirement,
     hydration_media_catalog,
     hydration_media_is_retained,
     hydration_media_references,
+    prepare_retained_hydration_metadata,
     retire_hydration_history,
+    settle_retained_hydration_metadata,
+    verify_hydration_metadata_provenance,
 )
 from tldw_Server_API.app.core.Storage import FileSystemStorage, get_storage_backend
 from tldw_Server_API.app.core.Sync.v2.blob_store import SyncBlobStoreError, _MissingBlobDirectoryError, _open_target_at
@@ -364,10 +368,11 @@ def _registered_file_identities(
     return registered_paths, registered_inodes
 
 
-def settle_hydration_media(owner: str, copies: tuple[HydrationMediaCopy, ...], *, verify: bool = False) -> None:
-    """Verify retention under the MediaDB writer guard and settle exact local copies."""
-    root = configured_hydration_media_root()
-    retained = False
+@contextmanager
+def _hydration_writer(
+    owner: str, copies: tuple[HydrationMediaCopy, ...],
+) -> Iterator[tuple[MediaDatabase, sqlite3.Connection, Callable[[], None]]]:
+    """Bind the writer to the original qualified SQLite catalog."""
     try:
         _require_supported_root()
         with _existing_media_database(owner) as (db, database, recheck), db.transaction() as conn:
@@ -375,28 +380,119 @@ def settle_hydration_media(owner: str, copies: tuple[HydrationMediaCopy, ...], *
             catalog = hydration_media_catalog(conn)
             if any(copy.database != database or copy.catalog_digest != catalog for copy in copies):
                 raise ValueError(IDENTITY_MISMATCH)
-            paths, inodes = _registered_file_identities(root, owner, hydration_media_references(db, conn))
+            yield db, conn, recheck
+            recheck()
+    except (NativeStorageUnavailable, SyncBlobStoreError, OSError) as exc:
+        raise ValueError(IDENTITY_MISMATCH) from exc
+    except (DatabaseError, sqlite3.Error) as exc:
+        raise ValueError(UNQUALIFIED) from exc
+
+
+def _verify_retained_original(root: Path, owner: str, copy: HydrationMediaCopy) -> None:
+    """Verify that the recorded library file is still present under the pinned root."""
+    with ExitStack() as stack:
+        tree = _PinnedTree(stack, root)
+        _qualified_filesystem(root, tree.parent)
+        slot, directories = _storage_slot(tree, owner, copy.media_id)
+        if directories != copy.original.directories:
+            raise ValueError(IDENTITY_MISMATCH)
+        with _open_target_at(slot, copy.original.name) as original:
+            if _signature(_require_owned(original.fileno(), directory=False)) != copy.original.signature:
+                raise ValueError(IDENTITY_MISMATCH)
+            tree.recheck()
+            if _signature(os.stat(copy.original.name, dir_fd=slot, follow_symlinks=False)) != copy.original.signature:
+                raise ValueError(IDENTITY_MISMATCH)
+
+
+def prepare_hydration_metadata(
+    owner: str, copies: tuple[HydrationMediaCopy, ...], *, planned: dict[str, RetainedHydrationMetadataProof],
+) -> dict[str, RetainedHydrationMetadataProof]:
+    """Compute content-free expected changes for qualified retained originals."""
+    root = configured_hydration_media_root()
+    prepared = {}
+    with _hydration_writer(owner, copies) as (_, conn, _):
+        for copy in copies:
+            if copy.identities[0] in planned:
+                continue
+            proof = prepare_retained_hydration_metadata(
+                conn, owner=owner, media_id=copy.media_id, identities=copy.identities,
+                storage_path=copy.storage_path(owner), creation_digest=copy.history_digest,
+            )
+            if proof is None:
+                continue
+            try:
+                _verify_retained_original(root, owner, copy)
+            except _CAPTURE_ERRORS:
+                continue
+            prepared[copy.identities[0]] = proof
+    return prepared
+
+
+_HydrationInventory = tuple[tuple[HydrationMediaCopy, ...], dict[str, RetainedHydrationMetadataProof]]
+
+
+def settle_hydration_media(
+    owner: str, copies: tuple[HydrationMediaCopy, ...], *,
+    metadata_proofs: dict[str, RetainedHydrationMetadataProof] | None = None, verify: bool = False,
+) -> None:
+    """Verify the original library files and settle the exact local copies."""
+    with _hydration_media_settlement(owner, ((copies, metadata_proofs or {}),), verify=verify):
+        pass
+
+
+@contextmanager
+def guard_verified_hydration_media(
+    owner: str, inventories: tuple[_HydrationInventory, ...],
+) -> Iterator[Callable[[], None]]:
+    """Hold the qualified MediaDB writer slot through the caller's local transition."""
+    with _hydration_media_settlement(owner, inventories, verify=True) as recheck:
+        yield recheck
+
+
+@contextmanager
+def _hydration_media_settlement(
+    owner: str, inventories: tuple[_HydrationInventory, ...], *, verify: bool,
+) -> Iterator[Callable[[], None]]:
+    root = configured_hydration_media_root()
+    retained = False
+    all_copies = tuple(copy for copies, _ in inventories for copy in copies)
+    with _hydration_writer(owner, all_copies) as (db, conn, recheck):
+        paths, inodes = _registered_file_identities(root, owner, hydration_media_references(db, conn))
+        for copies, proofs in inventories:
             for copy in copies:
+                proof = proofs.get(copy.identities[0])
+                exists = hydration_media_is_retained(conn, media_id=copy.media_id, identities=copy.identities)
+                if exists and proof is not None:
+                    _verify_retained_original(root, owner, copy)
+                    settle_retained_hydration_metadata(
+                        db, conn, owner=owner, media_id=copy.media_id, identities=copy.identities,
+                        storage_path=copy.storage_path(owner), creation_digest=copy.history_digest,
+                        proof=proof, verify=verify,
+                    )
+                    _verify_retained_original(root, owner, copy)
+                    continue
                 if (
-                    hydration_media_is_retained(conn, media_id=copy.media_id, identities=copy.identities)
-                    or _storage_key(root / copy.storage_path(owner)) in paths
+                    exists or _storage_key(root / copy.storage_path(owner)) in paths
                     or copy.original.signature[:2] in inodes
                 ):
                     retained = True
                     continue
                 entries = hydration_history_for_retirement(
                     conn, owner=owner, media_id=copy.media_id, identities=copy.identities,
-                    creation_digest=copy.history_digest, verify=verify,
+                    creation_digest=copy.history_digest, verify=verify, retained_metadata=proof,
                 )
                 recheck()
                 _settle_original(root, owner, copy, remove=bool(entries))
                 if entries:
                     retire_hydration_history(conn, entries)
-            recheck()
-    except (NativeStorageUnavailable, SyncBlobStoreError, OSError) as exc:
-        raise ValueError(IDENTITY_MISMATCH) from exc
-    except (DatabaseError, sqlite3.Error) as exc:
-        raise ValueError(UNQUALIFIED) from exc
+        if verify and retained:
+            raise ValueError(RETAINED)
+        if verify:
+            provenance = {value for _, proofs in inventories for proof in proofs.values() for value in proof.provenance}
+            if provenance:
+                verify_hydration_metadata_provenance(conn, provenance)
+        recheck()
+        yield recheck
     # Commit verified sibling removals before leaving the job pending on retained copies.
     if retained:
         raise ValueError(RETAINED)

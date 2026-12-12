@@ -26,6 +26,7 @@ OPENWEBUI_MEDIA_INVENTORY_KEY = "openwebui_media_inventory_v1"
 OPENWEBUI_MEDIA_COUNT_KEY = "openwebui_registered_media_count"
 HYDRATION_COPIES_KEY = "hydration_cleanup_v1"
 HYDRATION_MEDIA_RETIREMENT_KEY = "hydration_media_retirement_v1"
+HYDRATION_MEDIA_METADATA_KEY = "hydration_media_metadata_v1"
 MAX_OBSERVED_MEDIA = 64
 MAX_OBSERVED_ARTIFACTS = 64
 MAX_OBSERVED_CHROMA_RECORDS = 64

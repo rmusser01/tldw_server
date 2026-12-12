@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import sys
 import threading
+from contextlib import closing, contextmanager
 from functools import partial
 from pathlib import Path
 from uuid import uuid4
@@ -21,6 +23,7 @@ from tldw_Server_API.app.api.v1.endpoints import chatbooks
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.Character_Chat import chacha_db_provider as provider
+from tldw_Server_API.app.core.Chat import native_chat_erasure
 from tldw_Server_API.app.core.Chat.native_chat_erasure import ensure_chat_erasure_binding, resolve_chat_erasure_outcome
 from tldw_Server_API.app.core.Chatbooks import hydration_media_storage, openwebui_hydration
 from tldw_Server_API.app.core.Chatbooks.chatbook_models import ConflictResolution, ImportJob, ImportStatus
@@ -549,14 +552,42 @@ async def _exercise_hydration_media_inventory(
     source.parent.mkdir(parents=True)
     source.write_bytes(contents)
     _patch_allowed_roots(monkeypatch, data_root.parent)
-    _write_openwebui_hydration_db(data_root, files=[{
+    files = [{
         "id": "file-one", "filename": filename, "path": f"uploads/{filename}", "user_id": "ow-user",
         "hash": None,
-    }])
+    }]
+    second_conversation = None
+    if cleanup_case == "metadata_two_jobs":
+        second_conversation = db.add_conversation({"character_id": character, "title": "Another imported attachment"})
+        second_message = db.add_message({"conversation_id": second_conversation, "sender": "user", "content": "PDF"})
+        db.add_message_metadata(second_message, extra={"openwebui_import": {"source_message_id": "source-msg-b"}})
+        db.upsert_conversation_settings(
+            second_conversation, {"openwebui_import": {"metadata": {"row_id": "source-chat-a"}}},
+        )
+        source.with_name("two.pdf").write_bytes(contents + b" second")
+        files.append({
+            "id": "file-two", "filename": "two.pdf", "path": "uploads/two.pdf", "user_id": "ow-user", "hash": None,
+        })
+    _write_openwebui_hydration_db(data_root, files=files)
+    retained_metadata = cleanup_case is not None and cleanup_case.startswith("metadata_")
     db.add_message_metadata(
         message,
-        extra={"openwebui_import": {"source_message_id": "source-msg-a", "attachment_refs": [{"id": "file-one"}]}},
+        extra={"openwebui_import": {
+            "source_message_id": "source-msg-a", "attachment_refs": [] if retained_metadata else [{"id": "file-one"}],
+        }},
     )
+    if retained_metadata:
+        db.upsert_conversation_settings(conversation, {"openwebui_import": {"metadata": {"row_id": "source-chat-a"}}})
+        with closing(sqlite3.connect(data_root / "webui.db")) as source_db, source_db:
+            source_db.execute(
+                "INSERT INTO chat_file (id,chat_id,file_id,message_id,user_id) VALUES (?,?,?,?,?)",
+                ("link-one", "source-chat-a", "file-one", "source-msg-a", "ow-user"),
+            )
+            if second_conversation is not None:
+                source_db.execute(
+                    "INSERT INTO chat_file (id,chat_id,file_id,message_id,user_id) VALUES (?,?,?,?,?)",
+                    ("link-two", "source-chat-a", "file-two", "source-msg-b", "ow-user"),
+                )
     storage = tmp_path / "owned"
     monkeypatch.setenv("OPENWEBUI_HYDRATION_MEDIA_STORAGE_PATH", str(storage))
     if cleanup_case is not None:
@@ -591,6 +622,17 @@ async def _exercise_hydration_media_inventory(
         await _run_delivery(manager, consumer, monkeypatch)
         public = await client.get(f"/api/v1/chatbooks/openwebui/hydration/jobs/{job_id}")
         assert public.status_code == 200, public.text
+        if second_conversation is not None:
+            second_response = await client.post(
+                "/api/v1/chatbooks/openwebui/hydration/jobs",
+                json={
+                    "openwebui_data_root": str(data_root),
+                    "scope": {"conversation_ids": [second_conversation], "source_user_id": "ow-user"},
+                },
+            )
+            assert second_response.status_code == 200, second_response.text
+            await _run_delivery(manager, consumer, monkeypatch)
+            assert manager.get_job(int(second_response.json()["job_id"]))["status"] == "completed"
 
     job = manager.get_job(job_id)
     assert job["status"] == "completed", job
@@ -625,6 +667,11 @@ async def _exercise_hydration_media_inventory(
 
     if scenario == "reuse":
         assert media_db.get_media_by_id(media_id)["content"] == "Separate library content"
+    if retained_metadata:
+        await _exercise_retained_metadata_cleanup(
+            setup, service, accepted, target_id, source, storage, cleanup_case, monkeypatch,
+        )
+        return
     if cleanup_case is not None:
         unrelated_id, unrelated_uuid, _ = media_db.add_media_with_keywords(
             url="https://example.test/independent", title="Retained media", content="Independent library",
@@ -637,7 +684,10 @@ async def _exercise_hydration_media_inventory(
             media_db.close_connection()
             reset_schema_verification_cache()
             media_db = create_media_database(db.client_id, db_path=str(DatabasePaths.get_media_db_path(owner)))
-        if cleanup_case != "live":
+        if cleanup_case == "changed_live":
+            assert media_db.mark_as_trash(target_id)
+            assert media_db.restore_from_trash(target_id)
+        else:
             assert media_db.mark_as_trash(target_id)
             assert permanently_delete_item(media_db, target_id, trash_only=True)
             assert file_path.is_file()
@@ -704,7 +754,7 @@ async def _exercise_hydration_media_inventory(
             moved = file_path.parent.parent / "relocated.pdf"
             file_path.rename(moved)
             epoch = await ensure_chat_erasure_binding(receipt)
-        if cleanup_case in {"live", "shared", "symlink", "replacement", "storage_change", "renamed",
+        if cleanup_case in {"changed_live", "shared", "symlink", "replacement", "storage_change", "renamed",
                             "catalog_view", "catalog_handle", "catalog_recreated", "other_owner",
                             "unicode_owner", "move_after_prepare"}:
             expected = "native_erasure_hydration_media_(retained|identity_mismatch|unqualified)"
@@ -785,6 +835,192 @@ async def _exercise_hydration_media_inventory(
     assert source.read_bytes() == contents
 
 
+async def _exercise_retained_metadata_cleanup(
+    setup, service, accepted, media_id, source, storage, case, monkeypatch,
+):
+    media_db = service._get_media_db()
+    original = media_db.get_media_file(media_id)
+    original_path = storage / original["storage_path"]
+    original_stat = original_path.stat()
+    version = get_document_version(media_db, media_id)
+    metadata = json.loads(version["safe_metadata"])
+    assert metadata["source_chat_id"] == "source-chat-a"
+    assert metadata["source_message_id"] == "source-msg-a"
+    assert metadata["hydration_job_id"]
+    private_fields = {"source_chat_id", "source_message_id", "hydration_job_id"}
+    clean = {key: value for key, value in metadata.items() if key not in private_fields}
+    version_id = version["uuid"]
+
+    def journal():
+        # These are the ordinary MediaDB journal rows replayed for this document.
+        return [entry for entry in media_db.get_sync_log_entries() if entry["entity_uuid"] == version_id]
+
+    def add_independent_copy():
+        independent, _, _ = media_db.add_media_with_keywords(
+            url="https://example.test/retained-metadata", title="Independent document", media_type="pdf",
+            content="Separate content", safe_metadata=json.dumps({**metadata, "source_file_id": "different-file"}),
+            owner_user_id=setup["user_id"],
+            visibility="personal",
+        )
+        return independent
+
+    creation, = journal()
+    if case == "metadata_trash":
+        assert media_db.mark_as_trash(media_id)
+    receipt = await _accepted(setup, "retained-hydration-metadata")
+    epoch = await ensure_chat_erasure_binding(receipt)
+    if case == "metadata_duplicate":
+        independent_id = add_independent_copy()
+        with pytest.raises(ValueError, match="native_erasure_hydration_media_retained"):
+            await _drive_to(receipt, epoch, "reopened")
+        assert json.loads(journal()[0]["payload"]["safe_metadata"]) == clean
+        independent = json.loads(get_document_version(media_db, independent_id)["safe_metadata"])
+        assert independent == {**metadata, "source_file_id": "different-file"}
+        assert original_path.read_bytes() == source.read_bytes()
+        assert await resolve_chat_erasure_outcome(receipt) is None
+        return
+
+    if case in {"metadata_ack_lost", "metadata_deleted_after_apply"}:
+        def fail_ack(*args, **kwargs):
+            raise ValueError("fixture lost metadata acknowledgment")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(native_import_residuals, "acknowledge_hydration_media_cleanup", fail_ack)
+            with pytest.raises(ValueError, match="fixture lost metadata acknowledgment"):
+                await _drive_to(receipt, epoch, "reopened")
+        assert json.loads(journal()[0]["payload"]["safe_metadata"]) == clean
+        assert await resolve_chat_erasure_outcome(receipt) is None
+        pending = service._get_import_job(accepted.job_id)
+        assert "hydration_media_metadata_v1" in pending.metadata
+        assert "hydration_media_metadata_v1" not in chatbooks._import_job_response(pending).model_dump_json()
+        epoch = await ensure_chat_erasure_binding(receipt)
+
+    if case == "metadata_deleted_before_apply":
+        def stop_before_settlement(*args, **kwargs):
+            raise ValueError("fixture stopped before MediaDB write")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(hydration_media_storage, "settle_hydration_media", stop_before_settlement)
+            with pytest.raises(ValueError, match="fixture stopped before MediaDB write"):
+                await _drive_to(receipt, epoch, "reopened")
+        assert journal() == [creation]
+        assert "hydration_media_metadata_v1" in service._get_import_job(accepted.job_id).metadata
+        epoch = await ensure_chat_erasure_binding(receipt)
+
+    if case in {"metadata_deleted_before_apply", "metadata_deleted_after_apply"}:
+        assert media_db.mark_as_trash(media_id)
+        assert permanently_delete_item(media_db, media_id, trash_only=True)
+        epoch, _ = await _drive_to(receipt, epoch, "reopened")
+        assert (await resolve_chat_erasure_outcome(receipt))["completion_id"] == epoch.completion_id
+        assert not original_path.exists()
+        assert journal() == []
+        assert source.read_bytes() == PDF_BYTES
+        return
+
+    if case == "metadata_late_journal":
+        epoch, _ = await _drive_to(receipt, epoch, "verified")
+        with media_db.transaction() as conn:
+            sanitized_payload = conn.execute(
+                "SELECT payload FROM sync_log WHERE change_id=?", (creation["change_id"],),
+            ).fetchone()["payload"]
+            conn.execute(
+                "UPDATE sync_log SET payload=? WHERE change_id=?",
+                (json.dumps(creation["payload"]), creation["change_id"]),
+            )
+        with pytest.raises(ValueError, match="native_erasure_hydration_media_"):
+            await _drive_to(receipt, epoch, "reopened")
+        assert await resolve_chat_erasure_outcome(receipt) is None
+        with media_db.transaction() as conn:
+            conn.execute("UPDATE sync_log SET payload=? WHERE change_id=?", (sanitized_payload, creation["change_id"]))
+
+    if case == "metadata_late_trash":
+        epoch, _ = await _drive_to(receipt, epoch, "verified")
+        assert media_db.mark_as_trash(media_id)
+
+    if case == "metadata_late_duplicate":
+        epoch, _ = await _drive_to(receipt, epoch, "verified")
+        verify_assets = native_chat_erasure._verify_settled_assets
+
+        async def copy_after_early_verification(*args, **kwargs):
+            await verify_assets(*args, **kwargs)
+            add_independent_copy()
+
+        with monkeypatch.context() as patch:
+            patch.setattr(native_chat_erasure, "_verify_settled_assets", copy_after_early_verification)
+            with pytest.raises(ValueError, match="native_erasure_hydration_media_retained"):
+                await _drive_to(receipt, epoch, "reopened")
+        assert await resolve_chat_erasure_outcome(receipt) is None
+        assert original_path.read_bytes() == source.read_bytes()
+        return
+
+    if case == "metadata_terminal_catalog_change":
+        epoch, _ = await _drive_to(receipt, epoch, "verified")
+        replaced = False
+        open_catalog = hydration_media_storage._existing_media_database
+        reopen = type(setup["db"].native_erasure).reopen_verified
+
+        @contextmanager
+        def observe_catalog_change(owner):
+            with open_catalog(owner) as (media_db, identity, recheck):
+                def require_original_catalog():
+                    if replaced:
+                        raise ValueError("native_erasure_hydration_media_identity_mismatch")
+                    recheck()
+
+                yield media_db, identity, require_original_catalog
+
+        def replace_catalog_after_update(*args, **kwargs):
+            nonlocal replaced
+            result = reopen(*args, **kwargs)
+            replaced = True
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(hydration_media_storage, "_existing_media_database", observe_catalog_change)
+            patch.setattr(type(setup["db"].native_erasure), "reopen_verified", replace_catalog_after_update)
+            with pytest.raises(ValueError, match="native_erasure_hydration_media_identity_mismatch"):
+                await _drive_to(receipt, epoch, "reopened")
+        assert replaced
+        assert await resolve_chat_erasure_outcome(receipt) is None
+
+    if case == "metadata_live":
+        verify_local = native_chat_erasure._verify_local_inventory
+
+        def verify_writer_slot(*args, **kwargs):
+            with closing(sqlite3.connect(media_db.db_path_str, timeout=0)) as outside:
+                with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+                    outside.execute("BEGIN IMMEDIATE")
+            return verify_local(*args, **kwargs)
+
+        monkeypatch.setattr(native_chat_erasure, "_verify_local_inventory", verify_writer_slot)
+
+    epoch, _ = await _drive_to(receipt, epoch, "reopened")
+    assert (await resolve_chat_erasure_outcome(receipt))["completion_id"] == epoch.completion_id
+    assert service._get_import_job(accepted.job_id).metadata == {
+        "chat_erasure_terminal": receipt.subject.owner_namespace_id,
+    }
+    if case in {"metadata_trash", "metadata_late_trash"}:
+        assert media_db.restore_from_trash(media_id)
+    current = get_document_version(media_db, media_id)
+    assert current["uuid"] == version_id
+    assert current["content"] == version["content"]
+    assert json.loads(current["safe_metadata"]) == clean
+    events = journal()
+    assert [entry["operation"] for entry in events] == ["create", "update"]
+    assert [entry["version"] for entry in events] == [1, 2]
+    assert events[0]["change_id"] == creation["change_id"]
+    assert all(json.loads(entry["payload"]["safe_metadata"]) == clean for entry in events)
+    assert media_db.get_media_file(media_id) == original
+    assert (original_path.stat().st_dev, original_path.stat().st_ino) == (original_stat.st_dev, original_stat.st_ino)
+    assert original_path.read_bytes() == source.read_bytes()
+    if case == "metadata_two_jobs":
+        second_id = check_media_exists(media_db, url=f"openwebui://user/{setup['user_id']}/file/file-two")
+        second_version = get_document_version(media_db, second_id)
+        assert private_fields.isdisjoint(json.loads(second_version["safe_metadata"]))
+        second_original = media_db.get_media_file(second_id)
+        assert (storage / second_original["storage_path"]).read_bytes() == source.with_name("two.pdf").read_bytes()
+
+
 @pytest.mark.parametrize(("scenario", "consumer"), [
     ("image", "sdk"), ("wrong_claim", "sdk"), ("fresh", "core"), ("reuse", "sdk"), ("partial", "sdk"),
     ("unconfirmed", "core"),
@@ -808,7 +1044,7 @@ async def test_postgres_hydration_media_inventory(
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Hydration cleanup uses the qualified native APFS slot guards")
 @pytest.mark.parametrize("cleanup_case", [
-    "removed", "live", "shared", "replacement", "storage_change", "ack_lost", "journal_rollback", "late_copy",
+    "removed", "changed_live", "shared", "replacement", "storage_change", "ack_lost", "journal_rollback", "late_copy",
     "symlink", "renamed", "catalog_view", "catalog_handle", "catalog_recreated", "other_owner",
     "move_after_prepare", "replace_lost", "cold_reopen", "unicode_owner",
 ])
@@ -818,6 +1054,21 @@ async def test_configured_erasure_settles_or_preserves_hydrated_media(
     await _exercise_hydration_media_inventory(
         sqlite_receipt_setup, sqlite_receipt_setup, jobs_manager, "fresh", "sdk", tmp_path, monkeypatch,
         cleanup_case=cleanup_case,
+    )
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Hydration cleanup uses the qualified native APFS slot guards")
+@pytest.mark.parametrize("case", [
+    "metadata_live", "metadata_trash", "metadata_ack_lost", "metadata_late_journal", "metadata_duplicate",
+    "metadata_late_trash", "metadata_late_duplicate", "metadata_deleted_before_apply", "metadata_deleted_after_apply",
+    "metadata_terminal_catalog_change", "metadata_two_jobs",
+])
+async def test_retained_openwebui_hydration_metadata_cleanup(
+    sqlite_receipt_setup, jobs_manager, case, tmp_path, monkeypatch,
+):
+    await _exercise_hydration_media_inventory(
+        sqlite_receipt_setup, sqlite_receipt_setup, jobs_manager, "fresh", "sdk", tmp_path, monkeypatch,
+        cleanup_case=case,
     )
 
 
@@ -892,23 +1143,24 @@ async def test_retained_hydration_copy_does_not_block_detached_sibling_cleanup(
 
     receipt = await _accepted(setup, "mixed-hydration-retention")
     epoch = await ensure_chat_erasure_binding(receipt)
-    with pytest.raises(ValueError, match="native_erasure_hydration_media_retained"):
-        await _drive_to(receipt, epoch, "reopened")
+    if retention == "alias":
+        with pytest.raises(ValueError, match="native_erasure_hydration_media_retained"):
+            await _drive_to(receipt, epoch, "reopened")
+        assert service._get_import_job(accepted.job_id).metadata == accepted.metadata
+    else:
+        epoch, _ = await _drive_to(receipt, epoch, "verified")
+        retained_version = get_document_version(media_db, retained_id)
+        assert "hydration_job_id" not in json.loads(retained_version["safe_metadata"])
     assert retained_path.read_bytes() == retained_bytes
     assert not detached_path.exists()
     remaining = {entry["entity_uuid"] for entry in media_db.get_sync_log_entries()}
     assert retained_history <= remaining
     assert detached_history.isdisjoint(remaining)
-    assert service._get_import_job(accepted.job_id).metadata == accepted.metadata
     assert await resolve_chat_erasure_outcome(receipt) is None
 
     if retention == "alias":
         independent_file = media_db.get_media_file(independent_id)
         media_db.soft_delete_media_file(independent_file["id"], hard_delete=True)
-    else:
-        if retention == "live":
-            assert media_db.mark_as_trash(retained_id)
-        assert permanently_delete_item(media_db, retained_id, trash_only=True)
     epoch = await ensure_chat_erasure_binding(receipt)
     detached_path.write_bytes(b"late copy")
     with pytest.raises(ValueError, match="native_erasure_hydration_media_identity_mismatch"):
@@ -918,7 +1170,10 @@ async def test_retained_hydration_copy_does_not_block_detached_sibling_cleanup(
     detached_path.unlink()
 
     epoch, _ = await _drive_to(receipt, await ensure_chat_erasure_binding(receipt), "reopened")
-    assert not retained_path.exists()
+    if retention == "alias":
+        assert not retained_path.exists()
+    else:
+        assert retained_path.read_bytes() == retained_bytes
     assert not detached_path.exists()
     assert (await resolve_chat_erasure_outcome(receipt))["completion_id"] == epoch.completion_id
     assert service._get_import_job(accepted.job_id).metadata == {
