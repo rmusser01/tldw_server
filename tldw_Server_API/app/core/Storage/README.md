@@ -43,6 +43,12 @@ Storage defines shared storage abstractions and local filesystem helpers used by
   the async `StorageBackend` protocol instead of constructing paths directly.
 - `FileSystemStorage` sanitizes path components, resolves paths under the
   configured root, writes bytes, and streams reads back to endpoint helpers.
+  Keys must be relative and cannot contain parent references or symlink
+  components, even when a link points to another file inside the root.
+  Invalid keys return false from `exists` and raise `StorageError` elsewhere.
+- Ingestion computes SHA-256 as the backend reads each original. The filesystem
+  backend copies and hashes bounded chunks off the event loop. A backend that
+  inspects a header can rewind before copying the complete stream.
 - Retained media originals use a fresh storage key for each upload. The new
   registration and retirement of earlier originals commit together. A cleanup
   failure leaves the superseded registration available for a later cleanup.
