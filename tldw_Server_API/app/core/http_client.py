@@ -1967,6 +1967,9 @@ def _enter_pinned_httpx_stream(
     **options: Any,
 ) -> httpx.Response:
     """Enter ``client.stream`` on the first vetted address that connects."""
+    if options.get("timeout") is None:
+        # HTTPX treats an explicit None as opting out of every phase limit.
+        options.pop("timeout", None)
 
     def open_stream(
         transport_url: str,
@@ -3524,6 +3527,7 @@ async def _httpx_stream_io(
     chunk_size: int | None = None,
     accepted_resolved_ips: tuple[str, ...] = (),
 ) -> AsyncIterator[tuple[httpx.Response, AsyncIterator[bytes]]]:
+    request_timeout = _timeout_or_client_default(timeout)
     original_url = url
     async with AsyncExitStack() as stack:
 
@@ -3547,7 +3551,7 @@ async def _httpx_stream_io(
                     json=json,
                     data=data,
                     files=files,
-                    timeout=timeout if final else _httpx_fallback_timeout(timeout, client),
+                    timeout=request_timeout if final else _httpx_fallback_timeout(request_timeout, client),
                     follow_redirects=False,
                     extensions=extensions,
                 )
@@ -7276,7 +7280,10 @@ async def adownload(
     max_bytes_total: int | None = None,
     require_content_type: str | None = None,
 ) -> Path:
-    # Reuse sync downloader in a thread to avoid blocking event loop on file I/O
+    # The worker uses a sync client. Carry over the borrowed client's phase
+    # limits without transferring the async connection pool to another thread.
+    if timeout is None and client is not None:
+        timeout = client.timeout
     return await asyncio.to_thread(
         download,
         url=url,
