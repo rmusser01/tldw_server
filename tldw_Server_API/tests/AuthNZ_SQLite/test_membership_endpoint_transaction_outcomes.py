@@ -322,7 +322,6 @@ async def test_contention_has_retryable_outcome_without_hidden_writes(
                 body=OrgInviteRedeemRequest(code=invite["code"]),
                 request=_request(),
                 principal=_principal(ids["first"]),
-                db=pool,
             )
         elif operation == "tenant":
             await admin_tenant_provisioning.provision_tenant(
