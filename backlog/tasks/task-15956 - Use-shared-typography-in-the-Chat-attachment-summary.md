@@ -29,6 +29,7 @@ Continue N25 in GitHub #3132 by applying shared type roles to the composer attac
 ADR required: no. This applies existing typography roles to the composer attachment summary and its compact page chip.
 Based on remote dev at c67eebfaaf. The typography regression assertion failed on the fixed heading size before implementation. All 54 focused tests in four suites passed. Chromium verified 36 cases covering WebUI and extension styles, default and enlarged type, and collapsed, read-only, and editable layouts. Compact page chips with long titles fit the available row width at 288 and 608 px. WebUI typechecking, extension compilation, scoped ESLint, and diff checks passed. Shared UI typecheck and product-state diagnostics matched dev. Bandit found zero Python lines in the touched TypeScript scope.
 Pull request: https://github.com/rmusser01/tldw_server/pull/4080
+Rebased #4080 onto b517cdabd3. Kept ID-keyed multi-image staging, removal and vision mismatch recovery. Seven tests across attachment summary and staging suites passed, including ordered cold reopen and warning actions. ESLint passed without warnings. No Python files changed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
