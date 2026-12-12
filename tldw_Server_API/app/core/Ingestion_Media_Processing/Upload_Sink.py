@@ -1232,16 +1232,34 @@ def get_default_file_validator() -> FileValidator:
     return _default_file_validator
 
 
+def _write_sanitized_copy(source: Path, text: str) -> Path:
+    """Keep the validated upload intact and preserve its filename for document parsers."""
+    directory = Path(tempfile.mkdtemp(prefix="sanitized_", dir=source.parent))
+    derivative = directory / source.name
+    try:
+        with derivative.open("x", encoding="utf-8") as output:
+            output.write(text)
+        return derivative
+    except _UPLOAD_SINK_NONCRITICAL_EXCEPTIONS:
+        derivative.unlink(missing_ok=True)
+        directory.rmdir()
+        raise
+
+
 def process_and_validate_file(
         file_path: Union[str, Path],
         validator: FileValidator,  # Pass an initialized FileValidator instance
         original_filename: Optional[str] = None,
         # Optional: allow specifying the media_type_key directly, bypassing extension detection
-        media_type_key_override: Optional[str] = None
+        media_type_key_override: Optional[str] = None,
+        *,
+        preserve_original: bool = False,
 ) -> ValidationResult:
     """
     Determines media type by extension (or uses override) and validates the file.
-    Handles archive content scanning if applicable.
+    Handles archive content scanning if applicable. With preserve_original, a
+    changed HTML/XML body goes to a sibling staging directory owned by the caller.
+    The returned file_path is always the path to use for processing.
     """
     p_file_path = Path(file_path)
     _original_filename = original_filename or p_file_path.name
@@ -1285,11 +1303,16 @@ def process_and_validate_file(
                     sanitized = validator.sanitize_html_content(text, media_config)
                 else:
                     sanitized = validator.sanitize_xml_content(text, media_config)
-                if sanitized and sanitized != text:
-                    p_file_path.write_text(sanitized, encoding='utf-8')
+                if sanitized != text:
+                    if preserve_original:
+                        validation_result.file_path = _write_sanitized_copy(p_file_path, sanitized)
+                    else:
+                        p_file_path.write_text(sanitized, encoding="utf-8")
                     logging.info("File content sanitized")
             except _UPLOAD_SINK_NONCRITICAL_EXCEPTIONS as e:
                 logging.warning("File sanitization failed (error_type={})", exception_type_for_log(e))
+                if preserve_original:
+                    raise FileValidationError("Could not prepare sanitized document.") from None
 
     return validation_result
 
