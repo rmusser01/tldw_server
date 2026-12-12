@@ -1,5 +1,5 @@
 ---
-id: TASK-15998
+id: TASK-16367
 title: Use shared caption typography across Chat controls
 status: Done
 labels:
@@ -30,6 +30,8 @@ Apply the #3132 N25 type scale to Chat captions, supporting labels, and compact 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR assessment: follow the existing typography tokens and the advisory policy in Docs/ADR/098-advisory-ui-design-drift-reporting.md. Plan: confirm the active PR boundaries, migrate the observed pixel sizes by text role, and verify the styles and affected behavior in both clients.
 Replaced 80 literal 10px and 11px sizes across 23 Chat files after checking the full existing PR file inventory and 18 recent PRs. The changes use 76 caption tokens and four uppercase label tokens. All 172 tests passed across 19 focused suites. Tailwind compiled both tokens for the WebUI and extension, and Chromium confirmed their default and overridden sizes using those generated stylesheets. Scoped ESLint passed with existing warnings. Bandit found no Python in the touched UI scope.
+Renumbered from TASK-15998 during review of #4204 to avoid a task collision on dev under ADR-084.
+Rebased #4204 onto a5128547dd. Only typography changed across the 23 components. Retained current rail visibility and template colors. 280 tests passed with one React instance. All 15 failures in cockpit-shell and cockpit-controls also failed on unmodified dev with the same assertions. ESLint reported 59 warnings and no errors. No Python files changed. TASK-15998 became TASK-16367.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
