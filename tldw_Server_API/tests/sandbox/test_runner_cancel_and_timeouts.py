@@ -239,7 +239,7 @@ def test_runner_execution_timeout_on_wait(monkeypatch: pytest.MonkeyPatch) -> No
     # Simulate docker create returns a CID, cp/start succeed, wait times out
     _stub_docker_resource_probes(monkeypatch)
 
-    def _check_output(args: list[str], text: bool = False, timeout: int | None = None):
+    def _check_output(args: list[str], text: bool = False, timeout: int | None = None, *, stderr: int | None = None):
         if args and args[0] == "docker" and args[1] not in ("image",):
             # docker create returns a CID once
             return "cid999"
@@ -290,7 +290,7 @@ def test_runner_startup_timeout_after_container_create_clears_tracking(monkeypat
     cid = "cid-start-timeout"
     _clear_docker_tracking(rid)
 
-    def _check_output(args: list[str], text: bool = False, timeout: int | None = None):
+    def _check_output(args: list[str], text: bool = False, timeout: int | None = None, *, stderr: int | None = None):
         if args[:2] == ["docker", "create"]:
             return cid
         return ""

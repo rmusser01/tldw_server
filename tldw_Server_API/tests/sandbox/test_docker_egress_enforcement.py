@@ -39,7 +39,7 @@ def test_docker_runner_uses_network_none_when_allowlist_enforced_non_granular(
     class _Called(Exception):
         pass
 
-    def fake_check_output(cmd, text=False, timeout=None):  # type: ignore[no-redef]
+    def fake_check_output(cmd, text=False, timeout=None, *, stderr=None):  # type: ignore[no-redef]
         nonlocal recorded_cmds
         recorded_cmds.append(list(cmd))
         # Simulate failure after capture so we don't need the rest of the flow
@@ -84,7 +84,7 @@ def test_docker_runner_creates_dedicated_network_when_granular_enabled(monkeypat
         recorded_cmds.append(list(args))
         return 0
 
-    def fake_check_output(cmd, text=False, timeout=None):
+    def fake_check_output(cmd, text=False, timeout=None, *, stderr=None):
 
         recorded_cmds.append(list(cmd))
         raise _Called()
@@ -176,7 +176,7 @@ def test_docker_runner_fails_closed_when_granular_egress_rules_fail(monkeypatch:
         check_calls.append(list(args))
         return SimpleNamespace(returncode=0)
 
-    def _fake_check_output(cmd, text: bool = False, timeout: int | None = None) -> str:
+    def _fake_check_output(cmd, text: bool = False, timeout: int | None = None, *, stderr: int | None = None) -> str:
         del text, timeout
         cmd_list = list(cmd)
         if cmd_list[:3] == ["docker", "version", "--format"]:

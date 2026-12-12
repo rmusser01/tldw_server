@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import shutil
@@ -73,36 +74,17 @@ class DockerRunner:
         return is_truthy(v)
 
     @staticmethod
-    def _redact_docker_command(cmd: list[str]) -> list[str]:
-        redacted: list[str] = []
-        idx = 0
-        while idx < len(cmd):
-            token = cmd[idx]
-            if token.startswith("--env="):
-                assignment = token.split("=", 1)[1]
-                redacted.append(f"--env={DockerRunner._redact_env_assignment(assignment)}")
-                idx += 1
-                continue
-            redacted.append(token)
-            if token in {"-e", "--env"} and idx + 1 < len(cmd):
-                assignment = str(cmd[idx + 1])
-                redacted.append(DockerRunner._redact_env_assignment(assignment))
-                idx += 2
-                continue
-            idx += 1
-        return redacted
-
-    @staticmethod
-    def _redact_env_assignment(assignment: str) -> str:
-        if "=" not in assignment:
-            return assignment
-        key = assignment.split("=", 1)[0].strip() or "<env>"
-        return f"{key}=<redacted>"
-
-    @staticmethod
-    def _format_docker_failure(action: str, exc: subprocess.CalledProcessError, cmd: list[str]) -> str:
-        redacted_cmd = " ".join(DockerRunner._redact_docker_command([str(part) for part in cmd]))
-        return f"{action} failed (exit {exc.returncode}; cmd: {redacted_cmd})"
+    def _log_create(run_id: str, image: str, pids: int, workspace_mb: int, log_bytes: int) -> None:
+        """Report launch settings without copying user inputs or host paths into logs."""
+        logger.info(
+            "Sandbox runtime=docker stage=create run_id={run_id} image_ref_sha256={image_hash} "
+            "pids_limit={pids} workspace_mb={workspace_mb} log_bytes={log_bytes}",
+            run_id=run_id,
+            image_hash=hashlib.sha256(image.encode()).hexdigest(),
+            pids=pids,
+            workspace_mb=workspace_mb,
+            log_bytes=log_bytes,
+        )
 
     @staticmethod
     def _docker_version() -> str | None:
@@ -250,15 +232,7 @@ class DockerRunner:
             return True
 
     def start_run(self, run_id: str, spec: RunSpec, session_workspace: str | None = None) -> RunStatus:
-        env_keys = sorted(str(key) for key in (spec.env or {}))
-        logger.debug(
-            "DockerRunner.start_run called runtime={} image={!r} command_len={} env_keys={} network_policy={!r}",
-            spec.runtime,
-            spec.base_image,
-            len(spec.command or []),
-            env_keys,
-            spec.network_policy,
-        )
+        logger.debug("Sandbox runtime=docker stage=prepare run_id={}", run_id)
         # Fake mode for tests/CI without Docker
         if self._truthy(os.getenv("TLDW_SANDBOX_DOCKER_FAKE_EXEC")):
             now = datetime.utcnow()
@@ -433,7 +407,7 @@ class DockerRunner:
             try:
                 staged_input_tmpdir.cleanup()
             except _DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(f"Failed to clean Docker staged inputs for run {run_id}: {exc}")
+                logger.debug("Failed to clean Docker staged inputs run_id={}, error={}", run_id, type(exc).__name__)
             staged_input_tmpdir = None
             staged_input_dir = None
 
@@ -442,7 +416,9 @@ class DockerRunner:
             try:
                 os.chmod(path, 0o755)  # nosec B103
             except _DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(f"Failed to chmod Docker staged input directory {path!r}: {exc}")
+                logger.debug(
+                    "Failed to chmod Docker staged input directory run_id={}, error={}", run_id, type(exc).__name__
+                )
 
         def _normalize_staged_parent_dirs(path: str, root_dir: str) -> None:
             """Normalize every staged directory from the staging root to the target path."""
@@ -452,13 +428,15 @@ class DockerRunner:
             try:
                 rel_path = os.path.relpath(path_abs, root_abs)
             except _DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(f"Failed to normalize Docker staged input path {path!r}: {exc}")
+                logger.debug(
+                    "Failed to normalize Docker staged input path run_id={}, error={}", run_id, type(exc).__name__
+                )
                 _normalize_staged_dir(path_abs)
                 return
             if rel_path == ".":
                 return
             if rel_path == os.pardir or rel_path.startswith(os.pardir + os.sep):
-                logger.debug(f"Skipping chmod normalization outside Docker staged root {path!r}")
+                logger.debug("Skipping chmod normalization outside Docker staged root run_id={}", run_id)
                 return
             current = root_abs
             for part in rel_path.split(os.sep):
@@ -472,7 +450,9 @@ class DockerRunner:
             try:
                 os.chmod(path, 0o644)  # nosec B103
             except _DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(f"Failed to chmod Docker staged input file {path!r}: {exc}")
+                logger.debug(
+                    "Failed to chmod Docker staged input file run_id={}, error={}", run_id, type(exc).__name__
+                )
 
         def _safe_workspace_path(path: str) -> str:
             """Return a relative destination path safe for staging under /workspace."""
@@ -487,15 +467,17 @@ class DockerRunner:
                 for fname in files:
                     src_path = os.path.join(root, fname)
                     if os.path.islink(src_path):
-                        logger.debug(f"Skipping symlinked Docker staged workspace input {src_path!r}")
+                        logger.debug("Skipping symlinked Docker staged workspace input run_id={}", run_id)
                         continue
                     src_real = os.path.realpath(src_path)
                     try:
                         if os.path.commonpath([base_real, src_real]) != base_real:
-                            logger.debug(f"Skipping Docker staged workspace input outside base dir {src_path!r}")
+                            logger.debug("Skipping Docker staged workspace input outside base dir run_id={}", run_id)
                             continue
                     except _DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS as exc:
-                        logger.debug(f"Skipping Docker staged workspace input {src_path!r}: {exc}")
+                        logger.debug(
+                            "Skipping Docker staged workspace input run_id={}, error={}", run_id, type(exc).__name__
+                        )
                         continue
                     rel_path = fname if rel_root == "." else os.path.join(rel_root, fname)
                     safe_rel_path = _safe_workspace_path(rel_path)
@@ -506,7 +488,9 @@ class DockerRunner:
                     try:
                         shutil.copy2(src_path, dst_path, follow_symlinks=False)
                     except _DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS as exc:
-                        logger.debug(f"Skipping unreadable Docker staged workspace input {src_path!r}: {exc}")
+                        logger.debug(
+                            "Skipping unreadable Docker staged workspace input run_id={}, error={}", run_id, type(exc).__name__
+                        )
                         continue
                     _normalize_staged_file(dst_path)
 
@@ -554,7 +538,7 @@ class DockerRunner:
         # Working dir
         cmd += ["-w", "/workspace"]
 
-        # Env vars (non-secret)
+        # Environment values belong only in the subprocess arguments.
         env: dict[str, str] = spec.env or {}
         for k, v in env.items():
             # basic sanitization: avoid newlines
@@ -620,13 +604,13 @@ class DockerRunner:
         if max_log <= 0:
             max_log = 10 * 1024 * 1024
         cmd[2:2] = ["--log-driver", "local", "--log-opt", f"max-size={max_log}", "--log-opt", "max-file=1"]
-        logger.info(f"Starting docker run: {' '.join(self._redact_docker_command(cmd))}")
+        self._log_create(run_id, image, pids_limit, ws_cap, max_log)
         started = datetime.utcnow()
         hub = get_hub()
 
         try:
             remaining = max(1, int((deadline - datetime.utcnow()).total_seconds()))
-            cid = subprocess.check_output(cmd, text=True, timeout=remaining).strip()
+            cid = subprocess.check_output(cmd, text=True, timeout=remaining, stderr=subprocess.DEVNULL).strip()
         except FileNotFoundError:
             _cleanup_staged_inputs()
             self._cleanup_egress_resources(egress_net_name, egress_label, cleanup_rules=False)
@@ -660,10 +644,10 @@ class DockerRunner:
             _cleanup_staged_inputs()
             self._cleanup_egress_resources(egress_net_name, egress_label, cleanup_rules=False)
             self._clear_run_tracking(run_id)
-            failure = self._format_docker_failure("docker create", e, cmd)
+            failure = f"docker create failed (exit {e.returncode}, run_id={run_id})"
             if security_opts:
-                raise RuntimeError(f"{failure} with configured security options") from e
-            raise RuntimeError(failure) from e
+                raise RuntimeError(f"{failure} with configured security options") from None
+            raise RuntimeError(failure) from None
 
         # Register container for cancellation
         try:
@@ -983,7 +967,7 @@ class DockerRunner:
                         with contextlib.suppress(_DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS):
                             shutil.rmtree(host_ws, ignore_errors=True)
         except _DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS as e:
-            logger.debug(f"Artifact collection failed: {e}")
+            logger.debug("Artifact collection failed run_id={}, error={}", run_id, type(e).__name__)
 
         phase = RunPhase.completed if exit_code == 0 else RunPhase.failed
         msg = "Docker execution finished" if exit_code == 0 else f"Docker execution failed (exit={exit_code})"
