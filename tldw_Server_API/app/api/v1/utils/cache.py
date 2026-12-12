@@ -168,7 +168,11 @@ def generate_etag(payload: Any) -> str:
 
     The ETag is a hex MD5 of a deterministic JSON serialization.
     """
-    serialized = _serialize_for_etag(payload)
+    return _etag_for_serialized(_serialize_for_etag(payload))
+
+
+def _etag_for_serialized(serialized: str) -> str:
+    """Hash the same deterministic JSON representation used for a cache fill."""
     return hashlib.md5(serialized.encode("utf-8"), usedforsecurity=False).hexdigest()
 
 
@@ -239,12 +243,12 @@ def cache_response(
     - When a media_id is provided, an index set is maintained to support
       targeted invalidation.
     """
-    etag = generate_etag(payload)
+    serialized = _serialize_for_etag(payload)
+    etag = _etag_for_serialized(serialized)
     cache = client or get_cache_client()
     if cache is None:
         return etag
     try:
-        serialized = _serialize_for_etag(payload)
         cache.setex(key, CACHE_TTL, f"{etag}|{serialized}")
         if media_id is not None:
             try:
