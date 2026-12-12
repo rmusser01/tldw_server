@@ -1,9 +1,9 @@
 import json
-import types
 from contextlib import contextmanager
 
-from tldw_Server_API.app.core.Claims_Extraction import claims_alert_delivery
+from tldw_Server_API.app.core.Claims_Extraction import claims_alert_delivery, claims_webhook
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+from tldw_Server_API.app.core.Utils import backoff
 
 
 def test_claims_webhook_delivery_retries_and_records(monkeypatch, tmp_path):
@@ -46,12 +46,7 @@ def test_claims_webhook_delivery_retries_and_records(monkeypatch, tmp_path):
         fake_fetch,
     )
     monkeypatch.setattr(claims_alert_delivery, "record_claims_webhook_delivery", fake_record_delivery)
-    monkeypatch.setattr(claims_alert_delivery.random, "uniform", lambda *_args, **_kwargs: 1.0)
-    proxy_time = types.SimpleNamespace(
-        time=claims_alert_delivery.time.time,
-        sleep=lambda *_args, **_kwargs: None,
-    )
-    monkeypatch.setattr(claims_alert_delivery, "time", proxy_time)
+    monkeypatch.setattr(claims_webhook, "sleep", lambda _: None)
 
     delivered = claims_alert_delivery.deliver_claims_alert_webhook(
         url="https://example.com/webhook",
@@ -112,12 +107,9 @@ def test_claims_webhook_backoff_schedule(monkeypatch, tmp_path):
         fake_fetch,
     )
     monkeypatch.setattr(claims_alert_delivery, "record_claims_webhook_delivery", lambda **_kwargs: None)
-    monkeypatch.setattr(claims_alert_delivery.random, "uniform", lambda *_args, **_kwargs: 1.0)
-    proxy_time = types.SimpleNamespace(
-        time=claims_alert_delivery.time.time,
-        sleep=lambda delay: sleeps.append(delay),
-    )
-    monkeypatch.setattr(claims_alert_delivery, "time", proxy_time)
+    # Exercise the upper bound of every decorrelated jitter interval.
+    monkeypatch.setattr(backoff.random, "uniform", lambda low, high: high)
+    monkeypatch.setattr(claims_webhook, "sleep", sleeps.append)
 
     delivered = claims_alert_delivery.deliver_claims_alert_webhook(
         url="https://example.com/webhook",
@@ -169,12 +161,7 @@ def test_claims_webhook_4xx_does_not_retry(monkeypatch, tmp_path):
     )
     monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fake_fetch)
     monkeypatch.setattr(claims_alert_delivery, "record_claims_webhook_delivery", lambda **kwargs: delivery_calls.append(kwargs))
-    monkeypatch.setattr(claims_alert_delivery.random, "uniform", lambda *_args, **_kwargs: 1.0)
-    proxy_time = types.SimpleNamespace(
-        time=claims_alert_delivery.time.time,
-        sleep=lambda delay: sleeps.append(delay),
-    )
-    monkeypatch.setattr(claims_alert_delivery, "time", proxy_time)
+    monkeypatch.setattr(claims_webhook, "sleep", sleeps.append)
 
     delivered = claims_alert_delivery.deliver_claims_alert_webhook(
         url="https://example.com/webhook",
