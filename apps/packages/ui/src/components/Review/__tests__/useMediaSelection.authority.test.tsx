@@ -533,7 +533,8 @@ describe('media selection authority', () => {
             MEDIA_REVIEW_SELECTION_SNAPSHOT_SETTING,
             { version: 1, authorityKey: "verified-a", selectedIds: ids }
           )
-          expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith("/media-multi")
+          // Compare opens in place so the Inspector keeps its selection (2026-12-11 review F9).
+          expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith({ pathname: "/", search: "?view=compare" })
           expect(view.feedback.error).not.toHaveBeenCalled()
         }
       )
