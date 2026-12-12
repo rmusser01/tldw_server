@@ -143,7 +143,9 @@ Determinism:
   populated scan exactly 25. Both rely on the fresh backend the runner
   starts, on its single worker, and on `a11y.spec.ts` sorting first.
 - Request counts come from `next dev`, where React StrictMode runs effects
-  twice; the baseline notes which duplicates look dev-only. The request
+  twice. Duplicates that a production build was measured not to make have
+  notes starting "StrictMode only (dev)"; they stay in the baseline while it
+  measures `next dev`. The request
   budget requires the page to be ready before `idleFromMs`, so a slow
   environment fails clearly instead of looking like polling.
 

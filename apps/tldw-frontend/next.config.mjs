@@ -3,6 +3,7 @@ import { createRequire } from 'module';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { validateNetworkingConfig } from './scripts/validate-networking-config.mjs';
+import { readAudioMassRuntime } from './scripts/prepare-audiomass.mjs';
 
 /** @type {import('next').NextConfig} */
 const __filename = fileURLToPath(import.meta.url);
@@ -104,6 +105,19 @@ const contentSecurityPolicy = [
   "frame-src 'self' blob: data: https: http:"
 ].join('; ');
 
+const audioMassContentSecurityPolicy = (scriptHash) => [
+  'sandbox allow-scripts',
+  "frame-ancestors 'self'",
+  "default-src 'none'",
+  "script-src 'sha256-" + scriptHash + "'",
+  "style-src 'unsafe-inline'",
+  "connect-src 'none'",
+  "frame-src 'none'",
+  "worker-src 'none'",
+  "form-action 'none'",
+  "base-uri 'none'",
+].join('; ');
+
 const nextConfig = {
   reactStrictMode: true,
   reactCompiler: false,
@@ -118,6 +132,9 @@ const nextConfig = {
   // Support loopback-origin access during local dev, e.g. 127.0.0.1 -> localhost.
   allowedDevOrigins: ['localhost', '127.0.0.1', '[::1]'],
   async headers() {
+    // Safari releases that evaluate 'self' against the opaque frame origin
+    // need the packaged script's exact hash to run it.
+    const { scriptHash } = await readAudioMassRuntime();
     return [
       {
         source: '/:path*',
@@ -148,6 +165,15 @@ const nextConfig = {
             key: 'Permissions-Policy',
             value: 'camera=(), microphone=(self), geolocation=()',
           },
+        ],
+      },
+      {
+        source: '/audiomass/v1/index.html',
+        headers: [
+          { key: 'Content-Security-Policy', value: audioMassContentSecurityPolicy(scriptHash) },
+          { key: 'X-Frame-Options', value: 'SAMEORIGIN' },
+          { key: 'Referrer-Policy', value: 'no-referrer' },
+          { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
         ],
       },
       // Mailed links put a token in the /auth page URL: no request the page

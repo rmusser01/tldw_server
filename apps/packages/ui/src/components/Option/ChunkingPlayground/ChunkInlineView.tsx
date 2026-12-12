@@ -1,6 +1,7 @@
 import React, { useMemo } from "react"
 import { useTranslation } from "react-i18next"
-import { Alert, Tooltip } from "antd"
+import { Tooltip } from "antd"
+import { Alert } from "@/components/ui/primitives/Alert"
 import { useDarkMode } from "@/hooks/useDarkmode"
 import { getChunkColor, type Chunk } from "@/services/chunking"
 
@@ -103,8 +104,7 @@ export const ChunkInlineView: React.FC<ChunkInlineViewProps> = ({
   if (!preview) {
     return (
       <Alert
-        type="info"
-        showIcon
+        variant="info"
         title={t(
           "settings:chunkingPlayground.inlineUnavailable",
           "Inline view requires character offsets; switch to Cards to inspect chunks."

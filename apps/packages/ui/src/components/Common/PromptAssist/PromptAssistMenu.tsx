@@ -30,6 +30,8 @@ export type PromptAssistMenuProps = {
   triggerRef?: RefObject<HTMLButtonElement | null>
   disabled?: boolean
   compact?: boolean
+  /** Compact only: name the action beside its icon, as a labelled Tools control. */
+  showLabel?: boolean
   placement?: "top" | "bottom"
 }
 
@@ -65,6 +67,7 @@ export function PromptAssistMenu({
   triggerRef: providedTriggerRef,
   disabled = false,
   compact = false,
+  showLabel = false,
   placement = "bottom"
 }: PromptAssistMenuProps) {
   const { t } = useTranslation(["common"])
@@ -296,7 +299,9 @@ export function PromptAssistMenu({
         aria-label={t("common:promptAssist.trigger", "Improve prompt")}
         title={t("common:promptAssist.trigger", "Improve prompt")}
         className={
-          compact
+          compact && showLabel
+            ? `${COMPOSER_TOOLBAR_TOKENS.textControl} bg-transparent text-text-muted transition-colors hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50`
+            : compact
             ? // A ghost icon beside Send (CC-07): 44px for touch, 32px on wider screens.
               `inline-flex h-11 w-11 min-h-[44px] min-w-[44px] ${COMPOSER_TOOLBAR_TOKENS.iconControl} items-center justify-center ${COMPOSER_TOOLBAR_TOKENS.radius} border border-transparent bg-transparent p-0 text-sm font-medium text-text-muted hover:bg-muted hover:text-text disabled:cursor-not-allowed disabled:opacity-50`
             : "inline-flex min-h-11 items-center gap-2 rounded-md border border-border bg-surface px-3 text-sm font-medium hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
@@ -304,7 +309,11 @@ export function PromptAssistMenu({
         disabled={disabled}
         onClick={() => setOpen((value) => !value)}>
         <Sparkles aria-hidden="true" className="h-4 w-4" />
-        {compact ? null : t("common:promptAssist.label", "Improve my prompt")}
+        {compact
+          ? showLabel
+            ? t("common:promptAssist.trigger", "Improve prompt")
+            : null
+          : t("common:promptAssist.label", "Improve my prompt")}
       </button>
       {open ? (
         <PromptAssistBodyPortal

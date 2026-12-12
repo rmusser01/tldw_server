@@ -248,18 +248,21 @@ describe("P0/P1 tutorial selector contracts", () => {
     const headerContent = readSource("components/Notes/NotesEditorHeader.tsx")
     const editorPaneContent = readSource("components/Notes/NotesEditorPane.tsx")
     const sidebarContent = readSource("components/Notes/NotesSidebar.tsx")
+    const viewControlsContent = readSource("components/Notes/NotesViewControls.tsx")
 
     // Sidebar anchors
     const sidebarAnchors = [
       'data-testid="notes-list-region"',
-      'data-testid="notes-mode-active"',
-      'data-testid="notes-mode-trash"',
       'data-testid="notes-sort-select"',
       'data-testid="notes-notebook-select"'
     ]
     for (const anchor of sidebarAnchors) {
       expect(sidebarContent).toContain(anchor)
     }
+    // The Notes/Trash radios moved into the Views controls (NL-12).
+    expect(sidebarContent).toContain("<NotesViewControls")
+    expect(viewControlsContent).toContain("'notes-mode-active'")
+    expect(viewControlsContent).toContain("'notes-mode-trash'")
 
     // Editor pane anchors
     expect(editorPaneContent).toContain('data-testid="notes-editor-region"')

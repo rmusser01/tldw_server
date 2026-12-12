@@ -48,6 +48,7 @@ from tldw_Server_API.app.core.Usage import quota_checks, quota_resolver
 from tldw_Server_API.app.core.UserProfiles.overrides_repo import UserProfileOverridesRepo
 
 STORAGE_QUOTA_KEY = "limits.storage_quota_mb"
+_NATIVE_STORAGE_DIRECTORIES = {"chat_assets", DatabasePaths.SECTION_AUDIO_SUBDIR}
 
 
 async def _run_blocking_with_lock(func: Callable[[], None]) -> None:
@@ -571,7 +572,7 @@ class StorageQuotaService:
             return 0
         try:
             for entry in path_obj.rglob('*'):
-                if exclude_native and entry.relative_to(path_obj).parts[0] == 'chat_assets':
+                if exclude_native and entry.relative_to(path_obj).parts[0] in _NATIVE_STORAGE_DIRECTORIES:
                     continue
                 if entry.is_file():
                     try:
@@ -646,7 +647,7 @@ class StorageQuotaService:
             return breakdown
         try:
             for entry in path_obj.rglob('*'):
-                if entry.relative_to(path_obj).parts[0] == 'chat_assets':
+                if entry.relative_to(path_obj).parts[0] in _NATIVE_STORAGE_DIRECTORIES:
                     continue
                 if entry.is_file():
                     try:

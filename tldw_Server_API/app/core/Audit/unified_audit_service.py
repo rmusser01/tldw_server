@@ -1254,7 +1254,10 @@ class UnifiedAuditService:
             await db.execute("CREATE INDEX IF NOT EXISTS idx_risk_score ON audit_events(risk_score)")
             await db.execute("CREATE INDEX IF NOT EXISTS idx_ip ON audit_events(context_ip_address)")
             await db.execute("CREATE INDEX IF NOT EXISTS idx_session_id ON audit_events(context_session_id)")
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_endpoint ON audit_events(context_endpoint)")
+            await db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_endpoint_timestamp_event "
+                "ON audit_events(context_endpoint, timestamp, event_id)"
+            )
             await db.execute("CREATE INDEX IF NOT EXISTS idx_user_agent ON audit_events(context_user_agent)")
             # Additional indexes for common resource/action filters
             await db.execute("CREATE INDEX IF NOT EXISTS idx_resource_type ON audit_events(resource_type)")
@@ -2251,6 +2254,8 @@ class UnifiedAuditService:
         result_count: Optional[int] = None,
         metadata: Optional[dict[str, Any]] = None,
         tenant_user_id_override: Optional[str] = None,
+        *,
+        event_id: Optional[str] = None,
     ) -> str:
         """
         Log an audit event.
@@ -2290,6 +2295,7 @@ class UnifiedAuditService:
                 category=category,
             )
         event = AuditEvent(
+            event_id=event_id or str(uuid4()),
             category=category,
             event_type=event_type,
             severity=severity,
@@ -3173,6 +3179,57 @@ class UnifiedAuditService:
                 )
             return inserted
 
+    async def _flush_before_query(self) -> None:
+        self._touch()
+        try:
+            await self.flush(raise_on_failure=True)
+        except asyncio.CancelledError:
+            raise
+        except _AUDIT_NONCRITICAL_EXCEPTIONS as e:
+            logger.error(f"Failed to flush before query: {e}")
+            raise AuditReadError("Failed to flush audit buffer before query") from e
+
+    @asynccontextmanager
+    async def event_query_snapshot(
+        self,
+        *,
+        event_types: list[AuditEventType],
+        categories: list[AuditEventCategory],
+        endpoint: str,
+        user_id: Optional[str],
+        allow_cross_tenant: bool = False,
+    ) -> AsyncGenerator[Callable[..., Awaitable[list[dict[str, Any]]]], None]:
+        """Read filtered pages and their overlap from a single SQLite snapshot."""
+        await self._flush_before_query()
+        base_query, base_params = self._build_events_query(
+            event_types=event_types, categories=categories, endpoint=endpoint,
+            user_id=user_id, allow_cross_tenant=allow_cross_tenant,
+        )
+        async with self._read_db() as db:
+            await db.execute("BEGIN")
+
+            async def page(
+                *,
+                limit: int,
+                event_ids: Optional[list[str]] = None,
+                after_key: Optional[tuple[str, str]] = None,
+            ) -> list[dict[str, Any]]:
+                query = "SELECT * " + base_query
+                params = base_params.copy()
+                if event_ids is not None:
+                    placeholders = ",".join("?" for _ in event_ids)
+                    query += f" AND event_id IN ({placeholders})"
+                    params.extend(event_ids)
+                if after_key is None:
+                    query += " ORDER BY timestamp DESC, event_id DESC"
+                else:
+                    query += " AND (timestamp, event_id) > (?, ?) ORDER BY timestamp, event_id"
+                    params.extend(after_key)
+                async with db.execute(query + " LIMIT ?", [*params, limit]) as cursor:
+                    return [dict(row) for row in await cursor.fetchall()]
+
+            yield page
+
     async def query_events(
         self,
         start_time: Optional[datetime] = None,
@@ -3192,15 +3249,7 @@ class UnifiedAuditService:
         allow_cross_tenant: bool = False,
     ) -> list[dict[str, Any]]:
         """Query audit events with filters"""
-        self._touch()
-        try:
-            await self.flush(raise_on_failure=True)
-        except asyncio.CancelledError:
-            raise
-        except _AUDIT_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Failed to flush before query: {e}")
-            raise AuditReadError("Failed to flush audit buffer before query") from e
-
+        await self._flush_before_query()
         base_query, params = self._build_events_query(
             start_time=start_time,
             end_time=end_time,

@@ -2,6 +2,7 @@ import React from "react"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
+import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 import type { useSharedWithMe as useSharedWithMeHook } from "@/hooks/useSharing"
 import type {
   SharedWithMeItem,
@@ -49,6 +50,10 @@ vi.mock("@/hooks/useSharing", () => ({
 
 vi.mock("react-router-dom", () => ({
   useNavigate: () => sharingMocks.navigate
+}))
+
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({ t: (_key: string, fallback: string) => fallback })
 }))
 
 describe("SharedWithMe states", () => {
@@ -139,7 +144,7 @@ describe("SharedWithMe states", () => {
     expect(diagnostics).not.toContain("[antd: Space] `direction` is deprecated")
   })
 
-  it("renders the canonical empty response", () => {
+  it("renders the shared empty state for a canonical empty response", () => {
     const emptyResponse = {
       items: [],
       total: 0
@@ -153,24 +158,38 @@ describe("SharedWithMe states", () => {
     render(<SharedWithMe />)
 
     expect(
-      screen.getByText("No shared workspaces available yet.")
-    ).toBeInTheDocument()
+      screen
+        .getByRole("heading", { name: "No shared workspaces available yet." })
+        .closest('[data-ds-component="EmptyState"]')
+    ).toHaveAttribute("data-ds-component", "EmptyState")
   })
 
-  it("renders the loading state", () => {
+  it("publishes the initial loading message to the already-mounted live region", () => {
     sharingMocks.useSharedWithMe.mockReturnValue({
       data: undefined,
       isLoading: true,
       error: null
     })
 
-    const { container } = render(<SharedWithMe />)
+    const { container, rerender } = render(<LiveAnnouncer>{null}</LiveAnnouncer>)
+    const liveRegion = screen.getByTestId("live-announcer-polite")
+    expect(liveRegion).toBeEmptyDOMElement()
 
-    expect(container.querySelector(".ant-spin")).not.toBeNull()
+    rerender(
+      <LiveAnnouncer>
+        <SharedWithMe />
+      </LiveAnnouncer>
+    )
+
+    expect(screen.getByTestId("live-announcer-polite")).toBe(liveRegion)
+    expect(liveRegion).toHaveTextContent("Loading...")
+    expect(
+      container.querySelector('[data-ds-component="LoadingState"]')
+    ).toHaveTextContent("Loading...")
     expect(screen.queryByText("Policy Deck")).not.toBeInTheDocument()
   })
 
-  it("renders the query error", () => {
+  it("announces the query error with the shared alert", () => {
     sharingMocks.useSharedWithMe.mockReturnValue({
       data: undefined,
       isLoading: false,
@@ -179,9 +198,9 @@ describe("SharedWithMe states", () => {
 
     render(<SharedWithMe />)
 
-    expect(
-      screen.getByText("Could not load shared workspaces")
-    ).toBeInTheDocument()
+    const alert = screen.getByRole("alert")
+    expect(alert).toHaveAttribute("data-ds-component", "Alert")
+    expect(alert).toHaveTextContent("Could not load shared workspaces")
   })
 
   it("renders fallback access labels and friendlier owner text", () => {

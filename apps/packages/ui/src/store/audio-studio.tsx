@@ -113,7 +113,7 @@ const getRevision = (project: ServiceAudioStudioProject): string | undefined =>
 const resolveActiveProject = (
   projects: AudioStudioProject[],
   activeProjectId: string | null
-) => projects.find((project) => project.project_id === activeProjectId) ?? null
+) => projects.find((project) => project.project_id === activeProjectId && project.status !== "archived") ?? null
 
 const initialState = {
   jobIntents: {} as Record<string, AudioStudioAdmissionIntent>,
@@ -134,7 +134,7 @@ export const useAudioStudioStore = createWithEqualityFn<AudioStudioStore>(
         const activeProject =
           state.activeProject?.workflow === workflow
             ? state.activeProject
-            : state.projects.find((project) => project.workflow === workflow) ?? null
+            : state.projects.find((project) => project.workflow === workflow && project.status !== "archived") ?? null
         return {
           activeWorkflow: workflow,
           activeProjectId: activeProject?.project_id ?? null,

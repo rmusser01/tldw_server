@@ -66,7 +66,10 @@ import {
   servicePromptTargetsMatch
 } from "@/services/tldw/service-prompt-scope-error"
 import { deriveScopedUserId } from "@/utils/media-navigation-scope"
-import { deriveConnectionAuthorityId } from "@/services/chat-surface-scope"
+import {
+  deriveConnectionAuthorityId,
+  deriveSingleUserApiKeyCredentialScope
+} from "@/services/chat-surface-scope"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 
 const ERROR_LOG_THROTTLE_MS = 15_000
@@ -503,6 +506,21 @@ const normalizeGetScopeServer = (value: string): string | null => {
 
 type DirectConfigSnapshot = Awaited<ReturnType<typeof resolveDirectConfig>>
 
+/**
+ * The API key a direct GET sends, as a one-way digest and never the key
+ * itself, so reads made with different keys share neither a request nor a 429
+ * cooldown. request-core sends a runtime key ahead of the configured one. A
+ * multi-user bearer is already told apart by its principal.
+ */
+const directGetApiKeyScope = (
+  config: NonNullable<DirectConfigSnapshot>
+): string | null => {
+  const runtimeApiKey = String(getRuntimeSingleUserApiKeyOverride() || "").trim()
+  return runtimeApiKey
+    ? deriveSingleUserApiKeyCredentialScope("single-user", runtimeApiKey)
+    : deriveSingleUserApiKeyCredentialScope(config.authMode, config.apiKey)
+}
+
 interface DirectRequestContext {
   config: DirectConfigSnapshot
   scope: string
@@ -539,9 +557,11 @@ const resolveDirectGetRequestContext = async (
     authMode: config.authMode
   })
   if (principal === "user:anonymous") return null
+  const apiKeyScope = directGetApiKeyScope(config)
   return {
     config,
-    scope: `${server}:auth:${authMode}:org:${org}:${principal}`,
+    scope: `${server}:auth:${authMode}:org:${org}:${principal}` +
+      (apiKeyScope ? `:${apiKeyScope}` : ""),
     storage
   }
 }

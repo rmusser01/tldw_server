@@ -171,10 +171,24 @@ def _fresh_env() -> dict[str, str]:
     return env
 
 
+CHAT_HANDLER_CORE_MODULES = (
+    "chat_validators",
+    "completion_admission",
+    "completion_errors",
+    "completion_execution",
+    "completion_macros",
+    "completion_persona",
+    "completion_preparation",
+    "completion_settings",
+    "completion_stream_response",
+    "conversation_scope",
+)
+
 IMPORT_FIRST_MODULES = (
     *(f"{CHAT_PKG}.{m}" for m in DESTINATIONS),
     f"{CHAT_PKG}.chat_service",
     f"{CHAT_PKG}.call_state",
+    *(f"{CHAT_PKG}.{m}" for m in CHAT_HANDLER_CORE_MODULES),
     "tldw_Server_API.app.api.v1.endpoints.chat",
 )
 
@@ -253,9 +267,8 @@ HANDLER_USE_CASE_MODULES: dict[str, tuple[str, ...]] = {
     "api/v1/endpoints/character_chat_sessions.py": ("core/LLM_Calls/routing/auto_select.py",),
     "api/v1/endpoints/chat.py": (
         "api/v1/utils/chat_http_errors.py",
-        "core/Chat/completion_admission.py",
-        "core/Chat/completion_execution.py",
-        "core/Chat/completion_preparation.py",
+        *(f"core/Chat/{m}.py" for m in CHAT_HANDLER_CORE_MODULES),
+        "core/Chat/persistence_service.py",
         "core/LLM_Calls/routing/auto_select.py",
     ),
     "api/v1/endpoints/persona.py": (
@@ -744,13 +757,25 @@ def test_a_direct_purge_call_is_reported() -> None:
     ]
 
 
-def test_chat_completion_call_params_match_the_handler_signature() -> None:
+def test_chat_completion_call_only_copies_parameters_read_by_the_pipeline() -> None:
     from tldw_Server_API.app.core.Chat import call_state
 
-    tree = ast.parse((APP_ROOT / "api/v1/endpoints/chat.py").read_text(encoding="utf-8"))
+    endpoint = "api/v1/endpoints/chat.py"
+    tree = ast.parse((APP_ROOT / endpoint).read_text(encoding="utf-8"))
     fn = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "create_chat_completion")
-    assert call_state.CHAT_COMPLETION_PARAMS == tuple(a.arg for a in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs))
-    assert len(call_state.CHAT_COMPLETION_PARAMS) == 14
+    signature = tuple(a.arg for a in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs))
+    stages = [ast.parse((APP_ROOT / m).read_text(encoding="utf-8")) for m in HANDLER_USE_CASE_MODULES[endpoint]]
+    reads = {
+        n.attr
+        for root in [fn, *stages]
+        for n in ast.walk(root)
+        if isinstance(n, ast.Attribute)
+        and isinstance(n.ctx, ast.Load)
+        and isinstance(n.value, ast.Name)
+        and n.value.id == "state"
+    }
+    assert len(signature) == 14
+    assert call_state.CHAT_COMPLETION_PARAMS == tuple(name for name in signature if name in reads)
 
 
 def test_unset_chat_completion_slot_reads_like_an_unbound_local() -> None:
@@ -1149,6 +1174,21 @@ def test_endpoint_deps_read_the_module_at_call_time() -> None:
         assert proxy_names(APP_ROOT, endpoint, DEPS_PROXIES), endpoint
 
 
+def test_chat_completion_proxy_only_reads_patched_names() -> None:
+    endpoint = "api/v1/endpoints/chat.py"
+    names = set(proxy_names(APP_ROOT, endpoint, DEPS_PROXIES))
+    unpatched = names - endpoint_patched_names(endpoint)
+    assert not unpatched, f"Call the owners directly for unpatched Chat dependencies: {sorted(unpatched)}"
+    assert len(names) <= 7
+    reads = {
+        n.attr
+        for module in HANDLER_USE_CASE_MODULES[endpoint]
+        for n in ast.walk(ast.parse((APP_ROOT / module).read_text(encoding="utf-8")))
+        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "deps"
+    }
+    assert names == reads
+
+
 _GOOD_PROXY = (
     "import sys\n_THIS_MODULE = sys.modules[__name__]\n\n\nclass _ChatCompletionDeps:\n    __slots__ = ()\n"
     "    NAMES: frozenset[str] = frozenset({'a'})\n\n    def __getattr__(self, name):\n"
@@ -1195,6 +1235,7 @@ SHELL_USE_CASES = (
 )
 SHELL_ERROR_LADDER = "chat_completion_error_response"
 SHELL_SURFACE = "chat.completions"
+SHELL_USE_CASES_WITHOUT_DEPS = {"admit_chat_completion_request", "finish_chat_completion_admission"}
 
 
 def _module_attribute_calls(fn: ast.AST, name: str) -> list[ast.Call]:
@@ -1226,9 +1267,10 @@ def delegating_shell_violations(fn: ast.AST) -> list[str]:
             out.append(f"no module-attribute call to {name}")
         elif name in SHELL_USE_CASES:
             for call in calls:
-                args = [a.id if isinstance(a, ast.Name) else None for a in call.args[:2]]
-                if args != ["state", "_CHAT_COMPLETION_DEPS"]:
-                    out.append(f"{name} (line {call.lineno}) is not called with (state, _CHAT_COMPLETION_DEPS, ...)")
+                expected = ["state"] if name in SHELL_USE_CASES_WITHOUT_DEPS else ["state", "_CHAT_COMPLETION_DEPS"]
+                args = [a.id if isinstance(a, ast.Name) else None for a in call.args]
+                if args != expected:
+                    out.append(f"{name} (line {call.lineno}) is not called with ({', '.join(expected)})")
     surface_ok = {
         id(kw.value)
         for call in _module_attribute_calls(fn, "execute_chat_completion")
@@ -1274,8 +1316,8 @@ _GOOD_SHELL = (
     "    try:\n"
     "        await a.validate_chat_completion_request(state, _CHAT_COMPLETION_DEPS)\n"
     "        await a.resolve_chat_completion_target(state, _CHAT_COMPLETION_DEPS)\n"
-    "        await a.admit_chat_completion_request(state, _CHAT_COMPLETION_DEPS)\n"
-    "        await a.finish_chat_completion_admission(state, _CHAT_COMPLETION_DEPS)\n"
+    "        await a.admit_chat_completion_request(state)\n"
+    "        await a.finish_chat_completion_admission(state)\n"
     "        await a.prepare_chat_completion_call(state, _CHAT_COMPLETION_DEPS)\n"
     "        try:\n"
     "            return await a.execute_chat_completion(state, _CHAT_COMPLETION_DEPS, llm_surface='chat.completions')\n"
@@ -1293,8 +1335,8 @@ _GOOD_SHELL = (
         ("await a.prepare_chat_completion_call(state, _CHAT_COMPLETION_DEPS)", "pass", "no module-attribute call to prepare_chat_completion_call"),
         ("await a.prepare_chat_completion_call(", "await prepare_chat_completion_call(", "no module-attribute call to prepare_chat_completion_call"),
         ("return await a.chat_completion_error_response(exc, state)", "raise", "no module-attribute call to chat_completion_error_response"),
-        ("admit_chat_completion_request(state, _CHAT_COMPLETION_DEPS)", "admit_chat_completion_request(state)", "is not called with (state, _CHAT_COMPLETION_DEPS"),
-        ("finish_chat_completion_admission(state, _CHAT_COMPLETION_DEPS)", "finish_chat_completion_admission(state, deps)", "is not called with (state, _CHAT_COMPLETION_DEPS"),
+        ("resolve_chat_completion_target(state, _CHAT_COMPLETION_DEPS)", "resolve_chat_completion_target(state)", "is not called with (state, _CHAT_COMPLETION_DEPS"),
+        ("finish_chat_completion_admission(state)", "finish_chat_completion_admission(state, deps)", "is not called with (state)"),
         ("    state = C", "    surface = 'chat.completions'\n    state = C", "surface literal outside"),
         (", llm_surface='chat.completions'", "", "gets no llm_surface"),
         ("    finally:\n        state.release()\n", "    finally:\n        pass\n    state.release()\n", "state.release() is not in a finally"),

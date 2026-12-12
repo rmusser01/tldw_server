@@ -361,7 +361,11 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
     temporaryChat,
   );
   // One size grammar for toolbar controls: 32px desktop, 44px touch ([3]).
-  const controlClass = `${COMPOSER_TOOLBAR_TOKENS.textControl} text-text-muted transition-colors hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`;
+  const controlBase = `${COMPOSER_TOOLBAR_TOKENS.textControl} transition-colors hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`;
+  const controlClass = `${controlBase} text-text-muted`;
+  // An "on" toggle must drop the muted colour: it wins over text-primaryStrong in the stylesheet.
+  const toggleClass = (on: boolean) =>
+    `${controlBase} ${on ? "bg-primary/10 text-primaryStrong" : "text-text-muted"}`;
   const activeContextItems = contextItems.filter(
     (item) =>
       item.id !== "model" &&
@@ -387,8 +391,14 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
         openUIRequestMode
       ? "active"
       : null;
+  // At-rest budget readouts are noise in Tools; as warnings they join the
+  // strip above, and the token meter's context window dialog keeps the detail.
   const neutralContextItems = contextItems.filter(
-    (item) => item.tone === "neutral" && !activeContextItems.includes(item),
+    (item) =>
+      item.tone === "neutral" &&
+      !activeContextItems.includes(item) &&
+      item.id !== "truncationRisk" &&
+      item.id !== "contextMix",
   );
   const dictationControl = hasDictation ? (
     <Tooltip title={speechTooltip}>
@@ -411,7 +421,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
         }
         aria-pressed={dictationActive}
         data-testid="dictation-button"
-        className={`${controlClass} disabled:cursor-not-allowed disabled:opacity-50 ${dictationActive ? "bg-primary/10 text-primaryStrong" : ""}`}
+        className={`${toggleClass(dictationActive)} disabled:cursor-not-allowed disabled:opacity-50`}
       >
         <MicIcon className="h-4 w-4" aria-hidden="true" />
         {dictationActive && (
@@ -736,20 +746,11 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
                   type="button"
                   onClick={() => onToggleKnowledgePanel("search")}
                   aria-expanded={contextToolsOpen}
-                  aria-pressed={contextToolsOpen}
                   data-testid="knowledge-search-toggle"
-                  className={controlClass}
+                  className={toggleClass(contextToolsOpen)}
                 >
                   <Search className="h-4 w-4" aria-hidden="true" />
-                  {contextToolsOpen
-                    ? t(
-                        "playground:composer.contextKnowledgeClose",
-                        "Close Search & Context",
-                      )
-                    : t(
-                        "playground:composer.contextKnowledge",
-                        "Search & Context",
-                      )}
+                  {t("playground:composer.contextKnowledge", "Search & Context")}
                 </button>
                 {hasWebSearch && (
                   <button
@@ -760,7 +761,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
                       t("playground:tools.webSearch", "Web search") as string
                     }
                     data-testid="web-search-toggle"
-                    className={`${controlClass} ${webSearch ? "bg-primary/10 text-primaryStrong" : ""}`}
+                    className={toggleClass(webSearch)}
                   >
                     <Globe className="h-4 w-4" aria-hidden="true" />
                     {t("playground:tools.webSearch", "Web search")}
@@ -857,7 +858,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
                   title={`${modelSummaryLabel} · ${promptSummaryLabel}`}
                 >
                   <Gauge className="h-4 w-4" aria-hidden="true" />
-                  {t("playground:composer.chatSettings", "Chat Settings")}
+                  {t("playground:composer.chatSettings", "Chat settings")}
                 </button>
                 <button
                   type="button"
@@ -880,7 +881,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
                   }
                   aria-pressed={appendFormattingGuidePrompt}
                   data-testid="composer-formatting-guide-toggle"
-                  className={`${controlClass} ${appendFormattingGuidePrompt ? "bg-primary/10 text-primaryStrong" : ""}`}
+                  className={toggleClass(appendFormattingGuidePrompt)}
                 >
                   <FileText className="h-4 w-4" aria-hidden="true" />
                   {t(

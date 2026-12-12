@@ -259,7 +259,7 @@ describe("PromptSelect server prompt library (CC-05 #3112)", { timeout: 60_000 }
       system: props.setSelectedSystemPrompt.mock.calls,
       quick: props.setSelectedQuickPrompt.mock.calls
     }
-    expect(localCalls).toEqual({ system: [[undefined]], quick: [["Summarise this"]] })
+    expect(localCalls).toEqual({ system: [], quick: [["Summarise this"]] })
     props.setSelectedSystemPrompt.mockClear()
     props.setSelectedQuickPrompt.mockClear()
 
@@ -269,7 +269,7 @@ describe("PromptSelect server prompt library (CC-05 #3112)", { timeout: 60_000 }
     await waitFor(() =>
       expect(props.setSelectedQuickPrompt).toHaveBeenCalledWith("Rewrite this plainly")
     )
-    expect(props.setSelectedSystemPrompt.mock.calls).toEqual([[undefined]])
+    expect(props.setSelectedSystemPrompt.mock.calls).toEqual([])
     expect(api.detailRequests).toEqual(["5"])
     expect(mocks.upsertServerLibraryPromptCopy).not.toHaveBeenCalled()
     await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument())

@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react"
 import {
-  Alert,
   Button,
   Checkbox,
   Empty,
@@ -30,6 +29,8 @@ import {
   type LucideIcon
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import { Alert } from "@/components/ui/primitives/Alert"
+import { Badge } from "@/components/ui/primitives/Badge"
 import { useAntdNotification } from "@/hooks/useAntdNotification"
 import {
   useAssertCurrentWatchlistsAccount,
@@ -360,21 +361,17 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
     return (
       <div className="space-y-3">
         <Alert
-          type="error"
-          showIcon
+          variant="error"
           title={mapped.title}
-          description={mapped.description}
           data-testid="starter-lists-error"
-          action={
-            <Button
-              size="small"
-              onClick={() => void starterListsQuery.refetch()}
-              data-testid="starter-lists-retry"
-            >
-              {t("common:retry", "Retry")}
-            </Button>
-          }
-        />
+          action={{
+            label: t("common:retry", "Retry"),
+            onClick: () => void starterListsQuery.refetch(),
+            "data-testid": "starter-lists-retry"
+          }}
+        >
+          {mapped.description}
+        </Alert>
         {onCancel && (
           <div className="flex justify-end">
             <Button onClick={onCancel}>{t("common:cancel", "Cancel")}</Button>
@@ -791,27 +788,27 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
                     </Checkbox>
                     <div className="flex flex-wrap items-center gap-1">
                       {feed.already_in_watchlist ? (
-                        <Tag color="default" className="m-0 text-xs">
+                        <Badge variant="secondary">
                           {t(
                             "watchlists:starterLists.inThisWatchlist",
                             "In this watchlist"
                           )}
-                        </Tag>
+                        </Badge>
                       ) : feed.already_subscribed ? (
-                        <Tag color="processing" className="m-0 text-xs">
+                        <Badge variant="info">
                           {t(
                             "watchlists:starterLists.inAnotherWatchlist",
                             "In another watchlist"
                           )}
-                        </Tag>
+                        </Badge>
                       ) : null}
                       {feed.paywall_free && (
-                        <Tag color="success" className="m-0 text-xs">
+                        <Badge variant="success">
                           {t(
                             "watchlists:starterLists.paywallFree",
                             "Paywall-free"
                           )}
-                        </Tag>
+                        </Badge>
                       )}
                       {feed.region && (
                         <Tag className="m-0 text-xs">{feed.region}</Tag>
@@ -845,8 +842,7 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
 
         {showAllAlreadyAddedNote && (
           <Alert
-            type="info"
-            showIcon
+            variant="info"
             title={t(
               "watchlists:starterLists.allFeedsAlreadyAdded",
               "All feeds in this pack are already in this watchlist"
@@ -857,8 +853,7 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
 
         {applyError && (
           <Alert
-            type="error"
-            showIcon
+            variant="error"
             title={applyError}
             data-testid="starter-pack-apply-error"
           />
@@ -1011,9 +1006,8 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
 
                 <div className="flex flex-wrap items-center gap-1 pt-1">
                   {addedCount > 0 && (
-                    <Tag
-                      color="blue"
-                      className="m-0 text-xs"
+                    <Badge
+                      variant="info"
                       data-testid={`starter-pack-added-badge-${pack.id}`}
                     >
                       {t(
@@ -1021,7 +1015,7 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
                         "{{count}} already added",
                         { count: addedCount }
                       )}
-                    </Tag>
+                    </Badge>
                   )}
                   {pack.tags.map((tag) => (
                     <Tag key={tag} className="m-0 text-xs">

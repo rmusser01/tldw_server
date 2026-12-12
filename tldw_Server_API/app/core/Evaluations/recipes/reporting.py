@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import math
+from collections.abc import Mapping
+from statistics import mean
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -11,7 +14,7 @@ from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
     RecipeRunRecord,
     RecommendationSlot,
 )
-from tldw_Server_API.app.core.Evaluations.scoring import geval_scale_max
+from tldw_Server_API.app.core.Evaluations.scoring import geval_scale_max, normalize_geval_metric
 
 
 class RecipeRunReport(BaseModel):
@@ -20,6 +23,27 @@ class RecipeRunReport(BaseModel):
     run: RecipeRunRecord
     confidence_summary: ConfidenceSummary | None = None
     recommendation_slots: dict[str, RecommendationSlot] = Field(default_factory=dict)
+
+
+def reference_judgment_score(comparison: object) -> float | None:
+    """Average the available G-Eval dimensions on their individual scales."""
+    if not isinstance(comparison, Mapping) or comparison.get("status") == "error":
+        return None
+    metrics = comparison.get("metrics")
+    if not isinstance(metrics, Mapping):
+        return None
+    scores = []
+    for name in ("consistency", "relevance", "coherence", "fluency"):
+        raw = metrics.get(name)
+        if isinstance(raw, bool) or raw is None:
+            continue
+        try:
+            numeric = float(raw)
+        except (OverflowError, TypeError, ValueError):
+            continue
+        if math.isfinite(numeric):
+            scores.append(normalize_geval_metric(name, numeric))
+    return mean(scores) if scores else None
 
 
 def _summary_judgment_unavailable(sample: dict[str, Any]) -> bool:
@@ -63,10 +87,7 @@ def candidates_with_judgments(
                 missing.append(str(index))
                 continue
             if reference_comparison:
-                comparison = sample.get("reference_comparison") or {}
-                failed = not (
-                    isinstance(comparison, dict) and comparison.get("status") != "error" and comparison.get("metrics")
-                )
+                failed = reference_judgment_score(sample.get("reference_comparison")) is None
             else:
                 failed = _summary_judgment_unavailable(sample)
             if failed:

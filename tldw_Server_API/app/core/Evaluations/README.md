@@ -187,6 +187,8 @@ The unified evaluation API supports multiple evaluation modes beyond benchmarks.
 
 The `rag_answer_quality` recipe validates and runs each row with the first nonblank prompt in `query`, `input`, `question`, then `prompt`. For fixed-context runs, the first sample field with usable evidence wins, in the order `retrieved_contexts`, `inline_contexts`, `contexts`, `source_contexts`, `context`. The worker uses `run_config.inline_contexts` when the sample supplies no evidence.
 
+Summary and RAG reference reports map G-Eval fluency from 1–3 and coherence, consistency and relevance from 1–5 onto 0–1. A summary that already supplies grounding, coverage and usefulness keeps its unit scores, including 1.0. The summary recipe skips score sets with missing, malformed or nonfinite values. RAG reference scoring averages the available finite judge dimensions. A reference comparison with no usable dimension is reported as unavailable and its candidate is excluded from recommendations.
+
 Each context field accepts a string, an object with `text`, `content`, or `body`, or a list of these. An object may identify its source with `source` or `origin`.
 
 #### OCR (Text Extraction Quality)

@@ -188,6 +188,7 @@ describe("Playground saved-question Retry in a plain server chat (8B)", { timeou
     fail.resolve()
     await waitForChatIdle()
     await waitFor(() => expect(transcript()).toEqual([{ role: "user", text: "Fail after saving" }]), HARNESS_WAIT)
+    expect(await screen.findByText("Reply not confirmed", {}, HARNESS_WAIT)).toBeInTheDocument()
 
     server.planCompletion({ reply: "Answer after the failure" })
     await retrySavedQuestion(view)
@@ -199,6 +200,15 @@ describe("Playground saved-question Retry in a plain server chat (8B)", { timeou
       "user: Fail after saving",
       "assistant: Answer after the failure"
     ])
+    // W8-5: once the Retry's reply is settled, the earlier attempt's card stays for
+    // inspection but no longer asks for a reload.
+    await waitFor(() => expect(lastReply()).toHaveTextContent("Answer after the failure"), HARNESS_WAIT)
+    await waitFor(() => {
+      expect(screen.queryByText("Reply not confirmed")).toBeNull()
+      expect(screen.queryByText(/Reload this chat/)).toBeNull()
+    }, HARNESS_WAIT)
+    expect(screen.getByText("Earlier reply not confirmed")).toBeInTheDocument()
+    expect(screen.getByText(/Your question now has a reply/)).toBeInTheDocument()
   })
 
   it("a Retry reply at the output limit keeps its marker and model after the view follows it", async () => {

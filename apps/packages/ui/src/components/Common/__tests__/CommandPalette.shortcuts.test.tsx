@@ -218,21 +218,15 @@ describe("CommandPalette shortcut hints", () => {
       within(newChat).getByText(expectedShortcutLabel(mockShortcutConfig.newChat))
     ).toBeInTheDocument()
 
+    // W5-9: Ctrl+E and Alt+W are bound only in the side panel. On the full
+    // page Mod+E is Switch model, so these toggles advertise no key here.
     const toggleContext = screen.getByRole("option", {
       name: /Toggle Search & Context/i
     })
-    expect(
-      within(toggleContext).getByText(
-        expectedShortcutLabel(mockShortcutConfig.toggleChatMode)
-      )
-    ).toBeInTheDocument()
+    expect(toggleContext.querySelector("kbd")).toBeNull()
 
     const toggleWeb = screen.getByRole("option", { name: /Toggle web search/i })
-    expect(
-      within(toggleWeb).getByText(
-        expectedShortcutLabel(mockShortcutConfig.toggleWebSearch)
-      )
-    ).toBeInTheDocument()
+    expect(toggleWeb.querySelector("kbd")).toBeNull()
 
     const toggleSidebar = screen.getByRole("option", {
       name: /Toggle Sidebar/i
@@ -513,5 +507,65 @@ describe("CommandPalette shortcut hints", () => {
     expect(
       screen.queryByRole("option", { name: /Toggle Search & Context/i })
     ).not.toBeInTheDocument()
+  })
+
+  it("shows the side panel's own Ctrl+E and Alt+W on its toggles (W5-9)", async () => {
+    render(
+      <MemoryRouter>
+        <CommandPalette
+          scope="sidepanel"
+          onToggleRag={vi.fn()}
+          onToggleWebSearch={vi.fn()}
+          onSwitchModel={vi.fn()}
+        />
+      </MemoryRouter>
+    )
+
+    window.dispatchEvent(new CustomEvent("tldw:open-command-palette"))
+
+    expect(await screen.findByRole("dialog")).toBeInTheDocument()
+    const chatWithPage = screen.getByRole("option", {
+      name: /Toggle chat with current page/i
+    })
+    expect(
+      within(chatWithPage).getByText(
+        expectedShortcutLabel(mockShortcutConfig.toggleChatMode)
+      )
+    ).toBeInTheDocument()
+    const toggleWeb = screen.getByRole("option", { name: /Toggle web search/i })
+    expect(
+      within(toggleWeb).getByText(
+        expectedShortcutLabel(mockShortcutConfig.toggleWebSearch)
+      )
+    ).toBeInTheDocument()
+    // The side panel binds nothing to Switch Model.
+    const switchModel = screen.getByRole("option", { name: /Switch Model/i })
+    expect(switchModel.querySelector("kbd")).toBeNull()
+  })
+
+  it("shows the full page's Mod+E on Switch Model on /chat, where it is bound (W5-9)", async () => {
+    render(
+      <MemoryRouter initialEntries={[CHAT_PATH]}>
+        <CommandPalette
+          onToggleRag={vi.fn()}
+          onToggleWebSearch={vi.fn()}
+          onSwitchModel={vi.fn()}
+        />
+      </MemoryRouter>
+    )
+
+    window.dispatchEvent(new CustomEvent("tldw:open-command-palette"))
+
+    expect(await screen.findByRole("dialog")).toBeInTheDocument()
+    const switchModel = screen.getByRole("option", { name: /Switch Model/i })
+    expect(
+      within(switchModel).getByText(
+        formatShortcut({ key: "e", modifiers: ["meta"] })
+      )
+    ).toBeInTheDocument()
+    const toggleContext = screen.getByRole("option", {
+      name: /Toggle Search & Context/i
+    })
+    expect(toggleContext.querySelector("kbd")).toBeNull()
   })
 })

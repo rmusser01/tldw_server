@@ -58,7 +58,10 @@ from tldw_Server_API.app.core.Claims_Extraction.claims_notifications import (
     record_watchlist_cluster_notifications,
     submit_claims_notification_delivery,
 )
-from tldw_Server_API.app.core.Claims_Extraction.claims_rebuild_service import get_claims_rebuild_service
+from tldw_Server_API.app.core.Claims_Extraction.claims_rebuild_service import (
+    get_claims_monitoring_system_user_id,
+    get_claims_rebuild_service,
+)
 from tldw_Server_API.app.core.Claims_Extraction.monitoring import (
     record_claims_alert_email_delivery,
     record_claims_review_metrics,
@@ -76,6 +79,7 @@ from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.db_path_utils import get_user_media_db_path
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+from tldw_Server_API.app.core.DB_Management.media_db.claims_rebuild_selection import list_claims_rebuild_media_ids
 from tldw_Server_API.app.core.DB_Management.media_db.verification_counts import verification_ratios
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
@@ -185,75 +189,6 @@ def _normalize_setting_mode(value: Any, *, allowed: frozenset[str]) -> str | Non
     if not normalized or normalized not in allowed:
         return None
     return normalized
-
-
-def _coerce_claims_rebuild_media_ids(rows: list[Any]) -> list[int]:
-    mids: list[int] = []
-    for row in rows:
-        try:
-            mids.append(int(row["id"]))
-            continue
-        except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-            pass
-        try:
-            mids.append(int(row[0]))
-            continue
-        except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-            pass
-        try:
-            if isinstance(row, dict):
-                mids.append(int(next(iter(row.values()))))
-        except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-            continue
-    return mids
-
-
-def list_claims_rebuild_media_ids(
-    query_db: Any,
-    *,
-    policy: str,
-    limit: int | None = None,
-    stale_days: int | None = None,
-    compare_media_last_modified: bool = True,
-) -> list[int]:
-    """Return media IDs targeted by the requested claims rebuild policy."""
-    normalized_policy = str(policy or "missing").lower()
-    params: list[Any] = []
-
-    if normalized_policy == "all":
-        sql = "SELECT id FROM Media WHERE deleted=0 AND is_trash=0"
-    elif normalized_policy == "stale":
-        if compare_media_last_modified:
-            sql = (
-                "SELECT m.id FROM Media m "
-                "LEFT JOIN (SELECT media_id, MAX(last_modified) AS lastc FROM Claims WHERE deleted=0 GROUP BY media_id) c ON c.media_id = m.id "
-                "WHERE m.deleted=0 AND m.is_trash=0 AND (c.lastc IS NULL OR c.lastc < m.last_modified)"
-            )
-        else:
-            sql = (
-                "SELECT m.id FROM Media m "
-                "LEFT JOIN (SELECT media_id, MAX(last_modified) AS lastc FROM Claims WHERE deleted=0 GROUP BY media_id) c ON c.media_id = m.id "
-                "WHERE m.deleted=0 AND m.is_trash=0 AND (c.lastc IS NULL OR julianday('now') - julianday(c.lastc) >= ?)"
-            )
-            params.append(int(stale_days or 7))
-    else:
-        sql = (
-            "SELECT m.id FROM Media m "
-            "WHERE m.deleted = 0 AND m.is_trash = 0 AND NOT EXISTS ("
-            "  SELECT 1 FROM Claims c WHERE c.media_id = m.id AND c.deleted = 0"
-            ")"
-        )
-
-    if limit is not None:
-        sql = f"{sql} LIMIT ?"
-        params.append(int(limit))
-
-    cursor = (
-        query_db.execute_query(sql, tuple(params))
-        if params
-        else query_db.execute_query(sql)
-    )
-    return _coerce_claims_rebuild_media_ids(cursor.fetchall())
 
 
 def _coerce_setting_bool(value: Any) -> bool:
@@ -733,13 +668,6 @@ def _build_alert_channels(
     }
 
 
-def _claims_monitoring_system_user_id() -> int:
-    try:
-        return int(settings.get("CLAIMS_MONITORING_SYSTEM_USER_ID", 0))
-    except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-        return 0
-
-
 def _parse_iso_timestamp(value: str | None) -> float | None:
     if not value:
         return None
@@ -802,7 +730,7 @@ def _build_rebuild_health_summary_from_service(health: dict[str, Any]) -> dict[s
 
 
 def _load_persisted_rebuild_health() -> dict[str, Any]:
-    user_id = _claims_monitoring_system_user_id()
+    user_id = get_claims_monitoring_system_user_id()
     db_path = get_user_media_db_path(user_id)
     with managed_media_database(
         client_id=str(settings.get("SERVER_CLIENT_ID", "SERVER_API_V1")),

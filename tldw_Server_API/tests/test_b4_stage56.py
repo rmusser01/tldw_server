@@ -143,6 +143,22 @@ def test_moodboard_rule_uses_fts(tmp_path: Path) -> None:
         db.close_all_connections()
 
 
+def test_moodboard_rule_text_matches_as_the_notes_search_box_does(tmp_path: Path) -> None:
+    """A smart rule's text uses the search box rules: words in any order, any form, the last as a prefix."""
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+
+    db = CharactersRAGDB(db_path=str(tmp_path / "mood_rules.db"), client_id="1", owner_user_id="1")
+    try:
+        target = db.add_note(title="Quarterly review", content="the numbers look strong")
+        db.add_note(title="Shopping list", content="milk and eggs")
+        for query in ("review quarterly", "reviews", "quarterly rev", '"quarterly review"', "number strong"):
+            rows = db._list_notes_matching_moodboard_rule({"query": query})
+            assert [row["id"] for row in rows] == [target], query
+        assert db._list_notes_matching_moodboard_rule({"query": '"review quarterly"'}) == []
+    finally:
+        db.close_all_connections()
+
+
 def test_conversations_client_id_composite_indexes_exist(tmp_path: Path) -> None:
     """Stage 7 verification: the client_id composite indexes the audit asked for
     exist on init (they were added upstream on dev after the audit was written)."""

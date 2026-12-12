@@ -19,7 +19,11 @@ from tldw_Server_API.app.core.config_sections.auth import load_auth_config
 from tldw_Server_API.app.core.DB_Management.media_db.constants import (
     MEDIA_DB_FILENAME,
 )
-from tldw_Server_API.app.core.exceptions import InvalidStoragePathError, StorageUnavailableError
+from tldw_Server_API.app.core.exceptions import (
+    InvalidStoragePathError,
+    StoragePathValidationError,
+    StorageUnavailableError,
+)
 from tldw_Server_API.app.core.testing import is_test_context
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
 from tldw_Server_API.app.core.Utils.Utils import get_project_root
@@ -424,6 +428,7 @@ class DatabasePaths:
     READING_IMPORTS_SUBDIR = "reading_imports"
     PERSONA_VISUALS_SUBDIR = "persona_visuals"
     VISUAL_IDENTITIES_SUBDIR = "visual_identities"
+    SECTION_AUDIO_SUBDIR = "audio_studio_section_audio"
 
     @staticmethod
     def resolve_user_db_base_dir(*, allow_legacy_alias: bool = False) -> Path:
@@ -547,6 +552,15 @@ class DatabasePaths:
         except ValueError as exc:
             raise ValueError(f"Computed user directory escapes base path: {user_dir!r}") from exc
         return user_dir
+
+    @staticmethod
+    def resolve_audio_studio_section_audio_dir(user_id: UserId) -> Path:
+        """Resolve an owner's private section-audio location without creating it."""
+        root = DatabasePaths.resolve_user_base_directory(user_id)
+        path = root / DatabasePaths.SECTION_AUDIO_SUBDIR
+        if path.resolve() != root.resolve() / DatabasePaths.SECTION_AUDIO_SUBDIR:
+            raise StoragePathValidationError("section_audio_storage_invalid")
+        return path
 
     @staticmethod
     def get_media_db_path(user_id: Optional[UserId]) -> Path:

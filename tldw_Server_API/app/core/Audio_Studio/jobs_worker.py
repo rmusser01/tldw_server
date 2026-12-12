@@ -14,26 +14,28 @@ from uuid import uuid4
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Audio_Studio.jobs import (
-    AUDIO_STUDIO_DOMAIN,
-    AUDIO_STUDIO_QUEUE,
-    JOB_TYPE_EXPORT,
-    JOB_TYPE_GENERATE,
-    JOB_TYPE_MIGRATE,
-    JOB_TYPE_RENDER,
-)
 from tldw_Server_API.app.core.Audio_Studio.export import (
     create_audio_studio_export_manifest,
     package_audio_studio_export,
     record_audio_studio_export_artifact,
     resolve_audio_studio_export_artifact_rows,
 )
-from tldw_Server_API.app.core.Audio_Studio.models import AudioGenerationRequest
+from tldw_Server_API.app.core.Audio_Studio.jobs import (
+    AUDIO_STUDIO_DOMAIN,
+    AUDIO_STUDIO_QUEUE,
+    JOB_TYPE_EXPORT,
+    JOB_TYPE_GENERATE,
+    JOB_TYPE_MIGRATE,
+    JOB_TYPE_READY_EXPORT,
+    JOB_TYPE_RENDER,
+)
 from tldw_Server_API.app.core.Audio_Studio.migration import commit_audio_studio_audiobook_migration
+from tldw_Server_API.app.core.Audio_Studio.models import AudioGenerationRequest
 from tldw_Server_API.app.core.Audio_Studio.providers.registry import (
     AudioStudioProviderRegistry,
     build_audio_studio_provider_registry,
 )
+from tldw_Server_API.app.core.Audio_Studio.ready_export_worker import READY_EXPORT_FAILURE_CODE, run_ready_export
 from tldw_Server_API.app.core.Audio_Studio.render import (
     build_render_plan,
     record_audio_studio_render_artifact,
@@ -50,9 +52,10 @@ from tldw_Server_API.app.core.TTS.tts_exceptions import TTSError, is_retryable_e
 class AudioStudioJobError(Exception):
     """Audio Studio worker error with Jobs retry metadata."""
 
-    def __init__(self, message: str, *, retryable: bool = True):
+    def __init__(self, message: str, *, retryable: bool = True, failure_code: str = "worker_exception"):
         super().__init__(message)
         self.retryable = retryable
+        self.failure_code = failure_code
 
 
 async def run_audio_studio_jobs_worker(stop_event: asyncio.Event | None = None) -> None:
@@ -77,7 +80,8 @@ async def run_audio_studio_jobs_worker(stop_event: asyncio.Event | None = None) 
 
     logger.info("Audio Studio Jobs worker starting: queue={} worker_id={}", AUDIO_STUDIO_QUEUE, worker_id)
     try:
-        await sdk.run(handler=build_audio_studio_job_handler())
+        with sdk.jm.scoped_rls_context(is_admin=True, domain_allowlist=AUDIO_STUDIO_DOMAIN, owner_user_id=None):
+            await sdk.run(handler=build_audio_studio_job_handler())
     finally:
         if stop_task is not None and not stop_task.done():
             stop_task.cancel()
@@ -133,6 +137,14 @@ async def handle_audio_studio_job(
         return await _handle_render_job(job, payload, collections_db=collections_db)
     if job_type == JOB_TYPE_EXPORT:
         return await _handle_export_job(job, payload, collections_db=collections_db)
+    if job_type == JOB_TYPE_READY_EXPORT:
+        result = await run_ready_export(job, collections_db=collections_db)
+        if result.get("status") == "failed":
+            retryable = result.pop("retryable", False)
+            raise AudioStudioJobError(
+                json.dumps(result, separators=(",", ":")), retryable=retryable, failure_code=READY_EXPORT_FAILURE_CODE,
+            )
+        return result
     if job_type == JOB_TYPE_MIGRATE:
         return await _handle_migration_job(job, payload, collections_db=collections_db)
     raise AudioStudioJobError(f"unsupported_audio_studio_job_type:{job_type}", retryable=False)
@@ -200,8 +212,9 @@ async def _handle_generation_job(
         metadata["source_provider_hint"] = request.provider_options.get("provider_hint")
     metadata["job_id"] = job_id
     metadata["source"] = "audio_studio_generation"
+    metadata["generation_kind"] = request.kind
     artifact = collections_db.create_audio_studio_artifact(
-        project_row_id=getattr(project, "id"),
+        project_row_id=project.id,
         artifact_id=artifact_id,
         artifact_type="generated_audio",
         provider=result.provider,
@@ -239,7 +252,7 @@ def _update_generation_job_result(
     updater = getattr(collections_db, "update_audio_studio_generation_job", None)
     if callable(updater):
         updater(
-            project_row_id=getattr(project, "id"),
+            project_row_id=project.id,
             job_id=str(job.get("uuid") or job.get("id") or ""),
             status=status,
             result_json=json.dumps(result, sort_keys=True),

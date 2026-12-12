@@ -1,8 +1,9 @@
 import React from "react"
-import { Modal, Select, Empty, Skeleton, Space, Button, Input, Alert, notification } from "antd"
+import { Modal, Select, Empty, Skeleton, Space, Button, Input, notification } from "antd"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
 import { FolderOpen } from "lucide-react"
+import { Alert } from "@/components/ui/primitives/Alert"
 import { getAvailableProjectsForOwner } from "@/services/prompt-sync"
 import { createProject } from "@/services/prompt-studio"
 import { useServerOnline } from "@/hooks/useServerOnline"
@@ -114,10 +115,11 @@ export const ProjectSelector: React.FC<ProjectSelectorProps> = ({
         <Skeleton active paragraph={{ rows: 3 }} />
       ) : error ? (
         <Alert
-          type="error"
+          variant="error"
           title={t("settings:managePrompts.sync.loadProjectsError", "Failed to load projects")}
-          description={error.message}
-        />
+        >
+          {error.message}
+        </Alert>
       ) : !projects || projects.length === 0 ? (
         <div className="space-y-4">
           <Empty

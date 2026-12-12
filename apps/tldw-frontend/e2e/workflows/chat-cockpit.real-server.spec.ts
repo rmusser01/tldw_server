@@ -849,9 +849,12 @@ const closeToolsTray = async (page: Page) => {
 };
 
 const closeSearchContextIfOpen = async (page: Page) => {
-  const closeSearch = page.getByRole('button', { name: 'Close Search & Context' });
-  if (await closeSearch.isVisible().catch(() => false)) {
-    await closeSearch.click();
+  const searchToggle = page.getByTestId('knowledge-search-toggle');
+  if (
+    (await searchToggle.isVisible().catch(() => false)) &&
+    (await searchToggle.getAttribute('aria-expanded')) === 'true'
+  ) {
+    await searchToggle.click();
   }
 };
 
@@ -1974,7 +1977,7 @@ test.describe('/chat cockpit real-server parity', () => {
     await expect(sourceInventory).toBeVisible();
     await expect(
       sourceInventory.getByRole('listitem').filter({ hasText: 'Web search' })
-    ).toContainText('Selected for the next message.');
+    ).toContainText('On until you turn it off.');
 
     await closeSearchContextIfOpen(page);
     await contextRail.getByRole('button', { name: 'Add sources from Search & Context' }).click();

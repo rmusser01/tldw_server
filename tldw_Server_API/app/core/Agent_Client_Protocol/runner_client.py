@@ -207,7 +207,7 @@ async def _publish_acp_bus_event(
 ) -> int:
     """Publish a live ACP runtime event onto the session's SessionEventBus."""
     try:
-        from tldw_Server_API.app.api.v1.endpoints.agent_client_protocol import (
+        from tldw_Server_API.app.core.Agent_Client_Protocol.event_bus import (
             get_or_create_session_event_bus,
         )
         from tldw_Server_API.app.core.Agent_Client_Protocol.events import (

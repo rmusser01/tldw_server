@@ -1487,6 +1487,42 @@ describe("background proxy fallback safety", () => {
     )
   })
 
+  it("sends all Ready audio operations through the verified direct owner scope", async () => {
+    mocks.runtimeId = null
+    const serverUrl = "https://api.example.test"
+    const ownerId = 7
+    declareManualScope(serverUrl, ownerId)
+    mocks.tldwRequest.mockImplementation(async ({ path, method }) => ({
+      ok: true, status: 200, data: { path, method }
+    }))
+    const { changeSectionReady, reviewReadyExport, queueReadyExport, getReadyExportJob } =
+      await import("@/services/audio-studio")
+    const options = { requestScope: {
+      config: { serverUrl, authMode: "multi-user" as const, authSource: "manual" as const },
+      userId: ownerId
+    } }
+    const prefix = "/api/v1/audio-studio/projects/p1"
+    const editor = `${prefix}/sections/section1/editor/ready` as const
+    const readyExport = `${prefix}/ready-export` as const
+    await expect(changeSectionReady("p1", "section1", {
+      artifact_id: "a1", request_key: "ready-change-key", expected_audio_state_version: 1
+    }, options)).resolves.toEqual({ path: editor, method: "PUT" })
+    await expect(reviewReadyExport("p1", [], options))
+      .resolves.toEqual({ path: `${readyExport}/review`, method: "POST" })
+    await expect(queueReadyExport("p1", {
+      review_id: "review", idempotency_key: "queue-ready-key", omitted_section_ids: []
+    }, options)).resolves.toEqual({ path: readyExport, method: "POST" })
+    await expect(getReadyExportJob("p1", "archived-job", options))
+      .resolves.toEqual({ path: `${readyExport}/jobs/archived-job`, method: "GET" })
+
+    const { bgRequest } = await importProxy()
+    const servicePromptConfig = { ...options.requestScope.config, expectedUserId: ownerId }
+    await expect(bgRequest({ path: editor, method: "DELETE", servicePromptConfig })).rejects.toThrow(/can only be used/)
+    await expect(bgRequest({ path: `${readyExport}/review`, method: "GET", servicePromptConfig })).rejects.toThrow(/can only be used/)
+    await expect(bgRequest({ path: `${readyExport}/jobs/archived-job`, method: "POST", servicePromptConfig })).rejects.toThrow(/can only be used/)
+    expect(mocks.tldwRequest).toHaveBeenCalledTimes(4)
+  })
+
   it("does not bypass extension messaging for unrelated audio-studio arrayBuffer requests", async () => {
     const buffer = new Uint8Array([4, 5, 6]).buffer
     mocks.sendMessage.mockResolvedValue({
@@ -4852,6 +4888,97 @@ describe("background proxy GET coalescing", () => {
 
     await Promise.all([first, second])
     expect(mocks.tldwRequest).toHaveBeenCalledTimes(2)
+  })
+
+  describe("single-user API keys (W9-1)", () => {
+    // A complete device credential, so config resolution keeps the key.
+    const singleUser = (apiKey: string) => ({
+      serverUrl: "https://server.example.test",
+      authMode: "single-user",
+      authSource: "manual",
+      credentialSource: "manual",
+      apiKeyPersistence: "device",
+      apiKeyServerOrigin: "https://server.example.test",
+      apiKey
+    })
+    const readProviders = async () => {
+      const { bgRequest } = await importProxy()
+      return Promise.all([
+        bgRequest({ path: "/api/v1/config/providers", method: "GET" }),
+        bgRequest({ path: "/api/v1/config/providers", method: "GET" })
+      ])
+    }
+
+    beforeEach(() => {
+      mocks.getRuntimeSingleUserApiKeyOverride.mockReset()
+      mocks.tldwRequest.mockResolvedValue({ ok: true, status: 200, data: { ok: true } })
+    })
+
+    it("partitions concurrent identical GETs by configured API key", async () => {
+      mocks.storageGet
+        .mockResolvedValueOnce(singleUser("account-a-key"))
+        .mockResolvedValueOnce(singleUser("account-b-key"))
+      await readProviders()
+      expect(mocks.tldwRequest).toHaveBeenCalledTimes(2)
+    })
+
+    it("partitions concurrent identical GETs by the runtime API key they send", async () => {
+      mocks.storageGet.mockImplementation(async (key) =>
+        key === "tldwConfig" ? singleUser("stored-key") : null
+      )
+      mocks.getRuntimeSingleUserApiKeyOverride
+        .mockReturnValueOnce("runtime-key-a")
+        .mockReturnValueOnce("runtime-key-b")
+      await readProviders()
+      expect(mocks.tldwRequest).toHaveBeenCalledTimes(2)
+    })
+
+    it("still coalesces concurrent identical GETs that send the same API key", async () => {
+      mocks.storageGet.mockImplementation(async (key) =>
+        key === "tldwConfig" ? singleUser("shared-key") : null
+      )
+      await readProviders()
+      expect(mocks.tldwRequest).toHaveBeenCalledTimes(1)
+    })
+
+    it("does not reuse one API key's 429 cooldown for another", async () => {
+      let currentConfig = singleUser("account-a-key")
+      mocks.storageGet.mockImplementation(async (key) =>
+        key === "tldwConfig" ? currentConfig : null
+      )
+      mocks.tldwRequest
+        .mockResolvedValueOnce({ ok: false, status: 429, error: "rate_limited" })
+        .mockResolvedValueOnce({ ok: true, status: 200, data: { account: "b" } })
+      const { bgRequest } = await importProxy()
+
+      await expect(
+        bgRequest({ path: "/api/v1/persona/profiles", method: "GET" })
+      ).rejects.toMatchObject({ status: 429 })
+      currentConfig = singleUser("account-b-key")
+
+      await expect(
+        bgRequest({ path: "/api/v1/persona/profiles", method: "GET" })
+      ).resolves.toEqual({ account: "b" })
+      expect(mocks.tldwRequest).toHaveBeenCalledTimes(2)
+    })
+
+    it("keeps the API key itself out of the coalescing key", async () => {
+      const apiKey = "raw-single-user-secret-value"
+      mocks.storageGet.mockImplementation(async (key) =>
+        key === "tldwConfig" ? singleUser(apiKey) : null
+      )
+      const mapSet = vi.spyOn(Map.prototype, "set")
+      try {
+        await readProviders()
+        const keys = mapSet.mock.calls
+          .map(([key]) => key)
+          .filter((key): key is string => typeof key === "string")
+        expect(keys.some((key) => key.includes("/api/v1/config/providers"))).toBe(true)
+        expect(keys.filter((key) => key.includes(apiKey))).toEqual([])
+      } finally {
+        mapSet.mockRestore()
+      }
+    })
   })
 
   it("keeps same-scope GET coalescing after resolving configuration", async () => {
