@@ -24,6 +24,7 @@ from tldw_Server_API.app.core.AuthNZ.repos.provider_usage_reservations_repo impo
     ProviderUsageReservation,
     ReservationActuals,
 )
+from tldw_Server_API.app.core.AuthNZ.repos.usage_day_ranges import usage_day_filter
 
 ROLLUP_STORAGE_ERRORS = (sqlite3.Error, asyncpg.PostgresError, asyncpg.InterfaceError, DatabaseError, OSError)
 _CLOSED_ROLLUP_BATCH = 7
@@ -488,145 +489,31 @@ class AuthnzUsageRepo:
         )
         return int(result or 0)
 
-    async def summarize_key_day(
-        self,
-        *,
-        key_id: int,
-        day: date | None = None,
-    ) -> dict[str, Any]:
-        """
-        Summarize token and USD usage for a key over a specific UTC day.
+    async def summarize_key_day(self, *, key_id: int, day: date | None = None) -> dict[str, Any]:
+        """Summarize token and USD usage for a key across all users on a UTC day."""
+        return await self._summarize_day(day, key_id, by_key=True)
 
-        Returns a dict with:
-        - ``tokens`` (int)
-        - ``usd`` (float)
-        """
+    async def summarize_user_day(self, *, user_id: int, day: date | None = None) -> dict[str, Any]:
+        """Summarize token and USD usage for a user across all keys on a UTC day."""
+        return await self._summarize_day(day, user_id, by_key=False)
+
+    async def _summarize_day(self, day: date | None, owner_id: int, *, by_key: bool) -> dict[str, Any]:
+        """Read both aggregates from a single indexed selection and snapshot."""
+        owner = "key_id" if by_key else "user_id"
+        _, predicate, params = usage_day_filter(day, postgres=self._is_postgres_backend())
         try:
-            day_val: date
-            if isinstance(day, date):
-                day_val = day
-            else:
-                day_val = datetime.now(timezone.utc).date()
-
-            if getattr(self.db_pool, "pool", None) is not None:
-                total_tokens = await self.db_pool.fetchval(
-                    """
-                    SELECT COALESCE(SUM(total_tokens),0)
-                    FROM llm_usage_log
-                    WHERE DATE(ts) = $1
-                      AND key_id = $2
-                    """,
-                    day_val,
-                    key_id,
-                )
-                total_cost = await self.db_pool.fetchval(
-                    """
-                    SELECT COALESCE(SUM(total_cost_usd),0)
-                    FROM llm_usage_log
-                    WHERE DATE(ts) = $1
-                      AND key_id = $2
-                    """,
-                    day_val,
-                    key_id,
-                )
-            else:
-                day_str = day_val.isoformat()
-                total_tokens = await self.db_pool.fetchval(
-                    """
-                    SELECT COALESCE(SUM(total_tokens),0)
-                    FROM llm_usage_log
-                    WHERE DATE(datetime(ts)) = ?
-                      AND key_id = ?
-                    """,
-                    day_str,
-                    key_id,
-                )
-                total_cost = await self.db_pool.fetchval(
-                    """
-                    SELECT COALESCE(SUM(total_cost_usd),0)
-                    FROM llm_usage_log
-                    WHERE DATE(datetime(ts)) = ?
-                      AND key_id = ?
-                    """,
-                    day_str,
-                    key_id,
-                )
-
-            return {
-                "tokens": int(total_tokens or 0),
-                "usd": float(total_cost or 0.0),
-            }
+            row = await self.db_pool.fetchone(
+                f"""
+                SELECT COALESCE(SUM(total_tokens), 0) AS tokens,
+                       COALESCE(SUM(total_cost_usd), 0) AS usd
+                FROM llm_usage_log
+                WHERE {owner} = ? AND {predicate}
+                """,  # nosec B608 - fixed column and dialect fragments, all values bound
+                owner_id, *params,
+            )
+            return {"tokens": int(row["tokens"]), "usd": float(row["usd"])} if row else {"tokens": 0, "usd": 0.0}
         except Exception as exc:  # pragma: no cover - surfaced via callers
-            logger.error(f"AuthnzUsageRepo.summarize_key_day failed: {exc}")
-            raise
-
-    async def summarize_user_day(
-        self,
-        *,
-        user_id: int,
-        day: date | None = None,
-    ) -> dict[str, Any]:
-        """
-        Summarize token and USD usage for a user over a specific UTC day.
-
-        Returns a dict with:
-        - ``tokens`` (int)
-        - ``usd`` (float)
-        """
-        try:
-            day_val: date
-            day_val = day if isinstance(day, date) else datetime.now(timezone.utc).date()
-
-            if getattr(self.db_pool, "pool", None) is not None:
-                total_tokens = await self.db_pool.fetchval(
-                    """
-                    SELECT COALESCE(SUM(total_tokens),0)
-                    FROM llm_usage_log
-                    WHERE DATE(ts) = $1
-                      AND user_id = $2
-                    """,
-                    day_val,
-                    user_id,
-                )
-                total_cost = await self.db_pool.fetchval(
-                    """
-                    SELECT COALESCE(SUM(total_cost_usd),0)
-                    FROM llm_usage_log
-                    WHERE DATE(ts) = $1
-                      AND user_id = $2
-                    """,
-                    day_val,
-                    user_id,
-                )
-            else:
-                day_str = day_val.isoformat()
-                total_tokens = await self.db_pool.fetchval(
-                    """
-                    SELECT COALESCE(SUM(total_tokens),0)
-                    FROM llm_usage_log
-                    WHERE DATE(datetime(ts)) = ?
-                      AND user_id = ?
-                    """,
-                    day_str,
-                    user_id,
-                )
-                total_cost = await self.db_pool.fetchval(
-                    """
-                    SELECT COALESCE(SUM(total_cost_usd),0)
-                    FROM llm_usage_log
-                    WHERE DATE(datetime(ts)) = ?
-                      AND user_id = ?
-                    """,
-                    day_str,
-                    user_id,
-                )
-
-            return {
-                "tokens": int(total_tokens or 0),
-                "usd": float(total_cost or 0.0),
-            }
-        except Exception as exc:  # pragma: no cover - surfaced via callers
-            logger.error(f"AuthnzUsageRepo.summarize_user_day failed: {exc}")
+            logger.error(f"AuthnzUsageRepo daily summary for {owner} failed: {exc}")
             raise
 
     async def _sum_llm_column_since(self, column: str, *, user_id: int, since: datetime) -> float:
