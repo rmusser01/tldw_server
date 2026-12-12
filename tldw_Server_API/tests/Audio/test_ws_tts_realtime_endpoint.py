@@ -669,10 +669,7 @@ def vibevoice_service(monkeypatch):
         AsyncMock(return_value=(True, None)),
     )
     monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.finish_stream", AsyncMock(return_value=None))
-    monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service",
-        AsyncMock(return_value=service),
-    )
+    monkeypatch.setattr("tldw_Server_API.app.core.TTS.tts_service_v2._service_instance", service)
     return peers, sessions
 
 
