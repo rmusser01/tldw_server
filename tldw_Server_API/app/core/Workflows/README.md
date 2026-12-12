@@ -55,6 +55,12 @@ The default `weighted` scoring awards each question's `points` (one by default) 
 
 Set `provide_feedback` to `true` for a short explanation in each result. Omitting it preserves the existing result fields. Quiz grading runs locally.
 
+## Checking text before generation
+
+`context_window_check` caps the prompt at `max_percentage` of the context limit (90% by default, rounded down). An explicit `reserve_tokens` can reduce this allowance further. For example, a 50% cap on 8,192 tokens allows 4,096 prompt tokens or 3,192 if the response needs 5,000 tokens. An explicit `encoding` selects a tiktoken encoding. Unrecognized model names use the existing 8,192-token fallback and tiktoken defaults to `cl100k_base` when it cannot map a model. If the tokenizer is unavailable the step estimates one token per four characters with a minimum of one for nonempty text and reports `approximate: true`.
+
+`eval_readability` keeps the Flesch scores, `grade_level`, and `reading_ease` for stored workflows. The default metric selection includes Gunning Fog. SMOG and Fog share the local English syllable estimate. ARI counts letters and digits, and Coleman–Liau counts letters. Dale–Chall requires the optional `evaluation` extra. A missing vocabulary yields `readability_metric_unavailable` with the remaining scores intact. Set `target_grade_level` to receive `meets_target`, which is true when the displayed Flesch–Kincaid grade is at or below that target.
+
 ## Architecture Notes
 
 ### Core Flow
