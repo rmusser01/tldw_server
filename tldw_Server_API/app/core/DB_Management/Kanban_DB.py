@@ -41,6 +41,7 @@ from tldw_Server_API.app.core.config import settings  # noqa: E402
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths  # noqa: E402
 from tldw_Server_API.app.core.exceptions import StorageUnavailableError  # noqa: E402
 from tldw_Server_API.app.core.testing import is_test_context  # noqa: E402
+from tldw_Server_API.app.core.Utils.iso_datetime import utc_iso_sort_key  # noqa: E402
 
 if TYPE_CHECKING:
     # Typed so the embeddings call-graph scan follows get_vector_search().search() to the embedding seam.
@@ -75,6 +76,14 @@ _WORKFLOW_METADATA_UNSET = object()
 def _utcnow_iso() -> str:
     """Return current UTC time in ISO format."""
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _due_filter_bound(value: str) -> str:
+    """Return the UTC comparison key for a caller-supplied filter boundary."""
+    key = utc_iso_sort_key(value)
+    if key is None:
+        raise InputError("Expected a valid ISO date or timestamp for the card due date")  # noqa: TRY003
+    return key
 
 
 def _retention_cutoff(now: datetime, days: int) -> str | None:
@@ -396,6 +405,8 @@ class KanbanDB:
                     f"Failed to set critical PRAGMA option {statement}: {e}"
                 ) from e
 
+        # Older cards can store local offsets or a space-separated UTC timestamp.
+        conn.create_function("tldw_utc_timestamp", 1, utc_iso_sort_key, deterministic=True)
         # Performance pragmas are best-effort; log failures for investigation.
         try:
             if enable_wal:
@@ -3590,6 +3601,9 @@ END;
         if priority and priority not in ('low', 'medium', 'high', 'urgent'):
             raise InputError("priority must be one of: low, medium, high, urgent")  # noqa: TRY003
 
+        # Native backups can contain unparseable legacy text. Preserve it on
+        # import while normalizing every valid due date before storage.
+        due_date = utc_iso_sort_key(due_date) or due_date or None
         card_uuid = _generate_uuid()
         now = _utcnow_iso()
         metadata_json = json.dumps(metadata) if metadata else None
@@ -3857,7 +3871,7 @@ END;
             "title": row["title"],
             "description": row["description"],
             "position": row["position"],
-            "due_date": row["due_date"],
+            "due_date": utc_iso_sort_key(row["due_date"]),
             "due_complete": bool(row["due_complete"]),
             "start_date": row["start_date"],
             "priority": row["priority"],
@@ -4253,7 +4267,7 @@ END;
 
                 if due_date is not None:
                     updates.append("due_date = ?")
-                    params.append(due_date if due_date else None)
+                    params.append(utc_iso_sort_key(due_date) or due_date or None)
 
                 if due_complete is not None:
                     updates.append("due_complete = ?")
@@ -7947,22 +7961,21 @@ END;
                     params.append(priority)
 
                 if due_before:
-                    conditions.append("c.due_date < ?")
-                    params.append(due_before)
+                    conditions.append("tldw_utc_timestamp(c.due_date) < ?")
+                    params.append(_due_filter_bound(due_before))
 
                 if due_after:
-                    conditions.append("c.due_date > ?")
-                    params.append(due_after)
+                    conditions.append("tldw_utc_timestamp(c.due_date) > ?")
+                    params.append(_due_filter_bound(due_after))
 
                 if overdue is True:
-                    now = _utcnow_iso()
-                    conditions.append("c.due_date IS NOT NULL AND c.due_date < ? AND c.due_complete = 0")
-                    params.append(now)
+                    conditions.append("tldw_utc_timestamp(c.due_date) < ? AND c.due_complete = 0")
+                    params.append(datetime.now(timezone.utc).isoformat(timespec="microseconds"))
 
                 if has_due_date is True:
-                    conditions.append("c.due_date IS NOT NULL")
+                    conditions.append("tldw_utc_timestamp(c.due_date) IS NOT NULL")
                 elif has_due_date is False:
-                    conditions.append("c.due_date IS NULL")
+                    conditions.append("tldw_utc_timestamp(c.due_date) IS NULL")
 
                 # Label filtering - cards must have ALL specified labels
                 if label_ids:
