@@ -50,7 +50,7 @@ from dataclasses import dataclass  # noqa: E402
 from functools import wraps  # noqa: E402
 from pathlib import Path  # noqa: E402
 from types import SimpleNamespace  # noqa: E402
-from typing import TYPE_CHECKING, Any, Literal, ParamSpec, Protocol, TypedDict, TypeVar, overload  # noqa: E402
+from typing import TYPE_CHECKING, Any, Literal, ParamSpec, Protocol, TypedDict, TypeVar, Unpack, overload  # noqa: E402
 from urllib.parse import urljoin, urlparse, urlsplit, urlunsplit  # noqa: E402
 
 from loguru import logger  # noqa: E402
@@ -152,6 +152,25 @@ def _terminal_status_network_error(error: _TerminalHTTPStatusError) -> NetworkEr
     """Return a detached-safe error without propagating an invalid HTTP status."""
     status_code = error.status_code if 100 <= error.status_code <= 599 else None
     return NetworkError(str(error), status_code=status_code)
+
+
+class _ResponseConsumerFailure(Exception):
+    """Keep local validation and disk failures out of the transport retry classifier."""
+
+    def __init__(self, error: BaseException) -> None:
+        self.error = error
+        super().__init__(type(error).__name__)
+
+
+ResponseConsumer = Callable[["AsyncResponseLike"], Awaitable[None]]
+
+
+class _AsyncResponseOptions(TypedDict, total=False):
+    """Body handling options shared by the async transports and HEAD fallbacks."""
+
+    max_response_bytes: int | None
+    on_response_chunk: Callable[[int], None] | None
+    consume_response: ResponseConsumer | None
 
 
 ResponseHeadersCallback = Callable[[int, Mapping[str, str]], Awaitable[None] | None]
@@ -773,8 +792,9 @@ class SSEEvent:
 
 
 class _AiohttpResponse:
-    def __init__(self, response: Any, body: bytes) -> None:
+    def __init__(self, response: Any, body: bytes, *, streaming: bool = False) -> None:
         self._response = response
+        self._streaming = streaming
         self.status_code = int(getattr(response, "status", 0))
         self.headers = getattr(response, "headers", {}) or {}
         self.url = str(getattr(response, "url", ""))
@@ -819,6 +839,10 @@ class _AiohttpResponse:
             pass
 
     async def aiter_bytes(self, chunk_size: int = 65536) -> AsyncGenerator[bytes, None]:
+        if self._streaming:
+            async for chunk in self._response.content.iter_chunked(chunk_size):
+                yield chunk
+            return
         if not self._body:
             return
         for idx in range(0, len(self._body), chunk_size):
@@ -861,6 +885,20 @@ class AsyncResponseLike(Protocol):
     def raise_for_status(self) -> httpx.Response | None: ...
 
     async def aclose(self) -> None: ...
+    def aiter_bytes(self, chunk_size: int = 65536) -> AsyncIterator[bytes]: ...
+
+
+async def _consume_successful_response(response: AsyncResponseLike, consumer: ResponseConsumer) -> None:
+    """Run the consumer inside the response context, before the transport releases it."""
+    if not 200 <= response.status_code < 300:
+        return
+    try:
+        await consumer(response)
+    except _AIOHTTP_REQUEST_EXCEPTIONS:
+        # Some aiohttp transport errors are also OSErrors and must remain retryable.
+        raise
+    except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS as exc:
+        raise _ResponseConsumerFailure(exc) from exc
 
 
 class TransportAdapter(Protocol):
@@ -914,6 +952,7 @@ class TransportAdapter(Protocol):
         sensitive_observability: bool = False,
         max_response_bytes: int | None = None,
         on_response_chunk: Callable[[int], None] | None = None,
+        consume_response: ResponseConsumer | None = None,
     ) -> AsyncResponseLike: ...
 
     def stream_bytes(
@@ -1044,6 +1083,7 @@ class HttpxAdapter:
         sensitive_observability: bool = False,
         max_response_bytes: int | None = None,
         on_response_chunk: Callable[[int], None] | None = None,
+        consume_response: ResponseConsumer | None = None,
     ) -> httpx.Response:
         return await _afetch_httpx(
             method=method,
@@ -1066,6 +1106,7 @@ class HttpxAdapter:
             sensitive_observability=sensitive_observability,
             max_response_bytes=max_response_bytes,
             **({"on_response_chunk": on_response_chunk} if on_response_chunk is not None else {}),
+            **({"consume_response": consume_response} if consume_response is not None else {}),
         )
 
     async def stream_bytes(
@@ -1202,6 +1243,7 @@ class AiohttpAdapter:
         sensitive_observability: bool = False,
         max_response_bytes: int | None = None,
         on_response_chunk: Callable[[int], None] | None = None,
+        consume_response: ResponseConsumer | None = None,
     ) -> AsyncResponseLike:
         return await _afetch_aiohttp(
             method=method,
@@ -1224,6 +1266,7 @@ class AiohttpAdapter:
             sensitive_observability=sensitive_observability,
             max_response_bytes=max_response_bytes,
             **({"on_response_chunk": on_response_chunk} if on_response_chunk is not None else {}),
+            **({"consume_response": consume_response} if consume_response is not None else {}),
         )
 
     async def stream_bytes(
@@ -3277,11 +3320,25 @@ async def _httpx_arequest_io(
     accepted_resolved_ips: tuple[str, ...] = (),
     max_response_bytes: int | None = None,
     on_response_chunk: Callable[[int], None] | None = None,
+    consume_response: ResponseConsumer | None = None,
 ) -> httpx.Response:
     method_upper = str(method).upper()
     # Only sent when set, so client stubs that predate ``content`` keep working.
     body_kwargs: dict[str, Any] = {"content": content} if content is not None else {}
     request_timeout = _timeout_or_client_default(timeout)
+    if consume_response is not None:
+        async with _httpx_stream_io(
+            client=client,
+            method=method_upper,
+            url=url,
+            headers=headers,
+            cookies=cookies,
+            params=params,
+            timeout=request_timeout,
+            accepted_resolved_ips=accepted_resolved_ips,
+        ) as (response, _):
+            await _consume_successful_response(response, consume_response)
+            return response
     targets = _pinned_transport_targets(url, headers, accepted_resolved_ips)
     if max_response_bytes is not None:
         if type(max_response_bytes) is not int or max_response_bytes < 0:
@@ -3433,6 +3490,7 @@ async def _aiohttp_request_io(
     accepted_resolved_ips: tuple[str, ...] = (),
     max_response_bytes: int | None = None,
     on_response_chunk: Callable[[int], None] | None = None,
+    consume_response: ResponseConsumer | None = None,
 ) -> _AiohttpResponse:
     original_url = url
     targets = _pinned_transport_targets(url, headers, accepted_resolved_ips)
@@ -3477,7 +3535,9 @@ async def _aiohttp_request_io(
             if content is not None:
                 req_kwargs["data"] = content
         async with session.request(str(method).upper(), transport_url, **req_kwargs) as resp:
-            if max_response_bytes is None:
+            if consume_response is not None:
+                body = b""
+            elif max_response_bytes is None:
                 body = await resp.read()
             else:
                 bounded_body = bytearray()
@@ -3499,10 +3559,12 @@ async def _aiohttp_request_io(
                             )
                         bounded_body.extend(chunk)
                 body = bytes(bounded_body)
-            wrapped = _AiohttpResponse(resp, body)
+            wrapped = _AiohttpResponse(resp, body, streaming=consume_response is not None)
             if accepted_resolved_ips:
                 wrapped.url = original_url
                 wrapped.request.url = original_url
+            if consume_response is not None:
+                await _consume_successful_response(wrapped, consume_response)
             return wrapped
 
     return await _afirst_connected(targets, send)
@@ -3783,8 +3845,7 @@ async def _afetch_httpx(
     verify: bool | str | ssl.SSLContext | None = None,
     configured_endpoint: ConfiguredEndpointScope | None = None,
     sensitive_observability: bool = False,
-    max_response_bytes: int | None = None,
-    on_response_chunk: Callable[[int], None] | None = None,
+    **response_options: Unpack[_AsyncResponseOptions],
 ) -> httpx.Response:
     """Async httpx request with retries and egress enforcement.
 
@@ -3884,10 +3945,11 @@ async def _afetch_httpx(
                     dns_pin_cache,
                     target_url,
                 ),
-                max_response_bytes=max_response_bytes,
-                **({"on_response_chunk": on_response_chunk} if on_response_chunk is not None else {}),
+                **response_options,
             )
             return r, "ok", None  # noqa: TRY300
+        except _ResponseConsumerFailure as exc:
+            raise exc.error from None
         except (EgressPolicyError, ResponseTooLargeError):
             raise
         except _HTTPCLIENT_REQUEST_EXCEPTIONS as e:
@@ -4012,12 +4074,7 @@ async def _afetch_httpx(
                                             dns_pin_cache,
                                             cur_url,
                                         ),
-                                        max_response_bytes=max_response_bytes,
-                                        **(
-                                            {"on_response_chunk": on_response_chunk}
-                                            if on_response_chunk is not None
-                                            else {}
-                                        ),
+                                        **response_options,
                                     )
                                     with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                                         tm.set_attributes({"http.status_code": int(r2.status_code)})
@@ -4207,8 +4264,7 @@ async def _afetch_aiohttp(
     verify: Any | None = None,
     configured_endpoint: ConfiguredEndpointScope | None = None,
     sensitive_observability: bool = False,
-    max_response_bytes: int | None = None,
-    on_response_chunk: Callable[[int], None] | None = None,
+    **response_options: Unpack[_AsyncResponseOptions],
 ) -> _AiohttpResponse:
     """Async aiohttp request with retries and egress enforcement.
 
@@ -4308,10 +4364,11 @@ async def _afetch_aiohttp(
                     dns_pin_cache,
                     target_url,
                 ),
-                max_response_bytes=max_response_bytes,
-                **({"on_response_chunk": on_response_chunk} if on_response_chunk is not None else {}),
+                **response_options,
             )
             return resp, "ok", None  # noqa: TRY300
+        except _ResponseConsumerFailure as exc:
+            raise exc.error from None
         except (EgressPolicyError, ResponseTooLargeError):
             raise
         except _HTTPCLIENT_REQUEST_EXCEPTIONS as e:
@@ -4390,8 +4447,7 @@ async def _afetch_aiohttp(
                                     dns_pin_cache,
                                     cur_url,
                                 ),
-                                max_response_bytes=max_response_bytes,
-                                **({"on_response_chunk": on_response_chunk} if on_response_chunk is not None else {}),
+                                **response_options,
                             )
                             with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                                 tm.set_attributes({"http.status_code": int(r2_wrap.status_code)})
@@ -4585,12 +4641,25 @@ async def afetch(
     transport: str | None = None,
     max_response_bytes: int | None = None,
     on_response_chunk: Callable[[int], None] | None = None,
+    consume_response: ResponseConsumer | None = None,
 ) -> Any:
     """Issue one async request, optionally bounding the decoded success body.
 
     ``content`` sends a raw str/bytes body as is (httpx's ``content=``); it cannot be
     combined with ``data``, ``json`` or ``files``.
+
+    For GETs, consume_response receives each successful response before
+    reading. The caller enforces its body limit and must discard partial work
+    on transport failure because the request can be retried. The returned
+    response is closed and suitable for status and header checks only.
     """
+    if consume_response is not None and (
+        method.upper() != "GET"
+        or max_response_bytes is not None
+        or on_response_chunk is not None
+        or any(body is not None for body in (json, data, content, files))
+    ):
+        raise ValueError("consume_response requires a bodyless GET without buffered response controls")
     if content is not None and (data is not None or json is not None or files is not None):
         raise ValueError("afetch: content cannot be combined with data, json or files")
     if client is not None:
@@ -4626,6 +4695,7 @@ async def afetch(
         sensitive_observability=sensitive_observability,
         max_response_bytes=max_response_bytes,
         **({"on_response_chunk": on_response_chunk} if on_response_chunk is not None else {}),
+        **({"consume_response": consume_response} if consume_response is not None else {}),
     )
 
 
