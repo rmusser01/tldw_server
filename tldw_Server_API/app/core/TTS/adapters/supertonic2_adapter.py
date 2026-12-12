@@ -24,6 +24,7 @@ from ..tts_exceptions import (
 )
 from ..tts_validation import validate_tts_request
 from ..utils import hold_tts_engine, tts_model_load_lock
+from ..vendors.supertonic_common import MAX_STEPS, VoiceStyleCache, validate_steps
 
 #
 # Local Imports
@@ -63,7 +64,10 @@ class Supertonic2OnnxAdapter(TTSAdapter):
         ).expanduser()
         self.default_voice = extras.get("default_voice", "supertonic2_m1")
         self.voice_files: dict[str, str] = extras.get("voice_files", {}) or {}
-        self.default_total_step = int(extras.get("default_total_step", 5))
+        self.max_total_step = validate_steps(extras.get("max_total_step", MAX_STEPS), self.PROVIDER_KEY)
+        self.default_total_step = validate_steps(
+            extras.get("default_total_step", 5), self.PROVIDER_KEY, self.max_total_step
+        )
         self.default_speed = float(extras.get("default_speed", 1.05))
         self.n_test = int(extras.get("n_test", 1))
         self.device = cfg.get("device", "cpu")
@@ -156,7 +160,7 @@ class Supertonic2OnnxAdapter(TTSAdapter):
             ) from exc
 
         self._engine = engine
-        self._load_voice_style = vendor.load_voice_style
+        self._load_voice_style = VoiceStyleCache(vendor.load_voice_style)
         try:
             from ..tts_resource_manager import get_resource_manager
             resource_manager = await get_resource_manager()
@@ -272,6 +276,11 @@ class Supertonic2OnnxAdapter(TTSAdapter):
     # ---------------------------------------------------------------------------------
     async def generate(self, request: TTSRequest) -> TTSResponse:
         """Generate audio using Supertonic2 (non-streaming and pseudo-streaming)."""
+        total_step = validate_steps(
+            (request.extra_params or {}).get("total_step", self.default_total_step),
+            self.PROVIDER_KEY,
+            self.max_total_step,
+        )
         if not await self.ensure_initialized():
             raise TTSProviderNotConfiguredError(
                 "Supertonic2 adapter not initialized",
@@ -303,13 +312,11 @@ class Supertonic2OnnxAdapter(TTSAdapter):
                 details={"voice": voice_id},
             )
 
-        extras = request.extra_params or {}
-        total_step = int(extras.get("total_step", self.default_total_step))
         speed = float(request.speed if request.speed is not None else self.default_speed)
         language = (request.language or "en").lower()
 
         try:
-            style = await asyncio.to_thread(self._load_voice_style, [str(style_path)], False)
+            style = await asyncio.to_thread(self._load_voice_style, style_path)
         except Exception as exc:
             raise TTSModelLoadError(
                 f"Failed to load Supertonic2 voice style {style_path}",
