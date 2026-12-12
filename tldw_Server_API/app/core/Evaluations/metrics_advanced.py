@@ -5,9 +5,13 @@ Extends basic Prometheus metrics with business metrics, SLI/SLO tracking,
 and custom exporters for comprehensive observability.
 """
 
+from __future__ import annotations
+
 import time
+from collections import deque
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import Optional
+from threading import Lock
 
 from loguru import logger
 
@@ -18,6 +22,7 @@ try:
         Counter,
         Gauge,
         Histogram,
+        Metric,
         Summary,
         generate_latest,
         push_to_gateway,
@@ -31,7 +36,13 @@ except ImportError:
 class AdvancedEvaluationMetrics:
     """Advanced metrics collector for evaluation service."""
 
-    def __init__(self, registry: Optional[CollectorRegistry] = None, use_separate_registry: bool = False):
+    def __init__(
+        self,
+        registry: CollectorRegistry | None = None,
+        use_separate_registry: bool = False,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ):
         """Initialize advanced metrics collectors."""
         self.enabled = PROMETHEUS_AVAILABLE
 
@@ -110,12 +121,13 @@ class AdvancedEvaluationMetrics:
             registry=self.registry
         )
 
-        # Error rate SLI
+        # Register these together below so one scrape sees a consistent window
+        # even if requests arrive during collection or traffic has stopped.
         self.error_rate_sli = Gauge(
             'evaluation_error_rate_sli',
-            'Error rate for SLI calculation',
+            'Fraction of completed requests that failed in the last minute (zero when idle)',
             ['time_window'],
-            registry=self.registry
+            registry=None
         )
 
         # SLO compliance
@@ -123,15 +135,15 @@ class AdvancedEvaluationMetrics:
             'evaluation_slo_compliance',
             'SLO compliance percentage',
             ['slo_type', 'target'],  # slo_type: availability, latency, error_rate
-            registry=self.registry
+            registry=None
         )
 
         # Error budget
         self.error_budget_remaining = Gauge(
             'evaluation_error_budget_remaining_percentage',
-            'Remaining error budget as percentage',
+            'Projected monthly availability budget remaining (%) at the last minute failure rate',
             ['slo_type'],
-            registry=self.registry
+            registry=None
         )
 
         # === Rate Limiting Metrics ===
@@ -239,11 +251,28 @@ class AdvancedEvaluationMetrics:
             'error_rate': 0.001     # 0.1% error rate
         }
 
-        # Tracking for SLI calculations
-        self._request_count = 0
-        self._error_count = 0
-        self._latency_buffer = []
-        self._last_sli_calculation = time.time()
+        self._clock = clock
+        self._sli_lock = Lock()
+        # (monotonic second, requests, failures), independent of request volume.
+        self._sli_seconds: deque[tuple[int, int, int]] = deque(maxlen=60)
+        self._latency_buffer: deque[float] = deque(maxlen=1000)
+        self.registry.register(self)
+
+    def describe(self) -> Iterator[Metric]:
+        """Reserve the three interdependent gauge families in this registry."""
+        yield from self.error_rate_sli.describe()
+        yield from self.slo_compliance.describe()
+        yield from self.error_budget_remaining.describe()
+
+    def collect(self) -> list[Metric]:
+        """Refresh and snapshot the gauges on every scrape, including idle periods."""
+        with self._sli_lock:
+            self._calculate_slos()
+            return [
+                *self.error_rate_sli.collect(),
+                *self.slo_compliance.collect(),
+                *self.error_budget_remaining.collect(),
+            ]
 
     def track_evaluation_cost(
         self,
@@ -316,7 +345,7 @@ class AdvancedEvaluationMetrics:
         self,
         event_type: str,
         success: bool,
-        latency: Optional[float] = None,
+        latency: float | None = None,
         retry_count: int = 0
     ):
         """Track webhook delivery metrics."""
@@ -364,45 +393,47 @@ class AdvancedEvaluationMetrics:
         ).set(delta)
 
     @contextmanager
-    def track_sli_request(self, endpoint: str):
+    def track_sli_request(self, endpoint: str) -> Iterator[None]:
         """Context manager to track SLI metrics for a request."""
         if not self.enabled:
             yield
             return
 
-        start_time = time.time()
-
+        start_time = self._clock()
+        failed = False
         try:
             yield
         except Exception:
-            self._error_count += 1
+            failed = True
             raise
         finally:
-            latency = time.time() - start_time
-            self._request_count += 1
-            self._latency_buffer.append(latency)
+            with self._sli_lock:
+                now = self._clock()
+                latency = now - start_time
+                second = int(now)
+                requests = errors = 0
+                if self._sli_seconds and self._sli_seconds[-1][0] == second:
+                    _, requests, errors = self._sli_seconds.pop()
+                self._sli_seconds.append((second, requests + 1, errors + int(failed)))
+                self._latency_buffer.append(latency)
 
-            # Keep buffer size manageable
-            if len(self._latency_buffer) > 1000:
-                self._latency_buffer = self._latency_buffer[-1000:]
-
-            # Update SLI metrics
             self.request_latency_sli.labels(
                 endpoint=endpoint,
                 percentile='p50'
             ).observe(latency)
 
-            # Calculate SLOs periodically
-            if time.time() - self._last_sli_calculation > 60:  # Every minute
-                self._calculate_slos()
-
-    def _calculate_slos(self):
-        """Calculate and update SLO compliance metrics."""
-        if not self.enabled or self._request_count == 0:
+    def _calculate_slos(self) -> None:
+        """Calculate request-based gauges over the current and previous 59 seconds."""
+        if not self.enabled:
             return
 
-        # Calculate availability SLO
-        availability = 1.0 - (self._error_count / self._request_count)
+        cutoff = int(self._clock()) - 60
+        while self._sli_seconds and self._sli_seconds[0][0] <= cutoff:
+            self._sli_seconds.popleft()
+        requests = sum(count for _, count, _ in self._sli_seconds)
+        errors = sum(failed for _, _, failed in self._sli_seconds)
+        error_rate = errors / requests if requests else 0.0
+        availability = 1.0 - error_rate
         availability_compliance = (availability / self.slo_targets['availability']) * 100
         self.slo_compliance.labels(
             slo_type='availability',
@@ -410,7 +441,6 @@ class AdvancedEvaluationMetrics:
         ).set(min(availability_compliance, 100))
 
         # Calculate error rate SLO
-        error_rate = self._error_count / self._request_count
         self.error_rate_sli.labels(time_window='1m').set(error_rate)
 
         error_rate_compliance = ((self.slo_targets['error_rate'] - error_rate) /
@@ -443,19 +473,16 @@ class AdvancedEvaluationMetrics:
                 target=str(self.slo_targets['latency_p99'])
             ).set(min(p99_compliance, 100))
 
-        # Calculate error budgets
-        monthly_requests = self._request_count * 43200  # Extrapolate to month (30 days)
-        availability_budget = (1 - self.slo_targets['availability']) * monthly_requests
-        errors_used = self._error_count * 43200 / max(self._request_count, 1)
-
-        budget_remaining = max(0, (availability_budget - errors_used) / availability_budget) * 100
+        # Projecting both counts to a month multiplies them by the same
+        # factor, which cancels. An idle window consumes no budget.
+        allowed_errors = (1.0 - self.slo_targets['availability']) * requests
+        if not errors:
+            budget_remaining = 100.0
+        elif availability <= self.slo_targets['availability']:
+            budget_remaining = 0.0
+        else:
+            budget_remaining = (1.0 - errors / allowed_errors) * 100
         self.error_budget_remaining.labels(slo_type='availability').set(budget_remaining)
-
-        # Reset counters periodically
-        self._last_sli_calculation = time.time()
-        if self._request_count > 10000:
-            self._request_count = 0
-            self._error_count = 0
 
     def update_active_users(self, tier_counts: dict[str, dict[str, int]]):
         """Update active user counts."""
