@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -32,6 +33,7 @@ from loguru import logger
 from tldw_Server_API.app.core.config import load_and_log_configs, load_comprehensive_config
 from tldw_Server_API.app.core.config_sections.moderation import parse_surface_enabled
 from tldw_Server_API.app.core.exception_types import ModerationExecutionError
+from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock
 from tldw_Server_API.app.core.Moderation.execution_models import (
     BaseOperation,
     ExecutionBounds,
@@ -76,6 +78,25 @@ _MODERATION_NONCRITICAL_EXCEPTIONS = (
 _WARNED_UNKNOWN_SURFACES: set[str] = set()
 
 
+_FileStamp = tuple[int, int, int, int]
+
+
+def _policy_file_lock(path: str) -> FileLock:
+    """Use a stable sibling inode, since publishing replaces the policy file."""
+    return FileLock(f"{path}.lock", timeout=10)
+
+
+def _file_stamp(path: str | None) -> _FileStamp | None:
+    """Identify atomic replacements, including equal-sized edits in one clock tick."""
+    if not path:
+        return None
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size
+
+
 @dataclass(frozen=True)
 class _ResolvedModerationServiceState:
     compiler_config: ResolvedModerationConfig
@@ -91,6 +112,9 @@ class ModerationService:
     _ALLOWED_ACTIONS = set(PolicyCompiler._ALLOWED_ACTIONS)
     # Replaced (never mutated) on each policy load; the class default serves instances built without __init__.
     _surface_enabled: dict[str, bool] = {}
+    _blocklist_stamp: _FileStamp | None = None
+    _users_stamp: _FileStamp | None = None
+    _users_source: str | None = None
 
     def __init__(self) -> None:
         self._config = load_and_log_configs() or {}
@@ -159,7 +183,11 @@ class ModerationService:
         self._user_overrides_path = resolved.user_overrides_path
         self._blocklist_path = resolved.blocklist_path
         self._runtime_overrides_path = resolved.runtime_overrides_path
-        return self._compile_global_policy_from_resolved_config(resolved.compiler_config)
+        # Stamp before reading so a concurrent replacement triggers a later refresh.
+        stamp = _file_stamp(self._blocklist_path)
+        policy = self._compile_global_policy_from_resolved_config(resolved.compiler_config)
+        self._blocklist_stamp = stamp
+        return policy
 
     def _load_moderation_config_section(self) -> dict[str, object]:
         mod_cfg = (self._config.get("moderation") or {}) if isinstance(self._config, dict) else {}
@@ -360,27 +388,61 @@ class ModerationService:
     def _is_regex_dangerous(self, expr: str) -> bool:
         return self._policy_compiler.is_regex_dangerous(expr)
 
-    def _load_user_overrides(self) -> dict[str, dict[str, object]]:
-        overrides: dict[str, dict[str, object]] = {}
-        p = getattr(self, "_user_overrides_path", None)
-        if not p:
-            return overrides
+    def _read_user_overrides(self, path: str, *, for_edit: bool = False) -> dict[str, dict[str, object]]:
+        """Read the committed mapping. A failed read must never become an empty merge base."""
         try:
-            if not os.path.exists(p):
-                logger.info("Moderation user overrides file not found (optional)")
-                return overrides
-            with open(p, encoding="utf-8") as f:
-                data = json.load(f)
-                if isinstance(data, dict):
-                    cleaned: dict[str, dict[str, object]] = {}
-                    for k, v in data.items():
-                        if not isinstance(v, dict):
-                            continue
-                        cleaned[str(k)] = self._sanitize_user_override(v)
-                    overrides = cleaned
+            with open(path, encoding="utf-8") as source:
+                data = json.load(source)
+        except FileNotFoundError:
+            logger.info("Moderation user overrides file not found (optional)")
+            return {}
+        if not isinstance(data, dict):
+            raise ValueError("Invalid moderation user overrides")
+        # Keep serving valid entries from legacy files, but never silently remove
+        # malformed siblings when persisting an unrelated user's edit.
+        if for_edit and any(not isinstance(value, dict) for value in data.values()):
+            raise ValueError("Invalid moderation user override entry")
+        return {key: self._sanitize_user_override(value) for key, value in data.items() if isinstance(value, dict)}
+
+    def _load_user_overrides(self) -> dict[str, dict[str, object]]:
+        """Load a snapshot and keep the last good one if a replacement is unreadable."""
+        path = getattr(self, "_user_overrides_path", None)
+        if not path:
+            return {}
+        stamp = _file_stamp(path)
+        try:
+            overrides = self._read_user_overrides(path)
         except _MODERATION_NONCRITICAL_EXCEPTIONS:
             logger.error("Failed to load user overrides")
+            return self._user_overrides if self._users_source == path else {}
+        self._users_source = path
+        self._users_stamp = stamp
         return overrides
+
+    def _refresh_user_overrides(self) -> None:
+        """Pick up other workers' committed changes without rereading unchanged JSON."""
+        path = getattr(self, "_user_overrides_path", None)
+        if path and _file_stamp(path) != self._users_stamp:
+            with self._lock:
+                self._user_overrides = self._load_user_overrides()
+
+    def _refresh_blocklist(self) -> None:
+        """Recompile replaced files without modifying policies held by in-flight evaluations."""
+        path = getattr(self, "_blocklist_path", None)
+        if not path or _file_stamp(path) == self._blocklist_stamp:
+            return
+        with self._lock:
+            path = self._blocklist_path
+            stamp = _file_stamp(path)
+            if not path or stamp == self._blocklist_stamp:
+                return
+            try:
+                policy = self._with_blocklist(self._read_blocklist(path))
+            except _MODERATION_NONCRITICAL_EXCEPTIONS:
+                logger.error("Failed to refresh moderation blocklist")
+                return
+            self._global_policy = policy
+            self._blocklist_stamp = stamp
 
     def reload(self) -> None:
         """Reload global config and overrides from disk."""
@@ -397,6 +459,7 @@ class ModerationService:
 
     # --------------- Settings helpers (runtime) ---------------
     def get_settings(self) -> dict[str, object]:
+        self._refresh_blocklist()
         pol = self._global_policy
         pii_effective = False
         try:
@@ -554,11 +617,13 @@ class ModerationService:
         the global default off for that surface. An explicit per-user ``enabled`` override still
         coalesces over it, and the Guardian overlay still forces it on. ``None`` means no narrowing.
         """
+        self._refresh_blocklist()
         policy = self._global_policy
         if surface is not None and policy.enabled and self._surface_enabled.get(surface, True) is False:
             policy = replace(policy, enabled=False)
         if not policy.per_user_overrides or not user_id:
             return policy
+        self._refresh_user_overrides()
         override = self._user_overrides.get(str(user_id))
         if not override:
             return policy
@@ -899,12 +964,13 @@ class ModerationService:
     # --------------- Persistence helpers ---------------
     def list_user_overrides(self) -> dict[str, dict[str, object]]:
         """Return a shallow copy of all user overrides."""
+        self._refresh_user_overrides()
         return dict(self._user_overrides or {})
 
     def set_user_override(self, user_id: str, override: dict[str, object]) -> dict[str, object]:
         """Create or update a user override and persist to file if configured.
 
-        Returns a dict ``{ok, persisted, error?, error_type?}``, where
+        Returns a dict ``{ok, persisted, override?, error?, error_type?}``, where
         ``error_type`` is ``validation`` or ``persistence`` when ``ok`` is false.
         """
         if not user_id:
@@ -915,117 +981,153 @@ class ModerationService:
         rule_err = self._validate_override_rules_strict(override)
         if rule_err:
             return {"ok": False, "persisted": False, "error": rule_err, "error_type": "validation"}
+        return self._edit_user_override(str(user_id), self._sanitize_user_override(override))
+
+    def delete_user_override(self, user_id: str) -> dict[str, object]:
+        """Delete the current committed entry, or a local entry in memory-only mode."""
+        return self._edit_user_override(str(user_id), None)
+
+    def _edit_user_override(self, key: str, value: dict[str, object] | None) -> dict[str, object]:
+        """Serialize read, merge and replacement on a stable sibling lock file."""
         with self._lock:
-            normalized = self._sanitize_user_override(override)
-            next_overrides = {str(k): dict(v) for k, v in self._user_overrides.items()}
-            next_overrides[str(user_id)] = {str(k): v for k, v in normalized.items()}
             path = getattr(self, "_user_overrides_path", None)
-            if not path:
-                self._user_overrides = next_overrides
-                logger.warning("User override path not configured; changes will not persist across restarts")
-                return {"ok": True, "persisted": False}
             try:
-                self._persist_user_overrides(next_overrides)
-                self._user_overrides = next_overrides
-                logger.info(f"Saved moderation user overrides to {path}")
-                return {"ok": True, "persisted": True}
+                with _policy_file_lock(path) if path else contextlib.nullcontext():
+                    updated = self._read_user_overrides(path, for_edit=True) if path else dict(self._user_overrides)
+                    if value is None:
+                        if key not in updated:
+                            return {"ok": False, "persisted": False, "error": "not found"}
+                        del updated[key]
+                    else:
+                        updated[key] = value
+                    if path:
+                        self._persist_user_overrides(updated)
+                    self._user_overrides = updated
+                    self._users_source = path
+                    self._users_stamp = _file_stamp(path)
+                    if path and value is not None:
+                        return {"ok": True, "persisted": True, "override": dict(value)}
+                    return {"ok": True, "persisted": bool(path)}
             except _MODERATION_NONCRITICAL_EXCEPTIONS:
                 logger.error("Failed to save user overrides")
+                action = "delete" if value is None else "persist"
                 return {
                     "ok": False,
                     "persisted": False,
-                    "error": "Failed to persist user override.",
+                    "error": f"Failed to {action} user override.",
                     "error_type": "persistence",
                 }
 
-    def delete_user_override(self, user_id: str) -> dict[str, object]:
-        """Delete a user override and persist to file if configured.
-
-        Returns a dict {ok: bool, persisted: bool, error?: str}
-        """
-        with self._lock:
-            key = str(user_id)
-            if key in self._user_overrides:
-                next_overrides = {str(k): dict(v) for k, v in self._user_overrides.items()}
-                next_overrides.pop(key, None)
-                path = getattr(self, "_user_overrides_path", None)
-                try:
-                    if path:
-                        self._persist_user_overrides(next_overrides)
-                        self._user_overrides = next_overrides
-                        return {"ok": True, "persisted": True}
-                    self._user_overrides = next_overrides
-                    return {"ok": True, "persisted": False}
-                except _MODERATION_NONCRITICAL_EXCEPTIONS:
-                    logger.error("Failed to persist user override deletion")
-                    return {
-                        "ok": False,
-                        "persisted": False,
-                        "error": "Failed to delete user override.",
-                        "error_type": "persistence",
-                    }
-            return {"ok": False, "persisted": False, "error": "not found"}
+    def _read_blocklist(self, path: str) -> list[str]:
+        """Allow initial creation, propagating other failures to the edit transaction."""
+        try:
+            return list(self._read_blocklist_lines_from_path(path))
+        except FileNotFoundError:
+            return []
 
     def get_blocklist_lines(self) -> list[str]:
         """Read current blocklist file lines (without trailing newlines)."""
-        path = getattr(self, "_blocklist_path", None)
-        if not path or not os.path.exists(path):
-            return []
         try:
-            with self._lock, open(path, encoding="utf-8") as f:
-                return [ln.rstrip("\r\n") for ln in f]
+            with self._lock:
+                path = getattr(self, "_blocklist_path", None)
+                return self._read_blocklist(path) if path else []
         except _MODERATION_NONCRITICAL_EXCEPTIONS:
             logger.error("Failed to read blocklist")
             return []
 
+    def _with_blocklist(self, lines: list[str]) -> ModerationPolicy:
+        """Compile a candidate snapshot before publishing it."""
+        report = PolicyCompilationReport()
+        patterns = self._policy_compiler.compile_blocklist_lines(lines, report)
+        self._log_compilation_report(report)
+        if self._pii_enabled:
+            patterns.extend(self._load_builtin_pii_rules())
+        return replace(self._global_policy, block_patterns=patterns)
+
     def set_blocklist_lines(self, lines: list[str]) -> bool:
-        """Write blocklist lines to file and reload compiled patterns."""
-        path = getattr(self, "_blocklist_path", None)
-        if not path:
-            logger.warning("Blocklist path not configured; cannot persist blocklist")
-            return False
+        """Replace all lines using the same writer lock as managed edits."""
+        ok, _ = self._edit_blocklist(replacement=lines)
+        return ok
+
+    @staticmethod
+    def _blocklist_content(lines: list[str]) -> tuple[str, list[str]]:
+        """Preserve trailing newline normalization for both storage and ETags."""
+        text = "\n".join(lines).rstrip("\n") + "\n" if lines else ""
+        return text, [line.rstrip("\n") for line in io.StringIO(text, newline=None)]
+
+    @classmethod
+    def replacement_version(cls, lines: list[str]) -> str:
+        """Identify the submitted replacement even if a later writer has committed."""
+        _, normalized = cls._blocklist_content(lines)
+        return cls._compute_version(normalized)
+
+    def _publish_blocklist(self, path: str, lines: list[str]) -> dict[str, object]:
+        """Publish a complete candidate while holding both writer locks."""
+        if self._write_debounce_ms > 0:
+            elapsed = time.monotonic() - self._last_blocklist_write
+            remaining = self._write_debounce_ms / 1000.0 - elapsed
+            if remaining > 0:
+                time.sleep(remaining)
+        text, normalized = self._blocklist_content(lines)
+        policy = self._with_blocklist(normalized)
+        state = self._blocklist_state(normalized)
+        tmp_path = None
         try:
-            with self._lock:
-                # Optional debounce to coalesce bursts of writes
-                if self._write_debounce_ms and self._write_debounce_ms > 0:
-                    now = time.monotonic()
-                    min_interval = float(self._write_debounce_ms) / 1000.0
-                    elapsed = now - (self._last_blocklist_write or 0.0)
-                    if elapsed < min_interval:
-                        time.sleep(max(0.0, min_interval - elapsed))
-                dirpath = os.path.dirname(os.path.abspath(path))
-                if dirpath:
-                    os.makedirs(dirpath, exist_ok=True)
-                # Normalize line endings; ensure trailing newline for POSIX friendliness
-                text = "\n".join(lines).rstrip("\n") + "\n" if lines else ""
-                tmp_path = None
-                try:
-                    tmp_dir = dirpath if dirpath else None
-                    with tempfile.NamedTemporaryFile(
-                        mode="w",
-                        encoding="utf-8",
-                        delete=False,
-                        dir=tmp_dir,
-                        prefix=".moderation_blocklist.",
-                        suffix=".tmp",
-                    ) as tmp:
-                        tmp.write(text)
-                        tmp_path = tmp.name
-                    os.replace(tmp_path, path)
-                finally:
-                    if tmp_path and os.path.exists(tmp_path):
-                        with contextlib.suppress(_MODERATION_NONCRITICAL_EXCEPTIONS):
-                            os.unlink(tmp_path)
-                # Reload patterns (preserve built-in PII rules when enabled)
-                self._global_policy.block_patterns = self._build_block_patterns(path)
-                logger.info(f"Updated moderation blocklist at {path} ({len(lines)} lines)")
-                # Record write time after successful write
-                if self._write_debounce_ms and self._write_debounce_ms > 0:
-                    self._last_blocklist_write = time.monotonic()
-                return True
-        except _MODERATION_NONCRITICAL_EXCEPTIONS:
-            logger.error("Failed to write blocklist")
-            return False
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                newline="",
+                delete=False,
+                dir=os.path.dirname(os.path.abspath(path)),
+                prefix=".moderation_blocklist.",
+                suffix=".tmp",
+            ) as tmp:
+                tmp_path = tmp.name
+                tmp.write(text)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+            os.replace(tmp_path, path)
+            tmp_path = None
+        finally:
+            if tmp_path:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp_path)
+        self._global_policy = policy
+        self._blocklist_stamp = _file_stamp(path)
+        self._last_blocklist_write = time.monotonic()
+        return state
+
+    def _edit_blocklist(
+        self,
+        expected_version: str = "",
+        *,
+        replacement: list[str] | None = None,
+        append: str | None = None,
+        delete: int | None = None,
+    ) -> tuple[bool, dict[str, object]]:
+        """Compare and publish while holding a lock that survives replacement."""
+        with self._lock:
+            path = getattr(self, "_blocklist_path", None)
+            if not path:
+                return False, {"error": "persist failed"}
+            try:
+                with _policy_file_lock(path):
+                    lines = replacement
+                    if lines is None:
+                        lines = self._read_blocklist(path)
+                        version = self._compute_version(lines)
+                        if expected_version and version != expected_version:
+                            return False, {"version": version, "conflict": True}
+                        if delete is not None:
+                            if not 0 <= delete < len(lines):
+                                return False, {"error": "index out of range", "count": len(lines)}
+                            del lines[delete]
+                        elif append is not None:
+                            lines.append(append)
+                    return True, self._publish_blocklist(path, lines)
+            except _MODERATION_NONCRITICAL_EXCEPTIONS:
+                logger.error("Failed to write blocklist")
+                return False, {"error": "persist failed"}
 
     # --------------- Managed blocklist with versioning ---------------
     @staticmethod
@@ -1041,7 +1143,10 @@ class ModerationService:
 
     def get_blocklist_state(self) -> dict[str, object]:
         """Return current blocklist with a content hash version and indexed items."""
-        lines = self.get_blocklist_lines()
+        return self._blocklist_state(self.get_blocklist_lines())
+
+    def _blocklist_state(self, lines: list[str]) -> dict[str, object]:
+        """Derive the version and indexed items from a single snapshot."""
         version = self._compute_version(lines)
         items = [{"id": i, "line": ln} for i, ln in enumerate(lines)]
         return {"version": version, "items": items}
@@ -1053,29 +1158,11 @@ class ModerationService:
         line_text = str(line)
         if "\n" in line_text or "\r" in line_text:
             return False, {"error": "line must be single-line"}
-        with self._lock:
-            current = self.get_blocklist_lines()
-            cur_version = self._compute_version(current)
-            if expected_version and cur_version != expected_version:
-                return False, {"version": cur_version, "conflict": True}
-            new_lines = current + [line_text.rstrip("\n")]
-            ok = self.set_blocklist_lines(new_lines)
-            state = self.get_blocklist_state() if ok else {"error": "persist failed"}
-            return ok, state
+        return self._edit_blocklist(expected_version, append=line_text)
 
     def delete_blocklist_index(self, expected_version: str, index: int) -> tuple[bool, dict[str, object]]:
-        """Delete a line by index with optimistic concurrency control. Returns (ok, state)."""
-        with self._lock:
-            current = self.get_blocklist_lines()
-            cur_version = self._compute_version(current)
-            if expected_version and cur_version != expected_version:
-                return False, {"version": cur_version, "conflict": True}
-            if index < 0 or index >= len(current):
-                return False, {"error": "index out of range", "count": len(current)}
-            new_lines = current[:index] + current[index+1:]
-            ok = self.set_blocklist_lines(new_lines)
-            state = self.get_blocklist_state() if ok else {"error": "persist failed"}
-            return ok, state
+        """Delete a line by index with optimistic concurrency control."""
+        return self._edit_blocklist(expected_version, delete=index)
 
     # --------------- Lint helpers ---------------
     def lint_blocklist_lines(self, lines: list[str]) -> dict[str, object]:
@@ -1172,10 +1259,13 @@ class ModerationService:
 
 # Singleton accessor
 _moderation_service: ModerationService | None = None
+_service_lock = threading.Lock()
 
 
 def get_moderation_service() -> ModerationService:
     global _moderation_service
     if _moderation_service is None:
-        _moderation_service = ModerationService()
+        with _service_lock:
+            if _moderation_service is None:
+                _moderation_service = ModerationService()
     return _moderation_service
