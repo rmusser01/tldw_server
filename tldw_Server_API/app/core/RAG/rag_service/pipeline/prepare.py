@@ -216,6 +216,8 @@ def init_run(rcfg: RagRunConfig, state: "PipelineState") -> None:
     ]
     state.retrieval_cache_eligible = bool(
         state.enable_cache
+        # A retrieval snapshot predates access checks and masking.
+        and not rcfg.safety.enable_security_filter
         and not cache_bypass_modes
         and not rcfg.query_prep.auto_temporal_filters
     )
