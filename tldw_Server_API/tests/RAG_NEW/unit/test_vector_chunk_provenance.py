@@ -69,6 +69,7 @@ async def test_public_vector_pipeline_preserves_distinct_exact_chunk_pages(
     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
     from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
     from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+    from tldw_Server_API.app.core.Embeddings import provider_runtime
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create as embeddings
     from tldw_Server_API.app.core.Monitoring import topic_monitoring_service
     from tldw_Server_API.app.core.RAG.rag_service import transport
@@ -120,7 +121,7 @@ async def test_public_vector_pipeline_preserves_distinct_exact_chunk_pages(
     monkeypatch.setattr(
         embeddings, "get_embedding_config", lambda: {"embedding_config": {"default_model_id": None, "models": {}}}
     )
-    monkeypatch.setattr(embeddings, "create_embeddings_batch", lambda *_args, **_kwargs: [[0.0, 0.0]])
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", AsyncMock(return_value=[[0.0, 0.0]]))
     monkeypatch.setattr(DatabasePaths, "get_kanban_db_path", Mock(side_effect=FileNotFoundError("No Kanban fixture")))
     monkeypatch.setattr(transport, "log_rag_queries_for_org_context", AsyncMock())
     monkeypatch.setattr(
