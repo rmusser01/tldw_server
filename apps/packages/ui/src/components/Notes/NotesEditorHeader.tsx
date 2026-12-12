@@ -140,9 +140,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
     selectedId == null
       ? t('option:notesSearch.newNoteTitle', { defaultValue: 'New note' })
       : title ||
-        t('option:notesSearch.untitledNote', {
-          defaultValue: `Note ${selectedId}`
-        })
+        t('option:notesSearch.untitledNote', { defaultValue: 'Untitled note' })
   // Raw ids stay in the tooltip; an unresolved chat reads "Linked chat" (XP-14).
   const conversationDisplayText =
     backlinkConversationLabel ||

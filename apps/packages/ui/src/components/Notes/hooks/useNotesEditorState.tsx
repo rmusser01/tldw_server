@@ -112,6 +112,8 @@ export type NotesOwnedRequestOptions = {
 
 export interface UseNotesEditorStateDeps {
   authorityScope?: string | null
+  /** The address at mount named a note or asked for a new one, so a left-behind new draft is not reopened (R2-WRI-07). */
+  skipInitialDraftRestore?: boolean
   connectionConfig?: TldwConfig | null
   isOnline: boolean
   isMobileViewport: boolean
@@ -213,6 +215,7 @@ const writeClipboardText = async (text: string): Promise<boolean> => {
 export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
   const {
     authorityScope,
+    skipInitialDraftRestore = false,
     connectionConfig,
     isOnline,
     isMobileViewport,
@@ -474,6 +477,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
   }, [authorityScope, setScopedQueue])
   const offlineSyncInFlightRef = React.useRef<number | null>(null)
   const restoredInitialOfflineDraftRef = React.useRef(false)
+  const skipInitialDraftRestoreRef = React.useRef(skipInitialDraftRestore)
   const newDraftKeyRef = React.useRef(NOTES_OFFLINE_NEW_DRAFT_KEY)
 
   // ---- refs ----
@@ -2943,7 +2947,9 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
 
   // Offline draft persistence
   React.useEffect(() => {
-    restoredInitialOfflineDraftRef.current = false
+    // Skip only the first account's restore; a later account switch restores as before.
+    restoredInitialOfflineDraftRef.current = skipInitialDraftRestoreRef.current
+    if (offlineDraftStorageKey) skipInitialDraftRestoreRef.current = false
     newDraftKeyRef.current = newOfflineDraftKey()
     if (!offlineDraftStorageKey) return
     if (typeof window === 'undefined') {

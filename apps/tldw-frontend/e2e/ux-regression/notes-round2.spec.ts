@@ -183,4 +183,30 @@ test.describe("Notes round 2", () => {
 
     await expect(authedPage.getByRole("button", { name: "Toggle note inspector" })).toBeFocused()
   })
+
+  test("R2-WRI-07: ?note= opens the requested note even after leaving an unsaved new draft", async ({
+    authedPage,
+    serverInfo,
+    request,
+  }) => {
+    skipIfServerUnavailable(serverInfo)
+    const api = createSeedApi(request)
+    await warmBackendOnce(api)
+    const target = await (
+      await api.post("/api/v1/notes/", { title: generateTestId("uxr-r2-target"), content: "target body" })
+    ).json()
+
+    await authedPage.goto("/notes?new=1")
+    const body = authedPage.getByPlaceholder(NOTE_EDITOR_PLACEHOLDER)
+    await body.click()
+    await authedPage.keyboard.type("left behind on purpose")
+    authedPage.once("dialog", (dialog) => void dialog.accept())
+    await authedPage.goto(`/notes?note=${encodeURIComponent(String(target.id))}`)
+
+    await expect(body).toHaveValue("target body", { timeout: 30_000 })
+    await authedPage.waitForTimeout(1_500)
+    expect(new URL(authedPage.url()).searchParams.get("note")).toBe(String(target.id))
+    await expect(body).toHaveValue("target body")
+  })
 })
+

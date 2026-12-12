@@ -10,6 +10,8 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom"
 import OptionNotes from "@/routes/option-notes"
+import { createNotesGraphAuthorityScope } from "@/components/Notes/hooks/useNotesGraphAuthorityScope"
+import { NOTES_OFFLINE_DRAFT_QUEUE_STORAGE_KEY, NOTES_OFFLINE_NEW_DRAFT_KEY } from "@/components/Notes/notes-manager-utils"
 
 // The web build's Next shim keys each location by router.asPath (pathname +
 // search), so two visits to the same address share a key. Tests opt in.
@@ -219,6 +221,21 @@ const waitForNotesReady = async () => {
 }
 const editor = () =>
   screen.getByPlaceholderText("Write your note here... (Markdown supported)") as HTMLTextAreaElement
+
+const seedLeftBehindDraft = () => {
+  const draftKey = `${NOTES_OFFLINE_NEW_DRAFT_KEY}:left-behind`
+  localStorage.setItem(
+    `${NOTES_OFFLINE_DRAFT_QUEUE_STORAGE_KEY}:${createNotesGraphAuthorityScope("https://notes.test", 7)}`,
+    JSON.stringify({
+      [draftKey]: {
+        key: draftKey, noteId: null, baseVersion: null, title: "", content: "Left-behind draft",
+        keywords: [], metadata: null, backlinkConversationId: null, backlinkMessageId: null,
+        // "conflict" keeps the queue from syncing it, so only the editor restore is under test.
+        updatedAt: "2026-12-11T12:00:00Z", syncState: "conflict", lastError: null
+      }
+    })
+  )
+}
 
 describe("Notes addresses (XP-05)", { timeout: 60_000 }, () => {
   beforeEach(() => {
@@ -473,6 +490,22 @@ describe("Notes addresses (XP-05)", { timeout: 60_000 }, () => {
     fireEvent.click(screen.getByRole("button", { name: "Hide inspector" }))
 
     await waitFor(() => expect(screen.getByRole("button", { name: "Toggle note inspector" })).toHaveFocus())
+  })
+
+  it.each([
+    ["/notes?new=1", ""],
+    ["/notes?note=12", "Beta body"]
+  ])("opens what %s asks for, not a new draft left from the last visit (R2-WRI-07)", async (url, expected) => {
+    seedLeftBehindDraft()
+
+    renderNotesRoute([url])
+    await waitForNotesReady()
+    if (expected) await waitFor(() => expect(editor()).toHaveValue(expected))
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    })
+
+    expect(editor()).toHaveValue(expected)
   })
 
   it("starts a new note at /notes?new=1 instead of reopening the last note (XP-06)", async () => {

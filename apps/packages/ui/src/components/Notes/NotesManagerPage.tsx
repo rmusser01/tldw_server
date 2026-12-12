@@ -395,6 +395,8 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     setKeywordSuggestionSelection: kw.setKeywordSuggestionSelection,
     editorDisabled,
     onNoteRenamed: (event) => noteRenamedRef.current(event),
+    // The draft stays queued and still syncs; it just doesn't replace what the address asked for.
+    skipInitialDraftRestore: sourceNoteId != null || Boolean(newNoteRequestKey),
   })
   const [hasActiveDraft, setHasActiveDraft] = React.useState(false)
   // A draft in progress, even an empty one, is not replaced by the last opened note.
