@@ -1804,11 +1804,32 @@ export const wysiwygHtmlToMarkdown = (html: string): string => {
 /**
  * A Rich edit re-serializes the whole note through wysiwygHtmlToMarkdown, so it is
  * only lossless (ADR-031) when that round trip reproduces the Markdown. Tables, code
- * fences and hard line breaks don't survive it yet. Outer whitespace is ignored.
+ * fences and hard line breaks don't survive it yet. Outer whitespace and harmless
+ * spacing (see withoutHarmlessRichSpacing) are ignored.
  */
 export const richEditKeepsMarkdown = (markdown: string): boolean => {
   const source = String(markdown || '').replace(/\r\n/g, '\n').trim()
-  return wysiwygHtmlToMarkdown(markdownToWysiwygHtml(source)) === source
+  const roundTrip = wysiwygHtmlToMarkdown(markdownToWysiwygHtml(source))
+  return withoutHarmlessRichSpacing(roundTrip) === withoutHarmlessRichSpacing(source)
+}
+
+/**
+ * The two spacing changes the Rich round trip makes that don't change what the
+ * Markdown means: a blank line after an ATX heading, and a dropped single trailing
+ * space (two or more is a hard break and still counts). Code fences are compared as is.
+ */
+const withoutHarmlessRichSpacing = (markdown: string): string => {
+  const out: string[] = []
+  let inFence = false
+  let afterHeading = false
+  for (const line of markdown.split('\n')) {
+    const fence = /^\s*(```|~~~)/.test(line)
+    if (!inFence && afterHeading && line.trim() !== '') out.push('')
+    afterHeading = !inFence && /^#{1,6}\s/.test(line)
+    out.push(inFence || fence ? line : line.replace(/(\S) $/, '$1'))
+    if (fence) inFence = !inFence
+  }
+  return out.join('\n')
 }
 
 /** Characters of text before the selection's end inside `root`, or null when the selection is elsewhere. */

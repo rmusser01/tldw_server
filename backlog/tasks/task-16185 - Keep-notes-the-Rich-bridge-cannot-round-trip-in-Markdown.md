@@ -35,6 +35,11 @@ ADR check: enforces ADR-031 and ADR-142 consequence 4; no ADR change. Fixing the
 - An effect in `NotesManagerPage.tsx` leaves Rich (via `exitWysiwygMode`, which restores the untouched Markdown) and shows an info message whenever Rich is active, the Rich session is clean and the note fails the check. A dirty Rich session is never interrupted.
 - Tests: 4 unit cases in `notes-manager-utils.wysiwyg-dom.test.ts` and a page test in `NotesManagerPage.wysiwyg-typing.test.tsx`; red before the change, green after.
 - Live: `ux-audit/notes-round2/specs/08b-lossless-after.spec.ts`. The table/code note stays in Markdown with the message, and a one-character edit saves byte-identical except for the character. Before the change (`08-lossless.spec.ts`), the same edit produced 6 corrupted hunks.
+- Follow-up found by the full Notes gate at the end of Phase 2. The byte-exact compare also rejected every built-in template and any note with text directly under a heading, because the bridge adds a blank line after headings and drops a single trailing space ("- " becomes "-"). That locked ordinary notes out of Rich, and `NotesManagerPage.stage38` and `stage40` failed.
+  - Both sides are now compared after forgiving only those two changes, outside code fences.
+  - Two or more trailing spaces (a hard break) and fence contents still count as changes.
+  - New unit cases: text under a heading, each NOTE_TEMPLATES entry, and a fence with a trailing space. They were red before the fix.
+  - Live: a `## Evidence\n- first point` note opens in Rich with no toast (`ux-audit/notes-round2/out/p08c.json`). The table note still stays in Markdown (e2e R2-WRI-01).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
