@@ -6565,6 +6565,7 @@ async def persist_doc_item_and_children(
                                         child_url_local: str = child_url,
                                         child_title_local: str = child_title,
                                         child_content_local: str = child_content,
+                                        child_analysis: str | None = child.get("analysis"),
                                         child_metadata_local: dict[str, Any] = (
                                             child_meta if isinstance(child_meta, dict) else {}
                                         ),
@@ -6588,7 +6589,7 @@ async def persist_doc_item_and_children(
                                                     content=child_content_local,
                                                     keywords=final_keywords_local,
                                                     prompt=getattr(form_data_local, "custom_prompt", None),
-                                                    analysis_content=None,
+                                                    analysis_content=child_analysis,
                                                     safe_metadata=safe_child_meta_json_local,
                                                     transcription_model=model_used_local,
                                                     author=child_author_local,
