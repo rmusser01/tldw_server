@@ -14,9 +14,10 @@ import json
 import os
 import re
 import uuid
+from collections.abc import Mapping
 from datetime import date, datetime, timezone
 from sqlite3 import Error as SQLiteError
-from typing import Any, Mapping
+from typing import Any, Literal
 
 from loguru import logger
 
@@ -54,6 +55,18 @@ _tokens_daily_ledger_lock = asyncio.Lock()
 _tokens_legacy_backfill_done: set[str] = set()
 
 
+_FailureStage = Literal["prepare", "pool", "write", "ledger"]
+
+
+def _record_usage_failure(stage: _FailureStage) -> None:
+    """Count failed accounting stages without request, identity or error labels."""
+    try:
+        increment_counter("llm_usage_failures_total", labels={"stage": stage})
+    except Exception:
+        # Reporting a failure must not turn it into a failed model call.
+        logger.debug("LLM usage failure counter unavailable")
+
+
 def _safe_exception_type(exc: BaseException) -> str:
     """Return a log-safe exception type label without exception details."""
     return type(exc).__name__
@@ -74,6 +87,7 @@ async def _get_tokens_daily_ledger() -> ResourceDailyLedger | None:
             _tokens_daily_ledger = ledger
             return ledger
         except _USAGE_NONCRITICAL_EXCEPTIONS:  # pragma: no cover - defensive
+            _record_usage_failure("ledger")
             logger.debug("LLM usage ResourceDailyLedger init failed; tokens/day caps disabled")
             _tokens_daily_ledger = None
             return None
@@ -372,10 +386,10 @@ async def log_llm_usage(
     counters leave ``user`` rows out. This function is best-effort and should
     never raise; errors are logged.
     """
-    if not _enabled():
-        return
-
+    stage: _FailureStage = "prepare"
     try:
+        if not _enabled():
+            return
         pt = int(prompt_tokens or 0)
         ct = int(completion_tokens or 0)
         tt = int(total_tokens) if total_tokens is not None else pt + ct
@@ -492,7 +506,9 @@ async def log_llm_usage(
             # Metrics must never impact request flow
             logger.debug(f"LLM usage metrics update skipped/failed; exception_type={_safe_exception_type(exc)}")
 
+        stage = "pool"
         db_pool: DatabasePool = await get_db_pool()
+        stage = "write"
         repo = AuthnzUsageRepo(db_pool)
         effective_token_name = token_name
         try:
@@ -572,10 +588,10 @@ async def log_llm_usage(
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            # Ledger writes must never affect request flow
+            _record_usage_failure("ledger")
             logger.debug(f"LLM usage daily ledger write skipped/failed; exception_type={_safe_exception_type(exc)}")
     except asyncio.CancelledError:
         raise
     except Exception as exc:
-        # Never break request processing due to logging errors
+        _record_usage_failure(stage)
         logger.debug(f"LLM usage logging skipped/failed; exception_type={_safe_exception_type(exc)}")
