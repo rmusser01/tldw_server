@@ -304,7 +304,7 @@ describe("NotesManagerPage stage 10 AI content assist actions", () => {
       target: { value: "manual update after summary" }
     })
     await waitFor(() => {
-      expect(screen.getByTestId("notes-editor-provenance")).toHaveTextContent("Editing: Manual")
+      expect(screen.queryByTestId("notes-editor-provenance")).not.toBeInTheDocument()
     })
   })
 
@@ -325,7 +325,7 @@ describe("NotesManagerPage stage 10 AI content assist actions", () => {
       expect(mockConfirmDanger).toHaveBeenCalled()
     })
     expect(textarea.value).toBe("Keep this draft exactly as typed.")
-    expect(screen.getByTestId("notes-editor-provenance")).toHaveTextContent("Editing: Manual")
+    expect(screen.queryByTestId("notes-editor-provenance")).not.toBeInTheDocument()
   })
 
   it("suggests keywords with explicit selection and reports latest assist after apply", async () => {
@@ -383,7 +383,7 @@ describe("NotesManagerPage stage 10 AI content assist actions", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
 
     await waitFor(() => {
-      expect(screen.getByTestId("notes-editor-provenance")).toHaveTextContent("Editing: Manual")
+      expect(screen.queryByTestId("notes-editor-provenance")).not.toBeInTheDocument()
     })
     const editorKeywordsControl = screen.getByTestId("notes-keywords-editor")
     expect(within(editorKeywordsControl).queryByText("quantum")).not.toBeInTheDocument()

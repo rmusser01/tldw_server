@@ -1926,13 +1926,15 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
           >
             {metricSummaryText}
           </Typography.Text>
-          <Typography.Text
-            type="secondary"
-            className="block text-[11px] text-text-muted mt-1"
-            data-testid="notes-editor-provenance"
-          >
-            {provenanceSummaryText}
-          </Typography.Text>
+          {provenanceSummaryText && (
+            <Typography.Text
+              type="secondary"
+              className="block text-[11px] text-text-muted mt-1"
+              data-testid="notes-editor-provenance"
+            >
+              {provenanceSummaryText}
+            </Typography.Text>
+          )}
           {queuedOfflineDraftCount > 0 && (
             <Typography.Text
               type="secondary"

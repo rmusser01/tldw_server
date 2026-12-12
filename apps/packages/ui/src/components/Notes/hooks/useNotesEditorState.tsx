@@ -3345,9 +3345,8 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       if (backlinkConversationId) {
         return t('option:notesSearch.provenanceChat', { defaultValue: 'Origin: Saved from Chat' })
       }
-      return t('option:notesSearch.editingManual', {
-        defaultValue: 'Editing: Manual'
-      })
+      // A hand-written note has no origin worth a footer (R2-WRI-05).
+      return ''
     }
     const actionLabel =
       editProvenance.action === 'summarize'
