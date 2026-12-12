@@ -1377,6 +1377,18 @@ def estimate_model_size(model_name: str, model_path: str | None = None) -> float
         return 1.0  # Default estimate
 
 
+def _last_token_pool(hidden_state: Any, attention_mask: Any | None) -> Any:
+    """Select the rightmost visible token per row, regardless of padding side."""
+    if attention_mask is None:
+        return hidden_state[:, -1, :]
+    visible = attention_mask.bool()
+    # A token count is not a position when padding precedes the sentence.
+    last = visible.size(1) - 1 - visible.flip(1).long().argmax(dim=1)
+    index = last[:, None, None].expand(-1, 1, hidden_state.size(-1))
+    pooled = hidden_state.gather(1, index).squeeze(1)
+    return pooled.masked_fill(~visible.any(dim=1, keepdim=True), 0)
+
+
 class HuggingFaceEmbedder:
     def __init__(self, model_identifier: str, config: HFModelCfg, hf_cache_dir: str):
         self._lock = threading.RLock()
@@ -1577,15 +1589,7 @@ class HuggingFaceEmbedder:
                     outputs = current_model(**inputs)
                 last_hidden_state = outputs.last_hidden_state
                 if is_qwen3_embed:
-                    # last-token pooling
-                    attn = inputs.get("attention_mask")
-                    if attn is not None:
-                        lengths = attn.sum(dim=1) - 1
-                        bsz, dim = last_hidden_state.size(0), last_hidden_state.size(-1)
-                        idx = lengths.view(bsz, 1, 1).expand(bsz, 1, dim)
-                        embeddings_tensor = last_hidden_state.gather(1, idx).squeeze(1)
-                    else:
-                        embeddings_tensor = last_hidden_state[:, -1, :]
+                    embeddings_tensor = _last_token_pool(last_hidden_state, inputs.get("attention_mask"))
                 else:
                     # default: mean pooling with attention mask
                     embeddings_tensor = _mean_pool(last_hidden_state, inputs.get("attention_mask"))
@@ -1622,14 +1626,7 @@ class HuggingFaceEmbedder:
                         outputs = current_model(**inputs)  # Use the now-float current_model
                     last_hidden_state = outputs.last_hidden_state
                     if is_qwen3_embed:
-                        attn = inputs.get("attention_mask")
-                        if attn is not None:
-                            lengths = attn.sum(dim=1) - 1
-                            bsz, dim = last_hidden_state.size(0), last_hidden_state.size(-1)
-                            idx = lengths.view(bsz, 1, 1).expand(bsz, 1, dim)
-                            embeddings_tensor = last_hidden_state.gather(1, idx).squeeze(1)
-                        else:
-                            embeddings_tensor = last_hidden_state[:, -1, :]
+                        embeddings_tensor = _last_token_pool(last_hidden_state, inputs.get("attention_mask"))
                     else:
                         embeddings_tensor = _mean_pool(last_hidden_state, inputs.get("attention_mask"))
                 else:
