@@ -154,3 +154,65 @@ async def test_unrelated_value_error_remains_a_storage_failure(
 
     with pytest.raises(DatabaseError, match="Failed to rotate API key"):
         await manager.rotate_api_key(key_id=1, user_id=user_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.concurrent
+async def test_competing_rotations_wait_without_transactions_and_recheck_status(rotation_context, monkeypatch):
+    """Both derivations start on an active key. Only the first to commit may rotate it."""
+    import asyncio
+    import threading
+    from contextlib import asynccontextmanager
+
+    manager, user_id = rotation_context
+    created = await manager.create_api_key(user_id=user_id, name="source")
+    pool = manager.db_pool
+    transaction = pool.transaction
+    transactions = 0
+
+    @asynccontextmanager
+    async def tracked_transaction(*args, **kwargs):
+        nonlocal transactions
+        async with transaction(*args, **kwargs) as conn:
+            transactions += 1
+            try:
+                yield conn
+            finally:
+                transactions -= 1
+
+    loop = asyncio.get_running_loop()
+    started = asyncio.Queue()
+    releases = [threading.Event(), threading.Event()]
+    generate = manager.generate_api_key
+
+    def paused_generation():
+        release = waiting.pop()
+        loop.call_soon_threadsafe(started.put_nowait, release)
+        if not release.wait(timeout=15):
+            raise TimeoutError("rotation did not resume")
+        return generate()
+
+    waiting = list(releases)
+    monkeypatch.setattr(pool, "transaction", tracked_transaction)
+    monkeypatch.setattr(manager, "generate_api_key", paused_generation)
+    racers = set()
+    try:
+        for _ in releases:
+            racers.add(asyncio.create_task(manager.rotate_api_key(created["id"], user_id)))
+        first, second = [await asyncio.wait_for(started.get(), timeout=5) for _ in releases]
+        assert transactions == 0
+        first.set()
+        done, pending = await asyncio.wait(racers, timeout=5, return_when=asyncio.FIRST_COMPLETED)
+        assert len(done) == 1
+        winner = done.pop().result()
+        second.set()
+        with pytest.raises(ValueError, match="^API key not found or unauthorized$"):
+            await pending.pop()
+    finally:
+        for release in releases:
+            release.set()
+        await asyncio.gather(*racers, return_exceptions=True)
+
+    rows = await pool.fetchall("SELECT id, status FROM api_keys ORDER BY id")
+    assert [(row["id"], row["status"]) for row in rows] == [(created["id"], "rotated"), (winner["id"], "active")]
+    assert _audit_rows(user_id).count(("api_key.rotate", str(winner["id"]))) == 1
