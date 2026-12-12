@@ -27,7 +27,6 @@ import {
   SHORT_VIEWPORT_INLINE,
   SHORT_VIEWPORT_INLINE_GROUP,
 } from "./composer-short-viewport";
-import type { ComposerToolbarRolePlayActions } from "./ComposerToolbarOverflow";
 import { composerShortcutHint } from "./composer-shortcut-hint";
 import {
   ParameterPresets,
@@ -116,7 +115,10 @@ export type ComposerToolbarProps = {
   onDismissServerPersistenceHint: () => void;
   onFocusConnectionCard: () => void;
   contextItems?: ComposerContextItem[];
-  rolePlayActions?: ComposerToolbarRolePlayActions;
+  rolePlayActions?: {
+    onOpenGenerationStyle?: () => void;
+    onOpenRolePlaySetup?: () => void;
+  };
 };
 
 export type ComposerContextItem = {

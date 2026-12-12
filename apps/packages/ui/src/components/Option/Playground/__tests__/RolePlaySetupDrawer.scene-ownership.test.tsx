@@ -71,8 +71,7 @@ vi.mock("../SavedRolePlaySetupsPanel", () => ({
   SavedRolePlaySetupsPanel: () => null
 }))
 vi.mock("../playground-features", () => ({
-  PRESETS: [],
-  SystemPromptTemplatesModal: () => null
+  PRESETS: []
 }))
 
 const scope: ServicePromptRequestScope = {

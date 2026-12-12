@@ -82,9 +82,6 @@ vi.mock("../playground-features", () => ({
   }) => (
     <button onClick={() => onChange?.("balanced")}>Balanced generation</button>
   ),
-  SystemPromptTemplatesButton: () => (
-    <button type="button">System prompt templates</button>
-  ),
   SessionCostEstimation: () => <button type="button">Session cost</button>
 }))
 

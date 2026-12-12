@@ -288,10 +288,7 @@ describe("CC-08: one name and one home per composer feature", () => {
   })
 
   it("keeps the system prompt in one Instructions home", () => {
-    const files = [
-      "components/Option/Playground/ComposerToolbar.tsx",
-      "components/Option/Playground/ComposerToolbarOverflow.tsx"
-    ]
+    const files = ["components/Option/Playground/ComposerToolbar.tsx"]
     for (const file of files) {
       const source = readFileSync(path.resolve(srcRoot, file), "utf8")
       expect(source, file).not.toMatch(/SystemPromptTemplatesModal/)
@@ -346,7 +343,6 @@ describe("CC-08: one name and one home per composer feature", () => {
     const source = (file: string) =>
       readFileSync(path.resolve(playgroundDir, file), "utf8")
     expect(source("ComposerToolbar.tsx")).not.toMatch(/BuddyManagementButton/)
-    expect(source("ComposerToolbarOverflow.tsx")).not.toContain("buddyManagement.entry")
 
     const playground = readLocale("playground.json")
     expect(playground.composer.characterScene).toBe("Character & scene")

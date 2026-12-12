@@ -91,7 +91,6 @@ vi.mock("@/services/actor-settings", () => ({
 }))
 vi.mock("../playground-features", () => ({
   PRESETS: [],
-  SystemPromptTemplatesModal: () => null,
 }));
 
 const beforeState: RolePlayState = {

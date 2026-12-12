@@ -89,7 +89,6 @@ vi.mock("../playground-features", () => ({
       </button>
     </div>
   ),
-  SystemPromptTemplatesButton: () => <button type="button">System prompts</button>,
   SessionCostEstimation: () => <div data-testid="session-cost" />
 }))
 
