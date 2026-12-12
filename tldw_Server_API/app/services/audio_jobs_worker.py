@@ -11,6 +11,8 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Audio.pipeline_jobs import AUDIO_PIPELINE_JOB_TYPES
+from tldw_Server_API.app.core.DB_Management.jobs_queue_stats_repository import JobsQueueStatsRepository
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Usage.audio_quota import (
     can_start_job,
@@ -286,26 +288,9 @@ def _processing_counts_by_owner(jm: JobManager, owners: list[Any]) -> dict[str, 
 
 def _queued_owners_with_processing_counts(jm: JobManager) -> tuple[list[Any], dict[str, int]]:
     """Fetch queued audio job owners and their processing counts synchronously for thread offload."""
-    conn = jm._connect()
-    try:
-        if jm.backend == "postgres":
-            with jm._pg_cursor(conn) as cur:  # type: ignore[attr-defined]
-                cur.execute(
-                    "SELECT owner_user_id FROM jobs WHERE domain=%s AND queue=%s AND status='queued' AND owner_user_id IS NOT NULL "
-                    "ORDER BY priority ASC, COALESCE(available_at, created_at) ASC, created_at ASC LIMIT 50",
-                    (DOMAIN, "default"),
-                )
-                rows = cur.fetchall() or []
-                owners = [r["owner_user_id"] for r in rows if r and r.get("owner_user_id")]
-        else:
-            rows = conn.execute(
-                "SELECT owner_user_id FROM jobs WHERE domain=? AND queue=? AND status='queued' AND owner_user_id IS NOT NULL "
-                "ORDER BY priority ASC, COALESCE(available_at, created_at) ASC, created_at ASC LIMIT 50",
-                (DOMAIN, "default"),
-            ).fetchall() or []
-            owners = [r[0] for r in rows if r and r[0] is not None]
-    finally:
-        conn.close()
+    owners = JobsQueueStatsRepository(jm).queued_owners_for_types(
+        domain=DOMAIN, queue="default", job_types=AUDIO_PIPELINE_JOB_TYPES
+    )
     # Per-owner processing counts in ONE aggregate query (was
     # one COUNT on a fresh connection per candidate).
     return owners, _processing_counts_by_owner(jm, owners)
@@ -377,12 +362,18 @@ async def run_audio_jobs_worker(stop_event: asyncio.Event | None = None) -> None
                             owner_candidate = cand
                             break
                     if owner_candidate is not None:
-                        job = await asyncio.to_thread(jm.acquire_next_job, domain=DOMAIN, queue="default", lease_seconds=lease_seconds, worker_id=worker_id, owner_user_id=str(owner_candidate))
+                        job = await asyncio.to_thread(
+                            jm.acquire_next_job, domain=DOMAIN, queue="default", lease_seconds=lease_seconds,
+                            worker_id=worker_id, job_types=AUDIO_PIPELINE_JOB_TYPES, owner_user_id=str(owner_candidate),
+                        )
             except (OSError, RuntimeError, TypeError, ValueError) as e:
                 logger.warning(f"Owner-aware acquisition failed; falling back to default acquisition: {e}")
                 job = None
             if not job:
-                job = await asyncio.to_thread(jm.acquire_next_job, domain=DOMAIN, queue="default", lease_seconds=lease_seconds, worker_id=worker_id)
+                job = await asyncio.to_thread(
+                    jm.acquire_next_job, domain=DOMAIN, queue="default", lease_seconds=lease_seconds,
+                    worker_id=worker_id, job_types=AUDIO_PIPELINE_JOB_TYPES,
+                )
             if not job:
                 await asyncio.sleep(poll_sleep)
                 continue
