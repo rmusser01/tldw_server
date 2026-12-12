@@ -148,6 +148,8 @@ export const MediaReviewReadingPane: React.FC<MediaReviewReadingPaneProps> = ({ 
             maxHeight: contentDefaultHeight,
             overflowY: "auto" as const
           }
+    // A capped box scrolls, so keyboard users must be able to focus it (WCAG 2.1.1).
+    const contentScrolls = !contentExpanded && contentLayout.capped
     const isLoadingDetail = detailLoading[d.id]
     const hasFailed = failedIds.has(d.id)
     const rawSource = (d as any)?.source || (d as any)?.url || (d as any)?.original_url
@@ -329,9 +331,19 @@ export const MediaReviewReadingPane: React.FC<MediaReviewReadingPaneProps> = ({ 
             </Button>
           </div>
           <div
-            className="mt-2"
+            className="mt-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
             style={contentContainerStyle}
             data-testid={`media-review-content-body-${key}`}
+            {...(contentScrolls
+              ? {
+                  tabIndex: 0,
+                  role: "region",
+                  "aria-label": t("mediaPage.contentRegionLabel", {
+                    defaultValue: "{{title}} content",
+                    title: d.title || `${t("mediaPage.media", "Media")} ${d.id}`
+                  })
+                }
+              : {})}
           >
             {isLoadingDetail ? (
               <Skeleton active paragraph={{ rows: 3 }} title={false} />
@@ -527,7 +539,7 @@ export const MediaReviewReadingPane: React.FC<MediaReviewReadingPaneProps> = ({ 
                       <Radio.Button value="spread">
                         <LayoutGrid className="w-3.5 h-3.5 inline mr-1" />
                         {t("mediaPage.spreadMode", "Side-by-side")}
-                        {selectedIds.length > 0 && <span className="ml-1 text-xs opacity-70">({selectedIds.length})</span>}
+                        {selectedIds.length > 0 && <span className="ml-1 text-xs">({selectedIds.length})</span>}
                       </Radio.Button>
                     </Tooltip>
                     <Tooltip title={t("mediaPage.listModeTooltip", "View one item at a time with navigation")}>
@@ -535,7 +547,7 @@ export const MediaReviewReadingPane: React.FC<MediaReviewReadingPaneProps> = ({ 
                         <Focus className="w-3.5 h-3.5 inline mr-1" />
                         {t("mediaPage.listMode", "Focus")}
                         {selectedIds.length > 0 && (
-                          <span className="ml-1 text-xs opacity-70">
+                          <span className="ml-1 text-xs">
                             ({state.readingActive ? Math.max(1, focusIndex + 1) : Math.max(1, navigationIndex + 1)}/{navigationTotal})
                           </span>
                         )}
@@ -545,7 +557,7 @@ export const MediaReviewReadingPane: React.FC<MediaReviewReadingPaneProps> = ({ 
                       <Radio.Button value="all">
                         <Rows3 className="w-3.5 h-3.5 inline mr-1" />
                         {t("mediaPage.allMode", "Stack")}
-                        {selectedIds.length > 0 && <span className="ml-1 text-xs opacity-70">({selectedIds.length})</span>}
+                        {selectedIds.length > 0 && <span className="ml-1 text-xs">({selectedIds.length})</span>}
                       </Radio.Button>
                     </Tooltip>
                   </Radio.Group>
