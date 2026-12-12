@@ -1,0 +1,362 @@
+"""The unversioned completion save records its rows in the Sync v2 outbox (#3182, Wave 12 lane 12C).
+
+``POST /chat/completions`` with ``save_to_db`` and no history selection writes
+the chat and its messages itself, with no Sync envelope, so before the outbox
+Sync v2 devices never saw those turns (#3182 part 1). For an owner with an
+active Sync v2 profile, every write of that save now records its object in the
+ChaChaNotes outbox (``db.sync_outbox``) in the row's own transaction: the row
+and its outbox row commit or roll back together. The drain (lane 12B)
+publishes them later.
+
+Nothing else changes. A workspace chat, an owner without a profile and a
+saved-media analysis enqueue nothing, and Sync never fails the save
+(decision 20, Q8): a failed profile lookup still saves and enqueues the rows,
+and the drain decides.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
+
+from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import DEFAULT_CHARACTER_NAME
+from tldw_Server_API.app.api.v1.endpoints import character_messages
+from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
+from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+from tldw_Server_API.app.core.Chat.tool_auto_exec import ToolExecutionBatchResult, ToolExecutionRecord
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
+from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
+
+pytestmark = pytest.mark.integration
+
+# The single-user principal; the ChaChaNotes tenant (and the PostgreSQL RLS user) is the same id.
+OWNER = "1"
+REPLY = "Saved reply"
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def chat_db(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[CharactersRAGDB]:
+    """The owner's ChaChaNotes database; on PostgreSQL under a role that cannot bypass RLS."""
+    backend = request.getfixturevalue("pg_restricted_backend") if request.param == "postgres" else None
+    db = CharactersRAGDB(tmp_path / "ChaChaNotes.db", client_id=OWNER, backend=backend)
+    db.add_character_card({"name": DEFAULT_CHARACTER_NAME, "system_prompt": "You are a helpful AI assistant."})
+    try:
+        yield db
+    finally:
+        db.close_all_connections()
+
+
+@pytest.fixture
+def sync_profile(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """The owner's Sync v2 profile as the completion save looks it up: active unless a test changes it."""
+    profile = SimpleNamespace(service=object(), error=None, lookups=[])
+
+    def lookup(user_id: str) -> object | None:
+        profile.lookups.append(user_id)
+        if profile.error is not None:
+            raise profile.error
+        return profile.service
+
+    monkeypatch.setattr(character_messages, "get_active_server_origin_sync_service_for_user", lookup)
+    return profile
+
+
+@pytest.fixture
+def provider(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """A provider that replays queued replies: a dict (non-stream), a list of SSE lines (stream) or an exception."""
+    state = SimpleNamespace(replies=[], calls=0)
+
+    def call(*_args: Any, **kwargs: Any) -> Any:
+        state.calls += 1
+        streaming = bool(kwargs.get("streaming") or kwargs.get("stream"))
+        reply = state.replies.pop(0) if state.replies else (_stream_text(REPLY) if streaming else _text_reply(REPLY))
+        if isinstance(reply, BaseException):
+            raise reply
+        return iter(reply) if isinstance(reply, list) else reply
+
+    async def call_async(*args: Any, **kwargs: Any) -> Any:
+        # The tool loop's follow-up turn.
+        return call(*args, **kwargs)
+
+    monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call", call)
+    monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call_async", call_async)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", call)
+    return state
+
+
+@pytest.fixture
+def client(chat_db: CharactersRAGDB, sync_profile: SimpleNamespace, provider: SimpleNamespace,
+           monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    """The real chat routes over the owner's database; only the provider and the Sync lookup are faked."""
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+    app = FastAPI()
+    app.include_router(chat_endpoint.router, prefix="/api/v1/chat")
+    app.dependency_overrides[chat_endpoint.get_chacha_db_for_user] = lambda: chat_db
+    with TestClient(app) as test_client:
+        test_client.headers.update({"X-API-KEY": get_settings().SINGLE_USER_API_KEY})
+        yield test_client
+
+
+def _text_reply(content: str) -> dict[str, Any]:
+    return {
+        "id": "chatcmpl-outbox",
+        "object": "chat.completion",
+        "created": 1,
+        "model": "gpt-4o-mini",
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10},
+    }
+
+
+_TOOL_CALL = {"id": "call-1", "type": "function", "function": {"name": "notes.search", "arguments": "{}"}}
+
+
+def _tool_call_reply() -> dict[str, Any]:
+    reply = _text_reply("")
+    reply["choices"][0]["message"] = {"role": "assistant", "content": None, "tool_calls": [_TOOL_CALL]}
+    reply["choices"][0]["finish_reason"] = "tool_calls"
+    return reply
+
+
+def _sse(payload: dict[str, Any]) -> str:
+    return f"data: {json.dumps(payload)}\n\n"
+
+
+def _stream_text(content: str) -> list[str]:
+    return [
+        _sse({"choices": [{"index": 0, "delta": {"content": content}}]}),
+        _sse({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}),
+        "data: [DONE]\n\n",
+    ]
+
+
+def _stream_tool_call() -> list[str]:
+    delta = {"tool_calls": [{"index": 0, **_TOOL_CALL}]}
+    return [
+        _sse({"choices": [{"index": 0, "delta": delta}]}),
+        _sse({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
+        "data: [DONE]\n\n",
+    ]
+
+
+def _complete(client: TestClient, content: str = "hello", *, stream: bool = False, path: str = "/api/v1/chat/completions",
+              **body: Any):
+    """Send one saving completion and read the whole response, streamed or not."""
+    payload = {
+        "api_provider": "openai",
+        "model": "gpt-4o-mini",
+        "save_to_db": True,
+        "stream": stream,
+        "messages": [{"role": "user", "content": content}],
+        **body,
+    }
+    return client.post(path, json=payload)
+
+
+def _conversation_id(response) -> str:
+    """The chat the completion saved into, from the JSON body or the stream's metadata event."""
+    if response.headers.get("content-type", "").startswith("text/event-stream"):
+        for line in response.text.splitlines():
+            if line.startswith("data: ") and line[6:] != "[DONE]":
+                event = json.loads(line[6:])
+                if event.get("tldw_conversation_id"):
+                    return event["tldw_conversation_id"]
+        raise AssertionError(f"no conversation id in the stream: {response.text}")
+    return response.json()["tldw_conversation_id"]
+
+
+def _outbox(db: CharactersRAGDB) -> list[tuple[str, str, str | None]]:
+    """The owner's pending outbox rows in drain (sequence) order: ``(domain, object_id, conversation_id)``."""
+    return [(row["domain"], row["object_id"], row["conversation_id"]) for row in db.sync_outbox.list_pending(OWNER, 100)]
+
+
+def _rows(db: CharactersRAGDB, conversation_id: str) -> list[dict[str, Any]]:
+    return db.get_messages_for_conversation(conversation_id, limit=100)
+
+
+def _assert_every_row_enqueued(db: CharactersRAGDB, conversation_id: str, *, chat_created: bool = True) -> list[dict]:
+    """The #3182 inversion: one outbox row per stored row, the chat first, each message naming its chat."""
+    rows = _rows(db, conversation_id)
+    outbox = _outbox(db)
+    messages = [entry for entry in outbox if entry[0] == "chat.message"]
+    assert sorted(object_id for _, object_id, _ in messages) == sorted(row["id"] for row in rows)
+    assert {chat for _, _, chat in messages} == {conversation_id}
+    chats = [entry for entry in outbox if entry[0] == "chat.conversation"]
+    if chat_created:
+        assert outbox[0] == ("chat.conversation", conversation_id, None)
+        assert chats == [outbox[0]]
+    else:
+        assert chats == []
+    return rows
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_saved_turn_enqueues_its_chat_and_every_message(client, chat_db, sync_profile, stream: bool) -> None:
+    """#3182 inverted: with an active profile, a save_to_db completion with no selection is no longer invisible."""
+    response = _complete(client, stream=stream)
+    assert response.status_code == 200, response.text
+    conversation_id = _conversation_id(response)
+    rows = _assert_every_row_enqueued(chat_db, conversation_id)
+    assert {row["sender"] for row in rows} >= {"user", "assistant"}
+    # The finalizer's (or the non-stream) reply is among them.
+    assert any(row["sender"] == "assistant" and row["content"] == REPLY for row in rows)
+    assert sync_profile.lookups == [OWNER]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_tool_rows_and_the_tool_loop_reply_are_enqueued(client, chat_db, provider, monkeypatch, stream: bool) -> None:
+    """The assistant tool-call row, the tool rows and (non-stream) the tool-loop reply each enqueue."""
+    monkeypatch.setenv("CHAT_AUTO_EXECUTE_TOOLS", "1")
+    monkeypatch.setenv("CHAT_TOOL_AUTO_CONTINUE_ONCE", "1")
+
+    async def execute(**_kwargs: Any) -> ToolExecutionBatchResult:
+        record = ToolExecutionRecord(tool_call_id="call-1", tool_name="notes.search", ok=True, content='{"ok":true}')
+        return ToolExecutionBatchResult(
+            requested_calls=1, processed_calls=1, execution_attempts=1, executed_calls=1, truncated=False, results=[record],
+        )
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.tool_auto_exec.execute_assistant_tool_calls", execute)
+    provider.replies = [_stream_tool_call()] if stream else [_tool_call_reply(), _text_reply(REPLY)]
+
+    response = _complete(client, "find my notes", stream=stream)
+    assert response.status_code == 200, response.text
+    rows = _assert_every_row_enqueued(chat_db, _conversation_id(response))
+    assert [row["sender"] for row in rows].count("tool") == 1
+    if not stream:
+        assert any(row["sender"] == "assistant" and row["content"] == REPLY for row in rows)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_user_row_saved_before_a_provider_failure_stays_enqueued(client, chat_db, provider, stream: bool) -> None:
+    """The unanswered-turn retry contract keeps the user row; its outbox row commits with it."""
+    conversation_id = chat_db.add_conversation({"title": "Failed turn", "client_id": OWNER})
+    provider.replies = [HTTPException(502, "Provider failed")]
+    response = _complete(client, "still here?", stream=stream, conversation_id=conversation_id)
+    assert response.status_code == 502, response.text
+    rows = _assert_every_row_enqueued(chat_db, conversation_id, chat_created=False)
+    assert [row["content"] for row in rows if row["sender"] == "user"] == ["still here?"]
+    assert all(row["sender"] != "assistant" for row in rows)
+
+
+def test_the_retry_instruction_block_is_enqueued(client, chat_db, provider) -> None:
+    """Retrying a failed turn with changed instructions saves a new system block; each of its rows enqueues."""
+    conversation_id = chat_db.add_conversation({"title": "Retry", "client_id": OWNER})
+    first = {"conversation_id": conversation_id, "metadata": {"tldw_client_message_id": "turn-1"}}
+    provider.replies = [HTTPException(502, "Provider failed")]
+    failed = _complete(client, "Original question", **first,
+                       messages=[{"role": "system", "content": "Pirate"}, {"role": "user", "content": "Original question"}])
+    assert failed.status_code == 502, failed.text
+    before = {row["id"] for row in _rows(chat_db, conversation_id)}
+
+    retried = _complete(
+        client, conversation_id=conversation_id,
+        metadata={"tldw_client_message_id": "turn-1", "tldw_retry_failed_turn": True},
+        messages=[{"role": "system", "content": "Plain"}, {"role": "system", "content": "Be concise"},
+                  {"role": "user", "content": "Original question"}],
+    )
+    assert retried.status_code == 200, retried.text
+    rows = _assert_every_row_enqueued(chat_db, conversation_id, chat_created=False)
+    block = [row["content"] for row in rows if row["id"] not in before and row["sender"] == "system"]
+    assert block == ["Plain", "Be concise"]
+    assert [row["sender"] for row in rows].count("user") == 1
+
+
+@pytest.mark.parametrize("failing", ["chat.conversation", "assistant"])
+def test_a_row_whose_transaction_rolls_back_leaves_no_outbox_row(client, chat_db, monkeypatch, failing: str) -> None:
+    """The outbox row is written in the row's own transaction: a failure after both rolls both back."""
+    enqueue = chat_db.sync_outbox.enqueue
+    failed: list[str] = []
+
+    def enqueue_then_fail(conn: Any, **kwargs: Any) -> bool:
+        written = enqueue(conn, **kwargs)
+        sender = None
+        if kwargs["domain"] == "chat.message":
+            sender = conn.execute("SELECT sender FROM messages WHERE id = ?", (kwargs["object_id"],)).fetchone()["sender"]
+        if not failed and failing in (kwargs["domain"], sender):
+            failed.append(kwargs["object_id"])
+            raise CharactersRAGDBError("the transaction fails after the outbox write")
+        return written
+
+    monkeypatch.setattr(chat_db.sync_outbox, "enqueue", enqueue_then_fail)
+    response = _complete(client)
+    assert response.status_code == 200, response.text
+    conversation_id = _conversation_id(response)
+    assert len(failed) == 1
+    # Neither the failed row nor its outbox row survived; everything that did is enqueued once.
+    assert failed[0] not in {object_id for _, object_id, _ in _outbox(chat_db)}
+    rows = _assert_every_row_enqueued(chat_db, conversation_id)
+    if failing == "assistant":
+        assert chat_db.get_message_by_id(failed[0]) is None
+        assert all(row["sender"] != "assistant" for row in rows)
+    else:
+        # The chat create rolled back and its retry created the chat the turn was saved in.
+        assert chat_db.get_conversation_by_id(failed[0]) is None
+        assert failed[0] != conversation_id
+
+
+def test_a_chat_that_already_exists_enqueues_its_messages_but_not_the_chat(client, chat_db) -> None:
+    """Only a chat this save creates is enqueued; an existing chat already has its own history."""
+    conversation_id = chat_db.add_conversation({"title": "Published chat", "client_id": OWNER})
+    response = _complete(client, conversation_id=conversation_id)
+    assert response.status_code == 200, response.text
+    rows = _assert_every_row_enqueued(chat_db, conversation_id, chat_created=False)
+    assert any(row["sender"] == "assistant" for row in rows)
+
+
+def test_a_workspace_chat_enqueues_nothing(client, chat_db, sync_profile) -> None:
+    """Workspace chats are never routed to Sync, so their saves are not enqueued and no profile is looked up."""
+    chat_db.workspace_store.upsert_workspace("outbox-workspace", "Outbox Workspace")
+    conversation_id = chat_db.add_conversation({
+        "title": "Workspace", "client_id": OWNER, "scope_type": "workspace", "workspace_id": "outbox-workspace",
+    })
+    response = _complete(client, conversation_id=conversation_id)
+    assert response.status_code == 200, response.text
+    assert any(row["sender"] == "assistant" for row in _rows(chat_db, conversation_id))
+    assert _outbox(chat_db) == []
+    assert sync_profile.lookups == []
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_an_owner_without_a_profile_enqueues_nothing(client, chat_db, sync_profile, stream: bool) -> None:
+    sync_profile.service = None
+    response = _complete(client, stream=stream)
+    assert response.status_code == 200, response.text
+    assert any(row["sender"] == "assistant" for row in _rows(chat_db, _conversation_id(response)))
+    assert _outbox(chat_db) == []
+    assert sync_profile.lookups == [OWNER]
+
+
+def test_media_analysis_never_arms(client, chat_db, sync_profile, monkeypatch) -> None:
+    """A saved-media analysis never saves and never looks up or enqueues for Sync, even if it asks to save."""
+
+    async def media_db(_request: Any, _current_user: Any):
+        yield object()
+
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.DB_Deps.get_media_db_for_user", media_db)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.api.v1.utils.media_analysis.read_saved_media_text",
+        lambda _db, media_id, **_kwargs: "The saved transcript." if media_id == 42 else "",
+    )
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.resolve_model_context_window", lambda *_: None)
+    response = _complete(client, "Summarize it.", path="/api/v1/chat/completions/media/42")
+    assert response.status_code == 200, response.text
+    assert _outbox(chat_db) == []
+    assert sync_profile.lookups == []
+
+
+@pytest.mark.parametrize("error", [SyncStoreError("sync store unavailable"), RuntimeError("profile lookup failed")])
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_failed_profile_lookup_still_saves_and_enqueues(client, chat_db, sync_profile, error, stream: bool) -> None:
+    """Sync never fails the save (decision 20): a lookup error enqueues anyway and leaves the drain to decide."""
+    sync_profile.error = error
+    response = _complete(client, stream=stream)
+    assert response.status_code == 200, response.text
+    rows = _assert_every_row_enqueued(chat_db, _conversation_id(response))
+    assert any(row["sender"] == "assistant" and row["content"] == REPLY for row in rows)

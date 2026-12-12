@@ -35,7 +35,7 @@ from tldw_Server_API.app.core.Chat.completion_persona import (
     _PERSONA_EXEMPLAR_DEFAULT_BUDGET,
     _resolve_effective_persona_budget_tokens,
 )
-from tldw_Server_API.app.core.Chat.conversation_scope import _verify_conversation_ownership
+from tldw_Server_API.app.core.Chat.conversation_scope import _resolve_conversation_scope, _verify_conversation_ownership
 from tldw_Server_API.app.core.Chat.history_selection import HistorySelectionError
 from tldw_Server_API.app.core.Chat.persistence_service import (
     _process_content_for_db_sync,
@@ -43,6 +43,7 @@ from tldw_Server_API.app.core.Chat.persistence_service import (
     assistant_generation_extra,
     save_workspace_chat_model_selection,
 )
+from tldw_Server_API.app.core.Chat.sync_outbox_arming import arm_completion_save
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -497,6 +498,29 @@ async def _resolve_chat_credentials(state: ChatCompletionCall, deps: Any) -> Non
         )
 
 
+async def _arm_sync_outbox(state: ChatCompletionCall, active_message_sync_service: Callable[[Any, Any], Any]) -> None:
+    """Decide, before the first write, whether this request's saves go into the Sync v2 outbox (#3182).
+
+    See ``sync_outbox_arming``. The context build starts from the requested persistence and may still turn it off
+    (no compatible assistant); then nothing is saved, so nothing is enqueued.
+    """
+    try:
+        scope = state.conversation_scope
+    except UnboundLocalError:
+        # No conversation_id: the save creates a global chat.
+        scope = _resolve_conversation_scope("global", None)
+    requested = state.request_data.save_to_db
+    user_id = getattr(state.current_user, "id", None) if state.current_user else None
+    await arm_completion_save(
+        owner_id=str(user_id) if user_id is not None else None,
+        persists=bool(requested) if requested is not None else bool(completion_settings.DEFAULT_SAVE_TO_DB),
+        scope_type=scope.scope_type,
+        media_analysis=state.media_analysis_id is not None,
+        versioned=state.native_history_selection is not None,
+        lookup_active_profile=lambda: active_message_sync_service(state.current_user, scope),
+    )
+
+
 async def _build_chat_history_context(
     state: ChatCompletionCall,
     deps: Any,
@@ -539,6 +563,7 @@ async def _build_chat_history_context(
             history_inputs=[await prepare_native_history_message(message.model_dump(exclude_none=True), state.final_conversation_id,
                 _process_content_for_db_sync) for message in state.request_data.messages if message.role != "system"])
 
+    await _arm_sync_outbox(state, active_message_sync_service)
     (
         state.character_card_for_context,
         state.character_db_id_for_context,
