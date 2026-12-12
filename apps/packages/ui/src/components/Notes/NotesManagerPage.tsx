@@ -268,6 +268,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     config: canonicalConnectionConfig,
     loading: canonicalAuthorityLoading ?? canonicalConnectionLoading,
   })
+  const saveUnavailable = !notesGraphAuthorityScope || !canonicalConnectionConfig
   const message = useAntdMessage()
   const modal = useAntdModal()
   const { showUndoNotification } = useUndoNotification()
@@ -2273,6 +2274,14 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
   const insertAttachments = React.useCallback(
     async (files: File[], source: 'picker' | 'paste') => {
       if (editorDisabled || files.length === 0) return
+      if (ed.selectedIdRef.current == null && saveUnavailable) {
+        // A new note has to be saved before it can take attachments; until the
+        // account is verified that save cannot run, so say why instead of failing.
+        message.warning(t('option:notesSearch.saveOwnerUnverified', {
+          defaultValue: 'Saving is unavailable until your account is verified'
+        }))
+        return
+      }
       const wysiwyg = ed.editorInputMode === 'wysiwyg'
       const placeholders = files.map(() => makeUploadPlaceholder())
       const block = placeholders.join('\n')
@@ -2438,7 +2447,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         }))
       }
     },
-    [ed, editorDisabled, message, t]
+    [ed, editorDisabled, message, saveUnavailable, t]
   )
 
   const handleAttachmentInputChange = React.useCallback(
@@ -3486,7 +3495,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         title={ed.title}
         content={ed.content}
         editorDisabled={editorDisabled || ed.loadingSelection || preparingDraft}
-        saveUnavailableReason={!notesGraphAuthorityScope || !canonicalConnectionConfig
+        saveUnavailableReason={saveUnavailable
           ? t('option:notesSearch.saveOwnerUnverified', {
               defaultValue: 'Saving is unavailable until your account is verified'
             })

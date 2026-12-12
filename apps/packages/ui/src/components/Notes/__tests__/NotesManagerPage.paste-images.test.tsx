@@ -25,12 +25,14 @@ vi.mock('@/services/tldw/TldwAuth', () => ({
   }
 }))
 
+const authorityState = vi.hoisted(() => ({ verified: true }))
+
 vi.mock('@/components/Notes/hooks/useNotesGraphAuthorityScope', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/components/Notes/hooks/useNotesGraphAuthorityScope')>()
   return {
     ...actual,
     useNotesGraphAuthorityScope: () =>
-      actual.createNotesGraphAuthorityScope(notesConnectionConfig.serverUrl, 1)
+      authorityState.verified ? actual.createNotesGraphAuthorityScope(notesConnectionConfig.serverUrl, 1) : null
   }
 })
 
@@ -313,6 +315,7 @@ const countOf = (text: string, needle: string) => text.split(needle).length - 1
 describe('NotesManagerPage pasting images', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    authorityState.verified = true
     vi.restoreAllMocks()
     mockConfirmDanger.mockResolvedValue(true)
     mockGetSetting.mockResolvedValue(null)
@@ -465,6 +468,20 @@ describe('NotesManagerPage pasting images', () => {
     await waitFor(() => expect(mockMessageWarning).toHaveBeenCalledWith(expect.stringContaining('Save this note')))
     expect(getTextarea().value).not.toMatch(PLACEHOLDER_PATTERN)
     expect(uploadCalls()).toHaveLength(0)
+  })
+
+  it('does not paste into a new note while saving is unavailable', async () => {
+    authorityState.verified = false
+    renderPage()
+
+    pasteFiles(getTextarea(), [png()])
+
+    await waitFor(() =>
+      expect(mockMessageWarning).toHaveBeenCalledWith(expect.stringContaining('Saving is unavailable until your account is verified'))
+    )
+    expect(getTextarea().value).toBe('')
+    expect(screen.getByLabelText('Note title')).toHaveValue('')
+    expect(mockBgRequest.mock.calls.some(([request]) => String(request?.method).toUpperCase() === 'POST')).toBe(false)
   })
 
   it('uses execCommand insertText for the placeholder when available', async () => {
