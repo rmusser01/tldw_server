@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 
 from tldw_Server_API.app.core.TTS.audio_converter import AudioConverter
@@ -39,11 +41,15 @@ def test_build_ffmetadata_clamps_min_duration():
 class _DummyProcess:
     def __init__(self, returncode: int = 0, stdout: bytes = b"", stderr: bytes = b"") -> None:
         self.returncode = returncode
-        self._stdout = stdout
-        self._stderr = stderr
+        self.stdout = asyncio.StreamReader()
+        self.stderr = asyncio.StreamReader()
+        self.stdout.feed_data(stdout)
+        self.stderr.feed_data(stderr)
+        self.stdout.feed_eof()
+        self.stderr.feed_eof()
 
-    async def communicate(self):
-        return self._stdout, self._stderr
+    async def wait(self):
+        return self.returncode
 
 
 @pytest.mark.asyncio
