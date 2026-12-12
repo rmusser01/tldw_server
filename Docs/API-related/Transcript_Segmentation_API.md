@@ -15,6 +15,12 @@ embeddings of context-expanded blocks.
 
 Rate limiting: RG ingress policy applies to `/api/v1/audio/segment/transcript`.
 
+Both standalone and optional segmentation charge embedding work to the authenticated user.
+A failed batch can be attempted once more without repeating completed batches.
+Client errors, including a provider or user quota refusal, stop processing immediately.
+Standalone segmentation propagates HTTP 429 for a quota refusal. Optional segmentation
+returns the transcription without segmentation when this happens.
+
 ## Request Body
 
 ```
@@ -41,6 +47,24 @@ Fields:
 - `utterance_expansion_width`: Number of previous utterances concatenated to each block.
 - `min_improvement_ratio`: Stop splitting when relative improvement (per split) drops below this threshold (0-1).
 - `embeddings_provider`/`embeddings_model`: Optional overrides when using the built-in embedding service.
+
+## Work limits
+
+TreeSeg checks up to 4,096 utterances and a context width from 0 through 32.
+The combined source text may contain at most 500,000 characters. Each block
+joins the current utterance to the preceding utterances within the selected width,
+with one newline between them. A block may contain at most 32,000 characters.
+All blocks together may contain at most 2,000,000 characters, counting repeated
+context and newline separators. TreeSeg calculates these lengths before
+building the blocks or contacting the embedding service.
+
+Each embedding call contains at most 100 blocks and 256,000 characters.
+TreeSeg sizes batches using the longest block. Provider token limits still apply.
+
+A standalone request over these limits returns HTTP 422. For optional segmentation
+on `POST /api/v1/audio/transcriptions`, the transcription still succeeds and
+the response omits `segmentation`. Reduce the context width or split the
+transcript into shorter requests to fit the limits.
 
 ## Response Body
 
@@ -77,7 +101,8 @@ Fields:
 ## Errors
 
 - 401 Unauthorized: Missing/invalid `X-API-KEY` or Bearer token
-- 400 Bad Request: `entries` missing or empty
+- 400 Bad Request: `entries` is empty
+- 422 Unprocessable Entity: missing entries, invalid settings or transcript work limits exceeded
 - 429 Too Many Requests: Rate limit exceeded
 - 500 Internal Server Error: Segmentation failed
 

@@ -13,6 +13,7 @@ from typing import Any, Literal, Optional, Union
 from pydantic import BaseModel, ConfigDict, Field
 
 from tldw_Server_API.app.api.v1.schemas.pagination import CursorPaginationMeta
+from tldw_Server_API.app.core.Audio.transcript_limits import MAX_ENTRIES, MAX_WIDTH
 
 # Core-owned since TASK-13950.15; re-exported for the API layer.
 from tldw_Server_API.app.core.Streaming.speech_chat_schemas import (  # noqa: F401 - re-exported (TASK-13950.15)
@@ -348,11 +349,13 @@ class TranscriptSegmentInfo(BaseModel):
 class TranscriptSegmentationRequest(BaseModel):
     """Request schema for transcript tree segmentation."""
 
-    entries: list[TranscriptUtterance] = Field(..., description="Transcript utterances")
+    entries: list[TranscriptUtterance] = Field(..., max_length=MAX_ENTRIES, description="Transcript utterances")
     K: int = Field(6, ge=1, description="Maximum number of segments")
     min_segment_size: int = Field(5, ge=1, description="Minimum items per segment")
     lambda_balance: float = Field(0.01, ge=0.0, description="Balance penalty coefficient")
-    utterance_expansion_width: int = Field(2, ge=0, description="Number of previous utterances to join per block")
+    utterance_expansion_width: int = Field(
+        2, ge=0, le=MAX_WIDTH, description="Number of previous utterances to join per block"
+    )
     min_improvement_ratio: float = Field(0.0, ge=0.0, description="Stop splitting if relative improvement is below this threshold (0-1)")
     embeddings_provider: Optional[str] = Field(None, description="Embedding provider (if using built-in service)")
     embeddings_model: Optional[str] = Field(None, description="Embedding model (if using built-in service)")

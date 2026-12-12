@@ -49,13 +49,15 @@ Usage example:
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import heapq
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Iterator
 from typing import Any, Callable
 
 import numpy as np
 from loguru import logger
+from tenacity import retry, retry_if_exception, stop_after_attempt
+
+from tldw_Server_API.app.core.Audio.transcript_limits import checked_batch_size
 
 try:
     # The shared runtime entry (admin denials, cache and breaker apply)
@@ -128,7 +130,7 @@ class SegNode:
 
     def optimize_split(self) -> None:
         N = len(self.entries)
-        index = list(np.arange(N))
+        best_boundary = None
 
         min_loss = float("inf")
         S0 = None  # type: Optional[np.ndarray]
@@ -137,11 +139,8 @@ class SegNode:
         # Prefix-sum updates for efficient loss computation across split points
         for n in range(self.MIN_SEGMENT_SIZE - 1, N - self.MIN_SEGMENT_SIZE):
             if S0 is None:
-                idx0 = index[: n + 1]
-                idx1 = index[n + 1 :]
-
-                X0 = self.embs[idx0]
-                X1 = self.embs[idx1]
+                X0 = self.embs[: n + 1]
+                X1 = self.embs[n + 1 :]
 
                 S0 = np.sum(X0, axis=0)
                 SS0 = np.sum(np.square(X0), axis=0)
@@ -149,8 +148,8 @@ class SegNode:
                 S1 = np.sum(X1, axis=0)
                 SS1 = np.sum(np.square(X1), axis=0)
 
-                M0 = len(idx0)
-                M1 = len(idx1)
+                M0 = len(X0)
+                M1 = len(X1)
             else:
                 M0 += 1
                 M1 -= 1
@@ -176,8 +175,12 @@ class SegNode:
 
             if loss < min_loss:
                 min_loss = loss
-                self.split_negative_log_likelihood = loss
-                self.split_entries = [self.entries[: n + 1], self.entries[n + 1 :]]
+                best_boundary = n + 1
+
+        if best_boundary is None:
+            raise ValueError("No valid split for the transcript embeddings")
+        self.split_negative_log_likelihood = min_loss
+        self.split_entries = [self.entries[:best_boundary], self.entries[best_boundary:]]
 
     def split_loss_delta(self) -> float:
         return float(self.split_negative_log_likelihood - self.negative_log_likelihood)
@@ -195,6 +198,24 @@ class SegNode:
             configs=self.configs,
         )
         return self.left, self.right
+
+
+def _retryable(exc: BaseException) -> bool:
+    """Propagate cancellations and client errors without dispatching another provider request."""
+    code = getattr(exc, "status_code", None)
+    return isinstance(exc, Exception) and not (isinstance(code, int) and 400 <= code < 500)
+
+
+def _batch_retry(attempts: int) -> Callable:
+    """Use the same bounded policy for native async and blocking provider calls."""
+    return retry(stop=stop_after_attempt(attempts), retry=retry_if_exception(_retryable), reraise=True)
+
+
+def _append_batch(embeddings: list[list[float]], vectors: list[list[float]], expected: int) -> None:
+    """Reject a count mismatch before a later surplus can shift utterance assignments."""
+    if len(vectors) != expected:
+        raise ValueError(f"Embedding count mismatch: got {len(vectors)} for {expected} chunks")
+    embeddings.extend(vectors)
 
 
 class TreeSegmenter:
@@ -218,6 +239,7 @@ class TreeSegmenter:
         self.configs = {**DEFAULT_CONFIGS, **(configs or {})}
         self.entries = list(entries)
         self.embedder = embedder
+        self._user_id: str | None = None
 
         self.blocks: list[dict[str, Any]] = []
         self.leaves: list[SegNode] = []
@@ -233,35 +255,30 @@ class TreeSegmenter:
         configs: dict[str, Any],
         entries: list[dict[str, Any]],
         embedder: EmbedderCallable | None = None,
+        *,
+        user_id: str | None = None,
     ) -> TreeSegmenter:
-        """Async factory: builds blocks and embeds asynchronously (no event loop conflicts)."""
+        """Charge built-in embedding calls to the authenticated user, including retries.
+
+        Pass the trusted request identity separately from transcript data or model options.
+        Injected embedders retain their single argument. Blocking library calls retain the
+        shared embedding bridge policy for synchronous work.
+        """
         self = cls(configs=configs, entries=entries, embedder=embedder, auto_embed=False)
+        self._user_id = user_id
         await self.embed_blocks_async()
         return self
 
     def extract_blocks(self) -> None:
-        entries = self.entries
-        width = int(self.configs["UTTERANCE_EXPANSION_WIDTH"]) or 0
-
-        blocks: list[dict[str, Any]] = []
-        for i, entry in enumerate(entries):
-            convo_parts: list[str] = []
-            for idx in range(max(0, i - width), i + 1):
-                convo_parts.append(str(entries[idx].get("composite", "")))
-
-            block: dict[str, Any] = {
-                "convo": "\n".join(convo_parts),
-                "index": i,
-            }
-            # include original entry metadata for later segment synthesis
-            block.update(entry)
-            blocks.append(block)
-
-        # Normalize indices in-case upstream entries had custom index fields
-        for i, block in enumerate(blocks):
-            block["index"] = i
-
-        self.blocks = blocks
+        """Preflight all context windows before joining any overlapping text."""
+        width = int(self.configs["UTTERANCE_EXPANSION_WIDTH"])
+        texts = [str(entry.get("composite", "")) for entry in self.entries]
+        requested = int(self.configs.get("EMBEDDING_BATCH_SIZE") or DEFAULT_CONFIGS["EMBEDDING_BATCH_SIZE"])
+        self.configs["EMBEDDING_BATCH_SIZE"] = checked_batch_size(texts, width, requested)
+        self.blocks = [
+            {**entry, "index": i, "convo": "\n".join(texts[max(0, i - width) : i + 1])}
+            for i, entry in enumerate(self.entries)
+        ]
 
     def _default_target(self) -> tuple[str, str]:
         """The ``(provider, model)`` the built-in embedder uses."""
@@ -277,97 +294,56 @@ class TreeSegmenter:
 
     async def _default_embedder(self, chunks: list[str]) -> list[list[float]]:
         provider, model = self._default_target()
-        return await create_embeddings_batch_async(chunks, provider, model)
+        metadata = {"user_id": self._user_id} if self._user_id is not None else None
+        return await create_embeddings_batch_async(chunks, provider, model, metadata=metadata)
+
+    def _embedding_batches(self) -> Iterator[list[str]]:
+        """Yield ordered batches with the same boundaries on both entry points."""
+        size = int(self.configs.get("EMBEDDING_BATCH_SIZE", 256) or 256)
+        if size < 1:
+            raise ValueError("EMBEDDING_BATCH_SIZE must be positive")
+        for start in range(0, len(self.blocks), size):
+            yield [block["convo"] for block in self.blocks[start:start + size]]
+
+    def _assign_embeddings(self, embeddings: list[list[float]]) -> None:
+        """Publish only a complete, validated result to the caller's blocks."""
+        for block, vector in zip(self.blocks, embeddings, strict=True):
+            block["embedding"] = vector
 
     async def embed_blocks_async(self, retries: int = 2) -> None:
-        logger.info("Embedding transcript blocks for TreeSeg (async)")
-        chunks = [block["convo"] for block in self.blocks]
-        batch_size = int(self.configs.get("EMBEDDING_BATCH_SIZE", 256) or 256)
+        """Retry the current batch only. Client refusals including quota errors propagate immediately."""
+        embed = self.embedder if self.embedder is not None else self._default_embedder
 
-        async def run_embed() -> list[list[float]]:
-            # Process in batches to control concurrency and payload sizes
-            all_embs: list[list[float]] = []
-            for i in range(0, len(chunks), batch_size):
-                sub = chunks[i:i + batch_size]
-                if self.embedder is not None:
-                    sub_embs = await self.embedder(sub)
-                else:
-                    sub_embs = await self._default_embedder(sub)
-                all_embs.extend(sub_embs)
-            return all_embs
+        @_batch_retry(retries)
+        async def run_batch(chunks: list[str]) -> list[list[float]]:
+            return await embed(chunks)
 
-        for attempt in range(1, retries + 1):
-            try:
-                embs: list[list[float]] = await run_embed()
-                if len(embs) != len(chunks):
-                    raise ValueError(
-                        f"Embedding count mismatch: got {len(embs)} for {len(chunks)} chunks"
-                    )
-                for block, emb in zip(self.blocks, embs):
-                    block["embedding"] = emb
-                logger.info(f"Collected {len(embs)} embeddings for TreeSeg (async)")
-                return
-            except Exception as e:
-                if attempt < retries:
-                    logger.warning(f"Async embedding failed (attempt {attempt}/{retries}): {e}; retrying...")
-                    continue
-                logger.error(f"Async embedding failed after {retries} attempts: {e}")
-                raise
+        embeddings = []
+        for chunks in self._embedding_batches():
+            vectors = await run_batch(chunks)
+            _append_batch(embeddings, vectors, len(chunks))
+        self._assign_embeddings(embeddings)
 
     def _embed_blocks_with_retry(self) -> None:
-        logger.info("Embedding transcript blocks for TreeSeg")
+        """Keep sync providers on the shared bridge and custom embedders on one live loop."""
         try:
             asyncio.get_running_loop()
-            in_running_loop = True
         except RuntimeError:
-            in_running_loop = False
-        # Only a custom embedder gets a throwaway loop; the built-in one runs on the shared embeddings loop thread, so
-        # no per-loop provider pools are left behind (TASK-13950.222).
-        loop = asyncio.new_event_loop() if self.embedder is not None and not in_running_loop else None
+            pass
+        else:
+            raise RuntimeError("TreeSegmenter: use create_async() in async contexts")
 
-        chunks = [block["convo"] for block in self.blocks]
+        if self.embedder is not None:
+            asyncio.run(self.embed_blocks_async())
+            return
 
-        async def run_embed() -> list[list[float]]:
-            return await self.embedder(chunks)
-
-        # Simple retry loop to be resilient to transient embedding failures. Every attempt runs on the same loop, which
-        # is closed once after the last one (closing it per attempt left the retry on a closed loop).
-        retries = 2
-        try:
-            for attempt in range(1, retries + 1):
-                try:
-                    if in_running_loop:
-                        # Cannot block a running loop; advise callers to use create_async() in async contexts.
-                        raise RuntimeError("TreeSegmenter: use create_async() in async contexts")
-                    if loop is None:
-                        provider, model = self._default_target()
-                        embs: list[list[float]] = create_embeddings_batch_blocking(chunks, provider, model)
-                    else:
-                        # Run the coroutine to completion on our temporary loop
-                        with contextlib.suppress(Exception):
-                            asyncio.set_event_loop(loop)
-                        embs = loop.run_until_complete(run_embed())
-                    if len(embs) != len(chunks):
-                        raise ValueError(
-                            f"Embedding count mismatch: got {len(embs)} for {len(chunks)} chunks"
-                        )
-                    for block, emb in zip(self.blocks, embs):
-                        block["embedding"] = emb
-                    logger.info(f"Collected {len(embs)} embeddings for TreeSeg")
-                    return
-                except Exception as e:
-                    if attempt < retries:
-                        logger.warning(f"Embedding failed (attempt {attempt}/{retries}): {e}; retrying...")
-                        continue
-                    logger.error(f"Embedding failed after {retries} attempts: {e}")
-                    raise
-        finally:
-            if loop is not None:
-                try:
-                    asyncio.set_event_loop(None)
-                    loop.close()
-                except Exception as loop_close_error:
-                    logger.debug("Transcript segmentation loop close failed", exc_info=loop_close_error)
+        provider, model = self._default_target()
+        run_batch = _batch_retry(2)(create_embeddings_batch_blocking)
+        embeddings = []
+        for chunks in self._embedding_batches():
+            vectors = run_batch(chunks, provider, model)
+            _append_batch(embeddings, vectors, len(chunks))
+        self._assign_embeddings(embeddings)
 
     def segment_meeting(self, K: int) -> list[int]:
         """Segment the meeting into up to K segments.
