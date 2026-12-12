@@ -1151,6 +1151,26 @@ def _extract_generated_heading_nodes(content: str) -> list[dict[str, Any]]:
     return _preorder_with_path_labels(nodes)
 
 
+def _toc_row_text(line: str) -> str:
+    """Reassemble PDF Markdown table cells without appending bylines to page labels."""
+    row = line.strip()
+    if not (row.startswith("|") and row.endswith("|")):
+        return line
+    parts = []
+    for fragment in re.split(r"<br\s*/?>", row.strip("|"), flags=re.I):
+        parts.append(fragment)
+        _, leader, page = fragment.rpartition("..")
+        if leader and re.fullmatch(r"\d{1,4}", page.strip()):
+            break
+    text = " ".join(parts).replace("**", "")
+    # Layout extraction sometimes places a column break inside a heading word.
+    prefix, separator, rest = text.partition("|")
+    if separator and (prefix + rest.split(" ", 1)[0]).casefold() in {"part", "section", "chapter"}:
+        text = prefix + rest
+    text = text.replace("|", " ")
+    return re.sub(r"^(\d{1,3}[.)])(?=[^\W\d_])", r"\1 ", text)
+
+
 def _extract_generated_toc_nodes(
     media_id: int,
     db: MediaNavigationDb,
@@ -1179,8 +1199,11 @@ def _extract_generated_toc_nodes(
     non_monotonic_count = 0
 
     pending_title = ""
+    table_entries = 0
     for raw_line in toc_segment.splitlines():
-        line = _clean_navigation_title(re.sub(r"\.{2,}", " ", raw_line))
+        if table_entries >= 3 and re.match(r"^#{1,6}\s+", raw_line.strip()):
+            break
+        line = _clean_navigation_title(re.sub(r"\.{2,}", " ", _toc_row_text(raw_line)))
         if not line:
             continue
 
@@ -1217,6 +1240,8 @@ def _extract_generated_toc_nodes(
             non_monotonic_count += 1
         last_page = page
         raw_entries.append((title, page))
+        if raw_line.strip().startswith("|"):
+            table_entries += 1
         if len(raw_entries) >= 800:
             break
 

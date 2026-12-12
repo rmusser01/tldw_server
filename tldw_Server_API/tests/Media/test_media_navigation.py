@@ -782,3 +782,33 @@ async def test_navigation_returns_404_when_media_missing(mock_user, mock_db):
 
     assert response.status_code == 404
     assert "not found" in response.json()["detail"].lower()
+
+
+def test_generated_toc_retains_chapters_from_pdf_layout_tables():
+    """PDF layout tables can split headings, wrap titles and append bylines to page cells."""
+    content = (
+        "# Contents\n"
+        "|**SE**|**CTION 1: GOVERNMENT**.........19|\n"
+        "|---|---|\n"
+        "|1.|FIRST OFFICE..... ...23<br>Jane Doe|\n"
+        "|2.|EXECUTIVE OFFICE<br/>OF THE PRESIDENT......43<br />John Doe|\n"
+        "|10.DEPARTMENT OF AGRICULTURE..... 289<br>Alex Doe|\n"
+        "|11.EDUCATION.....319|\n"
+        "|Author Name|\n"
+        "# Preface\nDirector of Research 2025\n"
+    )
+    nodes = navigation_mod._extract_generated_toc_nodes(
+        42, MagicMock(), {"type": "pdf", "_navigation_document": {"content": content}}
+    )
+    assert [(n["title"], n["target_start"], n["level"]) for n in nodes] == [
+        ("SECTION 1: GOVERNMENT", 19, 1),
+        ("1. FIRST OFFICE", 23, 2),
+        ("2. EXECUTIVE OFFICE OF THE PRESIDENT", 43, 2),
+        ("10. DEPARTMENT OF AGRICULTURE", 289, 2),
+        ("11. EDUCATION", 319, 2),
+    ]
+
+
+def test_toc_table_preserves_distinct_heading_cells():
+    """An ordinary cell boundary is a word break, even before a numbered title."""
+    assert navigation_mod._toc_row_text("|Volume|Part 2.....123<br>By Author|") == "Volume Part 2.....123"
