@@ -1,4 +1,34 @@
 {
+  "guide_pageHelp": {
+    "message": "Help with this page"
+  },
+  "guide_ask": {
+    "message": "Ask about this page"
+  },
+  "guide_question": {
+    "message": "Question for the guide"
+  },
+  "guide_submit": {
+    "message": "Ask guide"
+  },
+  "guide_cancel": {
+    "message": "Cancel question"
+  },
+  "guide_noModel": {
+    "message": "Choose a model in Chat to ask the guide."
+  },
+  "guide_disclosure": {
+    "message": "Your question and the help text for visible controls go to this Chat model."
+  },
+  "guide_failed": {
+    "message": "The guide couldn't show a step. Try again or choose a tour below."
+  },
+  "guide_narrate": {
+    "message": "Narrate tour"
+  },
+  "guide_stop": {
+    "message": "Stop narration"
+  },
   "guide_chat": {
     "message": "Let's start in Chat. Ask a question here. If the model list is empty, set up a provider in Settings first."
   },

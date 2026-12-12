@@ -1,5 +1,7 @@
 import React from "react"
 import { createPortal } from "react-dom"
+import { asPersonaVisualStateId } from "@/types/persona-visuals"
+import { useGuideSlot } from "./guide-slot"
 import {
   SpriteFrameRenderer,
   type SpriteFrameRendererProps
@@ -21,11 +23,16 @@ export function GuideArtwork({
   state = "idle",
   animate
 }: GuideArtworkProps) {
+  const expression = useGuideSlot((store) => store.expression)
+  const reaction = asPersonaVisualStateId(
+    expression === "thinking" ? "thinking" : `reaction.${expression}`
+  )
+  const pose = manifest.states?.[reaction] ? reaction : "speaking"
   return createPortal(
     <SpriteFrameRenderer
       manifest={manifest}
       assets={assets}
-      requestedState={state === "idle" && animate ? "speaking" : state}
+      requestedState={state === "idle" && animate ? pose : state}
       fitSize={72}
       reducedMotion={!animate}
       animate={animate}

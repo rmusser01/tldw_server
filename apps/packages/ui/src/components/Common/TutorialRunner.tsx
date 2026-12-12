@@ -24,45 +24,12 @@ import {
 } from "@/tutorials"
 import { VIEWPORT_CONSTRAINED_PATHS } from "@/routes/route-paths"
 import { isHiddenBySelfOrAncestor } from "@/utils/focus-return"
+import { isElementAvailable, resolveTargetElement } from "./tutorial-target"
 import { TutorialGuide, type GuideOrigin } from "./TutorialGuide"
 
 const TARGET_RETRY_DELAY_MS = 350
 const MAX_TARGET_RETRY_ATTEMPTS = 4
-
-const resolveTargetElement = (target: Step["target"]): HTMLElement | null => {
-  if (!target || typeof document === "undefined") return null
-
-  if (typeof target !== "string") {
-    return target instanceof HTMLElement && isElementVisible(target)
-      ? target
-      : null
-  }
-
-  const selectors = target
-    .split(",")
-    .map((selector) => selector.trim())
-    .filter((selector) => selector.length > 0)
-
-  for (const selector of selectors) {
-    for (const element of document.querySelectorAll(selector)) {
-      if (element instanceof HTMLElement && isElementVisible(element)) {
-        return element
-      }
-    }
-  }
-
-  return null
-}
-
-const isElementVisible = (element: HTMLElement): boolean => {
-  const style = window.getComputedStyle(element)
-  if (isHiddenBySelfOrAncestor(element) || Number(style.opacity || "1") === 0) {
-    return false
-  }
-
-  const rect = element.getBoundingClientRect()
-  return rect.width > 0 && rect.height > 0
-}
+const GuideSpeech = React.lazy(() => import("./GuideSpeech"))
 
 /**
  * The steps a run will show: optional steps whose target is missing when the
@@ -244,6 +211,8 @@ export const TutorialRunner: React.FC = () => {
   const [, setTargetRefresh] = React.useState(0)
   const shownRunIdRef = React.useRef<number | null>(null)
   const [shownStep, setShownStep] = React.useState<string | null>(null)
+  const [spokenRun, setSpokenRun] = React.useState<number | null>(null)
+  const stopNarration = React.useCallback(() => setSpokenRun(null), [])
   const guideOrigin: GuideOrigin = React.useRef(null)
   React.useLayoutEffect(() => {
     guideOrigin.current = null
@@ -306,10 +275,61 @@ export const TutorialRunner: React.FC = () => {
     ? getTutorialById(activeTutorialId)
     : undefined
 
+  // A question authorizes one exact element, never a replacement or a full tour.
+  const point = activeRun?.point
+  const pointedStep = point && tutorial?.steps[point.stepIndex]
+  const expired =
+    !!point &&
+    (!pointedStep ||
+      !isElementAvailable(point.element) ||
+      resolveTargetElement(pointedStep.target) !== point.element)
+  React.useLayoutEffect(() => {
+    if (!activeRun || !point) return
+    const retire = () => endTutorial(activeRun)
+    if (expired) {
+      retire()
+      return
+    }
+    const stop = watchChatAccountChanges((invalidated) => {
+      if (invalidated) retire()
+    })
+    // Track the offered control and its containers, not unrelated page updates.
+    const observer = new MutationObserver(() => {
+      if (!isElementAvailable(point.element)) retire()
+    })
+    for (
+      let node: HTMLElement | null = point.element;
+      node;
+      node = node.parentElement
+    ) {
+      observer.observe(node, {
+        childList: true,
+        attributeFilter: [
+          "hidden",
+          "inert",
+          "disabled",
+          "aria-hidden",
+          "aria-disabled",
+          "class",
+          "style"
+        ]
+      })
+    }
+    return () => {
+      observer.disconnect()
+      stop()
+    }
+  }, [activeRun, endTutorial, expired, point])
+
   // Chosen once per run so step indices stay stable while it is active.
   const runSteps = React.useMemo(
-    () => (activeRun ? selectRunSteps(tutorial?.steps ?? []) : []),
-    [tutorial, activeRun]
+    () =>
+      pointedStep
+        ? [pointedStep]
+        : activeRun
+          ? selectRunSteps(tutorial?.steps ?? [])
+          : [],
+    [tutorial, activeRun, pointedStep]
   )
 
   // On a viewport-framed route the window never scrolls, so Joyride's
@@ -323,25 +343,64 @@ export const TutorialRunner: React.FC = () => {
    * Convert tutorial steps to Joyride format with i18n
    */
   const joyrideSteps: Step[] = runSteps.map((step, index) => {
-    const target = resolveTargetElement(step.target)
+    const target = point?.element ?? resolveTargetElement(step.target)
     const title = t(step.titleKey, step.titleFallback)
     const key = `${activeRun?.id}:${index}`
     const guide = guideEnabled && step.guide
+    const content = guide
+      ? t(guide.key, guide.fallback)
+      : t(step.contentKey, step.contentFallback)
+    const presenting = guideEnabled && index === activeStepIndex && shownStep === key
+    const narrating = spokenRun === activeRun?.id
+    const expression =
+      point?.expression ??
+      (index === 0
+        ? "greeting"
+        : index === runSteps.length - 1
+          ? "success"
+          : "explaining")
     return {
       target: target ?? step.target,
       title:
-        guideEnabled && target && index === activeStepIndex && shownStep === key ? (
+        presenting && target ? (
           <span>
-            <TutorialGuide key={key} target={target} origin={guideOrigin} />
+            <TutorialGuide
+              key={key}
+              target={target}
+              origin={guideOrigin}
+              expression={expression}
+            />
             {title}
           </span>
-        ) : title,
-      content: guide
-        ? t(guide.key, guide.fallback)
-        : t(step.contentKey, step.contentFallback),
+        ) : (
+          title
+        ),
+      content: point ? (
+        <span className="break-words">{point.message}</span>
+      ) : presenting ? (
+        <div>
+          <span>{content}</span>
+          <button
+            type="button"
+            className="mx-auto mt-2 block min-h-9 text-sm font-medium text-primary"
+            onClick={() => setSpokenRun(narrating ? null : activeRun!.id)}
+          >
+            {narrating
+              ? t("tutorials:guide.stop", "Stop narration")
+              : t("tutorials:guide.narrate", "Narrate tour")}
+          </button>
+          {narrating && (
+            <React.Suspense fallback={null}>
+              <GuideSpeech key={key} text={content} onStop={stopNarration} />
+            </React.Suspense>
+          )}
+        </div>
+      ) : (
+        content
+      ),
       placement: step.placement || "auto",
-      disableBeacon: step.disableBeacon ?? false,
-      spotlightClicks: step.spotlightClicks ?? false,
+      disableBeacon: point ? true : (step.disableBeacon ?? false),
+      spotlightClicks: point ? false : (step.spotlightClicks ?? false),
       isFixed: step.isFixed ?? false
     }
   })
@@ -391,7 +450,7 @@ export const TutorialRunner: React.FC = () => {
         clearRetryState()
         restoreScrollOrigin()
         returnTourFocus()
-        if (status === STATUS.FINISHED && activeTutorialId) {
+        if (status === STATUS.FINISHED && activeTutorialId && !activeRun!.point) {
           markComplete(activeTutorialId, activeRun!)
         }
         if (isRunCurrent()) endTutorial(activeRun!)
@@ -419,6 +478,10 @@ export const TutorialRunner: React.FC = () => {
       // the step itself and never remounts Joyride to ask again (NO-N1).
       if (type === EVENTS.TARGET_NOT_FOUND) {
         const run = activeRun!
+        if (run.point) {
+          endTutorial(run)
+          return
+        }
         const retryKey = `${run.id}:${index}`
         if (retryTimersRef.current.has(retryKey)) return
         const currentStep = runSteps[index]
@@ -485,7 +548,7 @@ export const TutorialRunner: React.FC = () => {
   )
 
   // Don't render if no active tutorial
-  if (!admittedRun || !tutorial || joyrideSteps.length === 0) {
+  if (expired || !admittedRun || !tutorial || joyrideSteps.length === 0) {
     return null
   }
 
@@ -496,7 +559,7 @@ export const TutorialRunner: React.FC = () => {
       run={true}
       stepIndex={activeStepIndex}
       continuous
-      showProgress
+      showProgress={!point}
       showSkipButton
       scrollToFirstStep
       disableScrolling={false}
