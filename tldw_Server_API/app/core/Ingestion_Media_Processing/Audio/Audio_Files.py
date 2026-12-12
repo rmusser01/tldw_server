@@ -57,7 +57,11 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import (
     resolve_safe_local_path,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib import extract_metadata
-from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
+from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import (
+    SummaryProviderError,
+    analyze,
+    summary_failure_code,
+)
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
 from tldw_Server_API.app.core.Security.egress import evaluate_url_policy
 from tldw_Server_API.app.core.testing import env_flag_enabled
@@ -1184,25 +1188,6 @@ def process_audio_files(
                         item_result.setdefault("warnings", [])
                         item_result["warnings"].append("Model needs to be downloaded. Please retry after download completes.")
                         update_progress(f"Model download required: {model_message}")
-                        # If analysis was requested, still attempt analysis on the placeholder/model message
-                        try:
-                            if perform_analysis and api_name and api_name.lower() != "none":
-                                analysis_payload = [model_message]
-                                analysis_result = analyze(
-                                    api_name=api_name,
-                                    input_data=analysis_payload,
-                                    custom_prompt_arg=custom_prompt_input,
-                                    api_key=None,
-                                    recursive_summarization=False,
-                                    chunked_summarization=False,
-                                    temp=None,
-                                    system_message=system_prompt_input
-                                )
-                                item_result["analysis"] = analysis_result or "Analysis API returned no result."
-                                item_result["analysis_details"] = {"analysis_model": api_name}
-                        except _AUDIO_FILES_NONCRITICAL_EXCEPTIONS as _ana_exc:
-                            # Do not fail the request because analysis on placeholder failed
-                            item_result.setdefault("warnings", []).append(f"Analysis skipped due to error: {_ana_exc}")
                         # Replace raw_segments with a minimal valid segment structure
                         raw_segments = [{
                             'Text': model_message,
@@ -1319,22 +1304,18 @@ def process_audio_files(
                             recursive_summarization=summarize_recursively,
                             chunked_summarization=(generated_chunks is not None and len(
                                 generated_chunks) > 1 and not summarize_recursively),
-                            temp=None,
+                            raise_on_error=True,
                             system_message=system_prompt_input
                         )
-                        if isinstance(analysis_result, str) and analysis_result.startswith("Error:"):
-                            raise RuntimeError(analysis_result)
-
-                        item_result["analysis"] = analysis_result or "Analysis API returned no result."
+                        item_result["analysis"] = analysis_result
                         item_result["analysis_details"] = {"analysis_model": api_name}
                         update_progress("Analysis completed.")
 
-                    except _AUDIO_FILES_NONCRITICAL_EXCEPTIONS as exc:
-                        err_msg = f"Analysis failed: {exc}"
+                    except (SummaryProviderError, *_AUDIO_FILES_NONCRITICAL_EXCEPTIONS) as exc:
+                        err_msg = f"Analysis failed: {summary_failure_code(exc)}"
                         update_progress(err_msg)
-                        item_result["analysis"] = "[Analysis Failed]"
-                        item_result.setdefault("warnings", [])
-                        item_result["warnings"].append(f"Analysis error: {exc}")
+                        item_result["analysis"] = None
+                        item_result.setdefault("warnings", []).append(err_msg)
                         item_result["analysis_details"] = {"error": err_msg, "api_used": api_name}
                 elif perform_analysis and (not api_name or api_name.lower() == "none"):
                     item_result["analysis"] = "[Analysis Skipped: No API specified]"
@@ -1353,7 +1334,9 @@ def process_audio_files(
                 if item_result.get("status") != "Error":
                     content_val = item_result.get("content")
                     has_content = isinstance(content_val, str) and bool(content_val.strip())
-                    if has_content:
+                    if (item_result.get("analysis_details") or {}).get("error"):
+                        item_result["status"] = "Warning"
+                    elif has_content:
                         item_result["status"] = "Success"
                     elif item_result.get("warnings"):
                         item_result["status"] = "Warning"

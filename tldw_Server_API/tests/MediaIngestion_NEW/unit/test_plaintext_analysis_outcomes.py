@@ -5,11 +5,18 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.Plaintext import Plaint
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("analysis", ["Error: Model is required for provider 'llama.cpp'", ""])
+@pytest.mark.parametrize("analysis", ["missing_model", "empty"])
 def test_document_analysis_failure_keeps_source_and_reports_warning(tmp_path, monkeypatch, analysis):
     source = tmp_path / "cedar.md"
     source.write_text("Project Cedar launches on 22 November 2026.", encoding="utf-8")
-    monkeypatch.setattr(docs, "analyze", lambda **kwargs: analysis)
+    from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import SummaryProviderError
+
+    def unavailable(**kwargs):
+        if analysis == "missing_model":
+            raise SummaryProviderError(code="missing_model", provider="llama.cpp")
+        return ""
+
+    monkeypatch.setattr(docs, "analyze", unavailable)
     result = docs.process_document_content(
         source, False, None, True, False, "llama", None, None, None,
     )

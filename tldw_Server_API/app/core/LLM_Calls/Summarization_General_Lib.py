@@ -158,6 +158,15 @@ class SummaryProviderError(Exception):
         super().__init__(f"Summary provider error: {self.code} ({self.provider})")
 
 
+def summary_failure_code(error: BaseException) -> str:
+    """Return a bounded reason for optional media warnings and metrics."""
+    if isinstance(error, SummaryProviderError):
+        return error.code
+    if isinstance(error, LLMPolicyRefusal):
+        return error.failure_code
+    return "provider_failure"
+
+
 def _native_http_disabled(adapter: Any) -> bool:
     """Whether the adapter's LLM_ADAPTERS_NATIVE_HTTP_<PROVIDER> switch is off.
 
@@ -506,7 +515,9 @@ def extract_text_from_segments(segments: Any) -> str:
 
 def recursive_summarize_chunks(
     chunks: list[str],
-    summarize_func: Callable[[str], str] # Function now only needs to accept the text
+    summarize_func: Callable[[str], str],
+    *,
+    raise_on_error: bool = False,
 ) -> str:
     """
     Recursively processes chunks by combining the result of the previous step
@@ -521,8 +532,8 @@ def recursive_summarize_chunks(
                         to process) and returns a single string result (the summary
                         or analysis). This function should handle its own configuration
                         (like API keys, prompts, temperature) internally or via closure.
-                        It should also handle potential errors and return an error string
-                        (e.g., starting with "Error:") if processing fails.
+        raise_on_error: Propagate exceptions and keep all returned strings as text.
+                        The legacy callback contract uses an "Error:" prefix for failures.
 
     Returns:
         A single string representing the final result after processing all chunks,
@@ -556,12 +567,13 @@ def recursive_summarize_chunks(
             step_result = summarize_func(text_to_process)
 
             # Check if the processing function indicated an error
-            if isinstance(step_result, str) and step_result.startswith("Error:"):
-                logging.error(f"Error during recursive step {i+1}: {step_result}")
+            if not raise_on_error and isinstance(step_result, str) and step_result.startswith("Error:"):
+                logging.error(f"Error during recursive step {i+1}")
                 return step_result # Propagate the error immediately
 
             if not isinstance(step_result, str):
-                 # This shouldn't happen if summarize_func adheres to the contract, but good to check
+                 if raise_on_error:
+                     raise TypeError("Recursive summary must be text")
                  logging.error(f"Recursive step {i+1} did not return a string. Got: {type(step_result)}")
                  return f"Error: Processing step {i+1} returned unexpected type {type(step_result)}"
 
@@ -569,7 +581,9 @@ def recursive_summarize_chunks(
             logging.debug(f"Chunk {i+1} processed. Current summary length: {len(current_summary)}")
 
         except _SUMMARIZATION_NONCRITICAL_EXCEPTIONS as e:
-            logging.exception(f"Unexpected error calling summarize_func during recursive step {i+1}: {e}", exc_info=True)
+            if raise_on_error:
+                raise
+            logging.error(f"Unexpected error during recursive step {i+1}: {type(e).__name__}")
             return f"Error: Unexpected failure during recursive step {i+1}: {e}"
 
     logging.info("Recursive processing completed successfully.")
@@ -621,8 +635,10 @@ def _dispatch_to_api(
         )
         if adapter_result is None:
             error_msg = f"Error: LLM adapter unavailable for provider '{api_name}'"
-            logging.error(error_msg)
-            return error_msg
+            logging.error("Summary provider adapter unavailable.")
+            return _summary_failure(
+                code="adapter_unavailable", provider=api_name, raise_on_error=raise_on_error, legacy_message=error_msg
+            )
         return adapter_result
 
     except _SUMMARIZATION_NONCRITICAL_EXCEPTIONS:
@@ -680,6 +696,8 @@ def analyze(
         chunk_options: Dictionary of options for the chunking process (passed to improved_chunking_process).
                        Defaults: {'method': 'words', 'max_size': 1000, 'overlap': 100}.
         input_is_literal_text: Treat string input as literal text instead of interpreting JSON-like content.
+        raise_on_error: Raise SummaryProviderError for analysis failures. In this mode any returned
+                        text is provider prose, including text beginning with "Error:".
         llm_surface: The moderation surface of the caller (a literal at the call site, never from user input);
                      defaults to ``media.summarization``. A moderation refusal raises ``LLMPolicyRefusal``.
 
@@ -692,6 +710,10 @@ def analyze(
     # loaded_config_data = load_and_log_configs() # Load once if needed globally
     raw_api_name = api_name
     api_name = str(raw_api_name).strip() if raw_api_name is not None else ""
+
+    def failure(message: str, code: str = "provider_failure") -> str:
+        return _summary_failure(code=code, provider=api_name, raise_on_error=raise_on_error, legacy_message=message)
+
     if not api_name or api_name.lower() == "none":
         error_msg = "Error: Analysis API provider is required."
         logging.bind(
@@ -700,14 +722,14 @@ def analyze(
             api_name_state="missing" if raw_api_name is None else "blank_or_none",
             input_type=type(input_data).__name__,
         ).warning(error_msg)
-        return error_msg
+        return failure(error_msg, "invalid_provider")
 
     logging.info(f"Starting summarization process. API: {api_name}, Recursive: {recursive_summarization}, Chunked: {chunked_summarization}, Streaming: {streaming}")
 
     if recursive_summarization and chunked_summarization:
         error_msg = "Error: Cannot perform both recursive and chunked summarization simultaneously."
         logging.error(error_msg)
-        return error_msg
+        return failure(error_msg, "configuration")
 
     # Set default system message if not provided
     if system_message is None:
@@ -719,13 +741,13 @@ def analyze(
         if input_is_literal_text:
             if not isinstance(input_data, str):
                 logging.error("Literal text analysis input must be a string.")
-                return "Error: Literal text analysis input must be a string."
+                return failure("Error: Literal text analysis input must be a string.")
             text_content = input_data
         else:
             text_content = extract_text_from_input(input_data)
         if not text_content:
             logging.error("Could not extract text content from input data.")
-            return "Error: Could not extract text content."
+            return failure("Error: Could not extract text content.")
         logging.info(f"Extracted text content length: {len(text_content)} characters.")
 
         # --- Define helper to consume potential generators ---
@@ -747,7 +769,7 @@ def analyze(
                          "LLM stream consumption failed (error_type={}).",
                          type(exc).__name__,
                      )
-                     return "Error: Failed to consume LLM stream."
+                     return failure("Error: Failed to consume LLM stream.")
             return gen # Return as is if not a generator
 
         # --- Chunking and Summarization Logic ---
@@ -763,19 +785,15 @@ def analyze(
             chunks_data = improved_chunking_process(text_content, current_chunk_options) # Renamed variable for clarity
             if not chunks_data:
                 logging.warning("Recursive summarization: Chunking produced no chunks.")
-                return "Error: Recursive summarization failed - no chunks generated."
+                return failure("Error: Recursive summarization failed - no chunks generated.")
 
             # Extract just the text from the chunk data
             text_chunks = [chunk['text'] for chunk in chunks_data]
             logging.debug(f"Generated {len(text_chunks)} text chunks for recursive summarization.")
 
-            # Define the summarizer function for recursive_summarize_chunks
-            # It must accept ONE argument (the text) and return the summary string.
-            # It captures necessary variables (api_name, key, temp, prompts, etc.) from the outer scope (closure).
-            # It must handle potential errors from the API call and return an error string if needed.
             def recursive_step_processor(text_to_summarize: str) -> str:
                 if cancel_event is not None and cancel_event.is_set():
-                    return "Error: Recursive summarization cancelled."
+                    return failure("Error: Recursive summarization cancelled.")
                 logging.debug(f"recursive_step_processor called with text length: {len(text_to_summarize)}")
                 # Force non-streaming for internal steps and consume immediately
                 api_result = _dispatch_to_api(
@@ -793,33 +811,25 @@ def analyze(
                     raise_on_error=raise_on_error,
                     llm_surface=llm_surface,
                 )
-                # consume_generator handles both strings and generators, returning a string
                 processed_result = consume_generator(api_result)
-
-                # Ensure the result is a string (consume_generator should do this)
                 if not isinstance(processed_result, str):
-                    logging.error(f"API dispatch/consumption did not return a string. Got: {type(processed_result)}")
-                    # Return an error string that recursive_summarize_chunks can detect
-                    return f"Error: Internal summarization step failed to produce string output (got {type(processed_result)})"
-
-                logging.debug(f"recursive_step_processor finished. Result length: {len(processed_result)}")
-                # Return the result string (which could be a summary or an error message from consume_generator)
+                    return failure(
+                        f"Error: Internal summarization step failed to produce string output (got {type(processed_result)})"
+                    )
                 return processed_result
 
-            # Call the simplified recursive_summarize_chunks utility
-            # It now only needs the list of text chunks and the processing function
             final_result = recursive_summarize_chunks(
                 chunks=text_chunks,
-                summarize_func=recursive_step_processor
+                summarize_func=recursive_step_processor,
+                raise_on_error=raise_on_error,
             )
-            # The result of recursive_summarize_chunks is now the final string summary or an error string
 
         elif chunked_summarization:
             logging.info("Performing chunked summarization (summarize each, then combine).")
             chunks = improved_chunking_process(text_content, current_chunk_options)
             if not chunks:
                 logging.warning("Chunked summarization: Chunking produced no chunks.")
-                return "Error: Chunked summarization failed - no chunks generated."
+                return failure("Error: Chunked summarization failed - no chunks generated.")
             logging.debug(f"Generated {len(chunks)} chunks for chunked summarization.")
 
             chunk_summaries = []
@@ -839,11 +849,13 @@ def analyze(
                 # Consume generator immediately
                 processed_chunk_summary = consume_generator(chunk_summary_result)
 
-                if isinstance(processed_chunk_summary, str) and not processed_chunk_summary.startswith("Error:"):
+                if isinstance(processed_chunk_summary, str) and (raise_on_error or not processed_chunk_summary.startswith("Error:")):
                     chunk_summaries.append(processed_chunk_summary)
+                elif raise_on_error:
+                    return failure("Error: Invalid chunk analysis.")
                 else:
                     error_detail = processed_chunk_summary if isinstance(processed_chunk_summary, str) else "Unknown error"
-                    logging.warning(f"Failed to summarize chunk {i+1}: {error_detail}")
+                    logging.warning(f"Failed to summarize chunk {i+1}")
                     chunk_summaries.append(f"[Error summarizing chunk {i+1}: {error_detail}]") # Add error placeholder
 
             # Combine the summaries
@@ -879,8 +891,8 @@ def analyze(
             # Final check and return
             if final_string_summary is None:
                 logging.error("Summarization resulted in None after processing.")
-                return "Error: Summarization failed unexpectedly."
-            elif isinstance(final_string_summary, str) and final_string_summary.startswith("Error:"):
+                return failure("Error: Summarization failed unexpectedly.")
+            elif not raise_on_error and isinstance(final_string_summary, str) and final_string_summary.startswith("Error:"):
                 logging.error("Summarization failed.")
                 return final_string_summary
             elif isinstance(final_string_summary, str):
@@ -889,14 +901,14 @@ def analyze(
             else:
                 # This case should ideally not be reached if consume_generator works correctly
                 logging.error(f"Unexpected final result type after processing: {type(final_string_summary)}")
-                return f"Error: Unexpected result type {type(final_string_summary)}"
+                return failure(f"Error: Unexpected result type {type(final_string_summary)}")
 
     except _SUMMARIZATION_NONCRITICAL_EXCEPTIONS as exc:
         logging.error(
             "Unexpected summarization failure (error_type={}).",
             type(exc).__name__,
         )
-        return "Error: An unexpected error occurred during summarization."
+        return failure("Error: An unexpected error occurred during summarization.")
 
 #
 # End of Analysis Function

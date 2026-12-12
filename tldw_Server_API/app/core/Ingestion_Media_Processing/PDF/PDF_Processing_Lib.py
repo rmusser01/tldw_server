@@ -1211,6 +1211,11 @@ def process_pdf(
         logging.debug(f"PROCESS_PDF: Checking condition -> perform_analysis={perform_analysis}, api_name='{api_name}', chunks_exist={bool(processed_chunks)}")
         # Allow analysis to proceed without explicit api_key (resolved from server config)
         if perform_analysis and api_name and processed_chunks:
+            from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import (
+                SummaryProviderError,
+                summary_failure_code,
+            )
+
             logging.info(f"Summarization enabled for {len(processed_chunks)} chunks of {filename} using API: {api_name}.")
             log_counter("pdf_summarization_attempt", value=len(processed_chunks), labels={"file_name": filename, "api_name": api_name})
 
@@ -1228,7 +1233,6 @@ def process_pdf(
                 if chunk_text:
                     check_pdf_job(50 + 25 * i / chunk_count, f"Analyzing chunk {i + 1} of {chunk_count}")
                     try:
-                        # Call the external summarization library function
                         analysis_text = analyze(
                             api_name=api_name,
                             input_data=chunk_text,
@@ -1236,7 +1240,7 @@ def process_pdf(
                             custom_prompt_arg=custom_prompt, # User's custom prompt, if any
                             api_key=api_key,
                             recursive_summarization=False, # Summarize this single chunk first
-                            temp=None, # Optional temperature parameter
+                            raise_on_error=True,
                             system_message=system_prompt # Optional system prompt
                         )
 
@@ -1251,17 +1255,12 @@ def process_pdf(
                             chunk_metadata['analysis'] = None # Indicate no analysis available
                             logging.debug(f"Summarization yielded empty result for chunk {i+1} of {filename}.")
 
-                    except _PDF_NONCRITICAL_EXCEPTIONS as summ_err:
-                        # Handle errors during the API call or summarization process
-                        logging.warning(f"Summarization failed for chunk {i+1} of {filename}: {summ_err}", exc_info=True)
-                        # Store error information in the chunk's metadata
-                        chunk_metadata['analysis'] = f"[Summarization Error: {str(summ_err)}]"
-                        # Add a warning to the overall result
-                        result["warnings"] = (result["warnings"] or []) + [f"Summarization failed for chunk {i+1}: {str(summ_err)}"]
+                    except (SummaryProviderError, *_PDF_NONCRITICAL_EXCEPTIONS) as exc:
+                        chunk_metadata['analysis'] = None
+                        result["warnings"].append(f"Analysis failed for chunk {i+1}: {summary_failure_code(exc)}")
+
                 else:
-                    # Chunk had no text to summarize
                     chunk_metadata['analysis'] = None
-                    logging.debug(f"Skipping summarization for empty chunk {i+1} of {filename}.")
 
                 # Update the chunk with potentially modified metadata
                 chunk['metadata'] = chunk_metadata
@@ -1281,7 +1280,6 @@ def process_pdf(
                     combined_summaries_text = "\n\n---\n\n".join(chunk_summaries) # Use a clear separator
 
                     try:
-                        # Call perform_summarization again on the combined text
                         final_summary = analyze(
                             api_name=api_name,
                             input_data=combined_summaries_text,
@@ -1290,7 +1288,7 @@ def process_pdf(
                             custom_prompt_arg=custom_prompt or "Provide a concise overall analysis of the preceding text sections.",
                             api_key=api_key,
                             recursive_summarization=False, # This is the final summarization pass
-                            temp=None,
+                            raise_on_error=True,
                             system_message=system_prompt
                         )
                         if not final_summary or not final_summary.strip():
@@ -1300,11 +1298,9 @@ def process_pdf(
                         else:
                              log_counter("pdf_recursive_summarization_success", labels={"file_name": filename})
 
-                    except _PDF_NONCRITICAL_EXCEPTIONS as rec_summ_err:
-                        # Handle errors during the recursive summarization step
-                        logging.error(f"Recursive summarization failed for {filename}: {rec_summ_err}", exc_info=True)
-                        # Fallback: Use the joined chunk summaries as the final analysis, but mark the error
-                        final_summary = f"[Recursive Summarization Error: {str(rec_summ_err)}]\n\n" + combined_summaries_text
+                    except (SummaryProviderError, *_PDF_NONCRITICAL_EXCEPTIONS) as exc:
+                        rec_summ_err = summary_failure_code(exc)
+                        final_summary = combined_summaries_text
                         result["warnings"] = (result["warnings"] or []) + [f"Recursive summarization failed: {str(rec_summ_err)}"]
                         log_counter("pdf_recursive_summarization_error", labels={"file_name": filename, "error": str(rec_summ_err)})
 
