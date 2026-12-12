@@ -577,6 +577,16 @@ describe('ViewMediaPage stage 14 bulk actions baseline', () => {
     await waitFor(() => expect(screen.getByTestId('inspector-results-view')).toBeVisible())
   })
 
+  it('announces the result count and skips from search straight to the results (2026-12-11 review F12)', async () => {
+    renderMediaPage()
+
+    const count = await screen.findByText(/^Showing \d+ of \d+ items$/)
+    expect(count.closest('[aria-live="polite"]')).not.toBeNull()
+
+    fireEvent.click(screen.getByRole('link', { name: 'Skip to results' }))
+    expect(document.activeElement).toBe(screen.getByRole('region', { name: 'Results' }))
+  })
+
   it('offers Open Trash after a confirmed partial move and retains the failed selection', async () => {
     const original = mocks.bgRequest.getMockImplementation()!
     mocks.bgRequest.mockImplementation((request: { path?: string; method?: string }) => {
