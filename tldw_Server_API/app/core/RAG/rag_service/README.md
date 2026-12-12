@@ -25,6 +25,7 @@ The classifier accepts JSON booleans and the text values `true` and `false` for 
 
 - `database_retrievers.py` - retrieval across media, notes, characters, chats, kanban, and SQL-backed sources
 - `query_expansion.py` - acronym, synonym, domain, and entity expansion helpers
+- `synonyms_registry.py` - dictionary lookup shared by expansion and SQLite FTS. A corpus name starts with a letter, digit, underscore or hyphen and can also contain spaces and dots. The selected configuration directory (`TLDW_CONFIG_PATH` before `TLDW_CONFIG_DIR`) is searched for `Synonyms/<corpus>.json`, then `<corpus>.json`. The package and repository `Config_Files/Synonyms` directories remain fallbacks. Linked JSON files must stay inside their configuration root. Missing dictionaries leave the default terms in effect.
 - `semantic_cache.py` and `advanced_cache.py` - cache support
 - `advanced_reranking.py` - reranking implementations
 - `vector_stores/` - ChromaDB default adapter and conditional PGVector adapter
