@@ -106,7 +106,9 @@ async def summarize_usage_for_key_month(key_id: int) -> dict[str, Any]:
     return out
 
 
-async def is_key_over_budget(key_id: int) -> dict[str, Any]:
+async def is_key_over_budget(
+    key_id: int, *, limits: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """
     Determine whether the given API key has exceeded any configured consumption limits for its current day and rolling 30-day window.
 
@@ -118,7 +120,11 @@ async def is_key_over_budget(key_id: int) -> dict[str, Any]:
         - `month` - 30-day usage summary with keys `tokens` (int) and `usd` (float).
         - `limits` - the stored limit configuration for the key (as returned by the database), or an empty dict when no limits exist.
     """
-    limits = await get_key_limits(key_id)
+    # Middleware has already loaded this key's limits for its allowlist checks.
+    if limits is None:
+        limits = await get_key_limits(key_id)
+    elif limits.get("id") != key_id:
+        raise ValueError("Budget limits do not match the API key")
     if not limits or not limits.get("is_virtual"):
         return {"over": False, "reasons": [], "day": {}, "month": {}, "limits": limits or {}}
 
