@@ -769,11 +769,6 @@
     "params": 10,
     "reason": null
   },
-  "tldw_Server_API.app.core.TTS.tts_jobs_worker:_handle_tts_job": {
-    "lines": 412,
-    "params": 1,
-    "reason": null
-  },
   "tldw_Server_API.app.core.TTS.tts_service_v2:TTSServiceV2.generate_speech": {
     "lines": 539,
     "params": 10,
