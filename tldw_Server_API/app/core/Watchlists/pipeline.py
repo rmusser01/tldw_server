@@ -37,6 +37,7 @@ import json
 import os
 import re
 from datetime import datetime, timedelta, timezone
+from functools import cache
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
@@ -45,6 +46,7 @@ from loguru import logger
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.Collections.embedding_queue import enqueue_embeddings_job_for_item
 from tldw_Server_API.app.core.Collections.utils import hash_text_sha256, truncate_text, word_count
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_repository, managed_media_database
@@ -811,6 +813,10 @@ async def run_watchlist_job(
             "filter_tallies": {},
         }
 
+        # Run-local snapshots are populated on first ingestion, including empty results.
+        rules_for_watchlist = cache(db.snapshot_content_alert_rules)
+        memberships_for_source = cache(db.list_source_watchlist_ids)
+
         # Bounded debug logging for filter decisions
         try:
             _max_debug = int(os.getenv("WATCHLISTS_FILTER_DEBUG_MAX", "100") or 100)
@@ -898,11 +904,11 @@ async def run_watchlist_job(
                             try:
                                 if override_ids:
                                     # Source refreshes use their memberships, not the system job's imported scope.
-                                    target_watchlist_ids = db.list_source_watchlist_ids(int(_src.id))
+                                    target_watchlist_ids = memberships_for_source(int(_src.id))
                                 else:
                                     target_watchlist_id = getattr(job, "watchlist_id", None)
                                     if target_watchlist_id is None:
-                                        source_watchlist_ids = db.list_source_watchlist_ids(int(_src.id))
+                                        source_watchlist_ids = memberships_for_source(int(_src.id))
                                         target_watchlist_id = source_watchlist_ids[0] if source_watchlist_ids else None
                                     target_watchlist_ids = [target_watchlist_id] if target_watchlist_id is not None else []
                                 for target_watchlist_id in target_watchlist_ids:
@@ -910,11 +916,13 @@ async def run_watchlist_job(
                                         db,
                                         watchlist_id=int(target_watchlist_id),
                                         item=item,
+                                        source=_src,
+                                        rules=rules_for_watchlist(int(target_watchlist_id)),
                                     )
-                            except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as alert_err:
+                            except (DatabaseError, *_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS) as alert_err:
                                 logger.debug(
                                     "watchlist content alert evaluation failed "
-                                    f"(source_id={getattr(_src, 'id', '?')}, item_id={getattr(item, 'id', '?')}): {alert_err}"
+                                    f"(source_id={getattr(_src, 'id', '?')}, item_id={getattr(item, 'id', '?')}): {type(alert_err).__name__}"
                                 )
                     except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as rec_err:
                         logger.debug(f"record_scraped_item failed (source_id={getattr(_src, 'id', '?')}): {rec_err}")
