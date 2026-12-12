@@ -53,6 +53,7 @@ from uuid import uuid4
 import aiosqlite
 from loguru import logger
 from tldw_Server_API.app.core.AuthNZ.audit_integrity import compute_event_hash
+from tldw_Server_API.app.core.DB_Management.audit_security_summary import read_security_summary
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
     configure_sqlite_connection_async,
 )
@@ -3738,8 +3739,8 @@ class UnifiedAuditService:
             allow_cross_tenant: Allow cross-tenant aggregation in shared mode
 
         Returns:
-            Dictionary with summary stats: high_risk_events, failure_events,
-            unique_security_users, top_failing_ips
+            Total and high-risk events, distinct users, terminal failures and
+            the five nonempty IPs with the most failure or error results.
         """
         self._touch()
         try:
@@ -3751,101 +3752,17 @@ class UnifiedAuditService:
             raise AuditReadError("Failed to flush audit buffer before security summary") from e
 
         start_time = datetime.now(timezone.utc) - timedelta(hours=hours)
-        start_iso = start_time.isoformat()
-        cat = AuditEventCategory.SECURITY.value
-
-        async def _summarize(db: aiosqlite.Connection) -> dict[str, Any]:
-            tenant_clause = ""
-            tenant_params: list[Any] = []
-            if self._shared_mode:
-                if user_id:
-                    tenant_clause = " AND tenant_user_id = ?"
-                    tenant_params.append(self._normalize_tenant_id(user_id))
-                elif not allow_cross_tenant:
-                    tenant_clause = " AND 1=0"
-            user_field = "tenant_user_id" if self._shared_mode else "context_user_id"
-
-            def _params(*base: Any) -> list[Any]:
-                return list(base) + tenant_params
-
-            # Total security events in window
-            async with db.execute(
-                f"SELECT COUNT(*) FROM audit_events WHERE timestamp >= ? AND category = ?{tenant_clause}",  # nosec B608
-                _params(start_iso, cat),
-            ) as cur:
-                row = await cur.fetchone()
-                total_events = int(row[0]) if row else 0
-
-            # High-risk security events in window
-            async with db.execute(
-                (
-                    "SELECT COUNT(*) FROM audit_events "  # nosec B608
-                    f"WHERE timestamp >= ? AND category = ? AND risk_score >= ?{tenant_clause}"
-                ),
-                _params(start_iso, cat, HIGH_RISK_SCORE),
-            ) as cur:
-                row = await cur.fetchone()
-                high_risk_events = int(row[0]) if row else 0
-
-            # Failures (exclude non-terminal statuses like 'started')
-            async with db.execute(
-                """
-                SELECT COUNT(*)
-                FROM audit_events
-                WHERE timestamp >= ?
-                  AND category = ?
-                  AND LOWER(COALESCE(result, '')) IN ('failure', 'error')
-                """ + tenant_clause,  # nosec B608
-                _params(start_iso, cat),
-            ) as cur:
-                row = await cur.fetchone()
-                failure_events = int(row[0]) if row else 0
-
-            async with db.execute(
-                """
-                SELECT COUNT(DISTINCT {user_field})
-                FROM audit_events
-                WHERE timestamp >= ?
-                  AND category = ?
-                  AND {user_field} IS NOT NULL
-                  AND {user_field} != ''
-                {tenant_clause}
-                """.format_map(locals()),  # nosec B608
-                _params(start_iso, cat),
-            ) as cur:
-                row = await cur.fetchone()
-                unique_security_users = int(row[0]) if row else 0
-
-            # Top IPs observed for security events
-            top_failing_ips: list[str] = []
-            top_ips_sql_template = """
-                SELECT context_ip_address, COUNT(*) AS cnt
-                FROM audit_events
-                WHERE timestamp >= ?
-                  AND category = ?
-                  AND context_ip_address IS NOT NULL
-                  AND context_ip_address != ''
-                {tenant_clause}
-                GROUP BY context_ip_address
-                ORDER BY cnt DESC
-                LIMIT 5
-                """
-            top_ips_sql = top_ips_sql_template.format_map(locals())  # nosec B608
-            async with db.execute(top_ips_sql, _params(start_iso, cat)) as cur:
-                rows = await cur.fetchall()
-                top_failing_ips = [str(r[0]) for r in rows if r and r[0]]
-
-            return {
-                "high_risk_events": high_risk_events,
-                "failure_events": failure_events,
-                "unique_security_users": unique_security_users,
-                "top_failing_ips": top_failing_ips,
-                "total_events": total_events,
-            }
-
         try:
             async with self._read_db() as db:
-                return await _summarize(db)
+                return await read_security_summary(
+                    db,
+                    start_iso=start_time.isoformat(),
+                    category=AuditEventCategory.SECURITY.value,
+                    high_risk_score=HIGH_RISK_SCORE,
+                    shared_mode=self._shared_mode,
+                    tenant_user_id=self._normalize_tenant_id(user_id) if self._shared_mode and user_id else None,
+                    allow_cross_tenant=allow_cross_tenant,
+                )
         except asyncio.CancelledError:
             raise
         except _AUDIT_NONCRITICAL_EXCEPTIONS as e:
