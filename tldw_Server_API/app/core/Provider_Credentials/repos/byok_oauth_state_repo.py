@@ -7,9 +7,14 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
-from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import row_dict
-from tldw_Server_API.app.core.AuthNZ.repos.datetime_utils import _strip_tzinfo
+from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import affected_rows, execute, fetch_one, row_dict
+from tldw_Server_API.app.core.DB_Management.backends.postgresql_locks import acquire_schema_lock
 from tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets import normalize_provider_name
+
+
+def _as_utc(value: datetime) -> datetime:
+    """Bind absolute instants to the TIMESTAMPTZ columns, treating naive input as UTC."""
+    return value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
 @dataclass
@@ -70,59 +75,33 @@ class AuthnzByokOAuthStateRepo:
         expires_at: datetime,
         return_path: str | None = None,
         created_at: datetime | None = None,
+        max_outstanding: int | None = None,
     ) -> dict[str, Any]:
+        """Issue a state and reserve its slot in the same write transaction."""
         provider_norm = normalize_provider_name(provider)
-        created_ts = created_at or datetime.now(timezone.utc)
-        try:
-            if getattr(self.db_pool, "pool", None) is not None:
-                expires_ts = _strip_tzinfo(expires_at)
-                created_pg = _strip_tzinfo(created_ts)
-                await self.db_pool.execute(
-                    """
-                    INSERT INTO byok_oauth_state (
-                        state, user_id, provider, auth_session_id, redirect_uri,
-                        pkce_verifier_encrypted, created_at, expires_at, consumed_at, return_path
-                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL, $9)
-                    ON CONFLICT (state, user_id) DO UPDATE SET
-                        provider = EXCLUDED.provider,
-                        auth_session_id = EXCLUDED.auth_session_id,
-                        redirect_uri = EXCLUDED.redirect_uri,
-                        pkce_verifier_encrypted = EXCLUDED.pkce_verifier_encrypted,
-                        created_at = EXCLUDED.created_at,
-                        expires_at = EXCLUDED.expires_at,
-                        consumed_at = NULL,
-                        return_path = EXCLUDED.return_path
-                    """,
-                    state,
-                    int(user_id),
+        created = created_at or datetime.now(timezone.utc)
+        pg = getattr(self.db_pool, "pool", None) is not None
+        uid = int(user_id)
+        async with self.db_pool.transaction() as conn:
+            if max_outstanding is not None and max_outstanding > 0:
+                await self._reserve_slot(
+                    conn,
+                    pg,
+                    uid,
                     provider_norm,
-                    auth_session_id,
-                    redirect_uri,
-                    pkce_verifier_encrypted,
-                    created_pg,
-                    expires_ts,
-                    return_path,
+                    max_outstanding,
+                    created,
+                    replacing=state,
                 )
-                row = await self.db_pool.fetchone(
-                    """
-                    SELECT state, user_id, provider, auth_session_id, redirect_uri,
-                           pkce_verifier_encrypted, created_at, expires_at, consumed_at, return_path
-                    FROM byok_oauth_state
-                    WHERE state = $1 AND user_id = $2 AND provider = $3
-                    """,
-                    state,
-                    int(user_id),
-                    provider_norm,
-                )
-                return self._row_to_dict(row) if row else {}
-
-            await self.db_pool.execute(
+            await execute(
+                conn,
+                pg,
                 """
                 INSERT INTO byok_oauth_state (
                     state, user_id, provider, auth_session_id, redirect_uri,
                     pkce_verifier_encrypted, created_at, expires_at, consumed_at, return_path
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
-                ON CONFLICT(state, user_id) DO UPDATE SET
+                ON CONFLICT (state, user_id) DO UPDATE SET
                     provider = excluded.provider,
                     auth_session_id = excluded.auth_session_id,
                     redirect_uri = excluded.redirect_uri,
@@ -134,29 +113,42 @@ class AuthnzByokOAuthStateRepo:
                 """,
                 (
                     state,
-                    int(user_id),
+                    uid,
                     provider_norm,
                     auth_session_id,
                     redirect_uri,
                     pkce_verifier_encrypted,
-                    created_ts.isoformat(),
-                    expires_at.isoformat(),
+                    _as_utc(created) if pg else created.isoformat(),
+                    _as_utc(expires_at) if pg else expires_at.isoformat(),
                     return_path,
                 ),
             )
-            row = await self.db_pool.fetchone(
+            row = await fetch_one(
+                conn,
+                pg,
                 """
                 SELECT state, user_id, provider, auth_session_id, redirect_uri,
                        pkce_verifier_encrypted, created_at, expires_at, consumed_at, return_path
                 FROM byok_oauth_state
                 WHERE state = ? AND user_id = ? AND provider = ?
                 """,
-                (state, int(user_id), provider_norm),
+                (state, uid, provider_norm),
+                (
+                    "state",
+                    "user_id",
+                    "provider",
+                    "auth_session_id",
+                    "redirect_uri",
+                    "pkce_verifier_encrypted",
+                    "created_at",
+                    "expires_at",
+                    "consumed_at",
+                    "return_path",
+                ),
             )
-            return self._row_to_dict(row) if row else {}
-        except Exception as exc:
-            logger.error(f"AuthnzByokOAuthStateRepo.create_state failed: {exc}")
-            raise
+            if row is None:
+                raise RuntimeError("OAuth state was not persisted")
+            return row
 
     async def fetch_state(
         self,
@@ -178,7 +170,7 @@ class AuthnzByokOAuthStateRepo:
                     where.append("consumed_at IS NULL")
                 if not include_expired:
                     where.append(f"expires_at > ${idx}")
-                    params.append(_strip_tzinfo(lookup_time))
+                    params.append(_as_utc(lookup_time))
                     idx += 1
                 where_clause = " AND ".join(where)
                 fetch_state_sql_template = """
@@ -233,7 +225,7 @@ class AuthnzByokOAuthStateRepo:
         consume_ts = consumed_at or datetime.now(timezone.utc)
         try:
             if getattr(self.db_pool, "pool", None) is not None:
-                consume_pg = _strip_tzinfo(consume_ts)
+                consume_pg = _as_utc(consume_ts)
                 async with self.db_pool.transaction() as conn:
                     row = await conn.fetchrow(
                         """
@@ -343,7 +335,7 @@ class AuthnzByokOAuthStateRepo:
                     """,
                     int(user_id),
                     provider_norm,
-                    _strip_tzinfo(lookup_time),
+                    _as_utc(lookup_time),
                 )
             else:
                 row = await self.db_pool.fetchone(
@@ -369,6 +361,62 @@ class AuthnzByokOAuthStateRepo:
             logger.error(f"AuthnzByokOAuthStateRepo.count_outstanding failed: {exc}")
             raise
 
+    @staticmethod
+    async def _reserve_slot(
+        conn: Any,
+        pg: bool,
+        user_id: int,
+        provider: str,
+        cap: int,
+        now: datetime,
+        *,
+        replacing: str | None = None,
+    ) -> int:
+        """Keep the newest cap - 1 other active attempts, breaking ties by state.
+
+        SQLite holds the immediate writer transaction. PostgreSQL needs a
+        scope lock even when the first two attempts find no rows to lock.
+        """
+        if pg:
+            # Make the DELETE see the prior lock holder's commit even on
+            # servers whose default isolation takes a transaction-wide snapshot.
+            await conn.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            await acquire_schema_lock(conn.execute, "byok_oauth_state", f"{user_id}:{provider}")
+            result = await conn.execute(
+                """
+                WITH stale AS (
+                    SELECT state, user_id FROM byok_oauth_state
+                    WHERE user_id = $1 AND provider = $2
+                      AND consumed_at IS NULL AND expires_at > $3
+                      AND state IS DISTINCT FROM $4
+                    ORDER BY created_at DESC NULLS LAST, state COLLATE "C" DESC
+                    OFFSET $5 FOR UPDATE
+                )
+                DELETE FROM byok_oauth_state target USING stale
+                WHERE target.state = stale.state AND target.user_id = stale.user_id
+                """,
+                user_id,
+                provider,
+                _as_utc(now),
+                replacing,
+                cap - 1,
+            )
+        else:
+            result = await conn.execute(
+                """
+                DELETE FROM byok_oauth_state WHERE rowid IN (
+                    SELECT rowid FROM byok_oauth_state
+                    WHERE user_id = ? AND provider = ?
+                      AND consumed_at IS NULL AND datetime(expires_at) > datetime(?)
+                      AND state IS NOT ?
+                    ORDER BY created_at DESC, state DESC
+                    LIMIT -1 OFFSET ?
+                )
+                """,
+                (user_id, provider, now.isoformat(), replacing, cap - 1),
+            )
+        return affected_rows(result)
+
     async def enforce_outstanding_cap(
         self,
         *,
@@ -377,97 +425,30 @@ class AuthnzByokOAuthStateRepo:
         max_outstanding: int,
         now: datetime | None = None,
     ) -> int:
+        """Trim existing states only. Issuers pass max_outstanding to create_state."""
         cap = int(max_outstanding)
         if cap <= 0:
             return 0
-
-        lookup_time = now or datetime.now(timezone.utc)
-        keep_active = max(0, cap - 1)
-        outstanding = await self.count_outstanding(
-            user_id=int(user_id),
-            provider=provider,
-            now=lookup_time,
-        )
-        overflow = outstanding - keep_active
-        if overflow <= 0:
-            return 0
-
-        provider_norm = normalize_provider_name(provider)
-        try:
-            if getattr(self.db_pool, "pool", None) is not None:
-                async with self.db_pool.transaction() as conn:
-                    rows = await conn.fetch(
-                        """
-                        WITH stale AS (
-                            SELECT state, user_id
-                            FROM byok_oauth_state
-                            WHERE user_id = $1
-                              AND provider = $2
-                              AND consumed_at IS NULL
-                              AND expires_at > $3
-                            ORDER BY created_at ASC
-                            LIMIT $4
-                        )
-                        DELETE FROM byok_oauth_state target
-                        USING stale
-                        WHERE target.state = stale.state
-                          AND target.user_id = stale.user_id
-                        RETURNING target.state
-                        """,
-                        int(user_id),
-                        provider_norm,
-                        _strip_tzinfo(lookup_time),
-                        int(overflow),
-                    )
-                    return len(rows or [])
-
-            async with self.db_pool.transaction() as conn:
-                cursor = await conn.execute(
-                    """
-                    DELETE FROM byok_oauth_state
-                    WHERE rowid IN (
-                        SELECT rowid
-                        FROM byok_oauth_state
-                        WHERE user_id = ?
-                          AND provider = ?
-                          AND consumed_at IS NULL
-                          AND datetime(expires_at) > datetime(?)
-                        ORDER BY created_at ASC
-                        LIMIT ?
-                    )
-                    """,
-                    (
-                        int(user_id),
-                        provider_norm,
-                        lookup_time.isoformat(),
-                        int(overflow),
-                    ),
-                )
-                rowcount = getattr(cursor, "rowcount", 0)
-                if isinstance(rowcount, int) and rowcount >= 0:
-                    return rowcount
-                changes_cursor = await conn.execute("SELECT changes()")
-                change_row = await changes_cursor.fetchone()
-                return int(change_row[0]) if change_row else 0
-        except Exception as exc:
-            logger.error(f"AuthnzByokOAuthStateRepo.enforce_outstanding_cap failed: {exc}")
-            raise
+        async with self.db_pool.transaction() as conn:
+            return await self._reserve_slot(
+                conn, getattr(self.db_pool, "pool", None) is not None,
+                int(user_id), normalize_provider_name(provider), cap, now or datetime.now(timezone.utc),
+            )
 
     async def purge_expired(self, *, now: datetime | None = None) -> int:
         purge_time = now or datetime.now(timezone.utc)
         try:
             if getattr(self.db_pool, "pool", None) is not None:
-                purge_pg = _strip_tzinfo(purge_time)
+                purge_pg = _as_utc(purge_time)
                 async with self.db_pool.transaction() as conn:
-                    rows = await conn.fetch(
+                    result = await conn.execute(
                         """
                         DELETE FROM byok_oauth_state
                         WHERE consumed_at IS NOT NULL OR expires_at < $1
-                        RETURNING state, user_id
                         """,
                         purge_pg,
                     )
-                    return len(rows or [])
+                    return affected_rows(result)
 
             async with self.db_pool.transaction() as conn:
                 cursor = await conn.execute(

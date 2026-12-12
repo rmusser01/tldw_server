@@ -1454,13 +1454,8 @@ async def authorize_openai_oauth(
         )
 
     state_repo = await _get_oauth_state_repo()
-    await state_repo.enforce_outstanding_cap(
-        user_id=user_id,
-        provider=_OPENAI_PROVIDER,
-        max_outstanding=_openai_oauth_max_outstanding_states(settings),
-        now=now,
-    )
     await state_repo.create_state(
+        max_outstanding=_openai_oauth_max_outstanding_states(settings),
         state=state,
         user_id=user_id,
         provider=_OPENAI_PROVIDER,

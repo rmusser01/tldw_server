@@ -8,7 +8,13 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
-from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import execute, fetch_all, fetch_one, fetch_value
+from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import (
+    affected_rows,
+    execute,
+    fetch_all,
+    fetch_one,
+    fetch_value,
+)
 from tldw_Server_API.app.core.AuthNZ.repos.datetime_utils import _strip_tzinfo
 from tldw_Server_API.app.core.AuthNZ.repos.provider_usage_reservations_repo import (
     BillingScope,
@@ -728,11 +734,11 @@ class AuthnzUsageRepo:
             async with self.db_pool.transaction() as conn:
                 if self._is_postgres_backend():
                     cutoff_param = _strip_tzinfo(cutoff)
-                    rows = await conn.fetch(
-                        "DELETE FROM llm_usage_log WHERE ts < $1 RETURNING 1",
+                    result = await conn.execute(
+                        "DELETE FROM llm_usage_log WHERE ts < $1",
                         cutoff_param,
                     )
-                    return len(rows)
+                    return affected_rows(result)
                 # SQLite path
                 cursor = await conn.execute(
                     "DELETE FROM llm_usage_log WHERE ts < ?",
@@ -754,11 +760,11 @@ class AuthnzUsageRepo:
             async with self.db_pool.transaction() as conn:
                 if self._is_postgres_backend():
                     cutoff_param = _strip_tzinfo(cutoff)
-                    rows = await conn.fetch(
-                        "DELETE FROM usage_log WHERE ts < $1 RETURNING 1",
+                    result = await conn.execute(
+                        "DELETE FROM usage_log WHERE ts < $1",
                         cutoff_param,
                     )
-                    return len(rows)
+                    return affected_rows(result)
 
                 cursor = await conn.execute(
                     "DELETE FROM usage_log WHERE ts < ?",
@@ -779,11 +785,11 @@ class AuthnzUsageRepo:
         try:
             async with self.db_pool.transaction() as conn:
                 if self._is_postgres_backend():
-                    rows = await conn.fetch(
-                        "DELETE FROM usage_daily WHERE day < $1::date RETURNING 1",
+                    result = await conn.execute(
+                        "DELETE FROM usage_daily WHERE day < $1::date",
                         cutoff_day,
                     )
-                    return len(rows)
+                    return affected_rows(result)
                 cursor = await conn.execute(
                     "DELETE FROM usage_daily WHERE day < ?",
                     (cutoff_day.isoformat(),),
