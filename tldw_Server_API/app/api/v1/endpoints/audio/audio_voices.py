@@ -7,6 +7,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from loguru import logger
+from pydantic import ValidationError
 from starlette import status
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     TokenScopeGuard,
@@ -117,9 +118,6 @@ async def upload_voice(
             get_voice_manager,
         )
 
-        voice_manager = get_voice_manager()
-        file_content = await file.read()
-
         upload_request = VoiceUploadRequest(
             name=name,
             description=description,
@@ -127,8 +125,9 @@ async def upload_voice(
             reference_text=reference_text,
         )
 
+        voice_manager = get_voice_manager()
         result = await voice_manager.upload_voice(
-            user_id=current_user.id, file_content=file_content, filename=file.filename, request=upload_request
+            user_id=current_user.id, file_content=file, filename=file.filename, request=upload_request
         )
 
         return result.model_dump()
@@ -136,6 +135,11 @@ async def upload_voice(
     except ImportError:
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED, detail="Custom voice upload is not available in this build"
+        ) from None
+    except ValidationError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=_http_error_detail("Invalid voice upload fields", request_id),
         ) from None
     except VoiceQuotaExceededError as e:
         logger.warning("Voice quota exceeded")

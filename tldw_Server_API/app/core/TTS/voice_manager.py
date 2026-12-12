@@ -11,7 +11,7 @@ import shutil
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Protocol
 
 #
 # Third-party Imports
@@ -33,6 +33,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     _normalize_user_db_base_dir,
 )
 from tldw_Server_API.app.core.DB_Management.Voice_Registry_DB import VoiceRegistryDB
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Storage.generated_file_helpers import AUDIO_MIME_TYPES
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
@@ -175,7 +176,20 @@ class VoiceUploadRequest(BaseModel):
         # Remove any path traversal attempts
         if any(char in v for char in ['/', '\\', '..', '~']):
             raise ValueError("Voice name contains invalid characters")
+        if not v.strip():
+            raise ValueError("Voice name cannot be blank")
         return v.strip()
+
+    @field_validator("provider")
+    @classmethod
+    def validate_provider(cls, value: str) -> str:
+        """Resolve aliases before applying provider-specific upload limits."""
+        from .adapter_registry import TTSAdapterRegistry
+
+        provider = TTSAdapterRegistry.resolve_provider(value)
+        if provider is None:
+            raise ValueError("Unknown voice provider")
+        return provider.value
 
 
 class VoiceInfo(BaseModel):
@@ -280,9 +294,14 @@ class VoiceFileValidator:
         return True, safe_name
 
     @staticmethod
+    def size_limit(provider: str) -> int:
+        """Return the provider's input limit in bytes."""
+        return PROVIDER_REQUIREMENTS.get(provider, {}).get("max_size_mb", 50) * 1024 * 1024
+
+    @staticmethod
     def validate_file_size(size_bytes: int, provider: str = "vibevoice") -> tuple[bool, str]:
         """Validate file size for provider"""
-        max_size = PROVIDER_REQUIREMENTS.get(provider, {}).get("max_size_mb", 50) * 1024 * 1024
+        max_size = VoiceFileValidator.size_limit(provider)
 
         if size_bytes > max_size:
             return False, f"File size {size_bytes / 1024 / 1024:.1f}MB exceeds limit of {max_size / 1024 / 1024}MB"
@@ -308,6 +327,85 @@ class VoiceFileValidator:
             raise VoiceProcessingError(f"Invalid file path: {e}") from e
 
         return full_path
+
+
+class _VoiceUploadStream(Protocol):
+    """Read interface shared by multipart files and async upload sources."""
+
+    async def read(self, size: int, /) -> bytes: ...
+
+
+async def _store_voice_upload(path: Path, source: bytes | _VoiceUploadStream, provider: str) -> str:
+    """Save the original and hash each accepted byte once under the provider limit."""
+    limit = VoiceFileValidator.size_limit(provider)
+    digest = hashlib.sha256()
+    size = 0
+    async with aiofiles.open(path, "xb") as output:
+        while True:
+            chunk = source if isinstance(source, bytes) else await source.read(min(256 * 1024, limit + 1 - size))
+            if not chunk and size:
+                break
+            size += len(chunk)
+            valid, message = VoiceFileValidator.validate_file_size(size, provider)
+            if not valid:
+                raise VoiceProcessingError(message)
+            digest.update(chunk)
+            await output.write(chunk)
+            if isinstance(source, bytes):
+                break
+    return digest.hexdigest()
+
+
+def _matches_voice_target(path: Path, target_format: str, rate: int) -> bool:
+    """Inspect the bytes and decode every frame before publishing a provider sample."""
+    import av
+
+    try:
+        with path.open("rb") as source, av.open(source, options={"format_whitelist": "wav,mp3"}) as audio:
+            if audio.format.name != target_format or len(audio.streams.audio) != 1:
+                return False
+            stream = audio.streams.audio[0]
+            if stream.rate != rate or stream.channels != 1:
+                return False
+            if target_format == "mp3" and not stream.codec_context.name.startswith("mp3"):
+                return False
+            decoded = False
+            for frame in audio.decode(stream):
+                if frame.sample_rate != rate or len(frame.layout.channels) != 1 or frame.is_corrupt:
+                    return False
+                decoded = decoded or frame.samples > 0
+            return decoded
+    except (av.error.FFmpegError, OSError, ValueError):
+        return False
+
+
+async def _voice_tool_output(
+    proc: asyncio.subprocess.Process, *, timeout: float
+) -> tuple[bytes | None, bytes | None]:
+    """Reap an interrupted FFmpeg or ffprobe before discarding its files."""
+    try:
+        return await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except (asyncio.TimeoutError, asyncio.CancelledError):
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        with contextlib.suppress(_VOICE_NONCRITICAL_EXCEPTIONS):
+            await await_owned_worker(proc.communicate())
+        raise
+
+
+async def _convert_voice_file(source: Path, target: Path, target_format: str, rate: int) -> None:
+    """Convert the first audio stream and treat decoder failures as errors."""
+    proc = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(source),
+        "-map", "0:a:0", "-ar", str(rate), "-ac", "1",
+        "-c:a", "pcm_s16le" if target_format == "wav" else "libmp3lame",
+        "-f", target_format, str(target),
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    await _voice_tool_output(proc, timeout=30)
+    if proc.returncode != 0:
+        raise VoiceFormatError("Voice audio conversion failed")
 
 
 class VoiceRegistry:
@@ -854,7 +952,7 @@ class VoiceManager:
                     logger.warning(f"Default NeuTTS auto-encode failed: {e}")
 
             return voice_info
-        except _VOICE_NONCRITICAL_EXCEPTIONS as e:
+        except (*_VOICE_NONCRITICAL_EXCEPTIONS, VoiceProcessingError) as e:
             logger.warning(f"Failed to register default NeuTTS voice: {e}")
             return None
 
@@ -996,7 +1094,7 @@ class VoiceManager:
     async def upload_voice(
         self,
         user_id: int,
-        file_content: bytes,
+        file_content: bytes | _VoiceUploadStream,
         filename: str,
         request: VoiceUploadRequest
     ) -> VoiceUploadResponse:
@@ -1012,11 +1110,6 @@ class VoiceManager:
         if not is_valid:
             raise VoiceFormatError(safe_filename)
 
-        # Validate file size
-        is_valid, error_msg = VoiceFileValidator.validate_file_size(len(file_content), request.provider)
-        if not is_valid:
-            raise VoiceProcessingError(error_msg)
-
         # Generate unique ID
         voice_id = str(uuid.uuid4())
 
@@ -1029,15 +1122,8 @@ class VoiceManager:
         )
 
         try:
-            async with aiofiles.open(upload_path, 'wb') as f:
-                await f.write(file_content)
+            file_hash = await _store_voice_upload(upload_path, file_content, request.provider)
 
-            logger.info(f"Saved uploaded voice file: {upload_path}")
-
-            # Calculate file hash
-            file_hash = hashlib.sha256(file_content).hexdigest()
-
-            # Get audio duration (simplified - in production use ffprobe or similar)
             duration = await self._get_audio_duration(upload_path)
 
             # Validate duration for provider
@@ -1101,7 +1187,7 @@ class VoiceManager:
                 file_path=str(processed_path.relative_to(voices_path)),
                 format=processed_path.suffix[1:],
                 duration=duration,
-                sample_rate=provider_reqs.get("sample_rate"),
+                sample_rate=provider_reqs.get("sample_rate", 22050),
                 size_bytes=processed_path.stat().st_size,
                 provider=request.provider,
                 created_at=datetime.utcnow(),
@@ -1146,7 +1232,7 @@ class VoiceManager:
                 info=f"Voice '{request.name}' uploaded successfully for {request.provider}"
             )
 
-        except VoiceProcessingError:
+        except (VoiceProcessingError, asyncio.CancelledError):
             # Clean up on error but preserve the specific voice processing
             # exception type (e.g., VoiceDurationError) so API layers can
             # distinguish between validation and generic failures.
@@ -1271,11 +1357,8 @@ class VoiceManager:
                 stderr=asyncio.subprocess.PIPE,
             )
             try:
-                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=10)
+                stdout, stderr = await _voice_tool_output(proc, timeout=10)
             except asyncio.TimeoutError:
-                proc.kill()
-                with contextlib.suppress(_VOICE_NONCRITICAL_EXCEPTIONS):
-                    await proc.communicate()
                 logger.error(f"ffprobe timed out for {file_path}")
                 return 0.0
 
@@ -1297,109 +1380,26 @@ class VoiceManager:
             logger.error(f"Error getting audio duration for {file_path}: {e}")
             return 0.0
 
-    async def _get_audio_sample_rate(self, file_path: Path) -> Optional[int]:
-        """Get audio sample rate using ffprobe (non-blocking)."""
-        cmd = [
-            'ffprobe', '-v', 'error',
-            '-select_streams', 'a:0',
-            '-show_entries', 'stream=sample_rate',
-            '-of', 'default=noprint_wrappers=1:nokey=1',
-            str(file_path)
-        ]
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            try:
-                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=10)
-            except asyncio.TimeoutError:
-                proc.kill()
-                with contextlib.suppress(_VOICE_NONCRITICAL_EXCEPTIONS):
-                    await proc.communicate()
-                logger.error(f"ffprobe timed out while getting audio sample rate for {file_path}")
-                return None
-
-            if proc.returncode == 0 and stdout:
-                try:
-                    return int(stdout.decode().strip())
-                except (UnicodeDecodeError, ValueError) as e:
-                    logger.error(f"Error parsing ffprobe sample rate output for {file_path}: {e}")
-                    return None
-
-            err_msg = (stderr or b"").decode(errors="ignore") if stderr is not None else ""
-            logger.warning(f"Could not determine audio sample rate for {file_path}: {err_msg}")
-            return None
-
-        except FileNotFoundError as e:
-            logger.error(f"ffprobe not found while getting audio sample rate: {e}")
-            return None
-        except _VOICE_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Error getting audio sample rate for {file_path}: {e}")
-            return None
-
     async def _process_for_provider(self, input_path: Path, output_path: Path, provider: str) -> Path:
-        """Process audio file for specific provider requirements"""
-        provider_reqs = PROVIDER_REQUIREMENTS.get(provider, {})
-        target_format = provider_reqs.get("convert_to", "wav")
-        target_sr = provider_reqs.get("sample_rate") or 22050
-
-        # If already in correct format and sample rate, just copy.
-        if input_path.suffix[1:].lower() == str(target_format).lower():
-            current_sr = await self._get_audio_sample_rate(input_path)
-            if current_sr is not None and int(current_sr) != int(target_sr):
-                logger.info(
-                    f"Resampling {input_path} for {provider}: {current_sr}Hz -> {target_sr}Hz"
-                )
-            elif current_sr is not None:
-                shutil.copy2(input_path, output_path)
-                return output_path
-            else:
-                logger.info(f"Sample rate unknown for {input_path}; normalizing with ffmpeg")
-
-        # Convert using ffmpeg
+        """Only make fully verified audio visible to filesystem-based voice discovery."""
+        requirements = PROVIDER_REQUIREMENTS.get(provider, {})
+        target_format = requirements.get("convert_to", "wav")
+        rate = requirements.get("sample_rate", 22050)
+        output_path = output_path.with_suffix(f".{target_format}")
+        pending = output_path.with_name(f".{uuid.uuid4().hex}.tmp")
         try:
-            # Ensure output has correct extension
-            output_path = output_path.with_suffix(f".{target_format}")
-
-            cmd = [
-                'ffmpeg', '-y', '-i', str(input_path),
-                '-ar', str(target_sr),  # Sample rate
-                '-ac', '1',  # Mono
-                '-c:a', 'pcm_s16le' if target_format == 'wav' else 'libmp3lame',
-                str(output_path)
-            ]
-
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            try:
-                _, stderr = await asyncio.wait_for(proc.communicate(), timeout=30)
-            except asyncio.TimeoutError:
-                proc.kill()
-                with contextlib.suppress(_VOICE_NONCRITICAL_EXCEPTIONS):
-                    await proc.communicate()
-                logger.error(f"FFmpeg conversion timed out for {input_path}")
-                shutil.copy2(input_path, output_path)
-                return output_path
-
-            if proc.returncode != 0:
-                err_msg = (stderr or b"").decode(errors="ignore") if stderr is not None else ""
-                logger.error(f"FFmpeg conversion failed for {input_path}: {err_msg}")
-                # Fall back to copying original
-                shutil.copy2(input_path, output_path)
+            if await await_owned_worker(asyncio.to_thread(_matches_voice_target, input_path, target_format, rate)):
+                await await_owned_worker(asyncio.to_thread(shutil.copyfile, input_path, pending))
             else:
-                logger.info(f"Converted audio to {target_format} at {target_sr}Hz")
-
+                await _convert_voice_file(input_path, pending, target_format, rate)
+                if not await await_owned_worker(asyncio.to_thread(_matches_voice_target, pending, target_format, rate)):
+                    raise VoiceFormatError("Converted voice does not match the provider audio requirements")
+            pending.replace(output_path)
             return output_path
-        except _VOICE_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Audio conversion failed: {e}")
-            # Fall back to copying original
-            shutil.copy2(input_path, output_path)
-            return output_path
+        except (OSError, asyncio.TimeoutError) as exc:
+            raise VoiceProcessingError("Voice audio conversion unavailable or failed") from exc
+        finally:
+            pending.unlink(missing_ok=True)
 
     async def list_user_voices(self, user_id: int, *, refresh: bool = False) -> list[VoiceInfo]:
         """List all voices for a user"""
