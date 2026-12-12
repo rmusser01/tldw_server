@@ -5,6 +5,7 @@
 import asyncio
 import base64
 import hashlib
+import heapq
 import hmac
 import json
 import os
@@ -48,7 +49,12 @@ from tldw_Server_API.app.core.AuthNZ.crypto_utils import (
     derive_hmac_key,
     derive_hmac_key_candidates,
 )
-from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool, reset_db_pool
+from tldw_Server_API.app.core.AuthNZ.database import (
+    DatabasePool,
+    await_cancellation_safe_cleanup,
+    get_db_pool,
+    reset_db_pool,
+)
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
     ConnectionPoolExhaustedError,
     DatabaseConcurrencyConflict,
@@ -162,6 +168,7 @@ class SessionManager:
         self._fernet_candidates: list[Fernet] = []
         self._persisted_key_path: Optional[Path] = None
         self._ephemeral_cache: dict[str, tuple[str, float]] = {}
+        self._ephemeral_deadlines: list[tuple[float, str]] = []
         self._ephemeral_lock = threading.Lock()
         self._init_encryption()
 
@@ -191,8 +198,8 @@ class SessionManager:
                 logger.info("Redis connected for session caching")
 
             except (RedisConnectionError, RedisError) as e:
-                logger.warning(f"Redis unavailable, using database only: {e}")
-                self.redis_client = None
+                logger.warning("Redis unavailable, using database only ({})", type(e).__name__)
+                await self._close_session_redis()
 
         # Schedule inline cleanup only for explicit fallback modes.
         # The dedicated AuthNZ scheduler owns periodic cleanup in normal startup.
@@ -1881,6 +1888,15 @@ class SessionManager:
             await self.initialize()
 
         try:
+            # Drain the deadlines already due when maintenance began. Yield
+            # between batches so login traffic can still use the cache.
+            cutoff = time.monotonic()
+            while True:
+                with self._ephemeral_lock:
+                    self._purge_ephemeral_cache_locked(cutoff)
+                    if not self._ephemeral_deadlines or self._ephemeral_deadlines[0][0] > cutoff:
+                        break
+                await asyncio.sleep(0)
             logger.info("Starting session cleanup...")
 
             db_pool = await self._ensure_db_pool()
@@ -2037,11 +2053,20 @@ class SessionManager:
         return f"authnz:ephemeral:{key}"
 
     def _purge_ephemeral_cache_locked(self, now: float) -> None:
-        if not self._ephemeral_cache:
-            return
-        expired = [k for k, (_, exp) in self._ephemeral_cache.items() if exp <= now]
-        for key in expired:
-            self._ephemeral_cache.pop(key, None)
+        """Drain a bounded batch. A replacement invalidates the old deadline."""
+        deadlines = self._ephemeral_deadlines
+        for _ in range(64):
+            if not deadlines or deadlines[0][0] > now:
+                break
+            deadline, key = heapq.heappop(deadlines)
+            current = self._ephemeral_cache.get(key)
+            if current is not None and current[1] == deadline:
+                del self._ephemeral_cache[key]
+        # Amortize removal of stale future deadlines after overwrites or
+        # consumption. Never rebuild on a burst of distinct live entries.
+        if len(deadlines) > 2 * len(self._ephemeral_cache) + 128:
+            deadlines[:] = [(expiry, key) for key, (_, expiry) in self._ephemeral_cache.items()]
+            heapq.heapify(deadlines)
 
     async def store_ephemeral_value(self, key: str, value: str, ttl_seconds: int) -> None:
         """Store an encrypted ephemeral value with TTL in Redis or memory."""
@@ -2054,13 +2079,18 @@ class SessionManager:
         if self.redis_client:
             try:
                 await self.redis_client.setex(self._ephemeral_redis_key(key), ttl, encrypted)
+                with self._ephemeral_lock:
+                    self._ephemeral_cache.pop(key, None)
+                    self._purge_ephemeral_cache_locked(time.monotonic())
                 return
             except RedisError as exc:
                 logger.warning("Failed to cache ephemeral value in Redis: {}", exc)
         now = time.monotonic()
         with self._ephemeral_lock:
             self._purge_ephemeral_cache_locked(now)
-            self._ephemeral_cache[key] = (encrypted, now + ttl)
+            deadline = now + ttl
+            self._ephemeral_cache[key] = (encrypted, deadline)
+            heapq.heappush(self._ephemeral_deadlines, (deadline, key))
 
     async def get_ephemeral_value(self, key: str) -> Optional[str]:
         """Retrieve and decrypt an ephemeral value if present and unexpired."""
@@ -2081,6 +2111,7 @@ class SessionManager:
                 return None
         now = time.monotonic()
         with self._ephemeral_lock:
+            self._purge_ephemeral_cache_locked(now)
             entry = self._ephemeral_cache.get(key)
             if not entry:
                 return None
@@ -2124,6 +2155,7 @@ class SessionManager:
                 return None
         now = time.monotonic()
         with self._ephemeral_lock:
+            self._purge_ephemeral_cache_locked(now)
             entry = self._ephemeral_cache.pop(key, None)
             if not entry:
                 return None
@@ -2240,15 +2272,21 @@ class SessionManager:
             # In tests, teardown may run after the loop is closed; ignore scheduler shutdown errors
             logger.debug(f"SessionManager scheduler shutdown skipped: {e}")
 
+        with self._ephemeral_lock:
+            self._ephemeral_cache.clear()
+            self._ephemeral_deadlines.clear()
+        await self._close_session_redis()
+        logger.info("SessionManager shutdown complete")
+
+    async def _close_session_redis(self) -> None:
+        """Release a client even if initialization never completed."""
         if self.redis_client:
             try:
                 await self.redis_client.close()
             except _SESSION_MANAGER_NONCRITICAL_EXCEPTIONS as e:
-                logger.debug(f"Ignoring Redis client shutdown error: {e}")
+                logger.debug("Ignoring Redis client shutdown error ({})", type(e).__name__)
             finally:
                 self.redis_client = None
-
-        logger.info("SessionManager shutdown complete")
 
 
 #######################################################################################################################
@@ -2266,8 +2304,14 @@ async def get_session_manager() -> SessionManager:
         return services.session_manager
     async with services.session_manager_lock:
         if not services.session_manager:
-            manager = SessionManager()
-            await manager.initialize()
+            # Keep the app lock until key-file access and compatibility KDFs
+            # finish, even if the caller is cancelled while the thread runs.
+            manager = await await_cancellation_safe_cleanup(asyncio.to_thread(SessionManager))
+            try:
+                await manager.initialize()
+            except BaseException:
+                await await_cancellation_safe_cleanup(manager.shutdown())
+                raise
             # Publish only after initialize() succeeds; a failure leaves nothing behind.
             services.session_manager = manager
     return services.session_manager
