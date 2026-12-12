@@ -45,10 +45,12 @@ import NotesGraphWorkspace, { type NotesGraphPersistedState } from "@/components
 import NotesTasksWorkspace from "@/components/Notes/NotesTasksWorkspace"
 import NotesAttachmentsPanel from "@/components/Notes/NotesAttachmentsPanel"
 import {
+  draftTitleFromText,
   getPastedImageFiles,
   makeUploadPlaceholder,
   remapCaretAfterEdit,
   replacePlaceholder,
+  replacePlaceholderInHtml,
   screenshotFileName
 } from "@/components/Notes/notes-image-paste"
 import NotesStudioCreateModal from "@/components/Notes/NotesStudioCreateModal"
@@ -1268,6 +1270,8 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
   // Mutations and their retained Undo callbacks belong to the original owner.
   const latestEditorRef = React.useRef(ed)
   latestEditorRef.current = ed
+  const latestKeywordsRef = React.useRef(kw.editorKeywords)
+  latestKeywordsRef.current = kw.editorKeywords
   const captureNoteMutation = ed.captureNoteMutation
   type MutationOwner = ReturnType<typeof ed.captureNoteMutation> & { refetch: typeof list.refetch }
   const beginNoteMutation = React.useCallback((original?: MutationOwner) => {
@@ -2285,18 +2289,24 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
   /**
    * A paste into an empty new note created the note, then every upload failed.
    * The server will not store an empty body, so move the note to Trash (where it
-   * can still be restored): a failed paste leaves nothing behind.
+   * can still be restored): a failed paste leaves nothing behind. Judged by the
+   * stored note, so one that has gained any text is never moved.
    */
-  const trashNoteCreatedForUpload = React.useCallback(async (noteId: string): Promise<boolean> => {
+  const trashNoteCreatedForUpload = React.useCallback(async (
+    noteId: string,
+    withoutPlaceholders: (text: string) => string
+  ): Promise<boolean> => {
     const operation = beginNoteMutation()
     try {
-      const version = latestEditorRef.current.selectedVersion
-      if (version == null) return false
       const ownedRequest = await operation.requestOptions()
-      await bgRequest<any>({
+      const stored = await fetchNote(noteId, ownedRequest)
+      const version = toNoteVersion(stored)
+      if (version == null || withoutPlaceholders(String((stored as { content?: unknown })?.content ?? '')).trim()) return false
+      operation.requireCurrent()
+      await bgRequest<unknown>({
         ...ownedRequest,
-        path: `/api/v1/notes/${noteId}?expected_version=${encodeURIComponent(String(version))}` as any,
-        method: 'DELETE' as any,
+        path: `${notePath(noteId)}?expected_version=${version}`,
+        method: 'DELETE',
         headers: { ...ownedRequest.headers, 'expected-version': String(version) }
       })
       operation.requireCurrent()
@@ -2305,6 +2315,38 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       return true
     } catch (error) {
       console.warn('[NotesManagerPage] Could not move the note created for a failed paste to Trash:', error)
+      return false
+    } finally {
+      operation.release()
+    }
+  }, [beginNoteMutation])
+
+  /** Swap an upload placeholder in a note that is no longer open in the editor. */
+  const swapPlaceholderInStoredNote = React.useCallback(async (
+    noteId: string,
+    placeholder: string,
+    replacement: string
+  ): Promise<boolean> => {
+    const operation = beginNoteMutation()
+    try {
+      const ownedRequest = await operation.requestOptions()
+      const stored = await fetchNote(noteId, ownedRequest)
+      const version = toNoteVersion(stored)
+      const next = replacePlaceholder(String((stored as { content?: unknown })?.content ?? ''), placeholder, replacement)
+      // The server refuses a blank body; trashNoteCreatedForUpload handles that note.
+      if (version == null || !next?.trim()) return false
+      operation.requireCurrent()
+      await bgRequest<unknown>({
+        ...ownedRequest,
+        path: notePath(noteId),
+        method: 'PUT',
+        headers: { ...ownedRequest.headers, 'Content-Type': 'application/json', 'expected-version': String(version) },
+        body: { content: next }
+      })
+      void operation.refetch()
+      return true
+    } catch (error) {
+      console.warn('[NotesManagerPage] Could not update the note an image was uploaded to:', error)
       return false
     } finally {
       operation.release()
@@ -2326,7 +2368,21 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     async (files: File[], source: 'picker' | 'paste') => {
       if (editorDisabled || files.length === 0) return
       if (refuseNewNoteAttachment()) return
+      // A note shows its text a moment before it can be edited. Wait for that,
+      // or the image is uploaded with nowhere to go.
+      const openedId = ed.selectedIdRef.current
+      for (let waited = 0; latestEditorRef.current.loadingSelection && waited < 5000; waited += 50) {
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      }
+      if (latestEditorRef.current.loadingSelection || ed.selectedIdRef.current !== openedId) {
+        message.warning(t('option:notesSearch.attachmentNoteStillOpening', {
+          defaultValue: 'The note was still opening, so the image was not added. Try again.'
+        }))
+        return
+      }
       const wysiwyg = ed.editorInputMode === 'wysiwyg'
+      // The mode can be switched during an upload.
+      const inRichText = () => latestEditorRef.current.editorInputMode === 'wysiwyg'
       const placeholders = files.map(() => makeUploadPlaceholder())
       const block = placeholders.join('\n')
       const now = new Date()
@@ -2334,10 +2390,12 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         source === 'paste' ? screenshotFileName(file, now, index) : file.name
       )
 
-      const writeContent = (next: string) => {
+      // `html` is the rich text to show when it is known exactly: converting
+      // from Markdown drops the space the user has just typed.
+      const writeContent = (next: string, html?: string | null) => {
         ed.setContentDirty(next)
-        if (wysiwyg) {
-          ed.replaceWysiwygHtml(markdownToWysiwygHtml(next))
+        if (inRichText()) {
+          ed.replaceWysiwygHtml(html || markdownToWysiwygHtml(next))
           ed.setWysiwygSessionDirty(true)
         }
       }
@@ -2345,12 +2403,12 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       // Writing content from script moves the caret (to the end of a textarea;
       // to a stale text offset in the rich editor). Put it where the user's
       // typing left it, shifted past the swapped-in text.
-      const writeContentKeepingCaret = (next: string) => {
-        if (wysiwyg) {
+      const writeContentKeepingCaret = (next: string, write = () => writeContent(next)) => {
+        if (inRichText()) {
           const root = ed.richEditorRef.current
           const caret = root && document.activeElement === root ? getEditableCaretOffset(root) : null
           const beforeText = root?.textContent ?? ''
-          flushSync(() => writeContent(next))
+          flushSync(write)
           const rendered = ed.richEditorRef.current
           if (caret != null && rendered) {
             setEditableCaretOffset(rendered, remapCaretAfterEdit(beforeText, rendered.textContent ?? '', caret))
@@ -2361,7 +2419,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         const textarea = ed.contentTextareaRef.current
         const start = textarea?.selectionStart
         const end = textarea?.selectionEnd
-        flushSync(() => writeContent(next))
+        flushSync(write)
         const current = ed.contentTextareaRef.current
         if (!current || start == null || end == null) return
         const nextEnd = remapCaretAfterEdit(latest, next, end)
@@ -2401,21 +2459,68 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         }
       }
 
-      const removePlaceholders = () => {
-        let next: string | null = ed.contentRef.current
-        for (const placeholder of placeholders) next = replacePlaceholder(next ?? '', placeholder, '') ?? next
-        if (next != null && next !== ed.contentRef.current) writeContentKeepingCaret(next)
+      const richTextWithout = (removed: string[]): string | null =>
+        removed.reduce<string | null>(
+          (html, placeholder) => (html == null ? null : replacePlaceholderInHtml(html, placeholder, '') ?? html),
+          ed.richEditorRef.current?.innerHTML ?? null
+        )
+      const withoutPlaceholders = (text: string) =>
+        placeholders.reduce((rest, placeholder) => replacePlaceholder(rest, placeholder, '') ?? rest, text)
+
+      const titleBefore = ed.title
+      let autoTitle: string | null = null
+      // The title as the user has it now; one set below for them is undone.
+      const userTitle = () => {
+        const current = latestEditorRef.current.title
+        return current === autoTitle ? titleBefore : current
+      }
+      // Leave the note (or failed create) behind for a fresh draft. The waits
+      // before this are long enough to type in, so carry over what the editor
+      // holds now, never what it held before the paste.
+      const moveEditsToFreshDraft = () => {
+        const title = userTitle()
+        const keywords = [...latestKeywordsRef.current]
+        const content = withoutPlaceholders(ed.contentRef.current)
+        const html = richTextWithout(placeholders)
+        writeContentKeepingCaret(content, () => {
+          startDraftSession()
+          ed.setTitle(title)
+          kw.setEditorKeywords(keywords)
+          if (content.trim()) writeContent(content, html)
+          else if (title.trim() || keywords.length > 0) ed.setIsDirty(true)
+        })
+      }
+
+      // In the editor while the note is open there, else in the stored note.
+      // Leaving a note freezes the editor, then saves it, so allow for both.
+      const swapPlaceholder = async (noteId: string, placeholder: string, replacement: string): Promise<boolean> => {
+        for (let attempt = 0; attempt < 4; attempt += 1) {
+          if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 400))
+          if (String(ed.selectedIdRef.current) === noteId) {
+            const next = replacePlaceholder(ed.contentRef.current, placeholder, replacement)
+            if (next == null) return false
+            const html = replacePlaceholderInHtml(
+              ed.richEditorRef.current?.innerHTML ?? '',
+              placeholder,
+              replacement && markdownToWysiwygHtml(replacement).replace(/^<p>([\s\S]*)<\/p>$/, '$1')
+            )
+            writeContentKeepingCaret(next, () => writeContent(next, html))
+            if (!ed.contentRef.current.includes(placeholder)) return true
+          } else if (await swapPlaceholderInStoredNote(noteId, placeholder, replacement)) {
+            return true
+          }
+        }
+        return false
       }
 
       let createdForUpload = false
-      const titleBefore = ed.title
-      const keywordsBefore = [...kw.editorKeywords]
       if (ed.selectedIdRef.current == null) {
-        const draftOnlyPlaceholders =
-          placeholders.reduce((text, placeholder) => text.replace(placeholder, ''), ed.contentRef.current).trim() === ''
-        if (!ed.title.trim() && draftOnlyPlaceholders) {
-          // Otherwise the server auto-titles the note "Uploading image… #…".
-          flushSync(() => ed.setTitle(uploadNames[0].replace(/\.[^.]+$/, '')))
+        const draftText = withoutPlaceholders(ed.contentRef.current)
+        if (!titleBefore.trim()) {
+          // Otherwise the server names the note after the placeholder.
+          const generated = draftTitleFromText(draftText) || uploadNames[0].replace(/\.[^.]+$/, '')
+          autoTitle = generated
+          flushSync(() => ed.setTitle(generated))
         }
         let saved = false
         try {
@@ -2424,18 +2529,19 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
           saved = false
         }
         if (!saved || ed.selectedIdRef.current == null) {
-          if (draftOnlyPlaceholders) {
+          if (!draftText.trim()) {
             // The failed create carries the placeholder and a later save may
-            // replay it. The draft held nothing else, so start a fresh one
-            // (same title and tags), which never replays it.
-            flushSync(() => {
-              ed.resetEditor()
-              ed.setTitle(titleBefore)
-              kw.setEditorKeywords(keywordsBefore)
-            })
+            // replay it; a fresh draft never does.
+            moveEditsToFreshDraft()
           } else {
             // A replayed create is followed by a save of this newer text.
-            removePlaceholders()
+            const title = userTitle()
+            const content = withoutPlaceholders(ed.contentRef.current)
+            const html = richTextWithout(placeholders)
+            writeContentKeepingCaret(content, () => {
+              ed.setTitle(title)
+              writeContent(content, html)
+            })
           }
           message.warning(t('option:notesSearch.attachmentSaveFirstWarning', {
             defaultValue: 'Save this note once before adding attachments.'
@@ -2475,11 +2581,9 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
                 : failureDetail
         }
         if (!markdown) failed += 1
-        const sameNote = String(ed.selectedIdRef.current) === noteId
-        const next = sameNote ? replacePlaceholder(ed.contentRef.current, placeholder, markdown) : null
-        if (next != null) writeContentKeepingCaret(next)
+        const swapped = await swapPlaceholder(noteId, placeholder, markdown)
         if (markdown) {
-          if (next != null) inserted += 1
+          if (swapped) inserted += 1
           else notInserted += 1
         }
       }
@@ -2492,15 +2596,11 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         } catch {
           // The note stays marked unsaved, as after any failed save.
         }
-      } else if (createdForUpload && String(ed.selectedIdRef.current) === noteId && inserted + notInserted === 0) {
-        // Nothing of the user's is in the note it created: put it in Trash and
-        // give back the draft as it was (same title and tags).
-        if (await trashNoteCreatedForUpload(noteId) && String(ed.selectedIdRef.current) === noteId) {
-          flushSync(() => {
-            resetEditorToEmptyState()
-            ed.setTitle(titleBefore)
-            kw.setEditorKeywords(keywordsBefore)
-          })
+      } else if (createdForUpload && inserted + notInserted === 0) {
+        // Nothing of the user's is in the note's body: put it in Trash and carry
+        // on in a fresh draft.
+        if (await trashNoteCreatedForUpload(noteId, withoutPlaceholders) && String(ed.selectedIdRef.current) === noteId) {
+          moveEditsToFreshDraft()
         }
       }
 
@@ -2527,7 +2627,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         }))
       }
     },
-    [ed, editorDisabled, kw, message, refuseNewNoteAttachment, resetEditorToEmptyState, t, trashNoteCreatedForUpload]
+    [ed, editorDisabled, kw, message, refuseNewNoteAttachment, startDraftSession, swapPlaceholderInStoredNote, t, trashNoteCreatedForUpload]
   )
 
   const handleAttachmentInputChange = React.useCallback(

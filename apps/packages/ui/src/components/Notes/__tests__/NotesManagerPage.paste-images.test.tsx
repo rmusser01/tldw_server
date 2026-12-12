@@ -1,6 +1,7 @@
 import React from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { isServicePromptRequestPath } from '@/services/tldw/service-prompt-scope-error'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import NotesManagerPage from '../NotesManagerPage'
 import { getEditableCaretOffset } from '../notes-manager-utils'
@@ -167,7 +168,9 @@ vi.mock('@/components/Common/MarkdownPreview', () => ({
 }))
 
 vi.mock('@/components/Notes/NotesListPanel', () => ({
-  default: () => <div data-testid='notes-list-panel' />
+  default: ({ onSelectNote }: { onSelectNote: (id: number) => void }) => (
+    <button data-testid="notes-open-button-22" onClick={() => onSelectNote(22)}>open 22</button>
+  )
 }))
 
 const renderPage = () => {
@@ -202,6 +205,8 @@ let uploadImpl: () => Promise<unknown>
 let savedContent = 'Body'
 let savedTitle = 'Paste note'
 let createImpl: () => Promise<unknown>
+let deleteImpl: () => Promise<unknown>
+let tasksImpl: () => Promise<unknown>
 
 const png = () => new File(['image-bytes'], 'image.png', { type: 'image/png' })
 
@@ -337,17 +342,24 @@ describe('NotesManagerPage pasting images', () => {
     mockGetSetting.mockResolvedValue(null)
     mockClearSetting.mockResolvedValue(undefined)
     uploadImpl = async () => uploadResult
+    deleteImpl = async () => ({})
+    tasksImpl = async () => ({})
     createImpl = async () => ({ id: 22, version: 1, last_modified: '2026-02-18T10:00:00.000Z' })
 
     savedContent = 'Body'
     savedTitle = 'Paste note'
 
-    mockBgRequest.mockImplementation(async (request: { path?: string; method?: string; body?: any }) => {
+    mockBgRequest.mockImplementation(async (request: { path?: string; method?: string; body?: any; servicePromptConfig?: unknown }) => {
       const path = String(request.path || '')
       const method = String(request.method || 'GET').toUpperCase()
+      // The real request layer refuses owner-checked calls to anything else.
+      if (request.servicePromptConfig && !isServicePromptRequestPath(path, method)) {
+        throw new Error(`Refused by the request guard: ${method} ${path}`)
+      }
       if (path.startsWith('/api/v1/notes/?')) {
         return { items: [], pagination: { total_items: 0, total_pages: 1 } }
       }
+      if (path.startsWith('/api/v1/notes/22/tasks')) return tasksImpl()
       if (path === '/api/v1/notes/' && method === 'POST') {
         const created = await createImpl()
         savedContent = String(request.body?.content ?? savedContent)
@@ -369,6 +381,7 @@ describe('NotesManagerPage pasting images', () => {
         return { id: 22, version: 2, last_modified: '2026-02-18T10:05:00.000Z' }
       }
       if (path === '/api/v1/notes/22/attachments' && method === 'POST') return uploadImpl()
+      if (path.startsWith('/api/v1/notes/22?') && method === 'DELETE') return deleteImpl()
       return {}
     })
   })
@@ -600,6 +613,132 @@ describe('NotesManagerPage pasting images', () => {
     await waitFor(() => expect(screen.getByLabelText('Note title')).toHaveValue(''))
     expect(getTextarea().value).toBe('')
     expect(noteUpdateCalls()).toHaveLength(0)
+  })
+
+  describe('edits made while a failing paste is still being handled', () => {
+    const rejectUpload = () =>
+      Object.assign(new Error('Request failed'), { status: 400, details: { detail: 'Unsupported attachment type' } })
+
+    it('keeps a title typed during the upload', async () => {
+      const gate = deferred()
+      uploadImpl = async () => { await gate.promise; throw rejectUpload() }
+      renderPage()
+      pasteFiles(getTextarea(), [png()])
+      await waitFor(() => expect(uploadCalls()).toHaveLength(1))
+
+      fireEvent.change(screen.getByLabelText('Note title'), { target: { value: 'Typed title' } })
+      gate.resolve(undefined)
+
+      await waitFor(() => expect(noteDeleteCalls()).toHaveLength(1))
+      await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith('Unsupported attachment type'))
+      expect(screen.getByLabelText('Note title')).toHaveValue('Typed title')
+    })
+
+    it('keeps text typed while the note is moving to Trash', async () => {
+      const gate = deferred()
+      deleteImpl = async () => { await gate.promise; return {} }
+      uploadImpl = async () => { throw rejectUpload() }
+      renderPage()
+      pasteFiles(getTextarea(), [png()])
+      await waitFor(() => expect(noteDeleteCalls()).toHaveLength(1))
+
+      fireEvent.change(getTextarea(), { target: { value: 'Typed during trash' } })
+      gate.resolve(undefined)
+
+      await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith('Unsupported attachment type'))
+      expect(getTextarea().value).toBe('Typed during trash')
+      expect(screen.getByLabelText('Note title')).toHaveValue('')
+      // The text now belongs to a new note, not the one in Trash.
+      const createsBefore = createCalls().length
+      fireEvent.click(screen.getByTestId('notes-save-button'))
+      await waitFor(() => expect(createCalls()).toHaveLength(createsBefore + 1))
+      expect(createCalls().at(-1)?.[0]?.body?.content).toBe('Typed during trash')
+    })
+
+    it('keeps text typed while the first save is failing', async () => {
+      const gate = deferred()
+      createImpl = async () => { await gate.promise; throw Object.assign(new Error('boom'), { status: 500 }) }
+      renderPage()
+      pasteFiles(getTextarea(), [png()])
+      await waitFor(() => expect(createCalls()).toHaveLength(1))
+
+      fireEvent.change(getTextarea(), { target: { value: `${getTextarea().value} typed during save` } })
+      gate.resolve(undefined)
+
+      await waitFor(() => expect(mockMessageWarning).toHaveBeenCalledWith(expect.stringContaining('Save this note')))
+      expect(getTextarea().value.trim()).toBe('typed during save')
+      expect(screen.getByLabelText('Note title')).toHaveValue('')
+    })
+  })
+
+  describe('leaving the note while its image uploads', () => {
+    const leaveDuringUpload = async (textarea: HTMLTextAreaElement, gate: ReturnType<typeof deferred>) => {
+      pasteFiles(textarea, [png()])
+      await waitFor(() => expect(uploadCalls()).toHaveLength(1))
+      fireEvent.click(screen.getByTestId('notes-new-note-button'))
+      await waitFor(() => expect(screen.getByLabelText('Note title')).toHaveValue(''))
+      await waitFor(() => expect(savedContent).toMatch(PLACEHOLDER_PATTERN))
+      gate.resolve(undefined)
+    }
+
+    it('puts the image into the stored note', async () => {
+      const gate = deferred()
+      uploadImpl = async () => { await gate.promise; return uploadResult }
+      renderPage()
+      await leaveDuringUpload(await createSavedNote(), gate)
+
+      await waitFor(() => expect(savedContent).toContain(UPLOAD_MARKDOWN))
+      expect(savedContent).toMatch(/^Body/)
+      expect(savedContent).not.toMatch(PLACEHOLDER_PATTERN)
+      expect(getTextarea().value).toBe('')
+    })
+
+    it('takes the placeholder out of the stored note when the upload fails', async () => {
+      const gate = deferred()
+      uploadImpl = async () => { await gate.promise; throw new Error('nope') }
+      renderPage()
+      await leaveDuringUpload(await createSavedNote(), gate)
+
+      await waitFor(() => expect(savedContent).toBe('Body'))
+      expect(noteDeleteCalls()).toHaveLength(0)
+    })
+
+    it('moves a paste-only note to Trash when its upload fails', async () => {
+      const gate = deferred()
+      uploadImpl = async () => { await gate.promise; throw new Error('nope') }
+      renderPage()
+      await leaveDuringUpload(getTextarea(), gate)
+
+      await waitFor(() => expect(noteDeleteCalls()).toHaveLength(1), { timeout: 4000 })
+    })
+  })
+
+  it('a paste while the note is still opening waits, then goes in', async () => {
+    const gate = deferred()
+    tasksImpl = async () => { await gate.promise; return {} }
+    renderPage()
+    fireEvent.click(await screen.findByTestId('notes-open-button-22'))
+    await waitFor(() => expect(getTextarea().value).toBe('Body'))
+
+    pasteFiles(getTextarea(), [png()])
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(uploadCalls()).toHaveLength(0)
+    gate.resolve(undefined)
+
+    await waitFor(() => expect(getTextarea().value).toContain(UPLOAD_MARKDOWN), { timeout: 3000 })
+    expect(mockMessageInfo).not.toHaveBeenCalled()
+  })
+
+  it('never names an untitled note after the placeholder', async () => {
+    renderPage()
+    fireEvent.change(getTextarea(), { target: { value: '## Meeting notes\nsecond line' } })
+    getTextarea().setSelectionRange(0, 0)
+
+    pasteFiles(getTextarea(), [png()])
+
+    await waitFor(() => expect(createCalls()).toHaveLength(1))
+    expect(createCalls()[0][0].body.title).toBe('Meeting notes')
+    expect(createCalls()[0][0].body.auto_title).toBeUndefined()
   })
 
   it('uses execCommand insertText for the placeholder when available', async () => {
