@@ -15,6 +15,7 @@ from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories._commo
     json_or_none,
 )
 from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.lineage import inherited_family
+from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.signatures import SignaturesRepository
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import ConflictError, DatabaseError, InputError
 from tldw_Server_API.app.core.DB_Management.retry_policy import run_with_contention_retry
 
@@ -146,6 +147,7 @@ class PromptVersionsRepository:
         modules_config: Optional[Any] = None,
         client_id: Optional[str] = None,
         allow_historical_parent: bool = False,
+        frozen_signature: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if not change_description:
             raise InputError("change_description is required")  # noqa: TRY003
@@ -154,6 +156,23 @@ class PromptVersionsRepository:
         def _create() -> dict[str, Any]:
             with db._write_lock, db.transaction() as conn:
                 current = self._load_live_prompt(conn, prompt_id, expected_version=expected_version)
+                if frozen_signature is not None:
+                    # The measured version must keep rendering the admitted contract
+                    # even if the shared source signature changes during the run.
+                    if (
+                        frozen_signature.get("project_id") != current["project_id"]
+                        or frozen_signature.get("id") != current.get("signature_id")
+                    ):
+                        raise InputError("The frozen signature does not belong to this prompt.")
+                    signature = SignaturesRepository(db).create(
+                        current["project_id"],
+                        f"{frozen_signature['name'][:190]} (Bootstrap {uuid.uuid4()})",
+                        input_schema=frozen_signature["input_schema"],
+                        output_schema=frozen_signature["output_schema"],
+                        constraints=frozen_signature.get("constraints"),
+                        validation_rules=frozen_signature.get("validation_rules"),
+                    )
+                    current = {**current, "signature_id": signature["id"]}
                 fields = prepare_prompt_record_fields(
                     prompt_format=prompt_format,
                     prompt_schema_version=prompt_schema_version,

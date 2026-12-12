@@ -168,6 +168,7 @@ async def run_held_out(
                 name=f"{prompt['name']} (Bootstrap)",
                 change_description="Add reviewed training examples",
                 allow_historical_parent=True,
+                frozen_signature=snapshot.get("signature"),
                 prompt_format=prompt.get("prompt_format") or "legacy",
                 prompt_schema_version=prompt.get("prompt_schema_version"),
                 prompt_definition=prompt.get("prompt_definition"),

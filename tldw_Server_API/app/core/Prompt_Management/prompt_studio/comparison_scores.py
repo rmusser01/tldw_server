@@ -173,7 +173,10 @@ def held_out_report(snapshot: dict, sides: dict, candidate_id: int | None = None
     else:
         report["baseline_mean"] = sum(baseline_scores) / len(baseline_scores)
         report["candidate_mean"] = sum(candidate_scores) / len(candidate_scores)
-        if report["candidate_mean"] > report["baseline_mean"]:
+        # Fully scored checkpoints can still be cancelled or lose authorization.
+        if reason is not None:
+            decision = reason
+        elif report["candidate_mean"] > report["baseline_mean"]:
             decision = "candidate_improved"
             report["recommended_prompt_id"] = candidate_id
         else:
