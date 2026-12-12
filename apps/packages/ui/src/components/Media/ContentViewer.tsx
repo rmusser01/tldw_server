@@ -28,6 +28,7 @@ import {
 } from 'lucide-react'
 import React, { useState, Suspense, useMemo, useRef, useCallback, useEffect } from 'react'
 import { Select, Dropdown, Tooltip, message, Spin } from 'antd'
+import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { useTranslation } from 'react-i18next'
 import type { MenuProps } from 'antd'
 import type { MediaResultItem } from './types'
@@ -320,7 +321,11 @@ export function ContentViewer({
   const contentScrollContainerRef = useRef<HTMLDivElement | null>(null)
   const readAlongTransportAnchorRef = useRef<DOMRect | null>(null)
   const [versionHistoryMounted, setVersionHistoryMounted] = useState(false)
-  const [inspectorOpen, setInspectorOpen] = useState(true)
+  // Results rail, Sections, content and the Info drawer don't fit side by side
+  // below 1600 px: the drawer left the text ~390 px wide at 1440 (2026-12-11
+  // review F14). Start it closed there; the toggle still opens it.
+  const fourColumnsCramped = useMediaQuery('(min-width: 768px) and (max-width: 1599px)')
+  const [inspectorOpen, setInspectorOpen] = useState(() => !fourColumnsCramped)
   const [activeInspectorTab, setActiveInspectorTab] = useState<InspectorTabKey>('info')
   const [activePlaybackLineIndex, setActivePlaybackLineIndex] = useState<number | null>(null)
 

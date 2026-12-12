@@ -2,6 +2,7 @@ import React from 'react'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
+import { useViewportWidth } from '@/test-utils/viewportWidth'
 import { ContentViewer } from '../ContentViewer'
 
 vi.mock('react-i18next', () => ({
@@ -68,6 +69,9 @@ const selectedMedia = {
   raw: {},
   meta: { type: 'document' }
 }
+
+// These tests use the Info inspector, which starts open at desktop widths (>= 1600 px).
+useViewportWidth(1600)
 
 describe('ContentViewer version history lazy host', () => {
   it('shows the collapsed shell first and only mounts version history after opening it', async () => {
