@@ -35,8 +35,8 @@ from tldw_Server_API.app.core.DB_Management.media_db.repositories.hydration_medi
     capture_hydration_history,
     hydration_history_for_retirement,
     hydration_media_catalog,
+    hydration_media_is_retained,
     hydration_media_references,
-    require_detached_hydration_media,
     retire_hydration_history,
 )
 from tldw_Server_API.app.core.Storage import FileSystemStorage, get_storage_backend
@@ -367,6 +367,7 @@ def _registered_file_identities(
 def settle_hydration_media(owner: str, copies: tuple[HydrationMediaCopy, ...], *, verify: bool = False) -> None:
     """Verify retention under the MediaDB writer guard and settle exact local copies."""
     root = configured_hydration_media_root()
+    retained = False
     try:
         _require_supported_root()
         with _existing_media_database(owner) as (db, database, recheck), db.transaction() as conn:
@@ -376,9 +377,13 @@ def settle_hydration_media(owner: str, copies: tuple[HydrationMediaCopy, ...], *
                 raise ValueError(IDENTITY_MISMATCH)
             paths, inodes = _registered_file_identities(root, owner, hydration_media_references(db, conn))
             for copy in copies:
-                require_detached_hydration_media(conn, media_id=copy.media_id, identities=copy.identities)
-                if _storage_key(root / copy.storage_path(owner)) in paths or copy.original.signature[:2] in inodes:
-                    raise ValueError(RETAINED)
+                if (
+                    hydration_media_is_retained(conn, media_id=copy.media_id, identities=copy.identities)
+                    or _storage_key(root / copy.storage_path(owner)) in paths
+                    or copy.original.signature[:2] in inodes
+                ):
+                    retained = True
+                    continue
                 entries = hydration_history_for_retirement(
                     conn, owner=owner, media_id=copy.media_id, identities=copy.identities,
                     creation_digest=copy.history_digest, verify=verify,
@@ -392,3 +397,6 @@ def settle_hydration_media(owner: str, copies: tuple[HydrationMediaCopy, ...], *
         raise ValueError(IDENTITY_MISMATCH) from exc
     except (DatabaseError, sqlite3.Error) as exc:
         raise ValueError(UNQUALIFIED) from exc
+    # Commit verified sibling removals before leaving the job pending on retained copies.
+    if retained:
+        raise ValueError(RETAINED)

@@ -50,18 +50,18 @@ def hydration_media_catalog(conn: sqlite3.Connection) -> str:
     return hashlib.sha256(execution_json([list(row) for row in rows]).encode("utf-8")).hexdigest()
 
 
-def require_detached_hydration_media(
+def hydration_media_is_retained(
     conn: sqlite3.Connection, *, media_id: int, identities: tuple[str, str, str],
-) -> None:
-    """Require absence of the original item and any retained reference to its file."""
+) -> bool:
+    """Recognize live or recoverable registrations and reject an incomplete cascade."""
     if conn.execute("SELECT 1 FROM main.Media WHERE id=? OR uuid=?", (media_id, identities[0])).fetchone():
-        raise ValueError(RETAINED)
+        return True
     if conn.execute(
         "SELECT 1 FROM main.MediaFiles WHERE media_id=? OR uuid=?", (media_id, identities[2]),
     ).fetchone() or conn.execute(
         "SELECT 1 FROM main.DocumentVersions WHERE media_id=? OR uuid=?", (media_id, identities[1]),
     ).fetchone():
-        raise ValueError(RETAINED)
+        return True
     # Refuse an unclean cascade or unexpected processing output.
     if conn.execute(
         """SELECT 1 FROM main.media_fts WHERE rowid=:id
@@ -75,6 +75,7 @@ def require_detached_hydration_media(
         {"id": media_id},
     ).fetchone():
         raise ValueError(_INCOMPLETE)
+    return False
 
 
 def hydration_media_references(db: MediaDbLike, conn: sqlite3.Connection) -> set[str]:

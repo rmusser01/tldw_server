@@ -821,6 +821,113 @@ async def test_configured_erasure_settles_or_preserves_hydrated_media(
     )
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="Hydration cleanup uses the qualified native APFS slot guards")
+@pytest.mark.parametrize(("retention", "retained_index"), [
+    ("live", 0), ("live", 1), ("trash", 0), ("alias", 0),
+])
+async def test_retained_hydration_copy_does_not_block_detached_sibling_cleanup(
+    sqlite_receipt_setup, jobs_manager, retention, retained_index, tmp_path, monkeypatch,
+):
+    setup = sqlite_receipt_setup
+    db, owner = setup["db"], setup["user_id"]
+    qualify(db, monkeypatch)
+    _configure_copy_stores(db, monkeypatch, tmp_path)
+    service = ChatbookService(db.client_id, db, user_id_int=owner)
+    character = db.add_character_card({"name": "Hydration retention"})
+    conversation = db.add_conversation({"character_id": character, "title": "Imported attachments"})
+    message = db.add_message({"conversation_id": conversation, "sender": "user", "content": "See both attachments."})
+    data_root = tmp_path / "allowed" / "openwebui"
+    uploads = data_root / "uploads"
+    uploads.mkdir(parents=True)
+    storage = tmp_path / "owned"
+    monkeypatch.setenv("OPENWEBUI_HYDRATION_MEDIA_STORAGE_PATH", str(storage))
+    monkeypatch.setenv("FILE_STORAGE_PATH", str(storage))
+    _patch_allowed_roots(monkeypatch, data_root.parent)
+    payloads = {"first": PDF_BYTES + b" first", "second": PDF_BYTES + b" second"}
+    source_files = []
+    for file_id, contents in payloads.items():
+        filename = f"{file_id}.pdf"
+        (uploads / filename).write_bytes(contents)
+        source_files.append({
+            "id": file_id, "filename": filename, "path": f"uploads/{filename}", "user_id": "ow-user", "hash": None,
+        })
+    _write_openwebui_hydration_db(data_root, files=source_files)
+    db.add_message_metadata(message, extra={
+        "openwebui_import": {"attachment_refs": [{"id": file_id} for file_id in payloads]},
+    })
+
+    app = _app(service, owner, jobs_manager)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/chatbooks/openwebui/hydration/jobs",
+            json={"openwebui_data_root": str(data_root), "scope": {"conversation_ids": [conversation]}},
+        )
+        assert response.status_code == 200, response.text
+    await _run_delivery(jobs_manager, "sdk", monkeypatch)
+    job = jobs_manager.get_job(int(response.json()["job_id"]))
+    assert job["status"] == "completed"
+    accepted = service._get_import_job(job["payload"]["chatbooks_job_id"])
+    inventory = accepted.metadata["openwebui_media_inventory_v1"]
+    media_db = service._get_media_db()
+    media_ids = [check_media_exists(media_db, url=f"openwebui://user/{owner}/file/{key}") for key in payloads]
+    assert [media_db.get_media_by_id(i)["uuid"] for i in media_ids] == [row["media_uuid"] for row in inventory["created"]]
+    retained_id, detached_id = media_ids[retained_index], media_ids[1 - retained_index]
+    retained_file, detached_file = (media_db.get_media_file(i) for i in (retained_id, detached_id))
+    retained_path, detached_path = (storage / item["storage_path"] for item in (retained_file, detached_file))
+    retained_bytes = retained_path.read_bytes()
+    retained_history, detached_history = (
+        set(row.values()) for row in (inventory["created"][retained_index], inventory["created"][1 - retained_index])
+    )
+    assert media_db.mark_as_trash(detached_id)
+    assert permanently_delete_item(media_db, detached_id, trash_only=True)
+    if retention in {"trash", "alias"}:
+        assert media_db.mark_as_trash(retained_id)
+    if retention == "alias":
+        assert permanently_delete_item(media_db, retained_id, trash_only=True)
+        independent_id, _, _ = media_db.add_media_with_keywords(
+            url="https://example.test/library", title="Library", content="Independent content",
+            media_type="pdf", owner_user_id=owner, visibility="personal",
+        )
+        media_db.insert_media_file(independent_id, "original", retained_file["storage_path"])
+
+    receipt = await _accepted(setup, "mixed-hydration-retention")
+    epoch = await ensure_chat_erasure_binding(receipt)
+    with pytest.raises(ValueError, match="native_erasure_hydration_media_retained"):
+        await _drive_to(receipt, epoch, "reopened")
+    assert retained_path.read_bytes() == retained_bytes
+    assert not detached_path.exists()
+    remaining = {entry["entity_uuid"] for entry in media_db.get_sync_log_entries()}
+    assert retained_history <= remaining
+    assert detached_history.isdisjoint(remaining)
+    assert service._get_import_job(accepted.job_id).metadata == accepted.metadata
+    assert await resolve_chat_erasure_outcome(receipt) is None
+
+    if retention == "alias":
+        independent_file = media_db.get_media_file(independent_id)
+        media_db.soft_delete_media_file(independent_file["id"], hard_delete=True)
+    else:
+        if retention == "live":
+            assert media_db.mark_as_trash(retained_id)
+        assert permanently_delete_item(media_db, retained_id, trash_only=True)
+    epoch = await ensure_chat_erasure_binding(receipt)
+    detached_path.write_bytes(b"late copy")
+    with pytest.raises(ValueError, match="native_erasure_hydration_media_identity_mismatch"):
+        await _drive_to(receipt, epoch, "reopened")
+    assert detached_path.read_bytes() == b"late copy"
+    assert await resolve_chat_erasure_outcome(receipt) is None
+    detached_path.unlink()
+
+    epoch, _ = await _drive_to(receipt, await ensure_chat_erasure_binding(receipt), "reopened")
+    assert not retained_path.exists()
+    assert not detached_path.exists()
+    assert (await resolve_chat_erasure_outcome(receipt))["completion_id"] == epoch.completion_id
+    assert service._get_import_job(accepted.job_id).metadata == {
+        "chat_erasure_terminal": receipt.subject.owner_namespace_id,
+    }
+    for file_id, contents in payloads.items():
+        assert (uploads / f"{file_id}.pdf").read_bytes() == contents
+
+
 async def test_unsupported_hydration_cleanup_profile_keeps_media_and_blocks_erasure(
     sqlite_receipt_setup, jobs_manager, tmp_path, monkeypatch,
 ):
