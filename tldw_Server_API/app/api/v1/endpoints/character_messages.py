@@ -5,7 +5,7 @@ Provides CRUD operations for messages in conversations.
 """
 
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any, Literal, TypeVar
 
@@ -75,6 +75,7 @@ from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.Sync.v2.chat_payloads import (
     applied_message_object as _applied_message_object,  # the old name, kept for its callers
 )
+from tldw_Server_API.app.core.Sync.v2.chat_payloads import message_tombstone_payload
 from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
 from tldw_Server_API.app.core.Sync.v2.server_origin import (
     AppliedServerOriginObject,
@@ -1426,14 +1427,26 @@ async def delete_message(
             )
         if sync_service is not None:
             try:
+                owner = str(current_user.id)
                 conversation_id = str(message.get("conversation_id") or "")
-                tombstone_payload: dict[str, object] = {
-                    "id": message_id,
-                    "deleted": True,
-                    "conversation_id": conversation_id,
-                    "client_id": str(current_user.id),
-                    "owner_user_id": str(current_user.id),
-                }
+                tombstone_payload = message_tombstone_payload(message_id, conversation_id, owner)
+
+                def delete_directly_with_outbox_record(_unpublished: Sequence[tuple[str, str]]) -> None:
+                    # The id-only tombstone is recorded in the delete's own transaction (owner
+                    # decision 35). Whether Sync takes it can only be known after this commits:
+                    # if the dataset is blocked or Sync fails, the outbox drain publishes it
+                    # later; if it is published at once, the drain finds it and drops the record.
+                    with db.transaction() as conn:
+                        delete_directly()
+                        db.sync_outbox.enqueue(
+                            conn,
+                            owner_id=owner,
+                            domain="chat.message",
+                            object_id=message_id,
+                            conversation_id=conversation_id,
+                            tombstone_payload=tombstone_payload,
+                        )
+
                 # A message Sync never saw (it predates the profile, or was saved by a path
                 # that publishes nothing) is deleted directly, as without a profile (#3181),
                 # and then published by id, so a device that kept a copy outside Sync
@@ -1441,9 +1454,9 @@ async def delete_message(
                 published = await run_in_threadpool(
                     _server_origin.delete_unenrolled_server_origin_objects,
                     sync_service,
-                    user_id=str(current_user.id),
+                    user_id=owner,
                     objects=[("chat.message", message_id)],
-                    delete=lambda _unpublished: delete_directly(),
+                    delete=delete_directly_with_outbox_record,
                     tombstones=[
                         AppliedServerOriginObject(
                             domain="chat.message",
@@ -1458,7 +1471,7 @@ async def delete_message(
                 if published:
                     _server_origin.capture_server_origin_mutation(
                         sync_service,
-                        user_id=str(current_user.id),
+                        user_id=owner,
                         domain="chat.message",
                         operation="tombstone",
                         object_id=message_id,

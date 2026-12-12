@@ -28,6 +28,8 @@ from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
 from tldw_Server_API.app.core.Notes.trash_purge import NotePurgeResult, purge_trashed_note
+from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
+from tldw_Server_API.app.core.Sync.v2.outbox import SyncOutboxDrainResult
 from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
 from tldw_Server_API.tests.Sync.test_sync_v2_native_history_capture import (
     USER,
@@ -77,11 +79,14 @@ from tldw_Server_API.tests.Sync.test_sync_v2_unenrolled_delete import (
     _blocker,
     _delete_chat,
     _delete_message,
+    _drain,
     _has_sync_history,
     _is_deleted,
     _leave_the_old_bug_behind,
     _legacy_chat,
     _legacy_message,
+    _outbox,
+    _resolve_blocker,
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.postgres]
@@ -170,9 +175,10 @@ def test_postgres_chat_sync_never_saw_is_deleted_and_published_by_id(
     assert sync_service.store.list_conflicts(_dataset_id(sync_service)) == []
 
 
-def test_postgres_a_blocked_dataset_still_takes_a_direct_delete_and_publishes_nothing(
+def test_postgres_a_direct_delete_while_blocked_publishes_nothing_until_the_conflict_is_resolved(
     stack: tuple[TestClient, CharactersRAGDB, SyncV2Service],
 ) -> None:
+    """Decision 35: the delete records its id-only tombstone in the outbox, and the drain publishes it later."""
     client, chacha_db, sync_service = stack
     _legacy_chat(chacha_db, messages=(LEGACY_QUESTION,))
     _block_dataset(sync_service)
@@ -184,6 +190,42 @@ def test_postgres_a_blocked_dataset_still_takes_a_direct_delete_and_publishes_no
     assert _is_deleted(chacha_db, LEGACY_QUESTION)
     assert _log(sync_service) == before
     assert not _has_sync_history(sync_service, "chat.message", LEGACY_QUESTION)
+    assert _outbox(chacha_db) == [("chat.message", LEGACY_QUESTION, "tombstone", "pending")]
+    assert _drain(chacha_db, sync_service) == SyncOutboxDrainResult(pending=1)
+
+    _resolve_blocker(sync_service)
+    assert _drain(chacha_db, sync_service) == SyncOutboxDrainResult(published=1)
+
+    assert _log(sync_service)[-1] == ("chat.message", "tombstone", LEGACY_QUESTION, "applied")
+    assert _state(sync_service, LEGACY_QUESTION).deleted is True
+    assert _outbox(chacha_db) == []
+
+
+def test_postgres_a_direct_delete_whose_tombstone_sync_could_not_record_is_published_by_the_next_drain(
+    monkeypatch: pytest.MonkeyPatch,
+    stack: tuple[TestClient, CharactersRAGDB, SyncV2Service],
+) -> None:
+    client, chacha_db, sync_service = stack
+    _legacy_chat(chacha_db, messages=(LEGACY_QUESTION,))
+    original_insert = SyncDatabase.insert_envelope
+
+    def failing_insert(self, envelope, **kwargs):
+        raise SyncStoreError("append is unavailable")
+
+    monkeypatch.setattr(SyncDatabase, "insert_envelope", failing_insert)
+
+    deleted = _delete_message(client, chacha_db, LEGACY_QUESTION)
+
+    assert deleted.status_code == 204, deleted.text
+    assert _is_deleted(chacha_db, LEGACY_QUESTION)
+    assert _log(sync_service) == []
+    assert _outbox(chacha_db) == [("chat.message", LEGACY_QUESTION, "tombstone", "pending")]
+
+    monkeypatch.setattr(SyncDatabase, "insert_envelope", original_insert)
+    assert _drain(chacha_db, sync_service) == SyncOutboxDrainResult(published=1)
+
+    assert _log(sync_service) == [("chat.message", "tombstone", LEGACY_QUESTION, "applied")]
+    assert _outbox(chacha_db) == []
 
 
 def _notes_log(sync_service: SyncV2Service) -> list[tuple[str, str, str]]:

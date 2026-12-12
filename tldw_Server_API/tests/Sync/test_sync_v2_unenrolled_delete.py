@@ -16,6 +16,11 @@ The rule under test:
   the row applies it as a no-op;
 * nothing is published while another conflict blocks the dataset, and the
   direct delete still works;
+* the id-only tombstone is recorded in the outbox in the delete's own
+  transaction (owner decision 35, #3182), so a delete that could not publish
+  (the dataset was blocked, or Sync failed after the delete) is published by
+  the outbox drain once Sync can take it; one that published at once leaves a
+  record the drain drops;
 * a row with Sync history is still tombstoned through the log and reaches the
   other devices;
 * a dataset already blocked by the old behaviour recovers on the next
@@ -32,7 +37,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
 from tldw_Server_API.app.core.Sync.v2 import server_origin
 from tldw_Server_API.app.core.Sync.v2.errors import SyncMaterializationPredecessorError, SyncStoreError
@@ -41,6 +46,7 @@ from tldw_Server_API.app.core.Sync.v2.models import (
     SyncEnvelope,
     SyncEnvelopeCreate,
 )
+from tldw_Server_API.app.core.Sync.v2.outbox import SyncOutboxDrainResult, drain_sync_outbox
 from tldw_Server_API.app.core.Sync.v2.server_origin import (
     SERVER_ORIGIN_DEVICE_ID,
     AppliedServerOriginObject,
@@ -145,6 +151,27 @@ def _deliver(replica_service: SyncV2Service, envelopes: list[SyncEnvelope]) -> S
             for index, item in enumerate(envelopes, start=1)
         ],
     )
+
+
+def _outbox(db: CharactersRAGDB) -> list[tuple[str, str, str, str]]:
+    """Every outbox row of the owner, failed ones too, in sequence order: domain, id, kind and state."""
+    rows = db.execute_query(
+        "SELECT object_domain, object_id, kind, state FROM sync_outbox WHERE owner_id = ? ORDER BY seq",
+        (USER,),
+    ).fetchall()
+    return [(row["object_domain"], row["object_id"], row["kind"], row["state"]) for row in rows]
+
+
+def _drain(db: CharactersRAGDB, service: SyncV2Service) -> SyncOutboxDrainResult:
+    """One outbox drain pass for the owner, as the push/pull hook and the sweep run it."""
+    return drain_sync_outbox(db, user_id=USER, sync_service=service, limit=50)
+
+
+def _resolve_blocker(service: SyncV2Service) -> None:
+    """A reviewer resolves the conflict that blocks the dataset."""
+    blocker = _blocker(service)
+    service.resolve_conflict(user_id=USER, conflict_id=blocker.conflict_id, dataset_id=_dataset_id(service), action="skip")
+    assert _blocker(service) is None
 
 
 def _has_sync_history(service: SyncV2Service, domain: str, object_id: str) -> bool:
@@ -574,12 +601,17 @@ def test_a_message_whose_envelope_is_not_applied_yet_is_not_deleted_directly(
     assert _blocker(sync_service) is None
 
 
-def test_a_row_sync_never_saw_can_be_deleted_while_another_conflict_blocks_the_dataset(
+def test_a_row_sync_never_saw_is_deleted_while_another_conflict_blocks_the_dataset_and_published_once_it_is_resolved(
     client: TestClient,
     sync_service: SyncV2Service,
     chacha_db: CharactersRAGDB,
 ) -> None:
-    """An unrelated unresolved conflict does not stop a direct delete; its tombstone is not published then."""
+    """An unrelated unresolved conflict does not stop a direct delete; its tombstone waits for the conflict.
+
+    Before decision 35 the tombstone was never published, so a device that kept
+    a copy outside Sync kept it for good. Now the delete records it in the
+    outbox, and the drain publishes it once the dataset is unblocked.
+    """
     _send_turn(client)
     _legacy_chat(chacha_db, messages=(LEGACY_QUESTION,))
     _block_dataset(sync_service)
@@ -597,6 +629,93 @@ def test_a_row_sync_never_saw_can_be_deleted_while_another_conflict_blocks_the_d
     assert not _is_deleted(chacha_db, REPLY_ID)
     assert _log(sync_service) == before
     assert _blocker(sync_service).conflict_id == "conflict-unresolved"
+    assert _outbox(chacha_db) == [("chat.message", LEGACY_QUESTION, "tombstone", "pending")]
+
+    # Nothing is published while the dataset stays blocked.
+    assert _drain(chacha_db, sync_service) == SyncOutboxDrainResult(pending=1)
+    assert _log(sync_service) == before
+
+    _resolve_blocker(sync_service)
+    assert _drain(chacha_db, sync_service) == SyncOutboxDrainResult(published=1)
+
+    assert _log(sync_service)[-1] == ("chat.message", "tombstone", LEGACY_QUESTION, "applied")
+    assert _id_only_tombstones(sync_service) == [
+        ("chat.message", LEGACY_QUESTION, _message_tombstone_payload(LEGACY_QUESTION, LEGACY_CHAT)),
+    ]
+    tombstone = sync_service.store.get_current_head(_dataset_id(sync_service), "chat.message", LEGACY_QUESTION)
+    assert (tombstone.parent_id, tombstone.object_revision, tombstone.base_server_cursor) == (LEGACY_CHAT, 1, None)
+    assert _outbox(chacha_db) == []
+
+
+def test_a_direct_message_delete_whose_tombstone_sync_could_not_record_is_published_by_the_next_drain(
+    monkeypatch: pytest.MonkeyPatch,
+    client: TestClient,
+    sync_service: SyncV2Service,
+    chacha_db: CharactersRAGDB,
+) -> None:
+    """Sync fails after the direct delete: the user's delete still succeeds, and the tombstone is not lost."""
+    _legacy_chat(chacha_db, messages=(LEGACY_QUESTION,))
+    original_insert = SyncDatabase.insert_envelope
+
+    def failing_insert(self, envelope, **kwargs):
+        raise SyncStoreError("append is unavailable")
+
+    monkeypatch.setattr(SyncDatabase, "insert_envelope", failing_insert)
+
+    deleted = _delete_message(client, chacha_db, LEGACY_QUESTION)
+
+    assert deleted.status_code == 204, deleted.text
+    assert _is_deleted(chacha_db, LEGACY_QUESTION)
+    assert _log(sync_service) == []
+    assert _outbox(chacha_db) == [("chat.message", LEGACY_QUESTION, "tombstone", "pending")]
+
+    monkeypatch.setattr(SyncDatabase, "insert_envelope", original_insert)
+    assert _drain(chacha_db, sync_service) == SyncOutboxDrainResult(published=1)
+
+    assert _log(sync_service) == [("chat.message", "tombstone", LEGACY_QUESTION, "applied")]
+    assert _id_only_tombstones(sync_service) == [
+        ("chat.message", LEGACY_QUESTION, _message_tombstone_payload(LEGACY_QUESTION, LEGACY_CHAT)),
+    ]
+    assert _outbox(chacha_db) == []
+
+
+def test_a_direct_message_delete_that_published_at_once_leaves_only_a_record_the_drain_drops(
+    client: TestClient,
+    sync_service: SyncV2Service,
+    chacha_db: CharactersRAGDB,
+) -> None:
+    """The record is written before the Sync commit can be known; the drain finds the tombstone and publishes nothing."""
+    _legacy_chat(chacha_db, messages=(LEGACY_QUESTION,))
+    assert _delete_message(client, chacha_db, LEGACY_QUESTION).status_code == 204
+    published = _log(sync_service)
+    assert published == [("chat.message", "tombstone", LEGACY_QUESTION, "applied")]
+
+    assert _drain(chacha_db, sync_service) == SyncOutboxDrainResult(dropped=1)
+
+    assert _log(sync_service) == published
+    assert _outbox(chacha_db) == []
+
+
+def test_a_direct_message_delete_and_its_outbox_record_commit_together(
+    monkeypatch: pytest.MonkeyPatch,
+    client: TestClient,
+    sync_service: SyncV2Service,
+    chacha_db: CharactersRAGDB,
+) -> None:
+    """The record is written in the delete's own transaction: if it cannot be written, the delete rolls back."""
+    _legacy_chat(chacha_db, messages=(LEGACY_QUESTION,))
+
+    def failing_enqueue(*_args, **_kwargs):
+        raise CharactersRAGDBError("outbox is unavailable")
+
+    monkeypatch.setattr(chacha_db.sync_outbox, "enqueue", failing_enqueue)
+
+    refused = _delete_message(client, chacha_db, LEGACY_QUESTION)
+
+    assert refused.status_code == 500, refused.text
+    assert not _is_deleted(chacha_db, LEGACY_QUESTION)
+    assert _log(sync_service) == []
+    assert _outbox(chacha_db) == []
 
 
 def test_a_blocked_dataset_refuses_a_chat_delete_that_needs_tombstones_before_deleting_anything(
@@ -803,6 +922,10 @@ def test_a_row_another_dataset_of_the_owner_holds_is_not_published_by_id(
     assert _log(sync_service) == []
     assert not _has_sync_history(sync_service, "chat.message", "second-message")
     assert _blocker(sync_service) is None
+    # The outbox record of the delete is dropped by the drain, not published (Q9).
+    assert _drain(chacha_db, sync_service) == SyncOutboxDrainResult(dropped=1)
+    assert _log(sync_service) == []
+    assert _outbox(chacha_db) == []
 
 
 def test_deleting_the_row_again_publishes_nothing_twice(
@@ -1278,3 +1401,5 @@ def test_without_sync_v2_deletes_behave_as_before(
     # Without a profile, Trash flags only the conversation (CS-N2, #3154): its messages
     # keep their own deleted flag, so Restore brings the transcript back as it was.
     assert not _is_deleted(chacha_db, LEGACY_ANSWER)
+    # Nothing is recorded for Sync either.
+    assert _outbox(chacha_db) == []
