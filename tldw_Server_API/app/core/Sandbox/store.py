@@ -9,6 +9,7 @@ import threading
 import time
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -230,6 +231,12 @@ class ClusterStoreUnavailable(RuntimeError):
 
 class SandboxStore:
     """Abstract store for runs, idempotency, and usage counters."""
+
+    mode: str
+
+    def check_health(self) -> None:
+        """Raise if the configured store is unavailable without initializing it."""
+        raise NotImplementedError
 
     def check_idempotency(self, endpoint: str, user_id: Any, key: str | None, body: dict[str, Any]) -> dict[str, Any] | None:
         raise NotImplementedError
@@ -542,6 +549,11 @@ class SandboxStore:
 
 
 class InMemoryStore(SandboxStore):
+    mode = "memory"
+
+    def check_health(self) -> None:
+        """An initialized in-process store needs no connectivity check."""
+
     def __init__(self, idem_ttl_sec: int = 600) -> None:
         self.idem_ttl_sec = idem_ttl_sec
         self._idem: dict[tuple[str, str, str], tuple[float, str, dict[str, Any], str]] = {}
@@ -1298,15 +1310,17 @@ class InMemoryStore(SandboxStore):
 
 
 class SQLiteStore(SandboxStore):
+    mode = "sqlite"
+
+    def check_health(self) -> None:
+        """Check the existing database without opening a writable connection."""
+        from tldw_Server_API.app.core.DB_Management.Sandbox_Health_DB import check_sqlite
+
+        check_sqlite(self.db_path)
+
     def __init__(self, db_path: str | None = None, idem_ttl_sec: int = 600) -> None:
         self.idem_ttl_sec = idem_ttl_sec
-        if not db_path:
-            try:
-                proj = getattr(app_settings, "PROJECT_ROOT", ".")
-            except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS:
-                proj = "."
-            db_path = str(Path(str(proj)) / "tmp_dir" / "sandbox" / "meta" / "sandbox_store.db")
-        self.db_path = db_path
+        self.db_path = db_path or _default_store_path()
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._init_db()
@@ -2809,6 +2823,14 @@ class PostgresStore(SandboxStore):
     - Uses per-operation connections (no extra pooling dependency).
     - Stores datetimes as ISO-8601 TEXT for parity with SQLite paths.
     """
+
+    mode = "cluster"
+
+    def check_health(self) -> None:
+        """Check the configured cluster without running schema migrations."""
+        from tldw_Server_API.app.core.DB_Management.Sandbox_Health_DB import check_postgres
+
+        check_postgres(self.dsn)
 
     def __init__(self, dsn: str, idem_ttl_sec: int = 600) -> None:
         self.idem_ttl_sec = int(idem_ttl_sec)
@@ -4384,26 +4406,48 @@ def _require_cluster_ready() -> str:
     return dsn
 
 
-def get_store() -> SandboxStore:
-    backend = None
-    try:
-        backend = str(os.getenv("SANDBOX_STORE_BACKEND") or getattr(app_settings, "SANDBOX_STORE_BACKEND", "memory")).strip().lower()
-    except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS:
-        backend = "memory"
-    if backend == "memory":
-        ttl = int(getattr(app_settings, "SANDBOX_IDEMPOTENCY_TTL_SEC", 600))
+def _default_store_path() -> str:
+    """Resolve the default SQLite location before selecting a cached store."""
+    root = Path(str(getattr(app_settings, "PROJECT_ROOT", ".")))
+    return str(root / "tmp_dir" / "sandbox" / "meta" / "sandbox_store.db")
+
+
+_factory_lock = threading.Lock()
+
+
+@lru_cache(maxsize=1)
+def _configured_store(pid: int, mode: str, location: str, ttl: int) -> SandboxStore:
+    """Own only the active worker configuration. Failed starts never enter the cache."""
+    if mode == "memory":
         return InMemoryStore(idem_ttl_sec=ttl)
-    if backend == "cluster":
-        ttl = int(getattr(app_settings, "SANDBOX_IDEMPOTENCY_TTL_SEC", 600))
-        dsn = _require_cluster_ready()
-        return PostgresStore(dsn=dsn, idem_ttl_sec=ttl)
-    # Default sqlite
+    if mode == "cluster":
+        return PostgresStore(dsn=location, idem_ttl_sec=ttl)
+    return SQLiteStore(db_path=location, idem_ttl_sec=ttl)
+
+
+def get_store() -> SandboxStore:
+    """Reuse the active store across requests and services, including memory volumes."""
+    backend = _configured_backend()
     ttl = int(getattr(app_settings, "SANDBOX_IDEMPOTENCY_TTL_SEC", 600))
+    if backend == "memory":
+        location = ""
+    elif backend == "cluster":
+        location = _require_cluster_ready()
+    else:
+        path = os.getenv("SANDBOX_STORE_DB_PATH") or getattr(app_settings, "SANDBOX_STORE_DB_PATH", None)
+        location = os.path.abspath(path or _default_store_path())
+    # lru_cache alone can run the constructor twice for simultaneous first callers.
+    with _factory_lock:
+        return _configured_store(os.getpid(), backend, location, ttl)
+
+
+def _configured_backend() -> str:
+    """Use the same configuration precedence for discovery and initialization."""
     try:
-        db_path = os.getenv("SANDBOX_STORE_DB_PATH") or getattr(app_settings, "SANDBOX_STORE_DB_PATH", None)
+        value = os.getenv("SANDBOX_STORE_BACKEND") or getattr(app_settings, "SANDBOX_STORE_BACKEND", "memory")
+        return str(value).strip().lower()
     except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS:
-        db_path = None
-    return SQLiteStore(db_path=db_path, idem_ttl_sec=ttl)
+        return "memory"
 
 
 def get_store_mode() -> str:
@@ -4411,10 +4455,7 @@ def get_store_mode() -> str:
 
     Values: memory | sqlite | cluster | unknown
     """
-    try:
-        backend = str(os.getenv("SANDBOX_STORE_BACKEND") or getattr(app_settings, "SANDBOX_STORE_BACKEND", "memory")).strip().lower()
-    except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS:
-        backend = "memory"
+    backend = _configured_backend()
     if backend == "cluster":
         _ = _require_cluster_ready()
         return "cluster"

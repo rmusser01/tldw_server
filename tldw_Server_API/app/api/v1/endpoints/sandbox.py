@@ -550,37 +550,29 @@ async def get_runtimes(current_user: User = Depends(get_request_user)) -> Sandbo
     return SandboxRuntimesResponse(runtimes=info)  # type: ignore[arg-type]
 
 
+async def _sandbox_store_health() -> tuple[dict, dict]:
+    """Check the store used for dispatch, without creating another store on probe."""
+    active = _sandbox_default.sandbox_service._orch._store
+    timings = {}
+    try:
+        if active.mode != "memory":
+            started = time.perf_counter()
+            await asyncio.to_thread(active.check_health)
+            timings["store_ms"] = (time.perf_counter() - started) * 1000.0
+    except Exception as exc:  # noqa: BLE001 - drivers have distinct errors and may include secrets.
+        logger.warning("Sandbox store probe failed ({})", type(exc).__name__)
+        return {"mode": active.mode, "healthy": False, "code": "internal_error"}, timings
+    return {"mode": active.mode, "healthy": True}, timings
+
+
 @router.get("/health", summary="Sandbox health and readiness probe")
 async def sandbox_health(current_user: User = Depends(get_request_user)) -> dict:
     """Report sandbox store and Redis fan-out health.
 
-    - Store: reports effective `store_mode` and a basic connectivity check in cluster mode.
+    - Store: reports effective `store_mode` and connectivity for durable stores.
     - Redis: reports whether WS fan-out is enabled and connected.
     """
-    import time as _time
-
-    from tldw_Server_API.app.core.Sandbox.store import get_store, get_store_mode
-    store_info: dict = {"mode": None, "healthy": True}
-    timings: dict = {}
-    try:
-        mode = str(get_store_mode())
-        store_info["mode"] = mode
-        if mode == "cluster":
-            try:
-                st = get_store()
-                t0 = _time.perf_counter()
-                # Minimal smoke call to exercise connectivity
-                _ = int(st.count_runs())
-                timings["store_ms"] = float((_time.perf_counter() - t0) * 1000.0)
-                store_info["healthy"] = True
-            except _SANDBOX_NONCRITICAL_EXCEPTIONS:
-                logger.exception("Sandbox health: store connectivity check failed")
-                store_info["healthy"] = False
-                store_info["code"] = "internal_error"
-    except _SANDBOX_NONCRITICAL_EXCEPTIONS:
-        logger.exception("Sandbox health: store mode detection failed")
-        store_info["healthy"] = False
-        store_info["code"] = "internal_error"
+    store_info, timings = await _sandbox_store_health()
     # Redis status via hub
     try:
         hub = get_hub()  # type: ignore[attr-defined]
@@ -602,31 +594,7 @@ async def sandbox_health_public() -> dict:
     Reports the same payload as /sandbox/health, including store mode, connectivity,
     Redis fan-out status and ping timings when available.
     """
-    import time as _time
-
-    from tldw_Server_API.app.core.Sandbox.store import get_store, get_store_mode
-    store_info: dict = {"mode": None, "healthy": True}
-    timings: dict = {}
-    try:
-        mode = str(get_store_mode())
-        store_info["mode"] = mode
-        if mode == "cluster":
-            try:
-                st = get_store()
-                t0 = _time.perf_counter()
-                _ = int(st.count_runs())
-                timings["store_ms"] = float((_time.perf_counter() - t0) * 1000.0)
-                store_info["healthy"] = True
-            except _SANDBOX_NONCRITICAL_EXCEPTIONS:
-                # Do not leak exception details publicly; log with traceback server-side
-                logger.exception("Sandbox public health: store connectivity check failed")
-                store_info["healthy"] = False
-                store_info["code"] = "internal_error"
-    except _SANDBOX_NONCRITICAL_EXCEPTIONS:
-        # Do not leak exception details publicly; log with traceback server-side
-        logger.exception("Sandbox public health: store mode detection failed")
-        store_info["healthy"] = False
-        store_info["code"] = "internal_error"
+    store_info, timings = await _sandbox_store_health()
     # Redis status via hub (no auth required)
     try:
         hub = get_hub()  # type: ignore[attr-defined]
