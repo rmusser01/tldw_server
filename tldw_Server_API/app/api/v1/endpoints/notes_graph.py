@@ -236,7 +236,9 @@ async def _generate_graph_off_loop(
 
 
 def _release_worker_checkout(db: CharactersRAGDB) -> None:
-    """Return a PostgreSQL checkout the graph worker took for itself, and nothing else.
+    """Return a PostgreSQL checkout a Notes graph worker took for itself, and nothing else.
+
+    The graph build and the suggestion routes call this on their worker threads.
 
     - Inside a ChaCha operation (every HTTP request has one, from
       ChaChaOperationMiddleware), ``run_in_threadpool`` copied the request's
