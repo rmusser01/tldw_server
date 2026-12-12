@@ -72,6 +72,11 @@ def _call_openai_adapter(request: dict[str, Any]) -> dict[str, Any]:
 ########################################################################################################################
 # Generation Templates
 
+_SECTION_HEADING = re.compile(
+    r"^[ \t]*(?:#{1,6}[ \t]+)?(?P<bold>\*\*|__)?"
+    r"(?P<section>SYSTEM_PROMPT|USER_PROMPT|INSTRUCTIONS):(?P=bold)?"
+)
+
 GENERATION_TEMPLATES = {
     "default": {
         "system": "You are a helpful AI assistant.",
@@ -342,44 +347,25 @@ INSTRUCTIONS:
 
         raise ValueError("LLM response did not contain any assistant content.")
 
-    def _parse_generation_response(self, response: str) -> tuple:
-        """
-        Parse the LLM generation response.
+    def _parse_generation_response(self, response: str) -> tuple[str, str, str]:
+        """Read the generated sections and require both prompt bodies before storage."""
+        sections: dict[str, list[str]] = {"SYSTEM_PROMPT": [], "USER_PROMPT": [], "INSTRUCTIONS": []}
+        current = None
+        for line in response.splitlines():
+            heading = _SECTION_HEADING.match(line)
+            if heading:
+                current = sections[heading["section"]]
+                inline = line[heading.end():].lstrip()
+                if inline:
+                    current.append(inline)
+            elif current is not None:
+                current.append(line)
 
-        Args:
-            response: LLM response text
-
-        Returns:
-            Tuple of (system_prompt, user_prompt, instructions)
-        """
-        lines = response.split('\n')
-
-        system_prompt = ""
-        user_prompt = ""
-        instructions = ""
-
-        current_section = None
-
-        for line in lines:
-            if "SYSTEM_PROMPT:" in line:
-                current_section = "system"
-            elif "USER_PROMPT:" in line:
-                current_section = "user"
-            elif "INSTRUCTIONS:" in line:
-                current_section = "instructions"
-            elif current_section:
-                if current_section == "system":
-                    system_prompt += line + "\n"
-                elif current_section == "user":
-                    user_prompt += line + "\n"
-                elif current_section == "instructions":
-                    instructions += line + "\n"
-
-        return (
-            system_prompt.strip(),
-            user_prompt.strip(),
-            instructions.strip()
-        )
+        bodies = {section: "\n".join(lines).strip() for section, lines in sections.items()}
+        for section in ("SYSTEM_PROMPT", "USER_PROMPT"):
+            if not bodies[section]:
+                raise ValueError(f"Missing or empty {section} section in generated prompt.")
+        return bodies["SYSTEM_PROMPT"], bodies["USER_PROMPT"], bodies["INSTRUCTIONS"]
 
     def get_available_templates(self) -> list[dict[str, Any]]:
         """
