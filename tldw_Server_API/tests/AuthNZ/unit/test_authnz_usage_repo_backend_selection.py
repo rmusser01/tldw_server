@@ -94,8 +94,8 @@ async def test_prune_usage_log_before_postgres_backend_selection_uses_command_co
 
     assert deleted == 4
     assert not conn.fetch_calls
-    assert "returning" not in conn.execute_calls[0][0].lower()
-    assert "delete from usage_log where ts < $1" in conn.execute_calls[0][0].lower()
+    assert "returning" not in conn.execute_calls[-1][0].lower()
+    assert "delete from usage_log where ts < $1" in conn.execute_calls[-1][0].lower()
 
 
 @pytest.mark.asyncio
@@ -123,8 +123,8 @@ async def test_prune_llm_usage_log_before_postgres_backend_selection_uses_comman
 
     assert deleted == 4
     assert not conn.fetch_calls
-    assert "returning" not in conn.execute_calls[0][0].lower()
-    assert "delete from llm_usage_log where ts < $1" in conn.execute_calls[0][0].lower()
+    assert "returning" not in conn.execute_calls[-1][0].lower()
+    assert "delete from llm_usage_log where ts < $1" in conn.execute_calls[-1][0].lower()
 
 
 @pytest.mark.asyncio
@@ -188,7 +188,13 @@ async def test_postgres_cleanup_reads_one_command_tag_per_table(count: int) -> N
     from tldw_Server_API.app.core.Provider_Credentials.repos.byok_oauth_state_repo import AuthnzByokOAuthStateRepo
 
     class CommandOnly:
+        """Simulate rollup writes and distinguish their counts from delete results."""
+
         calls = 0
+
+        def transaction(self) -> _Tx:
+            """Support the HTTP rollup column probe inside its savepoint."""
+            return _Tx(self)
 
         async def fetchval(self, query: str) -> bool:
             assert "information_schema.tables" in query
@@ -196,7 +202,12 @@ async def test_postgres_cleanup_reads_one_command_tag_per_table(count: int) -> N
 
         async def execute(self, query: str, *args: Any) -> str:
             assert "returning" not in query.lower()
-            assert query.strip().lower().startswith("delete from")
+            statement = query.strip().lower()
+            if statement.startswith(("insert into usage_", "insert into llm_usage_")):
+                return "INSERT 0 2"
+            if statement.startswith("update usage_rollup_retention"):
+                return "UPDATE 2"
+            assert statement.startswith("delete from")
             self.calls += 1
             return f"DELETE {count}"
 
