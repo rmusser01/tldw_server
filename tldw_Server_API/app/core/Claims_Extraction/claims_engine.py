@@ -50,6 +50,7 @@ from tldw_Server_API.app.core.Claims_Extraction.monitoring import (
     record_claims_provider_request,
     record_claims_response_format_selection,
     record_claims_throttle,
+    release_claims_provider_probe,
     should_throttle_claims_provider,
     suggest_claims_concurrency,
 )
@@ -770,6 +771,7 @@ class _ClaimsProviderCall:
     budget: ClaimsJobBudget | None
     job_context: ClaimsJobContext | None
     cost: float | None = None
+    attempt: object = field(default_factory=object, init=False)
     started: float | None = field(default=None, init=False)
     response: str = field(default="", init=False)
     error: str | None = field(default=None, init=False)
@@ -780,6 +782,7 @@ class _ClaimsProviderCall:
         labels = {"provider": self.provider, "model": self.model, "mode": self.mode}
         throttle, reason = should_throttle_claims_provider(
             provider=self.provider, model=self.model,
+            attempt=self.attempt,
             budget_ratio=self.budget.remaining_ratio() if self.budget else None,
         )
         if throttle:
@@ -812,7 +815,7 @@ class _ClaimsProviderCall:
             with contextlib.suppress(_CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS):
                 record_claims_provider_request(
                     provider=self.provider, model=self.model, mode=self.mode, latency_s=latency,
-                    estimated_cost=self.cost, error=self.error,
+                    estimated_cost=self.cost, error=self.error, attempt=self.attempt,
                 )
         with contextlib.suppress(_CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS):
             await _log_claims_llm_usage(
@@ -856,7 +859,10 @@ class _ClaimsProviderCall:
             return await self.run(call, reserve=True)
         finally:
             # The pool drains the sync worker before propagating cancellation.
-            await self.record()
+            try:
+                await self.record()
+            finally:
+                release_claims_provider_probe(self.provider, self.model, self.attempt)
 
 
 # --------------------------- Extractors ---------------------------
@@ -1439,10 +1445,14 @@ class HybridClaimVerifier:
             text=f"{system}\n{judge_prompt}",
         )
         budget_ratio = budget.remaining_ratio() if budget is not None else None
+        usage = _ClaimsProviderCall(
+            "verify", provider or "openai", model_override or "", judge_prompt, budget, job_context, cost_estimate,
+        )
         throttle, reason = should_throttle_claims_provider(
             provider=provider or "openai",
             model=model_override or "",
             budget_ratio=budget_ratio,
+            attempt=usage.attempt,
         )
         if throttle:
             record_claims_throttle(
@@ -1466,31 +1476,20 @@ class HybridClaimVerifier:
                 source_authority=_highest_evidence_authority(evidence_snips),
                 rationale="Throttled by provider health",
             )
-        account_at_provider = getattr(job_context, "account_at_provider", False)
-        if budget is not None:
-            if account_at_provider:
-                if budget.exhausted:
-                    return self._budget_exhausted_verification(
-                        claim=claim,
-                        evidence_snips=evidence_snips,
-                        provider=provider or "openai",
-                        model=model_override or "",
-                        reason=budget.exhausted_reason or "budget",
-                    )
-            else:
-                prompt_tokens = estimate_claims_tokens(judge_prompt)
-                if not budget.reserve(cost_usd=cost_estimate, tokens=prompt_tokens):
-                    return self._budget_exhausted_verification(
-                        claim=claim,
-                        evidence_snips=evidence_snips,
-                        provider=provider or "openai",
-                        model=model_override or "",
-                        reason=budget.exhausted_reason or "budget",
-                    )
-        usage = _ClaimsProviderCall(
-            "verify", provider or "openai", model_override or "", judge_prompt, budget, job_context, cost_estimate,
-        )
         try:
+            if budget is not None:
+                if getattr(job_context, "account_at_provider", False):
+                    denied = budget.exhausted
+                else:
+                    denied = not budget.reserve(cost_usd=cost_estimate, tokens=estimate_claims_tokens(judge_prompt))
+                if denied:
+                    return self._budget_exhausted_verification(
+                        claim=claim,
+                        evidence_snips=evidence_snips,
+                        provider=usage.provider,
+                        model=usage.model,
+                        reason=budget.exhausted_reason or "budget",
+                    )
             try:
                 text = await usage.run(partial(
                     self._analyze, provider or "openai", claim_text, judge_prompt, None, system, temperature,
@@ -1536,14 +1535,16 @@ class HybridClaimVerifier:
             logger.warning(f"LLM judge parse failed; defaulting to NEI: {e}")
         except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS as e:
             label, confidence = None, 0.0
-            record_claims_provider_request(
-                provider=provider or "openai",
-                model=model_override or "",
-                mode="verify",
-                latency_s=None,
-                error=str(e),
-                estimated_cost=cost_estimate,
-            )
+            if usage.started is not None:
+                record_claims_provider_request(
+                    provider=provider or "openai",
+                    model=model_override or "",
+                    mode="verify",
+                    latency_s=None,
+                    error=type(e).__name__,
+                    estimated_cost=cost_estimate,
+                    attempt=usage.attempt,
+                )
             with contextlib.suppress(_CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS):
                 await _log_claims_llm_usage(
                     job_context=job_context,
@@ -1563,6 +1564,8 @@ class HybridClaimVerifier:
                 reason="provider_error",
             )
             logger.warning(f"LLM judge failed; defaulting to NEI: {e}")
+        finally:
+            release_claims_provider_probe(usage.provider, usage.model, usage.attempt)
         # Check numeric precision for statistic claims
         numeric_match: bool | None = None
         if claim.claim_type == ClaimType.STATISTIC and claim.extracted_values.get("numbers"):
