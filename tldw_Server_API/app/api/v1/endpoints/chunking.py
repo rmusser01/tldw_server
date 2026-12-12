@@ -3,7 +3,9 @@
 #
 # Imports
 import asyncio
+import codecs
 import copy
+from io import StringIO
 from typing import Any, NoReturn, Optional, get_args
 
 from fastapi import (
@@ -63,7 +65,7 @@ from tldw_Server_API.app.core.Chat.bounded_daemon import (
     await_bounded_sync_call,
     await_owned_worker,
 )
-from tldw_Server_API.app.core.Chunking import Chunker
+from tldw_Server_API.app.core.Chunking import Chunker, ChunkerConfig
 from tldw_Server_API.app.core.Chunking.base import ChunkingMethod
 from tldw_Server_API.app.core.Chunking.strategies.rolling_summarize import (
     LLM_USAGE_SUCCEEDED_KEY,
@@ -782,6 +784,27 @@ async def process_text_for_chunking_json(
     )
 
 
+async def _read_chunk_upload(file: UploadFile, byte_limit: int) -> str:
+    """Decode strict UTF-8 in bounded reads, probing one byte past the limit for EOF."""
+    def check_size(count: int) -> None:
+        if count > byte_limit:
+            raise HTTPException(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail=f"Uploaded text exceeds the {byte_limit}-byte chunking limit.",
+            )
+
+    check_size(getattr(file, "size", None) or 0)
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    received = 0
+    with StringIO() as text:
+        while block := await file.read(min(64 * 1024, byte_limit - received + 1)):
+            received += len(block)
+            check_size(received)
+            text.write(decoder.decode(block))
+        text.write(decoder.decode(b"", final=True))
+        return text.getvalue()
+
+
 # --- Endpoint to Chunk Uploaded File ---
 @chunking_router.post(
     "/chunk_file",
@@ -823,8 +846,9 @@ async def process_file_for_chunking(
     if not file.filename: # Should not happen with File(...) but good check
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No file provided or filename is missing.")
     try:
-        text_content_bytes = await file.read()
-        text_content = text_content_bytes.decode('utf-8')
+        text_content = await _read_chunk_upload(file, ChunkerConfig().max_text_size)
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.error(
             "Error reading uploaded file '{}' ({})",

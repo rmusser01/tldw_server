@@ -53,14 +53,12 @@ class ChunkExecutionService:
             InvalidChunkingMethodError: If method is not supported
             ChunkingError: For other chunking errors
         """
-        # Sanitize and validate input
+        self.context._enforce_text_size(text, source="chunk_text")
         text = self.context._sanitize_input(text)
 
         if not text.strip():
             self.hooks.get_logger().debug("Empty text provided, returning empty list")
             return []
-
-        self.context._enforce_text_size(text, source="chunk_text")
 
         # Use defaults if not specified
         prepared = prepare_execution(
@@ -220,12 +218,11 @@ class ChunkExecutionService:
             when supported, or `align_text_to_source=True` to force source slicing for
             transforming strategies.
         """
-        # Sanitize input
+        self.context._enforce_text_size(text, source="chunk_text_with_metadata")
         text = self.context._sanitize_input(text)
         if not text.strip():
             self.hooks.get_logger().debug("Empty text provided, returning empty list")
             return []
-        self.context._enforce_text_size(text, source="chunk_text_with_metadata")
 
         # Use defaults if not specified
         prepared = prepare_execution(
@@ -314,9 +311,8 @@ class ChunkExecutionService:
         Yields:
             Individual text chunks
         """
-        # Sanitize input
-        text = self.context._sanitize_input(text)
         self.context._enforce_text_size(text, source="chunk_text_generator")
+        text = self.context._sanitize_input(text)
 
         # Use defaults if not specified
         prepared = prepare_execution(
