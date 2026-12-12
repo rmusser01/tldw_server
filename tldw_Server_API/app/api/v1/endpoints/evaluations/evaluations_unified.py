@@ -1114,30 +1114,6 @@ async def evaluate_geval(
                     explanation=explanations_fallback.get(metric_name, ""),
                 )
 
-        # Send webhook: evaluation completed (await in TEST_MODE)
-        if _testing.is_test_context():
-            await wm.send_webhook(
-                user_id=webhook_user_id,
-                event=WebhookEvent.EVALUATION_COMPLETED,
-                evaluation_id=result["evaluation_id"],
-                data={
-                    "evaluation_type": "geval",
-                    "average_score": result["results"].get("average_score", 0.0),
-                    "processing_time": result.get("evaluation_time", 0.0)
-                }
-            )
-        else:
-            _asyncio.create_task(wm.send_webhook(
-                user_id=webhook_user_id,
-                event=WebhookEvent.EVALUATION_COMPLETED,
-                evaluation_id=result["evaluation_id"],
-                data={
-                    "evaluation_type": "geval",
-                    "average_score": result["results"].get("average_score", 0.0),
-                    "processing_time": result.get("evaluation_time", 0.0)
-                }
-            ))
-
         resp_payload = GEvalResponse(
             metrics=formatted_metrics,
             average_score=fmean(metric.score for metric in formatted_metrics.values()) if formatted_metrics else 0.0,
@@ -1316,30 +1292,6 @@ async def evaluate_rag(
                     raw_score=score_float,
                     explanation=""
                 )
-
-        # Send webhook: evaluation completed (await in TEST_MODE)
-        if _testing.is_test_context():
-            await wm.send_webhook(
-                user_id=webhook_user_id,
-                event=WebhookEvent.EVALUATION_COMPLETED,
-                evaluation_id=result["evaluation_id"],
-                data={
-                    "evaluation_type": "rag",
-                    "overall_score": result["results"].get("overall_score"),
-                    "processing_time": result.get("evaluation_time", 0.0)
-                }
-            )
-        else:
-            _asyncio.create_task(wm.send_webhook(
-                user_id=webhook_user_id,
-                event=WebhookEvent.EVALUATION_COMPLETED,
-                evaluation_id=result["evaluation_id"],
-                data={
-                    "evaluation_type": "rag",
-                    "overall_score": result["results"].get("overall_score"),
-                    "processing_time": result.get("evaluation_time", 0.0)
-                }
-            ))
 
         resp_payload = RAGEvaluationResponse(
             metrics=formatted_metrics,
@@ -1524,30 +1476,6 @@ async def evaluate_response_quality(
                 format_compliance = fc_value
             else:
                 format_compliance = None
-
-        # Send webhook: evaluation completed (await in TEST_MODE)
-        if _testing.is_test_context():
-            await wm.send_webhook(
-                user_id=webhook_user_id,
-                event=WebhookEvent.EVALUATION_COMPLETED,
-                evaluation_id=result["evaluation_id"],
-                data={
-                    "evaluation_type": "response_quality",
-                    "overall_quality": result["results"].get("overall_quality", 0.0),
-                    "processing_time": result.get("evaluation_time", 0.0)
-                }
-            )
-        else:
-            _asyncio.create_task(wm.send_webhook(
-                user_id=webhook_user_id,
-                event=WebhookEvent.EVALUATION_COMPLETED,
-                evaluation_id=result["evaluation_id"],
-                data={
-                    "evaluation_type": "response_quality",
-                    "overall_quality": result["results"].get("overall_quality", 0.0),
-                    "processing_time": result.get("evaluation_time", 0.0)
-                }
-            ))
 
         resp_payload = ResponseQualityResponse(
             metrics=metrics,
