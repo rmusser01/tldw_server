@@ -886,36 +886,34 @@ chatterbox:
 Dia specializes in multi-speaker dialogue with nonverbal cues.
 
 #### Installation
-```bash
-# Install dependencies
-pip install transformers torch accelerate
 
-# For dialogue processing
-pip install nltk spacy
-python -m spacy download en_core_web_sm
+With your project virtual environment active, run the installer from the repository root.
+
+```bash
+python Helper_Scripts/TTS_Installers/install_tts_dia.py
 ```
 
-#### Download Models
-```bash
-# Download Dia model
-mkdir -p models/dia
-hf download nari-labs/dia --local-dir models/dia/
+The installer downloads both the Transformers checkpoint and its 44.1 kHz audio codec. If you manage the cache yourself, use the same environment and cache directory as the server.
 
-# Or auto-download on first use
+```bash
+hf download nari-labs/Dia-1.6B-0626
+hf download descript/dac_44khz
 ```
 
 #### Configuration
+
+Update older Dia entries in `tts_providers_config.yaml` to use the checkpoint below. The local model directory, if used, must contain the matching processor configuration.
+
 ```yaml
-# In tts_providers_config.yaml
-dia:
-  enabled: true
-  model_path: nari-labs/dia  # or ./models/dia for local
-  device: cuda
-  use_safetensors: true
-  use_bf16: true  # Better than fp16 for this model
-  auto_detect_speakers: true
-  max_speakers: 5
+providers:
+  dia:
+    enabled: true
+    model_path: "nari-labs/Dia-1.6B-0626"
+    device: "auto"
+    auto_detect_speakers: true
 ```
+
+For dialogue, use `[S1]` and `[S2]` to mark speaker turns. A request can supply one mono or stereo reference clip up to 30 seconds long. Include its transcript in `extra_params.voice_reference_text` when available. The response excludes the reference audio.
 
 #### System Requirements
 - **Disk Space**: ~3.2GB for model

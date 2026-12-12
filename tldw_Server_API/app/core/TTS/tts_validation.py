@@ -109,7 +109,7 @@ class ProviderLimits:
         },
         "dia": {
             "max_text_length": 10000,
-            "valid_formats": {"wav", "mp3"},
+            "valid_formats": {"wav", "mp3", "pcm"},
             "min_speed": 0.5,
             "max_speed": 2.0,
             "max_speakers": 4
@@ -341,7 +341,7 @@ class TTSInputValidator:
         "elevenlabs": {AudioFormat.MP3, AudioFormat.WAV, AudioFormat.OPUS},
         "kokoro": {AudioFormat.MP3, AudioFormat.WAV, AudioFormat.OPUS},
         "higgs": {AudioFormat.MP3, AudioFormat.WAV, AudioFormat.FLAC},
-        "dia": {AudioFormat.MP3, AudioFormat.WAV},
+        "dia": {AudioFormat.MP3, AudioFormat.WAV, AudioFormat.PCM},
         "chatterbox": {AudioFormat.MP3, AudioFormat.WAV, AudioFormat.OPUS, AudioFormat.FLAC, AudioFormat.PCM},
         "vibevoice": {AudioFormat.MP3, AudioFormat.WAV, AudioFormat.FLAC, AudioFormat.OPUS},
         "vibevoice_realtime": {AudioFormat.PCM, AudioFormat.WAV, AudioFormat.MP3, AudioFormat.OPUS, AudioFormat.FLAC},
