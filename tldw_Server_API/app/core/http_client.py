@@ -46,6 +46,7 @@ from contextlib import (  # noqa: E402
     nullcontext,
     suppress,
 )
+from copy import copy  # noqa: E402
 from dataclasses import dataclass  # noqa: E402
 from functools import wraps  # noqa: E402
 from pathlib import Path  # noqa: E402
@@ -2182,8 +2183,8 @@ def _resolve_redirect_url(base_url: str, location: str) -> str | None:
         if httpx is not None:
             try:
                 return str(httpx.URL(base_url).join(httpx.URL(location)))
-            except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
-                return str(httpx.URL(location))
+            except httpx.InvalidURL:
+                return None
         return str(urljoin(base_url, location))
     except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
         return None
@@ -2200,6 +2201,17 @@ SENSITIVE_REDIRECT_HEADERS: frozenset[str] = frozenset({
     "api-key",
     "x-auth-token",
     "zotero-api-key",
+    "x-goog-api-key",
+    "x-amz-security-token",
+    "x-access-token",
+    "x-csrf-token",
+    "x-xsrf-token",
+    "private-token",
+    "cookie2",
+    "set-cookie",
+    "host",
+    "origin",
+    "referer",
 })
 
 
@@ -2214,8 +2226,10 @@ def _url_origin(url: str) -> tuple[str, str, int] | None:
         host = (parsed.hostname or "").lower()
         if not scheme or not host:
             return None
-        port = parsed.port or (443 if scheme == "https" else 80)
-        return scheme, host, int(port)
+        port = parsed.port
+        if port is None:
+            port = 443 if scheme == "https" else 80
+        return scheme, host, port
     except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
         return None
 
@@ -2274,7 +2288,10 @@ def _strip_sensitive_headers_for_cross_origin(
     kept: dict[str, str] = {}
     dropped: list[str] = []
     for key, value in headers.items():
-        if key.lower() in SENSITIVE_REDIRECT_HEADERS:
+        normalized = key.lower().replace("_", "-")
+        if normalized in SENSITIVE_REDIRECT_HEADERS or normalized.endswith(
+            ("-key", "-token", "-secret", "-password", "-authorization", "-signature", "-credential")
+        ):
             dropped.append(key)
         else:
             kept[key] = value
@@ -2300,28 +2317,108 @@ def _cookies_for_hop(
     return cookies
 
 
-def _clear_client_cookie_jar(client: Any) -> None:
-    """Best-effort clear of a client/session cookie jar at a cross-origin redirect boundary.
+def _allow_scheme_downgrade() -> bool:
+    """Use the same downgrade opt-in as simple fetch."""
+    return is_truthy(os.getenv("HTTP_ALLOW_SCHEME_DOWNGRADE", ""))
 
-    Ambient jar state (cookies accumulated on the httpx client / aiohttp
-    session) would otherwise ride along to the redirect target; mirrors the
-    boundary behavior of the simple-fetch redirect loop's cookie clearing.
 
-    Args:
-        client: httpx ``Client``/``AsyncClient`` or aiohttp ``ClientSession``
-            (any object exposing ``cookies``/``cookie_jar``/``jar``).
-    """
-    for attr_name in ("cookies", "cookie_jar", "jar"):
-        store = getattr(client, attr_name, None)
-        if store is None:
-            continue
-        clear = getattr(store, "clear", None)
-        if callable(clear):
-            with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
-                clear()
-            continue
-        if isinstance(store, dict):
-            store.clear()
+@dataclass(frozen=True)
+class _RedirectHop:
+    """Inputs still in scope for this hop. Crossing an origin is irreversible."""
+
+    url: str
+    method: str
+    headers: dict[str, str] | None
+    cookies: dict[str, str] | None = None
+    params: dict[str, Any] | None = None
+    json: Any = None
+    data: Any = None
+    files: Any = None
+    content: str | bytes | None = None
+    isolated: bool = False
+    downgrade: bool = False
+
+    def check_downgrade(self) -> None:
+        """Check the transition after destination policy so denials retain their specific reason."""
+        if self.downgrade and not _allow_scheme_downgrade():
+            raise EgressPolicyError("HTTPS downgrade refused", reason_code="origin_mismatch")
+
+    def follow(self, status: int, location: str, *, transport_headers_only: bool = False) -> _RedirectHop:
+        """Resolve a Location without rebuilding from the initial request."""
+        target = _resolve_redirect_url(self.url, location)
+        if not target or _url_origin(target) is None:
+            raise NetworkError("Invalid redirect Location header")
+        destination = urlsplit(target)
+        if destination.username is not None:
+            raise EgressPolicyError("Redirect with credentials refused", reason_code="origin_mismatch")
+
+        change_to_get = (status == 303 and self.method != "HEAD") or (
+            status in (301, 302) and self.method == "POST"
+        )
+        method = "GET" if change_to_get else self.method
+        crossed = _is_cross_origin(self.url, target)
+        if crossed and not change_to_get and (
+            method not in {"GET", "HEAD", "OPTIONS"}
+            or any(value is not None for value in (self.json, self.data, self.files, self.content))
+        ):
+            # Never turn a method-preserving redirect into a different operation.
+            raise EgressPolicyError("Cross-origin request replay refused", reason_code="origin_mismatch")
+
+        headers = _strip_sensitive_headers_for_cross_origin(
+            self.headers, original_url=self.url, target_url=target
+        )
+        if crossed and transport_headers_only:
+            headers = _redirect_boundary_headers(headers)
+        if change_to_get or crossed:
+            headers = {
+                key: value for key, value in (headers or {}).items()
+                if not key.lower().startswith("content-")
+                and key.lower() not in {"transfer-encoding", "expect", "digest", "trailer"}
+            }
+        return _RedirectHop(
+            url=target,
+            method=method,
+            headers=headers,
+            cookies=_cookies_for_hop(self.cookies, original_url=self.url, target_url=target),
+            params=None if crossed or destination.query else self.params,
+            json=None if change_to_get else self.json,
+            data=None if change_to_get else self.data,
+            files=None if change_to_get else self.files,
+            content=None if change_to_get else self.content,
+            isolated=self.isolated or crossed,
+            downgrade=urlsplit(self.url).scheme == "https" and destination.scheme == "http",
+        )
+
+
+def _httpx_hop_client(client: _Client, hop: _RedirectHop) -> _Client:
+    """Borrow HTTPX's transport pool without mutating or merging ambient credentials."""
+    if not hop.isolated or httpx is None or not isinstance(client, (httpx.Client, httpx.AsyncClient)):
+        return client
+    # Only the owner closes the shared transport. The public property setters
+    # replace the view's defaults, leaving the original jar and hooks untouched.
+    view = copy(client)
+    view.headers = {}
+    view.cookies = {}
+    view.auth = None
+    view.params = {}
+    view.event_hooks = {"response": client.event_hooks["response"]}
+    return view
+
+
+@asynccontextmanager
+async def _async_hop_client(client: Any, hop: _RedirectHop) -> AsyncIterator[Any]:
+    """Keep a caller's aiohttp connector, but never expose its jar or default auth."""
+    if hop.isolated and aiohttp is not None and isinstance(client, aiohttp.ClientSession):
+        async with aiohttp.ClientSession(
+            connector=client.connector, connector_owner=False, cookie_jar=aiohttp.DummyCookieJar(),
+            timeout=client.timeout,
+        ) as session:
+            pins = _get_client_cert_pins(client)
+            if pins:
+                setattr(session, "_tldw_cert_pinning", pins)  # noqa: B010 - dynamic transport metadata
+            yield session
+    else:
+        yield _httpx_hop_client(client, hop)
 
 
 def _get_response_url(resp: Any, fallback: str) -> str:
@@ -3826,11 +3923,8 @@ async def _afetch_httpx(
     async def _do_once(
         ac: httpx.AsyncClient, target_url: str
     ) -> tuple[httpx.Response | None, str, Literal["timeout"] | None]:
-        req_headers = _inject_trace_headers(headers)
-        req_headers = _strip_sensitive_headers_for_cross_origin(
-            req_headers, original_url=url, target_url=target_url
-        )
-        req_cookies = _cookies_for_hop(cookies, original_url=url, target_url=target_url)
+        req_headers = _inject_trace_headers(hop.headers)
+        req_cookies = hop.cookies
         # Parity with other paths: drop 'zstd' from Accept-Encoding for httpx
         try:
             with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
@@ -3867,16 +3961,16 @@ async def _afetch_httpx(
             except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS as e:
                 return None, e.__class__.__name__, _network_error_classification(e)
             r = await _httpx_arequest_io(
-                client=ac,
-                method=method_upper,
+                client=_httpx_hop_client(ac, hop),
+                method=hop.method,
                 url=target_url,
                 headers=req_headers,
                 cookies=req_cookies,
-                params=params,
-                json=json,
-                data=data,
-                content=content,
-                files=files,
+                params=hop.params,
+                json=hop.json,
+                data=hop.data,
+                content=hop.content,
+                files=hop.files,
                 timeout=timeout,
                 follow_redirects=False,
                 verify=verify,
@@ -3939,6 +4033,7 @@ async def _afetch_httpx(
         ):
             for attempt in range(1, attempts + 1):
                 last_exc = None
+                hop = _RedirectHop(url, method_upper, headers, cookies, params, json, data, files, content)
                 cur_url = url
                 redirects = 0
 
@@ -3950,10 +4045,11 @@ async def _afetch_httpx(
                         configured_endpoint=configured_endpoint,
                         sensitive_observability=sensitive_observability,
                     )
+                    hop.check_downgrade()
                     resp, reason, classification = await _do_once(ac, cur_url)
                     if resp is None:
                         # Special HEAD fallbacks: disable HTTP/2, then GET with Range 0-0
-                        if method_upper == "HEAD":
+                        if hop.method == "HEAD":
                             if not _head_disable_h2_tried:
                                 _head_disable_h2_tried = True
                                 try:
@@ -3982,10 +4078,7 @@ async def _afetch_httpx(
                                         dns_pin_cache=dns_pin_cache,
                                         sensitive_observability=sensitive_observability,
                                     )
-                                    req_headers = _inject_trace_headers(headers)
-                                    req_headers = _strip_sensitive_headers_for_cross_origin(
-                                        req_headers, original_url=url, target_url=cur_url
-                                    )
+                                    req_headers = _inject_trace_headers(hop.headers)
                                     with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                                         req_headers = _sanitize_accept_encoding_for_backend(req_headers, "httpx")
                                     req_headers.setdefault("Range", "bytes=0-0")
@@ -3995,16 +4088,16 @@ async def _afetch_httpx(
                                     except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
                                         _head_fb_to = 5.0
                                     r2 = await _httpx_arequest_io(
-                                        client=ac,
+                                        client=_httpx_hop_client(ac, hop),
                                         method="GET",
                                         url=cur_url,
                                         headers=req_headers,
-                                        cookies=_cookies_for_hop(cookies, original_url=url, target_url=cur_url),
-                                        params=params,
-                                        json=json,
-                                        data=data,
-                                        content=content,
-                                        files=files,
+                                        cookies=hop.cookies,
+                                        params=hop.params,
+                                        json=hop.json,
+                                        data=hop.data,
+                                        content=hop.content,
+                                        files=hop.files,
                                         timeout=_head_fb_to,
                                         follow_redirects=False,
                                         verify=verify,
@@ -4055,22 +4148,13 @@ async def _afetch_httpx(
                                 last_exc = NetworkError("Redirect without Location header")
                                 break
                             else:
-                                try:
-                                    next_url = str(resp.request.url.join(httpx.URL(location)))
-                                except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
-                                    try:
-                                        next_url = str(httpx.URL(location))
-                                    except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
-                                        last_exc = NetworkError("Invalid redirect Location header")
-                                        break
                                 redirects += 1
                                 if redirects > DEFAULT_MAX_REDIRECTS:
                                     last_exc = NetworkError("Too many redirects")
                                     break
                                 else:
-                                    if _is_cross_origin(url, next_url):
-                                        _clear_client_cookie_jar(ac)
-                                    cur_url = next_url
+                                    hop = hop.follow(resp.status_code, location)
+                                    cur_url = hop.url
                                     continue
                         else:
                             # final response
@@ -4251,11 +4335,8 @@ async def _afetch_aiohttp(
     async def _do_once(
         session: aiohttp.ClientSession, target_url: str
     ) -> tuple[_AiohttpResponse | None, str, Literal["timeout"] | None]:
-        req_headers = _inject_trace_headers(headers)
-        req_headers = _strip_sensitive_headers_for_cross_origin(
-            req_headers, original_url=url, target_url=target_url
-        )
-        req_cookies = _cookies_for_hop(cookies, original_url=url, target_url=target_url)
+        req_headers = _inject_trace_headers(hop.headers)
+        req_cookies = hop.cookies
         with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
             req_headers = _sanitize_accept_encoding_for_backend(req_headers, "aiohttp")
         try:
@@ -4292,15 +4373,15 @@ async def _afetch_aiohttp(
                 return None, e.__class__.__name__, _network_error_classification(e)
             resp = await _aiohttp_request_io(
                 session=session,
-                method=method_upper,
+                method=hop.method,
                 url=target_url,
                 headers=req_headers,
                 cookies=req_cookies,
-                params=params,
-                json=json,
-                data=data,
-                content=content,
-                files=files,
+                params=hop.params,
+                json=hop.json,
+                data=hop.data,
+                content=hop.content,
+                files=hop.files,
                 timeout=timeout,
                 proxies=proxies,
                 ssl_override=ssl_override,
@@ -4339,6 +4420,7 @@ async def _afetch_aiohttp(
     ):
         for attempt in range(1, attempts + 1):
             last_exc = None
+            hop = _RedirectHop(url, method_upper, headers, cookies, params, json, data, files, content)
             cur_url = url
             redirects = 0
 
@@ -4349,9 +4431,11 @@ async def _afetch_aiohttp(
                     configured_endpoint=configured_endpoint,
                     sensitive_observability=sensitive_observability,
                 )
-                resp, reason, classification = await _do_once(session, cur_url)
+                hop.check_downgrade()
+                async with _async_hop_client(session, hop) as hop_session:
+                    resp, reason, classification = await _do_once(hop_session, cur_url)
                 if resp is None:
-                    if method_upper == "HEAD" and not _head_get_range_tried:
+                    if hop.method == "HEAD" and not _head_get_range_tried:
                         _head_get_range_tried = True
                         try:
                             await _avalidate_egress_or_raise(
@@ -4367,32 +4451,30 @@ async def _afetch_aiohttp(
                                 dns_pin_cache=dns_pin_cache,
                                 sensitive_observability=sensitive_observability,
                             )
-                            req_headers = _inject_trace_headers(headers)
-                            req_headers = _strip_sensitive_headers_for_cross_origin(
-                                req_headers, original_url=url, target_url=cur_url
-                            )
+                            req_headers = _inject_trace_headers(hop.headers)
                             req_headers.setdefault("Range", "bytes=0-0")
                             try:
                                 _head_fb_to = float(os.getenv("HTTP_HEAD_RANGE_FALLBACK_TIMEOUT", "5"))
                             except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
                                 _head_fb_to = 5.0
-                            r2_wrap = await _aiohttp_request_io(
-                                session=session,
-                                method="GET",
-                                url=cur_url,
-                                headers=req_headers,
-                                cookies=_cookies_for_hop(cookies, original_url=url, target_url=cur_url),
-                                params=params,
-                                timeout=_head_fb_to,
-                                proxies=proxies,
-                                ssl_override=ssl_override,
-                                accepted_resolved_ips=_accepted_ips_for_url(
-                                    dns_pin_cache,
-                                    cur_url,
-                                ),
-                                max_response_bytes=max_response_bytes,
-                                **({"on_response_chunk": on_response_chunk} if on_response_chunk is not None else {}),
-                            )
+                            async with _async_hop_client(session, hop) as hop_session:
+                                r2_wrap = await _aiohttp_request_io(
+                                    session=hop_session,
+                                    method="GET",
+                                    url=cur_url,
+                                    headers=req_headers,
+                                    cookies=hop.cookies,
+                                    params=hop.params,
+                                    timeout=_head_fb_to,
+                                    proxies=proxies,
+                                    ssl_override=ssl_override,
+                                    accepted_resolved_ips=_accepted_ips_for_url(
+                                        dns_pin_cache,
+                                        cur_url,
+                                    ),
+                                    max_response_bytes=max_response_bytes,
+                                    **({"on_response_chunk": on_response_chunk} if on_response_chunk is not None else {}),
+                                )
                             with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                                 tm.set_attributes({"http.status_code": int(r2_wrap.status_code)})
                             _log_outbound_request(
@@ -4421,18 +4503,12 @@ async def _afetch_aiohttp(
                     if not location:
                         last_exc = NetworkError("Redirect without Location header")
                         break
-                    base_url = _get_response_url(resp, cur_url)
-                    next_url = _resolve_redirect_url(base_url, location)
-                    if not next_url:
-                        last_exc = NetworkError("Invalid redirect Location header")
-                        break
                     redirects += 1
                     if redirects > DEFAULT_MAX_REDIRECTS:
                         last_exc = NetworkError("Too many redirects")
                         break
-                    if _is_cross_origin(url, next_url):
-                        _clear_client_cookie_jar(session)
-                    cur_url = next_url
+                    hop = hop.follow(resp.status_code, location)
+                    cur_url = hop.url
                     continue
 
                 # final response
@@ -4782,11 +4858,8 @@ def _fetch_httpx_response(
             raise NetworkError("TimeoutError")
 
     def _do_once(sc: httpx.Client, target_url: str) -> tuple[httpx.Response | None, str]:
-        req_headers = _inject_trace_headers(headers)
-        req_headers = _strip_sensitive_headers_for_cross_origin(
-            req_headers, original_url=url, target_url=target_url
-        )
-        req_cookies = _cookies_for_hop(cookies, original_url=url, target_url=target_url)
+        req_headers = _inject_trace_headers(hop.headers)
+        req_cookies = hop.cookies
         # Parity with simple fetch: drop 'zstd' from Accept-Encoding for httpx
         with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
             req_headers = _sanitize_accept_encoding_for_backend(req_headers, "httpx")
@@ -4818,15 +4891,15 @@ def _fetch_httpx_response(
                 return None, e.__class__.__name__
             with request_slot() if request_slot is not None else nullcontext():
                 r = request_io(
-                    client=sc,
-                    method=method_upper,
+                    client=_httpx_hop_client(sc, hop),
+                    method=hop.method,
                     url=target_url,
                     headers=req_headers,
                     cookies=req_cookies,
-                    params=params,
-                    json=json,
-                    data=data,
-                    files=files,
+                    params=hop.params,
+                    json=hop.json,
+                    data=hop.data,
+                    files=hop.files,
                     timeout=timeout,
                     follow_redirects=False,
                     accepted_resolved_ips=_accepted_ips_for_url(
@@ -4862,6 +4935,7 @@ def _fetch_httpx_response(
             attributes=_http_trace_attributes(method, url),
         ):
             for attempt in range(1, attempts + 1):
+                hop = _RedirectHop(url, method_upper, headers, cookies, params, json, data, files)
                 cur_url = url
                 redirects = 0
                 while True:
@@ -4874,9 +4948,10 @@ def _fetch_httpx_response(
                         sensitive_observability=sensitive_observability,
                         **({"deadline": deadline} if deadline is not None else {}),
                     )
+                    hop.check_downgrade()
                     resp, reason = _do_once(sc, cur_url)
                     if resp is None:
-                        if method_upper == "HEAD":
+                        if hop.method == "HEAD":
                             if not _head_disable_h2_tried:
                                 _head_disable_h2_tried = True
                                 try:
@@ -4907,10 +4982,7 @@ def _fetch_httpx_response(
                                         sensitive_observability=sensitive_observability,
                                         **({"deadline": deadline} if deadline is not None else {}),
                                     )
-                                    req_headers = _inject_trace_headers(headers)
-                                    req_headers = _strip_sensitive_headers_for_cross_origin(
-                                        req_headers, original_url=url, target_url=cur_url
-                                    )
+                                    req_headers = _inject_trace_headers(hop.headers)
                                     with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                                         req_headers = _sanitize_accept_encoding_for_backend(req_headers, "httpx")
                                     req_headers.setdefault("Range", "bytes=0-0")
@@ -4920,15 +4992,15 @@ def _fetch_httpx_response(
                                     except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
                                         _head_fb_to = 5.0
                                     r2 = request_io(
-                                        client=sc,
+                                        client=_httpx_hop_client(sc, hop),
                                         method="GET",
                                         url=cur_url,
                                         headers=req_headers,
-                                        cookies=_cookies_for_hop(cookies, original_url=url, target_url=cur_url),
-                                        params=params,
-                                        json=json,
-                                        data=data,
-                                        files=files,
+                                        cookies=hop.cookies,
+                                        params=hop.params,
+                                        json=hop.json,
+                                        data=hop.data,
+                                        files=hop.files,
                                         timeout=_head_fb_to,
                                         follow_redirects=False,
                                         accepted_resolved_ips=_accepted_ips_for_url(
@@ -4974,19 +5046,11 @@ def _fetch_httpx_response(
                             _retry_sleep(delay)
                             sleep_s = delay
                             break
-                        try:
-                            next_url = str(resp.request.url.join(httpx.URL(location)))
-                        except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
-                            try:
-                                next_url = str(httpx.URL(location))
-                            except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
-                                raise NetworkError("Invalid redirect Location header")  # noqa: B904, TRY003
                         redirects += 1
                         if redirects > DEFAULT_MAX_REDIRECTS:
                             raise NetworkError("Too many redirects")  # noqa: TRY003
-                        if _is_cross_origin(url, next_url):
-                            _clear_client_cookie_jar(sc)
-                        cur_url = next_url
+                        hop = hop.follow(resp.status_code, location)
+                        cur_url = hop.url
                         continue
                     if resp.status_code < 400:
                         response_observability_url = observability_url
@@ -5274,7 +5338,7 @@ def fetch(*args, **kwargs):
         follow_redirects = bool(follow_redirects_cfg)
 
     allow_cross_host = is_truthy(os.getenv("HTTP_ALLOW_CROSS_HOST_REDIRECTS", ""))
-    allow_downgrade = is_truthy(os.getenv("HTTP_ALLOW_SCHEME_DOWNGRADE", ""))
+    allow_downgrade = _allow_scheme_downgrade()
 
     def _extract_redirect_host(redirect_url: str) -> str:
         try:
@@ -5303,34 +5367,6 @@ def fetch(*args, **kwargs):
             return (parsed.scheme or "").lower()
         except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
             return ""
-
-    def _is_cross_host_redirect(prev: str, nxt: str) -> bool:
-        prev_host = _extract_redirect_host(prev)
-        next_host = _extract_redirect_host(nxt)
-        prev_port = _extract_redirect_port(prev)
-        next_port = _extract_redirect_port(nxt)
-        return bool(
-            prev_host
-            and next_host
-            and ((prev_host, prev_port) != (next_host, next_port))
-        )
-
-    def _is_scheme_downgrade(prev: str, nxt: str) -> bool:
-        return (
-            _extract_redirect_scheme(prev) == "https"
-            and _extract_redirect_scheme(nxt) == "http"
-        )
-
-    def _redirect_boundary_headers(current_headers: dict[str, str]) -> dict[str, str]:
-        # Preserve only safe transport headers across origin boundaries.
-        safe_headers: dict[str, str] = {}
-        for header_key, header_value in (current_headers or {}).items():
-            key_lc = str(header_key).lower()
-            if key_lc == "user-agent":
-                safe_headers["User-Agent"] = str(header_value)
-            elif key_lc == "accept-encoding":
-                safe_headers["Accept-Encoding"] = str(header_value)
-        return safe_headers
 
     def _clear_session_cookie_state(session: Any) -> None:
         for attr_name in ("cookies", "cookie_jar", "jar"):
@@ -5476,7 +5512,7 @@ def fetch(*args, **kwargs):
                 if not _redirect_allowed(cur_url, next_url):
                     return resp
 
-                if _is_cross_host_redirect(cur_url, next_url) or _is_scheme_downgrade(cur_url, next_url):
+                if _is_cross_origin(cur_url, next_url):
                     hop_headers = _redirect_boundary_headers(hop_headers)
                     hop_cookies = None
                     _clear_session_cookie_state(curl_session)
@@ -5560,7 +5596,7 @@ def fetch(*args, **kwargs):
                         backend="httpx",
                     )
 
-                if _is_cross_host_redirect(cur_url, next_url) or _is_scheme_downgrade(cur_url, next_url):
+                if _is_cross_origin(cur_url, next_url):
                     hop_headers = _redirect_boundary_headers(hop_headers)
                     hop_cookies = None
                     _clear_session_cookie_state(sc)
@@ -5610,7 +5646,7 @@ def fetch(*args, **kwargs):
             if not _redirect_allowed(cur_url, next_url):
                 break
 
-            if _is_cross_host_redirect(cur_url, next_url) or _is_scheme_downgrade(cur_url, next_url):
+            if _is_cross_origin(cur_url, next_url):
                 hop_headers = _redirect_boundary_headers(hop_headers)
                 hop_cookies = None
                 _clear_session_cookie_state(sc)
@@ -5635,24 +5671,9 @@ def fetch(*args, **kwargs):
 # --------------------------------------------------------------------------------------
 
 class _BoundedJSONRedirect(Exception):
-    def __init__(self, location: str) -> None:
+    def __init__(self, status: int, location: str) -> None:
+        self.status = status
         self.location = location
-
-
-def _redirect_crosses_authority(previous_url: str, next_url: str) -> bool:
-    previous = urlparse(previous_url)
-    following = urlparse(next_url)
-
-    def _origin(parsed: Any) -> tuple[str, str, int | None]:
-        scheme = (parsed.scheme or "").lower()
-        port = parsed.port
-        if port is None:
-            port = 443 if scheme == "https" else 80 if scheme == "http" else None
-        return scheme, (parsed.hostname or "").lower(), port
-
-    previous_origin = _origin(previous)
-    following_origin = _origin(following)
-    return previous_origin != following_origin
 
 
 def _redirect_boundary_headers(headers: dict[str, str] | None) -> dict[str, str]:
@@ -5679,9 +5700,16 @@ async def _afetch_json_bounded(
 ) -> Any:
     allow_redirects = bool(kwargs.pop("allow_redirects", True))
     kwargs["max_response_bytes"] = max_bytes
-    hop_headers = dict(kwargs.pop("headers", None) or {})
-    hop_cookies = kwargs.pop("cookies", None)
-    current_url = url
+    hop = _RedirectHop(
+        url=url,
+        method=method.upper(),
+        headers=kwargs.pop("headers", None),
+        cookies=kwargs.pop("cookies", None),
+        params=kwargs.pop("params", None),
+        json=kwargs.pop("json", None),
+        data=kwargs.pop("data", None),
+        files=kwargs.pop("files", None),
+    )
     redirects = 0
 
     while True:
@@ -5693,7 +5721,7 @@ async def _afetch_json_bounded(
             if allow_redirects and response_status in {301, 302, 303, 307, 308}:
                 if not location:
                     raise NetworkError("Redirect without Location header")  # noqa: TRY003
-                raise _BoundedJSONRedirect(str(location))
+                raise _BoundedJSONRedirect(response_status, str(location))
             await _invoke_response_callback(
                 on_response,
                 response_status,
@@ -5709,36 +5737,45 @@ async def _afetch_json_bounded(
             )
 
         body = bytearray()
-        stream = astream_bytes(
-            method=method,
-            url=current_url,
-            client=client,
-            headers=hop_headers,
-            cookies=hop_cookies,
-            chunk_size=max(1, min(65536, max_bytes + 1)),
-            on_response=_validate_response_headers,
-            raise_for_status=False,
-            **kwargs,
-        )
-        try:
-            async for chunk in stream:
-                if len(body) + len(chunk) > max_bytes:
-                    raise JSONDecodeError("Response exceeds max_bytes limit")  # noqa: TRY003
-                body.extend(chunk)
-        except _BoundedJSONRedirect as redirect:
-            next_url = _resolve_redirect_url(current_url, redirect.location)
-            if not next_url:
-                raise NetworkError("Invalid redirect Location header") from None  # noqa: TRY003
-            redirects += 1
-            if redirects > DEFAULT_MAX_REDIRECTS:
-                raise NetworkError("Too many redirects") from None  # noqa: TRY003
-            if _redirect_crosses_authority(current_url, next_url):
-                hop_headers = _redirect_boundary_headers(hop_headers)
-                hop_cookies = None
-            current_url = next_url
-            continue
-        finally:
-            await stream.aclose()
+        if hop.downgrade:
+            await _avalidate_egress_or_raise(
+                hop.url, configured_endpoint=kwargs.get("configured_endpoint"),
+                sensitive_observability=kwargs.get("sensitive_observability", False),
+            )
+            hop.check_downgrade()
+        if hop.isolated and client is None:
+            client = _get_aiohttp_session() if aiohttp is not None else _get_httpx_async_client(
+                proxies=kwargs.get("proxies"), verify=kwargs.get("verify"),
+            )
+        async with _async_hop_client(client, hop) as hop_client:
+            stream = astream_bytes(
+                method=hop.method,
+                url=hop.url,
+                client=hop_client,
+                headers=hop.headers,
+                cookies=hop.cookies,
+                params=hop.params,
+                json=hop.json,
+                data=hop.data,
+                files=hop.files,
+                chunk_size=max(1, min(65536, max_bytes + 1)),
+                on_response=_validate_response_headers,
+                raise_for_status=False,
+                **kwargs,
+            )
+            try:
+                async for chunk in stream:
+                    if len(body) + len(chunk) > max_bytes:
+                        raise JSONDecodeError("Response exceeds max_bytes limit")  # noqa: TRY003
+                    body.extend(chunk)
+            except _BoundedJSONRedirect as redirect:
+                redirects += 1
+                if redirects > DEFAULT_MAX_REDIRECTS:
+                    raise NetworkError("Too many redirects") from None  # noqa: TRY003
+                hop = hop.follow(redirect.status, redirect.location, transport_headers_only=True)
+                continue
+            finally:
+                await stream.aclose()
 
         try:
             return json.loads(body)
@@ -6568,6 +6605,7 @@ async def _astream_sse_httpx(
 
     attempts = max(1, retry.attempts)
     sleep_s = 0.0
+    hop = _RedirectHop(url, method.upper(), hdrs, params=params, json=json, data=data)
     cur_url = url
     redirects = 0
     t0 = time.time()
@@ -6589,6 +6627,7 @@ async def _astream_sse_httpx(
                     sensitive_observability=sensitive_observability,
                 )
                 _refuse_cross_origin_hop(url, cur_url, allow_cross_origin_redirects)
+                hop.check_downgrade()
                 try:
                     # Optional cert pinning
                     try:
@@ -6615,15 +6654,13 @@ async def _astream_sse_httpx(
 
                     async with _preserve_terminal_status_during_stream_cleanup(
                         _httpx_stream_io(
-                            client=ac,
-                            method=method.upper(),
+                            client=_httpx_hop_client(ac, hop),
+                            method=hop.method,
                             url=cur_url,
-                            headers=_strip_sensitive_headers_for_cross_origin(
-                                _inject_trace_headers(hdrs), original_url=url, target_url=cur_url
-                            ),
-                            params=params,
-                            json=json,
-                            data=data,
+                            headers=_inject_trace_headers(hop.headers),
+                            params=hop.params,
+                            json=hop.json,
+                            data=hop.data,
                             timeout=timeout,
                             chunk_size=None,
                             accepted_resolved_ips=_accepted_ips_for_url(
@@ -6639,17 +6676,9 @@ async def _astream_sse_httpx(
                             location = resp.headers.get("location")
                             if not location:
                                 raise NetworkError("Redirect without Location header")  # noqa: TRY003
-                            try:
-                                next_url = str(resp.request.url.join(httpx.URL(location)))
-                            except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
-                                try:
-                                    next_url = str(httpx.URL(location))
-                                except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
-                                    raise NetworkError("Invalid redirect Location header")  # noqa: B904, TRY003
                             redirects += 1
-                            if _is_cross_origin(url, next_url):
-                                _clear_client_cookie_jar(ac)
-                            cur_url = next_url
+                            hop = hop.follow(resp.status_code, location)
+                            cur_url = hop.url
                             continue  # loop to re-validate egress and attempt again
                         # Raise for non-OK statuses pre-body if not retriable
                         if resp.status_code >= 400:
@@ -6701,7 +6730,7 @@ async def _astream_sse_httpx(
                     raise_detached_error(
                         _terminal_status_network_error(e)
                     )
-                except asyncio.CancelledError:
+                except (asyncio.CancelledError, EgressPolicyError):
                     raise
                 except _HTTPCLIENT_REQUEST_EXCEPTIONS as e:
                     # network or early error before bytes consumed
@@ -6782,6 +6811,7 @@ async def _astream_sse_aiohttp(
     session = client or _get_aiohttp_session()
     attempts = max(1, retry.attempts)
     sleep_s = 0.0
+    hop = _RedirectHop(url, method.upper(), hdrs, params=params, json=json, data=data, files=files)
     cur_url = url
     redirects = 0
     t0 = time.time()
@@ -6801,6 +6831,7 @@ async def _astream_sse_aiohttp(
                 sensitive_observability=sensitive_observability,
             )
             _refuse_cross_origin_hop(url, cur_url, allow_cross_origin_redirects)
+            hop.check_downgrade()
             try:
                 # Optional cert pinning
                 try:
@@ -6831,18 +6862,16 @@ async def _astream_sse_aiohttp(
                     raise NetworkError(e.__class__.__name__) from e
 
                 ssl_ctx = _build_ssl_context(ENFORCE_TLS_MIN, TLS_MIN_VERSION)
-                async with _preserve_terminal_status_during_stream_cleanup(
+                async with _async_hop_client(session, hop) as hop_session, _preserve_terminal_status_during_stream_cleanup(
                     _aiohttp_stream_io(
-                        session=session,
-                        method=method.upper(),
+                        session=hop_session,
+                        method=hop.method,
                         url=cur_url,
-                        headers=_strip_sensitive_headers_for_cross_origin(
-                            _inject_trace_headers(hdrs), original_url=url, target_url=cur_url
-                        ),
-                        params=params,
-                        json=json,
-                        data=data,
-                        files=files,
+                        headers=_inject_trace_headers(hop.headers),
+                        params=hop.params,
+                        json=hop.json,
+                        data=hop.data,
+                        files=hop.files,
                         timeout=timeout,
                         proxies=proxies,
                         ssl_override=ssl_ctx,
@@ -6859,13 +6888,9 @@ async def _astream_sse_aiohttp(
                         location = resp.headers.get("location")
                         if not location:
                             raise NetworkError("Redirect without Location header")  # noqa: TRY003
-                        next_url = _resolve_redirect_url(cur_url, location)
-                        if not next_url:
-                            raise NetworkError("Invalid redirect Location header")  # noqa: TRY003
                         redirects += 1
-                        if _is_cross_origin(url, next_url):
-                            _clear_client_cookie_jar(session)
-                        cur_url = next_url
+                        hop = hop.follow(resp.status, location)
+                        cur_url = hop.url
                         continue
 
                     if resp.status >= 400:
@@ -6914,7 +6939,7 @@ async def _astream_sse_aiohttp(
                 raise_detached_error(
                     _terminal_status_network_error(e)
                 )
-            except asyncio.CancelledError:
+            except (asyncio.CancelledError, EgressPolicyError):
                 raise
             except _HTTPCLIENT_REQUEST_EXCEPTIONS as e:
                 network_error = _sse_network_error(
