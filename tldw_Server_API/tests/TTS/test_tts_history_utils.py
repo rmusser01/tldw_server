@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+from itertools import product
 
 import pytest
 
@@ -160,3 +161,43 @@ def test_build_tts_segments_payload_adds_most_recent_successes_after_failed() ->
     assert kept_successes
     assert kept_successes[-1] == 299
     assert kept_successes == list(range(300 - len(kept_successes), 300))
+
+
+def test_segment_budget_distinguishes_exact_fit_from_one_byte_short() -> None:
+    """Exhaust short sequences of escaped values, failures and successes at both boundaries."""
+    details = ("", "plain", '"\\\n\x00', "é界🎧", "x" * 128)
+    cases = list(product(("failed", "success"), details))
+    for length in (1, 2, 3):
+        for entries in product(cases, repeat=length):
+            segments = [{"status": status, "detail": detail} for status, detail in entries]
+            failed = sum(status == "failed" for status, _ in entries)
+            expected = {
+                "segments": segments,
+                "summary": {
+                    "total": len(entries),
+                    "success": len(entries) - failed,
+                    "failed": failed,
+                    "total_duration_ms": None,
+                    "max_attempts": None,
+                },
+                "truncated": False,
+            }
+            limit = _json_size_bytes(expected)
+            assert build_tts_segments_payload(segments, max_bytes=limit) == expected
+            assert build_tts_segments_payload(segments, max_bytes=limit - 1) == {**expected, "truncated": True}
+
+
+@pytest.mark.parametrize("oversized", ["x" * 65536, object()], ids=["huge", "unencodable"])
+def test_overflowing_failures_keep_only_the_newest_fitting_suffix(oversized: object) -> None:
+    """A failed segment that cannot fit excludes older failures and even small successes."""
+    segments = [
+        {"status": "failed", "attempts": 9},
+        {"status": "failed", "detail": oversized},
+        {"status": "success", "duration_ms": 500},
+        {"status": "failed", "attempts": 2},
+    ]
+    assert build_tts_segments_payload(segments) == {
+        "segments": segments[-1:],
+        "summary": {"total": 4, "success": 1, "failed": 3, "total_duration_ms": 500, "max_attempts": 9},
+        "truncated": True,
+    }

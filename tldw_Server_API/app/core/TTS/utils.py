@@ -351,46 +351,46 @@ def build_tts_segments_payload(
 
 
 def _truncate_segments_payload(payload: dict[str, Any], *, max_bytes: int) -> dict[str, Any]:
+    """Budget compact Media DB JSON without serializing a list for every candidate."""
     segments = payload.get("segments")
     if not isinstance(segments, list):
         return payload
 
     def _size_bytes(obj: dict[str, Any]) -> int:
         try:
-            return len(json.dumps(obj, separators=(",", ":"), ensure_ascii=True).encode("utf-8"))
+            # ASCII escapes match create_tts_history_entry, so every character is one byte.
+            return len(json.dumps(obj, separators=(",", ":"), ensure_ascii=True))
         except (OverflowError, TypeError, UnicodeError, ValueError):
             return max_bytes + 1
 
-    if _size_bytes(payload) <= max_bytes:
+    sizes = [_size_bytes(segment) for segment in segments]
+    overhead = _size_bytes({**payload, "segments": []})
+    if overhead + sum(sizes) + max(0, len(sizes) - 1) <= max_bytes:
         return payload
 
-    indices = list(range(len(segments)))
-    failed_indices = [i for i in indices if segments[i].get("status") == "failed"]
-    keep_indices = failed_indices[-256:]
+    candidate = {"segments": [], "summary": payload.get("summary"), "truncated": True}
+    remaining = max_bytes - _size_bytes(candidate)
+    kept: set[int] = set()
 
-    def _build(indices_to_keep: list[int]) -> dict[str, Any]:
-        kept = [segments[i] for i in indices_to_keep]
-        return {
-            "segments": kept,
-            "summary": payload.get("summary"),
-            "truncated": True,
-        }
+    def _try_keep(index: int) -> bool:
+        nonlocal remaining
+        cost = sizes[index] + (1 if kept else 0)  # comma between entries
+        if cost > remaining:
+            return False
+        remaining -= cost
+        kept.add(index)
+        return True
 
-    keep_indices = sorted(keep_indices)
-    candidate = _build(keep_indices)
-    if _size_bytes(candidate) > max_bytes:
-        while keep_indices and _size_bytes(candidate) > max_bytes:
-            keep_indices.pop(0)
-            candidate = _build(keep_indices)
-        return candidate
+    failures = [i for i, segment in enumerate(segments) if segment.get("status") == "failed"]
+    for i in reversed(failures[-256:]):
+        if not _try_keep(i):
+            # Overflow keeps only a contiguous suffix of the latest failures.
+            break
+    else:
+        # A large success can be skipped in favor of an older, smaller one.
+        for i in reversed(range(len(segments))):
+            if segments[i].get("status") != "failed":
+                _try_keep(i)
 
-    success_indices = [i for i in indices if segments[i].get("status") != "failed"]
-    for idx in reversed(success_indices):
-        if idx in keep_indices:
-            continue
-        trial_indices = sorted(keep_indices + [idx])
-        trial = _build(trial_indices)
-        if _size_bytes(trial) <= max_bytes:
-            keep_indices = trial_indices
-            candidate = trial
+    candidate["segments"] = [segment for i, segment in enumerate(segments) if i in kept]
     return candidate
