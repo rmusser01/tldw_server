@@ -116,7 +116,8 @@ Set `provide_feedback` to `true` for a short explanation in each result. Omittin
   - Presence gating, concurrency mode (skip vs queue), jitter, misfire/coalesce, next‑run persistence handled in service.
 - Security & RBAC
   - Endpoint gates: claim-first dependencies (`RequirePermission(...)`) plus token scope (`TokenScopeGuard("workflows", ...)`) on scheduler routes; per‑user scoping for definitions/runs.
-  - Optional minting of short‑lived virtual keys for scheduled runs (env‑gated) in `workflows_scheduler`.
+  - With `WORKFLOWS_MINT_VIRTUAL_KEYS` enabled, recurring saved workflow tasks carry a schedule ID. The workflow engine checks the setting again after concurrency admission and revalidates the live schedule against the owner, tenant, workflow, inputs and execution modes. A stale binding fails the run before its steps start.
+  - The engine issues a per-run `workflows` token scoped to that schedule, with a lifetime set by `WORKFLOWS_VIRTUAL_KEY_TTL_MIN` (default 15). Neither Scheduler payloads nor dead-letter records receive the token. Manual runs, watchlists and ACP schedules do not request one. Existing queue records created by older releases are unaffected.
 - Configuration
   - `WORKFLOWS_SCHEDULER_ENABLED`, `WORKFLOWS_SCHEDULER_TZ`, `WORKFLOWS_SCHEDULER_RESCAN_SEC`, `WORKFLOWS_SCHEDULER_DATABASE_URL`, `WORKFLOWS_SCHEDULER_SQLITE_PATH`.
   - Engine heartbeat and secrets TTL in `EngineConfig`; content backend selected via `DB_Management` helpers.

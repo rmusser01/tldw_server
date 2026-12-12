@@ -136,7 +136,10 @@ class WorkflowSchedule:
 
 
 class WorkflowsSchedulerDB:
-    def __init__(self, backend: DatabaseBackend | None = None, *, user_id: int | None = None) -> None:
+    def __init__(
+        self, backend: DatabaseBackend | None = None, *, user_id: int | None = None,
+        initialize_schema: bool = True,
+    ) -> None:
         if backend is None:
             cfg = self.resolve_config(user_id)
             if cfg.backend_type == BackendType.SQLITE and cfg.sqlite_path is not None:
@@ -148,10 +151,22 @@ class WorkflowsSchedulerDB:
                     raise
             backend = DatabaseBackendFactory.create_backend(cfg)
         self.backend = backend
-        self._ensure_schema()
+        if initialize_schema:
+            self._ensure_schema()
         sqlite_target = self._sqlite_target_for_logging()
         if sqlite_target is not None:
             logger.info("WorkflowsSchedulerDB using SQLite path: {}", sqlite_target)
+
+    @classmethod
+    def lookup_for_worker(cls, user_id: int, schedule_id: str) -> WorkflowSchedule | None:
+        """Look up the owner's live schedule without running schema setup per fire."""
+        db = cls(user_id=user_id, initialize_schema=False)
+        try:
+            return db.get_schedule(schedule_id)
+        finally:
+            # The backend factory owns shared SQLite pools. PostgreSQL is per handle.
+            if db.backend.config.backend_type == BackendType.POSTGRESQL:
+                db.backend.get_pool().close_all()
 
     @staticmethod
     def resolve_config(user_id: int | None = None) -> DatabaseConfig:
