@@ -12,6 +12,7 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.Plaintext.Plaintext_Fil
 from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import resolve_safe_local_path
 from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import open_safe_local_path
 from tldw_Server_API.app.core.config import get_ingestion_source_allowed_roots
+from tldw_Server_API.app.core.Ingestion_Sources.document_metadata import project_document_metadata
 
 NOTES_SUPPORTED_SUFFIXES: frozenset[str] = frozenset(
     {
@@ -119,27 +120,6 @@ def _read_markdown_alias(path: Path, base_dir: Path) -> str:
         return data.decode("latin-1")
 
 
-def _raw_metadata_from_processing_result(
-    result: dict[str, Any],
-    *,
-    source_format: str,
-) -> dict[str, Any]:
-    raw_metadata: dict[str, Any] = {"source_format": source_format}
-    metadata = result.get("metadata")
-    if isinstance(metadata, dict):
-        raw_metadata.update(metadata)
-        title = metadata.get("title")
-        author = metadata.get("author")
-        if title and "extracted_title" not in raw_metadata:
-            raw_metadata["extracted_title"] = title
-        if author and "extracted_author" not in raw_metadata:
-            raw_metadata["extracted_author"] = author
-    parser_used = result.get("parser_used")
-    if parser_used:
-        raw_metadata["parser_used"] = parser_used
-    return raw_metadata
-
-
 def _media_document_to_text(
     path: Path,
     *,
@@ -159,7 +139,7 @@ def _media_document_to_text(
         return (
             str(result.get("content") or ""),
             "pdf",
-            _raw_metadata_from_processing_result(result, source_format="pdf"),
+            project_document_metadata(result, source_format="pdf"),
         )
 
     if suffix == ".epub":
@@ -174,7 +154,7 @@ def _media_document_to_text(
         return (
             str(result.get("content") or ""),
             "epub",
-            _raw_metadata_from_processing_result(result, source_format="epub"),
+            project_document_metadata(result, source_format="epub"),
         )
 
     return convert_document_to_text(path, base_dir=base_dir)
