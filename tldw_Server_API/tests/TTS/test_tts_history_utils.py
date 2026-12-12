@@ -166,7 +166,10 @@ def test_build_tts_segments_payload_adds_most_recent_successes_after_failed() ->
 
 @given(
     st.lists(
-        st.tuples(st.sampled_from(["failed", "success"]), st.text(alphabet='a"\\\n\x00é界🎧', max_size=32)),
+        st.tuples(
+            st.sampled_from(["failed", "success"]),
+            st.sampled_from(["", "plain", '"\\\n\x00', "é界🎧", "x" * 128]),
+        ),
         min_size=1,
         max_size=20,
     )

@@ -1376,6 +1376,7 @@ async def test_tts_history_bounds_segment_encoding_at_persistence(path: str, mon
     from collections.abc import AsyncIterator
     from unittest.mock import AsyncMock, Mock
 
+    from tldw_Server_API.app.core.config import settings
     from tldw_Server_API.app.core.TTS import tts_jobs_worker, utils
 
     segments: list[dict[str, Any]] = [
@@ -1411,12 +1412,14 @@ async def test_tts_history_bounds_segment_encoding_at_persistence(path: str, mon
 
     service = SimpleNamespace(generate_speech=generate)
     db = Mock()
-    config = {"enabled": True, "store_failed": True, "store_text": False, "hash_key": "history-fixture"}
+    monkeypatch.setattr(settings, "TTS_HISTORY_ENABLED", True, raising=False)
+    monkeypatch.setattr(settings, "TTS_HISTORY_STORE_FAILED", True, raising=False)
+    monkeypatch.setattr(settings, "TTS_HISTORY_STORE_TEXT", False, raising=False)
+    monkeypatch.setattr(settings, "TTS_HISTORY_HASH_KEY", "history-fixture", raising=False)
     resolve = AsyncMock(return_value=(1, {}, None))
     monkeypatch.setattr(utils, "json", SimpleNamespace(dumps=counted_dumps))
     if path == "http":
         _patch_tts_collaborators(monkeypatch, resolve)
-        monkeypatch.setattr(audio_tts, "_tts_history_config", lambda: config)
         with pytest.raises(HTTPException) as failure:
             await audio_tts.create_speech(
                 _speech_request(),
@@ -1431,7 +1434,6 @@ async def test_tts_history_bounds_segment_encoding_at_persistence(path: str, mon
         monkeypatch.setattr(tts_jobs_worker, "_resolve_tts_byok", resolve)
         monkeypatch.setattr(tts_jobs_worker, "get_tts_service_v2", AsyncMock(return_value=service))
         monkeypatch.setattr(tts_jobs_worker, "_open_media_db_for_history", lambda user_id: db)
-        monkeypatch.setattr(tts_jobs_worker, "_tts_history_config", lambda: config)
         monkeypatch.setattr(tts_jobs_worker, "JobManager", Mock())
         monkeypatch.setattr(tts_jobs_worker, "emit_job_event", Mock())
         with pytest.raises(tts_jobs_worker.TTSJobError, match="TTS provider request failed"):
