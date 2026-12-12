@@ -485,6 +485,14 @@
       {
         "import_kind": "from",
         "imported_name": "Article_Extractor_Lib",
+        "line": 8,
+        "module": "tldw_Server_API.app.core.Web_Scraping",
+        "path": "tldw_Server_API/tests/Web_Scraping/test_phase7a_content_page.py",
+        "target_name": "Article_Extractor_Lib"
+      },
+      {
+        "import_kind": "from",
+        "imported_name": "Article_Extractor_Lib",
         "line": 7,
         "module": "tldw_Server_API.app.core.Web_Scraping",
         "path": "tldw_Server_API/tests/Web_Scraping/test_pr3436_sync_admission.py",
@@ -2443,7 +2451,7 @@
       {
         "import_kind": "from",
         "imported_name": "build_browser_headers",
-        "line": 268,
+        "line": 304,
         "module": "tldw_Server_API.app.core.Web_Scraping.ua_profiles",
         "path": "tldw_Server_API/app/core/Web_Scraping/filters.py",
         "target_name": "ua_profiles"

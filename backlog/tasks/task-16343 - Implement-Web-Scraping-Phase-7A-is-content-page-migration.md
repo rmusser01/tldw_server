@@ -14,7 +14,7 @@ Move the existing predicate into filters, preserving the legacy callable, consum
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Characterization and ownership checks pass.
+- [x] #1 Characterization and ownership checks pass.
 - [ ] #2 Both callers use canonical filters with preserved timing and behavior; inventory regenerated.
 - [ ] #3 Scoped regression, independent reviews and security comparison recorded.
 <!-- AC:END -->
@@ -24,6 +24,7 @@ Move the existing predicate into filters, preserving the legacy callable, consum
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. ADR-105 crawl and callback ownership unchanged.
 Baseline 75863214e0. Two checkpoints: predicate ownership then consumer imports. Both require independent specification and quality reviews.
+A: baseline 320 passes; 37 characterization cases green, ownership red, 56 focused and 358 scoped passes after move. Both cold import orders passed. Inventory gained one test and one shifted line. Specification and quality reviews passed. Bandit production zero; test B101 84 to 91.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
