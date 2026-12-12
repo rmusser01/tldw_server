@@ -161,7 +161,7 @@ describe("NotesDockPanel stage 1 accessibility", () => {
         : { items: [note], pagination: { total_items: 1, total_pages: 1 } }
     )
     render(<NotesDockPanel />)
-    const dock = screen.getByRole("dialog", { name: "Notes Dock" })
+    const dock = screen.getByRole("dialog", { name: "Quick note" })
 
     const row = await within(dock).findByRole("button", { name: /^Release checklist/ })
     expect(row).toHaveAccessibleName("Release checklist Review status in plan.")
@@ -169,6 +169,18 @@ describe("NotesDockPanel stage 1 accessibility", () => {
 
     const editor = await within(dock).findByPlaceholderText("Jot down notes, ideas, or observations...")
     expect(editor).toHaveValue(note.content)
+  })
+
+  it("names the Dock 'Quick note' and its list 'Notes', not 'Archive' (XP-11)", async () => {
+    render(<NotesDockPanel />)
+    const dock = screen.getByRole("dialog", { name: "Quick note" })
+
+    expect(within(dock).getByText("Notes")).toBeInTheDocument()
+    expect(within(dock).queryByText(/archive/i)).not.toBeInTheDocument()
+    expect(within(dock).getByRole("button", { name: "Refresh notes" })).toBeInTheDocument()
+    fireEvent.click(within(dock).getByRole("button", { name: "Collapse notes list" }))
+    expect(within(dock).getByRole("button", { name: "Expand notes list" })).toBeInTheDocument()
+    expect(dock.querySelector("[aria-label*='rchive']")).toBeNull()
   })
 
   it("shows the localized empty fallback for a note with only a repeated title", async () => {

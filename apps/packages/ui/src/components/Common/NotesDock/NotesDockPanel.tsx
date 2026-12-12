@@ -6,6 +6,7 @@ import {
   ChevronRight,
   ExternalLink,
   FolderOpen,
+  NotepadText,
   Plus,
   RefreshCcw,
   Save,
@@ -998,7 +999,7 @@ export const NotesDockPanel: React.FC = () => {
     <div
       ref={dockRef}
       role="dialog"
-      aria-label={t("option:notesDock.title", "Notes Dock")}
+      aria-label={t("option:notesDock.title", "Quick note")}
       onKeyDown={(event) => {
         if (event.key === "Escape" && !unsavedModalOpen) {
           event.stopPropagation()
@@ -1027,8 +1028,8 @@ export const NotesDockPanel: React.FC = () => {
         onMouseDown={startDrag}
       >
         <div className="flex items-center gap-2 text-sm font-semibold text-text">
-          <StickyNote className="size-4" />
-          {t("option:notesDock.title", "Notes Dock")}
+          <NotepadText className="size-4" />
+          {t("option:notesDock.title", "Quick note")}
         </div>
         <div className="flex items-center gap-1" data-no-drag>
           <Tooltip title={t("option:notesDock.openNotes", "Open in Notes")}>
@@ -1068,7 +1069,7 @@ export const NotesDockPanel: React.FC = () => {
       </div>
 
       <div className="flex min-h-0 flex-1">
-        {/* Archive column */}
+        {/* Notes list column */}
         <div
           className={classNames(
             "flex shrink-0 flex-col border-r border-border bg-surface2",
@@ -1079,7 +1080,7 @@ export const NotesDockPanel: React.FC = () => {
             <div className="flex items-center gap-2 text-xs font-semibold uppercase text-text-subtle">
               <FolderOpen className="h-3.5 w-3.5" />
               {!archiveCollapsed &&
-                t("option:notesDock.archive", "Archive")}
+                t("option:notesDock.archive", "Notes")}
             </div>
             {!archiveCollapsed && (
               <Tooltip title={t("common:refresh", "Refresh")}>
@@ -1089,15 +1090,15 @@ export const NotesDockPanel: React.FC = () => {
                   icon={<RefreshCcw className="h-3.5 w-3.5" />}
                   onClick={() => fetchNotesList(searchQuery)}
                   disabled={editorDisabled || loadingList}
-                  aria-label={t("option:notesDock.refreshArchive", "Refresh notes archive")}
+                  aria-label={t("option:notesDock.refreshArchive", "Refresh notes")}
                 />
               </Tooltip>
             )}
             <Tooltip
               title={
                 archiveCollapsed
-                  ? t("option:notesDock.expandArchive", "Expand archive")
-                  : t("option:notesDock.collapseArchive", "Collapse archive")
+                  ? t("option:notesDock.expandArchive", "Expand notes list")
+                  : t("option:notesDock.collapseArchive", "Collapse notes list")
               }
             >
               <Button
@@ -1113,8 +1114,8 @@ export const NotesDockPanel: React.FC = () => {
                 onClick={() => setArchiveCollapsed((prev) => !prev)}
                 aria-label={
                   archiveCollapsed
-                    ? t("option:notesDock.expandArchive", "Expand archive")
-                    : t("option:notesDock.collapseArchive", "Collapse archive")
+                    ? t("option:notesDock.expandArchive", "Expand notes list")
+                    : t("option:notesDock.collapseArchive", "Collapse notes list")
                 }
               />
             </Tooltip>
