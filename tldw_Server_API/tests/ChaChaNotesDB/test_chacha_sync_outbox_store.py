@@ -10,6 +10,7 @@ tombstone upgrades a create that has not been published yet.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -295,6 +296,39 @@ def test_a_drain_settling_a_create_cannot_touch_the_tombstone_that_replaced_it(
 
     assert db.sync_outbox.delete(OWNER, [row["seq"]], kind="tombstone") == 1
     assert db.sync_outbox.list_pending(OWNER, 10) == []
+
+
+def test_failed_rows_last_attempted_before_a_cutoff_are_deleted_and_counted(
+    db_factory: Callable[..., CharactersRAGDB],
+) -> None:
+    db = db_factory(OWNER)
+    other = db_factory(OTHER)
+    for note_id in ("old", "recent", "pending"):
+        _enqueue(db, domain="notes.note", object_id=note_id)
+    with other.transaction() as conn:
+        other.sync_outbox.enqueue(conn, owner_id=OTHER, domain="notes.note", object_id="theirs")
+    [theirs] = other.sync_outbox.list_pending(OTHER, 10)
+    other.sync_outbox.record_attempt(OTHER, theirs["seq"], error_code="adapter_rejected", failed=True)
+    for note_id in ("old", "recent"):
+        db.sync_outbox.record_attempt(OWNER, _row(db, note_id)["seq"], error_code="adapter_rejected", failed=True)
+    with db.transaction() as conn:
+        conn.execute(
+            "UPDATE sync_outbox SET last_attempt_at = ? WHERE object_id IN (?, ?)",
+            ("2026-01-01T00:00:00.000Z", "old", "theirs"),
+        )
+
+    assert db.sync_outbox.delete_failed_before(OWNER, datetime(2026, 6, 1, tzinfo=timezone.utc)) == {
+        "adapter_rejected": 1
+    }
+    assert db.sync_outbox.delete_failed_before(OWNER, datetime(2026, 6, 1, tzinfo=timezone.utc)) == {}
+
+    remaining = db.execute_query(
+        "SELECT object_id, state FROM sync_outbox WHERE owner_id = ? ORDER BY seq", (OWNER,)
+    ).fetchall()
+    assert [(row["object_id"], row["state"]) for row in remaining] == [("recent", "failed"), ("pending", "pending")]
+    assert other.execute_query("SELECT object_id FROM sync_outbox WHERE owner_id = ?", (OTHER,)).fetchall()
+    with pytest.raises(InputError, match="timezone"):
+        db.sync_outbox.delete_failed_before(OWNER, datetime(2026, 6, 1))
 
 
 def test_owners_are_isolated(db_factory: Callable[..., CharactersRAGDB]) -> None:

@@ -26,6 +26,7 @@ import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -43,9 +44,12 @@ from tldw_Server_API.app.core.Sync.v2.chat_payloads import (
 )
 from tldw_Server_API.app.core.Sync.v2.errors import SyncMaterializationBusyError
 from tldw_Server_API.app.core.Sync.v2.models import SyncEnvelope, SyncEnvelopeCreate
-from tldw_Server_API.app.core.Sync.v2.outbox import SyncOutboxDrainResult, drain_sync_outbox
+from tldw_Server_API.app.core.Sync.v2.outbox import (
+    SYNC_OUTBOX_FAILED_RETENTION,
+    SyncOutboxDrainResult,
+    drain_sync_outbox,
+)
 from tldw_Server_API.app.core.Sync.v2.server_origin import (
-    CLIENT_PRIVATE_SERVER_FRONTEND_LIMITATION_CODE,
     SERVER_ORIGIN_DEVICE_ID,
     AppliedServerOriginObject,
     delete_unenrolled_server_origin_objects,
@@ -603,36 +607,93 @@ def test_a_sync_store_that_cannot_be_read_leaves_the_rows_pending(
     assert all(row["state"] == "pending" for row in _outbox(chacha_db))
 
 
-def test_a_client_private_dataset_marks_the_rows_failed(
+def _client_private(monkeypatch: pytest.MonkeyPatch, service: SyncV2Service) -> None:
+    private = replace(service.store.list_datasets_for_user(USER)[0], encryption_policy="client_private_v1")
+    monkeypatch.setattr(service.store, "list_datasets_for_user", lambda user_id, **_kwargs: [private])
+
+
+def _not_enrolling(monkeypatch: pytest.MonkeyPatch, service: SyncV2Service, domain: str) -> None:
+    dataset = service.store.list_datasets_for_user(USER)[0]
+    narrowed = replace(dataset, domains=[enrolled for enrolled in dataset.domains if enrolled != domain])
+    monkeypatch.setattr(service.store, "list_datasets_for_user", lambda user_id, **_kwargs: [narrowed])
+
+
+def test_rows_a_client_private_dataset_can_never_take_are_dropped_and_do_not_pile_up(
     monkeypatch: pytest.MonkeyPatch, chacha_db: CharactersRAGDB, sync_service: SyncV2Service
 ) -> None:
-    _save_turn(chacha_db)
-    private = replace(sync_service.store.list_datasets_for_user(USER)[0], encryption_policy="client_private_v1")
-    monkeypatch.setattr(sync_service.store, "list_datasets_for_user", lambda user_id, **_kwargs: [private])
+    """The server can never write such a dataset, so waiting cannot help and keeping them only grows the table.
 
-    assert _drain(chacha_db, sync_service) == _result(failed=4)
+    Kept as failed, every saved turn of such an owner stayed in the outbox for good.
+    """
+    _client_private(monkeypatch, sync_service)
+    for turn in range(3):
+        _save_chat(chacha_db, f"private-chat-{turn}")
+        _save_message(chacha_db, f"private-question-{turn}", chat_id=f"private-chat-{turn}")
+        _save_message(
+            chacha_db,
+            f"private-answer-{turn}",
+            chat_id=f"private-chat-{turn}",
+            sender="assistant",
+            parent=f"private-question-{turn}",
+        )
+
+        assert _drain(chacha_db, sync_service) == _result(dropped=3)
+        assert _outbox(chacha_db) == []
 
     assert _log(sync_service) == []
-    assert {(row["state"], row["attempts"], row["last_error_code"]) for row in _outbox(chacha_db)} == {
-        ("failed", 1, CLIENT_PRIVATE_SERVER_FRONTEND_LIMITATION_CODE)
-    }
-    assert _drain(chacha_db, sync_service) == _result()  # kept for diagnosis, never retried
 
 
-def test_a_domain_that_is_not_enrolled_marks_its_rows_failed_and_later_rows_go_on(
+def test_a_domain_that_is_not_enrolled_drops_its_rows_and_later_rows_go_on(
     monkeypatch: pytest.MonkeyPatch, chacha_db: CharactersRAGDB, sync_service: SyncV2Service
 ) -> None:
     _save_turn(chacha_db)
-    dataset = sync_service.store.list_datasets_for_user(USER)[0]
-    narrowed = replace(dataset, domains=[domain for domain in dataset.domains if domain != "chat.conversation"])
-    monkeypatch.setattr(sync_service.store, "list_datasets_for_user", lambda user_id, **_kwargs: [narrowed])
+    _not_enrolling(monkeypatch, sync_service, "chat.conversation")
 
-    assert _drain(chacha_db, sync_service) == _result(published=3, failed=1)
+    assert _drain(chacha_db, sync_service) == _result(published=3, dropped=1)
 
     assert _log(sync_service) == _published_turn()[1:]
-    assert [(row["object_id"], row["state"], row["last_error_code"]) for row in _outbox(chacha_db)] == [
-        (CHAT, "failed", "sync_domain_not_enrolled")
-    ]
+    assert _outbox(chacha_db) == []
+
+
+@pytest.mark.parametrize("dataset", ["client_private", "notes_not_enrolled"])
+def test_a_note_purge_tombstone_the_dataset_can_never_take_is_dropped(
+    monkeypatch: pytest.MonkeyPatch, chacha_db: CharactersRAGDB, sync_service: SyncV2Service, dataset: str
+) -> None:
+    """The Trash purge records its tombstone whatever the dataset; the drain drops what it can never publish."""
+    if dataset == "client_private":
+        _client_private(monkeypatch, sync_service)
+    else:
+        _not_enrolling(monkeypatch, sync_service, "notes.note")
+    payload = {"deleted_at": "2026-12-11T10:00:00+00:00", "reason": "user_purged"}
+    _enqueue_tombstone(chacha_db, "notes.note", "purged-note", payload)
+
+    assert _drain(chacha_db, sync_service) == _result(dropped=1)
+
+    assert _outbox(chacha_db) == []
+    assert _log(sync_service) == []
+
+
+def test_a_failed_row_is_deleted_once_it_has_been_kept_past_the_retention(
+    chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    """Failed rows are kept for diagnosis, not for ever: the drain deletes those failed before the retention."""
+    for note_id in ("old-note", "recent-note"):
+        with chacha_db.transaction() as conn:
+            chacha_db.sync_outbox.enqueue(conn, owner_id=USER, domain="notes.note", object_id=note_id)
+    assert _drain(chacha_db, sync_service) == _result(failed=2)  # a note create is never published
+    now = datetime.now(timezone.utc)
+    for note_id, age in (("old-note", SYNC_OUTBOX_FAILED_RETENTION + timedelta(hours=1)),
+                         ("recent-note", SYNC_OUTBOX_FAILED_RETENTION - timedelta(hours=1))):
+        failed_at = (now - age).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        with chacha_db.transaction() as conn:
+            conn.execute(
+                "UPDATE sync_outbox SET last_attempt_at = ? WHERE owner_id = ? AND object_id = ?",
+                (failed_at, USER, note_id),
+            )
+
+    assert _drain(chacha_db, sync_service) == _result()
+
+    assert [(row["object_id"], row["state"]) for row in _outbox(chacha_db)] == [("recent-note", "failed")]
 
 
 def test_an_adapter_refusal_marks_the_row_failed_and_later_rows_go_on(

@@ -40,8 +40,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 from loguru import logger
@@ -80,6 +82,12 @@ _LIST_PENDING = """
     LIMIT ?
 """
 _HAS_PENDING = "SELECT 1 AS pending FROM sync_outbox WHERE owner_id = ? AND state = 'pending' LIMIT 1"
+_LIST_EXPIRED_FAILED = """
+    SELECT seq, last_error_code FROM sync_outbox
+    WHERE owner_id = ? AND state = 'failed' AND last_attempt_at < ?
+    ORDER BY seq
+    LIMIT ?
+"""
 _RECORD_RETRYABLE = (
     "UPDATE sync_outbox SET attempts = attempts + 1, last_attempt_at = ?, last_error_code = ? "
     "WHERE owner_id = ? AND seq = ?"
@@ -294,6 +302,26 @@ class SyncOutboxStore:
                     params += (kind,)
                 deleted += max(conn.execute(query, params).rowcount, 0)
         return deleted
+
+    def delete_failed_before(self, owner_id: str, before: datetime, *, limit: int = _DELETE_CHUNK) -> dict[str, int]:
+        """Delete up to ``limit`` of the owner's failed rows last attempted before ``before``.
+
+        Returns how many went, per ``last_error_code``. A row's last attempt
+        is when it was marked failed, since nothing retries a failed row.
+        """
+        _require_text("owner_id", owner_id)
+        if before.tzinfo is None:
+            raise InputError("Sync outbox cutoff must be timezone-aware.")  # noqa: TRY003
+        cutoff = before.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        expired = self._ctx.execute_query(_LIST_EXPIRED_FAILED, (owner_id, cutoff, limit), read_only=True).fetchall()
+        if not expired:
+            return {}
+        seqs = [int(row["seq"]) for row in expired]
+        marks = ", ".join("?" for _ in seqs)
+        query = f"DELETE FROM sync_outbox WHERE owner_id = ? AND state = 'failed' AND seq IN ({marks})"  # nosec B608
+        with _driver_errors("delete"), self._ctx.transaction() as conn:
+            conn.execute(query, (owner_id, *seqs))
+        return dict(Counter(str(row["last_error_code"]) for row in expired))
 
     def record_attempt(
         self, owner_id: str, seq: int, *, error_code: str | None, failed: bool, kind: str | None = None

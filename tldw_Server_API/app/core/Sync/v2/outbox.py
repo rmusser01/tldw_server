@@ -27,10 +27,14 @@ How each row ends:
 
 * **published**, or **dropped** without publishing (its object already has
   history; another dataset of the owner holds it or its chat, Q9; it is a
-  workspace chat; the owner has no active profile), and its outbox row goes.
-* **failed**: it can never be published as it stands (a client-private
-  dataset, a domain not enrolled, an adapter that refuses it). It is kept for
-  diagnosis, logged once and never retried; later rows go on.
+  workspace chat; the owner has no active profile; the owner's default
+  dataset itself refuses its domain, by a client-private policy or by not
+  enrolling it), and its outbox row goes.
+* **failed**: it can never be published as it stands (an adapter that
+  refuses it, or none that supports it; a note create; an unreadable
+  payload). It is logged once, never retried, and kept for diagnosis for
+  ``SYNC_OUTBOX_FAILED_RETENTION`` (30 days); a later drain then deletes it
+  with a warning. Later rows go on.
 * **pending**: Sync cannot take it now (an unresolved conflict blocks the
   dataset, the fence is busy, Sync is unavailable). Its attempt is counted and
   the owner's pass stops there, so a message never goes ahead of its chat.
@@ -41,6 +45,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
@@ -53,6 +58,7 @@ from .chat_payloads import (
 )
 from .errors import SyncMaterializationBusyError
 from .server_origin import (
+    CLIENT_PRIVATE_SERVER_FRONTEND_LIMITATION_CODE,
     AppliedServerOriginObject,
     UnpublishedObjectResult,
     UnpublishedServerOriginObject,
@@ -72,6 +78,11 @@ SYNC_OUTBOX_SOURCE = "sync_outbox"
 # The outbox does not know what a note create publishes; no Wave 12 writer enqueues one.
 _CREATE_UNSUPPORTED = "sync_outbox_create_unsupported"
 _SETTLED_OUTCOMES = frozenset({"published", "already_published", "held_by_another_dataset", "withheld"})
+# Refusals by the owner's default dataset itself (its policy, the domains it enrols): every row of such a domain is
+# refused the same way for as long as the dataset stays as it is, so the row is dropped rather than kept as failed.
+_DATASET_REFUSALS = frozenset({CLIENT_PRIVATE_SERVER_FRONTEND_LIMITATION_CODE, "sync_domain_not_enrolled"})
+# How long a failed row is kept for diagnosis before a drain deletes it.
+SYNC_OUTBOX_FAILED_RETENTION = timedelta(days=30)
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +134,7 @@ def drain_sync_outbox(
     """
 
     owner_id = str(user_id)
+    _expire_failed(db, owner_id)
     rows = db.sync_outbox.list_pending(owner_id, limit)
     if not rows:
         return SyncOutboxDrainResult()
@@ -136,9 +148,10 @@ def drain_sync_outbox(
         return _drop_without_profile(db, owner_id, rows)
 
     refused, publishable = _split_unpublishable(sync_service, dataset, rows)
-    failed = _mark_failed(db, owner_id, refused)
+    dropped = _drop_refused_by_dataset(db, owner_id, [entry for entry in refused if entry[1] in _DATASET_REFUSALS])
+    failed = _mark_failed(db, owner_id, [entry for entry in refused if entry[1] not in _DATASET_REFUSALS])
     if not publishable:
-        return SyncOutboxDrainResult(failed=failed)
+        return SyncOutboxDrainResult(dropped=dropped, failed=failed)
     reader = _StoredRowReader(db, owner_id, publishable)
     try:
         results = publish_unpublished_server_origin_objects(
@@ -150,8 +163,8 @@ def drain_sync_outbox(
         )
     except Exception as exc:  # noqa: BLE001 - Sync never fails the caller; the rows wait
         result = _leave_pending(db, owner_id, publishable, exc)
-        return SyncOutboxDrainResult(failed=failed, pending=result.pending)
-    return _settle(db, owner_id, publishable, results, failed=failed)
+        return SyncOutboxDrainResult(dropped=dropped, failed=failed, pending=result.pending)
+    return _settle(db, owner_id, publishable, results, dropped=dropped, failed=failed)
 
 
 def _unpublished_object(row: SyncOutboxRow) -> UnpublishedServerOriginObject:
@@ -186,10 +199,11 @@ def _settle(
     rows: Sequence[SyncOutboxRow],
     results: Sequence[UnpublishedObjectResult],
     *,
+    dropped: int,
     failed: int,
 ) -> SyncOutboxDrainResult:
     """Record in the outbox what the Sync commit decided (the third commit)."""
-    published = dropped = 0
+    published = 0
     settled: list[SyncOutboxRow] = []
     refused: list[tuple[SyncOutboxRow, str]] = []
     held: list[SyncOutboxRow] = []
@@ -237,14 +251,53 @@ def _delete_settled(db: CharactersRAGDB, owner_id: str, rows: Sequence[SyncOutbo
             continue
         try:
             db.sync_outbox.delete(owner_id, seqs, kind=kind)
-        except Exception as exc:  # noqa: BLE001 - the next drain finds the history and drops them
+        except Exception as exc:  # noqa: BLE001 - the next drain settles them again
             logger.warning(
-                "Sync outbox: owner {} rows were settled in Sync, but their outbox rows were not deleted; "
-                "the next drain drops them. seqs={} error={}",
+                "Sync outbox: owner {} rows were settled, but their outbox rows were not deleted; "
+                "the next drain settles them again. seqs={} error={}",
                 owner_id,
                 seqs,
                 type(exc).__name__,
             )
+
+
+def _drop_refused_by_dataset(
+    db: CharactersRAGDB, owner_id: str, refused: Sequence[tuple[SyncOutboxRow, str]]
+) -> int:
+    """Drop rows the dataset itself refuses: a client-private policy, or a domain it does not enrol.
+
+    The refusal holds for every such row while the dataset stays as it is, so
+    a failed row would only add to a pile no drain ever retries. Rows saved
+    before the dataset changes are enrollment's (sync doc §4.3).
+    """
+    if not refused:
+        return 0
+    logger.info(
+        "Sync outbox: owner {}'s default dataset cannot take these rows ({}); they are dropped unpublished. objects={}",
+        owner_id,
+        sorted({code for _, code in refused}),
+        [(row["domain"], row["object_id"]) for row, _ in refused],
+    )
+    _delete_settled(db, owner_id, [row for row, _ in refused])
+    return len(refused)
+
+
+def _expire_failed(db: CharactersRAGDB, owner_id: str) -> None:
+    """Delete failed rows kept past ``SYNC_OUTBOX_FAILED_RETENTION``; a failure here never stops the drain."""
+    try:
+        expired = db.sync_outbox.delete_failed_before(
+            owner_id, datetime.now(timezone.utc) - SYNC_OUTBOX_FAILED_RETENTION
+        )
+    except Exception as exc:  # noqa: BLE001 - the next drain tries again
+        logger.warning("Sync outbox: owner {} expired failed rows were not deleted ({}).", owner_id, type(exc).__name__)
+        return
+    if expired:
+        logger.warning(
+            "Sync outbox: owner {} failed rows kept past {} days are deleted unpublished; by error code: {}",
+            owner_id,
+            SYNC_OUTBOX_FAILED_RETENTION.days,
+            expired,
+        )
 
 
 def _mark_failed(db: CharactersRAGDB, owner_id: str, refused: Sequence[tuple[SyncOutboxRow, str]]) -> int:
@@ -404,4 +457,4 @@ class _StoredRowReader:
         )
 
 
-__all__ = ["SYNC_OUTBOX_SOURCE", "SyncOutboxDrainResult", "drain_sync_outbox"]
+__all__ = ["SYNC_OUTBOX_FAILED_RETENTION", "SYNC_OUTBOX_SOURCE", "SyncOutboxDrainResult", "drain_sync_outbox"]
