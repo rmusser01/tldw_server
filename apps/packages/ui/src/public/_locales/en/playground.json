@@ -953,6 +953,9 @@
   "composer_startsNewChat": {
     "message": "Starts a new chat"
   },
+  "composer_switchStartsNewChatTemporary": {
+    "message": "Switching character starts a new chat, and this temporary chat isn't kept."
+  },
   "composer_switchStartsNewChat": {
     "message": "Switching character starts a new chat. This one stays in History, and your draft comes with you."
   },

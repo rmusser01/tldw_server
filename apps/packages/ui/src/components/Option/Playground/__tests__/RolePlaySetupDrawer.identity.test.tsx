@@ -659,6 +659,39 @@ describe("conversation setup identity", () => {
     expect(screen.queryByText(SWITCH_NOTE)).not.toBeInTheDocument();
   });
 
+  it("keeps the current character when its own row is picked again", async () => {
+    // In a temporary chat, re-applying the character would start a new chat that no row labelled.
+    useStoreMessageOption.setState({ temporaryChat: true, serverChatMetaLoaded: true });
+    mocks.historySelection = {
+      getSignal: () => undefined,
+      getCurrent: () => ({ owner: null, view: null })
+    };
+    const { onApply, onClose } = renderDrawer({
+      beforeState: { ...beforeState, identity: { kind: "character", id: "char-ada", name: "Ada" } }
+    });
+    const user = await openPicker();
+    const panel = await screen.findByRole("tabpanel");
+    await user.click(await within(panel).findByRole("button", { name: "Ada" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Apply" })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    for (const [payload] of onApply.mock.calls as unknown as [RolePlaySetupApplyPayload][])
+      expect(payload.identitySelection).toBeUndefined();
+  });
+
+  it("says a temporary chat isn't kept when a switch starts a new chat", async () => {
+    useStoreMessageOption.setState({ temporaryChat: true, serverChatMetaLoaded: true });
+    mocks.historySelection = {
+      getSignal: () => undefined,
+      getCurrent: () => ({ owner: null, view: null })
+    };
+    renderDrawer();
+    expect(
+      await screen.findByText("Switching character starts a new chat, and this temporary chat isn't kept.")
+    ).toBeInTheDocument();
+    expect(screen.queryByText(SWITCH_NOTE)).not.toBeInTheDocument();
+  });
+
   it("applies the same selection it labelled", async () => {
     savedChat();
     const { onApply } = renderDrawer();

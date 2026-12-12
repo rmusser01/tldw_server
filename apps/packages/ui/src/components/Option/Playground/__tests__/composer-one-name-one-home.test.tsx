@@ -338,6 +338,18 @@ describe("CC-08: one name and one home per composer feature", () => {
     expect(props.onOpenCharacterScene).toHaveBeenCalledTimes(1)
   })
 
+  it("moves focus to Modes before opening Character & scene, so the sheet can return it there", () => {
+    let focusedOnOpen: Element | null = null
+    const props = { ...modeLauncherProps(false), onOpenCharacterScene: vi.fn(() => { focusedOnOpen = document.activeElement }) }
+    render(<PlaygroundModeLauncher {...props} />)
+
+    const entry = screen.getByRole("button", { name: /Character & scene/ })
+    entry.focus()
+    fireEvent.click(entry)
+    // The menu closes after the click, so its item can't take focus back from the sheet.
+    expect(focusedOnOpen).toBe(screen.getByRole("button", { name: "Modes" }))
+  })
+
   it("keeps character, scene and avatar in one Character & scene home", () => {
     const playgroundDir = path.resolve(srcRoot, "components/Option/Playground")
     const source = (file: string) =>
