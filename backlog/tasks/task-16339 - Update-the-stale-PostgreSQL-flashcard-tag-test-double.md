@@ -25,6 +25,7 @@ test_set_flashcard_tags_postgres_uses_on_conflict fails on dev: its fake transac
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 On dev the test failed with TypeError (fake_transaction() got an unexpected keyword argument 'preserve_existing'). The fake now takes the real keyword-only signature, answers SELECT id, version FROM flashcards (update_flashcard's lock read) and SELECT id, keyword, deleted FROM chacha_keywords ... FOR UPDATE (_flashcard_owned_keyword), keeping its (client_id, tag) parameter assertion. The insert assertions are unchanged. DB_Management/test_chacha_postgres_fts.py: 41 passed.
+Widened the double to the flashcard branch's shapes too (SELECT id, version, deleted via _lock_flashcard; SELECT id, deleted FROM chacha_keywords), so it survives that work landing on dev. test_chacha_postgres_fts.py: 41 passed on dev and on feat/notes-ux-remediation-adr-142.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
