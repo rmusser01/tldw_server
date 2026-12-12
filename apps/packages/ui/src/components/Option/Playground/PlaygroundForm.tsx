@@ -18,6 +18,7 @@ import {
   useComposerVariantPreference,
 } from "@/components/Chat/composer/ChatComposer";
 import { PromptAssistComposerAction } from "@/components/Chat/composer/PromptAssistComposerAction";
+import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-toolbar-tokens";
 import { useComposerEnabledPreference } from "@/components/Chat/composer/hooks/useComposerEnabledPreference";
 import { AudioSourcePicker } from "@/components/Common/AudioSourcePicker";
 import { BetaTag } from "@/components/Common/Beta";
@@ -82,6 +83,7 @@ import {
 } from "@/hooks/playground";
 // TldwButton moved to extracted sub-components
 import { useAntdNotification } from "@/hooks/useAntdNotification";
+import { WEB_SEARCH_FAILED_EVENT } from "@/utils/web-search-events";
 import { startSavedChat } from "@/hooks/chat/start-saved-chat";
 import { useAudioSourceCatalog } from "@/hooks/useAudioSourceCatalog";
 import { usePlaygroundSessionStore } from "@/store/playground-session";
@@ -289,6 +291,10 @@ import {
 import { deriveRolePlayState, type RolePlayIdentity } from "./role-play-state";
 import { summarizeRolePlayScene } from "./role-play-scene";
 import { getPromptTemplateById } from "./SystemPromptTemplates";
+import { PlaygroundInstructions, openInstructionsFromComposer, openInstructionsFromRolePlaySetup } from "./PlaygroundInstructions";
+import { openInstructionsFromChatSettings } from "@/utils/instructions-events";
+import { PromptSelect } from "@/components/Common/PromptSelect";
+import { dispatchOpenPromptSelect } from "@/utils/prompt-select-events";
 // buildImagePromptRefineMessages, extractImagePromptRefineCandidate moved to usePlaygroundImageGen
 import { blockQueuedRequest } from "@/utils/chat-request-queue";
 // WeightedImagePromptContextEntry moved to usePlaygroundImageGen
@@ -859,6 +865,8 @@ export const PlaygroundForm = ({
   const homeScope = useHomeMilestoneScope();
   const homeScopeRef = React.useRef(homeScope);
   homeScopeRef.current = homeScope;
+  const promptAssistContextKey = serverChatId ? `server:${serverChatId}`
+    : historyId ? `local:${historyId}` : "local:playground-draft";
   const promptAssistBackendKey = React.useMemo(
     () =>
       canonicalConnectionLoading || !canonicalConnectionConfig
@@ -1367,6 +1375,21 @@ export const PlaygroundForm = ({
       window.removeEventListener(OPEN_ACTOR_SETTINGS_EVENT, handler);
     };
   }, []);
+
+  // A failed web search must not pass for one that ran (bug 3).
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handler = () =>
+      notificationApi.warning({
+        message: t("playground:composer.webSearchFailedTitle", "Web search failed"),
+        description: t(
+          "playground:composer.webSearchFailedBody",
+          "This answer doesn't use web results. Check Manage web search in Settings › Preferences, then regenerate the answer.",
+        ),
+      });
+    window.addEventListener(WEB_SEARCH_FAILED_EVENT, handler);
+    return () => window.removeEventListener(WEB_SEARCH_FAILED_EVENT, handler);
+  }, [notificationApi, t]);
 
   React.useEffect(() => {
     if (typeof window === "undefined") return;
@@ -2349,7 +2372,6 @@ export const PlaygroundForm = ({
     handleOpenStartupTemplatePreview,
     applyStartupTemplateBundle,
     handleDeleteStartupTemplate,
-    handleTemplateSelect,
     promptSummaryLabel,
     handleSaveRolePlaySetup,
     handleApplySavedRolePlaySetup,
@@ -2988,7 +3010,8 @@ export const PlaygroundForm = ({
   }, [updateChatModelSetting]);
   const setSelectedSystemPromptForComposer = React.useCallback(
     (id: string | undefined) => {
-      if (id === selectedSystemPrompt) return;
+      // The store starts at null and callers clear with undefined: both mean none.
+      if ((id ?? null) === (selectedSystemPrompt ?? null)) return;
       clearBehaviorTemplateIdentity();
       updateChatModelSetting("systemPrompt", undefined);
       setSelectedSystemPrompt(id);
@@ -2999,13 +3022,6 @@ export const PlaygroundForm = ({
       setSelectedSystemPrompt,
       updateChatModelSetting,
     ],
-  );
-  const setSelectedQuickPromptForComposer = React.useCallback(
-    (prompt: string | undefined) => {
-      clearBehaviorTemplateIdentity();
-      setSelectedQuickPrompt(prompt);
-    },
-    [clearBehaviorTemplateIdentity, setSelectedQuickPrompt],
   );
   const clearRolePlayIdentity = React.useCallback(() => {
     void applyAssistantSelection(null);
@@ -3047,15 +3063,7 @@ export const PlaygroundForm = ({
           ? getPresetByKey(payload.generationPresetKey)
           : undefined
       const settings = {
-        ...(preset && preset.key !== "custom" ? preset.settings : {}),
-        ...(payload.clearBehavior
-          ? { systemPrompt: "", systemPromptTemplateId: undefined }
-          : payload.behaviorTemplate
-            ? {
-                systemPrompt: payload.behaviorTemplate.content,
-                systemPromptTemplateId: payload.behaviorTemplate.id
-              }
-            : {})
+        ...(preset && preset.key !== "custom" ? preset.settings : {})
       }
       const active = useStoreMessageOption.getState()
       const existingIdentity =
@@ -3088,28 +3096,12 @@ export const PlaygroundForm = ({
             },
             applyIdentity: Boolean(
               payload.clearIdentity || payload.identitySelection
-            ),
-            ...(payload.clearBehavior || payload.behaviorTemplate
-              ? { selectedSystemPrompt: null }
-              : {})
+            )
           }
         ))
       )
         return false
       if (!isCurrent()) return false
-      if (payload.clearBehavior) {
-        if (!clearPromptContext(isCurrent, destination?.settingsOperation))
-          return false
-      } else if (payload.behaviorTemplate) {
-        if (
-          !handleTemplateSelect(
-            payload.behaviorTemplate,
-            isCurrent,
-            destination?.settingsOperation
-          )
-        )
-          return false
-      }
       if (payload.resetGenerationStyle) {
         if (
           !resetRolePlayGenerationStyle(isCurrent, destination?.settingsOperation)
@@ -3130,8 +3122,6 @@ export const PlaygroundForm = ({
       return isCurrent()
     },
     [
-      clearPromptContext,
-      handleTemplateSelect,
       resetRolePlayGenerationStyle,
       applyAssistantSelection,
       resolvedAssistantSelection,
@@ -5446,6 +5436,7 @@ export const PlaygroundForm = ({
         identity: rolePlayIdentity,
         systemPrompt,
         selectedSystemPrompt,
+        selectedSystemPromptTitle: selectedSystemPromptRecord?.title,
         selectedQuickPrompt,
         behaviorTemplate: behaviorTemplateMetadata,
         scene: rolePlayScenePreview.active
@@ -5489,6 +5480,7 @@ export const PlaygroundForm = ({
       selectedDocuments.length,
       selectedQuickPrompt,
       selectedSystemPrompt,
+      selectedSystemPromptRecord?.title,
       systemPrompt,
       t,
       uploadedFiles.length,
@@ -5923,7 +5915,7 @@ export const PlaygroundForm = ({
       title={
         t(
           "playground:composer.openuiModeTooltip",
-          "Answer with an OpenUI interface for the next message.",
+          "Answer the next message with an interactive interface (OpenUI).",
         ) as string
       }
     >
@@ -5932,16 +5924,15 @@ export const PlaygroundForm = ({
         onClick={() => { openUIRequestRevisionRef.current++; setOpenUIRequestMode((current) => !current); }}
         disabled={isSending}
         aria-pressed={openUIRequestMode}
-        aria-label={t("playground:composer.openuiMode", "OpenUI") as string}
         data-testid="openui-request-mode-toggle"
-        className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-50 ${
+        className={`${COMPOSER_TOOLBAR_TOKENS.textControl} transition-colors hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 ${
           openUIRequestMode
             ? "bg-primary/10 text-primaryStrong"
             : "text-text-muted"
         }`}
       >
-        <LayoutTemplate className="h-3.5 w-3.5" aria-hidden="true" />
-        <span>{t("playground:composer.openuiMode", "OpenUI")}</span>
+        <LayoutTemplate className="h-4 w-4" aria-hidden="true" />
+        <span>{t("playground:composer.openuiMode", "Interactive response")}</span>
       </button>
     </Tooltip>
   );
@@ -6014,18 +6005,19 @@ export const PlaygroundForm = ({
     />
   );
 
-  const attachmentButton = (
-    <PlaygroundAttachmentButton
-      isProMode={isProMode}
-      chatMode={chatMode}
-      onImageUpload={handleImageUpload}
-      onDocumentUpload={handleDocumentUpload}
-      onOpenKnowledgePanel={openKnowledgePanel}
-      attachmentMenuOpen={attachmentMenuOpen}
-      onAttachmentMenuChange={handleAttachmentMenuChange}
-      t={t}
-    />
-  );
+  // The message-only picker sits beside the paperclip, so it shows and hides with it.
+  const attachmentButton = (<>
+    <PlaygroundAttachmentButton isProMode={isProMode} chatMode={chatMode} onImageUpload={handleImageUpload}
+      onDocumentUpload={handleDocumentUpload} onOpenKnowledgePanel={openKnowledgePanel}
+      onInsertSavedPrompt={() => {
+        setAttachmentMenuOpen(false);
+        dispatchOpenPromptSelect({ source: "attachment-menu", returnFocusSelector: "#textarea-message" });
+      }}
+      attachmentMenuOpen={attachmentMenuOpen} onAttachmentMenuChange={handleAttachmentMenuChange} t={t} />
+    <PromptSelect variant="message" hiddenTrigger selectedSystemPrompt={selectedSystemPrompt}
+      systemPrompt={systemPrompt} setSystemPrompt={setSystemPrompt}
+      setSelectedSystemPrompt={setSelectedSystemPrompt} setSelectedQuickPrompt={setSelectedQuickPrompt} />
+  </>);
   const modelCatalogSubmitDisabledReason = composerModelsLoading && !activeImageCommand &&
     !isSavedRoleplayConversation(historySelection)
     ? toText(t("playground:composer.modelsLoading", "Loading models…")) : null;
@@ -6065,15 +6057,12 @@ export const PlaygroundForm = ({
             provider_hint: currentChatModelSettings.apiProvider,
           }
         : null}
-      promptAssistContextKey={serverChatId
-        ? `server:${serverChatId}`
-        : historyId
-          ? `local:${historyId}`
-          : "local:playground-draft"}
+      promptAssistContextKey={promptAssistContextKey}
       promptAssistBackendKey={promptAssistBackendKey}
       promptAssistAuthorizationRevision={promptAssistAuthorizationRevision}
       sending={isSending}
       surfaceOpen
+      showLabel
       narrow={isMobileViewport}
       onSelectModel={() =>
         openModelSelector({
@@ -7283,15 +7272,6 @@ export const PlaygroundForm = ({
                                 toolsButton={toolsButton}
                                 voiceChatButton={voiceChatButton}
                                 modelUsageBadge={modelUsageBadge}
-                                selectedSystemPrompt={selectedSystemPrompt}
-                                systemPrompt={systemPrompt}
-                                setSystemPrompt={setSystemPrompt}
-                                setSelectedSystemPrompt={
-                                  setSelectedSystemPromptForComposer
-                                }
-                                setSelectedQuickPrompt={
-                                  setSelectedQuickPromptForComposer
-                                }
                                 temporaryChat={temporaryChat}
                                 onToggleTemporaryChat={
                                   handleToggleTemporaryChat
@@ -7321,11 +7301,8 @@ export const PlaygroundForm = ({
                                 voiceChatEnabled={voiceChatEnabled}
                                 speechTooltip={speechTooltipText}
                                 onDictationToggle={handleDictationToggle}
-                                onTemplateSelect={handleTemplateSelect}
+                                onOpenInstructions={openInstructionsFromComposer}
                                 selectedModel={selectedModel}
-                                currentProvider={
-                                  currentChatModelSettings.apiProvider
-                                }
                                 resolvedProviderKey={resolvedProviderKey}
                                 messages={messages}
                                 selectedDocumentsCount={
@@ -7333,17 +7310,6 @@ export const PlaygroundForm = ({
                                 }
                                 uploadedFilesCount={uploadedFiles.length}
                                 serverChatId={serverChatId}
-                                promptAssistContextKey={
-                                  serverChatId
-                                    ? `server:${serverChatId}`
-                                    : historyId
-                                      ? `local:${historyId}`
-                                      : "local:playground-draft"
-                                }
-                                promptAssistBackendKey={promptAssistBackendKey}
-                                promptAssistAuthorizationRevision={
-                                  promptAssistAuthorizationRevision
-                                }
                                 showServerPersistenceHint={
                                   showServerPersistenceHint
                                 }
@@ -7781,10 +7747,19 @@ export const PlaygroundForm = ({
               setOpen={setOpenModelSettings}
               afterClose={completeModelSettingsClose}
               settingsScope={modelSettingsScopeOverride}
+              onOpenInstructions={openInstructionsFromChatSettings}
               isOCREnabled={useOCR}
             />
           </React.Suspense>
         )}
+        <PlaygroundInstructions
+          selectedSystemPrompt={selectedSystemPrompt}
+          setSelectedSystemPrompt={setSelectedSystemPromptForComposer}
+          promptLibrary={promptLibrary}
+          formattingGuideOn={Boolean(appendFormattingGuidePrompt)}
+          improve={{ selectedModel, currentProvider: currentChatModelSettings.apiProvider,
+            promptAssistContextKey, promptAssistBackendKey, promptAssistAuthorizationRevision }}
+        />
         {openActorSettings && (
           <React.Suspense fallback={null}>
             <LazyActorPopout
@@ -7808,6 +7783,7 @@ export const PlaygroundForm = ({
                   : null)
               }
               currentSystemPrompt={systemPrompt}
+              onEditInstructions={openInstructionsFromRolePlaySetup}
               ragPinnedResultIds={ragPinnedResults.map((result) =>
                 String(result.id)
               )}

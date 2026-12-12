@@ -21,7 +21,6 @@ import type { AssistantSelection } from "@/types/assistant-selection";
 import { useStorage } from "@plasmohq/storage/hook";
 import { AssistantSelect } from "@/components/Common/AssistantSelect";
 import { BuddyManagementButton } from "@/components/Common/PersonaBuddy/BuddyManagementButton";
-import { PromptSelect } from "@/components/Common/PromptSelect";
 import { PLAYGROUND_APPEND_FORMATTING_GUIDE_PROMPT_STORAGE_KEY } from "@/utils/output-formatting-guide";
 import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-toolbar-tokens";
 import {
@@ -35,11 +34,8 @@ import {
   ParameterPresets,
   ParameterPresetsDropdown,
   SessionCostEstimation,
-  SystemPromptTemplatesModal,
-  type PromptTemplate,
 } from "./playground-features";
 import {
-  openModelSelector,
   OPEN_ASSISTANT_SELECT_EVENT,
   OPEN_PROMPT_SELECT_EVENT,
 } from "./playground-cockpit-actions";
@@ -80,12 +76,6 @@ export type ComposerToolbarProps = {
   toolsButton: React.ReactNode;
   voiceChatButton: React.ReactNode;
   modelUsageBadge: React.ReactNode;
-  // Prompt select
-  selectedSystemPrompt: string | undefined;
-  systemPrompt: string | undefined;
-  setSystemPrompt: (prompt: string | undefined) => void;
-  setSelectedSystemPrompt: (id: string | undefined) => void;
-  setSelectedQuickPrompt: (prompt: string | undefined) => void;
   // Ephemeral toggle
   temporaryChat: boolean;
   onToggleTemporaryChat: (next: boolean) => void;
@@ -113,11 +103,10 @@ export type ComposerToolbarProps = {
   voiceChatEnabled: boolean;
   speechTooltip: string;
   onDictationToggle: () => void;
-  // Pro-only: parameter presets & templates
-  onTemplateSelect: (template: PromptTemplate) => void;
+  /** Opens the Instructions sheet. */
+  onOpenInstructions: () => void;
   // Pro-only: cost estimation
   selectedModel: string | null;
-  currentProvider?: string | null;
   resolvedProviderKey: string;
   messages: any[];
   // Pro-only: context counts
@@ -125,9 +114,6 @@ export type ComposerToolbarProps = {
   uploadedFilesCount: number;
   // Persistence hints
   serverChatId: string | null;
-  promptAssistContextKey?: string;
-  promptAssistBackendKey?: string | null;
-  promptAssistAuthorizationRevision?: string | null;
   showServerPersistenceHint: boolean;
   onDismissServerPersistenceHint: () => void;
   onFocusConnectionCard: () => void;
@@ -182,13 +168,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
     voiceChatButton,
     promptAssistAction,
     modelUsageBadge,
-    selectedSystemPrompt,
-    systemPrompt,
-    setSystemPrompt,
-    setSelectedSystemPrompt,
-    setSelectedQuickPrompt,
     selectedModel,
-    currentProvider,
     resolvedProviderKey,
     messages,
     temporaryChat,
@@ -213,13 +193,10 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
     voiceChatEnabled,
     speechTooltip,
     onDictationToggle,
-    onTemplateSelect,
+    onOpenInstructions,
     selectedDocumentsCount,
     uploadedFilesCount,
     serverChatId,
-    promptAssistContextKey,
-    promptAssistBackendKey,
-    promptAssistAuthorizationRevision,
     showServerPersistenceHint,
     onDismissServerPersistenceHint,
     onFocusConnectionCard,
@@ -231,7 +208,6 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
   const lastFocusedControlRef = React.useRef<HTMLElement | null>(null);
   const previousPickerOpenRef = React.useRef(false);
   const [assistantPickerOpen, setAssistantPickerOpen] = React.useState(false);
-  const [promptPickerOpen, setPromptPickerOpen] = React.useState(false);
   const pendingCustomizationRevealRef = React.useRef(false);
   // AX-04, decision [14]: in short viewports (max-height 500px, e.g. 400%
   // zoom) this row collapses first, behind one "Composer options" button;
@@ -245,40 +221,30 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
     setAssistantPickerOpen(open);
     if (open) pendingCustomizationRevealRef.current = true;
   }, []);
-  const handlePromptPickerOpen = React.useCallback((open: boolean) => {
-    setPromptPickerOpen(open);
-    if (open) pendingCustomizationRevealRef.current = true;
-  }, []);
   React.useEffect(() => {
-    if (!assistantPickerOpen && !promptPickerOpen)
-      pendingCustomizationRevealRef.current = false;
+    if (!assistantPickerOpen) pendingCustomizationRevealRef.current = false;
     if (!pendingCustomizationRevealRef.current || optionsLoading) return;
     pendingCustomizationRevealRef.current = false;
     setShortRowOpen(true);
     if (!optionsExpanded) onToggleOptions();
-  }, [
-    assistantPickerOpen,
-    promptPickerOpen,
-    optionsLoading,
-    optionsExpanded,
-    onToggleOptions,
-  ]);
+  }, [assistantPickerOpen, optionsLoading, optionsExpanded, onToggleOptions]);
   React.useEffect(() => {
     const revealTools = () => {
       setShortRowOpen(true);
       if (optionsLoading) pendingCustomizationRevealRef.current = true;
       else if (!optionsExpanded) onToggleOptions();
     };
+    // Saved prompts open from the paperclip, which the short row holds.
+    const revealShortRow = () => setShortRowOpen(true);
     window.addEventListener(OPEN_ASSISTANT_SELECT_EVENT, revealTools);
-    window.addEventListener(OPEN_PROMPT_SELECT_EVENT, revealTools);
+    window.addEventListener(OPEN_PROMPT_SELECT_EVENT, revealShortRow);
     return () => {
       window.removeEventListener(OPEN_ASSISTANT_SELECT_EVENT, revealTools);
-      window.removeEventListener(OPEN_PROMPT_SELECT_EVENT, revealTools);
+      window.removeEventListener(OPEN_PROMPT_SELECT_EVENT, revealShortRow);
     };
   }, [optionsExpanded, optionsLoading, onToggleOptions]);
   const [appendFormattingGuidePrompt, setAppendFormattingGuidePrompt] =
     useStorage(PLAYGROUND_APPEND_FORMATTING_GUIDE_PROMPT_STORAGE_KEY, false);
-  const [systemPromptsOpen, setSystemPromptsOpen] = React.useState(false);
   const [generationStyleOpen, setGenerationStyleOpen] = React.useState(false);
   // Retained hidden controls and detached portals are both invalid return targets.
   // Repair only focus still owned by that disappearing control, never another task.
@@ -333,7 +299,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
       else if (isVisible(props.focusFallbackRef?.current ?? null))
         props.focusFallbackRef?.current?.focus();
     };
-    const pickerOpen = assistantPickerOpen || promptPickerOpen;
+    const pickerOpen = assistantPickerOpen;
     const pickerClosing = previousPickerOpenRef.current && !pickerOpen;
     previousPickerOpenRef.current = pickerOpen;
     // Let an existing picker return to its visible trigger before qualifying it.
@@ -347,9 +313,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
     optionsExpanded,
     optionsLoading,
     assistantPickerOpen,
-    promptPickerOpen,
     nestedDisclosureOpen,
-    systemPromptsOpen,
     generationStyleOpen,
     props.focusFallbackRef,
   ]);
@@ -361,7 +325,11 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
     temporaryChat,
   );
   // One size grammar for toolbar controls: 32px desktop, 44px touch ([3]).
-  const controlClass = `${COMPOSER_TOOLBAR_TOKENS.textControl} text-text-muted transition-colors hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`;
+  const controlBase = `${COMPOSER_TOOLBAR_TOKENS.textControl} transition-colors hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`;
+  const controlClass = `${controlBase} text-text-muted`;
+  // An "on" toggle must drop the muted colour: it wins over text-primaryStrong in the stylesheet.
+  const toggleClass = (on: boolean) =>
+    `${controlBase} ${on ? "bg-primary/10 text-primaryStrong" : "text-text-muted"}`;
   const activeContextItems = contextItems.filter(
     (item) =>
       item.id !== "model" &&
@@ -387,8 +355,14 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
         openUIRequestMode
       ? "active"
       : null;
+  // At-rest budget readouts are noise in Tools; as warnings they join the
+  // strip above, and the token meter's context window dialog keeps the detail.
   const neutralContextItems = contextItems.filter(
-    (item) => item.tone === "neutral" && !activeContextItems.includes(item),
+    (item) =>
+      item.tone === "neutral" &&
+      !activeContextItems.includes(item) &&
+      item.id !== "truncationRisk" &&
+      item.id !== "contextMix",
   );
   const dictationControl = hasDictation ? (
     <Tooltip title={speechTooltip}>
@@ -411,7 +385,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
         }
         aria-pressed={dictationActive}
         data-testid="dictation-button"
-        className={`${controlClass} disabled:cursor-not-allowed disabled:opacity-50 ${dictationActive ? "bg-primary/10 text-primaryStrong" : ""}`}
+        className={`${toggleClass(dictationActive)} disabled:cursor-not-allowed disabled:opacity-50`}
       >
         <MicIcon className="h-4 w-4" aria-hidden="true" />
         {dictationActive && (
@@ -422,47 +396,6 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
       </button>
     </Tooltip>
   ) : null;
-
-  const promptSelectControl = React.useMemo(
-    () => (
-      <PromptSelect
-        selectedSystemPrompt={selectedSystemPrompt}
-        systemPrompt={systemPrompt}
-        setSystemPrompt={setSystemPrompt}
-        setSelectedSystemPrompt={setSelectedSystemPrompt}
-        setSelectedQuickPrompt={setSelectedQuickPrompt}
-        selectedModel={selectedModel}
-        currentProvider={currentProvider}
-        promptAssistContextKey={
-          promptAssistContextKey ?? serverChatId ?? "playground-draft"
-        }
-        promptAssistBackendKey={promptAssistBackendKey}
-        promptAssistAuthorizationRevision={promptAssistAuthorizationRevision}
-        onOpenChange={handlePromptPickerOpen}
-        onSelectModel={() =>
-          openModelSelector({
-            returnFocusSelector: "[data-testid='chat-prompt-select']",
-          })
-        }
-        iconClassName="h-4 w-4"
-        className="text-text-muted hover:text-text"
-      />
-    ),
-    [
-      selectedSystemPrompt,
-      selectedModel,
-      currentProvider,
-      promptAssistContextKey,
-      promptAssistBackendKey,
-      promptAssistAuthorizationRevision,
-      serverChatId,
-      setSelectedQuickPrompt,
-      setSelectedSystemPrompt,
-      setSystemPrompt,
-      systemPrompt,
-      handlePromptPickerOpen,
-    ],
-  );
 
   const characterSelectControl = React.useMemo(
     () => (
@@ -498,8 +431,6 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
           !event.nativeEvent.isComposing &&
           !nestedDisclosureOpen &&
           !assistantPickerOpen &&
-          !promptPickerOpen &&
-          !systemPromptsOpen &&
           !generationStyleOpen &&
           !(event.target as HTMLElement).closest(
             '[role="dialog"], [role="listbox"], [role="menu"]',
@@ -514,16 +445,6 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
       }}
       className={`w-full ${shortRowOpen ? "" : SHORT_VIEWPORT_INLINE}`}
     >
-      <SystemPromptTemplatesModal
-        open={systemPromptsOpen}
-        onClose={() => setSystemPromptsOpen(false)}
-        onSelect={(template: PromptTemplate) => {
-          onTemplateSelect(template);
-          setSystemPromptsOpen(false);
-        }}
-        systemPrompt={systemPrompt}
-        onSystemPromptChange={setSystemPrompt}
-      />
       <Modal
         title={t("playground:presets.title", "Generation style") as string}
         open={generationStyleOpen}
@@ -736,20 +657,11 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
                   type="button"
                   onClick={() => onToggleKnowledgePanel("search")}
                   aria-expanded={contextToolsOpen}
-                  aria-pressed={contextToolsOpen}
                   data-testid="knowledge-search-toggle"
-                  className={controlClass}
+                  className={toggleClass(contextToolsOpen)}
                 >
                   <Search className="h-4 w-4" aria-hidden="true" />
-                  {contextToolsOpen
-                    ? t(
-                        "playground:composer.contextKnowledgeClose",
-                        "Close Search & Context",
-                      )
-                    : t(
-                        "playground:composer.contextKnowledge",
-                        "Search & Context",
-                      )}
+                  {t("playground:composer.contextKnowledge", "Search & Context")}
                 </button>
                 {hasWebSearch && (
                   <button
@@ -760,7 +672,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
                       t("playground:tools.webSearch", "Web search") as string
                     }
                     data-testid="web-search-toggle"
-                    className={`${controlClass} ${webSearch ? "bg-primary/10 text-primaryStrong" : ""}`}
+                    className={toggleClass(webSearch)}
                   >
                     <Globe className="h-4 w-4" aria-hidden="true" />
                     {t("playground:tools.webSearch", "Web search")}
@@ -789,17 +701,13 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
             </h2>
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-1">
-                {promptSelectControl}
-                <span aria-hidden="true" className="h-4 w-px bg-border" />
                 <button
                   type="button"
-                  onClick={
-                    rolePlayActions?.onOpenSystemPrompts ??
-                    (() => setSystemPromptsOpen(true))
-                  }
+                  data-testid="composer-instructions-button"
+                  onClick={onOpenInstructions}
                   className={controlClass}
                 >
-                  {t("playground:templates.button", "System prompts")}
+                  {t("playground:composer.instructions", "Instructions")}
                 </button>
                 {promptAssistAction}
               </div>
@@ -857,7 +765,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
                   title={`${modelSummaryLabel} · ${promptSummaryLabel}`}
                 >
                   <Gauge className="h-4 w-4" aria-hidden="true" />
-                  {t("playground:composer.chatSettings", "Chat Settings")}
+                  {t("playground:composer.chatSettings", "Chat settings")}
                 </button>
                 <button
                   type="button"
@@ -880,7 +788,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
                   }
                   aria-pressed={appendFormattingGuidePrompt}
                   data-testid="composer-formatting-guide-toggle"
-                  className={`${controlClass} ${appendFormattingGuidePrompt ? "bg-primary/10 text-primaryStrong" : ""}`}
+                  className={toggleClass(appendFormattingGuidePrompt)}
                 >
                   <FileText className="h-4 w-4" aria-hidden="true" />
                   {t(

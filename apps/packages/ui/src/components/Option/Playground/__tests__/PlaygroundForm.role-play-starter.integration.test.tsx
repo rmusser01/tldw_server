@@ -69,8 +69,12 @@ type SettingsSelectionState = {
 // Declared local sources have acknowledged rows/profile; only the table engine is doubled.
 vi.mock("@/db/dexie/schema", async () => ({ db: (await import("@/hooks/chat/__tests__/local-history-fixture")).memory }))
 import { seedLocalFork } from "@/hooks/chat/__tests__/local-history-fixture"
+import { WEB_SEARCH_FAILED_EVENT } from "@/utils/web-search-events"
+import { dispatchOpenInstructions } from "@/utils/instructions-events"
+import { PROMPT_TEMPLATES } from "../SystemPromptTemplates"
 
 const queuedDocumentPreparation = vi.hoisted(() => vi.fn())
+const notificationWarning = vi.hoisted(() => vi.fn())
 vi.mock("@/services/chat-document-processing", async original => ({
   ...await original<typeof import("@/services/chat-document-processing")>(),
   prepareChatDocumentAttachmentsForSend: queuedDocumentPreparation
@@ -231,6 +235,19 @@ const selectedCharacterState = vi.hoisted(() => ({
   value: null as any,
   setSelectedCharacter: vi.fn(async (_next: unknown) => undefined)
 }))
+const instructionsFixture = vi.hoisted(() => ({
+  getPromptById: null as null | ((id: string) => Promise<unknown>)
+}))
+vi.mock("@/db/dexie/helpers", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/db/dexie/helpers")>()
+  return {
+    ...actual,
+    getPromptById: (id: string, ...rest: unknown[]) =>
+      instructionsFixture.getPromptById
+        ? instructionsFixture.getPromptById(id)
+        : (actual.getPromptById as (...args: unknown[]) => unknown)(id, ...rest)
+  }
+})
 const chatModelSettingsState = vi.hoisted(() => ({
   systemPrompt: "",
   setSystemPrompt: vi.fn<ModelSettingsStore["setSystemPrompt"]>(),
@@ -740,6 +757,7 @@ vi.mock("antd", async (original) => {
         </section>
       ) : null,
     Skeleton: actual.Skeleton,
+    Tabs: actual.Tabs,
     Popover: ({ children }: { children: React.ReactNode }) => <>{children}</>,
     Radio: {
       Group: ({ children }: { children: React.ReactNode }) => (
@@ -1235,10 +1253,11 @@ vi.mock("../ComposerToolbar", async importOriginal => {
     sendControl,
     rolePlayActions,
     contextItems,
-    setSelectedSystemPrompt,
-    onOpenModelSettings
+    onOpenModelSettings,
+    onOpenInstructions
   }: {
     onOpenModelSettings?: () => void
+    onOpenInstructions?: () => void
     serverChatId?: string | null
     onRolePlayTriggerCapture?: (element: HTMLButtonElement) => void
     modelSelectButton?: React.ReactNode
@@ -1247,11 +1266,11 @@ vi.mock("../ComposerToolbar", async importOriginal => {
     sendControl?: React.ReactNode
     contextItems?: { label?: React.ReactNode; value?: React.ReactNode }[]
     rolePlayActions?: { onOpenRolePlaySetup?: () => void }
-    setSelectedSystemPrompt?: (id: string | undefined) => void
   }) => (
     <div data-testid="composer-toolbar">
       <span data-testid="composer-context-items">{JSON.stringify(contextItems?.map(item => ({label: item.label, value: item.value})))}</span>
       <button type="button" onClick={onOpenModelSettings}>Open default model settings</button>
+      <button type="button" onClick={onOpenInstructions}>Open instructions</button>
       {modelSelectButton}
       {researchLaunchButton}
       {toolsButton}
@@ -1263,16 +1282,6 @@ vi.mock("../ComposerToolbar", async importOriginal => {
         <BuddyManagementButton target={serverChatId ? { scope_type: "conversation", scope_id: serverChatId } : null} onConversationSettings={rolePlayActions?.onOpenRolePlaySetup} />
       </div>
       <button type="button" onClick={rolePlayActions?.onOpenRolePlaySetup}>Open role-play setup</button>
-      <button
-        type="button"
-        onClick={() => setSelectedSystemPrompt?.("prompt-1")}>
-        Reselect system prompt
-      </button>
-      <button
-        type="button"
-        onClick={() => setSelectedSystemPrompt?.("prompt-2")}>
-        Change system prompt
-      </button>
     </div>
   )
 
@@ -1461,16 +1470,10 @@ vi.mock("../RolePlaySetupDrawer", async (original) => {
                 name: "Guide",
                 metadata: { selectionMode: "tracked" }
               },
-              behaviorTemplate: {
-                id: "guarded-behavior",
-                title: "Guarded behavior",
-                content: "Original behavior proposal",
-                category: "roleplay"
-              },
               generationPresetKey: "precise"
             })
           }>
-          Apply behavior and generation setup
+          Apply identity and generation setup
         </button>
         <button
           onClick={() =>
@@ -1481,16 +1484,10 @@ vi.mock("../RolePlaySetupDrawer", async (original) => {
                 name: "Guide",
                 metadata: { selectionMode: "overlay" }
               },
-              behaviorTemplate: {
-                id: "guarded-behavior",
-                title: "Guarded behavior",
-                content: "Original behavior proposal",
-                category: "roleplay"
-              },
               generationPresetKey: "precise"
             })
           }>
-          Apply overlay behavior and generation setup
+          Apply overlay identity and generation setup
         </button>
         <button onClick={applySaved}>Apply owned model saved setup</button>
         <button
@@ -1592,14 +1589,16 @@ vi.mock("../useMobileComposerViewport", () => ({
 
 const modelSettingsBoundary = vi.hoisted(() => ({ enabled: false, afterClose: null as null | (() => void) }))
 vi.mock("@/components/Common/Settings/CurrentChatModelSettings", () => ({
-  CurrentChatModelSettings: ({ open, setOpen, afterClose, settingsScope }: {
+  CurrentChatModelSettings: ({ open, setOpen, afterClose, settingsScope, onOpenInstructions }: {
     open: boolean; setOpen: (value: boolean) => void; afterClose?: () => void; settingsScope?: string | null
+    onOpenInstructions?: () => void
   }) => {
     React.useEffect(() => {
       if (modelSettingsBoundary.enabled && !open) modelSettingsBoundary.afterClose = afterClose ?? null
     }, [open, afterClose])
     return modelSettingsBoundary.enabled ? <section data-testid="held-model-editor" data-open={String(open)} data-scope={settingsScope ?? ""}>
       <button onClick={() => setOpen(false)}>Close held model editor</button>
+      {onOpenInstructions ? <button onClick={onOpenInstructions}>Edit in Instructions</button> : null}
     </section> : null
   }
 }))
@@ -1609,6 +1608,7 @@ vi.mock("@/components/Common/Settings/ActorPopout", () => ({
 }))
 
 vi.mock("@/services/tldw-server", () => ({
+  systemPromptForNonRagOption: vi.fn(async () => ""),
   defaultEmbeddingModelForRag: vi.fn(async () => "embedding"),
   fetchChatModels: vi.fn(async () => []),
   fetchImageModels: vi.fn(async () => [])
@@ -1714,7 +1714,7 @@ vi.mock("@/hooks/useAntdNotification", () => ({
   useAntdNotification: () => ({
     success: vi.fn(),
     error: nativeSetupFixture.error,
-    warning: vi.fn(),
+    warning: notificationWarning,
     info: vi.fn()
   })
 }))
@@ -1875,6 +1875,7 @@ vi.mock("@/hooks/playground", () => ({
 }))
 
 beforeEach(async () => {
+  instructionsFixture.getPromptById = null
   modelCatalogQueryOptions.loading = false
   modelCatalogQueryOptions.imageCommand = false
   modelSettingsBoundary.enabled = false
@@ -2935,9 +2936,10 @@ describe("PlaygroundForm role-play starter", () => {
   )
 
   it.each(["uninterrupted", "same-value model revision"] as const)(
-    "Form manual Scene CAS preserves its original selected-model lease after behavior settles (%s)",
+    "Form manual Scene CAS preserves its original selected-model lease after a generation change settles (%s)",
     async (retirement) => {
       nativeSetupFixture.realSettings = true
+      nativeSetupFixture.realRolePlayPresets = true
       const modelStore = nativeSetupFixture.actualSettingsStore!
       modelStore.getState().setActiveSettingsScope("openai:deepseek-chat")
       modelStore
@@ -2967,10 +2969,7 @@ describe("PlaygroundForm role-play starter", () => {
         return record === undefined ? undefined : structuredClone(record)
       })
       try {
-        expect(
-          screen.getByRole("button", { name: "Clear behavior" })
-        ).toBeEnabled()
-        await f.user.click(screen.getByRole("button", { name: "Clear behavior" }))
+        await f.user.click(screen.getByRole("radio", { name: "Precise" }))
         await f.user.click(
           screen.getByRole("button", { name: "Apply" })
         )
@@ -2986,9 +2985,9 @@ describe("PlaygroundForm role-play starter", () => {
           expect.objectContaining({
             activeSettingsScope: "openai:deepseek-chat",
             apiProvider: "openai",
-            systemPrompt: "",
-            systemPromptTemplateId: undefined,
-            temperature: 0.4
+            systemPrompt: "Original manual behavior",
+            temperature: 0.2,
+            topP: 0.8
           })
         )
         expect(save.target?.key).toBe(f.target.key)
@@ -3589,10 +3588,9 @@ describe("PlaygroundForm role-play starter", () => {
 
   it.each([
     "uninterrupted",
-    "first behavior setter",
-    "behavior settings setter"
+    "generation settings setter"
   ] as const)(
-    "Form role-play continuation fences behavior and generation after %s",
+    "Form role-play continuation fences generation and leaves instructions alone after %s",
     async (boundary) => {
       const f = prepareQualifiedSceneSource("fresh")
       f.source.serverChatAssistantKind = null
@@ -3600,8 +3598,6 @@ describe("PlaygroundForm role-play starter", () => {
       f.source.serverChatCharacterId = null
       nativeSetupFixture.realRolePlayPresets = true
       const settings = nativeSetupFixture.settings!
-      const originalSystemPromptWriter =
-        chatModelSettingsState.setSystemPrompt.getMockImplementation()!
       let foreign:
         | {
             address: ChatDraftAddress
@@ -3638,17 +3634,14 @@ describe("PlaygroundForm role-play starter", () => {
           quickPromptRevision: f.source.quickPromptRevision
         }
       }
-      chatModelSettingsState.setSystemPrompt.mockImplementation((prompt) => {
-        originalSystemPromptWriter(prompt)
-        if (boundary === "first behavior setter") replace()
-      })
+      const entryInstructions = {
+        systemPrompt: settings.systemPrompt,
+        systemPromptTemplateId: settings.systemPromptTemplateId
+      }
       chatModelSettingsState.updateSettings.mockImplementation(
         (updates: Partial<import("@/store/model").ChatModelSettings>) => {
           Object.assign(settings, updates)
-          if (
-            boundary === "behavior settings setter" &&
-            "systemPromptTemplateId" in updates
-          )
+          if (boundary === "generation settings setter" && "temperature" in updates && !foreign)
             replace()
         }
       )
@@ -3660,41 +3653,29 @@ describe("PlaygroundForm role-play starter", () => {
         )
         await user.click(
           await screen.findByRole("button", {
-            name: "Apply overlay behavior and generation setup"
+            name: "Apply overlay identity and generation setup"
           })
         )
         let accepted: boolean | void
         await act(async () => {
           accepted = await nativeSetupFixture.selectionApply
         })
-        expect(
-          chatModelSettingsState.setSystemPrompt
-        ).toHaveBeenCalledExactlyOnceWith("Original behavior proposal")
+        // Behavior is edited in Instructions now: Apply never writes it.
+        expect(chatModelSettingsState.setSystemPrompt).not.toHaveBeenCalled()
         if (boundary === "uninterrupted") {
           expect(accepted!).toBe(true)
-          expect(chatModelSettingsState.updateSettings).toHaveBeenCalledTimes(2)
           expect(settings).toEqual(
-            expect.objectContaining({
-              systemPrompt: "Original behavior proposal",
-              systemPromptTemplateId: "guarded-behavior",
-              temperature: 0.2,
-              topP: 0.8,
-              topK: 20
-            })
+            expect.objectContaining({ temperature: 0.2, topP: 0.8, topK: 20 })
           )
-          expect(
-            f.source.setSelectedSystemPrompt
-          ).toHaveBeenCalledExactlyOnceWith(undefined)
-          expect(f.source.setSelectedQuickPrompt).toHaveBeenCalledExactlyOnceWith(
-            null
-          )
+          expect(settings.systemPrompt).toBe(entryInstructions.systemPrompt)
+          expect(settings.systemPromptTemplateId).toBe(entryInstructions.systemPromptTemplateId)
+          expect(f.source.setSelectedSystemPrompt).not.toHaveBeenCalled()
+          expect(f.source.setSelectedQuickPrompt).not.toHaveBeenCalled()
           expect(f.source.chatDraftAddress).toBe(f.address)
         } else {
           expect(foreign).toBeDefined()
           expect(accepted!).toBe(false)
-          expect(chatModelSettingsState.updateSettings).toHaveBeenCalledTimes(
-            boundary === "first behavior setter" ? 0 : 1
-          )
+          expect(chatModelSettingsState.updateSettings).toHaveBeenCalledTimes(1)
           expect(f.source.setSelectedSystemPrompt).not.toHaveBeenCalled()
           // The new composer may acquire its own command once. Old Apply must
           // never use the unadorned clear that bypasses command ownership.
@@ -4486,7 +4467,7 @@ describe("PlaygroundForm role-play starter", () => {
         )
         await user.click(
           await screen.findByRole("button", {
-            name: "Apply overlay behavior and generation setup"
+            name: "Apply overlay identity and generation setup"
           })
         )
         await waitFor(() =>
@@ -4523,21 +4504,17 @@ describe("PlaygroundForm role-play starter", () => {
         })
         expect(accepted!).toBe(retirement === "uninterrupted")
         if (retirement === "uninterrupted") {
+          // Apply carries generation only; the instructions stay as they were.
           expect(modelStore.getState()).toEqual(
             expect.objectContaining({
-              systemPrompt: "Original behavior proposal",
-              systemPromptTemplateId: "guarded-behavior",
+              systemPrompt: "Original behavior",
               temperature: 0.2,
               topP: 0.8,
               topK: 20
             })
           )
-          expect(
-            f.source.setSelectedSystemPrompt
-          ).toHaveBeenCalledExactlyOnceWith(undefined)
-          expect(f.source.setSelectedQuickPrompt).toHaveBeenCalledExactlyOnceWith(
-            null
-          )
+          expect(f.source.setSelectedSystemPrompt).not.toHaveBeenCalled()
+          expect(f.source.setSelectedQuickPrompt).not.toHaveBeenCalled()
         } else {
           expect(modelStore.getState()).toBe(editedSettings)
           expect(modelStore.getState()).toEqual(
@@ -5237,6 +5214,23 @@ describe("PlaygroundForm role-play starter", () => {
     } finally { window.removeEventListener(CHAT_ROUTE_REPLACEMENT_EVENT, route); view.unmount() }
   })
 
+  it.each([
+    ["Tools", null],
+    ["the cockpit", "openai:deepseek-chat"]
+  ] as const)("links Chat settings opened from %s to the Instructions sheet", async (_opener, scope) => {
+    prepareNativeSource()
+    modelSettingsBoundary.enabled = true
+    const user = userEvent.setup()
+    const view = render(<PlaygroundForm droppedFiles={[]} />)
+    try {
+      if (scope) act(() => window.dispatchEvent(new CustomEvent("tldw:open-model-settings", { detail: { settingsScope: scope } })))
+      else await user.click(screen.getByRole("button", { name: "Open default model settings" }))
+      await screen.findByTestId("held-model-editor")
+      await user.click(screen.getByRole("button", { name: "Edit in Instructions" }))
+      expect(await screen.findByRole("dialog", { name: "Instructions" })).toBeInTheDocument()
+    } finally { view.unmount() }
+  })
+
   it("clears an explicit scope when the default composer opener reopens during close", async () => {
     prepareNativeSource()
     modelSettingsBoundary.enabled = true
@@ -5410,7 +5404,7 @@ describe("PlaygroundForm role-play starter", () => {
     await waitFor(() => expect(trigger).toBeEnabled())
     await user.click(trigger)
     await user.click(screen.getByRole("button", { name: "Search & Context" }))
-    const search = screen.getByRole("button", { name: "Close Search & Context" })
+    const search = screen.getByRole("button", { name: "Search & Context", expanded: true })
     search.focus()
     await user.keyboard("{Escape}")
     expect(trigger).toHaveAttribute("aria-expanded", "false")
@@ -7438,26 +7432,152 @@ describe("PlaygroundForm role-play starter", () => {
     expect(screen.getByTestId("setup-character")).toHaveTextContent("None")
   })
 
+  // The sheet's Save runs the composer's selection setter, which clears the
+  // override and template id only when the selected library prompt changes.
   it("clears a custom override only when the selected system template identity changes", async () => {
     const user = userEvent.setup()
-    playgroundFormMessageOptionState.value = {
-      ...createMessageOptionState(),
-      selectedSystemPrompt: "prompt-1"
-    }
+    instructionsFixture.getPromptById = async (id) =>
+      id === "prompt-1" ? { id, title: "House", content: "House rules.", is_system: true, system_prompt: "House rules.", createdAt: 0 } : null
+    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), selectedSystemPrompt: "prompt-1" }
     chatModelSettingsState.systemPrompt = "Conversation override"
-
     render(<PlaygroundForm droppedFiles={[]} />)
 
-    await user.click(screen.getByRole("button", { name: "Reselect system prompt" }))
-
+    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    let sheet = await screen.findByRole("dialog", { name: "Instructions" })
+    await waitFor(() => expect(within(sheet).getByRole("button", { name: "Save" })).toBeEnabled())
+    await user.click(within(sheet).getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Instructions" })).toBeNull())
     expect(chatModelSettingsState.updateSetting).not.toHaveBeenCalled()
 
-    await user.click(screen.getByRole("button", { name: "Change system prompt" }))
+    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    sheet = await screen.findByRole("dialog", { name: "Instructions" })
+    await user.click(within(sheet).getByRole("tab", { name: /Templates/ }))
+    const template = PROMPT_TEMPLATES[0]
+    await user.click(within(within(sheet).getByText(template.title).closest("li") as HTMLElement).getByRole("button", { name: "Use" }))
+    await user.click(within(sheet).getByRole("button", { name: "Save" }))
 
-    expect(chatModelSettingsState.updateSetting.mock.calls).toEqual([
+    await waitFor(() => expect(chatModelSettingsState.updateSetting.mock.calls).toEqual([
       ["systemPromptTemplateId", undefined],
       ["systemPrompt", undefined]
-    ])
+    ]))
+  })
+
+  it("keeps typed instructions when no library prompt was selected", async () => {
+    const user = userEvent.setup()
+    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), selectedSystemPrompt: null }
+    chatModelSettingsState.systemPrompt = "Typed instructions"
+    render(<PlaygroundForm droppedFiles={[]} />)
+
+    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    const sheet = await screen.findByRole("dialog", { name: "Instructions" })
+    await waitFor(() => expect(within(sheet).getByRole("button", { name: "Save" })).toBeEnabled())
+    await user.click(within(sheet).getByRole("button", { name: "Save" }))
+
+    await waitFor(() => expect(chatModelSettingsState.setSystemPrompt).toHaveBeenCalledWith("Typed instructions"))
+    expect(chatModelSettingsState.updateSetting).not.toHaveBeenCalled()
+  })
+
+  it("opens Instructions from Tools and saves a template", async () => {
+    const user = userEvent.setup()
+    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), selectedSystemPrompt: null }
+    chatModelSettingsState.systemPrompt = ""
+    render(<PlaygroundForm droppedFiles={[]} />)
+
+    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    const sheet = await screen.findByRole("dialog", { name: "Instructions" })
+    const template = PROMPT_TEMPLATES[0]
+    await user.click(within(within(sheet).getByText(template.title).closest("li")!).getByRole("button", { name: "Use" }))
+    await user.click(within(sheet).getByRole("button", { name: "Save" }))
+
+    await waitFor(() => expect(chatModelSettingsState.setSystemPrompt).toHaveBeenCalledWith(template.content))
+    expect(chatModelSettingsState.updateSettings).toHaveBeenCalledWith({ systemPromptTemplateId: template.id })
+    expect(playgroundFormMessageOptionState.value.setSelectedSystemPrompt).not.toHaveBeenCalled()
+  })
+
+  it("keeps a non-system library prompt selected on an unchanged Save", async () => {
+    const user = userEvent.setup()
+    instructionsFixture.getPromptById = async (id) =>
+      id === "p-lib" ? { id, title: "Brief", content: "Summarize.", is_system: false, system_prompt: "Be brief.", createdAt: 0 } : null
+    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), selectedSystemPrompt: "p-lib" }
+    chatModelSettingsState.systemPrompt = ""
+    render(<PlaygroundForm droppedFiles={[]} />)
+
+    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    const sheet = await screen.findByRole("dialog", { name: "Instructions" })
+    await waitFor(() => expect(within(sheet).getByTestId("instructions-source")).toHaveTextContent("Library · Brief"))
+    expect(within(sheet).getByRole("textbox", { name: "Instructions text" })).toHaveValue("Be brief.")
+    await user.click(within(sheet).getByRole("button", { name: "Save" }))
+
+    await waitFor(() => expect(chatModelSettingsState.setSystemPrompt).toHaveBeenCalledWith(""))
+    expect(playgroundFormMessageOptionState.value.setSelectedSystemPrompt).not.toHaveBeenCalled()
+    expect(playgroundFormMessageOptionState.value.selectedSystemPrompt).toBe("p-lib")
+  })
+
+  it("disables Save until the library prompt resolves", async () => {
+    const user = userEvent.setup()
+    instructionsFixture.getPromptById = () => new Promise(() => {})
+    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), selectedSystemPrompt: "p-lib" }
+    render(<PlaygroundForm droppedFiles={[]} />)
+
+    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    const sheet = await screen.findByRole("dialog", { name: "Instructions" })
+    expect(within(sheet).getByRole("button", { name: "Save" })).toBeDisabled()
+  })
+
+  it("Save with an empty box stops the library prompt", async () => {
+    const user = userEvent.setup()
+    instructionsFixture.getPromptById = async (id) =>
+      ({ id, title: "Brief", content: "Be brief.", is_system: true, createdAt: 0 })
+    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), selectedSystemPrompt: "p-lib" }
+    chatModelSettingsState.systemPrompt = ""
+    render(<PlaygroundForm droppedFiles={[]} />)
+
+    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    const sheet = await screen.findByRole("dialog", { name: "Instructions" })
+    const box = within(sheet).getByRole("textbox", { name: "Instructions text" })
+    await waitFor(() => expect(box).toHaveValue("Be brief."))
+    await user.clear(box)
+    await user.click(within(sheet).getByRole("button", { name: "Save" }))
+
+    await waitFor(() => expect(playgroundFormMessageOptionState.value.setSelectedSystemPrompt).toHaveBeenCalledWith(undefined))
+    expect(chatModelSettingsState.setSystemPrompt).toHaveBeenCalledWith("")
+  })
+
+  it("opens on a dangling library id without crashing", async () => {
+    const user = userEvent.setup()
+    instructionsFixture.getPromptById = async () => null
+    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), selectedSystemPrompt: "missing" }
+    chatModelSettingsState.systemPrompt = ""
+    render(<PlaygroundForm droppedFiles={[]} />)
+
+    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    const sheet = await screen.findByRole("dialog", { name: "Instructions" })
+    await waitFor(() => expect(within(sheet).getByTestId("instructions-source")).toHaveTextContent("None"))
+  })
+
+  it("opens Instructions from the window event", async () => {
+    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), selectedSystemPrompt: null }
+    render(<PlaygroundForm droppedFiles={[]} />)
+
+    act(() => dispatchOpenInstructions({ source: "test" }))
+    expect(await screen.findByRole("dialog", { name: "Instructions" })).toBeInTheDocument()
+  })
+
+  it("warns when web search fails", () => {
+    notificationWarning.mockClear()
+    render(<PlaygroundForm droppedFiles={[]} />)
+
+    act(() => {
+      window.dispatchEvent(new Event(WEB_SEARCH_FAILED_EVENT))
+    })
+
+    expect(notificationWarning).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: "Web search failed",
+        // Point at the page that really holds the web search settings.
+        description: expect.stringContaining("Settings › Preferences"),
+      })
+    )
   })
 
   it("does not crash role-play state derivation when document context is null", () => {

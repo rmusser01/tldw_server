@@ -218,12 +218,12 @@ export function useSlashCommands({
       {
         id: "slash-prompt",
         command: "prompt",
-        label: t("playground:composer.slashPrompt", "Use a prompt"),
+        label: t("playground:composer.slashPrompt", "Insert saved prompt"),
         description: t(
           "playground:composer.slashPromptDesc",
-          "Pick a saved prompt for this chat"
+          "Add a saved prompt to your message"
         ),
-        keywords: ["prompts", "template", "system"],
+        keywords: ["prompts", "template", "insert"],
         // `/prompt weekly` opens the picker searching "weekly"; nothing is sent.
         standalone: true,
         consumesArgument: true,

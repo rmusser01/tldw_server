@@ -867,7 +867,7 @@ describe("Playground cockpit controls", () => {
         within(contextRail).queryByText("Draft a concise summary"),
       ).not.toBeInTheDocument();
       fireEvent.click(
-        within(contextRail).getByRole("button", { name: "Clear prompt" }),
+        within(contextRail).getByRole("button", { name: "Clear instructions" }),
       );
       expect(messageOptionState.value.setSelectedQuickPrompt).toHaveBeenCalledWith(
         null,
@@ -1054,6 +1054,10 @@ describe("Playground cockpit controls", () => {
       await screen.findByTestId("playground-cockpit-left-rail"),
     ).getByTestId("playground-context-rail");
     expect(within(contextRail).getByText("Web search")).toBeInTheDocument();
+    // Web search stays on across messages, so the rail must not say "next message".
+    expect(
+      within(contextRail).getByText("On until you turn it off."),
+    ).toBeInTheDocument();
     expect(
       within(contextRail).getByRole("button", { name: "Disable web search" }),
     ).toBeInTheDocument();
@@ -1135,7 +1139,7 @@ describe("Playground cockpit controls", () => {
 
     fireEvent.click(
       within(promptSource as HTMLElement).getByRole("button", {
-        name: "Clear prompt",
+        name: "Clear instructions",
       }),
     );
     expect(messageOptionState.value.setSelectedQuickPrompt).toHaveBeenCalledWith(

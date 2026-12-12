@@ -47,6 +47,25 @@ describe("PromptAssistMenu", () => {
     expect(trigger.parentElement).not.toContainElement(actions)
   })
 
+  it("shows its name beside the icon when placed among labelled Tools controls", () => {
+    render(
+      <PromptAssistMenu
+        draft="Draft"
+        capability="supported"
+        modelSelection={{ selected_model: "auto" }}
+        onImproveNow={vi.fn()}
+        onReviewChanges={vi.fn()}
+        compact
+        showLabel
+        placement="top"
+      />
+    )
+
+    const trigger = screen.getByRole("button", { name: "Improve prompt" })
+    expect(trigger).toHaveTextContent("Improve prompt")
+    expect(trigger).not.toHaveClass("w-11")
+  })
+
   // CC-07 (#3101): the 44px bordered trigger outweighed Send on desktop.
   it("keeps the compact trigger a 32px ghost icon beside Send on wider screens", () => {
     render(
