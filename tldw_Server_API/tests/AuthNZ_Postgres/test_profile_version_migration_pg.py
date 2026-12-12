@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import secrets
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+import asyncpg
 import pytest
 from loguru import logger
 
@@ -58,6 +60,71 @@ def test_fresh_postgres_schema_declares_durable_profile_version() -> None:
     schema_sql = _POSTGRES_SCHEMA_PATH.read_text(encoding="utf-8").upper()
 
     assert "PROFILE_VERSION TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP" in schema_sql
+
+
+@pytest.mark.parametrize("startup_path", ["pool", "core_tables"])
+@pytest.mark.asyncio
+async def test_authnz_startup_waits_for_profile_lock_before_organizations_ddl(
+    pg_temp_db: dict[str, object], startup_path: str,
+) -> None:
+    from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+    from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import (
+        ensure_authnz_core_tables_pg,
+    )
+    from tldw_Server_API.app.core.AuthNZ.postgres_profile_version_schema import (
+        _PROFILE_VERSION_MIGRATION_LOCK_KEY,
+    )
+    from tldw_Server_API.app.core.AuthNZ.settings import Settings
+
+    dsn = str(pg_temp_db["dsn"])
+    pool = DatabasePool(
+        Settings(
+            AUTH_MODE="multi_user",
+            DATABASE_URL=dsn,
+            JWT_SECRET_KEY=secrets.token_hex(32),
+        )
+    )
+    holder: asyncpg.Connection | None = None
+    contender: asyncio.Task[bool | None] | None = None
+    try:
+        await pool.initialize()
+        # The fixture owner can probe exact PostgreSQL lock modes without a schema write.
+        holder = await asyncpg.connect(dsn, timeout=5)
+        async with holder.transaction():
+            await holder.fetchval(
+                "SELECT pg_advisory_xact_lock($1)", _PROFILE_VERSION_MIGRATION_LOCK_KEY
+            )
+            startup = (
+                pool._create_postgresql_schema()
+                if startup_path == "pool"
+                else ensure_authnz_core_tables_pg(pool)
+            )
+            contender = asyncio.create_task(startup)
+            async with asyncio.timeout(10):
+                while not await holder.fetchval(
+                    """
+                    SELECT EXISTS (
+                        SELECT 1
+                        FROM pg_locks AS waiting
+                        JOIN pg_locks AS held USING (locktype, database, classid, objid, objsubid)
+                        WHERE held.locktype = 'advisory' AND held.pid = pg_backend_pid()
+                          AND held.granted AND NOT waiting.granted
+                    )
+                    """
+                ):
+                    assert not contender.done(), "startup never waited for the migration lock"
+                    await asyncio.sleep(0.02)
+
+            # The timestamp repair needs this mode while holding the advisory lock.
+            await holder.execute("LOCK TABLE public.organizations IN ROW EXCLUSIVE MODE NOWAIT")
+        assert await asyncio.wait_for(contender, timeout=20) is not False
+    finally:
+        if contender is not None:
+            contender.cancel()
+            await asyncio.gather(contender, return_exceptions=True)
+        if holder is not None:
+            await holder.close()
+        await pool.close()
 
 
 @pytest.mark.asyncio

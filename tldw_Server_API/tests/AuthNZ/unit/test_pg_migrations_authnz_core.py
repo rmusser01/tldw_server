@@ -6,6 +6,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from tldw_Server_API.app.core.DB_Management.postgres_auth_catalog import POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL
+
 pytestmark = pytest.mark.unit
 
 
@@ -15,6 +17,7 @@ class _StubPostgresPool:
     def __init__(self) -> None:
         self.pool = object()
         self.executed_sql: list[str] = []
+        self.migration_lock_taken = False
 
     def transaction(self):
         pool = self
@@ -33,8 +36,11 @@ class _StubPostgresPool:
         """Record a migration SQL statement without touching a real database."""
         self.executed_sql.append(query)
 
-    async def fetchval(self, query: str, *args: object) -> bool:
-        del query, args
+    async def fetchval(self, query: str, *args: object) -> bool | str | None:
+        if query == "SELECT pg_advisory_xact_lock($1)":
+            assert args == (0x544C44575F505631,) and not self.executed_sql
+            self.migration_lock_taken = True
+            return None
         return True
 
 
@@ -57,12 +63,27 @@ class _TimesUsedOnlyRegistrationCodesPool(_StubPostgresPool):
             raise RuntimeError('column "uses" does not exist')
         await super().execute(query, *args)
 
-    async def fetchval(self, query: str, *args: object) -> bool | str:
-        del args
+    async def fetchval(self, query: str, *args: object) -> bool | str | None:
+        if query in {POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL, "SELECT pg_advisory_xact_lock($1)"}:
+            return await super().fetchval(query, *args)
         if "to_regclass" in query:
             return "idx_users_previous_email_lower"
         assert "information_schema.columns" in query
         return False
+
+
+@pytest.mark.asyncio
+async def test_authnz_core_migration_does_not_lock_or_write_as_non_owner() -> None:
+    from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import ensure_authnz_core_tables_pg
+
+    class _RestrictedPool(_StubPostgresPool):
+        async def fetchval(self, query: str, *args: object) -> bool:
+            assert query == POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL and not args
+            return False
+
+    pool = _RestrictedPool()
+    assert await ensure_authnz_core_tables_pg(pool) is False
+    assert pool.executed_sql == []
 
 
 def test_ensure_authnz_core_tables_pg_emits_password_history_ddl(
@@ -101,6 +122,7 @@ def test_ensure_authnz_core_tables_pg_emits_password_history_ddl(
         ok = await pg_migrations_extra.ensure_authnz_core_tables_pg(pool)
 
         assert ok is True
+        assert pool.migration_lock_taken
         ensure_profile_ready.assert_awaited_once_with(pool)
         repair_candidates.assert_awaited_once_with(pool)
         validate_candidates.assert_awaited_once_with(pool)
@@ -141,6 +163,7 @@ async def test_authnz_core_migration_skips_legacy_uses_copy_when_column_absent(
     )
 
     assert await pg_migrations_extra.ensure_authnz_core_tables_pg(pool) is True
+    assert pool.migration_lock_taken
     assert not any("SET times_used = uses" in sql for sql in pool.executed_sql)
 
 

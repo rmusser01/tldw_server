@@ -3,6 +3,7 @@ import json
 import shutil
 import zipfile
 from pathlib import Path
+from time import monotonic
 from unittest.mock import patch
 
 import jsonschema
@@ -10,7 +11,6 @@ import pytest
 from pydantic import ValidationError
 
 from tldw_Server_API.app.api.v1.schemas.chatbook_schemas import CreateChatbookRequest
-from tldw_Server_API.app.services import core_jobs_worker as active_core_jobs_worker
 from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
     FULL_ACCOUNT_EXPORT_MODE,
     ChatbookManifest,
@@ -22,6 +22,7 @@ from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
 from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
 from tldw_Server_API.app.core.Chatbooks.services.jobs_worker import ChatbooksJobError, _handle_export
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.services import core_jobs_worker as active_core_jobs_worker
 
 pytestmark = pytest.mark.integration
 
@@ -329,6 +330,7 @@ async def _run_active_core_jobs_worker_export_once(monkeypatch, payload, *, serv
                 "owner_user_id": "1",
                 "payload": {"action": "export", "chatbooks_job_id": "job-1", **payload},
                 "lease_id": "lease-1",
+                "lease_deadline_monotonic": monotonic() + 60,
             }
 
         def get_job(self, _job_id):
@@ -344,8 +346,8 @@ async def _run_active_core_jobs_worker_export_once(monkeypatch, payload, *, serv
         def finalize_cancelled(self, *_args, **_kwargs):
             stop_event.set()
 
-        def renew_job_lease(self, *_args, **_kwargs):
-            return None
+        def renew_owned_job_lease(self, *_args, **_kwargs):
+            return monotonic() + 60
 
     class _Service:
         export_dir = Path("/")
