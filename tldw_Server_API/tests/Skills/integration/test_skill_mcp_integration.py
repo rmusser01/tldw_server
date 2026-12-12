@@ -525,5 +525,5 @@ async def test_model_text_cannot_dispatch_an_explicit_skill_command(monkeypatch)
         selected_provider="fake",
         selected_model=None,
     )
-    await completion_admission._apply_chat_slash_command(state, deps=None)
+    await completion_admission._apply_chat_slash_command(state)
     dispatch.assert_not_awaited()
