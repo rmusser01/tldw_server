@@ -91,6 +91,7 @@ async def ingest_web_content(
             request=request,
             db=db,
             usage_log=usage_log,
+            user_id=getattr(current_user, "id", None),
             summary_prompt_overrides=summary_prompt_overrides,
         )
     except HTTPException:
