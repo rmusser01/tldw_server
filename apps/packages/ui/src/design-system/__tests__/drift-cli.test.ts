@@ -50,6 +50,16 @@ describe("advisory drift CLI", () => {
     expect(JSON.parse(await fs.readFile(output, "utf8"))).toEqual(report)
   })
 
+  it("includes raw pixel text sizes in the advisory report", async () => {
+    const target = "apps/packages/ui/src/Notice.tsx"
+    await write(target, 'export const Notice = () => <span className="text-[13px]" />')
+    const { report, exitCode } = await scan()
+    expect(exitCode).toBe(0)
+    const finding = expect.objectContaining({ path: target, rule: "arbitrary-font-size", value: "text-[13px]" })
+    expect(report.findings).toContainEqual(finding)
+    expect(JSON.parse(await fs.readFile(output, "utf8")).findings).toContainEqual(finding)
+  })
+
   it.each(["staged", "unstaged", "untracked", "deleted"])("marks %s source dirty", async state => {
     const target = "apps/packages/ui/src/Notice.tsx"
     if (state === "deleted") await fs.unlink(path.join(repo, target))

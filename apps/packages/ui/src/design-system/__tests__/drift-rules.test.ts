@@ -54,9 +54,28 @@ describe("syntax-aware drift rules", () => {
   })
 
   it("recognizes semantic utilities, variables, allowed keywords and text sizes", () => {
-    const result = analyze('<div className="bg-danger text-primary-foreground border-transparent text-[14px] bg-[var(--color-danger)] text-[color:var(--color-primary)] rounded-[8px] rounded-t-lg w-12" style={{color: "currentColor", backgroundColor: "inherit", borderRadius: "var(--radius)"}} />')
+    const result = analyze('<div className="bg-danger text-primary-foreground border-transparent text-sm text-body bg-[var(--color-danger)] text-[color:var(--color-primary)] rounded-[8px] rounded-t-lg w-12" style={{color: "currentColor", backgroundColor: "inherit", borderRadius: "var(--radius)"}} />')
     expect(result.findings).toEqual([])
     expect(result.diagnostics).toEqual([])
+  })
+
+  it("reports literal pixel font sizes in JSX styling", () => {
+    const source = 'function Notice() { return <div className="text-[14px] md:!text-[12.5px]/5 text-[#fff] prose"><span>text-[99px]</span></div> }'
+    expect(analyze(source).findings.map(f => [f.rule, f.value, f.classification, f.owner])).toEqual([
+      ["arbitrary-font-size", "text-[14px]", "token-review", "Notice"],
+      ["arbitrary-font-size", "md:!text-[12.5px]/5", "token-review", "Notice"],
+      ["literal-color", "text-[#fff]", "token-review", "Notice"]
+    ])
+  })
+
+  it("reports pixel font sizes in CSS apply outside token definitions", () => {
+    const definition = '.theme { @apply text-[11px]; }'
+    const source = `${definition}\n.notice { @apply text-[length:13px] text-sm; }`
+    const authority = fixtureAuthority()
+    authority.definitionScopes = [{ path: cssPath, start: 0, end: definition.length, owner: ".theme", kind: "css" }]
+    expect(analyze(source, cssPath, authority).findings).toEqual([
+      expect.objectContaining({ rule: "arbitrary-font-size", value: "text-[length:13px]", owner: ".notice", line: 2 })
+    ])
   })
 
   it("uses separate admin vocabulary and preserves each product surface", () => {
