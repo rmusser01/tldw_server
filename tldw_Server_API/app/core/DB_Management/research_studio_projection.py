@@ -3,11 +3,15 @@
 from typing import Any
 
 from ..Sync_Contracts.research_studio import translate, validate_record
+from ..Sync_Contracts.research_studio_files import FILE_TYPES, validate_file
 from .research_chat_citations import _links
 from .research_source_exchange import _workspace
+from .research_studio_native import native_file as native_file
+from .research_studio_native import presentation_media
 
 _TEXT_FIELDS = ("title", "content", "content_type", "preview_text", "summary")
 _NATIVE_DATA = {"deckId", "workspaceId", "quizId", "sourceBundle", "claimVerification", "sourceCount", "workspaceTag"}
+_AUDIO_DATA = {"requestedBackend", "actualBackend", "fallbackUsed"}
 _GROUPS = ("usableSources", "skippedSources", "truncatedSources")
 
 
@@ -44,8 +48,42 @@ def _sources(db, conn, workspace_uid):
     return {r["id"]: (r["media_id"], *acknowledged[r["media_id"]]) for r in rows}
 
 
+def _job_coverage(lineage: dict) -> dict:
+    """Translate the source lists written by Research Workspace output jobs."""
+    _require(
+        lineage.keys()
+        == {
+            "selected_source_ids",
+            "usable_source_ids",
+            "skipped_source_ids",
+            "media_ids",
+            "context_char_limit",
+            "context_truncated",
+        }
+    )
+    selected = _rows(lineage["selected_source_ids"])
+    usable = _rows(lineage["usable_source_ids"])
+    skipped = _rows(lineage["skipped_source_ids"])
+    media = _rows(lineage["media_ids"])
+    _require(all(isinstance(k, str) for k in selected + usable + skipped))
+    _require(usable and len(usable) == len(media) and len(set(usable + skipped)) == len(usable + skipped))
+    _require(set(selected) == set(usable + skipped))
+    return {
+        "selectedSourceIds": selected,
+        "minimumUsableSourcesMet": True,
+        "usableSources": [{"sourceId": key, "mediaId": mid} for key, mid in zip(usable, media, strict=True)],
+        "skippedSources": [{"sourceId": key, "reason": "unknown"} for key in skipped],
+        # The producer only records a global truncation flag. It does not identify affected rows.
+        "truncatedSources": [],
+    }
+
+
 def _provenance(db, conn, workspace_uid, row, metadata, data):
     lineage = _mapping(row.get("source_lineage", {}))
+    if row["artifact_type"] in ("video_overview", "infographic") and "selected_source_ids" in lineage:
+        _require("sourceCoverage" not in metadata)
+        metadata["sourceCoverage"] = _job_coverage(lineage)
+        lineage = {}
     _require(lineage.keys() <= {"sources"})
     explicit = _rows(lineage.get("sources", []))
     # Generated quizzes can have Media references only in the study payload.
@@ -81,42 +119,94 @@ def _provenance(db, conn, workspace_uid, row, metadata, data):
     return list(details), links
 
 
-def capture(db: Any, conn: Any, workspace_uid: str, artifact_row: dict) -> dict:
+def _include_deck_source(db: Any, row: dict, client: dict, data: dict) -> None:
+    if row["artifact_type"] != "slides" or "studioFile" in row.get("version_metadata", {}):
+        return
+    if "presentationId" in client or "presentationVersion" in client:
+        media = presentation_media(int(db.owner_user_id), client)
+        if media is not None:
+            _require(data.setdefault("sourceMediaIds", [media]) == [media])
+
+
+def _file_fields(row: dict, version: dict, descriptor: dict) -> dict:
+    # The previous specialist handles refer to another revision. Keep them in history only.
+    version["studioFile"] = descriptor
+    client = version["workspaceClient"]
+    handles = ("presentationId", "presentationVersion", "serverId", "audioFormat")
+    updates = {"version_metadata": version, "export_refs": []}
+    if row.get("export_refs") or any(key in client for key in handles):
+        updates["producer_metadata"] = {}
+    for key in handles:
+        client.pop(key, None)
+    return updates
+
+
+def native_file_updates(db: Any, row: dict, descriptor: dict) -> dict:
+    """Replace an original without retaining references to stale exports or breaking its source links."""
+    validate_file(row["artifact_type"], descriptor)
+    client = {"schemaVersion": 1, "id": row["id"], **_client(row)}
+    data = {k: v for k, v in _mapping(client.get("data", {})).items() if k not in _AUDIO_DATA}
+    _include_deck_source(db, row, client, data)
+    client["data"] = data
+    version = {**row.get("version_metadata", {}), "workspaceClient": client}
+    old = _mapping(version.get("studioFile", {}))
+    updates = _file_fields(row, version, descriptor)
+    if row["content_type"] == old.get("mime_type") or row["content_type"] not in (
+        "text/plain",
+        "text/markdown",
+        "application/json",
+    ):
+        updates["content_type"] = descriptor["mime_type"]
+    return updates
+
+
+def capture(db: Any, conn: Any, workspace_uid: str, artifact_row: dict, *, file: dict | None = None) -> dict:
     """Read the portable subset of a saved artifact, resolving every source in its parent."""
     row = artifact_row
     client = _client(row)
     removed = client.get("removedFromStudio", False)
     _require(not removed or row.get("review_state") == "archived")
-    record = {"v": 1, "workspace_id": workspace_uid, "deleted": removed, "artifact": None}
+    extended = row["artifact_type"] in FILE_TYPES
+    record = {"v": 2 if extended else 1, "workspace_id": workspace_uid, "deleted": removed, "artifact": None}
     if removed:
-        return validate_record(record)
+        return validate_record(record, files=extended)
+    _require(extended == (file is not None))
     redaction = _mapping(row.get("redaction", {}))
     _require(redaction.get("redacted", False) is False and not redaction.get("redacted_fields"))
-    data = {k: v for k, v in _mapping(client.get("data", {})).items() if k not in _NATIVE_DATA}
+    local = _NATIVE_DATA | _AUDIO_DATA if row["artifact_type"] == "audio_overview" else _NATIVE_DATA
+    data = {k: v for k, v in _mapping(client.get("data", {})).items() if k not in local}
+    _include_deck_source(db, row, client, data)
     metadata = {}
     if "sourceCoverage" in client:
         metadata["sourceCoverage"] = client["sourceCoverage"]
     ids, links = _provenance(db, conn, workspace_uid, row, metadata, data)
     artifact = {key: row.get(key) for key in _TEXT_FIELDS}
+    if extended:
+        artifact["file"] = file
+        if artifact["content"] is None:
+            artifact["content"] = ""
     artifact.update(artifact_type=row["artifact_type"], source_ids=ids, metadata=metadata, data=data)
     record["artifact"] = translate(artifact, links, to_wire=True)
-    return validate_record(record)
+    return validate_record(record, files=extended)
 
 
 def restore(db: Any, conn: Any, record: dict, *, native_id: str, previous: dict | None = None) -> dict:
     """Build a native create or update. The caller owns the version check and transaction."""
-    validate_record(record)
+    validate_record(record, files=True)
     row = previous or {}
     client = {"schemaVersion": 1, "id": native_id, **_client(row)}
     version = {**row.get("version_metadata", {}), "workspaceClient": client}
     if record["deleted"]:
         _require(previous is not None)
+        _require((record["v"] == 2) == (row["artifact_type"] in FILE_TYPES))
         client["removedFromStudio"] = True
         return {"version_metadata": version, "review_state": "archived"}
     artifact = record["artifact"]
     links = _sources(db, conn, record["workspace_id"]) if artifact["source_ids"] else {}
     native = translate(artifact, links, to_wire=False)
     fields = {key: native[key] for key in _TEXT_FIELDS}
+    if "file" in native:
+        fields.update(_file_fields(row, version, native["file"]))
     if previous is None:
         fields.update(
             id=native_id,

@@ -1,3 +1,5 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import { bgRequest } from "@/services/background-proxy";
 import { watchChatAccountChanges } from "@/services/chat-account-boundary";
 import {
@@ -10,7 +12,8 @@ import type { AllowedPath } from "@/services/tldw/openapi-guard";
 import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error";
 import {
   hasWorkspaceArtifactOrigin,
-  getStoredWorkspaceAudioRef,
+  getStoredWorkspaceFileRef,
+  sameWorkspaceArtifactPayload,
 } from "@/store/workspace-artifact-codec";
 import { useWorkspaceStore } from "@/store/workspace";
 import type { GeneratedArtifact } from "@/types/workspace";
@@ -18,7 +21,7 @@ import type { GeneratedArtifact } from "@/types/workspace";
 export { getStoredWorkspaceAudioRef } from "@/store/workspace-artifact-codec";
 
 /** Read an already-owned file; cached IDs and arbitrary URLs cannot supply authority. */
-export const readStoredWorkspaceAudio = async (
+export const readStoredWorkspaceFile = async (
   artifact: GeneratedArtifact,
   options: {
     workspaceId: string;
@@ -26,8 +29,9 @@ export const readStoredWorkspaceAudio = async (
     signal?: AbortSignal;
   },
 ): Promise<Blob> => {
-  const ref = getStoredWorkspaceAudioRef(artifact);
-  const deadline = performance.now() + 15000;
+  const ref = getStoredWorkspaceFileRef(artifact);
+  const timeout = "sha256" in ref ? 120000 : 15000;
+  const deadline = performance.now() + timeout;
   const controller = new AbortController();
   const signal = options.signal
     ? AbortSignal.any([controller.signal, options.signal])
@@ -36,14 +40,13 @@ export const readStoredWorkspaceAudio = async (
   const visible = () => {
     try {
       const state = useWorkspaceStore.getState();
-      const current = getStoredWorkspaceAudioRef(artifact);
+      const current = getStoredWorkspaceFileRef(artifact);
       return (
         options.isCurrent() &&
         state.workspaceId === options.workspaceId &&
         state.generatedArtifacts.find((item) => item.id === artifact.id) ===
           artifact &&
-        current.fileId === ref.fileId &&
-        current.format === ref.format
+        sameWorkspaceArtifactPayload(current, ref)
       );
     } catch {
       return false;
@@ -54,11 +57,11 @@ export const readStoredWorkspaceAudio = async (
     () =>
       controller.abort(
         new DOMException(
-          "Reading saved audio exceeded 15 seconds.",
+          "Reading the saved file timed out.",
           "TimeoutError",
         ),
       ),
-    15000,
+    timeout,
   );
   const stopAccount = watchChatAccountChanges((invalidated) => {
     if (invalidated) retire();
@@ -79,7 +82,7 @@ export const readStoredWorkspaceAudio = async (
       readSignal.throwIfAborted();
       if (performance.now() >= deadline)
         throw new DOMException(
-          "Reading saved audio exceeded 15 seconds.",
+          "Reading the saved file timed out.",
           "TimeoutError",
         );
       if (
@@ -98,11 +101,12 @@ export const readStoredWorkspaceAudio = async (
       data: ArrayBuffer;
       headers?: unknown;
     }>({
-      path: ("/api/v1/storage/files/" +
-        ref.fileId +
-        "/download") as AllowedPath,
+      path: ("sha256" in ref
+        ? `/api/v1/workspaces/${encodeURIComponent(options.workspaceId)}/artifacts/${encodeURIComponent(ref.id)}/file?version=${ref.version}`
+        : `/api/v1/storage/files/${ref.fileId}/download`) as AllowedPath,
       method: "GET",
       responseType: "arrayBuffer",
+      maxResponseBytes: "sha256" in ref ? ref.size : undefined,
       returnResponse: true,
       ...requestScopeFields(scope.requestScope),
       abortSignal: readSignal,
@@ -110,17 +114,29 @@ export const readStoredWorkspaceAudio = async (
     });
     assertCurrent();
     const contentType = readResponseHeader(response?.headers, "Content-Type")
+      ?.split(";", 1)[0]
       ?.trim()
       .toLowerCase();
     if (
       !response?.ok ||
       !(response.data instanceof ArrayBuffer) ||
       !response.data.byteLength ||
-      !contentType?.startsWith("audio/")
+      !contentType ||
+      ("sha256" in ref ? contentType !== ref.mimeType : !contentType.startsWith("audio/"))
     ) {
       throw new Error(
-        "Saved audio is unavailable. Reopen the output or generate its audio again.",
+        "sha256" in ref ? "The saved Studio file is unavailable." : "Saved audio is unavailable.",
       );
+    }
+    if ("sha256" in ref) {
+      if (response.data.byteLength !== ref.size)
+        throw new Error("The saved Studio file size changed.");
+      const digest = globalThis.crypto?.subtle
+        ? new Uint8Array(await crypto.subtle.digest("SHA-256", response.data))
+        : sha256(new Uint8Array(response.data));
+      assertCurrent();
+      if (bytesToHex(digest) !== ref.sha256)
+        throw new Error("The saved Studio file checksum changed.");
     }
     return new Blob([response.data], { type: contentType });
   } finally {

@@ -37,7 +37,7 @@ vi.mock("@/services/chat-account-boundary", () => ({
   },
 }));
 vi.mock("@/services/workspace-artifact-audio", () => ({
-  readStoredWorkspaceAudio: io.read,
+  readStoredWorkspaceFile: io.read,
 }));
 const StandardURL = URL;
 let artifact: GeneratedArtifact;
@@ -222,4 +222,25 @@ describe("stored Studio audio viewer", () => {
     expect(screen.getByRole("alert")).not.toHaveTextContent("account changed");
     expect(io.create).not.toHaveBeenCalled();
   });
+});
+
+it.each([
+  ["video_overview", "video/mp4", "Lesson.mp4", "video"],
+  ["infographic", "image/webp", "Diagram.webp", "img"],
+] as const)("previews the synced %s only while the account is current", async (type, mime, name, tag) => {
+  artifact.type = type;
+  artifact.workspaceArtifactId = "stored";
+  artifact.workspaceArtifactVersion = 2;
+  artifact.exportRefs = undefined;
+  artifact.versionMetadata = {
+    studioFile: { display_name: name, mime_type: mime, size_bytes: 3, sha256: "a".repeat(64) },
+  };
+  const view = render(
+    <StoredAudioArtifactViewer artifact={artifact} workspaceId="owned" isCurrent={() => true} />,
+  );
+  await waitFor(() => expect(view.container.querySelector(tag)).toHaveAttribute("src", "blob:owned-stored-audio"));
+  act(() => io.accountListeners.forEach((listener) => listener(true)));
+  expect(io.revoke).toHaveBeenCalledTimes(1);
+  expect(view.container.querySelector(tag)).toBeNull();
+  view.unmount();
 });

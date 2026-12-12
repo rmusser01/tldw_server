@@ -1123,7 +1123,7 @@ def _postgres_schema_is_current(
         if current_version >= 105:
             from .research_studio_schema import verify_postgres as verify_research_studio
 
-            verify_research_studio(ctx, conn)
+            verify_research_studio(ctx, conn, files=current_version >= 106)
     if current_version >= 97 and not study_pack_jobs.postgres_study_pack_job_receipts_ready(
         ctx, conn, repair=repair_receipts,
     ):

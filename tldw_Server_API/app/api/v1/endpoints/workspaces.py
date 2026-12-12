@@ -16,6 +16,7 @@ from fastapi import (
     Header,
     HTTPException,
     Query,
+    Request,
     Response,
     WebSocket,
     WebSocketDisconnect,
@@ -32,6 +33,7 @@ import tldw_Server_API.app.core.Workspaces.service_capabilities as _service_capa
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user, require_expected_user_if_present
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import try_get_media_db_for_user
+from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesPublicationRoute
 from tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps import try_get_prompts_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.Watchlists_DB_Deps import try_get_watchlists_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.Workflows_DB_Deps import try_get_workflows_db_for_user
@@ -75,8 +77,8 @@ from tldw_Server_API.app.api.v1.schemas.workspace_schemas import (
     WorkspaceSandboxRootProvisionRequest,
     WorkspaceSandboxRootProvisionResponse,
     WorkspaceSourceCreateRequest,
-    WorkspaceSourcePreviewResponse,
     WorkspaceSourceLayoutRequest,
+    WorkspaceSourcePreviewResponse,
     WorkspaceSourceReorderRequest,
     WorkspaceSourceResponse,
     WorkspaceSourceReviewStateBatchRequest,
@@ -98,6 +100,8 @@ from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
     WORKSPACES_READ_RATE_LIMIT,
     WORKSPACES_WRITE_RATE_LIMIT,
 )
+from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import BookmarkConflict, BookmarkSelectionError
+from tldw_Server_API.app.core.DB_Management import research_studio_exchange
 from tldw_Server_API.app.core.DB_Management.chacha.research_quick_notes import ResearchQuickNoteCheckpointPending
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
@@ -118,6 +122,7 @@ from tldw_Server_API.app.core.Research_Workspace.output_jobs import (
 )
 from tldw_Server_API.app.core.Sandbox.store import get_store as get_sandbox_store
 from tldw_Server_API.app.core.Sandbox.workspace_volumes import SandboxWorkspaceVolumeService
+from tldw_Server_API.app.core.Sync_Contracts.research_studio_files import MAX_FILE_BYTES
 from tldw_Server_API.app.core.Workspaces.activity_index import WorkspaceActivityIndexService
 from tldw_Server_API.app.core.Workspaces.assistant_defaults import (
     WorkspacePersonaProfileCache,
@@ -174,8 +179,6 @@ from tldw_Server_API.app.core.Workspaces.status_projection import (
 from tldw_Server_API.app.core.Workspaces.workspace_artifact_exports import (
     export_workspace_artifact_version,
 )
-
-from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesPublicationRoute
 
 router = APIRouter(route_class=NotesPublicationRoute)
 
@@ -2717,6 +2720,8 @@ async def add_artifact(
 ) -> WorkspaceArtifactResponse:
     """Add an artifact to a workspace."""
     _require_workspace(db, workspace_id)
+    if "studioFile" in body.version_metadata:
+        raise HTTPException(status_code=422, detail="Attach the Studio original through the file endpoint")
     try:
         art = db.workspace_store.add_workspace_artifact(workspace_id, body.model_dump())
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
@@ -2741,10 +2746,100 @@ async def update_artifact(
     _require_workspace(db, workspace_id)
     updates = body.model_dump(exclude_unset=True, exclude={"version"})
     try:
-        art = db.workspace_store.update_workspace_artifact(workspace_id, artifact_id, updates, expected_version=body.version)
+        if "version_metadata" in updates:
+            # A metadata-only editor may predate file support. Carry the verified
+            # manifest forward, and never let metadata select different bytes.
+            prior = db.workspace_store.get_workspace_artifact(workspace_id, artifact_id)
+            if prior and prior["version"] == body.version:
+                metadata = updates["version_metadata"] or {}
+                original = prior["version_metadata"].get("studioFile")
+                if "studioFile" in metadata and (original is None or metadata["studioFile"] != original):
+                    raise HTTPException(status_code=422, detail="Replace the Studio original through the file endpoint")
+                if original is not None:
+                    updates["version_metadata"] = {**metadata, "studioFile": original}
+        art = db.workspace_store.update_workspace_artifact(
+            workspace_id, artifact_id, updates, expected_version=body.version
+        )
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to update workspace artifact") from exc
     return _art_to_response(art)
+
+
+def _require_artifact_owner(db: CharactersRAGDB, current_user: User) -> None:
+    if _request_user_id(current_user) != db.owner_user_id:
+        raise HTTPException(status_code=403, detail="Workspace owner required")
+
+
+@router.put(
+    "/{workspace_id}/artifacts/{artifact_id}/file",
+    response_model=WorkspaceArtifactResponse,
+    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT), Depends(require_expected_user_if_present)],
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}},
+        }
+    },
+)
+async def put_artifact_file(
+    workspace_id: str,
+    artifact_id: str,
+    request: Request,
+    version: int = Query(ge=1),
+    filename: str = Query(min_length=1, max_length=255),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+) -> WorkspaceArtifactResponse:
+    """Save the verified original of a completed Studio draft as a new native version."""
+    _require_artifact_owner(db, current_user)
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > MAX_FILE_BYTES:
+            raise HTTPException(status_code=413, detail="Studio file exceeds the size limit")
+        body.extend(chunk)
+    try:
+        artifact = await run_in_threadpool(
+            research_studio_exchange.save_native_file, db, workspace_id, artifact_id, version, filename, bytes(body)
+        )
+    except BookmarkSelectionError:
+        raise HTTPException(status_code=404, detail="Workspace artifact unavailable") from None
+    except (BookmarkConflict, ConflictError):
+        raise HTTPException(status_code=409, detail="Review the latest Studio draft before saving") from None
+    except (ValueError, InputError):
+        raise HTTPException(status_code=422, detail="Invalid Studio file") from None
+    return _art_to_response(artifact)
+
+
+@router.get(
+    "/{workspace_id}/artifacts/{artifact_id}/file",
+    response_class=Response,
+    responses={200: {"content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}},
+    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT), Depends(require_expected_user_if_present)],
+)
+def get_artifact_file(
+    workspace_id: str,
+    artifact_id: str,
+    version: int = Query(ge=1),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+) -> Response:
+    """Download only the owner's verified original for the requested current version."""
+    _require_artifact_owner(db, current_user)
+    try:
+        descriptor, data = research_studio_exchange.read_native_file(db, workspace_id, artifact_id, version)
+    except BookmarkConflict:
+        raise HTTPException(status_code=409, detail="Workspace artifact revision unavailable") from None
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Workspace artifact file unavailable") from None
+    return Response(
+        data,
+        media_type=descriptor["mime_type"],
+        headers={
+            "Content-Disposition": "attachment; filename*=UTF-8''" + quote(descriptor["display_name"], safe=""),
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+        },
+    )
 
 
 @router.post(

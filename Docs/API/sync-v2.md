@@ -207,6 +207,17 @@ SQLite 99 and PostgreSQL 105 support `research_workspace_studio_v1` at `/api/v1/
 
 [Decision](../ADR/160-owned-workspace-sync.md) · [Contract](../../tldw_Server_API/app/core/Sync_Contracts/research_studio.py) · [Exchange](../../tldw_Server_API/app/core/DB_Management/research_studio_exchange.py)
 
+### Research Studio files
+
+SQLite 100 and PostgreSQL 106 add `research_workspace_studio_files_v2` at `/api/v1/sync/research-workspace-studio-files`. First enroll owned workspaces and Studio artifacts on the same device. Use **GET /readiness** and **POST /enable** for the additional consent. The file route supports the same scan, ancestry and conditional item endpoints as Studio. Its scan includes both text and extended outputs. The original route excludes file records and file removals.
+
+* Version 2 carries one completed `audio_overview`, `video_overview`, `slides` or `infographic` artifact with a `file` manifest containing `display_name`, `mime_type`, `size_bytes` and lowercase `sha256`. A removal has a null artifact. Files are limited to 128 MiB. Structured deck JSON has a 4 MiB limit.
+* Use **POST /upload** with the device, dataset and epoch, portable `workspace_id`, `id`, `mutation_id`, `expected_head`, `descriptor`, zero-based `index` and `data_base64`. Send 512 KiB chunks except the final remainder. Repeat the same intent on retry. **PUT /items/{id}** verifies the complete original before committing the new native artifact and receipt. **POST /download** takes the same scope, workspace and item, the observed `head` and `index`, and returns `data_base64`. Verify the full digest before installation.
+* The native owner can **PUT** the raw original at `/api/v1/workspaces/{workspace_id}/artifacts/{artifact_id}/file?version=…&filename=…` for a completed draft and **GET** the current file with `?version=…`. Each replacement advances the native version. These endpoints enforce owner access. The Studio web client can download synchronized originals. File sync does not grant access to another user's storage.
+* The originating owner resolves stored TTS audio, output-library video or images, and exact versions of structured slide decks. Slides export as portable JSON. Unsupported references, unavailable originals, decks requiring linked media, redactions and unmapped sources are held. A saved file never triggers a generation job.
+
+[Decision](../ADR/161-research-studio-files.md) · [Supported formats and limits](../../tldw_Server_API/app/core/Sync_Contracts/research_studio_files.py) · [Native reads](../../tldw_Server_API/app/core/DB_Management/research_studio_native.py)
+
 ### Research workspace Quick Notes
 
 The compatibility flag `research_workspace_quick_notes_v1` advertises the separately selected exchange at `/api/v1/sync/research-workspace-quick-notes`. Enable the personal database Notes and owned workspace selections first. The conditional workspace record carries canonical Notes identities, ordinary tags and admitted source and message references. Notes sync carries titles and bodies. Unresolved references hold the workspace list together.
