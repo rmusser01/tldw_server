@@ -179,6 +179,8 @@ test.describe("Notes round 2", () => {
 
     await authedPage.goto(`/notes?note=${encodeURIComponent(String(note.id))}`)
     await expect(authedPage.getByPlaceholder(NOTE_EDITOR_PLACEHOLDER)).toHaveValue("inspector body", { timeout: 30_000 })
+    // The Inspector starts closed (R2-WRI-04): open it from the header first.
+    await authedPage.getByRole("button", { name: "Toggle note inspector" }).click()
     await authedPage.getByRole("button", { name: "Hide inspector" }).click()
 
     await expect(authedPage.getByRole("button", { name: "Toggle note inspector" })).toBeFocused()
