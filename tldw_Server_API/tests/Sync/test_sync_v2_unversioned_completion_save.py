@@ -389,7 +389,7 @@ def inline_drains(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     def drain(db: CharactersRAGDB, *, user_id: str, sync_service: object, limit: int) -> None:
         seen.append({"user_id": user_id, "sync_service": sync_service, "limit": limit, "outbox": _outbox(db)})
 
-    monkeypatch.setattr("tldw_Server_API.app.core.Sync.v2.outbox.drain_sync_outbox", drain)
+    monkeypatch.setattr("tldw_Server_API.app.core.Sync.v2.outbox_drainer.drain_sync_outbox", drain)
     return seen
 
 

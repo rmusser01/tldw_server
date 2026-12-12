@@ -32,12 +32,16 @@ the app in its own task (an in-process ASGI transport).
 
 After the request's last save, :func:`drain_after_completion_save` publishes the
 owner's pending rows at once (the non-stream reply and the tool loop, or the
-stream finalizer), so another device sees the turn on its next pull. It is best
-effort: it reads at most :data:`INLINE_DRAIN_LIMIT` rows, the reply waits for it
-at most :data:`INLINE_DRAIN_TIMEOUT_SECONDS`, and nothing it raises reaches the
-reply. Rows it leaves (a blocked dataset, a busy fence, a failed provider call
-that never reached it) stay pending for the device's next push or pull and the
-periodic sweep.
+stream finalizer), so another device sees the turn on its next pull. It is the
+drain a device's push or pull starts (``SyncOutboxRequestDrainer`` in Sync v2
+``outbox_drainer.py``), with the same settings: it claims the owner in this
+process, drains at most ``SYNC_V2_OUTBOX_DRAIN_BATCH`` rows, and the reply waits
+for it at most ``SYNC_V2_OUTBOX_DRAIN_REQUEST_WAIT_SEC``. A drain still running
+then finishes in the background and releases the owner when it ends. An owner
+another drain holds is left to that drain, without waiting. Nothing it raises
+reaches the reply. Rows it leaves (a blocked dataset, a busy fence, a failed
+provider call that never reached it) stay pending for the device's next push or
+pull and the periodic sweep.
 """
 
 from __future__ import annotations
@@ -50,12 +54,12 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.config_sections.sync_outbox import (
+    SyncOutboxDrainConfig,
+    load_sync_outbox_drain_config,
+)
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError
-
-# The inline drain's bound: a turn is a handful of rows, and whatever is left waits for the sweep.
-INLINE_DRAIN_LIMIT = 50
-INLINE_DRAIN_TIMEOUT_SECONDS = 2.0
 
 
 @dataclass(frozen=True)
@@ -137,28 +141,21 @@ async def arm_completion_save(
     return arming
 
 
-async def drain_after_completion_save(db: Any) -> object | None:
+async def drain_after_completion_save(db: Any) -> None:
     """Publish the request's outbox rows after its last save: best effort, bounded, never failing the reply.
 
-    Returns the drain's ``SyncOutboxDrainResult``, or ``None`` when nothing was
-    drained: the request is not armed, its profile lookup failed, the drain
-    failed, or it ran past :data:`INLINE_DRAIN_TIMEOUT_SECONDS`. A drain that
-    runs past the bound is left to finish on its own; it is safe to overlap
-    with any other drain, since nothing is published twice.
+    Nothing is drained when the request is not armed, its profile lookup
+    failed (a drain given no service would drop the rows), the owner has
+    nothing pending, or another drain in this process holds the owner. The
+    reply waits for one indexed read and at most
+    ``SYNC_V2_OUTBOX_DRAIN_REQUEST_WAIT_SEC`` for the drain.
     """
     arming = current_sync_outbox_arming.get()
     if arming is None or arming.sync_service is None or db is None:
-        return None
+        return
+    config = load_sync_outbox_drain_config()
     try:
-        return await asyncio.wait_for(
-            asyncio.to_thread(_drain_owner_outbox, db, arming), timeout=INLINE_DRAIN_TIMEOUT_SECONDS
-        )
-    except asyncio.TimeoutError:
-        logger.info(
-            "Sync outbox: the inline drain for owner {} ran past {}s; the rest is left to the next drain.",
-            arming.owner_id,
-            INLINE_DRAIN_TIMEOUT_SECONDS,
-        )
+        await asyncio.to_thread(_drain_owner_outbox, db, arming, config)
     except CharactersRAGDBError as exc:
         logger.warning(
             "Sync outbox: the inline drain for owner {} could not read the outbox ({}).",
@@ -167,19 +164,20 @@ async def drain_after_completion_save(db: Any) -> object | None:
         )
     except Exception as exc:  # noqa: BLE001 - Sync never fails the reply (decision 20)
         logger.warning("Sync outbox: the inline drain for owner {} failed ({}).", arming.owner_id, type(exc).__name__)
-    return None
 
 
-def _drain_owner_outbox(db: Any, arming: SyncOutboxArming) -> object:
-    """Drain the owner's outbox once, in a ChaCha operation of its own.
+def _drain_owner_outbox(db: Any, arming: SyncOutboxArming, config: SyncOutboxDrainConfig) -> None:
+    """Drain the owner's outbox as a device's push or pull does: claimed, bounded, in operations of its own.
 
-    The request's operation shares one connection between its threads, and a
-    drain left behind by the bound may outlive it; its own operation gives it
-    its own checkout and returns it when it ends.
+    The drainer claims the owner, runs the drain on its own small thread pool in
+    an independent ChaCha operation, waits at most ``config.request_wait_sec``,
+    and releases the owner when the drain ends, also after that wait. Its
+    pending-row check runs here, in an independent operation too: the
+    request's operation shares one connection between its threads, and a read
+    there would leave PostgreSQL's implicit transaction open on it.
     """
-    from tldw_Server_API.app.core.Sync.v2 import outbox  # Sync core loads only when a save is armed
+    from tldw_Server_API.app.core.Sync.v2.outbox_drainer import SyncOutboxRequestDrainer  # loads only when armed
 
+    drainer = SyncOutboxRequestDrainer(db, limit=config.batch_size, wait_sec=config.request_wait_sec)
     with chacha_operation(independent=True):
-        return outbox.drain_sync_outbox(
-            db, user_id=arming.owner_id, sync_service=arming.sync_service, limit=INLINE_DRAIN_LIMIT
-        )
+        drainer(arming.sync_service, user_id=arming.owner_id)

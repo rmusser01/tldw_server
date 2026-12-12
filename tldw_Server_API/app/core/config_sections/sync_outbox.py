@@ -21,7 +21,7 @@ _MIN_SYNC_OUTBOX_STALE_WARN_SEC = 60
 
 @dataclass(frozen=True)
 class SyncOutboxDrainConfig:
-    """How the outbox is drained outside the request that saved the rows.
+    """How the outbox is drained: after a completion's save, at a device's push or pull, and by the sweep.
 
     Attributes:
         enabled: ``SYNC_V2_OUTBOX_DRAIN_ENABLED``, or ``None`` when unset, so the
@@ -30,11 +30,12 @@ class SyncOutboxDrainConfig:
         interval_sec: ``SYNC_V2_OUTBOX_DRAIN_INTERVAL_SEC``, seconds between
             sweeps, at least 30.
         batch_size: ``SYNC_V2_OUTBOX_DRAIN_BATCH``, 1 to 1000: rows per owner per
-            sweep, and the most rows a drain at the start of a device's push or
-            pull looks at.
+            sweep, and the most rows a drain after a completion's last save or
+            at the start of a device's push or pull looks at.
         request_wait_sec: ``SYNC_V2_OUTBOX_DRAIN_REQUEST_WAIT_SEC``, 0 to 30:
-            how long a device's push or pull waits for its drain before going on.
-            A drain still running then finishes in the background.
+            how long a device's push or pull, or a completion's reply, waits for
+            its drain before going on. A drain still running then finishes in
+            the background.
         stale_warn_sec: ``SYNC_V2_OUTBOX_STALE_WARN_SEC``, at least 60: a row
             still pending this long after it was saved is logged once as a warning.
     """
