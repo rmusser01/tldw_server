@@ -4437,10 +4437,21 @@
             "final_docs": 6,
             "docs_added": 0
           },
+          "siblings_added_count": 0,
+          "knowledge_strips": {
+            "enabled": true,
+            "total_strips": 9,
+            "relevant_strips": 5,
+            "filtered_strips": 4,
+            "avg_relevance": 0.6,
+            "strip_size_tokens": 100,
+            "min_relevance": 0.3,
+            "resulting_docs": 4
+          },
           "why_these_sources": {
-            "diversity": 0.3333,
+            "diversity": 0.5,
             "freshness": 0.5,
-            "topicality": 0.525,
+            "topicality": 0.6625,
             "top_contexts": [
               {
                 "id": "d1",
@@ -4469,33 +4480,8 @@
                 "score": 0.3,
                 "url": null,
                 "source": "media_db"
-              },
-              {
-                "id": "d5",
-                "title": "Telescope manual",
-                "score": 0.5,
-                "url": null,
-                "source": "media_db"
-              },
-              {
-                "id": "d6",
-                "title": "Tour note",
-                "score": 0.4,
-                "url": null,
-                "source": "notes"
               }
             ]
-          },
-          "siblings_added_count": 0,
-          "knowledge_strips": {
-            "enabled": true,
-            "total_strips": 9,
-            "relevant_strips": 5,
-            "filtered_strips": 4,
-            "avg_relevance": 0.6,
-            "strip_size_tokens": 100,
-            "min_relevance": 0.3,
-            "resulting_docs": 4
           },
           "retrieval_plan": {
             "query": "What happened in 1932?",
@@ -4542,9 +4528,9 @@
           "numeric_table_boost",
           "injection_filter",
           "evidence_accumulation",
-          "why_these_sources",
           "siblings_added_count",
           "knowledge_strips",
+          "why_these_sources",
           "retrieval_plan"
         ],
         "timings_keys": [
