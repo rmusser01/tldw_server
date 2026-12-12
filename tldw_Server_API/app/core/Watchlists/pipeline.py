@@ -594,50 +594,24 @@ def _maybe_promote_feed_schedule(
 
 
 def _select_sources_for_scope(
-    db: WatchlistsDatabase, scope: dict[str, Any], *, active_only: bool = True
+    db: WatchlistsDatabase, scope: dict[str, Any], *, include_paused: bool = False
 ) -> list[SourceRow]:
-    """Resolve sources given a job scope.
+    """Resolve explicit IDs, all requested tags, or membership in any selected group."""
 
-    Scope semantics (minimal):
-    - sources: explicit source IDs (ints)
-    - tags: list of tag names (AND semantics)
-    - groups: list of group IDs (OR semantics across groups)
-    """
-    selected: dict[int, SourceRow] = {}
-    # Explicit IDs
-    for raw_sid in scope.get("sources", []) or []:
-        try:
-            sid = int(raw_sid)
-            r = db.get_source(sid)
-            if not active_only or int(r.active or 0) == 1:
-                selected[int(r.id)] = r
-        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
-            continue
-    # Tags
-    tag_names = scope.get("tags") or []
-    if tag_names:
-        rows, _ = db.list_sources(q=None, tag_names=tag_names, limit=10000, offset=0)
-        for r in rows:
-            if not active_only or int(r.active or 0) == 1:
-                selected[int(r.id)] = r
-    # Groups
-    group_ids: list[int] = []
-    for raw_gid in scope.get("groups", []) or []:
-        try:
-            gid = int(raw_gid)
-        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
-            continue
-        if gid > 0:
-            group_ids.append(gid)
-    if group_ids:
-        try:
-            rows = db.list_sources_by_group_ids(group_ids, active_only=active_only, limit=10000)
-            for r in rows:
-                if not active_only or int(r.active or 0) == 1:
-                    selected[int(r.id)] = r
-        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
-            pass
-    return list(selected.values())
+    def ids(name: str) -> list[int]:
+        result: dict[int, None] = {}
+        for value in scope.get(name) or []:
+            try:
+                key = int(value)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if 0 < key < 2**63:
+                result[key] = None
+        return list(result)
+
+    return db.sources_for_run(
+        ids("sources"), scope.get("tags") or [], ids("groups"), include_paused=include_paused
+    )
 
 
 def _resolve_watchlist_tenant_id(explicit_tenant_id: str | None) -> str:
@@ -767,7 +741,7 @@ async def run_watchlist_job(
                 override_ids.append(source_id)
 
         in_scope = _select_sources_for_scope(
-            db, {"sources": override_ids} if override_ids else scope or {}, active_only=False
+            db, {"sources": override_ids} if override_ids else scope or {}, include_paused=True
         )
         sources = [src for src in in_scope if src.active]
 
