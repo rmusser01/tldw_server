@@ -20,6 +20,23 @@ Skills manages user-defined skill bundles stored as `SKILL.md` plus optional sup
 - Build skill context payloads for chat/persona consumers.
 - Substitute skill arguments and filter available tools before execution.
 
+## Skill bundle format
+
+Preview and import identify ZIP uploads by signature. The upload limit is 6 MiB.
+A bundle contains one UTF-8 `SKILL.md` of up to 500,000 characters and up to
+20 flat UTF-8 supporting files. Each supporting file may contain up to 500,000
+bytes, with 5 MiB total. Extensions are optional. ZIP files can contain up to
+100 entries. Nested supporting directories are ignored during import.
+
+The upload cap also applies to exported ZIP files. A mostly incompressible
+bundle with multibyte Markdown and near-limit supporting files can exceed
+6 MiB compressed. Export remains available. Reduce the bundle below the
+upload limit or use JSON import for those files.
+
+Invalid UTF-8 and duplicate ZIP member names in the selected bundle cause a
+validation error before publication. Files newly covered by integrity checks,
+such as `README` and `guide.csv`, can change the digest of an existing skill.
+
 ## Module Map
 
 - `skills_service.py` - filesystem-backed skill management plus registry persistence.

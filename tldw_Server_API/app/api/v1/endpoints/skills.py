@@ -12,6 +12,7 @@ Provides CRUD operations for SKILL.md-based skills:
 - Execute skills with argument substitution
 """
 
+import asyncio
 import re
 from pathlib import Path
 from typing import Optional
@@ -29,9 +30,9 @@ from fastapi import (
 from fastapi.responses import Response
 from loguru import logger
 
+import tldw_Server_API.app.core.Skills.skills_service as _skills_service
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import CurrentPrincipal, check_rate_limit
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 
 # Local Imports
 from tldw_Server_API.app.api.v1.schemas.skills_schemas import (
@@ -54,9 +55,12 @@ from tldw_Server_API.app.api.v1.schemas.skills_schemas import (
     SkillTrashListResponse,
     SkillUpdate,
 )
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.Context_Integrity.resolver import ContextIntegrityBlocked
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.skill_bundle_format import MAX_SKILL_UPLOAD_BYTES
+from tldw_Server_API.app.core.Skills.bundle_import import decode_markdown
 from tldw_Server_API.app.core.Skills.exceptions import (
     SkillConflictError,
     SkillNotFoundError,
@@ -66,11 +70,10 @@ from tldw_Server_API.app.core.Skills.exceptions import (
 from tldw_Server_API.app.core.Skills.runtime_metadata import build_skill_runtime_metadata
 from tldw_Server_API.app.core.Skills.skill_executor import RequestContext, SkillExecutor
 from tldw_Server_API.app.core.Skills.skills_service import SkillsService
-import tldw_Server_API.app.core.Skills.skills_service as _skills_service
 
 router = APIRouter(dependencies=[Depends(check_rate_limit)])
 
-MAX_SKILL_IMPORT_PREVIEW_UPLOAD_BYTES = 6 * 1024 * 1024
+MAX_SKILL_IMPORT_PREVIEW_UPLOAD_BYTES = MAX_SKILL_UPLOAD_BYTES
 _ZIP_UPLOAD_SIGNATURES = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
 CONTEXT_INTEGRITY_LOCKED_DETAIL = "Asset is quarantined pending admin review."
 _SKILLS_SERVICE_ATTRIBUTE = "_tldw_skills_service"
@@ -79,13 +82,13 @@ _MAX_SKILL_VERSION = 9_223_372_036_854_775_807
 
 async def _read_skill_import_upload(file: UploadFile) -> bytes:
     """Read a skill import upload with a hard size cap."""
-    content = await file.read(MAX_SKILL_IMPORT_PREVIEW_UPLOAD_BYTES + 1)
-    if len(content) > MAX_SKILL_IMPORT_PREVIEW_UPLOAD_BYTES:
+    content = await file.read(MAX_SKILL_UPLOAD_BYTES + 1)
+    if len(content) > MAX_SKILL_UPLOAD_BYTES:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
             detail=(
                 "Skill import file exceeds "
-                f"{MAX_SKILL_IMPORT_PREVIEW_UPLOAD_BYTES // (1024 * 1024)}MB limit"
+                f"{MAX_SKILL_UPLOAD_BYTES // (1024 * 1024)}MB limit"
             ),
         )
     return content
@@ -94,6 +97,12 @@ async def _read_skill_import_upload(file: UploadFile) -> bytes:
 def _is_zip_upload(content: bytes) -> bool:
     """Detect zip archives from trusted file bytes instead of upload metadata."""
     return any(content.startswith(signature) for signature in _ZIP_UPLOAD_SIGNATURES)
+
+
+def _decode_skill_upload(content: bytes, filename: str | None) -> tuple[str, str | None]:
+    """Apply the same Markdown limits and name inference to both file routes."""
+    name = Path(filename).stem.lower() if filename else None
+    return decode_markdown(content), None if name == "skill" else name
 
 
 def _upload_log_name(filename: str | None) -> str:
@@ -538,6 +547,8 @@ async def get_skill(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Skill '{skill_name}' not found",
         ) from None
+    except SkillValidationError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
     except SkillsError as e:
         logger.error("Error getting skill")
         raise HTTPException(
@@ -738,17 +749,7 @@ async def preview_import_skill_from_file(
             preview = await service.preview_import_from_zip(content)
             return SkillImportPreviewResponse.model_validate(preview)
 
-        try:
-            text_content = content.decode("utf-8")
-        except UnicodeDecodeError:
-            raise SkillValidationError("File must be UTF-8 encoded text or a zip archive") from None
-
-        name = None
-        if file.filename:
-            name = Path(file.filename).stem.lower()
-            if name == "skill":
-                name = None
-
+        text_content, name = await asyncio.to_thread(_decode_skill_upload, content, file.filename)
         preview = await service.preview_import_skill(
             content=text_content,
             name=name,
@@ -797,19 +798,7 @@ async def import_skill_from_file(
                 expected_version=expected_version,
             )
         else:
-            # Import from SKILL.md content
-            try:
-                text_content = content.decode("utf-8")
-            except UnicodeDecodeError:
-                raise SkillValidationError("File must be UTF-8 encoded text or a zip archive") from None
-
-            # Extract name from filename if possible
-            name = None
-            if file.filename:
-                name = Path(file.filename).stem.lower()
-                if name == "skill":
-                    name = None  # Don't use "skill" as name
-
+            text_content, name = await asyncio.to_thread(_decode_skill_upload, content, file.filename)
             skill_data = await service.import_skill(
                 content=text_content,
                 name=name,
@@ -875,6 +864,8 @@ async def export_skill(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Skill '{skill_name}' not found",
         ) from None
+    except SkillValidationError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
     except SkillsError as e:
         logger.error("Error exporting skill")
         raise HTTPException(
