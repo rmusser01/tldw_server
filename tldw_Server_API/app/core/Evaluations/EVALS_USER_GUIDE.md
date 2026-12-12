@@ -95,6 +95,28 @@ tldw-evals benchmark run mmlu_pro --output results.json
 tldw-evals benchmark run simple_bench --api anthropic --api-key YOUR_KEY
 ```
 
+### Selecting benchmark rows
+
+To run the first ten rows that match either category, use
+
+```bash
+tldw-evals benchmark run mmlu_pro --category math --category physics --limit 10
+```
+
+Both benchmark run APIs accept the same selection as
+`{"filter_categories": ["math", "physics"], "limit": 10}`. Each row matches
+when its category, topic, or domain equals one of the supplied values.
+Selection preserves source order unless the recipe requests random or
+stratified sampling. Those modes may scan the entire dataset.
+
+CSV, JSONL and Hugging Face datasets support incremental reads. For a JSON
+array or envelope, the reader loads the document before selecting rows.
+Use JSONL for documents larger than 64 MiB.
+
+When the standalone benchmark API is enabled, the samples endpoint reads
+at most one extra row. If `has_more` is true, `total_available` is null.
+Otherwise, `total_available` is the exact row count.
+
 ### Advanced Options
 
 ```bash
