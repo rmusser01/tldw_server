@@ -46,6 +46,7 @@ Mockup: `Docs/Design/assets/chat-composer-tools-rows/4-character.png`.
    - It stays in Tools › Generation style until Stage 4's inline Style row.
    - The apply payload loses `generationPresetKey` and `resetGenerationStyle`, and `PlaygroundForm`'s branches for them go.
    - Saved setups still store and apply a generation style. Saving from the sheet records the chat's current one.
+   - The "Generation: <preset>" status chip opens this drawer today (`usePlaygroundContextItems.ts:331`). It would land on a sheet with no Generation style, so it opens the Generation style window instead (Task 4).
 3. **Controls that are replaced or dropped:**
    - "Clear identity" becomes the "No character" row.
    - "Reset generation" goes with Generation style.
@@ -229,12 +230,14 @@ Mockup: `Docs/Design/assets/chat-composer-tools-rows/4-character.png`.
 - Modify: `apps/packages/ui/src/components/Option/Playground/PlaygroundForm.tsx`:
   - `handleApplyRolePlaySetup` at `:3046-3125`: drop `preset`, `settings` and both generation branches;
   - stop passing `settings`.
+- Modify: `ComposerToolbar.tsx:489-493` (`resolvedClick`). The `rolePlayGenerationStyle` chip opens the Generation style window (`setGenerationStyleOpen(true)`) instead of the sheet.
 - Modify: both en catalogs (`playground` namespace).
 - Test:
   - `__tests__/RolePlaySetupDrawer.test.tsx`
   - `__tests__/RolePlaySetupDrawer.identity.test.tsx`
   - `__tests__/RolePlaySetupDrawer.scene-ownership.test.tsx`
   - `__tests__/PlaygroundForm.role-play-starter.integration.test.tsx`
+  - `__tests__/ComposerToolbar.test.tsx`
 
 **Interfaces:**
 - Produces: `RolePlaySetupApplyPayload = { identitySelection?: AssistantSelection; clearIdentity?: boolean; sceneSettings?: ActorSettings }`.
@@ -256,7 +259,12 @@ Mockup: `Docs/Design/assets/chat-composer-tools-rows/4-character.png`.
   - `composer.discardSetupTitle` becomes "Discard unsaved changes?"
   - `composer.discardSetupHelp` becomes "Your character and scene changes will be discarded."
 
-- [ ] **Step 1: Write the failing tests** in `RolePlaySetupDrawer.test.tsx`:
+- [ ] **Step 1: Write the failing tests.**
+  - **`ComposerToolbar.test.tsx`, "opens Generation style from the generation chip":**
+    - Use a context item `{ id: "rolePlayGenerationStyle", label: "Generation", value: "Precise", onClick }` and `rolePlayActions.onOpenRolePlaySetup`.
+    - Click the chip. The "Generation style" dialog opens.
+    - Neither `onOpenRolePlaySetup` nor `onClick` is called.
+  - The rest go in `RolePlaySetupDrawer.test.tsx`.
   - **"is the Character & scene sheet":**
     - `getByRole("dialog", { name: "Character & scene" })` is found.
     - None of these texts are present: "Generation style", "Reset generation", "Clear identity", "Preview changes".
@@ -276,10 +284,10 @@ Mockup: `Docs/Design/assets/chat-composer-tools-rows/4-character.png`.
   - **Tests of removed controls** (Generation style, Clear identity, Reset generation, Preview changes) are deleted with them.
   - **In `role-play-starter`:**
     - the stub buttons drop `generationPresetKey`;
-    - "continuation fences behavior and generation" drops the `"generation settings setter"` boundary;
-    - "Form manual Scene CAS … after a generation change settles" is re-targeted to a scene-only apply. If it only exercised the generation write, delete it with the code (a ruling).
+    - "Form role-play continuation fences generation and leaves instructions alone after %s" (`:3593`) drops its `"generation settings setter"` boundary;
+    - "Form manual Scene CAS preserves its original selected-model lease after a generation change settles (%s)" (`:2939`) is re-targeted to a scene-only apply. If it only exercised the generation write, delete it with the code (a ruling).
 - [ ] **Step 4: Run them and watch them pass.**
-  - Run: `bunx vitest run src/components/Option/Playground/__tests__/RolePlaySetupDrawer.test.tsx src/components/Option/Playground/__tests__/RolePlaySetupDrawer.identity.test.tsx src/components/Option/Playground/__tests__/RolePlaySetupDrawer.scene-ownership.test.tsx src/components/Option/Playground/__tests__/PlaygroundForm.role-play-starter.integration.test.tsx src/components/Option/Playground/__tests__/saved-role-play-setups.test.ts`
+  - Run: `bunx vitest run src/components/Option/Playground/__tests__/RolePlaySetupDrawer.test.tsx src/components/Option/Playground/__tests__/RolePlaySetupDrawer.identity.test.tsx src/components/Option/Playground/__tests__/RolePlaySetupDrawer.scene-ownership.test.tsx src/components/Option/Playground/__tests__/PlaygroundForm.role-play-starter.integration.test.tsx src/components/Option/Playground/__tests__/saved-role-play-setups.test.ts src/components/Option/Playground/__tests__/ComposerToolbar.test.tsx`
   - Expected: PASS.
 - [ ] **Step 5: Commit** with `feat(chat): the Role-play setup drawer becomes the Character & scene sheet`.
 
@@ -304,7 +312,9 @@ Mockup: `Docs/Design/assets/chat-composer-tools-rows/4-character.png`.
     - `onSelect` stages `setStagedIdentity(null)` and `setClearIdentity(Boolean(beforeState.identity))`;
     - `note`: "Starts a new chat" when the rule says so for `null`.
   - **`entryNote`:** `(c) => rule(c) ? t("playground:composer.startsNewChat", "Starts a new chat") : null`.
-  - **The note under the picker:** `composer.switchStartsNewChat`, "Switching character starts a new chat. This one stays in History, and your draft comes with you." It shows when the rule holds for `{ kind: "character", id: "", name: "", metadata: { selectionMode: getAssistantSelectionMode(selectedIdentity) ?? "tracked" } }`.
+  - **The note under the picker:** `composer.switchStartsNewChat`, "Switching character starts a new chat. This one stays in History, and your draft comes with you." It shows when the rule holds for `{ kind: "character", id: "", name: "", metadata: { selectionMode: "tracked" } }`.
+    - The probe is tracked because the sheet passes `AssistantSelect` no `selectionModePreference`, so every character pick there applies as tracked (`AssistantSelect.tsx:130`), even when the current character is an overlay.
+    - Copying the current character's mode would hide the note while the rows say "Starts a new chat".
 
 - [ ] **Step 1: Write the failing tests:**
   - **"offers No character first and stages clearing the character":** with a character in `beforeState`, pick "No character" and Apply. `onApply` gets `expect.objectContaining({ clearIdentity: true })`.
@@ -378,11 +388,11 @@ Mockup: `Docs/Design/assets/chat-composer-tools-rows/4-character.png`.
 **Interfaces:**
 - Consumes `hostReady` and `currentName` from Task 3.
 - Produces from `PlaygroundInstructions.tsx`: `export function useInstructionsSummary(): InstructionsSummary | null`.
-  - It reads `useStoreMessageOption` `selectedSystemPrompt`, `useStoreChatModelSettings` `systemPrompt` and `systemPromptTemplateId`, and finds the template in `PROMPT_TEMPLATES`.
+  - It reads `useStoreMessageOption` `selectedSystemPrompt`, `useStoreChatModelSettings` `systemPrompt` and `systemPromptTemplateId`, and finds the template with `getPromptTemplateById`, as `InstructionsSheet.tsx:118` does.
   - It uses the existing `useInstructionsSources` and `describeInstructions`.
   - It returns `null` while the sources resolve.
 - Produces from `InstructionsSheet.tsx`: `export function instructionsSourceLabel(summary: InstructionsSummary, t: TFunction): string`.
-  - This is today's `sourceLabel` map, plus " (edited)" when `summary.edited`.
+  - This is today's `sourceLabel` map (`InstructionsSheet.tsx:210-217`). It returns the source only; "(edited)" stays a separate span using `playground:instructions.edited`, as the sheet renders it at `:244`.
   - The sheet's own source line uses it too.
 - **Avatar section:**
   - rendered only when `hostReady`;
@@ -390,7 +400,10 @@ Mockup: `Docs/Design/assets/chat-composer-tools-rows/4-character.png`.
   - shows `currentName`, or `composer.avatarNone` "No avatar";
   - note `composer.avatarDecoration` "Decoration only; doesn't change the conversation";
   - button `composer.avatarChange` "Change", which calls `useBuddyManagementStore.getState().show(serverChatId ? { scope_type: "conversation", scope_id: serverChatId } : null, null)`.
-- **Behavior row:** `instructionsSourceLabel(summary, t)` and "Edit in Instructions". It shows nothing while `summary` is `null`. Task 9 adds the character argument.
+- **Behavior row:**
+  - It shows `instructionsSourceLabel(summary, t)`, then the "(edited)" span when `summary.edited`, then "Edit in Instructions". It shows nothing while `summary` is `null`.
+  - It keeps `data-testid="role-play-behavior"` and stays the row's only button, because `openInstructionsFromRolePlaySetup` returns focus to `[data-testid='role-play-behavior'] button`.
+  - Task 9 adds the character argument.
 
 - [ ] **Step 1: Write the failing tests:**
   - **"hides Avatar while the avatar host isn't ready":** with `hostReady: false`, no heading "Avatar" is shown.
@@ -401,7 +414,7 @@ Mockup: `Docs/Design/assets/chat-composer-tools-rows/4-character.png`.
     - `show` is called with `{ scope_type: "conversation", scope_id: "chat-1" }` and `null`.
     - The dialog "Character & scene" is still open, with the edited notes.
   - **"names the behavior as the Instructions sheet does":**
-    - With `systemPromptTemplateId` set to `PROMPT_TEMPLATES[0].id` and a typed prompt of `PROMPT_TEMPLATES[0].content + " Be terse."`, the row reads "Template · <title> (edited)".
+    - With `systemPromptTemplateId` set to `PROMPT_TEMPLATES[0].id` and a typed prompt of `PROMPT_TEMPLATES[0].content + " Be terse."`, the row's text contains "Template · <title>" and "(edited)".
     - With only typed text, it reads "Typed".
     - With nothing and no default, it reads "None".
 - [ ] **Step 2: Run them and watch them fail.**
@@ -418,13 +431,31 @@ Mockup: `Docs/Design/assets/chat-composer-tools-rows/4-character.png`.
   - the label becomes `composer.characterScene`;
   - remove the `BuddyManagementButton` and its capture wrapper;
   - remove the `onRolePlayTriggerCapture` prop. Its only use is the Avatar wrapper, so also remove the line that passes it in `PlaygroundForm.tsx:7258`. `rolePlaySetupReturnFocusRef` stays; `openRolePlaySetup` uses it.
-- Modify: `ComposerToolbarOverflow.tsx:145` (the label).
-- Modify: `PlaygroundModeLauncher.tsx`: `onOpenActorSettings` becomes `onOpenCharacterScene`.
+- Modify: `ComposerToolbarOverflow.tsx`:
+  - the label at `:145`;
+  - remove the narrow-screen Avatar item (`key="buddy-persona"`, `:97-116`), the overflow's own second Avatar home.
+- Modify: `PlaygroundModeLauncher.tsx`: `onOpenActorSettings` becomes `onOpenCharacterScene`. Rename it in the five tests that pass it:
+  - `PlaygroundModeLauncher.voice-availability.test.tsx`
+  - `PlaygroundModeLauncher.compare-availability.test.tsx`
+  - `ComposerToolbar.customize.test.tsx`
+  - `composer-one-name-one-home.test.tsx`
+  - `composer-toolbar-size-tokens.guard.test.tsx`
+- Modify: the other user-facing "role-play setup" strings. Today most are code fallbacks only; each renamed key goes into both catalogs:
+  - `PlaygroundForm.tsx:3319` and `usePromptTemplates.ts:658`, "Role-play setup applied.", become "Character & scene applied." and "Setup applied.";
+  - `usePromptTemplates.ts:390`, "Role-play setup saved.", becomes "Setup saved.";
+  - `RolePlaySetupDrawer.tsx:131`, "New role-play setup", becomes "New setup";
+  - in `SavedRolePlaySetupsPanel.tsx:84-146`:
+    - "Saved role-play setups" becomes "Saved setups";
+    - "No saved role-play setups yet." becomes "No saved setups yet.";
+    - "Saved role-play setup list" becomes "Saved setup list";
+    - "{{name}} role-play setup" becomes "{{name}} setup";
+  - `PlaygroundEmpty.tsx:115`, "Pick a character and keep role-play setup visible while you chat.", becomes "Pick a character and set the scene in Character & scene.".
 - Modify: `PlaygroundForm.tsx:5586-5596`: pass `openRolePlaySetup`.
 - Modify: both en catalogs:
   - `composer.rolePlaySetup` is removed;
   - `composer.characterScene` is "Character & scene";
   - `composer.modeCharacter` is "Character & scene";
+  - `composer.modeCharacterNotice` is "Character & scene opened.";
   - `characterChatSessions.resumeDetail` is "Recent character conversations stay separate from saved setups."
 - Test:
   - `__tests__/composer-one-name-one-home.test.tsx`
@@ -440,13 +471,17 @@ Mockup: `Docs/Design/assets/chat-composer-tools-rows/4-character.png`.
   - **"keeps character, scene and avatar in one Character & scene home":**
     - `ComposerToolbar.tsx` source doesn't match `/BuddyManagementButton/`;
     - `playground.composer.characterScene` is "Character & scene";
-    - no string in the English `playground.json` contains "Role-play setup".
+    - no string in the English `playground.json` matches `/role-play setup/i`;
+    - no non-test `.ts`/`.tsx` file under `components/Option/Playground` matches `/role-play setup/i`;
+    - `ComposerToolbarOverflow.tsx` source doesn't contain `buddyManagement.entry`.
 - [ ] **Step 2: Run them and watch them fail.**
   - Run: `bunx vitest run src/components/Option/Playground/__tests__/composer-one-name-one-home.test.tsx`
   - Expected: FAIL.
-- [ ] **Step 3: Implement.** Then update the three ComposerToolbar tests' labels and remove their Avatar expectations.
+- [ ] **Step 3: Implement.** Then:
+  - update the three ComposerToolbar tests' labels and remove their Avatar expectations;
+  - update every test that asserts an old string. Find them with `grep -rln -i "role-play setup" src --include='*.test.ts' --include='*.test.tsx'`, and add any file it finds to Step 4's run.
 - [ ] **Step 4: Run them and watch them pass.**
-  - Run: `bunx vitest run src/components/Option/Playground/__tests__/composer-one-name-one-home.test.tsx src/components/Option/Playground/__tests__/ComposerToolbar.customize.test.tsx src/components/Option/Playground/__tests__/ComposerToolbar.role-play-mobile.test.tsx src/components/Option/Playground/__tests__/ComposerToolbar.test.tsx`
+  - Run: `bunx vitest run src/components/Option/Playground/__tests__/composer-one-name-one-home.test.tsx src/components/Option/Playground/__tests__/ComposerToolbar.customize.test.tsx src/components/Option/Playground/__tests__/ComposerToolbar.role-play-mobile.test.tsx src/components/Option/Playground/__tests__/ComposerToolbar.test.tsx src/components/Option/Playground/__tests__/PlaygroundModeLauncher.voice-availability.test.tsx src/components/Option/Playground/__tests__/PlaygroundModeLauncher.compare-availability.test.tsx src/components/Option/Playground/__tests__/composer-toolbar-size-tokens.guard.test.tsx src/components/Option/Playground/__tests__/saved-role-play-setups.test.ts`
   - Expected: PASS.
 - [ ] **Step 5: Commit** with `feat(chat): Character & scene is one name; Avatar leaves Tools`.
 
