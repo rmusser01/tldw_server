@@ -22,9 +22,9 @@ Prepare the first successor to PR #3696 against current dev. Fence existing SQLi
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Existing managed stores gain idempotent generation metadata without rewriting grants or creating missing observer stores.
-- [ ] #2 Default creation, expiry reset, and tier upgrades all use bounded workers and atomic generation-fenced apply; a committed renewal survives a competing reset.
-- [ ] #3 Independent limiter caches reject stale generations, and cancellation or timeout cannot acknowledge an unverified write.
+- [x] #1 Existing managed stores gain idempotent generation metadata without rewriting grants or creating missing observer stores.
+- [x] #2 Default creation, expiry reset, and tier upgrades all use bounded workers and atomic generation-fenced apply; a committed renewal survives a competing reset.
+- [x] #3 Independent limiter caches reject stale generations, and cancellation or timeout cannot acknowledge an unverified write.
 - [ ] #4 Affected release checks, exact-head independent review, and the proposed ADR are recorded before opening the replacement PR.
 <!-- AC:END -->
 
@@ -35,6 +35,7 @@ Requester approved the four-PR split on 2026-12-10. PR 1 only; leave original #3
 ADR required: yes. Existing proposed Docs/ADR/108-evaluations-config-generation-and-worker-ownership.md in #3696 is the reference; check a free ID before publication and mirror it. Preserve accepted ADR-020, ADR-064 and ADR-120.
 Planning baseline: 29 passed, zero skips/errors, in test_evaluation_admission.py, test_user_rate_limiter_minute_exact_and_reset.py and test_no_evaluation_cost_caps.py. Isolated fsrs==6.3.3 and offline tokenizer cache preserved the test network guard; shared venv unchanged. No runtime or test source edited. Bandit not applicable to this docs-only planning commit under ADR-005; required for implementation.
 Renumbered due to competing open PRs. Native execution approved. Current base c347e1c797; implemented single-transaction implicit resets, expiring explicit reservations, fresh snapshots instead of redundant cache, bounded subprocesses. Proposed ADR-304 records supervised rollout and storage ownership.
+2026-12-11: Candidate f94884a324 on c347e1c797. Independent review found shutdown cleanup cancellation, abandoned reservation recovery, and lock-test synchronization issues. Added regressions, fixed and re-reviewed with no remaining findings. Release run: 159 passed, 15 skipped, 3 failed. Backlog failure during rename resolved (4/4 on committed tree); both opt-in endpoints passed before elevated fixture interruption. PostgreSQL fixture unavailable (13 cases), Docker client stalled on cleanup, interrupted. Layering (11) and test-quality (5) offenses reproduced identically on detached exact dev; no baseline changes. OpenAPI fingerprint and paths byte-identical to dev; py_compile and scoped hooks passed. Ruff I001 identical on Evaluations_DB.py in dev. Bandit 68 vs 29 with zero errors, delta exclusively 39 pytest assertion B101 reports, no production increase. Full snapshot 95 ms vs generation-only 101 ms per 1000 local reads. ADR-304 proposed. Publication held until release checks pass; no PR, queue or original draft changes.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
