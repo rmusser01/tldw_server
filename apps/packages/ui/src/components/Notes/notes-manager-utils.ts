@@ -1496,9 +1496,6 @@ const readServerKeyword = (raw: unknown): string =>
           ''
       )
 
-export const normalizeNotebookKeywordsFromServer = (value: unknown): string[] =>
-  Array.isArray(value) ? normalizeNotebookKeywords(value.map(readServerKeyword)) : []
-
 /** A saved filter from the server; one with more than 20 tags is trimmed on load (W7-4). */
 export const normalizeNotebookCollectionFromServer = (value: unknown): NotebookFilterOption | null => {
   if (!value || typeof value !== 'object') return null
