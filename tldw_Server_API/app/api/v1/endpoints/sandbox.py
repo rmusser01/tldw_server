@@ -1210,7 +1210,10 @@ async def start_run(
     if payload.session_id:
         _require_session_owner(payload.session_id, current_user)
     try:
-        files_inline = _sandbox_default.sandbox_service.parse_inline_files([(f.model_dump() if hasattr(f, "model_dump") else f.dict()) for f in (payload.files or [])])
+        files_inline = await asyncio.to_thread(
+            _sandbox_default.sandbox_service.parse_inline_files,
+            [{"path": f.path, "content_b64": f.content_b64} for f in payload.files or ()],
+        )
     except ValueError as e:
         raise HTTPException(
             status_code=422,
