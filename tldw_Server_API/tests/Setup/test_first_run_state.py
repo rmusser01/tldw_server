@@ -1,17 +1,19 @@
 import json
+import multiprocessing
 import os
+import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
+from tldw_Server_API.app.core.exceptions import InvalidFirstRunTransition
 from tldw_Server_API.app.core.Setup.first_run_state import (
     REQUIRED_FIRST_RUN_STEPS,
     FirstRunStateStore,
     FirstRunStatus,
 )
-from tldw_Server_API.app.core.exceptions import InvalidFirstRunTransition
 
 
 def _persist_required_first_run_step_data(
@@ -434,3 +436,213 @@ def test_validate_completion_ready_does_not_mark_completed(tmp_path: Path):
     assert state.status == FirstRunStatus.FIRST_CHAT_COMPLETE
     assert state.completed_at is None
     assert state.first_chat.completed is True
+
+
+def _hold_mutation(path: Path, channel) -> None:
+    store = FirstRunStateStore(path, lock_timeout_seconds=2, stale_lock_seconds=0.01)
+    def held(state):
+        state.step_data["holder"] = {"committed": True}
+        channel.send("entered")
+        if not channel.poll(10):
+            raise TimeoutError("test did not release writer")
+        channel.recv()
+
+    store._mutate_state(held)
+
+
+@contextmanager
+def _held_writer(path: Path):
+    context = multiprocessing.get_context("spawn")
+    parent, child = context.Pipe()
+    process = context.Process(target=_hold_mutation, args=(path, child))
+    process.start()
+    child.close()
+    try:
+        assert parent.poll(10) and parent.recv() == "entered"
+        yield process
+    finally:
+        if process.is_alive():
+            parent.send("release")
+        process.join(timeout=10)
+        if process.is_alive():
+            process.kill()
+            process.join(timeout=5)
+        parent.close()
+
+
+def test_live_process_past_stale_interval_keeps_exclusive_updates(tmp_path: Path):
+    path = tmp_path / "first_run_state.json"
+    contender = FirstRunStateStore(path, lock_timeout_seconds=0.15, stale_lock_seconds=0.01)
+    with _held_writer(path):
+        time.sleep(0.03)
+        with pytest.raises(TimeoutError, match="first_run_state_lock_timeout"):
+            contender.update_step("contender", {"value": "second"})
+    state = contender.update_step("contender", {"value": "second"})
+    assert state.step_data == {"holder": {"committed": True}, "contender": {"value": "second"}}
+
+
+def test_process_exit_releases_state_lock_without_waiting_for_lease(tmp_path: Path):
+    path = tmp_path / "first_run_state.json"
+    with _held_writer(path) as writer:
+        writer.terminate()
+        writer.join(timeout=10)
+        assert not writer.is_alive()
+    state = FirstRunStateStore(path, lock_timeout_seconds=0.3, stale_lock_seconds=300).update_step("next", {"ok": True})
+    assert state.step_data == {"next": {"ok": True}}
+
+
+@pytest.mark.parametrize("marker_format", ["json", "pid"])
+def test_live_legacy_pid_survives_age_without_a_native_guard(tmp_path: Path, marker_format):
+    path = tmp_path / "first_run_state.json"
+    marker = path.with_suffix(".json.lock")
+    stamp = datetime.now(timezone.utc) - timedelta(hours=1)
+    content = str(os.getpid()) if marker_format == "pid" else json.dumps({"pid": os.getpid(), "created_at": stamp.isoformat()})
+    marker.write_text(content, encoding="utf-8")
+    os.utime(marker, (stamp.timestamp(), stamp.timestamp()))
+    with pytest.raises(TimeoutError, match="first_run_state_lock_timeout"):
+        FirstRunStateStore(path, lock_timeout_seconds=0.02, stale_lock_seconds=0).update_step("providers")
+    assert marker.read_text(encoding="utf-8") == content and not path.exists()
+
+
+def test_legacy_marker_without_pid_uses_its_original_creation_time(tmp_path: Path):
+    path = tmp_path / "first_run_state.json"
+    marker = path.with_suffix(".json.lock")
+    stamp = datetime.now(timezone.utc) - timedelta(hours=1)
+    marker.write_text(json.dumps({"created_at": stamp.isoformat()}), encoding="utf-8")
+    store = FirstRunStateStore(path, lock_timeout_seconds=0.02, stale_lock_seconds=300)
+    assert store.update_step("providers").current_step == "providers"
+    assert not marker.exists()
+
+
+def test_departing_writer_leaves_replaced_lock_untouched(tmp_path: Path):
+    store = FirstRunStateStore(tmp_path / "first_run_state.json", stale_lock_seconds=0)
+    marker = store.path.with_suffix(".json.lock")
+    replacement = tmp_path / "other-owner"
+    replacement.write_text(json.dumps({"pid": os.getpid(), "owner": "replacement"}), encoding="utf-8")
+    with store._state_lock():
+        os.replace(replacement, marker)
+    assert json.loads(marker.read_text())["owner"] == "replacement"
+    with pytest.raises(TimeoutError):
+        with FirstRunStateStore(store.path, lock_timeout_seconds=0.05, stale_lock_seconds=0)._state_lock():
+            pytest.fail("replacement still owns the legacy lock")
+
+
+def test_transient_read_failure_keeps_valid_state_and_retries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    store = FirstRunStateStore(tmp_path / "first_run_state.json")
+    saved = store.update_step("providers", {"default_provider": "openai"})
+    old_bytes = store.path.read_bytes()
+    original = Path.open
+
+    def fail(path, *args, **kwargs):
+        if path == store.path:
+            raise OSError("storage temporarily unavailable")
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, "open", fail)
+        with pytest.raises(OSError):
+            store.load()
+        with pytest.raises(OSError):
+            store.update_step("setup_path", {"value": "new"})
+    assert store.path.read_bytes() == old_bytes
+    assert store.load() == saved
+    assert not list(tmp_path.glob("*.corrupt-*"))
+
+
+@pytest.mark.parametrize(
+    ("invalid", "reason"), [(b"{invalid", "invalid_json"), (b"\xff", "invalid_encoding"), (b"[]", "invalid_schema")]
+)
+@pytest.mark.parametrize("failure", ["quarantine", "state"])
+def test_blocked_publication_failure_keeps_corrupt_original_until_retried(
+    tmp_path: Path, monkeypatch, invalid, reason, failure
+):
+    path = tmp_path / "first_run_state.json"
+    path.write_bytes(invalid)
+    store = FirstRunStateStore(path, lock_timeout_seconds=0.15)
+    original = os.replace
+
+    def fail(src, dst):
+        if (Path(dst) == path) == (failure == "state"):
+            raise OSError("state publish failed")
+        return original(src, dst)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "replace", fail)
+        with pytest.raises(OSError):
+            store.load()
+    assert path.read_bytes() == invalid
+    with pytest.raises(InvalidFirstRunTransition, match="state_blocked"):
+        store.update_step("providers", {"default_provider": "openai"})
+    recovered = store.load()
+    assert recovered.step_data["state_recovery"]["reason"] == reason
+    quarantines = list(tmp_path.glob("*.corrupt-*"))
+    assert len(quarantines) == 1 and quarantines[0].read_bytes() == invalid
+    assert store.load() == recovered
+
+
+def test_stale_invalid_read_rechecks_a_writers_replacement(tmp_path: Path, monkeypatch):
+    path = tmp_path / "first_run_state.json"
+    writer = FirstRunStateStore(path)
+    valid = writer.update_step("providers", {"default_provider": "local"})
+    path.write_bytes(b"{broken")
+    replaced = False
+
+    def after_read(original):
+        def read(target, *args, **kwargs):
+            nonlocal replaced
+            content = original(target, *args, **kwargs)
+            if target == path and not replaced:
+                replaced = True
+                with writer._state_lock():
+                    writer._save_unlocked(valid)
+            return content
+
+        return read
+
+    monkeypatch.setattr(Path, "read_text", after_read(Path.read_text))
+    monkeypatch.setattr(Path, "read_bytes", after_read(Path.read_bytes))
+    assert FirstRunStateStore(path, lock_timeout_seconds=0.15).load() == valid
+    assert replaced and not list(tmp_path.glob("*.corrupt-*"))
+
+
+def _load_after_signal(path, channel):
+    channel.send("ready")
+    if not channel.poll(10):
+        raise TimeoutError("test did not start the reader")
+    channel.recv()
+    channel.send(FirstRunStateStore(path).load().model_dump_json())
+
+
+def test_concurrent_processes_publish_one_recovery_state(tmp_path: Path):
+    path = tmp_path / "first_run_state.json"
+    path.write_bytes(b"not valid")
+    context = multiprocessing.get_context("spawn")
+    parents = []
+    processes = []
+    try:
+        for _ in range(2):
+            parent, child = context.Pipe()
+            process = context.Process(target=_load_after_signal, args=(path, child))
+            process.start()
+            child.close()
+            processes.append(process)
+            parents.append(parent)
+        for parent in parents:
+            assert parent.poll(10) and parent.recv() == "ready"
+        for parent in parents:
+            parent.send("go")
+        states = []
+        for parent in parents:
+            assert parent.poll(10)
+            states.append(parent.recv())
+        assert states[0] == states[1] == FirstRunStateStore(path).load().model_dump_json()
+        artifacts = list(tmp_path.glob("*.corrupt-*"))
+        assert len(artifacts) == 1 and artifacts[0].read_bytes() == b"not valid"
+    finally:
+        for parent in parents:
+            parent.close()
+        for process in processes:
+            process.join(timeout=5)
+            if process.is_alive():
+                process.kill()
+                process.join(timeout=5)

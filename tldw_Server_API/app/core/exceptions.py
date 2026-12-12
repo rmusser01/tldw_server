@@ -1939,6 +1939,10 @@ class UnsafeUserPathError(StoragePathValidationError):
     """Raised when a user-derived path escapes an allowed base directory."""
 
 
+class FirstRunStateReadError(OSError):
+    """The setup state could not be read from storage."""
+
+
 class InvalidFirstRunTransition(ValueError):
     """Raised when a setup state transition would violate first-run rules."""
 
