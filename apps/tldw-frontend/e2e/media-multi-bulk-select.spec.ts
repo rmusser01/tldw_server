@@ -15,13 +15,14 @@ test("selecting items shows the batch toolbar with its actions", async ({ page }
   const rows = page.getByTestId("media-review-result-row")
   await expect(rows.first()).toBeVisible()
 
-  // Each row toggles selection on Space (keyboard a11y path).
+  // Space on a row's checkbox selects it (keyboard a11y path; the row's other
+  // control, its title button, previews).
   for (let i = 0; i < 2; i++) {
-    await rows.nth(i).focus()
+    await rows.nth(i).getByRole("checkbox").focus()
     await page.keyboard.press("Space")
   }
-  await expect(rows.nth(0)).toHaveAttribute("aria-selected", "true")
-  await expect(rows.nth(1)).toHaveAttribute("aria-selected", "true")
+  await expect(rows.nth(0).getByRole("checkbox")).toBeChecked()
+  await expect(rows.nth(1).getByRole("checkbox")).toBeChecked()
 
   const bar = page.getByTestId("media-multi-batch-toolbar")
   await expect(bar).toBeVisible()
@@ -38,8 +39,9 @@ test("Escape closes the selected-items drawer", async ({ page }) => {
   await page.getByTestId("media-review-results-list").first().waitFor({ state: "visible", timeout: 30_000 })
 
   const rows = page.getByTestId("media-review-result-row")
-  await rows.first().focus()
+  await rows.first().getByRole("checkbox").focus()
   await page.keyboard.press("Space")
+  await expect(rows.first().getByRole("checkbox")).toBeChecked()
 
   const viewSelected = page.getByTestId("view-selected-items-button").first()
   await viewSelected.click()
