@@ -16,6 +16,7 @@ from tldw_Server_API.app.core.AuthNZ.profile_version import (
     ProfileVersionNotFound,
     VersionedUserWriteGateway,
 )
+from tldw_Server_API.app.core.DB_Management.password_reset_tokens import claim_password_reset_token
 
 _USER_ROW_FALLBACK_COLUMNS = (
     "id",
@@ -326,10 +327,9 @@ async def apply_password_reset(
     try:
         backend = _versioned_user_gateway(db).backend
         now_utc = _normalize_datetime_for_backend(now_utc, backend=backend)
-        claimed = await db.execute(
-            "UPDATE password_reset_tokens SET used_at = $1 WHERE id = $2 AND used_at IS NULL",
-            now_utc,
-            token_record_id,
+        # Also reject owner mismatches and links that expired since the initial read.
+        claimed = await claim_password_reset_token(
+            db, user_id=user_id, token_id=token_record_id, now_utc=now_utc, is_postgres=backend == "postgres",
         )
         if _extract_update_count(claimed) != 1:
             return False
