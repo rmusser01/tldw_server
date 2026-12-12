@@ -579,7 +579,13 @@ def test_inline_files_rejected_before_run_admission(monkeypatch):
     monkeypatch.setattr(default_service.sandbox_service, "start_run_scaffold", unexpected_run)
     file = {"path": "x", "content_b64": "YQ=="}
     payload = {"base_image": "python", "command": ["echo"]}
+    # Two 768 KiB files fit individually, but exceed the configured 1 MiB workspace.
+    pair = [{"path": name, "content_b64": "YWFh" * (256 * 1024)} for name in ("a", "b")]
     with _client(monkeypatch) as client:
+        monkeypatch.setattr(default_service.sandbox_service.policy.cfg, "workspace_cap_mb", 1)
+        response = client.post("/api/v1/sandbox/runs", json={**payload, "files": pair})
+        assert response.status_code == 422
+        assert response.json()["detail"]["error"]["message"] == "inline files exceed the byte limit"
         for files in ([{**file, "content_b64": "!"}], [file] * 33, [{**file, "path": "../bad"}]):
             response = client.post("/api/v1/sandbox/runs", json={**payload, "files": files})
             assert response.status_code == 422
