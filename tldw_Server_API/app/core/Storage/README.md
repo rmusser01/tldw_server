@@ -129,3 +129,11 @@ preserves the files. The periodic scheduler remains opt-in.
 - Path handling is implemented by component sanitization and a resolved-path prefix check; callers should use the storage backend/helpers instead of assembling stored paths manually.
 - Quota enforcement intentionally blocks hard-limit and remaining-space violations, but logs and allows soft-limit cases.
 - Generated-file helpers usually need to write bytes and register database metadata; doing only one side leaves orphaned state.
+
+## Generated-file accounting
+
+Treat preflight checks as advisory. During registration, the service locks the user and applicable shared quota owners, rechecks enabled limits, and commits the file record and usage changes in one AuthNZ transaction. Each shared pool's admission decision and reported status use the same snapshot. Disabling enforcement still records usage.
+
+The caller owns any staged bytes. If registration fails, the database rolls back the record and counters, and the caller must remove the staged file before retrying. See `save_and_register_image` for an example.
+
+Bulk soft deletion deduplicates selected IDs and reads records in batches before and after locking the quota owners. It debits only records returned by the conditional update, so retries leave previously deleted files out of the totals.
