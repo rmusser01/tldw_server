@@ -1420,8 +1420,27 @@ async def test_audio_diarize_adapter_missing_audio_path(monkeypatch, tmp_path):
     assert result.get("error") == "missing_audio_path"
 
 
+@pytest.fixture
+def recorded_diarization(monkeypatch):
+    """Capture the resolved file and speaker arguments without loading real models."""
+    import sys
+    from types import SimpleNamespace
+
+    calls = []
+
+    def run(path, **kwargs):
+        calls.append((path, kwargs))
+        return SimpleNamespace(itertracks=lambda **kwargs: iter(()))
+
+    pipeline = SimpleNamespace(from_pretrained=lambda *args, **kwargs: run)
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False)))
+    monkeypatch.setitem(sys.modules, "pyannote", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "pyannote.audio", SimpleNamespace(Pipeline=pipeline))
+    return calls
+
+
 @pytest.mark.asyncio
-async def test_audio_diarize_adapter_with_file_uri(monkeypatch, tmp_path):
+async def test_audio_diarize_adapter_with_file_uri(monkeypatch, tmp_path, recorded_diarization):
     """Test audio diarize adapter with file URI."""
     from tldw_Server_API.app.core.Workflows.adapters.audio import run_audio_diarize_adapter
 
@@ -1436,8 +1455,8 @@ async def test_audio_diarize_adapter_with_file_uri(monkeypatch, tmp_path):
 
     result = await run_audio_diarize_adapter(config, context)
 
-    # Should either work or indicate diarization unavailable (pyannote not installed)
-    assert "segments" in result or "error" in result
+    assert result == {"segments": [], "speakers": [], "total_duration": 0}
+    assert recorded_diarization == [(str(audio_file.resolve()), {"min_speakers": 1, "max_speakers": 10})]
 
 
 @pytest.mark.asyncio
@@ -1461,7 +1480,7 @@ async def test_audio_diarize_adapter_cancellation(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_audio_diarize_adapter_from_previous_step(monkeypatch, tmp_path):
+async def test_audio_diarize_adapter_from_previous_step(monkeypatch, tmp_path, recorded_diarization):
     """Test audio diarize adapter gets audio path from previous step."""
     from tldw_Server_API.app.core.Workflows.adapters.audio import run_audio_diarize_adapter
 
@@ -1480,12 +1499,12 @@ async def test_audio_diarize_adapter_from_previous_step(monkeypatch, tmp_path):
 
     result = await run_audio_diarize_adapter(config, context)
 
-    # Should either work or indicate diarization unavailable
-    assert "segments" in result or "error" in result
+    assert result == {"segments": [], "speakers": [], "total_duration": 0}
+    assert recorded_diarization == [(str(audio_file.resolve()), {"min_speakers": 1, "max_speakers": 10})]
 
 
 @pytest.mark.asyncio
-async def test_audio_diarize_adapter_with_num_speakers(monkeypatch, tmp_path):
+async def test_audio_diarize_adapter_with_num_speakers(monkeypatch, tmp_path, recorded_diarization):
     """Test audio diarize adapter with fixed number of speakers."""
     from tldw_Server_API.app.core.Workflows.adapters.audio import run_audio_diarize_adapter
 
@@ -1500,8 +1519,8 @@ async def test_audio_diarize_adapter_with_num_speakers(monkeypatch, tmp_path):
 
     result = await run_audio_diarize_adapter(config, context)
 
-    # Should either work or indicate diarization unavailable
-    assert "segments" in result or "error" in result
+    assert result == {"segments": [], "speakers": [], "total_duration": 0}
+    assert recorded_diarization == [(str(audio_file.resolve()), {"num_speakers": 3})]
 
 
 @pytest.mark.asyncio
@@ -1516,7 +1535,8 @@ async def test_audio_diarize_adapter_fallback_whisper(monkeypatch, tmp_path):
     audio_file.write_bytes(b"fake_audio_data")
 
     # Mock whisper fallback
-    def mock_transcribe_with_whisper(audio_path, diarize=False):
+    def mock_transcribe_with_whisper(audio_path, diarize=False, cancel_check=None):
+        assert diarize and callable(cancel_check)
         return {
             "segments": [
                 {"start": 0, "end": 5, "speaker": "SPEAKER_0", "text": "Hello"},
@@ -1538,8 +1558,8 @@ async def test_audio_diarize_adapter_fallback_whisper(monkeypatch, tmp_path):
 
             result = await run_audio_diarize_adapter(config, context)
 
-            # Should indicate unavailable or work with fallback
-            assert "segments" in result or "error" in result
+            assert result["speakers"] == ["SPEAKER_0", "SPEAKER_1"]
+            assert result["total_duration"] == 10.0
 
 
 @pytest.mark.asyncio
