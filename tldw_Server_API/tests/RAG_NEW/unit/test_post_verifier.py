@@ -66,22 +66,22 @@ def _base_docs() -> list[Document]:
 @pytest.mark.unit
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("provider_outcome", "should_mark", "should_log_usage"),
+    ("provider_outcome", "should_mark", "usage_status"),
     [
-        ("valid", True, True),
-        ("valid_stream", True, True),
-        ("empty", False, True),
-        ("malformed", False, True),
-        ("error_shaped", False, True),
-        ("error", False, False),
-        ("partial_error_stream", False, False),
+        ("valid", True, 200),
+        ("valid_stream", True, 200),
+        ("empty", False, 200),
+        ("malformed", False, 200),
+        ("error_shaped", False, 200),
+        ("error", False, 500),
+        ("partial_error_stream", False, 500),
     ],
 )
 async def test_runtime_bound_real_claims_engine_starts_direct_and_closes_after_exit(
     monkeypatch: pytest.MonkeyPatch,
     provider_outcome: str,
     should_mark: bool,
-    should_log_usage: bool,
+    usage_status: int,
 ) -> None:
     """Only structurally valid completed claims output is marked after exit."""
     import tldw_Server_API.app.core.Claims_Extraction.claims_engine as claims_module
@@ -93,6 +93,7 @@ async def test_runtime_bound_real_claims_engine_starts_direct_and_closes_after_e
     provider_release = threading.Event()
     default_entered = threading.Event()
     default_release = threading.Event()
+    statuses: list[int] = []
     usage_entered = asyncio.Event()
     usage_release = asyncio.Event()
 
@@ -149,6 +150,7 @@ async def test_runtime_bound_real_claims_engine_starts_direct_and_closes_after_e
         return '{"claims": [{"text": "Supported runtime claim."}]}'
 
     async def controlled_usage_log(**_kwargs: Any) -> None:
+        statuses.append(_kwargs["status"])
         lifecycle.append("usage-start")
         usage_entered.set()
         await usage_release.wait()
@@ -227,14 +229,11 @@ async def test_runtime_bound_real_claims_engine_starts_direct_and_closes_after_e
         assert "runtime-close" not in lifecycle
 
         provider_release.set()
-        if should_log_usage:
-            for _ in range(1000):
-                if usage_entered.is_set():
-                    break
-                await asyncio.sleep(0.001)
-            assert usage_entered.is_set()
-            assert "runtime-close" not in lifecycle
-            usage_release.set()
+        # Claims accounts every admitted provider attempt, including errors.
+        # Let the owned worker finish its usage log before asserting cancellation.
+        await asyncio.wait_for(usage_entered.wait(), timeout=2.0)
+        assert "runtime-close" not in lifecycle
+        usage_release.set()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, timeout=1.0)
     finally:
@@ -255,16 +254,13 @@ async def test_runtime_bound_real_claims_engine_starts_direct_and_closes_after_e
         "provider-exit",
         "capacity-release",
     ]
-    if should_log_usage:
-        expected.extend(["usage-start", "usage-exit"])
+    expected.extend(["usage-start", "usage-exit"])
     if should_mark:
         expected.append("mark")
     expected.append("runtime-close")
     assert lifecycle == expected
     assert lifecycle.count("mark") == int(should_mark)
-    expected_usage_calls = int(should_log_usage)
-    assert lifecycle.count("usage-start") == expected_usage_calls
-    assert lifecycle.count("usage-exit") == expected_usage_calls
+    assert statuses == [usage_status]
     assert pool.active_count == 0
 
 
@@ -513,6 +509,8 @@ def test_embedding_degradation_preserves_invalid_configuration_code() -> None:
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_post_verifier_metrics_increment_on_unsupported(monkeypatch):
+    # The metric test must not invoke a live generation provider.
+    monkeypatch.setattr(verifier_module, "AnswerGenerator", None)
     # Stub claims runner returning unsupported ratio above threshold
     async def _fake_runner(**kwargs):
         return {
@@ -592,8 +590,8 @@ async def test_claims_verification_fallback_log_redacts_exception_details(monkey
         base_documents=_base_docs(),
     )
 
-    assert out.reason == "threshold_not_exceeded"
-    assert out.unsupported_ratio == 0.0
+    assert out.reason == "verification_unavailable"
+    assert out.verification_available is False
     assert out.total_claims == 0
     _assert_no_sensitive_log_leak(logger.messages)
 
@@ -866,8 +864,9 @@ async def test_adaptive_recheck_fallback_log_redacts_exception_details(monkeypat
     )
 
     assert calls == 2
-    assert out.fixed is True
-    assert out.new_answer == "A repaired answer."
+    assert out.fixed is False
+    assert out.new_answer is None
+    assert out.reason == "verification_unavailable"
     assert out.unsupported_ratio == 1.0
     _assert_no_sensitive_log_leak(logger.messages)
 

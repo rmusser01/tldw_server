@@ -1,0 +1,206 @@
+"""Integration contracts for scoped post-generation answer repair."""
+
+import asyncio
+import time
+from typing import Any
+
+import pytest
+
+from tldw_Server_API.app.core.RAG.rag_service import post_generation_verifier as pv
+from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
+from tldw_Server_API.app.core.RAG.rag_service.database_retrievers import (
+    MultiDatabaseRetriever,
+    RetrievalConfig,
+)
+from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
+
+pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+BAD = {"supported": 0, "refuted": 1, "nei": 0}
+GOOD = {"supported": 1, "refuted": 0, "nei": 0}
+EMPTY = {"supported": 0, "refuted": 0, "nei": 0}
+
+
+class Generator:
+    def __init__(self, **kwargs: Any) -> None:
+        pass
+
+    async def generate(self, **kwargs: Any) -> dict[str, str]:
+        return {"answer": "Corrected answer."}
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [None, {}, EMPTY, GOOD, {"supported": 1}, dict(GOOD, nei=-1), dict(GOOD, supported=True), dict(GOOD, refuted="x")],
+)
+async def test_no_positive_recheck_preserves_original(monkeypatch, summary) -> None:
+    monkeypatch.setattr(pv, "AnswerGenerator", Generator)
+
+    async def run(**kwargs: Any) -> dict:
+        return {"claims": [], "summary": summary}
+
+    result = await pv.PostGenerationVerifier(claims_runner=run).verify_and_maybe_fix(
+        "question",
+        "original",
+        [],
+        existing_claims=[{"id": "old"}],
+        existing_summary=BAD,
+    )
+    assert not result.fixed
+    assert result.new_answer is None
+    assert result.claims == [{"id": "old"}]
+    assert result.unsupported_ratio == 1
+    assert not result.verification_available
+
+
+async def test_no_factual_claims_is_explicit() -> None:
+    outcome = await pv.PostGenerationVerifier().verify_and_maybe_fix(
+        "question",
+        "Thanks!",
+        [],
+        existing_claims=[],
+        existing_summary=EMPTY,
+    )
+    assert outcome.reason == "no_claims"
+    assert not outcome.fixed
+
+
+@pytest.mark.parametrize("stage", ["zero", "initial", "retrieve", "generate", "recheck"])
+async def test_one_deadline_stops_provider_sequence(monkeypatch, stage: str) -> None:
+    events = []
+
+    async def step(name: str) -> None:
+        events.append(name)
+        if name == stage:
+            await asyncio.sleep(1)
+
+    async def run(*, answer: str, **kwargs: Any) -> dict:
+        await step("initial" if answer == "original" else "recheck")
+        return {"claims": [{"id": answer}], "summary": BAD}
+
+    class Backend:
+        async def retrieve(self, **kwargs: Any) -> list:
+            await step("retrieve")
+            return []
+
+    class Registry:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            self.retrievers = {DataSource.MEDIA_DB: Backend()}
+
+    class SlowGenerator(Generator):
+        async def generate(self, **kwargs: Any) -> dict:
+            await step("generate")
+            return await super().generate(**kwargs)
+
+    monkeypatch.setattr(pv, "AnswerGenerator", SlowGenerator)
+    monkeypatch.setattr(pv, "MultiDatabaseRetriever", Registry)
+    verifier = pv.PostGenerationVerifier(
+        claims_runner=run,
+        max_retries=3,
+        time_budget_sec=0 if stage == "zero" else 0.08,
+        use_advanced_rewrites=False,
+    )
+    start = time.monotonic()
+    outcome = await verifier.verify_and_maybe_fix("q", "original", [], media_db_path="media.db")
+    assert time.monotonic() - start < 0.7
+    assert outcome.reason == "time_budget_exhausted"
+    assert not outcome.verification_available
+    assert outcome.new_answer is None
+    sequence = ["zero", "initial", "retrieve", "generate", "recheck"]
+    assert events == sequence[1 : sequence.index(stage) + 1]
+
+
+@pytest.mark.parametrize("case", ["match", "empty", "missing", "notes", "ask", "decline", "prechecked", "expired"])
+async def test_request_registry_scopes_claims_and_repair(monkeypatch, case: str) -> None:
+    calls = []
+    contexts = []
+    evidence = []
+    source = DataSource.NOTES if case == "notes" else DataSource.MEDIA_DB
+    base = Document(id="1", content="original source", metadata={"source": source}, source=source)
+    target = Document(id="2", content="targeted evidence", metadata={"source": source}, source=source)
+    excluded = Document(id="3", content="outside selection", metadata={"source": source}, source=source)
+    foreign = Document(id="1", content="other workspace", metadata={"workspace_id": "other"})
+    registry = MultiDatabaseRetriever({})
+
+    class Media:
+        config = RetrievalConfig(max_results=90)
+
+        async def retrieve_hybrid(self, **kwargs: Any) -> list:
+            calls.append((self.config.max_results, kwargs.get("allowed_media_ids")))
+            return [] if case == "empty" else [excluded, foreign, target]
+
+    async def retrieve(*args: Any, **kwargs: Any) -> list:
+        return [base]
+
+    if case != "missing":
+        registry.retrievers[DataSource.MEDIA_DB] = Media()
+    monkeypatch.setattr(registry, "retrieve", retrieve)
+    monkeypatch.setattr(up, "MultiDatabaseRetriever", lambda *a, **k: registry)
+    monkeypatch.setattr(up, "AnswerGenerator", Generator)
+
+    class Repair(Generator):
+        async def generate(self, **kwargs: Any) -> dict:
+            contexts.append(kwargs["context"])
+            return {"answer": "Repaired."}
+
+    class Claims:
+        def __init__(self, *args: Any) -> None:
+            pass
+
+        async def run(self, **kwargs: Any) -> dict:
+            if kwargs["retrieve_fn"]:
+                docs = await kwargs["retrieve_fn"]("claim", 2)
+                evidence.extend(doc.id for doc in docs)
+                return {"claims": [{"id": "old"}], "summary": BAD}
+            if case in {"ask", "decline"}:
+                raise RuntimeError("recheck unavailable")
+            return {"claims": [{"id": "new"}], "summary": GOOD}
+
+    async def build(self: Any) -> tuple:
+        return Claims(), None, {"used": False}
+
+    monkeypatch.setattr(up, "_resolve_claims_engine", lambda: Claims)
+    monkeypatch.setattr(pv, "ClaimsEngine", Claims)
+    monkeypatch.setattr(pv.PostGenerationVerifier, "_build_claims_engine", build)
+    monkeypatch.setattr(pv, "AnswerGenerator", Repair)
+    result = await up.unified_rag_pipeline(
+        query="question",
+        sources=[source.value],
+        enable_generation=True,
+        enable_post_verification=True,
+        enable_claims=case == "prechecked",
+        enable_cache=False,
+        adaptive_time_budget_sec=0 if case == "expired" else None,
+        enable_citations=True,
+        enable_chunk_citations=True,
+        adaptive_advanced_rewrites=False,
+        include_media_ids=None if case == "notes" else [1, 2],
+        low_confidence_behavior=case if case in {"ask", "decline"} else "ask",
+        top_k=1,
+        search_mode="hybrid",
+    )
+    info = result.metadata["post_verification"]
+    if case == "expired":
+        assert result.generated_answer == "Corrected answer."
+        assert not calls and not contexts
+        assert info["failure_code"] == "verification_timeout"
+        assert not info["verification_available"]
+        return
+    if case in {"ask", "decline"}:
+        assert not info["fixed"]
+        assert ("please clarify" if case == "ask" else "Insufficient evidence") in result.generated_answer
+        return
+    if case in {"match", "empty", "prechecked"}:
+        assert calls == [(2, [1, 2]), (1, [1, 2])]
+    else:
+        assert not calls
+    expected = target if case in {"match", "prechecked"} else base
+    assert evidence == [expected.id]
+    assert contexts == [expected.content]
+    assert [doc["id"] for doc in result.documents] == [expected.id]
+    assert [c["source_document_id"] for c in result.metadata["chunk_citations"]] == [expected.id]
+    assert result.generated_answer == "Repaired."
+    assert info["fixed"] and info["unsupported_count"] == 0
+    assert info["original"]["unsupported_count"] == 1
+    assert result.metadata["claims"] == [{"id": "new"}]
+    assert result.metadata["factuality"] == GOOD
