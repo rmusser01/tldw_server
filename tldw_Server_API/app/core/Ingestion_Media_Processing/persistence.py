@@ -6523,9 +6523,6 @@ async def persist_doc_item_and_children(
                                         child_title_local: str = child_title,
                                         child_content_local: str = child_content,
                                         child_analysis: str | None = child.get("analysis"),
-                                        child_metadata_local: dict[str, Any] = (
-                                            child_meta if isinstance(child_meta, dict) else {}
-                                        ),
                                         final_keywords_local: list[str] = final_keywords_list,
                                         safe_child_meta_json_local: str | None = safe_child_meta_json,
                                         model_used_local: str | None = model_used,
