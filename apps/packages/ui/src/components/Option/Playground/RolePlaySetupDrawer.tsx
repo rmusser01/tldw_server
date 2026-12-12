@@ -1,6 +1,7 @@
 import React from "react"
 import { Button, Input, Modal, Skeleton, Switch } from "antd"
 import { useTranslation } from "react-i18next"
+import { useShallow } from "zustand/react/shallow"
 import { X } from "lucide-react"
 
 import { AssistantSelect } from "@/components/Common/AssistantSelect"
@@ -25,6 +26,7 @@ import {
 
 import type { RolePlayState } from "./role-play-state"
 import { SavedRolePlaySetupsPanel } from "./SavedRolePlaySetupsPanel"
+import { assistantSwitchStartsNewChat, type SwitchChat } from "./character-switch"
 import { PRESETS, type PresetKey } from "./playground-features"
 import {
   clearRolePlayScene,
@@ -214,6 +216,25 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
   const historySelection = useHistorySelectionContext()
   const { sceneHistoryId, isSceneHistoryIdCurrent } = useActorSceneHistoryId(historySelection, historyId, serverChatId)
   const personaIdentityUnavailable = isProtectedTrackedPersonaUnavailable(Boolean(historySelection), stagedIdentity?.kind, getAssistantSelectionMode(stagedIdentity))
+  // The same rule Apply routes by, so a row says "Starts a new chat" only when it will.
+  const switchChat = useStoreMessageOption(
+    useShallow((state): SwitchChat => ({
+      serverChatId: state.serverChatId,
+      historyId: state.historyId,
+      temporaryChat: state.temporaryChat,
+      serverChatMetaLoaded: state.serverChatMetaLoaded,
+      serverChatAssistantKind: state.serverChatAssistantKind,
+      serverChatAssistantId: state.serverChatAssistantId,
+      serverChatCharacterId: state.serverChatCharacterId
+    }))
+  )
+  const switchHistory = {
+    present: Boolean(historySelection),
+    ownerKind: historySelection?.getCurrent().owner?.kind ?? null
+  }
+  const startsNewChat = (selection: AssistantSelection | null) =>
+    assistantSwitchStartsNewChat(selection, switchChat, switchHistory)
+  const newChatNote = t("playground:composer.startsNewChat", "Starts a new chat")
   const historySelectionRef = React.useRef(historySelection)
   historySelectionRef.current = historySelection
   const selectionSignal = historySelection?.getSignal()
@@ -1168,10 +1189,29 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
                   setStagedIdentity(selection)
                   setClearIdentity(false)
                 })}
+                noneOption={{
+                  label: t("playground:composer.noCharacter", "No character"),
+                  selected: afterState.identity == null,
+                  note: startsNewChat(null) ? newChatNote : null,
+                  onSelect: () => stage(() => {
+                    setStagedIdentity(null)
+                    setClearIdentity(Boolean(beforeState.identity))
+                  })
+                }}
+                entryNote={(candidate) => (startsNewChat(candidate) ? newChatNote : null)}
                 showLabel
                 className="inline-flex min-h-9 w-full items-center justify-start gap-2 rounded-md border border-border bg-surface2 px-3 py-2 text-text"
                 iconClassName="h-4 w-4"
               />
+              {/* Tracked: the sheet passes no selectionModePreference, so its character picks apply as tracked. */}
+              {startsNewChat({ kind: "character", id: "", name: "", metadata: { selectionMode: "tracked" } }) ? (
+                <p className="text-xs text-text-subtle">
+                  {t(
+                    "playground:composer.switchStartsNewChat",
+                    "Switching character starts a new chat. This one stays in History, and your draft comes with you."
+                  )}
+                </p>
+              ) : null}
             </div>
             <div className="space-y-1" data-testid="role-play-behavior">
               <div className="text-xs font-medium text-text">

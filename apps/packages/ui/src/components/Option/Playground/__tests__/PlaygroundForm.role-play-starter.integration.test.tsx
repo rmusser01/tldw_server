@@ -2405,6 +2405,26 @@ describe("PlaygroundForm role-play starter", () => {
     }
   )
 
+  it("carries the draft into the new chat when a character switch starts one", async () => {
+    const f = prepareQualifiedSceneSource()
+    f.source.serverChatCharacterId = "departing-character"
+    f.source.serverChatAssistantId = "departing-character"
+    const user = userEvent.setup()
+    const view = render(<PlaygroundForm droppedFiles={[]} />)
+    try {
+      await user.type(screen.getByTestId("composer-textarea"), "half a thought")
+      await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+      await user.click(
+        await screen.findByRole("button", { name: "Apply Character setup" })
+      )
+      await screen.findByText("Applied")
+      expect(f.source.chatDraftAddress).not.toBe(f.address)
+      expect(screen.getByTestId("composer-textarea")).toHaveValue("half a thought")
+    } finally {
+      view.unmount()
+    }
+  })
+
   it.each(
     ["native", "fresh"].flatMap((kind) =>
       [false, true].map((enabled) => ({
