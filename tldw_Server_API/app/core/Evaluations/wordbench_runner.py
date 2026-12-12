@@ -172,12 +172,13 @@ class WordBenchRunner:
         }
 
         for result in results:
-            # Extract serializable data
+            logprobs = result.get("logprobs") or {}
             result_data = {
                 "prompt": result["prompt"],
                 "error": result.get("error"),
-                "generated_token": result.get("logprobs", {}).get("generated_token") if result.get("logprobs") else None,
-                "top_tokens": result.get("logprobs", {}).get("top_tokens") if result.get("logprobs") else None,
+                "generated_text": logprobs.get("generated_text"),
+                "generated_token": logprobs.get("generated_token"),
+                "top_tokens": logprobs.get("top_tokens"),
                 "analysis": result.get("analysis")
             }
             output_data["results"].append(result_data)
@@ -216,16 +217,29 @@ class WordBenchRunner:
         Returns:
             Comparison analysis
         """
+        valid_results = []
+        failed = unavailable = 0
+        for result in results:
+            analysis = result.get("analysis")
+            if result.get("error") is not None:
+                failed += 1
+            elif not analysis or analysis.get("status") == "unavailable" or analysis.get("top_token") is None:
+                # Older saved results have no status and use a null top token for missing observations.
+                unavailable += 1
+            else:
+                valid_results.append(result)
+
         comparison = {
             "total_prompts": len(results),
-            "avg_entropy": 0.0,
-            "avg_top_probability": 0.0,
+            "measured_prompts": len(valid_results),
+            "unavailable_prompts": unavailable,
+            "failed_prompts": failed,
+            "avg_entropy": None,
+            "avg_top_probability": None,
             "concentration_distribution": {"high": 0, "medium": 0, "low": 0},
             "most_uncertain_prompt": None,
             "most_certain_prompt": None
         }
-
-        valid_results = [r for r in results if r.get("analysis") and not r.get("error")]
 
         if not valid_results:
             return comparison
