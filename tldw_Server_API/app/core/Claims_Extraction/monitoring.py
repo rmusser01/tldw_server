@@ -63,7 +63,9 @@ def _estimate_tokens(text: str) -> int:
     return max(1, int(len(text) / 4))
 
 
-def estimate_claims_cost(*, provider: str, model: str, text: str) -> float | None:
+def estimate_claims_cost(
+    *, provider: str, model: str, text: str, output_tokens: int = 0
+) -> float | None:
     """Estimate provider cost using configured multipliers and a token heuristic."""
     try:
         from tldw_Server_API.app.core.config import settings
@@ -92,7 +94,7 @@ def estimate_claims_cost(*, provider: str, model: str, text: str) -> float | Non
         multiplier_val = float(multiplier)
     except _CLAIMS_MONITORING_NONCRITICAL_EXCEPTIONS:
         return None
-    tokens = _estimate_tokens(text)
+    tokens = _estimate_tokens(text) + output_tokens
     if tokens <= 0:
         return None
     return float(tokens) / 1000.0 * multiplier_val

@@ -319,6 +319,26 @@ print(f"Status changes: {result.status_changes}")
 
 5. **Concurrency**: Adjust `max_concurrent` based on your retrieval system's capacity.
 
+## Adjudication limits
+
+Each distinct document gets one vote according to its measured stance, regardless
+of which query retrieved it. Neutral documents contribute to neither side.
+Retrieval and classification share the falsification timeout. Expiry retains
+the original verdict. A synchronous call already in flight can finish later
+and holds its shared worker slot until it exits.
+
+For requests with a dollar limit, configure a positive provider or model rate
+in `CLAIMS_PROVIDER_COST_MULTIPLIERS` (USD per 1,000 tokens). Each paid
+assessment reserves its estimated input and 300 output tokens before dispatch.
+Base verification and adjudication share the request limit. Only adjudication
+uses the FVA share. These are estimated reservations, independent of account
+quotas and actual provider billing.
+
+When a rate is missing or the next reservation would exceed either allowance,
+the response flags `budget_exhausted` on the batch and incomplete adjudication.
+Partial evidence remains visible and the original verdict stands. Local NLI
+does not need a provider reservation.
+
 ## Limitations
 
 - FVA adds latency (typically 1-5 seconds per claim when falsification is triggered)

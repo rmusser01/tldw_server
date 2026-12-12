@@ -180,6 +180,10 @@ def test_restricted_fixture_releases_admin_after_failures(monkeypatch, failure_s
 @pytest.fixture
 def fva(request, monkeypatch, tmp_path: Path):
     """The claims router, a seeded media DB per user, and spies on everything the request decides per user."""
+    from tldw_Server_API.app.core.config import settings
+
+    # The paid stub needs a price so budgeted owner and quota checks reach it.
+    monkeypatch.setitem(settings, "CLAIMS_PROVIDER_COST_MULTIPLIERS", {"default": 0.01})
     param = getattr(request, "param", "sqlite")
     backend = request.getfixturevalue("restricted_pg_backend") if param.startswith("postgresql") else None
     spies = _Spies(with_vectors=param.endswith("+vectors"))
@@ -412,3 +416,19 @@ async def test_a_quota_refusal_at_the_verify_or_adjudication_call_answers_402(fv
     assert spies.calls[-1] == (refused, MEMBER)
     assert set(spies.decided_for) == {MEMBER}
     assert spies.usage_rows == ([("claims_verify", MEMBER)] if admitted else [])  # the paid verify call stays charged
+
+
+async def test_unpriced_adjudication_preserves_the_verdict_and_reports_exhaustion(fva, monkeypatch):
+    from tldw_Server_API.app.core.config import settings
+
+    spies, post, as_multi_user = fva
+    as_multi_user(MEMBER, "user")
+    monkeypatch.setitem(settings, "CLAIMS_PROVIDER_COST_MULTIPLIERS", {})
+    response = await post()
+    assert response.status_code == 200
+    payload = response.json()
+    result = payload["results"][0]
+    assert payload["budget_exhausted"] is True
+    assert result["adjudication"]["budget_exhausted"] is True
+    assert result["final_status"] == result["original_status"]
+    assert [kind for kind, _ in spies.calls] == ["verify"]

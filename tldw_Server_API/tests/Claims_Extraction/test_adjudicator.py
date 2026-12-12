@@ -806,3 +806,54 @@ async def test_neutral_counter_evidence_does_not_count():
 
     assert result.contradict_score == 0.9
     assert [a.document.id for a in result.contradicting_evidence] == ["c"]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("local", [True, False])
+async def test_classified_stance_survives_swapped_queries_and_duplicate_ids(local):
+    claim = MockClaim(id="c", text="A claim")
+    original = MockClaimVerification(claim=claim)
+    calls = []
+
+    def classify(text):
+        calls.append(text)
+        if "against" in text:
+            return "contradiction"
+        return "entailment" if "for-it" in text else "neutral"
+
+    def nli(text):
+        return [{"label": classify(text), "score": 0.95}]
+
+    async def provider(prompt):
+        stance = {"entailment": "supports", "contradiction": "contradicts", "neutral": "neutral"}
+        return '{"stance":"' + stance[classify(prompt)] + '","confidence":0.95}'
+
+    judge = ClaimAdjudicator(nli_pipeline=nli if local else None, llm_analyze_fn=provider)
+    against, neutral, support = [
+        Document(id=text, content=text, metadata={}, score=0.8) for text in ("against", "unknown", "for-it")
+    ]
+    result = await judge.adjudicate(claim, [against], [neutral], original)
+    assert result.final_status == VerificationStatus.REFUTED
+    for left, right in (([against], [support, neutral]), ([support, neutral], [against])):
+        calls.clear()
+        result = await judge.adjudicate(claim, left, right + [against], original)
+        assert len(calls) == 3
+        assert result.support_score == result.contradict_score == pytest.approx(0.95)
+        assert [a.document.id for a in result.supporting_evidence] == ["for-it"]
+        assert [a.document.id for a in result.contradicting_evidence] == ["against"]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [True, False])
+async def test_provider_type_error_or_empty_reply_never_dispatches_twice(error):
+    def callback(*args, **kwargs):
+        if error:
+            raise TypeError("provider error")
+        return ""
+
+    provider = MagicMock(side_effect=callback)
+    judge = ClaimAdjudicator(llm_analyze_fn=provider)
+    assert (await judge._llm_assess("test", "example"))[0] == EvidenceStance.NEUTRAL
+    provider.assert_called_once()
