@@ -483,6 +483,19 @@ describe("NotesManagerPage stage 7 wikilinks", { timeout: 60_000 }, () => {
     expect(await screen.findByRole("button", { name: /\+ Create note/ })).toBeInTheDocument()
   })
 
+  it("closes the typed link when + Create note starts the new note (R2-LNK-05)", async () => {
+    renderPage()
+
+    fireEvent.change(getEditor(), { target: { value: "Plan: [[Brand new idea" } })
+    fireEvent.click(await screen.findByRole("button", { name: /\+ Create note/ }))
+
+    await waitFor(() => expect(screen.getByPlaceholderText("Title")).toHaveValue("Brand new idea"))
+    const savedSource = mockBgRequest.mock.calls
+      .map(([request]) => request)
+      .find((request) => request?.method === "POST" && request?.path === "/api/v1/notes/")
+    expect(savedSource?.body?.content).toBe("Plan: [[Brand new idea]]")
+  })
+
   it("offers to create the note for an unresolved link", async () => {
     renderPage()
 

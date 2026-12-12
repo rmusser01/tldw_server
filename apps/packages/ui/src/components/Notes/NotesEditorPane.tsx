@@ -71,6 +71,7 @@ import {
 import { NOTES_TITLE_SUGGEST_STRATEGY_SETTING } from '@/services/settings/ui-settings'
 import { setSetting } from '@/services/settings/registry'
 import NotesServerUnavailableBanner from './NotesServerUnavailableBanner'
+import { flushSync } from 'react-dom'
 import { resolveKnowledgeNoteProvenance } from '@/utils/knowledge-note-provenance'
 
 // Headings and lists need the typography styles to be visible: Tailwind's
@@ -739,6 +740,20 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
     },
     [activeRichWikilink, handleWysiwygInput, richEditorRef]
   )
+  // Close the typed [[Title before leaving for the new note's draft (R2-LNK-05).
+  // flushSync renders the closed link first, so the save on leaving includes it.
+  const createNoteFromMarkdownWikilink = onCreateNoteFromWikilink
+    ? (noteTitle: string) => {
+        flushSync(() => applyWikilinkSuggestion({ id: '', title: noteTitle }))
+        onCreateNoteFromWikilink(noteTitle)
+      }
+    : undefined
+  const createNoteFromRichWikilink = onCreateNoteFromWikilink
+    ? (noteTitle: string) => {
+        flushSync(() => applyRichWikilinkSuggestion({ id: '', title: noteTitle }))
+        onCreateNoteFromWikilink(noteTitle)
+      }
+    : undefined
 
   const handleRichEditorKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -1698,7 +1713,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                       selectionIndex={richWikilinkIndex}
                       onApply={applyRichWikilinkSuggestion}
                       activeQuery={activeRichWikilink?.query}
-                      onCreateNote={onCreateNoteFromWikilink}
+                      onCreateNote={createNoteFromRichWikilink}
                     />
                   </div>
                 ) : (
@@ -1733,7 +1748,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                       selectionIndex={wikilinkSelectionIndex}
                       onApply={applyWikilinkSuggestion}
                       activeQuery={activeWikilinkQuery?.query}
-                      onCreateNote={onCreateNoteFromWikilink}
+                      onCreateNote={createNoteFromMarkdownWikilink}
                     />
                   </div>
                 )}
@@ -1854,7 +1869,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                     selectionIndex={richWikilinkIndex}
                     onApply={applyRichWikilinkSuggestion}
                     activeQuery={activeRichWikilink?.query}
-                    onCreateNote={onCreateNoteFromWikilink}
+                    onCreateNote={createNoteFromRichWikilink}
                   />
                 </div>
               ) : (
@@ -1888,7 +1903,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                     selectionIndex={wikilinkSelectionIndex}
                     onApply={applyWikilinkSuggestion}
                     activeQuery={activeWikilinkQuery?.query}
-                    onCreateNote={onCreateNoteFromWikilink}
+                    onCreateNote={createNoteFromMarkdownWikilink}
                   />
                 </div>
               )}
