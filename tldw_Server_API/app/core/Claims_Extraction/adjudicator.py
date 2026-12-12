@@ -20,7 +20,18 @@ from loguru import logger
 from tldw_Server_API.app.core.Claims_Extraction.analyze_types import (
     AdjudicatorAnalyzeCallable,
 )
-from tldw_Server_API.app.core.Claims_Extraction.claims_engine import _run_bounded_claims_analyze
+from tldw_Server_API.app.core.Claims_Extraction.budget_guard import (
+    ClaimsBudgetExhaustedError,
+    ClaimsJobBudget,
+    estimate_claims_tokens,
+)
+from tldw_Server_API.app.core.Claims_Extraction.claims_engine import CLAIMS_PROVIDER_CALL_TIMEOUT_SECONDS
+from tldw_Server_API.app.core.Claims_Extraction.monitoring import estimate_claims_cost
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import (
+    SYNC_ADAPTER_CALL_POOL,
+    DaemonCapacityError,
+    await_bounded_daemon_with_timeout,
+)
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError
 from tldw_Server_API.app.core.RAG.rag_service.types import (
     Document,
@@ -92,6 +103,8 @@ class AdjudicationResult:
     adjudication_rationale: str  # Use 'rationale' to match existing pattern
     contestation_score: float = 0.0  # 0 = one-sided, 1 = perfectly balanced
 
+    budget_exhausted: bool = False
+
     def __post_init__(self):
         """Calculate contestation score after initialization."""
         self._calculate_contestation_score()
@@ -152,6 +165,9 @@ class ClaimAdjudicator:
         supporting_docs: list[Document],
         contradicting_docs: list[Document],
         original_verification: ClaimVerification,
+        *,
+        budget: ClaimsJobBudget | None = None,
+        fva_ratio: float = 1.0,
     ) -> AdjudicationResult:
         """
         Given both supporting and potentially contradicting documents,
@@ -162,25 +178,20 @@ class ClaimAdjudicator:
             supporting_docs: Documents from original retrieval
             contradicting_docs: Documents from anti-context retrieval
             original_verification: Initial verification result
+            budget: Request-wide ledger shared with base verification
+            fva_ratio: Fraction of the dollar limit available for adjudication
 
         Returns:
             AdjudicationResult with final status and evidence assessments
         """
-        # Assess stance of each document
-        support_assessments = await self._assess_documents(
-            claim, supporting_docs, expected_stance=EvidenceStance.SUPPORTS
-        )
-        contradict_assessments = await self._assess_documents(
-            claim, contradicting_docs, expected_stance=EvidenceStance.CONTRADICTS
-        )
-
-        # Calculate aggregate scores
-        support_score = self._aggregate_score(
-            [a for a in support_assessments if a.stance == EvidenceStance.SUPPORTS]
-        )
-        contradict_score = self._aggregate_score(
-            [a for a in contradict_assessments if a.stance == EvidenceStance.CONTRADICTS]
-        )
+        # Retrieval direction supplies a prior only when no classifier exists.
+        candidates = [(doc, EvidenceStance.SUPPORTS) for doc in supporting_docs]
+        candidates.extend((doc, EvidenceStance.CONTRADICTS) for doc in contradicting_docs)
+        assessments, incomplete = await self._assess_documents(claim, candidates, budget, fva_ratio)
+        supporting = [a for a in assessments if a.stance == EvidenceStance.SUPPORTS]
+        contradicting = [a for a in assessments if a.stance == EvidenceStance.CONTRADICTS]
+        support_score = self._aggregate_score(supporting)
+        contradict_score = self._aggregate_score(contradicting)
 
         # Determine final status
         final_status, rationale = self._determine_status(
@@ -189,35 +200,43 @@ class ClaimAdjudicator:
             original_verification,
         )
 
+        if incomplete:
+            final_status = original_verification.status
+            rationale = "Budget exhausted before all evidence was assessed. Original verdict retained."
+
         return AdjudicationResult(
             final_status=final_status,
+            budget_exhausted=incomplete,
             support_score=support_score,
             contradict_score=contradict_score,
-            supporting_evidence=[
-                a for a in support_assessments if a.stance == EvidenceStance.SUPPORTS
-            ],
-            contradicting_evidence=[
-                a for a in contradict_assessments if a.stance == EvidenceStance.CONTRADICTS
-            ],
+            supporting_evidence=supporting,
+            contradicting_evidence=contradicting,
             adjudication_rationale=rationale,
         )
 
     async def _assess_documents(
         self,
         claim: Claim,
-        documents: list[Document],
-        expected_stance: EvidenceStance,
-    ) -> list[EvidenceAssessment]:
-        """Assess each document's actual stance toward the claim."""
+        candidates: list[tuple[Document, EvidenceStance]],
+        budget: ClaimsJobBudget | None,
+        fva_ratio: float,
+    ) -> tuple[list[EvidenceAssessment], bool]:
+        """Return distinct assessments and whether the budget truncated them."""
         assessments: list[EvidenceAssessment] = []
-
-        for doc in documents:
+        seen = set()
+        for doc, expected_stance in candidates:
+            # A coroutine callback can return without suspending. Give the
+            # request timeout a chance to cancel before the next dispatch.
+            await asyncio.sleep(0)
+            if doc.id in seen:
+                continue
+            seen.add(doc.id)
             try:
                 # Use NLI pipeline if available (matches claims_engine pattern)
                 if self.nli_pipeline:
                     stance, confidence = await self._nli_assess(claim.text, doc.content)
                 elif self.llm_analyze_fn:
-                    stance, confidence = await self._llm_assess(claim.text, doc.content)
+                    stance, confidence = await self._llm_assess(claim.text, doc.content, budget, fva_ratio)
                 else:
                     # No model available - assume expected stance with low confidence
                     stance = expected_stance
@@ -230,13 +249,15 @@ class ClaimAdjudicator:
                         confidence=confidence,
                     )
                 )
-            except (LLMQuotaExceededError, LLMPolicyRefusal):
+            except ClaimsBudgetExhaustedError:
+                return assessments, True
+            except (LLMQuotaExceededError, LLMPolicyRefusal, TimeoutError, DaemonCapacityError):
                 raise  # a final refusal: not a document that could not be assessed
             except Exception as e:
                 logger.warning(f"Failed to assess document {doc.id}: {e}")
                 continue
 
-        return assessments
+        return assessments, False
 
     async def _nli_assess(
         self, claim: str, evidence: str
@@ -291,6 +312,8 @@ class ClaimAdjudicator:
         model_override: str | None,
         temperature: float,
         response_format: dict[str, Any] | None,
+        budget: ClaimsJobBudget | None,
+        fva_ratio: float,
     ) -> str:
         fn = self.llm_analyze_fn
         if fn is None:
@@ -300,47 +323,60 @@ class ClaimAdjudicator:
             "You classify whether evidence supports, contradicts, or is neutral toward a claim. "
             "Return strict JSON only."
         )
-        extended_error: Exception | None = None
-
+        max_tokens = 300
+        args: tuple[Any, ...] = (provider, prompt, prompt, None, system, temperature)
+        options: dict[str, Any] = {
+            "streaming": False,
+            "recursive_summarization": False,
+            "chunked_summarization": False,
+            "chunk_options": None,
+            "model_override": model_override,
+            "response_format": response_format,
+            "max_tokens": max_tokens,
+        }
+        # Bind before dispatch. Retrying an empty reply or internal TypeError
+        # with the legacy signature could send a second paid request.
         try:
-            # Off the loop: a sync LLM call on the loop's thread blocks it and cannot be quota-checked.
-            response = await _run_bounded_claims_analyze(
-                fn,
-                provider,
-                prompt,
-                prompt,
-                None,
-                system,
-                temperature,
-                streaming=False,
-                recursive_summarization=False,
-                chunked_summarization=False,
-                chunk_options=None,
-                model_override=model_override,
-                response_format=response_format,
-                max_tokens=300,
+            signature = inspect.signature(fn)
+        except (TypeError, ValueError):
+            signature = None
+        if signature is not None:
+            try:
+                signature.bind(*args, **options)
+            except TypeError:
+                signature.bind(prompt)
+                args, options = (prompt,), {}
+
+        def invoke() -> Any:
+            if budget is not None:
+                text = f"{system}\n{prompt}"
+                cost = estimate_claims_cost(
+                    provider=provider, model=model_override or "", text=text, output_tokens=max_tokens
+                )
+                if not budget.reserve(
+                    cost_usd=cost, tokens=estimate_claims_tokens(text) + max_tokens, fva_ratio=fva_ratio
+                ):
+                    raise ClaimsBudgetExhaustedError("adjudication")
+            return fn(*args, **options)
+
+        if inspect.iscoroutinefunction(fn):
+            response = invoke()
+        else:
+            # Cancellation releases the caller immediately. The shared pool
+            # retains the worker slot until the sync provider actually exits.
+            response = await await_bounded_daemon_with_timeout(
+                invoke,
+                pool=SYNC_ADAPTER_CALL_POOL,
+                name="claims-adjudication",
+                timeout_seconds=CLAIMS_PROVIDER_CALL_TIMEOUT_SECONDS,
+                timeout_message="Claims adjudication timed out",
             )
-            if inspect.isawaitable(response):
-                response = await response
-            text = coerce_llm_response_text(response)
-            if text.strip():
-                return text
-        except TypeError as exc:
-            # Most likely callback expects the simple prompt-only signature.
-            extended_error = exc
-
-        try:
-            fallback = await _run_bounded_claims_analyze(fn, prompt)
-            if inspect.isawaitable(fallback):
-                fallback = await fallback
-            return coerce_llm_response_text(fallback)
-        except Exception as fallback_exc:
-            if extended_error is not None:
-                raise fallback_exc from extended_error
-            raise
+        if inspect.isawaitable(response):
+            response = await response
+        return coerce_llm_response_text(response)
 
     async def _llm_assess(
-        self, claim: str, evidence: str
+        self, claim: str, evidence: str, budget: ClaimsJobBudget | None = None, fva_ratio: float = 1.0
     ) -> tuple[EvidenceStance, float]:
         """Fallback: Use LLM to assess evidence stance."""
         prompt = f"""Assess whether the following evidence SUPPORTS, CONTRADICTS, or is NEUTRAL toward the claim.
@@ -366,6 +402,8 @@ Respond with a JSON object:
                 model_override=model_override,
                 temperature=temperature,
                 response_format=response_format,
+                budget=budget,
+                fva_ratio=fva_ratio,
             )
             parsed = parse_claims_llm_output(
                 response_text,
@@ -391,8 +429,8 @@ Respond with a JSON object:
                 "NEUTRAL": EvidenceStance.NEUTRAL,
             }
             return stance_map.get(stance_str, EvidenceStance.NEUTRAL), confidence
-        except LLMQuotaExceededError:
-            raise  # the user's limit: not a neutral stance
+        except (LLMQuotaExceededError, LLMPolicyRefusal, ClaimsBudgetExhaustedError, TimeoutError, DaemonCapacityError):
+            raise
         except Exception as e:
             logger.warning(f"LLM assessment failed: {e}")
             return EvidenceStance.NEUTRAL, 0.5

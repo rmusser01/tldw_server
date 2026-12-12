@@ -254,46 +254,47 @@ class FVAPipeline:
                     )
 
                     try:
-                        anti_results = await asyncio.wait_for(
-                            self.anti_retriever.retrieve_anti_context(
+                        async with asyncio.timeout(self.config.falsification_timeout_seconds):
+                            anti_results = await self.anti_retriever.retrieve_anti_context(
                                 claim=claim,
                                 original_doc_ids={d.id for d in documents},
                                 user_id=user_id,
-                            ),
-                            timeout=self.config.falsification_timeout_seconds,
-                        )
-
-                        anti_docs: list[Document] = []
-                        for result in anti_results:
-                            anti_docs.extend(result.documents)
-                        anti_context_count = len(anti_docs)
-
-                        observe_histogram(
-                            "fva_anti_context_docs",
-                            anti_context_count,
-                        )
-
-                        if anti_docs:
-                            adjudication = await self.adjudicator.adjudicate(
-                                claim=claim,
-                                supporting_docs=documents[:_ADJUDICATED_SUPPORTING_DOCS],
-                                contradicting_docs=anti_docs,
-                                original_verification=original_verification,
                             )
 
-                            # Update final verification based on adjudication
-                            final_verification = ClaimVerification(
-                                claim=claim,
-                                status=adjudication.final_status,
-                                confidence=max(
-                                    adjudication.support_score,
-                                    adjudication.contradict_score,
-                                ),
-                                evidence=original_verification.evidence,
-                                rationale=adjudication.adjudication_rationale,
-                                match_level=original_verification.match_level,
-                                source_authority=original_verification.source_authority,
+                            anti_docs: list[Document] = []
+                            for result in anti_results:
+                                anti_docs.extend(result.documents)
+                            anti_context_count = len(anti_docs)
+
+                            observe_histogram(
+                                "fva_anti_context_docs",
+                                anti_context_count,
                             )
+
+                            if anti_docs:
+                                adjudication = await self.adjudicator.adjudicate(
+                                    claim=claim,
+                                    supporting_docs=documents[:_ADJUDICATED_SUPPORTING_DOCS],
+                                    contradicting_docs=anti_docs,
+                                    original_verification=original_verification,
+                                    budget=budget,
+                                    fva_ratio=self.config.max_budget_ratio_for_fva,
+                                )
+
+                        if adjudication is not None:
+                            if not adjudication.budget_exhausted:
+                                final_verification = ClaimVerification(
+                                    claim=claim,
+                                    status=adjudication.final_status,
+                                    confidence=max(
+                                        adjudication.support_score,
+                                        adjudication.contradict_score,
+                                    ),
+                                    evidence=original_verification.evidence,
+                                    rationale=adjudication.adjudication_rationale,
+                                    match_level=original_verification.match_level,
+                                    source_authority=original_verification.source_authority,
+                                )
 
                             # Track status changes
                             if original_verification.status != final_verification.status:
@@ -432,7 +433,7 @@ class FVAPipeline:
                 logger.error(f"FVA batch processing error for claim {i}: {r}")
 
         # Check for budget exhaustion
-        if budget and budget.exhausted:
+        if budget and (budget.exhausted or budget.fva_exhausted):
             budget_exhausted = True
 
         # Calculate status changes
@@ -457,19 +458,11 @@ class FVAPipeline:
 
     def _can_afford_falsification(self, budget: ClaimsJobBudget) -> bool:
         """Check if budget allows for falsification overhead."""
-        if budget.max_cost_usd is None:
+        if self.adjudicator.nli_pipeline or not self.adjudicator.llm_analyze_fn:
             return True
-
-        # Estimate FVA cost (rough: 3 queries + 1 adjudication)
-        estimated_fva_cost = 0.01  # $0.01 per claim for FVA
-
-        remaining = budget.remaining_cost_usd()
-        if remaining is None:
-            return True
-
-        allowed_for_fva = budget.max_cost_usd * self.config.max_budget_ratio_for_fva
-
-        return remaining >= estimated_fva_cost and budget.used_cost_usd < allowed_for_fva
+        # Only skip a known exhausted request. Actual costs and the FVA
+        # allowance are checked atomically for each distinct document.
+        return not budget.exhausted
 
     def get_stats(self) -> dict[str, Any]:
         """Get current pipeline statistics."""

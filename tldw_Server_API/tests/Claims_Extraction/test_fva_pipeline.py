@@ -795,7 +795,7 @@ async def test_adjudication_assesses_only_the_verifiers_top_five_supporting_docu
     prompts = [call.args[2] for call in claims_engine._analyze.call_args_list]
     assessed = sorted(d.content for d in base_docs + anti_docs if any(f"Evidence: {d.content}\n" in p for p in prompts))
     assert assessed == ["Contradicting evidence"] + [f"Support {i}" for i in range(5)]
-    assert {a.document.id for a in result.adjudication.supporting_evidence} == {"0", "1", "2", "3", "4"}
+    assert {a.document.id for a in result.adjudication.supporting_evidence} == {"anti_1", "0", "1", "2", "3", "4"}
 
 
 @pytest.mark.unit
@@ -813,4 +813,122 @@ async def test_the_verifier_judges_the_window_adjudication_assesses(monkeypatch)
     result = await pipeline.process_claim(claim=MockClaim(id="1", text="Test claim"), query="test", documents=base_docs)
 
     assert [call["top_k"] for call in claims_engine.verifier.verify_calls] == [3]
-    assert {a.document.id for a in result.adjudication.supporting_evidence} == {"0", "1", "2"}
+    assert {a.document.id for a in result.adjudication.supporting_evidence} == {"anti_1", "0", "1", "2"}
+
+
+def _budget_pipeline(callback, **config):
+    verification = MockClaimVerification(claim=MockClaim(id="1", text="claim"), confidence=0.5)
+    engine = MockClaimsEngine(MockVerifier(verification=verification))
+    engine._analyze = callback
+    anti = Document(id="anti", content="counter", metadata={}, score=0.9)
+    return FVAPipeline(engine, MockRetriever(documents=[anti]), FVAConfig(**config))
+
+
+def _verification_inputs():
+    return {
+        "query": "test",
+        "documents": [Document(id="base", content="original", metadata={}, score=0.9)],
+    }
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("maximum", "base_cost", "ratio", "allowed"), [
+    (1, 0.4, 0.45, 1), (1, 0.55, 1, 1), (0, 0, 1, 0), (1, 0, 0, 0), (1, 0, 1, 2),
+])
+async def test_concurrent_paid_assessments_reserve_prompt_and_output(monkeypatch, maximum, base_cost, ratio, allowed):
+    from tldw_Server_API.app.core.config import settings
+
+    monkeypatch.setitem(settings, "CLAIMS_PROVIDER_COST_MULTIPLIERS", {"default": 1.0})
+    budget = ClaimsJobBudget(max_cost_usd=maximum, used_cost_usd=base_cost)
+    reservations = []
+
+    async def provider(*args, **kwargs):
+        reservations.append(budget.used_cost_usd)
+        await asyncio.sleep(0)
+        return '{"stance":"contradicts","confidence":0.95}'
+
+    pipeline = _budget_pipeline(provider, max_budget_ratio_for_fva=ratio)
+    claims = [MockClaim(id=str(i), text="claim") for i in range(4)]
+    result = await pipeline.process_batch(claims, budget=budget, **_verification_inputs())
+    assert len(reservations) == allowed
+    assert budget.used_tokens >= allowed * 300
+    assert budget.used_cost_usd <= maximum
+    assert budget.used_cost_usd - base_cost <= maximum * ratio + 1e-9
+    assert result.budget_exhausted
+    assert len(result.results) == len(claims)
+    if allowed:
+        assert reservations[0] > base_cost + 0.3
+        partial = [r for r in result.results if r.adjudication and r.adjudication.budget_exhausted]
+        assert partial
+        assert all(r.final_verification is r.original_verification for r in partial)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_local_nli_needs_no_provider_budget():
+    provider = AsyncMock()
+    pipeline = _budget_pipeline(provider)
+    pipeline.adjudicator.nli_pipeline = lambda text: [{"label": "contradiction", "score": 0.95}]
+    budget = ClaimsJobBudget(max_cost_usd=1, used_cost_usd=1, exhausted=True)
+    result = await pipeline.process_claim(MockClaim(id="1", text="claim"), budget=budget, **_verification_inputs())
+    assert result.final_verification.status == VerificationStatus.REFUTED
+    assert budget.used_tokens == 0
+    provider.assert_not_called()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_deadline_releases_loop_but_retains_provider_capacity(monkeypatch):
+    import threading
+
+    from tldw_Server_API.app.core.Claims_Extraction import adjudicator
+    from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import BoundedDaemonPool
+
+    release = threading.Event()
+    started = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    calls = []
+
+    def stalled(prompt):
+        calls.append(prompt)
+        loop.call_soon_threadsafe(started.set)
+        release.wait(2)
+        return '{"stance":"contradicts","confidence":0.95}'
+
+    monkeypatch.setattr(adjudicator, "SYNC_ADAPTER_CALL_POOL", BoundedDaemonPool(1))
+    pipeline = _budget_pipeline(stalled, falsification_timeout_seconds=0.1)
+    claim = MockClaim(id="1", text="claim")
+    try:
+        task = asyncio.create_task(pipeline.process_claim(claim, **_verification_inputs()))
+        await asyncio.wait_for(started.wait(), 1)
+        assert not task.done()
+        result = await asyncio.wait_for(task, 0.7)
+        assert result.final_verification is result.original_verification
+        assert result.adjudication is None
+        await pipeline.process_claim(claim, **_verification_inputs())
+        assert len(calls) == 1
+    finally:
+        release.set()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_external_cancellation_propagates_during_async_classification():
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def provider(prompt):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    pipeline = _budget_pipeline(provider)
+    task = asyncio.create_task(pipeline.process_claim(MockClaim(id="1", text="claim"), **_verification_inputs()))
+    await asyncio.wait_for(started.wait(), 1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert cancelled.is_set()
