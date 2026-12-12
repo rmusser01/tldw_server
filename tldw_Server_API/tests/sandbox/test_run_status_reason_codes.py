@@ -87,6 +87,12 @@ def test_run_status_reason_taxonomy_reports_limit_signals() -> None:
         resource_usage={"artifact_files_skipped": 2},
     ) == "limits_applied"
     assert normalize_run_status_reason(
+        phase=RunPhase.completed,
+        message="Docker execution finished",
+        exit_code=0,
+        resource_usage={"artifact_skip_nonregular": 1},
+    ) == "limits_applied"
+    assert normalize_run_status_reason(
         phase=RunPhase.failed,
         message="Docker execution failed (exit=2)",
         exit_code=2,
