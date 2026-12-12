@@ -2,7 +2,6 @@
 
 import hashlib
 import io
-import json
 import re
 import unicodedata
 import zipfile
@@ -100,28 +99,10 @@ def _matches(ext: str, data: bytes) -> bool:
     if ext in ("wav", "webp"):
         return data.startswith(b"RIFF") and data[8:12] == (b"WAVE" if ext == "wav" else b"WEBP")
     if ext == "json":
-        if len(data) > 4 * 1024 * 1024:
-            return False
-        try:
-            deck = json.loads(data.decode("utf-8"))
-        except (ValueError, RecursionError):
-            return False
-        return (
-            isinstance(deck, dict)
-            and deck.keys() <= {"title", "theme", "description", "slides"}
-            and isinstance(deck.get("title"), str)
-            and all(deck.get(k) is None or isinstance(deck[k], str) for k in ("theme", "description"))
-            and isinstance(deck.get("slides"), list)
-            and bool(deck["slides"])
-            and all(
-                isinstance(slide, dict)
-                and slide.keys() <= {"order", "layout", "title", "content", "speaker_notes"}
-                and isinstance(slide.get("content"), str)
-                and type(slide.get("order", 0)) is int
-                and all(slide.get(k) is None or isinstance(slide[k], str) for k in ("layout", "title", "speaker_notes"))
-                for slide in deck["slides"]
-            )
-        )
+        from .research_studio_deck import read_deck
+
+        read_deck(data)
+        return True
     signatures = {
         "pdf": b"%PDF-",
         "mp3": (b"ID3", b"\xff\xfb", b"\xff\xf3", b"\xff\xf2", b"\xff\xfa"),

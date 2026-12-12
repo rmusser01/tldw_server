@@ -186,6 +186,7 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-159](159-native-prompt-library-exchange.md) | Accepted | Personal Prompt Library sync, recipe compatibility and native transaction ownership. |
 | [ADR-160](160-owned-workspace-sync.md) | Accepted | Exchange an owner's named workspaces and preserve existing shared access. |
 | [ADR-161](161-research-studio-files.md) | Accepted | Verify and sync saved Studio files in owned workspaces. |
+| [ADR-162](162-studio-linked-presentations.md) | Accepted | Carry verified images and narration with their slides in saved Research Studio presentations. |
 
 The original backfill inventory is [the 2026-06-03 decision inventory](inventory/2026-06-03-decision-inventory.md). See the [2026-09-25 reconciliation](inventory/2026-09-25-decision-inventory-reconciliation.md) for current dispositions of its unresolved rows.
 

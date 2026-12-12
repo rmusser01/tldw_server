@@ -1535,8 +1535,10 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
 
   // ── View artifact handler ──
 
-  const openArtifactViewer = (config: Parameters<typeof artifactModal.info>[0]) => {
-    const viewer = createEditorGuard()
+  const openArtifactViewer = (
+    config: Parameters<typeof artifactModal.info>[0],
+    viewer = createEditorGuard()
+  ) => {
     try {
       const modal = artifactModal.info({ ...config, afterClose: viewer.afterClose })
       viewer.attach(modal)
@@ -1772,28 +1774,34 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     }
 
     if (artifact.content || hasTraceableArtifactMetadata(artifact)) {
-      let deckName: string | undefined
+      let deck: { name: string, format: string } | undefined
       if (artifact.type === "slides" && artifact.versionMetadata?.studioFile !== undefined) {
         try {
           const ref = getStoredWorkspaceFileRef(artifact)
-          if ("name" in ref) deckName = ref.name
+          if ("name" in ref) deck = ref
         } catch {
           messageApi.error(t("common:downloadError", "Download failed"))
         }
       }
+      const viewer = createEditorGuard()
+      const previewSlides = deck?.format === "json"
       openArtifactViewer({
         title: artifact.title,
         content: (
           <div className="max-h-[70vh] space-y-4 overflow-y-auto">
-            {deckName && (
+            {previewSlides && renderArtifactModalContent(
+              <StoredMediaArtifactViewer artifact={artifact} workspaceId={workspaceId ?? ""} isCurrent={viewer.isCurrent} />,
+              t("playground:studio.loadingOutputViewer", "Loading output viewer...")
+            )}
+            {deck && (
               <Button onClick={() => handleDownloadArtifact(artifact)}>
-                {t("common:download", "Download")} {deckName}
+                {t("common:download", "Download")} {deck.name}
               </Button>
             )}
             {hasTraceableArtifactMetadata(artifact) && (
               <TraceableArtifactDetail artifact={artifact} />
             )}
-            {artifact.content && (
+            {!previewSlides && artifact.content && (
               <div className="whitespace-pre-wrap rounded border border-border bg-surface p-3 text-sm text-text">
                 {artifact.content}
               </div>
@@ -1801,7 +1809,7 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
           </div>
         ),
         ...responsiveModalProps(760)
-      })
+      }, viewer)
     }
   }
 

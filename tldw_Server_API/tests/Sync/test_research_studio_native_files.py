@@ -1,5 +1,6 @@
 """Projection of native Studio jobs into passive, owner-bound file revisions."""
 
+import base64
 import hashlib
 import json
 from types import SimpleNamespace
@@ -241,4 +242,236 @@ def test_native_presentation_uses_only_the_referenced_version_without_generation
     assert projection.capture(OWNER, None, record["workspace_id"], {**row, **updates}, file=descriptor) == record
     for version in (deck.version + 1, 999):
         row["version_metadata"]["workspaceClient"]["presentationVersion"] = version
+        assert projection.native_file(OWNER, row) is None
+
+
+def _presentation(*metadata):
+    """Reference version one after editing the native deck."""
+    slides = [
+        {"order": i, "layout": "title", "title": "Intro", "content": str(i), "speaker_notes": "Notes", "metadata": m}
+        for i, m in enumerate(metadata)
+    ]
+    db = SlidesDatabase(str(DatabasePaths.get_slides_db_path(101)), client_id="101")
+    try:
+        deck = db.create_presentation(
+            presentation_id=None,
+            title="Lecture",
+            description=None,
+            theme="white",
+            marp_theme=None,
+            settings=None,
+            studio_data=None,
+            slides=json.dumps(slides),
+            slides_text="Lecture",
+            source_type="media",
+            source_ref="23",
+            source_query=None,
+            custom_css=None,
+        )
+        db.update_presentation(
+            presentation_id=deck.id,
+            expected_version=deck.version,
+            update_fields={"slides": json.dumps([{**slides[0], "content": "newer", "metadata": {}}])},
+        )
+    finally:
+        db.close_connection()
+    return _row("slides", presentationId=deck.id, presentationVersion=deck.version)
+
+
+def _saved_output(data=PNG, *, owner=101, kind="generated_image", fmt="png", metadata=None):
+    path = DatabasePaths.get_user_outputs_dir(owner) / f"private-{uuid4()}.{fmt}"
+    path.write_bytes(data)
+    with CollectionsDatabase.for_user(str(owner)) as db:
+        output = db.create_output_artifact(
+            type_=kind,
+            title=path.name,
+            format_=fmt,
+            storage_path=path.name,
+            metadata_json=json.dumps(metadata) if metadata is not None else None,
+        )
+    return f"output:{output.id}", path
+
+
+def test_native_presentation_bundles_exact_slide_links_and_resolves_each_output_once(monkeypatch):
+    image, _ = _saved_output()
+    audio_ref, _ = _saved_output(WAV, kind="tts_audio", fmt="wav", metadata={"mime": "audio/x-wav"})
+    gif = b"GIF89a" + bytes(32)
+    inline = {"mime": "image/gif", "data_b64": base64.b64encode(gif).decode(), "alt": "Intro"}
+    timing = {"transition": "wipe", "timing_mode": "manual", "manual_duration_ms": 6000}
+    row = _presentation(
+        {
+            "images": [inline, {"asset_ref": image, "id": "private", "alt": "Chart", "width": 800, "height": 400}],
+            "studio": {
+                **timing,
+                "slideId": "private",
+                "image": {"status": "ready", "asset_ref": image},
+                "audio": {"status": "ready", "asset_ref": audio_ref, "duration_ms": 1500},
+            },
+        },
+        {"studio": {"image": {"asset_ref": image}, "audio": {"asset_ref": audio_ref}}},
+        {"studio": {"transition": "cut", "audio": {"status": "missing"}}},
+    )
+    lookup = CollectionsDatabase.get_output_artifact
+    seen = set()
+
+    def lookup_once(db, output_id):
+        assert output_id not in seen
+        seen.add(output_id)
+        return lookup(db, output_id)
+
+    monkeypatch.setattr(CollectionsDatabase, "get_output_artifact", lookup_once)
+    descriptor, data = projection.native_file(OWNER, row)
+    assert descriptor["mime_type"] == "application/json"
+    assert b"output:" not in data and b"private" not in data
+    deck = json.loads(data)
+    png_key, wav_key, gif_key = [f"sha256:{hashlib.sha256(raw).hexdigest()}" for raw in (PNG, WAV, gif)]
+    assert deck["assets"] == {
+        png_key: {"mime": "image/png", "data_b64": base64.b64encode(PNG).decode()},
+        wav_key: {"mime": "audio/wav", "data_b64": base64.b64encode(WAV).decode()},
+        gif_key: {"mime": "image/gif", "data_b64": inline["data_b64"]},
+    }
+    assert [s["content"] for s in deck["slides"]] == ["0", "1", "2"]
+    assert [s["metadata"] for s in deck["slides"]] == [
+        {
+            "images": [
+                {"asset_ref": gif_key, "alt": "Intro"},
+                {"asset_ref": png_key, "alt": "Chart", "width": 800, "height": 400},
+            ],
+            "studio": {**timing, "audio": {"asset_ref": wav_key, "duration_ms": 1500}},
+        },
+        {"images": [{"asset_ref": png_key}], "studio": {"audio": {"asset_ref": wav_key}}},
+        {"studio": {"transition": "cut"}},
+    ]
+    links = {"s": (23, str(uuid4()), str(uuid4()))}
+    monkeypatch.setattr(projection, "_sources", lambda *_: links)
+    record = projection.capture(OWNER, None, str(uuid4()), row, file=descriptor)
+    assert record["artifact"]["data"]["sourceMediaIds"] == [links["s"][2]]
+
+
+def test_native_presentation_preserves_image_occurrences_and_distinct_studio_image():
+    image, _ = _saved_output()
+    inline = {"mime": "image/jpg", "data_b64": base64.b64encode(b"\xff\xd8\xff" + bytes(32)).decode()}
+    row = _presentation(
+        {"images": [dict(inline, alt="First"), dict(inline, alt="Second")], "studio": {"image": {"asset_ref": image}}}
+    )
+    _, payload = projection.native_file(OWNER, row)
+    deck = json.loads(payload)
+    entries = deck["slides"][0]["metadata"]["images"]
+    assert [e.get("alt") for e in entries] == ["First", "Second", None]
+    assert [deck["assets"][e["asset_ref"]]["mime"] for e in entries] == ["image/jpeg", "image/jpeg", "image/png"]
+    assert len(deck["assets"]) == 2
+
+
+def test_native_presentation_missing_placeholders_keep_plain_deck_export():
+    missing = {"status": "missing", "asset_ref": None}
+    row = _presentation({"studio": {"image": missing, "audio": missing, "transition": "fade"}})
+    _, payload = projection.native_file(OWNER, row)
+    deck = json.loads(payload)
+    assert "assets" not in deck and "metadata" not in deck["slides"][0]
+
+
+def test_native_presentation_preserves_supplementary_studio_image_details_and_inline_media():
+    image, _ = _saved_output()
+    inline = {"mime": "image/png", "data_b64": base64.b64encode(PNG).decode()}
+    row = _presentation(
+        {
+            "images": [{"asset_ref": image, "alt": "Map", "width": None}],
+            "studio": {"image": {"asset_ref": image, "width": 200}},
+        },
+        {"studio": {"image": inline}},
+    )
+    _, payload = projection.native_file(OWNER, row)
+    ref = f"sha256:{hashlib.sha256(PNG).hexdigest()}"
+    first, second = json.loads(payload)["slides"]
+    assert first["metadata"]["images"] == [{"asset_ref": ref, "alt": "Map", "width": 200}]
+    assert second["metadata"]["images"] == [{"asset_ref": ref}]
+
+
+@pytest.mark.parametrize(
+    "bad_image",
+    [
+        {"status": "stale"},
+        {"status": "missing"},
+        {"status": "ready", "asset_ref": None},
+        {"asset_ref": "output:9223372036854775808"},
+        {"asset_ref": "https://external.test/cover.png"},
+        {"url": "https://external.test/cover.png", "asset_ref": None},
+        {"mime": "image/webp"},
+        {"mime_type": "image/webp"},
+        {"data_b64": "abc="},
+    ],
+)
+def test_native_presentation_rejects_unavailable_or_inconsistent_studio_image(bad_image):
+    image, _ = _saved_output()
+    row = _presentation({"studio": {"image": {"asset_ref": image, **bad_image}}})
+    assert projection.native_file(OWNER, row) is None
+
+
+def test_native_presentation_holds_conflicting_details_for_the_same_studio_image():
+    image, _ = _saved_output()
+    row = _presentation(
+        {"images": [{"asset_ref": image, "width": 200}], "studio": {"image": {"asset_ref": image, "width": 800}}}
+    )
+    assert projection.native_file(OWNER, row) is None
+
+
+@pytest.mark.parametrize(
+    "problem",
+    ["deleted", "missing", "symlink", "foreign", "wrong-type", "wrong-mime", "wrong-size", "oversized", "bad-bytes"],
+)
+def test_native_presentation_holds_entire_revision_when_image_cannot_be_verified(problem, tmp_path):
+    image, path = _saved_output(
+        WAV if problem == "bad-bytes" else PNG,
+        owner=202 if problem == "foreign" else 101,
+        kind="tts_audio" if problem == "wrong-type" else "generated_image",
+        metadata={
+            "content_type": "image/jpeg" if problem == "wrong-mime" else "image/png",
+            **({"byte_size": 4} if problem == "wrong-size" else {}),
+        },
+    )
+    if problem == "deleted":
+        with CollectionsDatabase.for_user("101") as db:
+            db.delete_output_artifact(int(image.split(":")[1]))
+    if problem == "missing":
+        path.unlink()
+    if problem == "symlink":
+        target = path.rename(tmp_path / "foreign.png")
+        path.symlink_to(target)
+    if problem == "oversized":
+        with path.open("ab") as stream:
+            stream.truncate(5 * 1024 * 1024 + 1)
+    row = _presentation(
+        {"images": [{"mime": "image/png", "data_b64": base64.b64encode(PNG).decode()}]},
+        {"studio": {"image": {"asset_ref": image}}},
+    )
+    assert projection.native_file(OWNER, row) is None
+
+
+def test_native_presentation_uses_saved_workspace_images_and_narration():
+    with CollectionsDatabase.for_user("101") as db:
+        picture, speech = [
+            persist_research_workspace_output_bytes(
+                collections_db=db,
+                user_id=101,
+                job_id=4,
+                artifact_type=kind,
+                title=kind,
+                content=raw,
+                format_=fmt,
+                content_type=mime,
+                workspace_id="native-space",
+                workspace_artifact_id="original",
+            )
+            for kind, raw, fmt, mime in (
+                ("infographic", PNG, "png", "image/png"),
+                ("video_overview_narration", b"ID3" + bytes(32), "mp3", "audio/mpeg"),
+            )
+        ]
+    image = {"asset_ref": f"output:{picture.output_id}"}
+    audio_ref = {"asset_ref": f"output:{speech.output_id}"}
+    row = _presentation({"images": [image], "studio": {"audio": audio_ref}})
+    _, payload = projection.native_file(OWNER, row)
+    assert {item["mime"] for item in json.loads(payload)["assets"].values()} == {"image/png", "audio/mpeg"}
+    for unavailable in (image, dict(audio_ref, status="stale"), dict(audio_ref, mime="audio/wav")):
+        row = _presentation({"images": [image], "studio": {"audio": unavailable}})
         assert projection.native_file(OWNER, row) is None

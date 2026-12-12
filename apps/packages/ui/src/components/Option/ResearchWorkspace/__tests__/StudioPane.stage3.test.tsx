@@ -693,6 +693,44 @@ describe("StudioPane Stage 3 information architecture and UX polish", () => {
     } finally { view.unmount(); vi.unstubAllGlobals() }
   })
 
+  it("opens plain synced JSON slides as text and keeps the authenticated original download", async () => {
+    const deck = {
+      id: "slides", type: "slides", title: "Synced talk", status: "completed",
+      workspaceArtifactId: "slides", workspaceArtifactVersion: 2, createdAt: new Date(),
+      versionMetadata: { studioFile: {
+        display_name: "Topic.json", mime_type: "application/json", size_bytes: 123, sha256: "b".repeat(64),
+      } },
+    }
+    workspaceStoreState.generatedArtifacts = [deck]
+    const content = '<img src="https://example.invalid/pixel"> Results'
+    const blob = new Blob([JSON.stringify({
+      title: "Synced talk", slides: [{ content, title: null, speaker_notes: "Read later" }],
+    })], { type: "application/json" })
+    storedAudioRead.mockResolvedValue(blob)
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
+    class FileURL extends URL {
+      static createObjectURL = vi.fn(() => "blob:deck")
+      static revokeObjectURL = vi.fn()
+    }
+    vi.stubGlobal("URL", FileURL)
+    const view = render(<ConfigProvider theme={{ token: { motion: false } }}><MemoryRouter><StudioPane /></MemoryRouter></ConfigProvider>)
+    try {
+      expandGeneratedOutputsSection()
+      fireEvent.click(screen.getByRole("button", { name: "View" }))
+      const dialog = await screen.findByRole("dialog")
+      await waitFor(() => expect(within(dialog).getByText(content)).toBeVisible())
+      expect(dialog.querySelector("img, audio")).toBeNull()
+      expect(storedAudioRead).toHaveBeenCalledWith(deck, expect.objectContaining({ workspaceId: "workspace-a" }))
+      expect(FileURL.createObjectURL).not.toHaveBeenCalled()
+      fireEvent.click(within(dialog).getByRole("button", { name: "Download Topic.json" }))
+      await waitFor(() => expect(click).toHaveBeenCalledTimes(1))
+      expect(storedAudioRead).toHaveBeenCalledTimes(2)
+      expect(FileURL.createObjectURL).toHaveBeenCalledExactlyOnceWith(blob)
+      expect(mockGenerateSlidesFromMedia).not.toHaveBeenCalled()
+      expect(mockDownloadOutput).not.toHaveBeenCalled()
+    } finally { view.unmount(); vi.unstubAllGlobals() }
+  })
+
   it("offers a download of the original deck when a synced presentation has no rendered preview", async () => {
     workspaceStoreState.generatedArtifacts = [{
       id: "slides", type: "slides", title: "Synced talk", status: "completed",
