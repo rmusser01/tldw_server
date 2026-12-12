@@ -55,6 +55,18 @@ def _import_torch():
         raise ImportError("'torch' is required for this embeddings provider. Install torch to proceed.") from e
 
 
+def _last_token_pool(hidden_state: Any, attention_mask: Any | None) -> Any:
+    """Select the rightmost visible token per row, regardless of padding side."""
+    if attention_mask is None:
+        return hidden_state[:, -1, :]
+    visible = attention_mask.bool()
+    # A token count is not a position when padding precedes the sentence.
+    last = visible.size(1) - 1 - visible.flip(1).long().argmax(dim=1)
+    index = last[:, None, None].expand(-1, 1, hidden_state.size(-1))
+    pooled = hidden_state.gather(1, index).squeeze(1)
+    return pooled.masked_fill(~visible.any(dim=1, keepdim=True), 0)
+
+
 def _import_transformers():
     """Lazily import transformers AutoModel/AutoTokenizer only when needed."""
     try:
@@ -1375,18 +1387,6 @@ def estimate_model_size(model_name: str, model_path: str | None = None) -> float
         return 0.25
     else:
         return 1.0  # Default estimate
-
-
-def _last_token_pool(hidden_state: Any, attention_mask: Any | None) -> Any:
-    """Select the rightmost visible token per row, regardless of padding side."""
-    if attention_mask is None:
-        return hidden_state[:, -1, :]
-    visible = attention_mask.bool()
-    # A token count is not a position when padding precedes the sentence.
-    last = visible.size(1) - 1 - visible.flip(1).long().argmax(dim=1)
-    index = last[:, None, None].expand(-1, 1, hidden_state.size(-1))
-    pooled = hidden_state.gather(1, index).squeeze(1)
-    return pooled.masked_fill(~visible.any(dim=1, keepdim=True), 0)
 
 
 class HuggingFaceEmbedder:
