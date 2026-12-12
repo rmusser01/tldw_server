@@ -4783,6 +4783,7 @@ async def _verify_claims_with_fva_for(
         adjudication_dict: dict[str, Any] | None = None
         if fva_result.adjudication:
             adjudication_dict = {
+                "budget_exhausted": fva_result.adjudication.budget_exhausted,
                 "support_score": fva_result.adjudication.support_score,
                 "contradict_score": fva_result.adjudication.contradict_score,
                 "contestation_score": fva_result.adjudication.contestation_score,
