@@ -1129,13 +1129,16 @@ async def verify_claims_fva(
     4. Adjudicates between supporting and contradicting evidence
     5. Returns final verification status which may include CONTESTED for conflicting evidence
 
+    Results follow input order. A claim that fails verification returns its zero-based
+    input_index and a verification_failed error instead of a verdict.
+
     This implements the approach from the FVA-RAG paper (arXiv:2512.07015).
     """
     # Convert claims to dict format
     claims_data = [c.model_dump() for c in payload.claims]
 
     # Get FVA config
-    fva_config = payload.fva_config.model_dump() if payload.fva_config else None
+    fva_config = payload.fva_config.model_dump(exclude_unset=True) if payload.fva_config else None
 
     return await claims_service.verify_claims_with_fva(
         claims=claims_data,

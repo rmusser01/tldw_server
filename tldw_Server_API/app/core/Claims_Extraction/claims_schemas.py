@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -45,3 +47,13 @@ class FVAClaimResult(BaseModel):
     adjudication: FVAAdjudicationResult | None = Field(default=None)
     rationale: str | None = Field(default=None, description="Verification rationale.")
     processing_time_ms: float = Field(..., description="Processing time in milliseconds.")
+
+
+class FVAClaimFailure(BaseModel):
+    """A claim that could not be verified, identified even when claim text repeats."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    input_index: int = Field(ge=0, description="Zero-based position in the submitted claims.")
+    claim_text: str = Field(description="Original claim text.")
+    error: Literal["verification_failed"] = "verification_failed"
