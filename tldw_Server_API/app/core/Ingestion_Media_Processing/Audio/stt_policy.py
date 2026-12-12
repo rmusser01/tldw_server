@@ -464,6 +464,19 @@ class RedactingWebSocketProxy:
     def __getattr__(self, name: str) -> Any:
         return getattr(self._websocket, name)
 
+    async def redact_final_fields(self, fields: list[str]) -> list[str]:
+        """Check independent meeting insight fields under this stream's final-text policy."""
+        if not self._policy.redact_pii or not fields:
+            return fields
+
+        def redact() -> list[str]:
+            moderation = get_moderation_service()
+            return moderation.redact_texts(fields, _transcript_moderation_policy(moderation, self._policy))
+
+        return await run_moderation_async(
+            redact, metadata=FailureMetadata("redact_many", "output", sum(map(len, fields)))
+        )
+
     async def send_json(self, payload: dict[str, Any]) -> None:
         redacted = await apply_transcript_payload_policy_async(payload, policy=self._policy)
         await self._websocket.send_json(redacted)
