@@ -238,8 +238,11 @@
       "heuristic": "Consistency and standards",
       "personas": "PKM user",
       "fix": "Inbox as a persistent scope",
-      "status": "open",
-      "task": "TASK-16202"
+      "status": "fixed",
+      "fixed_in": {
+        "task": "TASK-16202",
+        "commit": "3040a66980"
+      }
     },
     {
       "id": "R2-ORG-02",
@@ -254,8 +257,11 @@
       "heuristic": "Hick's law",
       "personas": "first-time user",
       "fix": "Scope/View/Go-to grouping; hide views in Trash",
-      "status": "mitigated",
-      "task": "TASK-16202"
+      "status": "fixed",
+      "fixed_in": {
+        "task": "TASK-16202",
+        "commit": "ca845daf54"
+      }
     },
     {
       "id": "R2-ORG-03",
@@ -377,8 +383,11 @@
       "heuristic": "Proximity",
       "personas": "PKM user",
       "fix": "Anchor to caret",
-      "status": "open",
-      "task": "TASK-16203"
+      "status": "fixed",
+      "fixed_in": {
+        "task": "TASK-16203",
+        "commit": "698c7f31b0"
+      }
     },
     {
       "id": "R2-LNK-04",
@@ -393,8 +402,11 @@
       "heuristic": "Visibility",
       "personas": "PKM user",
       "fix": "Default to most-linked neighbourhood",
-      "status": "open",
-      "task": "TASK-16204"
+      "status": "fixed",
+      "fixed_in": {
+        "task": "TASK-16204",
+        "commit": "7f34f9d929"
+      }
     },
     {
       "id": "R2-TSK-03",
@@ -424,8 +436,11 @@
       "heuristic": "Aesthetic and minimalist design",
       "personas": "student",
       "fix": "Collapse form; date input; server note search",
-      "status": "open",
-      "task": "TASK-16205"
+      "status": "fixed",
+      "fixed_in": {
+        "task": "TASK-16205",
+        "commit": "c9168d7801"
+      }
     },
     {
       "id": "R2-VIS-03",
@@ -459,8 +474,11 @@
       "heuristic": "Consistency and standards",
       "personas": "dock user",
       "fix": "Share conflict and wikilink components; align copy",
-      "status": "open",
-      "task": "TASK-16206"
+      "status": "fixed",
+      "fixed_in": {
+        "task": "TASK-16206",
+        "commit": "bde7dfd598"
+      }
     },
     {
       "id": "R2-WRI-05",
@@ -475,8 +493,11 @@
       "heuristic": "Aesthetic and minimalist design",
       "personas": "all",
       "fix": "Show provenance only when present",
-      "status": "open",
-      "task": "TASK-16207"
+      "status": "fixed",
+      "fixed_in": {
+        "task": "TASK-16207",
+        "commit": "281a86bab3"
+      }
     },
     {
       "id": "R2-WRI-08",
@@ -491,8 +512,11 @@
       "heuristic": "Visibility",
       "personas": "mobile",
       "fix": "Overflow affordance; hide shortcuts on touch",
-      "status": "open",
-      "task": "TASK-16207"
+      "status": "fixed",
+      "fixed_in": {
+        "task": "TASK-16207",
+        "commit": "6e345d251f"
+      }
     },
     {
       "id": "R2-SAF-04",
@@ -507,8 +531,11 @@
       "heuristic": "Error prevention",
       "personas": "all",
       "fix": "Demote per-row purge; include count",
-      "status": "open",
-      "task": "TASK-16207"
+      "status": "fixed",
+      "fixed_in": {
+        "task": "TASK-16207",
+        "commit": "6fb26fb2e4"
+      }
     },
     {
       "id": "R2-SAF-05",
@@ -523,8 +550,11 @@
       "heuristic": "Error recovery",
       "personas": "all",
       "fix": "Undo toast",
-      "status": "open",
-      "task": "TASK-16207"
+      "status": "fixed",
+      "fixed_in": {
+        "task": "TASK-16207",
+        "commit": "31cc1ec997"
+      }
     },
     {
       "id": "R2-TSK-05",
@@ -539,8 +569,11 @@
       "heuristic": "Aesthetic",
       "personas": "student",
       "fix": "Plain wording",
-      "status": "open",
-      "task": "TASK-16207"
+      "status": "fixed",
+      "fixed_in": {
+        "task": "TASK-16207",
+        "commit": "270a1fb65a"
+      }
     },
     {
       "id": "R2-TSK-06",
@@ -570,8 +603,11 @@
       "heuristic": "Aesthetic",
       "personas": "dark-mode user",
       "fix": "Token-based checkbox styling",
-      "status": "open",
-      "task": "TASK-16207"
+      "status": "fixed",
+      "fixed_in": {
+        "task": "TASK-16207",
+        "commit": "8db0716d3e"
+      }
     },
     {
       "id": "R2-VIS-05",
@@ -586,8 +622,11 @@
       "heuristic": "Maintainability",
       "personas": "maintainers",
       "fix": "Delete",
-      "status": "open",
-      "task": "TASK-16207"
+      "status": "fixed",
+      "fixed_in": {
+        "task": "TASK-16207",
+        "commit": "85df73cc31"
+      }
     },
     {
       "id": "R2-WRI-10",
