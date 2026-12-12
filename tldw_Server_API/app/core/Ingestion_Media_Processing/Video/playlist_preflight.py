@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from itertools import islice
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
@@ -313,10 +314,15 @@ def extract_playlist_preflight(
     max_items: int = 100,
     youtube_dl_cls: type | None = None,
 ) -> PlaylistPreflightData:
+    """Inspect up to max_items playlist positions plus one truncation probe."""
     classified = classify_playlist_url(url)
     if not classified.is_playlist:
         raise ValueError("not_playlist_url")
 
+    if type(max_items) is not int or not 1 <= max_items <= 500:
+        raise ValueError("invalid_max_items")
+
+    probe_limit = max_items + 1
     ydl_cls = youtube_dl_cls or _youtube_dl_class()
     ydl_opts = {
         "quiet": True,
@@ -324,19 +330,25 @@ def extract_playlist_preflight(
         "skip_download": True,
         "extract_flat": True,
         "noplaylist": False,
+        "playlist_items": f"1:{probe_limit}",  # yt-dlp ranges are one-based and inclusive.
+        "lazy_playlist": True,
     }
 
     with ydl_cls(ydl_opts) as ydl:
         info = ydl.extract_info(url, download=False)
+        if not isinstance(info, dict):
+            raise ValueError("playlist_metadata_unavailable")
 
-    if not isinstance(info, dict):
-        raise ValueError("playlist_metadata_unavailable")
+        # Bound raw positions before filtering so unavailable placeholders
+        # cannot drive an unbounded scan. Lazy entries may still need ydl.
+        entries = info.get("entries")
+        window = islice(entries if entries is not None else (), probe_limit)
+        limited_entries = [entry for entry in window if isinstance(entry, dict)]
 
-    entries = [entry for entry in (info.get("entries") or []) if isinstance(entry, dict)]
     warnings: list[str] = []
-    if len(entries) > max_items:
+    if len(limited_entries) > max_items:
+        limited_entries.pop()
         warnings.append(f"Playlist truncated to {max_items} items.")
-    limited_entries = entries[:max_items]
 
     raw_items: list[dict[str, Any]] = []
     assume_youtube_entries = classified.source_kind.startswith("youtube")
