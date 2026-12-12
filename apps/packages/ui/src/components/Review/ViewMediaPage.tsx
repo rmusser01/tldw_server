@@ -19,7 +19,10 @@ import {
   DEFAULT_MEDIA_SEARCH_FIELDS,
   hasDefaultMediaSearchFields,
 } from '@/components/Review/mediaSearchRequest'
-import { createMetadataSearchFilter } from '@/components/Review/mediaMetadataSearchRequest'
+import {
+  createMetadataSearchFilter,
+  normalizeMetadataSearchFilters
+} from '@/components/Review/mediaMetadataSearchRequest'
 import { buildKnowledgeMediaScopePath } from '@/utils/knowledge-scope-handoff'
 import {
   buildKnowledgeQaWorkspacePrefill,
@@ -1785,10 +1788,29 @@ const MediaPageContent: React.FC = () => {
                   <SearchBar
                   value={search.query}
                   onChange={search.setQuery}
+                  placeholder={
+                    search.searchMode === 'metadata'
+                      ? t('review:mediaPage.searchPlaceholderMetadata', {
+                          defaultValue: 'Narrow metadata matches by title/content'
+                        })
+                      : undefined
+                  }
                   inputRef={search.searchInputRef}
                   hasActiveFilters={hasActiveFilters}
                   onClearAll={resetAllFilters}
                 />
+                  {/* Metadata search needs a filter; typed text only narrows its
+                      matches (2026-12-11 review F19). */}
+                  {search.searchMode === 'metadata' &&
+                    search.query.trim() &&
+                    normalizeMetadataSearchFilters(search.metadataFilters).length === 0 && (
+                      <p className="m-0 text-xs text-text-muted" data-testid="media-metadata-query-hint">
+                        {t('review:mediaPage.metadataQueryNeedsFilter', {
+                          defaultValue: 'Add a metadata filter to search. “{{query}}” then narrows the matches.',
+                          query: search.query.trim()
+                        })}
+                      </p>
+                    )}
                   <FilterChips
                   mediaTypes={search.mediaTypes}
                   keywords={search.keywordTokens}
