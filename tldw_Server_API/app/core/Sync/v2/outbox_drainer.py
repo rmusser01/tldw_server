@@ -8,10 +8,11 @@ projection fence the first one holds. So each drain in this process first
 claims the owner, and a drain that finds the owner claimed leaves the rows to
 the drain already running.
 
-Every drain outside the saving request goes through :func:`drain_owner_outbox`,
-which also commits the outbox writes on PostgreSQL (see there). The drain at a
-push or pull is :class:`SyncOutboxRequestDrainer`, which the Sync service
-factory gives every service it builds.
+Every drain goes through :func:`drain_owner_outbox`, which also ends the
+drain's open read on PostgreSQL (see there). The drain at a push or pull is
+:class:`SyncOutboxRequestDrainer`, which the Sync service factory gives every
+service it builds; the inline drain after a completion's last save
+(``core/Chat/sync_outbox_arming.py``) uses it too, with the same settings.
 """
 
 from __future__ import annotations
@@ -63,17 +64,17 @@ def drain_owner_outbox(
     sync_service: SyncV2Service | None,
     limit: int,
 ) -> SyncOutboxDrainResult:
-    """Run :func:`drain_sync_outbox` and commit what it settled in the outbox.
+    """Run :func:`drain_sync_outbox`, then end the implicit transaction its reads leave open.
 
-    The drain settles rows (delete, mark failed, count an attempt) through the
-    outbox store, whose writes join a transaction the connection already has
-    open instead of committing it. On PostgreSQL the drain's own row reads
-    leave such an implicit transaction open, so those writes would stay
-    uncommitted, holding their row locks, until something else committed the
-    connection, and an operation-owned checkout would roll them back when it
-    goes back to the pool. So once the drain returns, an empty transaction
-    commits them. It commits nothing when the caller is inside an explicit
-    transaction. On SQLite each write commits by itself.
+    The outbox store commits its own settle writes (delete, mark failed, count
+    an attempt), also over a transaction the driver has open. But on PostgreSQL
+    the drain's reads open such an implicit transaction, and a drain whose last
+    step is a read (nothing pending, or a read that failed) leaves it open: on
+    a thread's own connection it then sits idle in transaction, keeping its
+    snapshot and its table locks, until that thread next uses the connection.
+    So once the drain returns, an empty transaction commits it. That commits
+    nothing a caller's explicit transaction holds, since it joins that
+    transaction instead. On SQLite nothing is left open.
 
     The arguments and the errors are :func:`drain_sync_outbox`'s.
     """
