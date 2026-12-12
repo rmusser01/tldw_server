@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -105,6 +106,10 @@ class TestTenantProvisionResponse:
 
 class TestProvisionEndpointUnit:
     """Unit tests for the provision_tenant endpoint logic using mocks."""
+
+    def test_integrity_error_without_driver_metadata_preserves_internal_failure(self):
+        exc = sqlite3.IntegrityError("UNIQUE constraint failed: users.username")
+        assert tenant_provisioning._duplicate_user_field(exc) is None
 
     @pytest.mark.asyncio
     async def test_core_rejects_non_owner_role_before_database_work(self):
@@ -459,7 +464,7 @@ class TestProvisionEndpointUnit:
 
         async def _execute(statement: str, *_args: object) -> object:
             if "INSERT INTO main.organizations" in statement:
-                return SimpleNamespace(lastrowid=10)
+                return SimpleNamespace(lastrowid=10, rowcount=1)
             return lookup_cursor
 
         conn.execute = AsyncMock(side_effect=_execute)
