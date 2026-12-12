@@ -2548,6 +2548,7 @@ _CREATE_MAINTENANCE_ROTATION_RUNS_TABLES = [
             requested_by_label TEXT NULL,
             confirmation_recorded BOOLEAN NOT NULL DEFAULT FALSE,
             job_id TEXT NULL,
+            attempt_key TEXT NOT NULL DEFAULT '',
             scope_summary TEXT NOT NULL,
             key_source TEXT NOT NULL,
             error_message TEXT NULL,
@@ -2564,6 +2565,11 @@ _CREATE_MAINTENANCE_ROTATION_RUNS_TABLES = [
         ON maintenance_rotation_runs(mode)
         WHERE mode = 'execute' AND status IN ('queued', 'running')
         """,
+        (),
+    ),
+    (
+        "CREATE INDEX IF NOT EXISTS idx_maintenance_rotation_runs_domain_created "
+        "ON maintenance_rotation_runs(domain, created_at DESC, id DESC)",
         (),
     ),
     (
@@ -2593,6 +2599,7 @@ _CREATE_BYOK_VALIDATION_RUNS_TABLES = [
             requested_by_user_id INTEGER NULL,
             requested_by_label TEXT NULL,
             job_id TEXT NULL,
+            attempt_key TEXT NOT NULL DEFAULT '',
             scope_summary TEXT NOT NULL,
             error_message TEXT NULL,
             created_at TIMESTAMPTZ NOT NULL,
@@ -2671,6 +2678,15 @@ async def ensure_backup_schedules_tables_pg(pool: DatabasePool | None = None) ->
         return False
 
 
+async def _has_admin_attempt_column(pool: DatabasePool, table: str) -> bool:
+    """Avoid an exclusive table lock on each warm admin run lookup."""
+    return bool(await pool.fetchone(
+        "SELECT 1 FROM pg_catalog.pg_attribute "
+        "WHERE attrelid = to_regclass(?) AND attname = 'attempt_key' AND NOT attisdropped",
+        table,
+    ))
+
+
 async def ensure_maintenance_rotation_runs_table_pg(pool: DatabasePool | None = None) -> bool:
     """Ensure maintenance rotation run tables exist on PostgreSQL backends."""
     try:
@@ -2688,6 +2704,10 @@ async def ensure_maintenance_rotation_runs_table_pg(pool: DatabasePool | None = 
                 await db_pool.execute(sql, *params)
             except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug(f"PG ensure maintenance rotation run DDL failed: {exc}")
+        if not await _has_admin_attempt_column(db_pool, "maintenance_rotation_runs"):
+            await db_pool.execute(
+                "ALTER TABLE maintenance_rotation_runs ADD COLUMN IF NOT EXISTS attempt_key TEXT NOT NULL DEFAULT ''"
+            )
         logger.info("Ensured PostgreSQL maintenance rotation runs table (idempotent)")
         return True
     except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
@@ -2712,6 +2732,10 @@ async def ensure_byok_validation_runs_table_pg(pool: DatabasePool | None = None)
                 await db_pool.execute(sql, *params)
             except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug(f"PG ensure BYOK validation run DDL failed: {exc}")
+        if not await _has_admin_attempt_column(db_pool, "byok_validation_runs"):
+            await db_pool.execute(
+                "ALTER TABLE byok_validation_runs ADD COLUMN IF NOT EXISTS attempt_key TEXT NOT NULL DEFAULT ''"
+            )
         logger.info("Ensured PostgreSQL BYOK validation runs table (idempotent)")
         return True
     except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:

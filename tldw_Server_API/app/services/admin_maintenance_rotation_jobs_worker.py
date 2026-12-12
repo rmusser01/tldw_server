@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import json
 import os
+from functools import partial
 from typing import TYPE_CHECKING, Any, Callable
 
 from loguru import logger
@@ -11,6 +12,7 @@ from loguru import logger
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
 from tldw_Server_API.app.core.testing import env_flag_enabled
+from tldw_Server_API.app.services.admin_run_attempt import claim_run, completed_result
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.AuthNZ.repos.maintenance_rotation_runs_repo import (
@@ -91,6 +93,7 @@ async def handle_maintenance_rotation_job(
     job: dict[str, Any],
     *,
     repo=None,
+    job_manager: JobManager | None = None,
     rotate_encryption_keys_fn: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
     """Execute one authoritative maintenance rotation run from the Jobs queue."""
@@ -104,11 +107,21 @@ async def handle_maintenance_rotation_job(
     if not run:
         raise ValueError("missing_run")
 
-    job_id = str(job.get("id")) if job.get("id") is not None else None
-    await repo.mark_running(run_id, job_id=job_id)
-
-    rotate_fn = rotate_encryption_keys_fn or JobManager().rotate_encryption_keys
+    cached = completed_result(run, job, ("affected_count",))
+    if cached is not None:
+        return cached
     try:
+        owner = await claim_run(repo, run_id, job, job_manager)
+    except RuntimeError:
+        # A competing delivery may have committed since the initial read.
+        latest = await repo.get_run(run_id)
+        if latest and (cached := completed_result(latest, job, ("affected_count",))):
+            return cached
+        raise
+
+    job_id = owner["job_id"]
+    try:
+        rotate_fn = rotate_encryption_keys_fn or (job_manager or JobManager()).rotate_encryption_keys
         old_key, new_key = resolve_rotation_keys(key_source=str(run.get("key_source") or ""))
         fields = json.loads(str(run.get("fields_json") or "[]"))
         affected = await asyncio.to_thread(
@@ -123,10 +136,11 @@ async def handle_maintenance_rotation_job(
             dry_run=str(run.get("mode") or "") == "dry_run",
         )
     except Exception as exc:
-        await repo.mark_failed(run_id, error_message=str(exc))
+        await repo.mark_failed(run_id, error_message=str(exc), **owner)
         raise
 
-    await repo.mark_complete(run_id, affected_count=int(affected))
+    if not await repo.mark_complete(run_id, affected_count=int(affected), **owner):
+        raise RuntimeError("run_ownership_lost")
     logger.info("Maintenance rotation job completed: run_id={} job_id={}", run_id, job_id)
     return {
         "status": "complete",
@@ -166,7 +180,7 @@ async def run_admin_maintenance_rotation_jobs_worker(
         worker_id,
     )
     try:
-        await sdk.run(handler=handle_maintenance_rotation_job)
+        await sdk.run(handler=partial(handle_maintenance_rotation_job, job_manager=jm))
     finally:
         if stop_task is not None:
             stop_task.cancel()
