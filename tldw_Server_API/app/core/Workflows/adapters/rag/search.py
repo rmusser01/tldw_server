@@ -18,11 +18,15 @@ from defusedxml.common import DefusedXmlException
 from fastapi import HTTPException
 from loguru import logger
 
-from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
 from tldw_Server_API.app.core.http_client import create_client as _wf_create_client
 from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import RagRunConfig, run_rag_pipeline
 from tldw_Server_API.app.core.Security.egress import is_url_allowed, is_url_allowed_for_tenant
 from tldw_Server_API.app.core.testing import is_test_mode, is_truthy
+from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
+from tldw_Server_API.app.core.Web_Scraping.search.registry import (
+    get_engines_for_surface,
+    normalize_search_engine_name,
+)
 from tldw_Server_API.app.core.Workflows.adapters._common import resolve_context_user_id
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
 from tldw_Server_API.app.core.Workflows.adapters.rag._config import (
@@ -225,6 +229,241 @@ def _truncate_content_by_tokens(
         return f"{text[:char_budget].rstrip()}\n...[truncated]"
 
 
+def _cfg_value(config: dict[str, Any], *keys: str, default: Any = None) -> Any:
+    for key in keys:
+        if key in config and config.get(key) is not None:
+            return config.get(key)
+    return default
+
+
+def _as_websearch_bool(value: Any, default: bool = False) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        return is_truthy(value)
+    return bool(value)
+
+
+def _render_template_value(value: Any, context: dict[str, Any]) -> Any:
+    if isinstance(value, str):
+        return apply_template_to_string(value, context) or value
+    return value
+
+
+def _resolve_workflow_websearch_params(config: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+    """Normalize workflow web_search adapter inputs and template-rendered query."""
+    query = str(_render_template_value(_cfg_value(config, "query", default=""), context) or "").strip()
+    engine = normalize_search_engine_name(
+        str(_cfg_value(config, "engine", "provider", "search_engine", default="google"))
+    )
+    num_results = int(_cfg_value(config, "num_results", "result_count", "max_results", default=10))
+    raw_safesearch = _cfg_value(config, "safesearch", "safe_search", "safeSearch", default="active")
+    safesearch = (
+        ("active" if raw_safesearch else "off")
+        if isinstance(raw_safesearch, bool)
+        else str(raw_safesearch or "active")
+    )
+    raw_deepseek_need_content = _cfg_value(config, "deepseek_need_content", "deepseekNeedContent")
+    deepseek_need_content: bool | None = (
+        None
+        if raw_deepseek_need_content is None
+        else _as_websearch_bool(raw_deepseek_need_content, default=False)
+    )
+    return {
+        "query": query,
+        "engine": engine,
+        "auto_query_rewrite": _as_websearch_bool(
+            _cfg_value(config, "auto_query_rewrite", "rewrite_query", "enable_query_rewrite", default=False),
+            default=False,
+        ),
+        "query_rewrite_strategy": (
+            str(_cfg_value(config, "query_rewrite_strategy", "rewrite_strategy", default="simplify")).strip().lower()
+            or "simplify"
+        ),
+        "query_rewrite_max_rewrites": max(
+            1, int(_cfg_value(config, "query_rewrite_max_rewrites", "rewrite_max_rewrites", default=1))
+        ),
+        "query_rewrite_provider": _cfg_value(config, "query_rewrite_provider", "rewrite_provider"),
+        "query_rewrite_model": _cfg_value(config, "query_rewrite_model", "rewrite_model"),
+        "num_results": num_results,
+        "content_country": str(_cfg_value(config, "content_country", "country", default="US")),
+        "search_lang": str(_cfg_value(config, "search_lang", "search_language", default="en")),
+        "output_lang": str(_cfg_value(config, "output_lang", "output_language", "ui_lang", default="en")),
+        "safesearch": safesearch,
+        "date_range": _cfg_value(config, "date_range", "time_range", "timeRange"),
+        "summarize": _as_websearch_bool(_cfg_value(config, "summarize", default=False), default=False),
+        "fetch_content": _as_websearch_bool(
+            _cfg_value(config, "fetch_content", "fetchContent", default=False), default=False
+        ),
+        "fetch_limit": max(
+            0,
+            int(_cfg_value(config, "fetch_limit", "fetch_max_results", "max_fetch_results", default=min(num_results, 3))),
+        ),
+        "filter_failed_fetches": _as_websearch_bool(
+            _cfg_value(config, "filter_failed_fetches", "drop_failed_fetches", default=True), default=True
+        ),
+        "fetch_timeout_seconds": float(_cfg_value(config, "fetch_timeout_seconds", "fetch_timeout_s", default=12.0)),
+        "max_content_tokens": max(32, int(_cfg_value(config, "max_content_tokens", "content_max_tokens", default=1200))),
+        "tokenizer_model": _cfg_value(config, "tokenizer_model", "content_tokenizer_model"),
+        "site_whitelist": _cfg_value(config, "site_whitelist", "include_domains", "includeDomains"),
+        "site_blacklist": _cfg_value(config, "site_blacklist", "exclude_domains", "excludeDomains"),
+        "exact_terms": _cfg_value(config, "exactTerms", "exact_terms"),
+        "exclude_terms": _cfg_value(config, "excludeTerms", "exclude_terms"),
+        "searx_url": _cfg_value(config, "searx_url", "searxUrl"),
+        "searx_json_mode": _as_websearch_bool(
+            _cfg_value(config, "searx_json_mode", "searxJsonMode", default=False), default=False
+        ),
+        "deepseek_need_content": deepseek_need_content,
+    }
+
+
+def _validate_workflow_deepseek_query(
+    query: str,
+    *,
+    site_whitelist: Any,
+    site_blacklist: Any,
+    exact_terms: Any,
+    exclude_terms: Any,
+) -> dict[str, Any] | None:
+    """Validate assembled DeepSeek queries before test-mode or live dispatch."""
+    from tldw_Server_API.app.core.Web_Scraping.search_providers.deepseek import build_deepseek_query
+    from tldw_Server_API.app.core.Web_Scraping.search_support import WebSearchValidationError
+
+    try:
+        build_deepseek_query(
+            search_query=query,
+            site_whitelist=site_whitelist,
+            site_blacklist=site_blacklist,
+            exact_terms=exact_terms,
+            exclude_terms=exclude_terms,
+        )
+    except WebSearchValidationError as exc:
+        return {"error": "validation_error", "detail": str(exc), "query": query}
+    return None
+
+
+async def _maybe_rewrite_workflow_query(
+    query: str,
+    *,
+    original_query: str,
+    strategy: str,
+    max_rewrites: int,
+    provider: Any,
+    model: Any,
+    context: dict[str, Any],
+) -> tuple[str, dict[str, Any]]:
+    """Run optional query rewrite for workflow web search without failing the step."""
+    try:
+        from tldw_Server_API.app.core.Workflows.adapters.rag.query import run_query_rewrite_adapter
+
+        rewrite_result = await run_query_rewrite_adapter(
+            {
+                "query": query,
+                "strategy": strategy,
+                "max_rewrites": max_rewrites,
+                "provider": provider,
+                "model": model,
+            },
+            context,
+        )
+        rewrites = rewrite_result.get("rewritten_queries") if isinstance(rewrite_result, dict) else None
+        rewritten_query = None
+        if isinstance(rewrites, list):
+            rewritten_query = next((str(item).strip() for item in rewrites if str(item).strip()), None)
+        used_query = rewritten_query or query
+        meta: dict[str, Any] = {
+            "enabled": True,
+            "strategy": strategy,
+            "original_query": original_query,
+            "query_used": used_query,
+            "rewritten": bool(rewritten_query),
+        }
+        if isinstance(rewrite_result, dict) and rewrite_result.get("error"):
+            meta["error"] = rewrite_result.get("error")
+        return used_query, meta
+    except Exception:
+        return query, {
+            "enabled": True,
+            "strategy": strategy,
+            "original_query": original_query,
+            "query_used": query,
+            "rewritten": False,
+            "error": "query_rewrite_error",
+        }
+
+
+async def _enrich_websearch_results_content(
+    formatted_results: list[dict[str, Any]],
+    *,
+    fetch_limit: int,
+    filter_failed_fetches: bool,
+    fetch_timeout_seconds: float,
+    max_content_tokens: int,
+    tokenizer_model: Any,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Fetch and truncate article content for the top workflow web-search results."""
+    from tldw_Server_API.app.core.Web_Scraping.orchestration import scrape_article
+
+    async def _fetch_one(idx: int, item: dict[str, Any]) -> tuple[int, str | None, str | None]:
+        link = str(item.get("link") or "").strip()
+        if not link:
+            return idx, None, "missing_link"
+        try:
+            scraped = await asyncio.wait_for(scrape_article(link), timeout=fetch_timeout_seconds)
+        except asyncio.TimeoutError:
+            return idx, None, "timeout"
+        except _RAG_ADAPTER_NONCRITICAL_EXCEPTIONS:
+            return idx, None, "fetch_failed"
+        if not isinstance(scraped, dict):
+            return idx, None, "invalid_scrape_payload"
+        scraped_content = str(scraped.get("content") or "").strip()
+        if not scraped_content:
+            return idx, None, "empty_content"
+        return idx, _truncate_content_by_tokens(scraped_content, max_content_tokens, model=tokenizer_model), None
+
+    targets = list(enumerate(formatted_results[:fetch_limit]))
+    fetched = await asyncio.gather(*[_fetch_one(idx, item) for idx, item in targets])
+    fetch_errors: list[dict[str, Any]] = []
+    fetched_count = 0
+    success_indices: list[int] = []
+    for idx, content, err in fetched:
+        if content:
+            formatted_results[idx]["content"] = content
+            fetched_count += 1
+            success_indices.append(idx)
+            if not formatted_results[idx].get("snippet"):
+                formatted_results[idx]["snippet"] = content[:300]
+        elif err:
+            fetch_errors.append({"index": idx, "error": err})
+
+    dropped_count = 0
+    if filter_failed_fetches and targets:
+        attempted_set = {idx for idx, _ in targets}
+        success_set = set(success_indices)
+        dropped_count = len(attempted_set - success_set)
+        formatted_results = [
+            item
+            for idx, item in enumerate(formatted_results)
+            if idx not in attempted_set or idx in success_set
+        ]
+
+    fetch_summary: dict[str, Any] = {
+        "enabled": True,
+        "attempted": len(targets),
+        "fetched": fetched_count,
+        "dropped_failed": dropped_count,
+        "filter_failed_fetches": filter_failed_fetches,
+        "max_content_tokens": max_content_tokens,
+    }
+    if fetch_errors:
+        fetch_summary["errors"] = fetch_errors[:10]
+    return formatted_results, fetch_summary
+
+
 @registry.register(
     "web_search",
     category="rag",
@@ -263,109 +502,39 @@ async def run_web_search_adapter(config: dict[str, Any], context: dict[str, Any]
     if callable(context.get("is_cancelled")) and context["is_cancelled"]():
         return {"__status__": "cancelled"}
 
-    def _cfg(*keys: str, default: Any = None) -> Any:
-        for key in keys:
-            if key in config and config.get(key) is not None:
-                return config.get(key)
-        return default
-
-    def _as_bool(value: Any, default: bool = False) -> bool:
-        if value is None:
-            return default
-        if isinstance(value, bool):
-            return value
-        if isinstance(value, (int, float)):
-            return bool(value)
-        if isinstance(value, str):
-            return is_truthy(value)
-        return bool(value)
-
-    def _render(value: Any) -> Any:
-        if isinstance(value, str):
-            return apply_template_to_string(value, context) or value
-        return value
-
-    query = str(_render(_cfg("query", default="")) or "").strip()
+    params = _resolve_workflow_websearch_params(config, context)
+    query = params["query"]
     if not query:
         return {"error": "missing_query"}
     original_query = query
+    engine = params["engine"]
 
-    # Prefer "engine"; keep legacy "provider" for backwards compatibility.
-    engine = str(_cfg("engine", "provider", "search_engine", default="google")).strip().lower()
-    if engine == "searxng":
-        engine = "searx"
-    auto_query_rewrite = _as_bool(_cfg("auto_query_rewrite", "rewrite_query", "enable_query_rewrite", default=False), default=False)
-    query_rewrite_strategy = str(_cfg("query_rewrite_strategy", "rewrite_strategy", default="simplify")).strip().lower() or "simplify"
-    query_rewrite_max_rewrites = max(1, int(_cfg("query_rewrite_max_rewrites", "rewrite_max_rewrites", default=1)))
-    query_rewrite_provider = _cfg("query_rewrite_provider", "rewrite_provider")
-    query_rewrite_model = _cfg("query_rewrite_model", "rewrite_model")
-    num_results = int(_cfg("num_results", "result_count", "max_results", default=10))
-    content_country = str(_cfg("content_country", "country", default="US"))
-    search_lang = str(_cfg("search_lang", "search_language", default="en"))
-    output_lang = str(_cfg("output_lang", "output_language", "ui_lang", default="en"))
-    raw_safesearch = _cfg("safesearch", "safe_search", "safeSearch", default="active")
-    safesearch = ("active" if raw_safesearch else "off") if isinstance(raw_safesearch, bool) else str(raw_safesearch or "active")
-    date_range = _cfg("date_range", "time_range", "timeRange")
-    summarize = _as_bool(_cfg("summarize", default=False), default=False)
-    fetch_content = _as_bool(_cfg("fetch_content", "fetchContent", default=False), default=False)
-    fetch_limit = max(0, int(_cfg("fetch_limit", "fetch_max_results", "max_fetch_results", default=min(num_results, 3))))
-    filter_failed_fetches = _as_bool(_cfg("filter_failed_fetches", "drop_failed_fetches", default=True), default=True)
-    fetch_timeout_seconds = float(_cfg("fetch_timeout_seconds", "fetch_timeout_s", default=12.0))
-    max_content_tokens = max(32, int(_cfg("max_content_tokens", "content_max_tokens", default=1200)))
-    tokenizer_model = _cfg("tokenizer_model", "content_tokenizer_model")
-    site_whitelist = _cfg("site_whitelist", "include_domains", "includeDomains")
-    site_blacklist = _cfg("site_blacklist", "exclude_domains", "excludeDomains")
-    exact_terms = _cfg("exactTerms", "exact_terms")
-    exclude_terms = _cfg("excludeTerms", "exclude_terms")
-    searx_url = _cfg("searx_url", "searxUrl")
-    searx_json_mode = _as_bool(_cfg("searx_json_mode", "searxJsonMode", default=False), default=False)
-
-    valid_engines = {
-        "google", "duckduckgo", "brave", "kagi", "tavily", "searx", "exa", "firecrawl",
-        "baidu", "bing", "yandex", "sogou", "startpage", "stract", "serper",
-    }
+    valid_engines = set(get_engines_for_surface("workflow"))
     if engine not in valid_engines:
         return {"error": f"invalid_engine:{engine}", "valid_engines": list(valid_engines)}
 
     query_rewrite_meta: dict[str, Any] | None = None
-    if auto_query_rewrite:
-        try:
-            from tldw_Server_API.app.core.Workflows.adapters.rag.query import run_query_rewrite_adapter
+    if params["auto_query_rewrite"]:
+        query, query_rewrite_meta = await _maybe_rewrite_workflow_query(
+            query,
+            original_query=original_query,
+            strategy=params["query_rewrite_strategy"],
+            max_rewrites=params["query_rewrite_max_rewrites"],
+            provider=params["query_rewrite_provider"],
+            model=params["query_rewrite_model"],
+            context=context,
+        )
 
-            rewrite_result = await run_query_rewrite_adapter(
-                {
-                    "query": query,
-                    "strategy": query_rewrite_strategy,
-                    "max_rewrites": query_rewrite_max_rewrites,
-                    "provider": query_rewrite_provider,
-                    "model": query_rewrite_model,
-                },
-                context,
-            )
-            rewrites = rewrite_result.get("rewritten_queries") if isinstance(rewrite_result, dict) else None
-            rewritten_query = None
-            if isinstance(rewrites, list):
-                rewritten_query = next((str(item).strip() for item in rewrites if str(item).strip()), None)
-            if rewritten_query:
-                query = rewritten_query
-            query_rewrite_meta = {
-                "enabled": True,
-                "strategy": query_rewrite_strategy,
-                "original_query": original_query,
-                "query_used": query,
-                "rewritten": bool(rewritten_query),
-            }
-            if isinstance(rewrite_result, dict) and rewrite_result.get("error"):
-                query_rewrite_meta["error"] = rewrite_result.get("error")
-        except Exception:
-            query_rewrite_meta = {
-                "enabled": True,
-                "strategy": query_rewrite_strategy,
-                "original_query": original_query,
-                "query_used": query,
-                "rewritten": False,
-                "error": "query_rewrite_error",
-            }
+    if engine == "deepseek":
+        validation_error = _validate_workflow_deepseek_query(
+            query,
+            site_whitelist=params["site_whitelist"],
+            site_blacklist=params["site_blacklist"],
+            exact_terms=params["exact_terms"],
+            exclude_terms=params["exclude_terms"],
+        )
+        if validation_error is not None:
+            return validation_error
 
     # Test mode simulation
     if is_test_mode():
@@ -388,19 +557,20 @@ async def run_web_search_adapter(config: dict[str, Any], context: dict[str, Any]
         raw_results = ws.perform_websearch(
             search_engine=engine,
             search_query=query,
-            content_country=content_country,
-            search_lang=search_lang,
-            output_lang=output_lang,
-            result_count=num_results,
-            date_range=date_range,
-            safesearch=safesearch,
-            site_blacklist=site_blacklist,
-            site_whitelist=site_whitelist,
-            exactTerms=exact_terms,
-            excludeTerms=exclude_terms,
+            content_country=params["content_country"],
+            search_lang=params["search_lang"],
+            output_lang=params["output_lang"],
+            result_count=params["num_results"],
+            date_range=params["date_range"],
+            safesearch=params["safesearch"],
+            site_blacklist=params["site_blacklist"],
+            site_whitelist=params["site_whitelist"],
+            exactTerms=params["exact_terms"],
+            excludeTerms=params["exclude_terms"],
             search_params={
-                "searx_url": searx_url,
-                "searx_json_mode": searx_json_mode,
+                "searx_url": params["searx_url"],
+                "searx_json_mode": params["searx_json_mode"],
+                "deepseek_need_content": params["deepseek_need_content"],
             },
         )
 
@@ -408,74 +578,34 @@ async def run_web_search_adapter(config: dict[str, Any], context: dict[str, Any]
             return {"error": "search_failed", "query": query}
 
         if raw_results.get("processing_error"):
+            if raw_results.get("error_type") == "validation_error":
+                return {
+                    "error": "validation_error",
+                    "detail": str(raw_results["processing_error"]),
+                    "query": query,
+                }
             return {"error": "search_error", "query": query}
 
         results = raw_results.get("results") or []
-        formatted_results = []
-        for r in results:
-            formatted_results.append({
+        formatted_results = [
+            {
                 "title": r.get("title") or "",
                 "link": r.get("link") or r.get("url") or "",
                 "snippet": r.get("snippet") or r.get("description") or r.get("content") or "",
-            })
+            }
+            for r in results
+        ]
 
         fetch_summary: dict[str, Any] | None = None
-        if fetch_content and formatted_results:
-            from tldw_Server_API.app.core.Web_Scraping.orchestration import scrape_article
-
-            async def _fetch_one(idx: int, item: dict[str, Any]) -> tuple[int, str | None, str | None]:
-                link = str(item.get("link") or "").strip()
-                if not link:
-                    return idx, None, "missing_link"
-                try:
-                    scraped = await asyncio.wait_for(scrape_article(link), timeout=fetch_timeout_seconds)
-                except asyncio.TimeoutError:
-                    return idx, None, "timeout"
-                except _RAG_ADAPTER_NONCRITICAL_EXCEPTIONS:
-                    return idx, None, "fetch_failed"
-                if not isinstance(scraped, dict):
-                    return idx, None, "invalid_scrape_payload"
-                scraped_content = str(scraped.get("content") or "").strip()
-                if not scraped_content:
-                    return idx, None, "empty_content"
-                return idx, _truncate_content_by_tokens(scraped_content, max_content_tokens, model=tokenizer_model), None
-
-            targets = list(enumerate(formatted_results[:fetch_limit]))
-            fetched = await asyncio.gather(*[_fetch_one(idx, item) for idx, item in targets])
-            fetch_errors: list[dict[str, Any]] = []
-            fetched_count = 0
-            success_indices: list[int] = []
-            for idx, content, err in fetched:
-                if content:
-                    formatted_results[idx]["content"] = content
-                    fetched_count += 1
-                    success_indices.append(idx)
-                    if not formatted_results[idx].get("snippet"):
-                        formatted_results[idx]["snippet"] = content[:300]
-                elif err:
-                    fetch_errors.append({"index": idx, "error": err})
-
-            dropped_count = 0
-            if filter_failed_fetches and targets:
-                attempted_set = {idx for idx, _ in targets}
-                success_set = set(success_indices)
-                dropped_count = len(attempted_set - success_set)
-                formatted_results = [
-                    item
-                    for idx, item in enumerate(formatted_results)
-                    if idx not in attempted_set or idx in success_set
-                ]
-
-            fetch_summary = {
-                "enabled": True,
-                "attempted": len(targets),
-                "fetched": fetched_count,
-                "dropped_failed": dropped_count,
-                "filter_failed_fetches": filter_failed_fetches,
-                "max_content_tokens": max_content_tokens,
-            }
-            if fetch_errors:
-                fetch_summary["errors"] = fetch_errors[:10]
+        if params["fetch_content"] and formatted_results:
+            formatted_results, fetch_summary = await _enrich_websearch_results_content(
+                formatted_results,
+                fetch_limit=params["fetch_limit"],
+                filter_failed_fetches=params["filter_failed_fetches"],
+                fetch_timeout_seconds=params["fetch_timeout_seconds"],
+                max_content_tokens=params["max_content_tokens"],
+                tokenizer_model=params["tokenizer_model"],
+            )
 
         # Combine snippets into text for downstream steps
         text = "\n".join([
@@ -500,9 +630,12 @@ async def run_web_search_adapter(config: dict[str, Any], context: dict[str, Any]
             out["fetch_content"] = fetch_summary
 
         # Optional summarization
-        if summarize and text:
+        if params["summarize"] and text:
             try:
-                api_name = _render(_cfg("api_name", "api_provider", "apiProvider", default="openai"))
+                api_name = _render_template_value(
+                    _cfg_value(config, "api_name", "api_provider", "apiProvider", default="openai"),
+                    context,
+                )
                 summary = ws.summarize(
                     input_data=text,
                     custom_prompt_arg=f"Summarize the following search results for the query '{query}':",

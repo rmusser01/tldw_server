@@ -637,6 +637,13 @@ Quick start (local dev):
 - `MODELSTUDIO_IMAGE_REGION`: Region preset for Model Studio image backend when no explicit base URL override is set (`sg|cn|us`).
 - `MODELSTUDIO_IMAGE_MODEL`: Env override for Model Studio default image model.
 
+## Web Search - DeepSeek
+- `DEEPSEEK_SEARCH_API_KEY`: API key for DeepSeek's standalone Search API (`POST https://api.deepseek.com/v1/tools/search`). Precedence: explicit argument > `DEEPSEEK_SEARCH_API_KEY` > `SEARCH_ENGINE_API_KEY_DEEPSEEK` > `[Search-Engines] search_engine_api_key_deepseek` > `DEEPSEEK_API_KEY` > `[API] deepseek_api_key`.
+- `SEARCH_ENGINE_API_KEY_DEEPSEEK`: Alias for `DEEPSEEK_SEARCH_API_KEY`.
+- `DEEPSEEK_SEARCH_API_URL`: Override URL for DeepSeek Search API (default `https://api.deepseek.com/v1/tools/search`). Overrides `SEARCH_ENGINE_API_URL_DEEPSEEK` and `[Search-Engines] search_engine_api_url_deepseek`.
+- `SEARCH_ENGINE_API_URL_DEEPSEEK`: Alias for `DEEPSEEK_SEARCH_API_URL`.
+- `DEEPSEEK_SEARCH_NEED_CONTENT`: Default `need_content` boolean for DeepSeek search requests (`true|false`, default `false`). Overrides `[Search-Engines] search_engine_deepseek_need_content`; per-request `deepseek_need_content` takes precedence when provided.
+
 ## MCP Unified
 - `MCP_JWT_SECRET`: Secret used by the MCP server for issuing/verifying tokens.
 - `MCP_API_KEY_SALT`: Salt used for API key hashing/derivation.

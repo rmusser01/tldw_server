@@ -114,6 +114,15 @@ from tldw_Server_API.app.core.Web_Scraping.search_providers.brave import (
 from tldw_Server_API.app.core.Web_Scraping.search_providers.brave import (
     search_web_brave as search_web_brave,
 )
+from tldw_Server_API.app.core.Web_Scraping.search_providers.deepseek import (
+    build_deepseek_query as build_deepseek_query,
+)
+from tldw_Server_API.app.core.Web_Scraping.search_providers.deepseek import (
+    parse_deepseek_results as parse_deepseek_results,
+)
+from tldw_Server_API.app.core.Web_Scraping.search_providers.deepseek import (
+    search_web_deepseek as search_web_deepseek,
+)
 from tldw_Server_API.app.core.Web_Scraping.search_providers.duckduckgo import (
     parse_duckduckgo_results as parse_duckduckgo_results,
 )

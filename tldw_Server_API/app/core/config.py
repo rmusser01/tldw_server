@@ -45,6 +45,7 @@ from tldw_Server_API.app.core.config_sections.rag import (
     resolve_rag_llm_settings,
 )
 from tldw_Server_API.app.core.config_sections.redis import resolve_redis_url
+from tldw_Server_API.app.core.config_sections.search_engines import load_deepseek_search_config
 from tldw_Server_API.app.core.config_sections.types import ConfigParserLike
 from tldw_Server_API.app.core.custom_openai_providers import (
     custom_openai_api_key_env_keys,
@@ -4810,6 +4811,11 @@ def _build_and_log_configs(
         # Firecrawl Search Settings
         firecrawl_api_key = config_parser_object.get('Search-Engines', 'search_engine_api_key_firecrawl', fallback='')
         firecrawl_search_api_url = config_parser_object.get('Search-Engines', 'search_engine_api_url_firecrawl', fallback='https://api.firecrawl.dev/v2/search')
+        # DeepSeek Search Settings
+        deepseek_search_cfg = load_deepseek_search_config(config_parser_object, env=env)
+        deepseek_search_api_key = deepseek_search_cfg.api_key
+        deepseek_search_api_url = deepseek_search_cfg.api_url
+        deepseek_search_need_content = deepseek_search_cfg.need_content
         # Yandex Search Settings
         yandex_search_api_key = config_parser_object.get('Search-Engines', 'search_engine_api_key_yandex', fallback='')
         yandex_search_engine_id = config_parser_object.get('Search-Engines', 'search_engine_id_yandex', fallback='')
@@ -5606,6 +5612,9 @@ def _build_and_log_configs(
                 'exa_search_api_url': exa_search_api_url,
                 'firecrawl_api_key': firecrawl_api_key,
                 'firecrawl_search_api_url': firecrawl_search_api_url,
+                'deepseek_search_api_key': deepseek_search_api_key,
+                'deepseek_search_api_url': deepseek_search_api_url,
+                'deepseek_search_need_content': deepseek_search_need_content,
                 'yandex_search_api_key': yandex_search_api_key,
                 'yandex_search_engine_id': yandex_search_engine_id
             },

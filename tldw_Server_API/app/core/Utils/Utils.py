@@ -51,6 +51,7 @@ from loguru import logger
 #
 # 3rd-Party Imports
 from tldw_Server_API.app.core.http_client import RetryPolicy, download, fetch
+from tldw_Server_API.app.core.Utils.search_registry import get_engines_for_surface
 
 #
 #######################################################################################################################
@@ -215,23 +216,7 @@ def ensure_directory_exists(path):
 
 global_api_endpoints = ["anthropic", "cohere", "google", "groq", "openai", "huggingface", "openrouter", "deepseek", "mistral", "custom_openai_api", "custom_openai_api_2", "llama", "ollama", "ooba", "kobold", "tabby", "vllm", "aphrodite"]
 
-global_search_engines = [
-    "baidu",
-    "bing",
-    "brave",
-    "duckduckgo",
-    "exa",
-    "firecrawl",
-    "google",
-    "kagi",
-    "searx",
-    "serper",
-    "tavily",
-    "yandex",
-    "sogou",
-    "startpage",
-    "stract",
-]
+global_search_engines = list(get_engines_for_surface("global"))
 
 openai_tts_voices = ["alloy", "echo", "fable", "onyx", "nova", "shimmer"]
 

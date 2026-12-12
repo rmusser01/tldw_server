@@ -1557,6 +1557,9 @@ search_engine_api_key_exa = <exa_api_key>
 search_engine_api_url_exa = https://api.exa.ai/search
 search_engine_api_key_firecrawl = <firecrawl_api_key>
 search_engine_api_url_firecrawl = https://api.firecrawl.dev/v2/search
+search_engine_api_key_deepseek =
+search_engine_api_url_deepseek = https://api.deepseek.com/v1/tools/search
+search_engine_deepseek_need_content = False
 search_engine_api_key_yandex = 1e1b1b1b1b1b1b1b1
 search_engine_id_yandex = 1e1b1b1b1b1b1b1b1
 
