@@ -21,6 +21,9 @@ from tldw_Server_API.tests.VN_Assets.test_slot_generation_state import (
 from tldw_Server_API.tests.VN_Assets.test_slot_generation_state import (
     test_v1_outcome_follows_real_sdk_retry_budget as test_v1_outcome_follows_real_sdk_retry_budget,
 )
+from tldw_Server_API.tests.VN_Assets.test_slot_generation_state import (
+    test_v1_sdk_settles_cancelled_active_and_queued_variants as test_v1_sdk_settles_cancelled_active_and_queued_variants,
+)
 
 pytestmark = [pytest.mark.pg_jobs, pytest.mark.integration]
 
