@@ -889,11 +889,6 @@
     "params": 19,
     "reason": null
   },
-  "tldw_Server_API.app.services.enhanced_web_scraping_service:WebScrapingService._store_persistent": {
-    "lines": 352,
-    "params": 9,
-    "reason": null
-  },
   "tldw_Server_API.app.services.mcp_hub_path_enforcement_service:McpHubPathEnforcementService.evaluate_tool_call": {
     "lines": 310,
     "params": 7,

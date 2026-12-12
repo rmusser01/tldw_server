@@ -272,7 +272,7 @@ async def test_store_persistent_skips_articles_without_body_content(monkeypatch)
         auto_chunking_use_llm=False,
     )
 
-    assert persisted["status"] == "persist-ok"
+    assert persisted["status"] == "persist-partial"
     assert persisted["stored_articles"] == 3
     assert persisted["media_ids"] == [1, 2, 3]
     assert len(fake_db.calls) == 3

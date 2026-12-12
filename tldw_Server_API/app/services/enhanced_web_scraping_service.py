@@ -7,6 +7,7 @@ with the existing tldw_server API structure.
 import asyncio
 import json
 import re
+import sqlite3
 import sys
 import time
 import uuid
@@ -25,8 +26,11 @@ from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMIS
 from tldw_Server_API.app.core.Chunking.chunker import Chunker
 from tldw_Server_API.app.core.config import load_and_log_configs
 from tldw_Server_API.app.core.Context_Integrity.prompt_loader import load_prompt
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import get_user_media_db_path
+from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERRORS
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError as MediaDatabaseError
 from tldw_Server_API.app.core.exceptions import (
     WEB_CRAWL_CANCELLED_BEFORE_SAVE,
     LLMPolicyRefusal,
@@ -129,8 +133,59 @@ _WEB_SCRAPE_NONCRITICAL_EXCEPTIONS = (
     ValueError,
     json.JSONDecodeError,
 )
+_PERSISTENCE_ERRORS = (
+    *_WEB_SCRAPE_NONCRITICAL_EXCEPTIONS,
+    BackendDatabaseError,
+    MediaDatabaseError,
+    sqlite3.Error,
+    *_PG_ERRORS,
+)
 _PLATFORM_ADMIN_ROLES = PLATFORM_ADMIN_ROLES
 _ADMIN_CLAIM_PERMISSIONS = PLATFORM_ADMIN_PERMISSIONS  # see core/AuthNZ/platform_admin.py
+
+
+def _persistence_receipt(
+    result: dict[str, Any],
+    items: list[dict[str, Any]],
+    errors: list[str],
+    extraction_failures: list[dict[str, str]],
+) -> dict[str, Any]:
+    """Project the ordered storage decisions independently of the crawl outcome."""
+    media_ids = [item["media_id"] for item in items if item["status"] == "stored"]
+    duplicates = sum(item["status"] == "duplicate" for item in items)
+    warnings = [
+        "Article saved but chunking status could not be updated."
+        for item in items
+        if item.get("code") == "chunking_state_failed"
+    ]
+    if items and duplicates == len(items):
+        status = "duplicate"
+    elif not media_ids:
+        status = "persist-error"
+    elif len(media_ids) < len(items) or warnings:
+        status = "persist-partial"
+    else:
+        status = "persist-ok"
+
+    receipt = {
+        "status": status,
+        "article_results": items,
+        "media_ids": media_ids,
+        "total_articles": len(items),
+        "stored_articles": len(media_ids),
+        "skipped_articles": duplicates,
+        "duplicate_articles": duplicates,
+        "failed_articles": len(items) - duplicates - len(media_ids),
+        "method": result.get("method"),
+        "errors": (errors or None) if items else ["No articles were returned."],
+        "extraction_failures": extraction_failures or None,
+        "crawl_outcome": result.get("crawl_outcome"),
+    }
+    if status == "duplicate" and duplicates == 1 and "media_id" in items[0]:
+        receipt["media_id"] = items[0]["media_id"]
+    if warnings:
+        receipt["warnings"] = warnings
+    return receipt
 
 
 def _web_chunking_form(
@@ -428,15 +483,11 @@ class WebScrapingService:
         include_extracted_content: bool = False,
         recursive_summarization: bool = False,
     ) -> dict[str, Any]:
-        """
-        Process web scraping task with enhanced features.
+        """Scrape articles and return an ephemeral or persistent receipt.
 
-        This replaces the placeholder implementation with production features:
-        - Concurrent scraping with rate limiting
-        - Job queue management
-        - Progress tracking
-        - Content deduplication
-        - Robust error handling
+        The service can finish processing a batch with failed candidates.
+        Its storage status and ordered article results report those decisions
+        separately from the original crawl outcome.
         """
         # Ensure service is initialized
         if self._stopping or not self._initialized:
@@ -1112,12 +1163,9 @@ class WebScrapingService:
         api_name: str | None = None,
     ) -> dict[str, Any]:
         """Store results in database"""
-        media_ids = []
-        errors = []
-        extraction_failures = []
-        skipped_articles = 0
-        duplicate_articles = 0
-        duplicate_media_id = None
+        items: list[dict[str, Any]] = []
+        errors: list[str] = []
+        extraction_failures: list[dict[str, str]] = []
 
         logger.info(f"Storing {len(result.get('articles', []))} articles to database")
 
@@ -1156,8 +1204,7 @@ class WebScrapingService:
                 )
                 if not article.get("extraction_successful") or article.get("error"):
                     if article.get("is_duplicate") is True or article.get("error_code") == "duplicate_content":
-                        skipped_articles += 1
-                        duplicate_articles += 1
+                        items.append({"status": "duplicate", "code": "duplicate_content"})
                         logger.info(
                             f"Skipping duplicate article: {redact_url_for_log(article.get('url', 'Unknown URL'))}"
                         )
@@ -1165,6 +1212,7 @@ class WebScrapingService:
                     failure_code = _classify_extraction_failure(article)
                     logger.warning(f"Failed to extract: {redact_url_for_log(article.get('url', 'Unknown URL'))}")
                     _record_extraction_failure(errors, extraction_failures, failure_code, article.get("url"))
+                    items.append({"status": "error", "code": failure_code})
                     continue
 
                 content_text = article.get("content")
@@ -1176,6 +1224,7 @@ class WebScrapingService:
                 if not isinstance(body_text, str) or not body_text.strip():
                     logger.warning(f"No extracted content: {redact_url_for_log(article.get('url', 'Unknown URL'))}")
                     _record_extraction_failure(errors, extraction_failures, "empty_extraction", article.get("url"))
+                    items.append({"status": "error", "code": "empty_extraction"})
                     continue
 
                 try:
@@ -1314,66 +1363,58 @@ class WebScrapingService:
                     except _WEB_SCRAPE_NONCRITICAL_EXCEPTIONS as me:
                         logger.debug("webscraping.persist: metric observe failed ({})", exception_type_for_log(me))
 
+                    # The repository returns a positive integer or no identity.
+                    # Reject unexpected values before projecting any backend output.
+                    if isinstance(media_id, bool) or not isinstance(media_id, int) or media_id <= 0:
+                        media_id = None
                     title = article.get("title", "Untitled")
                     if media_id and message in {
                         f"Media '{title}' already exists. Overwrite not enabled.",
                         f"Media '{title}' already exists (concurrent insert). Overwrite not enabled.",
                     }:
-                        skipped_articles += 1
-                        duplicate_articles += 1
-                        duplicate_media_id = media_id
+                        items.append({"status": "duplicate", "code": "duplicate_content", "media_id": media_id})
                         logger.info(
                             f"Skipping duplicate article: {redact_url_for_log(article.get('url', 'Unknown URL'))}"
                         )
                         continue
 
                     if media_id:
+                        # The insert has already committed. A separate state update
+                        # must never hide the ID or prompt a second insert.
+                        item: dict[str, Any] = {"status": "stored", "media_id": media_id}
+                        items.append(item)
                         if not perform_chunking:
                             _check_service_active()
-                            await owned_to_thread(
-                                db.update_media_reprocess_state,
-                                media_id,
-                                chunking_status="skipped",
-                                reset_vector_processing=False,
-                            )
-                        media_ids.append(media_id)
-                        logger.info(f"Stored article with media_id: {media_id}, uuid: {media_uuid}")
-                        try:
-                            if reg:
-                                reg.increment(
-                                    "webscraping.persist.stored_total",
-                                    1,
-                                    {"method": str(result.get("method", "unknown"))},
+                            try:
+                                await owned_to_thread(
+                                    db.update_media_reprocess_state,
+                                    media_id,
+                                    chunking_status="skipped",
+                                    reset_vector_processing=False,
                                 )
-                        except _WEB_SCRAPE_NONCRITICAL_EXCEPTIONS as me:
-                            logger.debug(
-                                "webscraping.persist: metric increment failed ({})", exception_type_for_log(me)
-                            )
+                            except _PERSISTENCE_ERRORS:
+                                item["code"] = "chunking_state_failed"
+                                logger.warning("Could not mark stored web article as unchunked")
+                        logger.info("Stored article with media_id: {}, uuid: {}", media_id, media_uuid)
                     else:
-                        logger.warning(f"Failed to get media_id for article: {redact_url_for_log(article.get('url'))}")
+                        logger.warning("Storage returned no media ID for article")
+                        items.append({"status": "error", "code": "missing_media_id"})
                         errors.append("Storage failed for article")
-                        try:
-                            if reg:
-                                reg.increment(
-                                    "webscraping.persist.failed_total",
-                                    1,
-                                    {"method": str(result.get("method", "unknown"))},
-                                )
-                        except _WEB_SCRAPE_NONCRITICAL_EXCEPTIONS as me:
-                            logger.debug(
-                                "webscraping.persist: metric increment failed ({})", exception_type_for_log(me)
-                            )
-
-                except _WEB_SCRAPE_NONCRITICAL_EXCEPTIONS:
+                except _PERSISTENCE_ERRORS:
                     logger.error("Failed to store article")
+                    items.append({"status": "error", "code": "storage_failed"})
                     errors.append("Storage failed for article")
-                    try:
-                        if reg:
-                            reg.increment(
-                                "webscraping.persist.failed_total", 1, {"method": str(result.get("method", "unknown"))}
-                            )
-                    except _WEB_SCRAPE_NONCRITICAL_EXCEPTIONS as me:
-                        logger.debug("webscraping.persist: metric increment failed ({})", exception_type_for_log(me))
+
+                try:
+                    if reg:
+                        metric = (
+                            "webscraping.persist.stored_total"
+                            if items[-1]["status"] == "stored"
+                            else "webscraping.persist.failed_total"
+                        )
+                        reg.increment(metric, 1, {"method": str(result.get("method", "unknown"))})
+                except _WEB_SCRAPE_NONCRITICAL_EXCEPTIONS as me:
+                    logger.debug("webscraping.persist: metric increment failed ({})", exception_type_for_log(me))
 
             try:
                 if reg:
@@ -1386,31 +1427,7 @@ class WebScrapingService:
             except _WEB_SCRAPE_NONCRITICAL_EXCEPTIONS as me:
                 logger.debug("webscraping.persist: batch metric observe failed ({})", exception_type_for_log(me))
 
-        stored_articles = len(media_ids)
-        status = (
-            "duplicate"
-            if stored_articles == 0
-            and duplicate_articles > 0
-            and duplicate_articles == len(result.get("articles", []))
-            and not errors
-            else "persist-ok"
-        )
-
-        receipt = {
-            "status": status,
-            "media_ids": media_ids,
-            "total_articles": len(result.get("articles", [])),
-            "stored_articles": stored_articles,
-            "skipped_articles": skipped_articles,
-            "duplicate_articles": duplicate_articles,
-            "method": result.get("method"),
-            "errors": errors if errors else None,
-            "extraction_failures": extraction_failures or None,
-            "crawl_outcome": result.get("crawl_outcome"),
-        }
-        if status == "duplicate" and duplicate_articles == 1 and duplicate_media_id:
-            receipt["media_id"] = duplicate_media_id
-        return receipt
+        return _persistence_receipt(result, items, errors, extraction_failures)
 
     def _is_admin_user(self, user: Any) -> bool:
         return is_platform_admin(user)
