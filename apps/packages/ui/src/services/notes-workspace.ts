@@ -17,13 +17,11 @@ export type NoteSearchOptionRow = {
 
 export type NotePurgeResult = {
   purged?: boolean
-  sync_retention_active?: boolean
   message?: string
 }
 
 export type NotesEmptyTrashResult = {
   purged_count?: number
-  sync_retention_active?: boolean
   message?: string
 }
 

@@ -1562,7 +1562,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       }),
       content: t('option:notesSearch.purgeNoteConfirmBody', {
         defaultValue:
-          'This removes the note from this device and cannot be undone. If Sync is enabled, cloud backup history remains governed by your sync retention policy.'
+          "This permanently deletes the note. Synced devices remove their copies too. This can't be undone."
       }),
       okText: t('option:notesSearch.deletePermanentlyAction', {
         defaultValue: 'Delete permanently'
@@ -1580,13 +1580,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       operation.requireCurrent()
       message.success(
         res?.message ||
-          (res?.sync_retention_active
-            ? t('option:notesSearch.purgeNoteSyncRetained', {
-                defaultValue: 'Removed from device; cloud backup retained per sync policy.'
-              })
-            : t('option:notesSearch.purgeNoteSuccess', {
-                defaultValue: 'Note permanently deleted.'
-              }))
+          t('option:notesSearch.purgeNoteSuccess', { defaultValue: 'Note permanently deleted.' })
       )
     } catch (error: any) {
       if (!operation.isCurrent()) return
@@ -1606,7 +1600,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       }),
       content: t('option:notesSearch.emptyTrashConfirmBody', {
         defaultValue:
-          'All notes in Trash will be permanently removed from this device. If Sync is enabled, cloud backup history remains governed by your sync retention policy.'
+          "Every note in Trash is permanently deleted. Synced devices remove their copies too. This can't be undone."
       }),
       okText: t('option:notesSearch.emptyTrashAction', {
         defaultValue: 'Empty Trash'
@@ -1624,13 +1618,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       operation.requireCurrent()
       message.success(
         res?.message ||
-          (res?.sync_retention_active
-            ? t('option:notesSearch.emptyTrashSyncRetained', {
-                defaultValue: 'Removed from device; cloud backup retained per sync policy.'
-              })
-            : t('option:notesSearch.emptyTrashSuccess', {
-                defaultValue: 'Trash emptied.'
-              }))
+          t('option:notesSearch.emptyTrashSuccess', { defaultValue: 'Trash emptied.' })
       )
     } catch (error: any) {
       if (!operation.isCurrent()) return
@@ -3374,7 +3362,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
           }}
         />
       ) : list.listMode === 'trash' && showEditorEmptyState ? (
-        <NotesTrashGuidance isMobileViewport={isMobileViewport} onShowTrashList={() => setMobileSidebarOpen(true)} onBackToNotes={() => { void ed.switchListMode('active') }} />
+        <NotesTrashGuidance isMobileViewport={isMobileViewport} retentionDays={list.trashRetentionDays} onShowTrashList={() => setMobileSidebarOpen(true)} onBackToNotes={() => { void ed.switchListMode('active') }} />
       ) : (
       <NotesEditorPane
         undoBanner={notesListVisible ? undefined : notesUndoBanner}

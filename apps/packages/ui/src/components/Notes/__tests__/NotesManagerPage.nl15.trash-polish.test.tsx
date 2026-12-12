@@ -61,7 +61,11 @@ vi.mock("react-i18next", () => ({
       defaultValueOrOptions?: string | { defaultValue?: string; [key: string]: unknown }
     ) => {
       if (typeof defaultValueOrOptions === "string") return defaultValueOrOptions
-      if (defaultValueOrOptions?.defaultValue) return defaultValueOrOptions.defaultValue
+      if (defaultValueOrOptions?.defaultValue) {
+        return defaultValueOrOptions.defaultValue.replace(/\{\{(\w+)\}\}/g, (_, name: string) =>
+          String(defaultValueOrOptions[name] ?? `{{${name}}}`)
+        )
+      }
       return key
     }
   })
@@ -221,6 +225,42 @@ describe("NotesManagerPage NL-15 Trash polish", { timeout: 60_000 }, () => {
     expect(screen.queryByTestId("notes-editor-empty-create")).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "Import" })).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "Export" })).not.toBeInTheDocument()
+  })
+
+  it("says how long Trash keeps notes when the server reports it (R2-SAF-02)", async () => {
+    const defaultImplementation = mockBgRequest.getMockImplementation()!
+    mockBgRequest.mockImplementation(async (request: { path?: string }) =>
+      String(request.path || "").startsWith("/api/v1/notes/trash?")
+        ? { items: [trashedNote], total: 1, trash_retention_days: 30 }
+        : defaultImplementation(request)
+    )
+    renderPage()
+
+    fireEvent.click(await screen.findByTestId("notes-mode-trash"))
+
+    expect(await screen.findByText("Notes in Trash are deleted permanently after 30 days.")).toBeInTheDocument()
+  })
+
+  it("promises no retention period when the server reports none (R2-SAF-02)", async () => {
+    renderPage()
+
+    fireEvent.click(await screen.findByTestId("notes-mode-trash"))
+    await screen.findByTestId("notes-restore-n-trash", undefined, { timeout: 10_000 })
+
+    expect(screen.queryByText(/deleted permanently after/)).not.toBeInTheDocument()
+  })
+
+  it("says permanent delete also removes synced copies (R2-SAF-01)", async () => {
+    mockConfirmDanger.mockResolvedValue(false)
+    renderPage()
+
+    fireEvent.click(await screen.findByTestId("notes-mode-trash"))
+    fireEvent.click(await screen.findByTestId("notes-trash-purge-n-trash", undefined, { timeout: 10_000 }))
+
+    await waitFor(() => expect(mockConfirmDanger).toHaveBeenCalled())
+    const { content } = mockConfirmDanger.mock.calls[0][0] as { content: string }
+    expect(content).toContain("Synced devices remove their copies too.")
+    expect(content).not.toMatch(/cloud backup|retention policy/)
   })
 
   it("goes back to the notes from the Trash guidance", async () => {

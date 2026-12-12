@@ -3,7 +3,7 @@
  * (Docs/Design/2026-12-11-notes-ux-review-round2.md). Each test names its finding.
  */
 import { test, expect, skipIfServerUnavailable } from "../utils/fixtures"
-import { generateTestId } from "../utils/helpers"
+import { generateTestId, TEST_CONFIG } from "../utils/helpers"
 import { createSeedApi, readNote, warmBackendOnce } from "../utils/seed-api"
 
 const NOTE_EDITOR_PLACEHOLDER = "Write your note here... (Markdown supported)"
@@ -86,5 +86,31 @@ test.describe("Notes round 2", () => {
     await authedPage.waitForTimeout(4_000)
 
     await expect(editor).toHaveValue(text)
+  })
+
+  test("R2-SAF-01: permanent delete says synced copies go too, not that a cloud backup remains", async ({
+    authedPage,
+    serverInfo,
+    request,
+  }) => {
+    skipIfServerUnavailable(serverInfo)
+    const api = createSeedApi(request)
+    await warmBackendOnce(api)
+    const note = await (
+      await api.post("/api/v1/notes/", { title: generateTestId("uxr-r2-purge"), content: "to purge" })
+    ).json()
+    const trashed = await request.delete(`${api.serverUrl}/api/v1/notes/${encodeURIComponent(String(note.id))}`, {
+      headers: { "X-API-KEY": TEST_CONFIG.apiKey, "expected-version": String(note.version ?? 1) },
+    })
+    expect(trashed.ok()).toBe(true)
+
+    await authedPage.goto("/notes")
+    await authedPage.getByTestId("notes-mode-trash").click()
+    await authedPage.getByTestId(`notes-trash-purge-${String(note.id)}`).click()
+
+    const dialog = authedPage.getByRole("dialog")
+    await expect(dialog).toContainText("Synced devices remove their copies too.")
+    await expect(dialog).not.toContainText("cloud backup")
+    await dialog.getByRole("button", { name: "Cancel" }).click()
   })
 })

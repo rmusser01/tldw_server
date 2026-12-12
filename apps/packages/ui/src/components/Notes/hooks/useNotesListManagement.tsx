@@ -176,6 +176,8 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
   const [searchSortOption, setSearchSortOption] = React.useState<NotesSortOption>('relevance')
   const [listMode, setListMode] = React.useState<'active' | 'trash'>('active')
   const [listViewMode, setListViewMode] = React.useState<NotesListViewMode>('list')
+  // Days a note stays in Trash before the server purges it; null when no purge job runs (ADR-142).
+  const [trashRetentionDays, setTrashRetentionDays] = React.useState<number | null>(null)
   const bestMatchAvailable =
     listMode === 'active' && listViewMode !== 'moodboard' && query.trim().length > 0
   const effectiveSortOption: NotesSortOption = bestMatchAvailable ? searchSortOption : sortOption
@@ -414,7 +416,7 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     fetchPageSize: number,
     signal?: AbortSignal,
     options?: NotesPageFetchOptions
-  ): Promise<{ items: any[]; total: number } | null> => {
+  ): Promise<{ items: any[]; total: number; retentionDays?: number | null } | null> => {
     const requestOwner = authorityOwner
     if (!isCurrentAuthority(requestOwner)) return null
     const oldestFirst = options?.oldestFirst === true
@@ -446,7 +448,8 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
             items.length ??
             0
         ) || 0
-      return { items: orderRows(items), total: totalItems }
+      const retentionDays = typeof res?.trash_retention_days === 'number' ? res.trash_retention_days : null
+      return { items: orderRows(items), total: totalItems, retentionDays }
     }
     const q = query.trim()
     const toks = effectiveKeywordTokens.map((k) => k.toLowerCase())
@@ -517,6 +520,7 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     const result = await fetchListPage(page, pageSize)
     if (!result) return []
     setTotal(result.total)
+    if (listMode === 'trash') setTrashRetentionDays(result.retentionDays ?? null)
     return result.items.map(mapNoteListItem)
   }, [authorityOwner, fetchListPage, isCurrentAuthority, listMode, listViewMode, page, pageSize, selectedMoodboardId, setTotal, sortOption])
 
@@ -1543,6 +1547,7 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     listMode, setListMode,
     listViewMode, setListViewMode,
     total, setTotal,
+    trashRetentionDays,
     bulkSelectedIds: effectiveBulkSelectedIds, setBulkSelectedIds: setPageBulkSelectedIds,
     moodboards, selectedMoodboardId, setSelectedMoodboardId,
     selectedMoodboard,
