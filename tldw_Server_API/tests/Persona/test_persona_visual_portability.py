@@ -2062,23 +2062,25 @@ def test_postgres_artwork_snapshot_and_native_export(
 
 @pytest.mark.parametrize("failure", ["validate_archive_members", "sha256_file", "completed"])
 def test_export_removes_staged_archive_on_final_failure(db_instance, tmp_path, monkeypatch, failure):
+    from unittest.mock import create_autospec
+
     staging = tmp_path / "exports"
     from tldw_Server_API.app.core.Persona.visual_portability import exporter as module
 
     persona_id, pack, _ = _create_pack_with_asset(db_instance, visuals_root=tmp_path / "visuals", monkeypatch=monkeypatch)
     exporter = PersonaVisualPackExporter(db=db_instance, user_id="user-1", staging_root=staging)
 
-    def fail(*args):
-        raise RuntimeError(failure)
+    error = RuntimeError(failure)
 
     def progress(stage, detail):
         if stage == failure:
-            fail()
+            raise error
 
     if failure != "completed":
-        monkeypatch.setattr(module, failure, fail)
-    with pytest.raises(RuntimeError, match=failure):
+        monkeypatch.setattr(module, failure, create_autospec(getattr(module, failure), side_effect=error))
+    with pytest.raises(RuntimeError, match=failure) as raised:
         exporter.export_pack(
             persona_id=persona_id, pack_id=str(pack["id"]), options=PersonaVisualPackExportOptions(), progress=progress,
         )
+    assert raised.value is error
     assert list(staging.iterdir()) == []
