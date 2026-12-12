@@ -120,6 +120,7 @@ def rebuild_claims_for_media(*, db_path: str, media_id: int) -> dict[str, Any]:
                 media_id=media_id,
                 chunk_texts_by_index=chunk_text_map,
                 claims=claims,
+                extractor=mode,
             )
             if inserted <= 0:
                 raise RuntimeError(f"Claims rebuild stored zero replacement claims for media_id={media_id}")
