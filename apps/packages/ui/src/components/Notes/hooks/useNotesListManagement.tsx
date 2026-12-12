@@ -176,6 +176,8 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
   const [searchSortOption, setSearchSortOption] = React.useState<NotesSortOption>('relevance')
   const [listMode, setListMode] = React.useState<'active' | 'trash'>('active')
   const [listViewMode, setListViewMode] = React.useState<NotesListViewMode>('list')
+  // Inbox is a scope beside Notes and Trash, so it survives a change of view (R2-ORG-01).
+  const [inboxScope, setInboxScope] = React.useState(false)
   // Days a note stays in Trash before the server purges it; null when no purge job runs (ADR-142).
   const [trashRetentionDays, setTrashRetentionDays] = React.useState<number | null>(null)
   const bestMatchAvailable =
@@ -289,7 +291,7 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
   )
   const effectiveKeywordTokens = React.useMemo(() => {
     const merged = [
-      ...(listViewMode === 'inbox' ? [CAPTURED_NOTE_KEYWORD] : []),
+      ...(inboxScope && listMode === 'active' ? [CAPTURED_NOTE_KEYWORD] : []),
       ...keywordTokens,
       ...effectiveNotebookKeywordTokens
     ]
@@ -301,18 +303,18 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
       deduped.push(normalized)
     }
     return deduped
-  }, [effectiveNotebookKeywordTokens, keywordTokens, listViewMode])
+  }, [effectiveNotebookKeywordTokens, inboxScope, keywordTokens, listMode])
   // The view's tag and a saved filter's tags always all match, whatever the
   // any/all toggle says (NL-12, decision 19); the toggle is for picked tags.
   const requiredKeywordTokens = React.useMemo(
     () =>
       [
-        ...(listViewMode === 'inbox' ? [CAPTURED_NOTE_KEYWORD] : []),
+        ...(inboxScope && listMode === 'active' ? [CAPTURED_NOTE_KEYWORD] : []),
         ...effectiveNotebookKeywordTokens
       ]
         .map((token) => String(token || '').trim().toLowerCase())
         .filter(Boolean),
-    [effectiveNotebookKeywordTokens, listViewMode]
+    [effectiveNotebookKeywordTokens, inboxScope, listMode]
   )
   /** The toggle applies to the tags the reader picked, so it shows for two or more. */
   const tagMatchApplies = tagMatchToggleApplies(keywordTokens)
@@ -1288,6 +1290,7 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     setQueryInput('')
     setKeywordTokens([])
     setSelectedNotebookId(null)
+    setInboxScope(false)
     setListViewMode('list')
     setPage(1)
   }, [setKeywordTokens, setListViewMode, setSelectedNotebookId])
@@ -1549,6 +1552,7 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     sortOption: effectiveSortOption, setSortOption, bestMatchAvailable,
     listMode, setListMode,
     listViewMode, setListViewMode,
+    inboxScope, setInboxScope,
     total, setTotal,
     trashRetentionDays,
     bulkSelectedIds: effectiveBulkSelectedIds, setBulkSelectedIds: setPageBulkSelectedIds,

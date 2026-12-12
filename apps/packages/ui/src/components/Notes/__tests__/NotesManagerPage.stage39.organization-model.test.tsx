@@ -479,7 +479,7 @@ describe("NotesManagerPage stage 39 organization model", () => {
     await waitFor(() => {
       expect(screen.getByTestId("notes-list-panel-mock")).toHaveTextContent("1")
       expect(screen.getByTestId("notes-active-filter-summary-details")).toHaveTextContent(
-        "View: Inbox"
+        "Scope: Inbox"
       )
     })
   })

@@ -56,6 +56,8 @@ export interface NotesSidebarProps {
   // List state
   listMode: 'active' | 'trash'
   listViewMode: NotesListViewMode
+  /** Inbox is a scope beside Notes and Trash; it persists across views (R2-ORG-01). */
+  inboxScope?: boolean
   page: number
   pageSize: number
   total: number
@@ -142,6 +144,7 @@ export interface NotesSidebarProps {
   // Callbacks - sidebar controls
   setMobileSidebarOpen: (open: boolean) => void
   setListViewMode: (mode: NotesListViewMode) => void
+  setInboxScope?: (inbox: boolean) => void
   setPage: React.Dispatch<React.SetStateAction<number>>
   setPageSize: React.Dispatch<React.SetStateAction<number>>
   setSortOption: (option: NotesSortOption) => void
@@ -245,6 +248,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
   // List state
   listMode,
   listViewMode,
+  inboxScope = false,
   page,
   pageSize,
   total,
@@ -323,6 +327,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
   // Callbacks - sidebar controls
   setMobileSidebarOpen,
   setListViewMode,
+  setInboxScope,
   setPage,
   setPageSize,
   setSortOption,
@@ -403,7 +408,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
 
   // Compute active filter count for badge
   const activeFilterCount =
-    (listViewMode === 'inbox' ? 1 : 0) +
+    (inboxScope ? 1 : 0) +
     keywordTokens.length +
     (selectedNotebookId != null ? 1 : 0) +
     (queryInput.trim() ? 1 : 0)
@@ -451,6 +456,15 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
     },
     [isMobileViewport, setListViewMode, setMobileSidebarOpen, setPage]
   )
+  // Notes and Inbox are scopes for List, Timeline and Graph; from Collection or Tasks they return to List.
+  const switchScope = (scope: 'notes' | 'inbox') => {
+    const inbox = scope === 'inbox'
+    if (listMode !== 'active') void switchListMode('active')
+    if (listViewMode === 'moodboard' || listViewMode === 'tasks') switchViewMode('list')
+    if (inbox === inboxScope && listMode === 'active') return
+    setInboxScope?.(inbox)
+    setPage(1)
+  }
 
   const listErrorState = hasListError ? (
     <div
@@ -691,24 +705,41 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                 )}
                 {/* Scope, View and Go to are separate groups, so eight equal toggles read as three choices (R2-ORG-02). */}
                 <div
-                  className="grid grid-cols-2 gap-2"
+                  className="grid grid-cols-3 gap-2"
                   role="group"
                   aria-label={t('option:notesSearch.sidebarScopeGroup', { defaultValue: 'Scope' })}
                 >
                   <Button
                     size="small"
                     className={isMobileViewport ? 'min-h-[40px]' : undefined}
-                    type={listMode === 'active' ? 'primary' : 'default'}
-                    aria-pressed={listMode === 'active'}
-                    onClick={() => {
-                      void switchListMode('active')
-                    }}
+                    type={listMode === 'active' && !inboxScope ? 'primary' : 'default'}
+                    aria-pressed={listMode === 'active' && !inboxScope}
+                    onClick={() => switchScope('notes')}
                     data-testid="notes-mode-active"
                   >
                     {t('option:notesSearch.modeActive', {
                       defaultValue: 'Notes'
                     })}
                   </Button>
+                  {/* The description is the button's own, not just a hover tooltip (NL-12 review). */}
+                  <span id="notes-view-mode-inbox-description" className="sr-only">
+                    {inboxDescription}
+                  </span>
+                  <Tooltip title={inboxDescription} trigger={['hover', 'focus']}>
+                    <DescribedButton
+                      size="small"
+                      className={isMobileViewport ? 'min-h-[40px]' : undefined}
+                      type={listMode === 'active' && inboxScope ? 'primary' : 'default'}
+                      aria-pressed={listMode === 'active' && inboxScope}
+                      descriptionId="notes-view-mode-inbox-description"
+                      onClick={() => switchScope('inbox')}
+                                            data-testid="notes-view-mode-inbox"
+                    >
+                      {t('option:notesSearch.viewModeInbox', {
+                        defaultValue: 'Inbox'
+                      })}
+                    </DescribedButton>
+                  </Tooltip>
                   <Button
                     size="small"
                     className={isMobileViewport ? 'min-h-[40px]' : undefined}
@@ -727,7 +758,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                 {listMode === 'active' ? (
                 <>
                 <div
-                  className="grid grid-cols-2 gap-2"
+                  className="grid grid-cols-3 gap-2"
                   role="group"
                   aria-label={t('option:notesSearch.sidebarViewGroup', { defaultValue: 'View' })}
                 >
@@ -757,26 +788,6 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       defaultValue: 'Timeline'
                     })}
                   </Button>
-                  {/* The description is the button's own, not just a hover tooltip (NL-12 review). */}
-                  <span id="notes-view-mode-inbox-description" className="sr-only">
-                    {inboxDescription}
-                  </span>
-                  <Tooltip title={inboxDescription} trigger={['hover', 'focus']}>
-                    <DescribedButton
-                      size="small"
-                      className={isMobileViewport ? 'min-h-[40px]' : undefined}
-                      type={listViewMode === 'inbox' ? 'primary' : 'default'}
-                      aria-pressed={listViewMode === 'inbox'}
-                      descriptionId="notes-view-mode-inbox-description"
-                      onClick={() => switchViewMode('inbox')}
-                      disabled={listMode !== 'active'}
-                      data-testid="notes-view-mode-inbox"
-                    >
-                      {t('option:notesSearch.viewModeInbox', {
-                        defaultValue: 'Inbox'
-                      })}
-                    </DescribedButton>
-                  </Tooltip>
                   <Button
                     size="small"
                     className={isMobileViewport ? 'min-h-[40px]' : undefined}

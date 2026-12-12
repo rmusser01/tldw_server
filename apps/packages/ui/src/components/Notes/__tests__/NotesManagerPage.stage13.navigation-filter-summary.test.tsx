@@ -384,7 +384,7 @@ describe("NotesManagerPage stage 13 navigation filter summary", () => {
     })
 
     expect(screen.getByTestId("notes-active-filter-summary-details")).toHaveTextContent(
-      "View: Inbox"
+      "Scope: Inbox"
     )
     const searchCall = mockBgRequest.mock.calls.find(([request]) => {
       const path = String((request as { path?: string }).path || "")

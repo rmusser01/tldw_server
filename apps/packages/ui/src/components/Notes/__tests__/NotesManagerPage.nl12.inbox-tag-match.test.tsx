@@ -237,6 +237,34 @@ describe("NotesManagerPage NL-12 Inbox and tag match", { timeout: 60_000 }, () =
     })
   }
 
+  it("keeps the Inbox scope when switching to Timeline and back (R2-ORG-01)", async () => {
+    renderPage()
+    await screen.findByTestId("notes-open-button-n-thesis")
+    await openInbox()
+
+    fireEvent.click(screen.getByTestId("notes-view-mode-timeline"))
+    await waitFor(() => {
+      expect(screen.getByTestId("notes-view-mode-timeline")).toHaveAttribute("aria-pressed", "true")
+    })
+    expect(screen.getByTestId("notes-view-mode-inbox")).toHaveAttribute("aria-pressed", "true")
+    expect(tokenFilters().at(-1)).toEqual(["captured"])
+
+    const callsBefore = mockBgRequest.mock.calls.length
+    fireEvent.click(screen.getByTestId("notes-mode-active"))
+    await waitFor(() => {
+      expect(screen.getByTestId("notes-view-mode-inbox")).toHaveAttribute("aria-pressed", "false")
+    })
+    // Without Inbox the list is unfiltered again: the next list request carries no captured tag.
+    await waitFor(() => {
+      const listPaths = mockBgRequest.mock.calls
+        .slice(callsBefore)
+        .map(([request]) => String(request?.path || ""))
+        .filter((path) => path.startsWith("/api/v1/notes/?") || path.startsWith("/api/v1/notes/search"))
+      expect(listPaths.length).toBeGreaterThan(0)
+      expect(listPaths.every((path) => !path.includes("tokens=captured"))).toBe(true)
+    })
+  })
+
   it("has no Captured chip next to the Inbox view", async () => {
     renderPage()
     await screen.findByTestId("notes-open-button-n-thesis")

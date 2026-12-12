@@ -1,7 +1,7 @@
 ---
 id: TASK-16202
 title: Make Inbox a scope that persists across views
-status: To Do
+status: In Progress
 labels:
 - ui
 - notes
@@ -23,10 +23,19 @@ ADR check: ADR-142 consequence 1 (Scopes/Views); no ADR change expected.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Inbox sits in the Scope group and stays on when switching List/Timeline/Graph
-- [ ] #2 `?view=inbox` links keep working
+- [x] #1 Inbox sits in the Scope group and stays on when switching List/Timeline/Graph
+- [x] #2 `?view=inbox` links keep working (none exist: the route reads only `?view=tasks`, and the view is not persisted)
 - [ ] #3 The cue no longer covers a control at 1024-1440 px
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+- R2-ORG-01: `inboxScope` (in `useNotesListManagement`) replaces the `'inbox'` view. The captured tag joins the list query whenever Inbox is on in Notes mode, so List and Timeline keep it. Notes, Trash and Clear filters turn it off; from Collection or Tasks, picking a scope returns to List.
+- The filter summary now reads "Scope: Inbox" (stage13 and stage39 assertions updated).
+- Graph loads its own data and ignores sidebar filters, as it already did for tags and search, so Inbox + Graph filters only the sidebar list. Not changed here.
+- Live (`p21-before` → `p21-after`, 1440): Inbox then Timeline went from all 666 notes (filter dropped, Inbox unpressed) to 12 of 12 with Inbox still pressed; Notes clears it.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->

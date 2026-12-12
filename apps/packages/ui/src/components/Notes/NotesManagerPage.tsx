@@ -2859,9 +2859,9 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     if (!list.hasActiveFilters || list.listMode !== 'active') return null
     const effectiveQuery = list.query.trim() || list.queryInput.trim()
     const details: string[] = []
-    if (list.listViewMode === 'inbox') {
+    if (list.inboxScope) {
       details.push(
-        `${t('option:notesSearch.summaryViewLabel', { defaultValue: 'View' })}: ${t('option:notesSearch.viewModeInbox', { defaultValue: 'Inbox' })}`
+        `${t('option:notesSearch.summaryScopeLabel', { defaultValue: 'Scope' })}: ${t('option:notesSearch.viewModeInbox', { defaultValue: 'Inbox' })}`
       )
     }
     if (effectiveQuery) details.push(`${t('option:notesSearch.summaryQueryLabel', { defaultValue: 'Query' })}: "${effectiveQuery}"`)
@@ -3174,6 +3174,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         sidebarCollapsed={sidebarCollapsed}
         listMode={list.listMode}
         listViewMode={list.listViewMode}
+        inboxScope={list.inboxScope}
         page={list.page}
         pageSize={list.pageSize}
         total={list.total}
@@ -3231,6 +3232,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         cancelExport={exp.cancelExport}
         setMobileSidebarOpen={setMobileSidebarOpen}
         setListViewMode={list.setListViewMode}
+        setInboxScope={list.setInboxScope}
         setPage={list.setPage}
         setPageSize={list.setPageSize}
         setSortOption={list.setSortOption}
