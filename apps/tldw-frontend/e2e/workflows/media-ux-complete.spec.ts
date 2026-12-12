@@ -222,8 +222,9 @@ test.describe('Complete Media UX against isolated simulated outcomes', () => {
     await expect(page.getByTestId('media-review-reading-context')).toContainText(
       'Understanding retrieval'
     );
-    await first.focus();
-    await first.press('Enter');
+    // Keyboard preview goes through the row's preview button; the row itself is a
+    // plain container so the checkbox is not nested in another control.
+    await first.getByRole('button', { name: 'Understanding retrieval: a field guide', exact: true }).press('Enter');
     await expect(page.getByTestId('media-review-reading-context')).toContainText(
       'Understanding retrieval'
     );
