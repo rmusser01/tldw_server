@@ -1040,7 +1040,7 @@ async def _provision_federated_user(
 async def _ensure_user_org_membership(user_id: int, username: Optional[str] = None) -> None:
     """Ensure a user has at least one org membership; create a personal org if not."""
     try:
-        if await _orgs_teams.list_memberships_for_user(int(user_id)):
+        if await _orgs_teams.list_active_scope_memberships_for_user(int(user_id)):
             return
         base_name = f"{username or 'Personal'} Workspace".strip() or "Personal Workspace"
         from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
@@ -1451,7 +1451,7 @@ async def delete_single_user_cookie_session(
 
 async def _build_scope_claims(user_id: int) -> dict[str, Any]:
     try:
-        memberships = await _orgs_teams.list_memberships_for_user(int(user_id))
+        memberships = await _orgs_teams.list_active_scope_memberships_for_user(int(user_id))
     except asyncio.CancelledError:
         raise
     except _AUTH_NONCRITICAL_EXCEPTIONS:

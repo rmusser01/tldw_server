@@ -34,6 +34,7 @@ from tldw_Server_API.app.core.AuthNZ.ip_allowlist import (
 from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
 from tldw_Server_API.app.core.AuthNZ.org_rbac import apply_scoped_permissions
 from tldw_Server_API.app.core.AuthNZ.orgs_teams import (
+    list_active_scope_memberships_for_user,
     list_memberships_for_user,
     list_org_memberships_for_user,
 )
@@ -50,7 +51,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.scope_context import ScopeContext, get_scope, set_scope
-from tldw_Server_API.app.core.exceptions import InactiveUserError
+from tldw_Server_API.app.core.exceptions import InactiveUserError, MembershipReadError
 from tldw_Server_API.app.core.testing import (
     is_test_context,
 )
@@ -751,7 +752,7 @@ async def verify_jwt_and_fetch_user(request: Request, token: str = Depends(oauth
                 detail=membership_error_detail,
             )
 
-        memberships = await list_memberships_for_user(membership_lookup_id)
+        memberships = await list_active_scope_memberships_for_user(membership_lookup_id)
         member_team_ids = _coerce_int_list(
             [m.get("team_id") for m in memberships if m.get("team_id") is not None]
         )
@@ -840,7 +841,7 @@ async def verify_jwt_and_fetch_user(request: Request, token: str = Depends(oauth
         active_org_id = _normalize_active_id(token_active_org_id, org_ids)
     except HTTPException:
         raise
-    except _USER_DB_NONCRITICAL_EXCEPTIONS as membership_exc:
+    except (*_USER_DB_NONCRITICAL_EXCEPTIONS, MembershipReadError) as membership_exc:
         if pii_redact_logs:
             logger.warning("JWT membership validation failed (details redacted)")
         else:

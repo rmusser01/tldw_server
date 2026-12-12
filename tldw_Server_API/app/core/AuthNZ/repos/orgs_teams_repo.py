@@ -1489,6 +1489,55 @@ class AuthnzOrgsTeamsRepo:
             )
             raise
 
+    async def list_active_scope_memberships_for_user(self, user_id: int) -> list[dict[str, Any]]:
+        """Return active organization IDs and optional active child team IDs in one snapshot.
+
+        A direct membership survives leaving the last team. A team alone cannot
+        establish membership of its parent organization.
+        """
+        try:
+            if self._is_postgres():
+                rows = await self.db_pool.fetchall(
+                    """
+                    SELECT om.org_id, active_team.team_id
+                    FROM public.org_members om
+                    JOIN public.organizations o ON o.id = om.org_id AND o.is_active = TRUE
+                    LEFT JOIN (
+                        SELECT tm.user_id, t.org_id, tm.team_id
+                        FROM public.team_members tm
+                        JOIN public.teams t ON t.id = tm.team_id AND t.is_active = TRUE
+                        WHERE tm.user_id = $1 AND tm.status = 'active'
+                    ) active_team ON active_team.user_id = om.user_id AND active_team.org_id = om.org_id
+                    WHERE om.user_id = $1 AND om.status = 'active'
+                    ORDER BY active_team.team_id IS NULL, active_team.team_id, om.org_id
+                    """,
+                    user_id,
+                )
+            else:
+                rows = await self.db_pool.fetchall(
+                    """
+                    SELECT om.org_id, active_team.team_id
+                    FROM main.org_members om
+                    JOIN main.organizations o ON o.id = om.org_id AND o.is_active = TRUE
+                    LEFT JOIN (
+                        SELECT tm.user_id, t.org_id, tm.team_id
+                        FROM main.team_members tm
+                        JOIN main.teams t ON t.id = tm.team_id AND t.is_active = TRUE
+                        WHERE tm.user_id = ?1 AND tm.status = 'active'
+                    ) active_team ON active_team.user_id = om.user_id AND active_team.org_id = om.org_id
+                    WHERE om.user_id = ?1 AND om.status = 'active'
+                    ORDER BY active_team.team_id IS NULL, active_team.team_id, om.org_id
+                    """,
+                    user_id,
+                )
+            return [dict(row) for row in rows]
+        except Exception as exc:
+            logger.bind(
+                operation="list_active_scope_memberships_for_user",
+                exception_type=type(exc).__name__,
+            ).error("AuthNZ membership read failed")
+            raise MembershipReadError() from None
+
     async def list_memberships_for_user(
         self,
         user_id: int,
