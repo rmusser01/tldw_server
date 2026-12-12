@@ -10,7 +10,7 @@ import inspect
 import json
 import re
 from collections.abc import Awaitable, Callable
-from dataclasses import asdict, is_dataclass
+from dataclasses import asdict, dataclass, is_dataclass
 from pathlib import Path
 from typing import Any
 
@@ -115,6 +115,27 @@ def _is_unexpected_keyword_type_error(exc: TypeError, keyword: str) -> bool:
         f"unexpected keyword argument '{keyword}'" in message
         or f'unexpected keyword argument "{keyword}"' in message
     )
+
+
+@dataclass(frozen=True, slots=True)
+class _CheckedToolCall:
+    """Inputs for approval and preparation. This carries no authority to execute."""
+
+    module: BaseModule
+    module_id: str | None
+    tool_name: str
+    tool_args: dict[str, Any]
+    tool_def: dict[str, Any] | None
+    arguments_snapshot: CanonicalJsonSnapshot
+    is_write: bool | None
+    config: Any
+    normalized_idempotency_key: str | None
+    idempotency_cache_key: str | None
+    effective_policy: dict[str, Any] | None
+    within_policy: bool
+    force_approval: bool
+    approval_reason: str | None
+    scope_payload: dict[str, Any] | None
 
 
 class ToolExecutionSecurity:
@@ -1927,14 +1948,15 @@ class ToolExecutionSecurity:
             return str(policy_document_payload.get("path_scope_mode") or "").strip()
         return ""
 
-    async def prepare_tool_call(
+    async def check_tool_call(
         self,
         params: dict[str, Any],
         context: RequestContext,
+        *,
         idempotency_key: str | None = None,
-        hooks: Any | None = None,
-    ) -> PreparedToolCall:
-        """Prepare a tool invocation through protocol policy, validation, and governance checks."""
+        dry_run: bool = False,
+    ) -> _CheckedToolCall:
+        """Apply pre-approval policy and argument checks without preparing an execution."""
 
         tool_name = params.get("name")
         tool_args = params.get("arguments", {})
@@ -2000,7 +2022,12 @@ class ToolExecutionSecurity:
             )
 
         module_registry = self._prepare_callback("module_registry", lambda: self.module_registry)()
-        module = await module_registry.find_module_for_tool(tool_name)
+        if dry_run:
+            module = await module_registry.find_module_for_tool(tool_name, indexed_only=True)
+            if module is None:
+                raise PermissionError("Tool unavailable")
+        else:
+            module = await module_registry.find_module_for_tool(tool_name)
         if not module:
             raise InvalidParamsException(f"Tool not found: {tool_name}")
 
@@ -2035,7 +2062,6 @@ class ToolExecutionSecurity:
             raise InvalidParamsException(
                 "Tool arguments must contain only valid JSON values"
             ) from exc
-        args_hash = arguments_snapshot.sha256
 
         # Determine write-capable status from sanitized arguments.
         is_write = self.resolve_write_classification(
@@ -2057,6 +2083,9 @@ class ToolExecutionSecurity:
         module_allowed = await has_module_permission(context, module_id)
         tool_allowed = await has_tool_permission(context, tool_name, is_write=is_write)
 
+        # REST dry runs must retain tools/list visibility and cannot request an override.
+        if dry_run and (not module_allowed or not within_effective_policy or tool_def is None):
+            raise PermissionError("Tool unavailable")
         if not module_allowed and not tool_allowed:
             raise PermissionError(f"Permission denied for module: {module_id}")
 
@@ -2086,7 +2115,7 @@ class ToolExecutionSecurity:
         idempotency_cache_key = None
         try:
             cfg = self.dependencies.config_provider()
-            if getattr(cfg, "validate_input_schema", False) and isinstance(tool_def, dict):
+            if (dry_run or getattr(cfg, "validate_input_schema", False)) and isinstance(tool_def, dict):
                 schema = tool_def.get("inputSchema") or {}
                 try:
                     self.validate_input_schema(schema, tool_args)
@@ -2113,7 +2142,7 @@ class ToolExecutionSecurity:
                         self.metrics.record_tool_invalid_params(getattr(module, "name", "unknown"), str(tool_name))
                     raise ValueError(f"Invalid parameters for tool {tool_name}: {ve}") from ve
 
-                if normalized_idempotency_key:
+                if normalized_idempotency_key and not dry_run:
                     make_idempotency_cache_key = self._prepare_callback(
                         "make_idempotency_cache_key",
                         self.make_idempotency_cache_key,
@@ -2185,20 +2214,58 @@ class ToolExecutionSecurity:
                     },
                 )
 
+        return _CheckedToolCall(
+            module=module,
+            module_id=module_id,
+            tool_name=tool_name,
+            tool_args=tool_args,
+            tool_def=tool_def,
+            arguments_snapshot=arguments_snapshot,
+            is_write=is_write,
+            config=cfg,
+            normalized_idempotency_key=normalized_idempotency_key,
+            idempotency_cache_key=idempotency_cache_key,
+            effective_policy=effective_policy,
+            within_policy=within_effective_policy and within_resolved_scope,
+            force_approval=bool(path_scope_result.get("force_approval", False)),
+            approval_reason=approval_reason,
+            scope_payload=scope_payload,
+        )
+
+    async def prepare_tool_call(
+        self,
+        params: dict[str, Any],
+        context: RequestContext,
+        idempotency_key: str | None = None,
+        hooks: Any | None = None,
+    ) -> PreparedToolCall:
+        """Prepare a tool invocation through protocol policy, validation, and governance checks."""
+
+        checked = await self.check_tool_call(params, context, idempotency_key=idempotency_key)
+        module = checked.module
+        module_id = checked.module_id
+        tool_name = checked.tool_name
+        tool_args = checked.tool_args
+        tool_def = checked.tool_def
+        arguments_snapshot = checked.arguments_snapshot
+        args_hash = arguments_snapshot.sha256
+        is_write = checked.is_write
+        normalized_idempotency_key = checked.normalized_idempotency_key
+        scope_payload = checked.scope_payload
         evaluate_runtime_approval = self._prepare_callback(
             "evaluate_runtime_approval",
             self._evaluate_runtime_approval,
         )
         approval_result = await evaluate_runtime_approval(
-            effective_policy=effective_policy,
+            effective_policy=checked.effective_policy,
             tool_name=tool_name,
             tool_args=tool_args,
             context=context,
             tool_def=tool_def if isinstance(tool_def, dict) else None,
             is_write=is_write,
-            within_effective_policy=within_effective_policy and within_resolved_scope,
-            force_approval=bool(path_scope_result.get("force_approval", False)),
-            approval_reason=approval_reason,
+            within_effective_policy=checked.within_policy,
+            force_approval=checked.force_approval,
+            approval_reason=checked.approval_reason,
             scope_payload=scope_payload,
         )
         approval_status = str(approval_result.get("status") or "allow").strip().lower()
@@ -2228,7 +2295,7 @@ class ToolExecutionSecurity:
                 tool_def=tool_def if isinstance(tool_def, dict) else None,
                 is_write=is_write,
                 normalized_idempotency_key=normalized_idempotency_key,
-                config=cfg,
+                config=checked.config,
             )
         except (TypeError, ValueError) as exc:
             raise InvalidParamsException("Invalid idempotency execution policy") from exc
@@ -2276,7 +2343,7 @@ class ToolExecutionSecurity:
                 tool_name=tool_name,
                 module_id=module_id,
                 policy=prepared_policy,
-                idempotency_cache_key=idempotency_cache_key,
+                idempotency_cache_key=checked.idempotency_cache_key,
                 normalized_idempotency_key_digest=normalized_idempotency_key_digest,
                 arguments_hash=args_hash,
                 context_fingerprint=context_fingerprint,
@@ -2301,7 +2368,7 @@ class ToolExecutionSecurity:
             scope_reporting_snapshot=scope_reporting_snapshot,
             normalized_idempotency_key=normalized_idempotency_key,
             normalized_idempotency_key_digest=normalized_idempotency_key_digest,
-            idempotency_cache_key=idempotency_cache_key,
+            idempotency_cache_key=checked.idempotency_cache_key,
             arguments_hash=args_hash,
             context_fingerprint=context_fingerprint,
             idempotency_scope_fingerprint=idempotency_scope_fingerprint,
