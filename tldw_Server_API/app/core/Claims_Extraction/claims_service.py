@@ -745,7 +745,11 @@ def _parse_iso_timestamp(value: str | None) -> float | None:
         return None
     try:
         normalized = str(value).replace("Z", "+00:00")
-        return datetime.fromisoformat(normalized).timestamp()
+        parsed = datetime.fromisoformat(normalized)
+        # Older rows stored UTC wall time without a suffix.
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.timestamp()
     except _CLAIMS_NONCRITICAL_EXCEPTIONS:
         return None
 
@@ -760,7 +764,7 @@ def _format_utc_timestamp(value: float | None) -> str | None:
 
 
 def _build_rebuild_health_summary_from_persisted(persisted: dict[str, Any]) -> dict[str, Any]:
-    now_ts = datetime.utcnow().timestamp()
+    now_ts = time.time()
     heartbeat_ts = _parse_iso_timestamp(persisted.get("last_worker_heartbeat")) or 0.0
     age_sec = now_ts - heartbeat_ts if heartbeat_ts > 0 else None
     warn_threshold = int(settings.get("CLAIMS_REBUILD_HEARTBEAT_WARN_SEC", 600))
@@ -784,7 +788,7 @@ def _build_rebuild_health_summary_from_persisted(persisted: dict[str, Any]) -> d
 
 
 def _build_rebuild_health_summary_from_service(health: dict[str, Any]) -> dict[str, Any]:
-    now_ts = datetime.utcnow().timestamp()
+    now_ts = time.time()
     heartbeat_ts = float(health.get("last_heartbeat_ts") or 0.0)
     age_sec = now_ts - heartbeat_ts if heartbeat_ts > 0 else None
     warn_threshold = int(settings.get("CLAIMS_REBUILD_HEARTBEAT_WARN_SEC", 600))
@@ -928,7 +932,7 @@ async def send_claims_alert_email_digest_for_scheduler(
     if last_delivered:
         last_ts = _parse_iso_timestamp(str(last_delivered))
         if last_ts is not None:
-            age_sec = datetime.utcnow().timestamp() - last_ts
+            age_sec = time.time() - last_ts
             if age_sec < interval_val:
                 return {"sent": 0, "events": 0, "skipped": "interval"}
 
