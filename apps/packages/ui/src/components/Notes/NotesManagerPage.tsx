@@ -2260,10 +2260,32 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     [ed, editorDisabled]
   )
 
+  /**
+   * A new note has to be saved before it can take attachments. When that save
+   * cannot run (account not verified yet, or offline), say why and refuse up
+   * front instead of failing after the paste or file pick.
+   */
+  const refuseNewNoteAttachment = React.useCallback((): boolean => {
+    if (ed.selectedIdRef.current != null) return false
+    if (saveUnavailable) {
+      message.warning(t('option:notesSearch.saveOwnerUnverified', {
+        defaultValue: 'Saving is unavailable until your account is verified'
+      }))
+      return true
+    }
+    if (!isOnline || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      message.warning(t('option:notesSearch.attachmentNewNoteOffline', {
+        defaultValue: 'Connect to the server to add images to a new note.'
+      }))
+      return true
+    }
+    return false
+  }, [ed, isOnline, message, saveUnavailable, t])
+
   const openAttachmentPicker = React.useCallback(() => {
-    if (editorDisabled) return
+    if (editorDisabled || refuseNewNoteAttachment()) return
     ed.attachmentInputRef.current?.click()
-  }, [ed, editorDisabled])
+  }, [ed, editorDisabled, refuseNewNoteAttachment])
 
   /**
    * Upload files to the current note and insert them at the cursor. A
@@ -2274,14 +2296,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
   const insertAttachments = React.useCallback(
     async (files: File[], source: 'picker' | 'paste') => {
       if (editorDisabled || files.length === 0) return
-      if (ed.selectedIdRef.current == null && saveUnavailable) {
-        // A new note has to be saved before it can take attachments; until the
-        // account is verified that save cannot run, so say why instead of failing.
-        message.warning(t('option:notesSearch.saveOwnerUnverified', {
-          defaultValue: 'Saving is unavailable until your account is verified'
-        }))
-        return
-      }
+      if (refuseNewNoteAttachment()) return
       const wysiwyg = ed.editorInputMode === 'wysiwyg'
       const placeholders = files.map(() => makeUploadPlaceholder())
       const block = placeholders.join('\n')
@@ -2367,6 +2382,8 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       if (ed.selectedIdRef.current == null) {
         const draftOnlyPlaceholders =
           placeholders.reduce((text, placeholder) => text.replace(placeholder, ''), ed.contentRef.current).trim() === ''
+        const titleBefore = ed.title
+        const keywordsBefore = [...kw.editorKeywords]
         if (!ed.title.trim() && draftOnlyPlaceholders) {
           // Otherwise the server auto-titles the note "Uploading image… #…".
           flushSync(() => ed.setTitle(uploadNames[0].replace(/\.[^.]+$/, '')))
@@ -2378,7 +2395,19 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
           saved = false
         }
         if (!saved || ed.selectedIdRef.current == null) {
-          removePlaceholders()
+          if (draftOnlyPlaceholders) {
+            // The failed create carries the placeholder and a later save may
+            // replay it. The draft held nothing else, so start a fresh one
+            // (same title and tags), which never replays it.
+            flushSync(() => {
+              ed.resetEditor()
+              ed.setTitle(titleBefore)
+              kw.setEditorKeywords(keywordsBefore)
+            })
+          } else {
+            // A replayed create is followed by a save of this newer text.
+            removePlaceholders()
+          }
           message.warning(t('option:notesSearch.attachmentSaveFirstWarning', {
             defaultValue: 'Save this note once before adding attachments.'
           }))
@@ -2426,10 +2455,14 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         }
       }
 
-      if (createdForUpload && inserted > 0 && String(ed.selectedIdRef.current) === noteId) {
-        // The auto-save stored the placeholder; store the image link too. If this
-        // save fails the note just stays unsaved, as after any failed save.
-        await ed.saveNoteRef.current?.({ showSuccessMessage: false })
+      if (createdForUpload && String(ed.selectedIdRef.current) === noteId && ed.contentRef.current.trim()) {
+        // The auto-save stored the placeholder; store what the editor holds now
+        // (the image links, or just the user's text if the uploads failed).
+        try {
+          await ed.saveNoteRef.current?.({ showSuccessMessage: false, trigger: 'auto' })
+        } catch {
+          // The note stays marked unsaved, as after any failed save.
+        }
       }
 
       if (inserted + notInserted === 0) {
@@ -2455,7 +2488,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         }))
       }
     },
-    [ed, editorDisabled, message, saveUnavailable, t]
+    [ed, editorDisabled, kw, message, refuseNewNoteAttachment, t]
   )
 
   const handleAttachmentInputChange = React.useCallback(

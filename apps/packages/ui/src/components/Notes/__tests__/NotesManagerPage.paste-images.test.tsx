@@ -25,7 +25,7 @@ vi.mock('@/services/tldw/TldwAuth', () => ({
   }
 }))
 
-const authorityState = vi.hoisted(() => ({ verified: true }))
+const authorityState = vi.hoisted(() => ({ verified: true, online: true }))
 
 vi.mock('@/components/Notes/hooks/useNotesGraphAuthorityScope', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/components/Notes/hooks/useNotesGraphAuthorityScope')>()
@@ -87,7 +87,7 @@ vi.mock('@/services/background-proxy', () => ({
 }))
 
 vi.mock('@/hooks/useServerOnline', () => ({
-  useServerOnline: () => true
+  useServerOnline: () => authorityState.online
 }))
 
 vi.mock('@/context/demo-mode', () => ({
@@ -214,6 +214,11 @@ const pasteFiles = (el: Element, files: File[], text = '') =>
     }
   })
 
+const createCalls = () =>
+  mockBgRequest.mock.calls.filter(
+    ([request]) => request?.path === '/api/v1/notes/' && String(request?.method).toUpperCase() === 'POST'
+  )
+
 const noteUpdateCalls = () =>
   mockBgRequest.mock.calls.filter(
     ([request]) => request?.path === '/api/v1/notes/22' && String(request?.method).toUpperCase() === 'PUT'
@@ -321,6 +326,7 @@ describe('NotesManagerPage pasting images', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     authorityState.verified = true
+    authorityState.online = true
     vi.restoreAllMocks()
     mockConfirmDanger.mockResolvedValue(true)
     mockGetSetting.mockResolvedValue(null)
@@ -503,6 +509,72 @@ describe('NotesManagerPage pasting images', () => {
     expect(getTextarea().value).toBe('')
     expect(screen.getByLabelText('Note title')).toHaveValue('')
     expect(mockBgRequest.mock.calls.some(([request]) => String(request?.method).toUpperCase() === 'POST')).toBe(false)
+  })
+
+  it('does not paste into a new note while offline', async () => {
+    authorityState.online = false
+    renderPage()
+
+    pasteFiles(getTextarea(), [png()])
+
+    await waitFor(() =>
+      expect(mockMessageWarning).toHaveBeenCalledWith(expect.stringContaining('Connect to the server'))
+    )
+    expect(getTextarea().value).toBe('')
+    expect(screen.getByLabelText('Note title')).toHaveValue('')
+    expect(mockBgRequest.mock.calls.some(([request]) => String(request?.method).toUpperCase() === 'POST')).toBe(false)
+  })
+
+  it('Attach on a new note says why before opening the file picker while saving is unavailable', async () => {
+    authorityState.verified = false
+    const pickerClick = vi.spyOn(HTMLInputElement.prototype, 'click')
+    renderPage()
+
+    fireEvent.click(screen.getByTestId('notes-toolbar-attachment'))
+
+    await waitFor(() =>
+      expect(mockMessageWarning).toHaveBeenCalledWith(expect.stringContaining('Saving is unavailable until your account is verified'))
+    )
+    expect(pickerClick.mock.instances.some((input) => (input as HTMLInputElement).type === 'file')).toBe(false)
+  })
+
+  it('a failed auto-save of a paste-only note leaves nothing to replay later', async () => {
+    let failCreate = true
+    createImpl = async () => {
+      if (failCreate) throw Object.assign(new Error('Request failed (POST /api/v1/notes/)'), { status: 500 })
+      return { id: 22, version: 1, last_modified: '2026-02-18T10:00:00.000Z' }
+    }
+    renderPage()
+
+    pasteFiles(getTextarea(), [png()])
+
+    await waitFor(() => expect(mockMessageWarning).toHaveBeenCalledWith(expect.stringContaining('Save this note')))
+    expect(screen.getByLabelText('Note title')).toHaveValue('')
+    failCreate = false
+    fireEvent.change(getTextarea(), { target: { value: 'Later text' } })
+    fireEvent.click(screen.getByTestId('notes-save-button'))
+    await waitFor(() => expect(createCalls().length).toBeGreaterThanOrEqual(2))
+    const lastCreate = createCalls().at(-1)?.[0]
+    expect(lastCreate?.body?.content).toBe('Later text')
+    expect(String(lastCreate?.body?.title ?? '')).not.toMatch(/^screenshot-/)
+  })
+
+  it('saves a note the paste created even when the upload fails', async () => {
+    uploadImpl = async () => {
+      throw Object.assign(new Error('Request failed (POST /api/v1/notes/22/attachments)'), {
+        status: 413,
+        details: { detail: 'Attachment exceeds maximum size' }
+      })
+    }
+    renderPage()
+    typeNewNote()
+
+    pasteFiles(getTextarea(), [png()])
+
+    await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith('Attachment exceeds maximum size'))
+    await waitFor(() =>
+      expect(noteUpdateCalls().some(([request]) => request?.body?.content === 'Body')).toBe(true)
+    )
   })
 
   it('uses execCommand insertText for the placeholder when available', async () => {
