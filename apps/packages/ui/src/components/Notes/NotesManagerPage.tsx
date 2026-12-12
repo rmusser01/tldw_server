@@ -9,6 +9,7 @@ import { bgRequest } from '@/services/background-proxy'
 import {
   deleteManualNoteLink,
   emptyNotesTrash as emptyNotesTrashApi,
+  fetchGraphHubNoteId,
   purgeDeletedNote as purgeDeletedNoteApi,
   searchNotesByTitle
 } from '@/services/notes-workspace'
@@ -522,14 +523,35 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
   const filteredCount = visibleNotes.length
   const listKeyboard = useNotesKeyboardNavigation({ visibleNotes, selectedId: ed.selectedId, selectNote: ed.handleSelectNote, richEditorRef: ed.richEditorRef, contentTextareaRef: ed.contentTextareaRef, editorRegionId: NOTES_EDITOR_REGION_ID, listMode: list.listMode })
   useRevealFirstSearchHit({ selectedId: ed.selectedId, content: ed.content, query: list.query, textareaRef: ed.contentTextareaRef, enabled: ed.editorInputMode !== 'wysiwyg' && ed.editorMode !== 'preview' })
+  // With no note open, the Graph opens on the most-linked note; it waits for
+  // that answer rather than focusing a fallback first (R2-LNK-04).
+  const graphNeedsHub = Boolean(
+    isOnline &&
+    notesGraphAuthorityScope &&
+    list.listMode === 'active' &&
+    list.listViewMode === 'graph' &&
+    !normalizeGraphNoteId(authoritySelectedId)
+  )
+  const graphHub = useQuery({
+    queryKey: ['notes-graph-hub', notesGraphAuthorityScope],
+    enabled: graphNeedsHub,
+    retry: false,
+    refetchOnWindowFocus: false,
+    staleTime: 60_000,
+    queryFn: fetchGraphHubNoteId
+  })
+  const graphHubSettled = !graphNeedsHub || graphHub.isFetched
   const graphInitialFocusNoteId = React.useMemo(
     () =>
-      resolveNotesGraphFocusNoteId(
-        authoritySelectedId,
-        ed.recentNotes,
-        visibleNotes
-      ),
-    [authoritySelectedId, ed.recentNotes, visibleNotes]
+      graphHubSettled
+        ? resolveNotesGraphFocusNoteId(
+            authoritySelectedId,
+            ed.recentNotes,
+            visibleNotes,
+            graphNeedsHub ? graphHub.data ?? null : null
+          )
+        : null,
+    [authoritySelectedId, ed.recentNotes, graphHub.data, graphHubSettled, graphNeedsHub, visibleNotes]
   )
   const hasActiveNotes =
     list.listMode === 'active' &&

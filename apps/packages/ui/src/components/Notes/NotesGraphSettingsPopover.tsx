@@ -3,6 +3,7 @@ import React from "react"
 import { useTranslation } from "react-i18next"
 
 import type { NotesGraphLayout } from "./hooks/useNotesGraphWorkspace"
+import NotesGraphToolbarPopover from "./NotesGraphToolbarPopover"
 
 const SETTINGS_PANEL_ID = "notes-graph-settings-panel"
 
@@ -46,54 +47,16 @@ const NotesGraphSettingsPopover: React.FC<NotesGraphSettingsPopoverProps> = ({
   onLayoutChange
 }) => {
   const { t } = useTranslation(["option", "common"])
-  const [open, setOpen] = React.useState(false)
-  const rootRef = React.useRef<HTMLDivElement | null>(null)
-  const buttonRef = React.useRef<HTMLButtonElement | null>(null)
   const title = t("option:notesSearch.graphSettings", {
     defaultValue: "Graph settings"
   })
 
-  React.useEffect(() => {
-    if (!open) return
-    const closeOnOutsidePointer = (event: PointerEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false)
-    }
-    document.addEventListener("pointerdown", closeOnOutsidePointer)
-    return () => document.removeEventListener("pointerdown", closeOnOutsidePointer)
-  }, [open])
-
-  const closeOnEscape = (event: React.KeyboardEvent) => {
-    if (event.key !== "Escape" || !open) return
-    event.stopPropagation()
-    setOpen(false)
-    buttonRef.current?.focus()
-  }
-
-  const closeOnFocusOut = (event: React.FocusEvent) => {
-    // No next target (a click on the panel itself) is not leaving it.
-    const next = event.relatedTarget as Node | null
-    if (!open || !next || rootRef.current?.contains(next)) return
-    setOpen(false)
-  }
-
   return (
-    <div ref={rootRef} className="relative" onKeyDown={closeOnEscape} onBlur={closeOnFocusOut}>
-      <button
-        ref={buttonRef}
-        type="button"
-        className="inline-flex min-h-[44px] items-center gap-2 border border-border bg-surface px-3 text-sm text-text hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
-        aria-expanded={open}
-        aria-controls={SETTINGS_PANEL_ID}
-        onClick={() => setOpen((current) => !current)}>
-        <Settings2 size={16} aria-hidden="true" />
-        {title}
-      </button>
-      {open ? (
-        <div
-          id={SETTINGS_PANEL_ID}
-          role="group"
-          aria-label={title}
-          className="absolute left-0 top-12 z-20 flex w-[240px] flex-col gap-3 border border-border bg-elevated p-3 shadow-lg">
+    <NotesGraphToolbarPopover
+      title={title}
+      icon={<Settings2 size={16} aria-hidden="true" />}
+      panelId={SETTINGS_PANEL_ID}
+      panelClassName="absolute left-0 top-12 z-20 flex w-[240px] flex-col gap-3 border border-border bg-elevated p-3 shadow-lg">
           {libraryScope ? (
             <p
               className="text-xs text-text-muted"
@@ -161,9 +124,7 @@ const NotesGraphSettingsPopover: React.FC<NotesGraphSettingsPopoverProps> = ({
               ))}
             </select>
           </label>
-        </div>
-      ) : null}
-    </div>
+    </NotesGraphToolbarPopover>
   )
 }
 

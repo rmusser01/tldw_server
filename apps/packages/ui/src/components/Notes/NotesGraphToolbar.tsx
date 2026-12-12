@@ -10,12 +10,14 @@ import {
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
+  Filter,
   ZoomIn,
   ZoomOut
 } from "lucide-react"
 import React from "react"
 import { useTranslation } from "react-i18next"
 
+import NotesGraphToolbarPopover from "./NotesGraphToolbarPopover"
 import NotesGraphSettingsPopover from "./NotesGraphSettingsPopover"
 import type { NotesGraphLayout } from "./hooks/useNotesGraphWorkspace"
 
@@ -47,8 +49,10 @@ type NotesGraphToolbarProps = {
   semanticThreshold: number
   canExpand: boolean
   isRefreshing: boolean
-  /** Graph filters (NL-11), shown after the scope buttons. */
+  /** Graph filters (NL-11), behind a Filters button after the scope buttons (R2-LNK-04). */
   filterControls?: React.ReactNode
+  /** How many filters are on, shown on the Filters button. */
+  activeFilterCount?: number
   onSearchChange: (value: string) => void
   onViewModeChange: (mode: "canvas" | "relationships") => void
   onSelectSearchResult: (nodeId: string) => void
@@ -130,6 +134,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
   canExpand,
   isRefreshing,
   filterControls,
+  activeFilterCount = 0,
   onSearchChange,
   onViewModeChange,
   onSelectSearchResult,
@@ -341,7 +346,30 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
           </button>
         </div>
 
-        {filterControls}
+        {filterControls ? (
+          <NotesGraphToolbarPopover
+            title={t("option:notesSearch.graphFiltersButton", { defaultValue: "Filters" })}
+            ariaLabel={
+              activeFilterCount > 0
+                ? t("option:notesSearch.graphFiltersButtonOn", {
+                    defaultValue: "Filters, {{count}} on",
+                    count: activeFilterCount
+                  })
+                : undefined
+            }
+            icon={<Filter size={16} aria-hidden="true" />}
+            badge={
+              activeFilterCount > 0 ? (
+                <span aria-hidden="true" className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground">
+                  {activeFilterCount}
+                </span>
+              ) : null
+            }
+            panelId="notes-graph-filters-panel"
+            panelClassName="absolute left-0 top-12 z-20 w-max max-w-[min(360px,80vw)] border border-border bg-elevated p-2 shadow-lg">
+            {filterControls}
+          </NotesGraphToolbarPopover>
+        ) : null}
 
         {semanticAvailable || semanticEnabled ? (
           <fieldset className="flex min-h-11 min-w-0 flex-wrap items-end gap-2 border border-border bg-surface px-2 py-1">

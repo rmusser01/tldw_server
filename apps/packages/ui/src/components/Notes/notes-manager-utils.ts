@@ -1267,10 +1267,14 @@ export const resolveNotesGraphFocusNoteId = <
 >(
   selectedId: string | number | null,
   recentNotes: TRecent[],
-  visibleNotes: TVisible[]
+  visibleNotes: TVisible[],
+  // The server's most-linked note, so the graph opens on a neighbourhood (R2-LNK-04).
+  hubNoteId: string | null = null
 ): string | null => {
   const selected = normalizeGraphNoteId(selectedId)
   if (selected) return selected
+  const hub = normalizeGraphNoteId(hubNoteId)
+  if (hub) return hub
 
   const activeVisibleNotes = visibleNotes.filter((note) => note.deleted !== true)
   const activeIds = new Set(

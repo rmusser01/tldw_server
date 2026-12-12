@@ -828,6 +828,19 @@ class NoteGraphService:
             )
         return notes, has_more, next_cursor
 
+    def most_linked_note_id(self) -> str | None:
+        """The live note with the most note relationships, or None while the projection rebuilds.
+
+        Seeds the graph when no note is open (R2-LNK-04). A stale count only
+        changes which neighbourhood opens first, so dirty notes are tolerated.
+        """
+        projection_store = self._projection_store()
+        if not isinstance(projection_store, NoteGraphProjectionStore):
+            return None
+        if projection_store.get_projection_status().rebuild_state != "ready":
+            return None
+        return projection_store.most_linked_note_id()
+
     def _mark_note_link_status(self, note_node_map: dict[str, GraphNode]) -> None:
         """Set ``has_note_links`` from the whole library, before degree pruning (NL-11 review)."""
         projection_store = self._projection_store()

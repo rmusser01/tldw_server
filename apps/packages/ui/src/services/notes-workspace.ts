@@ -35,6 +35,15 @@ export const fetchNoteDetailSummary = async (
     method: "GET"
   })
 
+/** The live note with the most note links: where the Graph opens when no note is open (R2-LNK-04). */
+export const fetchGraphHubNoteId = async (): Promise<string | null> => {
+  const response = await bgRequest<{ note_id?: string | null }, AllowedPath, "GET">({
+    path: toAllowedPath("/api/v1/notes/graph/hub"),
+    method: "GET"
+  })
+  return response?.note_id == null ? null : String(response.note_id)
+}
+
 export const fetchGraphOrphanNoteIds = async (limit = 200): Promise<Set<string>> => {
   const response = await bgRequest<{
     items?: Array<{ id?: string | number; note_id?: string | number }>

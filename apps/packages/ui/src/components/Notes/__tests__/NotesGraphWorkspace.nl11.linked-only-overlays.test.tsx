@@ -216,6 +216,7 @@ describe("NotesGraphWorkspace Linked notes only with suggestions (NL-11 review)"
     })
     renderWorkspace({ selectedNoteId: "c" })
 
+    fireEvent.click(screen.getByRole("button", { name: /^Filters/ }))
     fireEvent.click(screen.getByRole("checkbox", { name: "Linked notes only" }))
 
     const props = lastCanvasProps() as ReturnType<typeof lastCanvasProps> & {
