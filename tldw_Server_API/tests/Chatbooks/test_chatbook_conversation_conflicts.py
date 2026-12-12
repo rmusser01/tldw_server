@@ -11,7 +11,9 @@ Imported chats get new local ids, so the id alone cannot tell that an archive wa
 imported before. When no local chat has the archive chat's id, a live local chat
 with the same title and the same messages (role and text, in order) is taken to be
 an earlier import of it, and the conflict policy applies; same-title chats with
-other messages still import beside each other.
+other messages still import beside each other. A chat the same import wrote or
+already matched is never taken for an earlier import, so one archive's twin chats
+both import, and one local chat stands for one archive chat at most.
 """
 
 from __future__ import annotations
@@ -90,6 +92,38 @@ def _import_one_chat(
     )
     job = ImportJob(job_id="conflicts", user_id=CLIENT_ID, status=ImportStatus.IN_PROGRESS, chatbook_path="local")
     service._import_conversations(tmp_path / "extract", manifest, [item_id], resolution, False, job)
+    return job
+
+
+def _import_chats(
+    service: ChatbookService,
+    tmp_path: Path,
+    payloads: list[dict],
+    *,
+    version: ChatbookVersion,
+    resolution: ConflictResolution,
+    conversation_id_map: dict[str, str] | None = None,
+) -> ImportJob:
+    """Import several conversation payloads from one archive, keyed by chat id as exports are."""
+    conv_dir = tmp_path / "extract" / "content" / "conversations"
+    conv_dir.mkdir(parents=True, exist_ok=True)
+    manifest = ChatbookManifest(version=version, name="Conflicts", description="Conflict fixture")
+    for payload in payloads:
+        file_path = f"content/conversations/conversation_{payload['id']}.json"
+        (tmp_path / "extract" / file_path).write_text(json.dumps(payload), encoding="utf-8")
+        manifest.content_items.append(
+            ContentItem(id=payload["id"], type=ContentType.CONVERSATION, title=payload["name"], file_path=file_path)
+        )
+    job = ImportJob(job_id="conflicts", user_id=CLIENT_ID, status=ImportStatus.IN_PROGRESS, chatbook_path="local")
+    service._import_conversations(
+        tmp_path / "extract",
+        manifest,
+        [payload["id"] for payload in payloads],
+        resolution,
+        False,
+        job,
+        conversation_id_map=conversation_id_map,
+    )
     return job
 
 
@@ -310,3 +344,55 @@ def test_only_the_twenty_most_recent_same_title_chats_are_compared(service, tmp_
     # compared and the archive chat imports as new.
     assert len(fetched) == 20 and earliest not in fetched
     assert (job.successful_items, job.skipped_items) == (1, 0), job.warnings
+
+
+@pytest.mark.parametrize("version", [ChatbookVersion.V1, ChatbookVersion.V1_1])
+@pytest.mark.parametrize("resolution", [ConflictResolution.SKIP, ConflictResolution.RENAME])
+def test_two_archive_chats_with_the_same_title_and_messages_both_import(service, tmp_path, version, resolution):
+    """A chat this import created is not an earlier import of the next archive chat.
+
+    Two chats that share a server-assigned title and a greeting are still two chats:
+    whatever the fingerprint leaves out (settings, character, attachments) differs.
+    """
+    twins = [
+        _chat(SHARED_TITLE, "", chat_id=f"archive-chat-{n}", messages=_exported_messages(("assistant", "Hi, I'm Alice!")))
+        for n in (1, 2)
+    ]
+
+    job = _import_chats(service, tmp_path, twins, version=version, resolution=resolution)
+
+    assert (job.successful_items, job.skipped_items) == (2, 0), job.warnings
+    assert _local_titles(service) == [SHARED_TITLE, SHARED_TITLE]
+
+
+def test_reimporting_an_archive_with_twin_chats_skips_each_once(service, tmp_path):
+    twins = [_chat(SHARED_TITLE, "", chat_id=f"archive-chat-{n}", messages=_exported_messages(*TURNS)) for n in (1, 2)]
+    _import_chats(service, tmp_path, twins, version=ChatbookVersion.V1, resolution=ConflictResolution.SKIP)
+
+    job = _import_chats(service, tmp_path, twins, version=ChatbookVersion.V1, resolution=ConflictResolution.SKIP)
+
+    assert (job.successful_items, job.skipped_items) == (0, 2), job.warnings
+    assert _local_titles(service) == [SHARED_TITLE, SHARED_TITLE]
+
+
+def test_one_local_copy_is_the_earlier_import_of_one_archive_chat_only(service, tmp_path):
+    _add_local_chat(service.db, SHARED_TITLE, *TURNS)
+    twins = [_chat(SHARED_TITLE, "", chat_id=f"archive-chat-{n}", messages=_exported_messages(*TURNS)) for n in (1, 2)]
+
+    job = _import_chats(service, tmp_path, twins, version=ChatbookVersion.V1, resolution=ConflictResolution.SKIP)
+
+    assert (job.successful_items, job.skipped_items) == (1, 1), job.warnings
+    assert _local_titles(service) == [SHARED_TITLE, SHARED_TITLE]
+
+
+@pytest.mark.parametrize("version", [ChatbookVersion.V1, ChatbookVersion.V1_1])
+def test_a_local_chat_that_another_archive_chat_carries_by_id_is_not_a_reimport(service, tmp_path, version):
+    """The archive chat with the local id owns that local chat, wherever it sits in the archive."""
+    local_id = _add_local_chat(service.db, SHARED_TITLE, *TURNS)
+    twin = _chat(SHARED_TITLE, "", chat_id="archive-twin", messages=_exported_messages(*TURNS))
+    same_chat = _chat(SHARED_TITLE, "", chat_id=local_id, messages=_exported_messages(*TURNS))
+
+    job = _import_chats(service, tmp_path, [twin, same_chat], version=version, resolution=ConflictResolution.SKIP)
+
+    assert (job.successful_items, job.skipped_items) == (1, 1), job.warnings
+    assert _local_titles(service) == [SHARED_TITLE, SHARED_TITLE]
