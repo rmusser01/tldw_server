@@ -27,6 +27,14 @@ Telegram is a small core helper package for deterministic Telegram chat-to-sessi
 - `app/core/AuthNZ/repos/telegram_runtime_repo.py` and `telegram_approvals_repo.py` store runtime and approval state.
 - `app/services/telegram_delivery_service.py` handles outbound delivery.
 
+## Expiry and replay
+
+Each receipt, approval or pairing code write attempts to remove up to 32 expired
+rows from its table across all scopes. Failed cleanup retries on the next write.
+Idle tables can retain expired rows until writes resume. Expiry checks at use
+still apply, including for a repeated update outside the cleanup batch. Actor
+links have no expiry and are excluded from this maintenance.
+
 ## Extension Points
 
 - For new conversation modes, add deterministic key helpers in `session_mapper.py` and extend `tests/Telegram/test_telegram_session_mapper.py`.
