@@ -140,6 +140,7 @@ describe("TutorialRunner with the real react-joyride", { timeout: 30_000 }, () =
     ownRealTimeouts()
     localStorage.clear()
     useTutorialStore.setState({
+      guideEnabled: true,
       completedTutorials: [],
       seenPromptPages: [],
       activeTutorialId: null,
@@ -164,6 +165,42 @@ describe("TutorialRunner with the real react-joyride", { timeout: 30_000 }, () =
     } finally {
       vi.restoreAllMocks()
     }
+  })
+
+  it("guides the visible steps, preserves the dialog name and releases the avatar on finish", async () => {
+    defineTutorial("guided", [step("a"), step("missing", { optional: true }), step("b")])
+    renderTour(<><div data-testid="a" /><div data-testid="b" /></>)
+    startTour("guided")
+    await screen.findByRole("alertdialog", { name: "Title a" })
+    expect(await screen.findByTestId("tutorial-guide")).toHaveAttribute("aria-hidden", "true")
+    expect(screen.getByTestId("tutorial-guide").querySelector("img")).toBeTruthy()
+    clickPrimary()
+    await screen.findByText("Content b")
+    expect(await screen.findByTestId("tutorial-guide")).toBeInTheDocument()
+    clickPrimary()
+    await waitFor(() => expect(useTutorialStore.getState().activeRun).toBeNull())
+    expect(screen.queryByTestId("tutorial-guide")).toBeNull()
+  })
+
+  it("keeps standard Joyride when the guide is disabled", async () => {
+    useTutorialStore.setState({ guideEnabled: false })
+    defineTutorial("plain", [step("a")])
+    renderTour(<div data-testid="a" />)
+    startTour("plain")
+    await screen.findByText("Content a")
+    expect(screen.queryByTestId("tutorial-guide")).toBeNull()
+  })
+
+  it("uses authored guide dialogue only for guided tours", async () => {
+    defineTutorial("dialogue", [step("a", {
+      guide: { key: "tutorials:test.welcome", fallback: "Let's explore your library." }
+    })])
+    renderTour(<div data-testid="a" />)
+    startTour("dialogue")
+    expect(await screen.findByText("Let's explore your library.")).toBeInTheDocument()
+    act(() => useTutorialStore.getState().setGuideEnabled(false))
+    expect(await screen.findByText("Content a")).toBeInTheDocument()
+    expect(screen.queryByTestId("tutorial-guide")).toBeNull()
   })
 
   it("drains teardown work chained through real timers and microtasks", async () => {

@@ -1,4 +1,16 @@
 {
+  "guide_chat": {
+    "message": "Let's start in Chat. Ask a question here. If the model list is empty, set up a provider in Settings first."
+  },
+  "guide_knowledge": {
+    "message": "Looking for something you saved? Open Knowledge to ask questions about your sources and check the citations."
+  },
+  "guide_analysis": {
+    "message": "Have two sources to compare? Open Analysis to read their transcripts or summaries side by side."
+  },
+  "controls_avatarGuide": {
+    "message": "Guide tours with an avatar"
+  },
   "controls_back": {
     "message": "Back"
   },

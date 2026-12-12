@@ -37,6 +37,21 @@ Open **Avatar options** and choose **Expressions → Static** or **Dynamic**. Yo
 
 Drag the movement handle below the avatar with your pointer, or focus it and use the arrow keys. Hold **Shift** for larger keyboard steps. **Home**, or **Reset position** in Avatar options, returns it to the upper-right starting position below the navigation, clear of the bottom composer. Previously saved placements are preserved. The position stays within the application viewport.
 
+## Take a guided tour
+
+On a page with a tour, press **?**, choose **Tutorials**, and select **Start**
+or **Replay**. **Guide tours with an avatar** is on by default. Clear the
+checkbox to use standard tours. Your choice stays in this browser.
+
+Try **Getting Started** on Home. Your active avatar points to each highlighted
+control. If no artwork is available, Pixel Migu steps in for the tour without
+creating an attachment. On narrow screens, when space is tight, or with
+reduced motion enabled, look for the portrait in the tour bubble.
+
+Use **Back**, **Next**, **Skip tour** or **Finish** as usual. The avatar
+returns to its saved position when the tour closes. The guide uses written
+instructions and does not send chat messages or start speech playback.
+
 ## Optional Speech And Dictation
 
 **Read new responses aloud** is off until you enable it. Newly detected responses join a single speech queue and are introduced by their conversation name. Use **Pause speech**, **Resume speech**, or **Skip** to control playback. Enabling speech does not replay the initial history or mark results read. Playback uses the application's configured speech service.

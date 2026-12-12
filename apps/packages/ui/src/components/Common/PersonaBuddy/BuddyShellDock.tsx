@@ -1,4 +1,7 @@
 import React from "react"
+import { GuideArtwork } from "./GuideArtwork"
+import { useGuideSlot } from "./guide-slot"
+import { getAssetsById } from "./personaVisualAssets"
 
 import type { PersonaBuddyShellPosition } from "@/store/persona-buddy-shell"
 import type {
@@ -117,6 +120,11 @@ export const BuddyShellDock: React.FC<BuddyShellDockProps> = ({
     : null
   const canMountVisualRenderer =
     !isDormant && Boolean(visualPack?.manifest && visualRenderer)
+  const slot = useGuideSlot((state) => state.slot)
+  const guideAssets = React.useMemo(
+    () => (slot && visualPack ? getAssetsById(visualPack) : null),
+    [slot, visualPack]
+  )
   const showVisualDiagnostic =
     Boolean(visualDiagnostic) &&
     (isOpen || visualDiagnostic?.severity !== "info")
@@ -159,10 +167,19 @@ export const BuddyShellDock: React.FC<BuddyShellDockProps> = ({
         }
       }}
       style={{
+        visibility: slot && !liveStatusLabel ? "hidden" : undefined,
         left: position.x,
         top: position.y
       }}
     >
+      {slot && !liveStatusLabel && canMountVisualRenderer && visualPack && guideAssets && (
+        <GuideArtwork
+          slot={slot}
+          manifest={visualPack.manifest}
+          assets={guideAssets}
+          animate={!reducedMotion}
+        />
+      )}
       <div
         data-testid="persona-buddy-drag-handle"
         role="button"

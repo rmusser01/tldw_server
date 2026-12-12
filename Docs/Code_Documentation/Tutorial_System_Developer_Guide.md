@@ -13,6 +13,25 @@ The Tutorial System provides contextual, page-specific guided tours using React 
 - **Completion tracking**: Persistent storage of tutorial completion status
 - **i18n support**: All tutorial content supports internationalization
 
+## Avatar presentation
+
+Every launcher shares the **Guide tours with an avatar** preference in Page
+Help. It defaults to enabled. The runner uses the filtered step list and
+waits for Joyride's tooltip event before displaying the guide. The tooltip
+remains the only dialog and owns the text, focus and navigation.
+
+Steps inherit their existing localized content. To give a step its own spoken
+style, add an optional `guide: { key, fallback }` alongside `contentKey` and
+`contentFallback`. See `definitions/getting-started.ts` and add the matching
+strings to both English tutorial locale files. Standard mode always uses the
+original content.
+
+`TutorialGuide` places a pointer at a visible target edge or embeds the
+portrait in the heading. The active avatar host can supply a decorative
+`GuideArtwork` portal. Only the temporary DOM slot is shared. The bundled
+fallback is copied from `app/core/Persona/assets/starter_packs/pixel-migu/frames/wave-1.png`.
+There is no model call, saved position update or new avatar attachment.
+
 ## Architecture
 
 ```mermaid
