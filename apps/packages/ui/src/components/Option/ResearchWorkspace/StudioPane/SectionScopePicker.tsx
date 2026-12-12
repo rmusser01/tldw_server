@@ -24,15 +24,39 @@ export function numberedChapterNodes(nodes: MediaNavigationNode[]): MediaNavigat
 export function SectionScopePicker({ source, selections, onChange, disabled }: Props) {
   const [open, setOpen] = React.useState(false)
   const [previewId, setPreviewId] = React.useState<string | null>(null)
-  const navigation = useMediaNavigation(source.mediaId, { enabled: open })
-  const content = useMediaSectionContent(source.mediaId, previewId, { enabled: open && Boolean(previewId), format: "plain" })
+  const vectorReady = source.readiness?.vector_ready
+  const indexing = !vectorReady && source.statusDetails?.lifecycleState === "indexing"
+  const reason = source.statusDetails?.statusReason
+  const progress = source.statusDetails?.progressPercent
+  const navigation = useMediaNavigation(source.mediaId, { vectorReady, enabled: open })
+  const content = useMediaSectionContent(source.mediaId, previewId, { vectorReady, enabled: open && Boolean(previewId), format: "plain" })
   const current = selections.filter(selection => selection.source_id === source.id)
   const version = navigation.data?.navigation_version
   const chapters = numberedChapterNodes(navigation.data?.nodes || [])
   const stale = current.some(selection => version && selection.navigation_version !== version)
+  const availableIds = new Set(navigation.data?.nodes.map(node => node.id))
+  const canRefresh = current.every(selection => availableIds.has(selection.node_id))
   return <details onToggle={event => setOpen(event.currentTarget.open)} className="rounded border border-border p-2">
     <summary className="cursor-pointer text-sm">{source.title} · {current.length} sections selected</summary>
-    {stale && <p role="alert" className="text-sm text-error">The outline changed. Clear this selection and review it again.</p>}
+    {!vectorReady && reason === "vector_index_pending" && <p role="status" className="text-sm">
+      Text search is available. Vector search is pending. The outline will refresh when indexing finishes.
+    </p>}
+    {!vectorReady && reason === "vector_index_failed" && <p role="alert" className="text-sm">
+      Vector indexing failed. Use text search or check source status details for recovery options.
+    </p>}
+    {indexing && <p role="status" className="text-sm">
+      Vector indexing in progress{typeof progress === "number" && progress >= 0 && progress < 100 ? ` · ${progress}%` : ""}.
+      The outline will refresh when indexing finishes.
+    </p>}
+    {stale && <div role="alert" className="text-sm">
+      {canRefresh ? <>
+        The source version changed. Review the selected sections and their boundaries before continuing.
+        <button type="button" className="m-2 text-primary" disabled={disabled || navigation.isFetching || !!navigation.error}
+          onClick={() => version && onChange(source.id, current.map(item => ({ ...item, navigation_version: version })))}>
+          Use reviewed sections
+        </button>
+      </> : "Some sections are no longer available. Clear the selection and choose again."}
+    </div>}
     <button type="button" disabled={disabled || !current.length} className="my-2 text-sm text-primary" onClick={() => onChange(source.id, [])}>Clear section selection</button>
     {chapters.length > 0 && <button type="button" disabled={disabled || !version} className="m-2 text-sm text-primary"
       onClick={() => version && onChange(source.id, chapters.map(node => ({ source_id: source.id, node_id: node.id, navigation_version: version })))}>
