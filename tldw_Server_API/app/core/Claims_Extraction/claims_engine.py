@@ -336,6 +336,29 @@ NEGATION_TERM = re.compile(r"\b(?:not|never|neither|nor)\b|n['’]t\b", re.IGNOR
 PERMISSION_TERM = re.compile(
     r"\b(?:permission|(?<!advice and )consent(?! decrees?\b))\b", re.IGNORECASE,
 )
+_POLICY_LIST = re.compile(
+    r"\b(?:package|proposals?|recommendations?|measures?|reforms?|steps|plan)"
+    r"\s+(?:that\s+)?includes?\s+([^.;!?\n\[\]]+)",
+    re.IGNORECASE,
+)
+
+
+def policy_list_items(text: str) -> list[str]:
+    """Extract simple serial policy lists. Leave nested or ambiguous syntax to the judge."""
+    items = []
+    for match in _POLICY_LIST.finditer(text):
+        body = match[1].strip()
+        parts = re.split(r",\s+", body)
+        if len(parts) < 3 or not parts[-1].lower().startswith("and "):
+            continue
+        if any(mark in body for mark in ('"', '“', '”', '(', ')', ':')):
+            continue
+        parts[-1] = parts[-1][4:].strip()
+        if all(parts):
+            items.extend(parts)
+    return items
+
+
 CITATION_CHECKS = ("actors_match", "conditions_preserved", "scope_preserved")
 _CITATION_VERIFY_SCHEMA = {
     "type": "object",
@@ -1172,6 +1195,8 @@ class HybridClaimVerifier:
                 "a purpose and a prerequisite, and between a reported statement and an endorsement. "
                 "A proposal alone establishes neither enactment nor non-enactment. A limitation explicitly "
                 "about what the cited excerpts establish can be checked directly against them. "
+                "When a claim says the passage presents X as a proposal, not an enacted change, "
+                "evaluate how the passage frames X. Distinguish this from asserting X was never enacted. "
                 "label: supported if all propositions and checks pass, refuted only for explicit conflict, "
                 "otherwise nei. confidence: number from 0 to 1. Keep the explanation consistent with the label."
             )
@@ -1181,6 +1206,36 @@ class HybridClaimVerifier:
                     "but neither establishes identical requirements. Distinguish a necessary condition "
                     "from a sufficient one. A concise 'with' does not by itself assert 'whenever' or "
                     "'regardless of circumstances'. Preserve concrete triggers and explicit exceptions."
+                )
+            if re.search(
+                r"\b(?:where (?:admissible|permitted|authorized)|to the extent (?:allowed|authorized|permitted)|"
+                r"as permitted by law)\b", evidence_text, re.IGNORECASE,
+            ):
+                prompt += (
+                    "\nIdentify which actions require regulatory permission. A legal limit governing a "
+                    "specific action remains material even in a brief summary of that proposal. If omitted "
+                    "from that action, set conditions_preserved false. Do not transfer the condition to "
+                    "unrelated actions or require it in a heading merely naming a topic."
+                )
+            if re.search(r"\bwhich\b", claim_text, re.IGNORECASE):
+                prompt += (
+                    "\nResolve the antecedent of each 'which' clause. Compare its exact subject and "
+                    "the subject in the evidence. For an attributed causal link, verify that the "
+                    "speaker links that specific program to that outcome. A broader category causing "
+                    "the outcome plus a specific program having a different effect is insufficient."
+                )
+            measures = policy_list_items(claim_text)
+            if measures:
+                prompt += (
+                    "\nFor each listed measure below, return a separate proposition with claim equal to "
+                    "the exact list item and evidence copied verbatim from the passage stating that "
+                    "measure. Use short exact excerpts without surrounding quotation marks. When a "
+                    "single item groups multiple actions, keep the item intact and separate its "
+                    "supporting excerpts with || in evidence. If missing, use evidence 'missing' and "
+                    "supported false. Do not count "
+                    "the likely goal or consequence of another listed action as a separate measure. "
+                    "A paraphrase of the action itself is fine. Check the rest of the claim too.\n"
+                    + json.dumps(measures, ensure_ascii=False)
                 )
             if OBLIGATION_HEADING.search(claim_text):
                 prompt += (

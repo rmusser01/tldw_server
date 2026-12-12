@@ -204,6 +204,10 @@ def build_section_extraction_prompt(
         'Return {"summary":"concise factual summary", "evidence":[{"claim":"major supported point",'
         '"source_span_ids":["P1"],"author":"named author or empty",'
         '"interpretation":"separate interpretation or empty","limitations":"qualification or empty"}]}. '
+        "Leave limitations empty unless a specific limitation matters to the question or changes how to "
+        "interpret the claim. Never append routine enactment disclaimers to recommendations. If asked "
+        "about adoption, state only what these excerpts establish. Use the exact affected group and "
+        "preserve legal permission requirements in each relevant claim. "
         "Review every numbered source passage and include each major supported point. Preserve opposing authors and positions separately. "
         "For references-only or publication-only portions, return a nonempty evidence list with at least one descriptive, non-policy claim "
         "about the material actually listed, bound to its current source passage IDs. Do not infer the cited works' findings or endorsement. "

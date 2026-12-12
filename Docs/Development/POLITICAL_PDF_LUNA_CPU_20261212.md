@@ -55,3 +55,20 @@ A second Luna pass reviewed all 31 overview findings, 59 sampled chapter finding
 Likely false approvals were the causal link between export programs and job displacement, converting clarification into narrowing, a chapter-wide negative about Khan from limited passages, adding a supply-chain measure to a trade package, and treating criticism of appeals as an explicit proposal to simplify them. Likely false rejections involved attribution within a quoted EXIM report, a personnel recommendation’s purpose, implied tariff direction, and an author’s opposition expressed through a presidential recommendation.
 
 Prioritize explicit scope for negative claims, distinguishing document proposals from later enactment, and separating quoted speakers from authorial recommendations. Recheck those changes against fresh held-out evidence before enabling automatic acceptance.
+
+## Follow-up on disputed approvals
+
+The v9 verifier and strict Q&A runner were evaluated using fresh model calls against the same stored source. This follow-up did not regenerate the chapters. Strict Q&A now requests JSON mode for OpenAI and DeepSeek and instructs the model to cite limitations and each sentence with individual bracketed IDs.
+
+| First-attempt result | Observations |
+| --- | --- |
+| Prior negative controls | 22 correctly rejected, zero approved, one unavailable due to an input moderation execution error |
+| Prior positive controls | 22 supported, four rejected |
+| Uncited control | Correctly identified |
+| Eight new negative controls | Seven rejected, one approved |
+| Eight paired repairs | All supported |
+| Q&A | 26 structured answers, 15 fully supported (9 reference, 6 retrieved) |
+
+The unavailable endnote case was contradicted on an isolated repeat. Keep that repeat separate. The [new fixture](../../Helper_Scripts/Evals/configs/political_pdf_scope.v1.json) caught four of the five original disputed approvals on the final pass. The remaining question is whether an onshoring incentive supports listing reduced supply-chain reliance as an additional measure. The model accepted that inference in v7 and v9. The v8 single-quote requirement rejected both the disputed list and its supported repair. V9 allows multiple exact spans per list item. Leave this example open for human adjudication. Do not silently relabel it or treat tuned probes as a holdout.
+
+The final 98 answer findings comprised 86 supported, nine unsupported, two contradicted and one above the cited evidence limit. None were uncited. The 15 fully supported answers compare with 16 on the earlier run. Fresh generation changes the claims being assessed. These results do not establish better overall accuracy. The mandatory review gate remains in place.

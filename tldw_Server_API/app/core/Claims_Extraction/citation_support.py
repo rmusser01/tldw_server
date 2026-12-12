@@ -24,6 +24,7 @@ from .claims_engine import (
     PERMISSION_TERM,
     Claim,
     HybridClaimVerifier,
+    policy_list_items,
 )
 
 
@@ -193,6 +194,19 @@ def _strict_response(raw: Any, claim_text: str = "", documents: list[Document] |
                 raise ValueError("judge_response_invalid")
             if not item["supported"]:
                 failed.append(f"{item['claim']} vs. {item['evidence']}")
+        measures = policy_list_items(claim_text)
+        if measures:
+            passages = [" ".join(doc.content.split()) for doc in documents or []]
+        for measure in measures:
+            if not any(
+                item["claim"].strip() == measure
+                and all(
+                    quote and quote.casefold() != "missing" and any(quote in text for text in passages)
+                    for quote in (" ".join(part.split()) for part in item["evidence"].split("||"))
+                )
+                for item in comparisons
+            ):
+                failed.append(f"No separate cited evidence for listed measure: {measure}")
         # The verifier sees selected excerpts only. Silence in those excerpts
         # cannot establish a negative about the whole chapter or document.
         for absence in _WHOLE_SOURCE_ABSENCE.finditer(claim_text):

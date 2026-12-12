@@ -726,12 +726,21 @@ class Runner:
             raise ValueError("QA context exceeds the production extraction budget; no paid request submitted")
         instruction = "Answer this question using only the supplied evidence: " + case["question"]
         if strict:
-            prompt, _ = build_section_extraction_prompt(case["id"], instruction + " Cite supporting [P...] IDs inline in summary text as well as source_span_ids. Do not invent citations.", "")
+            prompt, _ = build_section_extraction_prompt(
+                case["id"],
+                instruction + " Return valid JSON only. Cite every summary sentence, including limitations, with the specific "
+                "passages it relies on. Use separate bracketed IDs before the final punctuation, "
+                "for example [P1][P2]. Do not use ranges or parentheses. Keep source_span_ids "
+                "in the evidence list as well. Never invent IDs or cite unrelated passages.",
+                "",
+            )
             prompt += "\n\n".join(f"[{row['id']}] source characters [{row['start_char']}, {row['end_char']})\n{row['text']}" for row in passages)
         else:
             prompt, passages = build_section_extraction_prompt(case["id"], instruction, source)
         body = {"api_provider": model["provider"], "model": model["model"], "messages": [{"role": "user", "content": prompt}], "stream": False, "save_to_db": False,
                 **{key: model[key] for key in ("max_tokens", "temperature", "top_p") if key in model}}
+        if strict and model["provider"].lower() in {"openai", "deepseek"}:
+            body["response_format"] = {"type": "json_object"}
         if "reasoning_effort" in model:
             body["extra_body"] = {"reasoning_effort": model["reasoning_effort"]}
         return self.request(f"qa:{model['key']}:{case['id']}:{context}", "qa", "POST", "/api/v1/chat/completions", body=body,

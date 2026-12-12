@@ -598,6 +598,10 @@ def test_strict_qa_uses_canonical_owned_ranges_and_retains_real_verifier_receipt
             assert canonical in prompt
             assert "The commission proposes keeping" not in prompt
             assert "cite" in prompt.lower()
+            assert body["response_format"] == {"type": "json_object"}
+            assert "Return valid JSON only" in prompt
+            assert "every summary sentence" in prompt and "including limitations" in prompt
+            assert "separate bracketed IDs" in prompt
             content = json.dumps({"summary": "Retain offices only if funded [P1].", "evidence": [{"claim": "Retain offices only if funded", "author": "Alice", "interpretation": "A conditional proposal", "limitations": "Funding required", "source_span_ids": ["P1"]}]})
             return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": content}}]})
         assert path == "/api/v1/research-workspace/citations/verify"

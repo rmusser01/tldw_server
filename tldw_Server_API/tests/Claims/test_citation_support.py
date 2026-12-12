@@ -916,3 +916,81 @@ def test_extraction_preserves_scope_of_proposal_limitations() -> None:
 
     prompt, _ = build_section_extraction_prompt("Budget", "", "Congress should review funding.")
     assert "The cited passages do not establish whether it was enacted" in prompt
+    assert "Leave limitations empty" in prompt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("include_effect", [True, False])
+async def test_listed_measures_need_separate_proposition_support(include_effect: bool) -> None:
+    """A potential outcome cannot be smuggled into an otherwise valid package."""
+    source = "Build parks. Plant trees. Improve paths."
+    measures = ["parks", "trees", "improved paths"]
+    if include_effect:
+        measures.insert(2, "reduced pollution")
+    statement = "The package includes " + ", ".join(measures[:-1]) + ", and " + measures[-1] + "."
+
+    async def analyze(*args, **kwargs):
+        raw = response()
+        message = raw["choices"][0]["message"]
+        data = json.loads(message["content"])
+        data["propositions"] = [
+            {"claim": term, "evidence": quote, "supported": True}
+            for term, quote in zip(["parks", "trees", "improved paths"], source.split(". "))
+        ]
+        message["content"] = json.dumps(data)
+        return raw
+
+    result = await verify_cited_text(
+        statement + " [P1]", {"P1": {"text": source}},
+        provider="openai", model="test-judge", analyze_fn=analyze,
+    )
+    assert result["verdict"] == ("needs_revision" if include_effect else "supported")
+
+
+def test_regulatory_conditions_are_checked_on_the_governed_action() -> None:
+    """Scope checks should preserve authority without transferring it to unrelated proposals."""
+    from tldw_Server_API.app.core.Claims_Extraction.claims_engine import HybridClaimVerifier
+
+    prompt = HybridClaimVerifier(None, strict_citation_support=True)._judge_prompt(
+        "The agency proposes fees.", "Where permitted by law, the agency should charge fees."
+    )
+    assert "regulatory permission" in prompt
+
+
+def test_simple_policy_lists_exclude_nested_lists() -> None:
+    """Complex punctuation should fall back to normal semantic review."""
+    from tldw_Server_API.app.core.Claims_Extraction.claims_engine import policy_list_items
+
+    assert policy_list_items("Steps include tea, fruit (pears, plums), and nuts.") == []
+    assert policy_list_items("Steps include tea, fruit, and nuts.") == ["tea", "fruit", "nuts"]
+
+
+@pytest.mark.parametrize("second", ["Build paths.", "Invent paths.", ""])
+def test_list_evidence_can_span_passages_but_every_quote_must_resolve(second: str) -> None:
+    """One summary category can represent multiple separately stated actions."""
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _strict_response
+    from tldw_Server_API.app.core.Claims_Extraction.claims_engine import Document
+
+    raw = response()
+    message = raw["choices"][0]["message"]
+    data = json.loads(message["content"])
+    data["propositions"] = [
+        {"claim": "parks and paths", "evidence": "Build parks. || " + second, "supported": True},
+        {"claim": "trees", "evidence": "Plant trees.", "supported": True},
+        {"claim": "benches", "evidence": "Install benches.", "supported": True},
+    ]
+    message["content"] = json.dumps(data)
+    docs = [Document(id="P1", content="Build parks. Plant trees.", metadata={}, score=0.0),
+            Document(id="P2", content="Build paths. Install benches.", metadata={}, score=0.0)]
+    verdict = _strict_response(raw, "The package includes parks and paths, trees, and benches.", docs)
+    assert verdict["label"] == ("supported" if second == "Build paths." else "nei")
+
+
+def test_causal_relative_clause_requires_the_correct_antecedent() -> None:
+    """Do not transfer a nearby finding to a different program."""
+    from tldw_Server_API.app.core.Claims_Extraction.claims_engine import HybridClaimVerifier
+
+    prompt = HybridClaimVerifier(None, strict_citation_support=True)._judge_prompt(
+        "The program funds libraries, which the author says can increase traffic.", "Other programs increase traffic."
+    )
+    assert "antecedent" in prompt
