@@ -14,6 +14,7 @@ Implements:
 """
 
 import asyncio  # noqa: E402
+import codecs  # noqa: E402
 import contextvars  # noqa: E402
 import hashlib  # noqa: E402
 import inspect  # noqa: E402
@@ -3656,7 +3657,12 @@ async def _iter_sse_events_from_bytes(
     *,
     on_body_started: Callable[[], None] | None = None,
 ) -> AsyncGenerator[SSEEvent, None]:
-    """Parse SSE events and report the first non-empty response body chunk."""
+    """Decode UTF-8 across chunks and report the first non-empty body chunk.
+
+    Replace malformed sequences in complete frames. At EOF any pending bytes
+    belong to an unterminated frame and are discarded with that frame.
+    """
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     buffer = ""
     iterator = byte_iter.__aiter__()
     try:
@@ -3667,7 +3673,7 @@ async def _iter_sse_events_from_bytes(
                 on_body_started()
                 on_body_started = None
             try:
-                text = chunk.decode("utf-8", errors="replace")
+                text = decoder.decode(chunk)
             except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS as e:
                 raise StreamingProtocolError(f"Failed to decode SSE chunk: {e}")  # noqa: B904, TRY003
             buffer += text
