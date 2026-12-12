@@ -706,6 +706,37 @@ class UnifiedEvaluationService:
 
     # ============= Specialized Evaluations =============
 
+    async def _notify_specialized_completion(
+        self,
+        *,
+        user_id: str,
+        webhook_user_id: Optional[str],
+        evaluation_id: str,
+        data: dict[str, Any],
+    ) -> None:
+        """Send one completion for a stored result across direct, API, and batch calls."""
+        if not self.enable_webhooks or self.webhook_manager is None:
+            return
+
+        async def deliver() -> None:
+            try:
+                owner = webhook_user_id_from_value(webhook_user_id) or webhook_user_id_from_value(user_id) or user_id
+                if owner == "single_user":
+                    owner = f"user_{DatabasePaths.get_single_user_id()}"
+                await self.webhook_manager.send_webhook(
+                    user_id=owner,
+                    event=WebhookEvent.EVALUATION_COMPLETED,
+                    evaluation_id=evaluation_id,
+                    data=data,
+                )
+            except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS as exc:
+                logger.warning("Evaluation completion webhook failed error_type={}", type(exc).__name__)
+
+        if is_test_mode():
+            await deliver()
+        else:
+            asyncio.create_task(deliver())
+
     async def evaluate_geval(
         self,
         source_text: str,
@@ -793,42 +824,16 @@ class UnifiedEvaluationService:
                 }
             )
 
-            # Emit webhook for completion (await in TEST_MODE for deterministic tests)
-            if self.enable_webhooks:
-                try:
-                    import asyncio as _asyncio
-                    effective_user_id = webhook_user_id_from_value(webhook_user_id) or webhook_user_id_from_value(user_id) or user_id
-                    if effective_user_id == "single_user":
-                        try:
-                            from tldw_Server_API.app.core.config import settings as _app_settings
-                            effective_user_id = f"user_{_app_settings.get('SINGLE_USER_FIXED_ID', '1')}"
-                        except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS:
-                            effective_user_id = "user_1"
-                    if self.webhook_manager and is_test_mode():
-                        await self.webhook_manager.send_webhook(
-                            user_id=effective_user_id,
-                            event=WebhookEvent.EVALUATION_COMPLETED,
-                            evaluation_id=eval_id,
-                            data={
-                                "evaluation_type": "geval",
-                                "average_score": result.get("average_score", 0.0),
-                                "processing_time": evaluation_time
-                            }
-                        )
-                    elif self.webhook_manager:
-                        _asyncio.create_task(self.webhook_manager.send_webhook(
-                            user_id=effective_user_id,
-                            event=WebhookEvent.EVALUATION_COMPLETED,
-                            evaluation_id=eval_id,
-                            data={
-                                "evaluation_type": "geval",
-                                "average_score": result.get("average_score", 0.0),
-                                "processing_time": evaluation_time
-                            }
-                        ))
-                except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS:
-                    # Never fail the evaluation due to webhook issues
-                    pass
+            await self._notify_specialized_completion(
+                user_id=user_id,
+                webhook_user_id=webhook_user_id,
+                evaluation_id=eval_id,
+                data={
+                    "evaluation_type": "geval",
+                    "average_score": result.get("average_score", 0.0),
+                    "processing_time": evaluation_time,
+                },
+            )
 
             return {
                 "evaluation_id": eval_id,
@@ -931,41 +936,16 @@ class UnifiedEvaluationService:
                 }
             )
 
-            # Emit webhook for completion (await in TEST_MODE for deterministic tests)
-            if self.enable_webhooks:
-                try:
-                    import asyncio as _asyncio
-                    effective_user_id = webhook_user_id_from_value(webhook_user_id) or webhook_user_id_from_value(user_id) or user_id
-                    if effective_user_id == "single_user":
-                        try:
-                            from tldw_Server_API.app.core.config import settings as _app_settings
-                            effective_user_id = f"user_{_app_settings.get('SINGLE_USER_FIXED_ID', '1')}"
-                        except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS:
-                            effective_user_id = "user_1"
-                    if self.webhook_manager and is_test_mode():
-                        await self.webhook_manager.send_webhook(
-                            user_id=effective_user_id,
-                            event=WebhookEvent.EVALUATION_COMPLETED,
-                            evaluation_id=eval_id,
-                            data={
-                                "evaluation_type": "rag",
-                                "overall_score": results.get("overall_score"),
-                                "processing_time": evaluation_time
-                            }
-                        )
-                    elif self.webhook_manager:
-                        _asyncio.create_task(self.webhook_manager.send_webhook(
-                            user_id=effective_user_id,
-                            event=WebhookEvent.EVALUATION_COMPLETED,
-                            evaluation_id=eval_id,
-                            data={
-                                "evaluation_type": "rag",
-                                "overall_score": results.get("overall_score"),
-                                "processing_time": evaluation_time
-                            }
-                        ))
-                except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS:
-                    pass
+            await self._notify_specialized_completion(
+                user_id=user_id,
+                webhook_user_id=webhook_user_id,
+                evaluation_id=eval_id,
+                data={
+                    "evaluation_type": "rag",
+                    "overall_score": results.get("overall_score"),
+                    "processing_time": evaluation_time,
+                },
+            )
 
             return {
                 "evaluation_id": eval_id,
@@ -1043,41 +1023,16 @@ class UnifiedEvaluationService:
                 }
             )
 
-            # Emit webhook for completion (await in TEST_MODE for deterministic tests)
-            if self.enable_webhooks:
-                try:
-                    import asyncio as _asyncio
-                    effective_user_id = webhook_user_id_from_value(webhook_user_id) or webhook_user_id_from_value(user_id) or user_id
-                    if effective_user_id == "single_user":
-                        try:
-                            from tldw_Server_API.app.core.config import settings as _app_settings
-                            effective_user_id = f"user_{_app_settings.get('SINGLE_USER_FIXED_ID', '1')}"
-                        except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS:
-                            effective_user_id = "user_1"
-                    if self.webhook_manager and is_test_mode():
-                        await self.webhook_manager.send_webhook(
-                            user_id=effective_user_id,
-                            event=WebhookEvent.EVALUATION_COMPLETED,
-                            evaluation_id=eval_id,
-                            data={
-                                "evaluation_type": "response_quality",
-                                "overall_quality": results.get("overall_quality", 0.0),
-                                "processing_time": evaluation_time
-                            }
-                        )
-                    elif self.webhook_manager:
-                        _asyncio.create_task(self.webhook_manager.send_webhook(
-                            user_id=effective_user_id,
-                            event=WebhookEvent.EVALUATION_COMPLETED,
-                            evaluation_id=eval_id,
-                            data={
-                                "evaluation_type": "response_quality",
-                                "overall_quality": results.get("overall_quality", 0.0),
-                                "processing_time": evaluation_time
-                            }
-                        ))
-                except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS:
-                    pass
+            await self._notify_specialized_completion(
+                user_id=user_id,
+                webhook_user_id=webhook_user_id,
+                evaluation_id=eval_id,
+                data={
+                    "evaluation_type": "response_quality",
+                    "overall_quality": results.get("overall_quality", 0.0),
+                    "processing_time": evaluation_time,
+                },
+            )
 
             return {
                 "evaluation_id": eval_id,
