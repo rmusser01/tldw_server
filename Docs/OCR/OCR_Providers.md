@@ -226,7 +226,8 @@ Docs
 Summary
 - Supports local Transformers inference (ByteDance/Dolphin-v2) and remote Dolphin servers.
 - Returns Markdown as-is; also captures JSON outputs inline when enabled.
-- Opt-in only (use `ocr_backend=dolphin` or include in `OCR.backend_priority`).
+- Both automatic modes skip Dolphin unless it appears in the configured priority. You can select it explicitly with `ocr_backend=dolphin` or include it in `[OCR]` using `backend_priority = ["dolphin", "tesseract"]` or `backend_priority = dolphin, tesseract`.
+- Discovery reports availability separately from automatic eligibility. A malformed JSON array does not opt in any provider. The llama.cpp and ChatLLM eligibility flags still apply to configured priorities.
 
 Environment
 - `DOLPHIN_MODE`: `auto` (default), `transformers`, `remote`.
