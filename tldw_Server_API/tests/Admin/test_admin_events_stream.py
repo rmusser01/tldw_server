@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 import multiprocessing
-from contextlib import aclosing
+from contextlib import aclosing, closing
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
+from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI, Request
@@ -17,11 +19,9 @@ from tldw_Server_API.app.api.v1.endpoints.admin import admin_events_stream as ev
 
 
 @pytest.fixture
-def bus(monkeypatch: pytest.MonkeyPatch) -> events.AdminEventBus:
-    """Isolate each stream from other in-process producers."""
-    instance = events.AdminEventBus()
-    monkeypatch.setattr(events, "_event_bus", instance)
-    return instance
+async def bus() -> events.AdminEventBus:
+    """Use the same process-local bus as the route and its producers."""
+    return await events.get_admin_event_bus()
 
 
 @pytest.mark.unit
@@ -42,12 +42,17 @@ def test_openapi_identifies_live_sources_and_process_scope() -> None:
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_real_acp_session_handlers_publish_only_lifecycle_metadata(
-    bus: events.AdminEventBus, monkeypatch: pytest.MonkeyPatch
+    bus: events.AdminEventBus, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from tldw_Server_API.app.api.v1.endpoints import agent_client_protocol as acp
+    from tldw_Server_API.app.core.Agent_Client_Protocol import config, runner_client
+    from tldw_Server_API.app.core.DB_Management import ACP_Audit_DB
+    from tldw_Server_API.app.services import admin_acp_sessions_service
 
+    session_id = str(uuid4())
     runner = SimpleNamespace(
-        create_session=AsyncMock(return_value="session-1"),
+        is_running=True,
+        create_session=AsyncMock(return_value=session_id),
         verify_session_access=AsyncMock(return_value=True),
         close_session=AsyncMock(),
         agent_capabilities={},
@@ -55,19 +60,20 @@ async def test_real_acp_session_handlers_publish_only_lifecycle_metadata(
     store = AsyncMock()
     store.check_session_quota.return_value = None
     store.register_session.return_value = None
-    monkeypatch.setattr(acp, "get_runner_client", AsyncMock(return_value=runner))
-    monkeypatch.setattr(acp, "get_acp_session_store", AsyncMock(return_value=store))
-    for name in ("_acp_record_audit_event", "_acp_mark_reconciliation", "_acp_enforce_control_rate_limit"):
-        monkeypatch.setattr(acp, name, Mock())
+    monkeypatch.setattr(config, "load_acp_sandbox_config", lambda: None)
+    monkeypatch.setattr(runner_client, "_runner_client", runner)
+    monkeypatch.setattr(admin_acp_sessions_service, "_store", store)
 
-    user = SimpleNamespace(id=7)
+    user = SimpleNamespace(id=701600)
     payload = acp.ACPSessionNewRequest(cwd="/private/work", agent_type="codex", name="Example", tags=["private"])
     response = await events.admin_events_stream(Request({"type": "http"}), categories=" AcP , ")
     async with aclosing(response.body_iterator) as frames:
         assert await frames.__anext__() == 'event: connected\ndata: {"subscriber_count": 1}\n\n'
-        session = await acp.acp_session_new(payload, user)
-        await acp.acp_session_close(acp.ACPSessionCloseRequest(session_id=session.session_id), user)
-        common = {"session_id": "session-1", "user_id": 7}
+        with closing(ACP_Audit_DB.ACPAuditDB(str(tmp_path / "audit.db"))) as audit:
+            monkeypatch.setattr(ACP_Audit_DB, "_audit_db", audit)
+            session = await acp.acp_session_new(payload, user)
+            await acp.acp_session_close(acp.ACPSessionCloseRequest(session_id=session.session_id), user)
+        common = {"session_id": session_id, "user_id": user.id}
         for name, expected in (
             ("acp_session_created", {**common, "agent_type": "codex", "name": "Example"}),
             ("acp_session_closed", common),
@@ -116,7 +122,8 @@ async def test_other_process_does_not_publish_to_local_subscriber(bus: events.Ad
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_admission_precedes_eviction_and_unfiltered_queue_stays_bounded(bus: events.AdminEventBus) -> None:
+async def test_admission_precedes_eviction_and_unfiltered_queue_stays_bounded() -> None:
+    bus = events.AdminEventBus()
     filtered = await bus.subscribe({"acp", "other"})
     everything = await bus.subscribe()
     await bus.publish({"event": "keep", "category": "acp"})
@@ -132,13 +139,10 @@ async def test_admission_precedes_eviction_and_unfiltered_queue_stays_bounded(bu
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_elapsed_deadline_beats_ready_events_and_preserves_order(
-    bus: events.AdminEventBus, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_elapsed_deadline_beats_ready_events_and_preserves_order() -> None:
+    bus = events.AdminEventBus()
     clock = Mock(return_value=0.0)
-    monkeypatch.setattr(events, "time", SimpleNamespace(monotonic=clock))
-    response = await events.admin_events_stream(Request({"type": "http"}), categories="acp")
-    async with aclosing(response.body_iterator) as frames:
+    async with aclosing(bus.stream({"acp"}, clock=clock)) as frames:
         await frames.__anext__()
         for second in (1, 14, 15):
             clock.return_value = float(second)
@@ -151,12 +155,9 @@ async def test_elapsed_deadline_beats_ready_events_and_preserves_order(
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_unrelated_traffic_does_not_reset_idle_heartbeat(
-    bus: events.AdminEventBus, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(events, "_HEARTBEAT_SECONDS", 0.03)
-    response = await events.admin_events_stream(Request({"type": "http"}), categories="acp")
-    async with aclosing(response.body_iterator) as frames:
+async def test_unrelated_traffic_does_not_reset_idle_heartbeat() -> None:
+    bus = events.AdminEventBus()
+    async with aclosing(bus.stream({"acp"}, heartbeat_seconds=0.03)) as frames:
         await frames.__anext__()
 
         async def publish_noise() -> None:
