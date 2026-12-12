@@ -26,6 +26,19 @@ from tldw_Server_API.app.core.testing import is_test_mode
 _MEDIA_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = MEDIA_NONCRITICAL_EXCEPTIONS
 
 
+def configured_media_backend(config: ConfigParser | None) -> BackendType | None:
+    """Read the requested media backend without opening a store. Unknown stays unknown."""
+    mode = (os.getenv("CONTENT_DB_MODE") or os.getenv("TLDW_CONTENT_DB_BACKEND") or "").strip().lower()
+    if mode in {"postgres", "postgresql"}:
+        return BackendType.POSTGRESQL
+    if config is None:
+        return None
+    try:
+        return load_content_db_settings(config).backend_type
+    except _MEDIA_NONCRITICAL_EXCEPTIONS:
+        return None
+
+
 def _resolve_backend(
     self: Any,
     *,
@@ -44,15 +57,7 @@ def _resolve_backend(
         except _MEDIA_NONCRITICAL_EXCEPTIONS:
             parser = None
 
-    backend_mode_env = (os.getenv("CONTENT_DB_MODE") or os.getenv("TLDW_CONTENT_DB_BACKEND") or "").strip().lower()
-    forced_postgres = backend_mode_env in {"postgres", "postgresql"}
-
-    if not forced_postgres and parser is not None:
-        try:
-            content_settings = load_content_db_settings(parser)
-            forced_postgres = content_settings.backend_type == BackendType.POSTGRESQL
-        except _MEDIA_NONCRITICAL_EXCEPTIONS:
-            pass
+    forced_postgres = configured_media_backend(parser) == BackendType.POSTGRESQL
 
     try:
         test_mode = (
@@ -90,4 +95,4 @@ def _resolve_backend(
     )
 
 
-__all__ = ["_resolve_backend"]
+__all__ = ["_resolve_backend", "configured_media_backend"]
