@@ -237,7 +237,11 @@ python -m Helper_Scripts.AuthNZ.rotate_byok_keys --dry-run
 python -m Helper_Scripts.AuthNZ.rotate_byok_keys
 ```
 
-After a successful run, remove `BYOK_SECONDARY_ENCRYPTION_KEY` to enforce the new key.
+The dry run reports rows it could re-encrypt as `updated` and leaves stored credentials unchanged. Use the same primary and secondary keys for the live run.
+
+If a credential changes or disappears after rotation reads it, a failed conditional write leaves the concurrent change intact. The helper counts that row as `failed`, continues with the remaining rows, and exits with status 1. Keep both keys configured, investigate any other failures, then rerun the helper to read the latest credentials. Purged rows are absent on the next pass. Re-encrypting a retained, revoked credential leaves it revoked.
+
+Remove `BYOK_SECONDARY_ENCRYPTION_KEY` only after all writers use the new primary and a live run completes successfully.
 
 ## Error Codes
 
