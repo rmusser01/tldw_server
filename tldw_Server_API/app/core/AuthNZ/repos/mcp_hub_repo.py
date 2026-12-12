@@ -4586,6 +4586,58 @@ class McpHubRepo:
         usage_rules: dict[str, Any],
         actor_id: int | None,
     ) -> dict[str, Any]:
+        """Create or update one binding while preserving its original creator."""
+        return await self._write_credential_binding(
+            binding_target_type=binding_target_type,
+            binding_target_id=binding_target_id,
+            external_server_id=external_server_id,
+            slot_name=slot_name,
+            credential_ref=credential_ref,
+            binding_mode=binding_mode,
+            usage_rules=usage_rules,
+            actor_id=actor_id,
+            create_only=False,
+        )
+
+    async def create_credential_binding(
+        self,
+        *,
+        binding_target_type: str,
+        binding_target_id: str,
+        external_server_id: str,
+        slot_name: str | None = None,
+        credential_ref: str,
+        binding_mode: str,
+        usage_rules: dict[str, Any],
+        actor_id: int | None,
+    ) -> dict[str, Any]:
+        """Create a binding without replacing an existing slot."""
+        return await self._write_credential_binding(
+            binding_target_type=binding_target_type,
+            binding_target_id=binding_target_id,
+            external_server_id=external_server_id,
+            slot_name=slot_name,
+            credential_ref=credential_ref,
+            binding_mode=binding_mode,
+            usage_rules=usage_rules,
+            actor_id=actor_id,
+            create_only=True,
+        )
+
+    async def _write_credential_binding(
+        self,
+        *,
+        binding_target_type: str,
+        binding_target_id: str,
+        external_server_id: str,
+        slot_name: str | None = None,
+        credential_ref: str,
+        binding_mode: str,
+        usage_rules: dict[str, Any],
+        actor_id: int | None,
+        create_only: bool,
+    ) -> dict[str, Any]:
+        """Use the composite key as the arbiter for concurrent creates and replacements."""
         normalized_target_type = _normalize_credential_binding_target_type(binding_target_type)
         normalized_binding_mode = _normalize_credential_binding_mode(binding_mode)
         target_id = str(binding_target_id or "").strip()
@@ -4625,8 +4677,7 @@ class McpHubRepo:
             slot_name=normalized_slot_name,
         )
 
-        await self.db_pool.execute(
-            """
+        query = """
             INSERT INTO mcp_credential_bindings (
                 binding_target_type,
                 binding_target_id,
@@ -4640,85 +4691,66 @@ class McpHubRepo:
                 created_at,
                 updated_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                normalized_target_type,
-                target_id,
-                external_server_id.strip(),
-                normalized_slot_name,
-                normalized_credential_ref,
-                normalized_binding_mode,
-                json.dumps(usage),
-                actor_id,
-                actor_id,
-                ts,
-                ts,
-            ),
-        )
-        row = await self.db_pool.fetchone(
+            ON CONFLICT(binding_target_type, binding_target_id, external_server_id, slot_name)
+        """
+        if create_only:
+            query += " DO NOTHING"
+        else:
+            query += """
+                DO UPDATE SET
+                    credential_ref = excluded.credential_ref,
+                    binding_mode = excluded.binding_mode,
+                    usage_rules_json = excluded.usage_rules_json,
+                    updated_by = excluded.updated_by,
+                    updated_at = excluded.updated_at
             """
-            SELECT id,
-                   binding_target_type,
-                   binding_target_id,
-                   external_server_id,
-                   slot_name,
-                   credential_ref,
-                   binding_mode,
-                   usage_rules_json,
-                   created_by,
-                   updated_by,
-                   created_at,
-                   updated_at
-            FROM mcp_credential_bindings
-            WHERE binding_target_type = ?
-              AND binding_target_id = ?
-              AND external_server_id = ?
-              AND slot_name = ?
-            """,
-            (normalized_target_type, target_id, external_server_id.strip(), normalized_slot_name),
+        params = (
+            normalized_target_type,
+            target_id,
+            external_server_id.strip(),
+            normalized_slot_name,
+            normalized_credential_ref,
+            normalized_binding_mode,
+            json.dumps(usage),
+            actor_id,
+            actor_id,
+            ts,
+            ts,
         )
-        return self._normalize_credential_binding_row(self._row_to_dict(row) if row else None) or {}
+        # Read our own write before releasing the row lock, including on SQLite without RETURNING.
+        async with self.db_pool.transaction() as conn:
+            result = await self._conn_execute(conn, query, params)
+            if self._command_touched_rows(result):
+                row = await self._conn_fetchone(
+                    conn,
+                    """
+                    SELECT id,
+                           binding_target_type,
+                           binding_target_id,
+                           external_server_id,
+                           slot_name,
+                           credential_ref,
+                           binding_mode,
+                           usage_rules_json,
+                           created_by,
+                           updated_by,
+                           created_at,
+                           updated_at
+                    FROM mcp_credential_bindings
+                    WHERE binding_target_type = ?
+                      AND binding_target_id = ?
+                      AND external_server_id = ?
+                      AND slot_name = ?
+                    """,
+                    (normalized_target_type, target_id, external_server_id.strip(), normalized_slot_name),
+                )
+                if not row:
+                    raise RuntimeError("Credential binding missing after write")
+                return self._normalize_credential_binding_row(row) or {}
 
-    async def create_credential_binding(
-        self,
-        *,
-        binding_target_type: str,
-        binding_target_id: str,
-        external_server_id: str,
-        slot_name: str | None = None,
-        credential_ref: str,
-        binding_mode: str,
-        usage_rules: dict[str, Any],
-        actor_id: int | None,
-    ) -> dict[str, Any]:
-        existing = await self.db_pool.fetchone(
-            """
-            SELECT id
-            FROM mcp_credential_bindings
-            WHERE binding_target_type = ?
-              AND binding_target_id = ?
-              AND external_server_id = ?
-              AND slot_name = ?
-            """,
-            (
-                _normalize_credential_binding_target_type(binding_target_type),
-                str(binding_target_id or "").strip(),
-                external_server_id.strip(),
-                _normalize_slot_name(slot_name, allow_blank=True),
-            ),
-        )
-        if existing is not None:
+        if create_only:
             raise ValueError("credential binding already exists for target, server, and slot")
-        return await self.upsert_credential_binding(
-            binding_target_type=binding_target_type,
-            binding_target_id=binding_target_id,
-            external_server_id=external_server_id,
-            slot_name=slot_name,
-            credential_ref=credential_ref,
-            binding_mode=binding_mode,
-            usage_rules=usage_rules,
-            actor_id=actor_id,
-        )
+        raise RuntimeError("Credential binding was not updated")
 
     async def list_credential_bindings(
         self,
