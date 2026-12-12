@@ -228,6 +228,7 @@ Audio Studio job payloads are sanitized before persistence. Client requests must
   - `JOBS_RETENTION_DAYS_CANCELLED` (default 60)
   - `JOBS_RETENTION_DAYS_QUARANTINED` (default 90)
   - `JOBS_RETENTION_DAYS_NONTERMINAL` (default 0): Days to retain non-terminal (`queued|processing`). Disabled when 0 (recommended unless intentional).
+  - Archived failures keep their structured error class and stack, failure timeline, request and trace IDs, completion token, and quarantine history. Older archives can have null diagnostics when the live row is gone.
   - `JOBS_ARCHIVE_COMPRESS` (default false): When archiving, also write compressed copies of `payload`/`result` to `jobs_archive.payload_compressed` / `result_compressed`.
     - SQLite stores Base64-encoded `gzip64:<...>` strings. Postgres stores raw `BYTEA`.
   - `JOBS_ARCHIVE_COMPRESS_DROP_JSON` (default false): If true, set `payload`/`result` to NULL in the archive (use compressed columns only).
