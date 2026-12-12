@@ -375,8 +375,11 @@ async def test_default_character_cache_invalidated_on_empty_update_payload():
 
 @pytest.mark.asyncio
 async def test_ensure_default_character_async_clears_pending_on_cancel(monkeypatch):
-    """Cancelling _ensure_default_character_async must clear _default_char_ensure_pending."""
+    """Cancelling an observer must allow a retry after its worker finishes."""
+    from concurrent.futures import Future
+
     from tldw_Server_API.app.core.Character_Chat import chacha_db_provider
+    from tldw_Server_API.app.core.DB_Management.chacha.default_character_state import DefaultCharacterState
 
     class _FakeRuntime:
         def executor(self):
@@ -399,11 +402,15 @@ async def test_ensure_default_character_async_clears_pending_on_cancel(monkeypat
 
     monkeypatch.setattr(chacha_db_provider.asyncio, "wait_for", _slow_wait_for)
 
-    db_stub = SimpleNamespace(_default_char_ensure_pending=True)
-    task = asyncio.create_task(chacha_db_provider._ensure_default_character_async(db_stub, user_id=1))
+    state = DefaultCharacterState()
+    db_stub = SimpleNamespace(default_character_state=state)
+    worker = state.start("default", Future)
+    task = asyncio.create_task(chacha_db_provider._ensure_default_character_async(db_stub, user_id=1, worker=worker))
     await started.wait()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    assert db_stub._default_char_ensure_pending is False
+    assert state.start("default", Future) is None
+    worker.set_result(7)
+    assert state.start("default", Future) is not None
