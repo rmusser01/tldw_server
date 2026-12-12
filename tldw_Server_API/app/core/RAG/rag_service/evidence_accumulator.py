@@ -11,9 +11,9 @@ Design:
 - Deduplicates and merges results across rounds
 """
 
+import asyncio
 import hashlib
 import re
-import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -140,133 +140,92 @@ class EvidenceAccumulator:
             initial_results: Documents from initial retrieval
             retrieval_fn: Async function to call for additional retrieval
                          Signature: async (query: str, exclude_ids: Set[str]) -> List[Document]
-            time_budget_sec: Optional time budget for accumulation
+            time_budget_sec: Shared budget in seconds, including the first assessment.
+                None means unlimited. A nonpositive value admits no evidence.
 
         Returns:
-            AccumulationResult with all accumulated evidence
+            Unique documents in retrieval order. When a limit stops accumulation,
+            metadata['stop_reason'] is 'time_budget' or 'max_docs_total'.
         """
-        start_time = time.time()
+        clock = asyncio.get_running_loop().time
+        start_time = clock()
+        deadline = None if time_budget_sec is None else start_time + time_budget_sec
         self._verification_failure = None
-        deadline = start_time + time_budget_sec if time_budget_sec else None
+        documents: list[Document] = []
+        seen: set[str] = set()
+        rounds = [AccumulationRound(1, query, [], 0.0)]
+        is_sufficient = False
+        reason = ""
+        gap_queries: list[str] = []
 
-        # Track all documents and their hashes
-        all_documents: list[Document] = []
-        seen_hashes: set[str] = set()
-        rounds: list[AccumulationRound] = []
+        def limit_reached() -> Optional[str]:
+            if len(documents) >= self.max_docs_total:
+                return "max_docs_total"
+            if deadline is not None and clock() >= deadline:
+                return "time_budget"
+            return None
 
-        # Add initial results
-        for doc in initial_results:
-            doc_hash = _compute_document_hash(doc)
-            if doc_hash not in seen_hashes:
-                seen_hashes.add(doc_hash)
-                all_documents.append(doc)
-
-        rounds.append(AccumulationRound(
-            round_number=1,
-            query=query,
-            documents=initial_results,
-            duration_sec=0.0,
-            gap_queries=[],
-        ))
-
-        # Check if we already have sufficient evidence
-        is_sufficient, reason, gap_queries = await self._assess_evidence(
-            query, all_documents
-        )
-
-        if is_sufficient or len(all_documents) >= self.max_docs_total:
-            return AccumulationResult(
-                query=query,
-                documents=all_documents,
-                rounds=rounds,
-                total_rounds=1,
-                is_sufficient=is_sufficient,
-                sufficiency_reason=reason,
-                total_duration_sec=time.time() - start_time,
-                metadata={
-                    "initial_docs": len(initial_results),
-                    **self._trust_metadata(),
-                },
-            )
-
-        # Iterative accumulation
-        current_round = 1
-        while current_round < self.max_rounds:
-            # Check time budget
-            if deadline and time.time() >= deadline:
-                logger.debug("Evidence accumulation stopped: time budget exhausted")
-                break
-
-            # Check document budget
-            if len(all_documents) >= self.max_docs_total:
-                logger.debug("Evidence accumulation stopped: max docs reached")
-                break
-
-            current_round += 1
-            round_start = time.time()
-
-            # Use gap queries or variations of original query
-            queries_to_try = gap_queries if gap_queries else [self._generate_variation(query, current_round)]
-
-            round_documents: list[Document] = []
-            exclude_ids = {doc.id for doc in all_documents}
-
-            for gap_query in queries_to_try[:3]:  # Max 3 gap queries per round
-                try:
-                    new_docs = await retrieval_fn(gap_query, exclude_ids)
-                    for doc in new_docs:
-                        doc_hash = _compute_document_hash(doc)
-                        if doc_hash not in seen_hashes:
-                            seen_hashes.add(doc_hash)
-                            all_documents.append(doc)
-                            round_documents.append(doc)
-                            exclude_ids.add(doc.id)
-
-                        if len(all_documents) >= self.max_docs_total:
-                            break
-                except Exception:
-                    logger.warning("Retrieval error during evidence accumulation round")
-                    continue
-
-                if len(all_documents) >= self.max_docs_total:
+        def admit(candidates: list[Document]) -> None:
+            for doc in candidates:
+                if limit_reached():
                     break
+                key = _compute_document_hash(doc)
+                if key not in seen:
+                    seen.add(key)
+                    documents.append(doc)
+                    rounds[-1].documents.append(doc)
 
-            round_duration = time.time() - round_start
-            rounds.append(AccumulationRound(
-                round_number=current_round,
-                query=queries_to_try[0] if queries_to_try else query,
-                documents=round_documents,
-                duration_sec=round_duration,
-                gap_queries=gap_queries,
-            ))
+        admit(initial_results)
+        # A single cancellation scope also covers partial rounds. Explicit checks
+        # guard synchronous work and coroutines which finish without suspending.
+        budget = asyncio.timeout_at(deadline)
+        try:
+            async with budget:
+                while not limit_reached():
+                    is_sufficient, reason, gap_queries = await self._assess_evidence(query, documents)
+                    if is_sufficient or len(rounds) >= self.max_rounds or limit_reached():
+                        break
 
-            # Check if we found enough new documents
-            if len(round_documents) < self.min_docs_per_round:
-                logger.debug(f"Evidence accumulation stopped: insufficient new docs in round {current_round}")
-                break
+                    number = len(rounds) + 1
+                    queries = gap_queries or [self._generate_variation(query, number)]
+                    current = AccumulationRound(number, queries[0], [], 0.0, gap_queries)
+                    rounds.append(current)
+                    started = clock()
+                    try:
+                        for gap_query in queries[:3]:
+                            if limit_reached():
+                                break
+                            try:
+                                admit(await retrieval_fn(gap_query, {doc.id for doc in documents}))
+                            except Exception:
+                                logger.warning("Retrieval error during evidence accumulation round")
+                    finally:
+                        current.duration_sec = clock() - started
+                    if len(current.documents) < self.min_docs_per_round:
+                        break
+        except TimeoutError:
+            if not budget.expired():
+                raise
 
-            # Re-assess evidence
-            is_sufficient, reason, gap_queries = await self._assess_evidence(
-                query, all_documents
+        stop_reason = limit_reached()
+        if stop_reason:
+            is_sufficient = False
+            reason = (
+                "Document limit reached" if stop_reason == "max_docs_total" else "Time budget exhausted"
             )
-
-            if is_sufficient:
-                break
-
-        # Final result
-        total_duration = time.time() - start_time
         return AccumulationResult(
             query=query,
-            documents=all_documents,
+            documents=documents,
             rounds=rounds,
             total_rounds=len(rounds),
             is_sufficient=is_sufficient,
             sufficiency_reason=reason,
-            total_duration_sec=total_duration,
+            total_duration_sec=clock() - start_time,
             metadata={
                 "initial_docs": len(initial_results),
-                "final_docs": len(all_documents),
-                "docs_added": len(all_documents) - len(initial_results),
+                "final_docs": len(documents),
+                "docs_added": len(documents) - len(rounds[0].documents),
+                **({"stop_reason": stop_reason} if stop_reason else {}),
                 **self._trust_metadata(),
             },
         )
