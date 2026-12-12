@@ -48,7 +48,7 @@ import {
 import { useMobile } from "@/hooks/useMediaQuery"
 import { persistWorkspaceArtifact, hasCanonicalArtifactWorkspace } from "@/services/workspace-artifact-persistence"
 import { loadServicePromptSnapshot, type ServicePromptSnapshot } from "@/services/service-prompts"
-import { hasWorkspaceArtifactOrigin, sameWorkspaceArtifactPayload, workspaceArtifactDraftPayload } from "@/store/workspace-artifact-codec"
+import { getStoredWorkspaceFileRef, hasWorkspaceArtifactOrigin, sameWorkspaceArtifactPayload, workspaceArtifactDraftPayload } from "@/store/workspace-artifact-codec"
 import { hasResearchWorkspaceMigrationTombstone, useWorkspaceStore } from "@/store/workspace"
 import type { AudioTtsProvider } from "@/types/workspace"
 import { OUTPUT_TYPES } from "@/types/workspace"
@@ -128,7 +128,7 @@ export { estimateGenerationSeconds, estimateGenerationTokens, estimateGeneration
 // ─────────────────────────────────────────────────────────────────────────────
 
 // Icon mapping for artifact types
-const StoredAudioArtifactViewer = React.lazy(() => import("./StoredAudioArtifactViewer"))
+const StoredMediaArtifactViewer = React.lazy(() => import("./StoredAudioArtifactViewer"))
 
 const ARTIFACT_TYPE_ICONS: Record<ArtifactType, React.ElementType> = {
   audio_overview: Headphones,
@@ -1550,17 +1550,19 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     const responsiveModalProps = (desktopWidth: number) =>
       getResponsiveArtifactModalProps(isMobile, desktopWidth)
 
-    if (artifact.type === "audio_overview" && artifact.audioFormat !== "browser" &&
-        (!artifact.audioUrl || artifact.exportRefs?.some(ref => ref.sourceType === "storage_file"))) {
+    const syncedMedia = artifact.versionMetadata?.studioFile !== undefined &&
+      ["audio_overview", "video_overview", "infographic"].includes(artifact.type)
+    if (syncedMedia || (artifact.type === "audio_overview" && artifact.audioFormat !== "browser" &&
+        (!artifact.audioUrl || artifact.exportRefs?.some(ref => ref.sourceType === "storage_file")))) {
       const viewer = createEditorGuard()
       try {
         const modal = artifactModal.info({
           title: artifact.title,
           content: renderArtifactModalContent(
-            <StoredAudioArtifactViewer artifact={artifact} workspaceId={workspaceId ?? ""} isCurrent={viewer.isCurrent} />,
+            <StoredMediaArtifactViewer artifact={artifact} workspaceId={workspaceId ?? ""} isCurrent={viewer.isCurrent} />,
             t("playground:studio.loadingOutputViewer", "Loading output viewer...")
           ),
-          ...responsiveModalProps(560),
+          ...responsiveModalProps(artifact.type === "audio_overview" ? 560 : 960),
           afterClose: viewer.afterClose,
         })
         viewer.attach(modal)
@@ -1770,10 +1772,24 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     }
 
     if (artifact.content || hasTraceableArtifactMetadata(artifact)) {
+      let deckName: string | undefined
+      if (artifact.type === "slides" && artifact.versionMetadata?.studioFile !== undefined) {
+        try {
+          const ref = getStoredWorkspaceFileRef(artifact)
+          if ("name" in ref) deckName = ref.name
+        } catch {
+          messageApi.error(t("common:downloadError", "Download failed"))
+        }
+      }
       openArtifactViewer({
         title: artifact.title,
         content: (
           <div className="max-h-[70vh] space-y-4 overflow-y-auto">
+            {deckName && (
+              <Button onClick={() => handleDownloadArtifact(artifact)}>
+                {t("common:download", "Download")} {deckName}
+              </Button>
+            )}
             {hasTraceableArtifactMetadata(artifact) && (
               <TraceableArtifactDetail artifact={artifact} />
             )}

@@ -10,7 +10,7 @@ import { buildUnknownResearchWorkspaceCapabilities } from "../research-workspace
 import { createGroundedClaimVerification } from "./studio-test-fixtures"
 
 const storedAudioRead = vi.hoisted(() => vi.fn())
-vi.mock("@/services/workspace-artifact-audio", () => ({ readStoredWorkspaceAudio: storedAudioRead }))
+vi.mock("@/services/workspace-artifact-audio", () => ({ readStoredWorkspaceFile: storedAudioRead }))
 const mediaSave = vi.hoisted(() => vi.fn(async artifact => artifact))
 vi.mock("@/services/workspace-artifact-persistence", () => ({
   persistWorkspaceArtifact: mediaSave, hasCanonicalArtifactWorkspace: () => false,
@@ -418,7 +418,7 @@ const expandGeneratedOutputsSection = () => {
 }
 
 const renderExpandedStudioPane = (props: Record<string, unknown> = {}) => {
-  const renderResult = render(<StudioPane {...props} />)
+  const renderResult = render(<StudioPane {...props} />, { wrapper: MemoryRouter })
   expandStudioOptionsSection()
   expandOutputTypesSection()
   expandGeneratedOutputsSection()
@@ -666,6 +666,49 @@ describe("StudioPane Stage 3 information architecture and UX polish", () => {
       expect(signal.aborted).toBe(true)
       expect(revoke).toHaveBeenCalledExactlyOnceWith("blob:saved-audio")
     } finally { view.unmount(); vi.unstubAllGlobals() }
+  })
+
+  it("opens a synced image without any local output handle", async () => {
+    const image = {
+      id: "image", type: "infographic", title: "Synced diagram", status: "completed",
+      workspaceArtifactId: "image", workspaceArtifactVersion: 2, createdAt: new Date(),
+      versionMetadata: { studioFile: {
+        display_name: "Diagram.png", mime_type: "image/png", size_bytes: 3, sha256: "a".repeat(64),
+      } },
+    }
+    workspaceStoreState.generatedArtifacts = [image]
+    storedAudioRead.mockResolvedValue(new Blob(["png"], { type: "image/png" }))
+    class FileURL extends URL {
+      static createObjectURL = () => "blob:diagram"
+      static revokeObjectURL = vi.fn()
+    }
+    vi.stubGlobal("URL", FileURL)
+    const view = render(<ConfigProvider theme={{ token: { motion: false } }}><MemoryRouter><StudioPane /></MemoryRouter></ConfigProvider>)
+    try {
+      expandGeneratedOutputsSection()
+      fireEvent.click(screen.getByRole("button", { name: "View" }))
+      expect(await screen.findByRole("img", { name: image.title })).toHaveAttribute("src", "blob:diagram")
+      expect(storedAudioRead).toHaveBeenCalledWith(image, expect.objectContaining({ workspaceId: "workspace-a" }))
+      expect(mockDownloadOutput).not.toHaveBeenCalled()
+    } finally { view.unmount(); vi.unstubAllGlobals() }
+  })
+
+  it("offers a download of the original deck when a synced presentation has no rendered preview", async () => {
+    workspaceStoreState.generatedArtifacts = [{
+      id: "slides", type: "slides", title: "Synced talk", status: "completed",
+      workspaceArtifactId: "slides", workspaceArtifactVersion: 2, createdAt: new Date(),
+      versionMetadata: { studioFile: {
+        display_name: "Topic.pdf", mime_type: "application/pdf", size_bytes: 3, sha256: "b".repeat(64),
+      } },
+    }]
+    const view = render(<ConfigProvider theme={{ token: { motion: false } }}><MemoryRouter><StudioPane /></MemoryRouter></ConfigProvider>)
+    try {
+      expandGeneratedOutputsSection()
+      fireEvent.click(screen.getByRole("button", { name: "View" }))
+      const dialog = await screen.findByRole("dialog")
+      await waitFor(() => expect(within(dialog).getByRole("button", { name: "Download Topic.pdf" })).toBeVisible())
+      expect(mockDownloadOutput).not.toHaveBeenCalled()
+    } finally { view.unmount() }
   })
 
   it("opens saved ACP provenance in the current router context", async () => {

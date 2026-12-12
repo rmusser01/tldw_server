@@ -22,6 +22,7 @@ from tldw_Server_API.app.core.Sync_Contracts.research_chat import FEATURE as RES
 from tldw_Server_API.app.core.Sync_Contracts.research_quick_notes import FEATURE as RESEARCH_QUICK_NOTES
 from tldw_Server_API.app.core.Sync_Contracts.research_sources import FEATURE as RESEARCH_SOURCES
 from tldw_Server_API.app.core.Sync_Contracts.research_studio import FEATURE as RESEARCH_STUDIO
+from tldw_Server_API.app.core.Sync_Contracts.research_studio_files import FEATURE as RESEARCH_STUDIO_FILES
 
 from .errors import SyncIdempotencyConflictError, SyncStoreError
 from .models import (
@@ -321,6 +322,7 @@ class SyncV2ProfileManager:
             RESEARCH_CHAT,
             RESEARCH_CHAT_DETAILS,
             RESEARCH_STUDIO,
+            RESEARCH_STUDIO_FILES,
         }
         instance = client_instance or {}
         requested_reservations = reservation_features.intersection(instance)

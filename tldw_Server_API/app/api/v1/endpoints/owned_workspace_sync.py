@@ -20,6 +20,7 @@ from tldw_Server_API.app.core.DB_Management import (
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError, NotFoundError
 from tldw_Server_API.app.core.Sync_Contracts.chat_files import MAX_FILES
 from tldw_Server_API.app.core.Sync_Contracts.research_chat import CHUNK_BYTES
+from tldw_Server_API.app.core.Sync_Contracts.research_studio_files import CHUNK_BYTES as STUDIO_CHUNK_BYTES
 
 Database = Annotated[CharactersRAGDB, Depends(get_chacha_db_for_user)]
 ScopeId = Annotated[str, Query(min_length=1, max_length=255)]
@@ -44,6 +45,23 @@ class _DownloadResearchFile(_ResearchFile):
     head: str = Field(min_length=1, max_length=256)
 
 
+class _StudioFile(_Enable):
+    workspace_id: str = Field(min_length=1, max_length=36)
+    id: str = Field(min_length=1, max_length=36)
+    index: int = Field(ge=0)
+
+
+class _UploadStudioFile(_StudioFile):
+    descriptor: dict
+    mutation_id: str = Field(min_length=1, max_length=36)
+    expected_head: str | None = Field(min_length=1, max_length=256)
+    data_base64: str = Field(max_length=((STUDIO_CHUNK_BYTES + 2) // 3) * 4)
+
+
+class _DownloadStudioFile(_StudioFile):
+    head: str = Field(min_length=1, max_length=256)
+
+
 def install(sync_router: APIRouter, get_service, user_id) -> None:
     """Register owner-bound workspace operations under the main sync router."""
     _install(sync_router, get_service, user_id, owned_workspace_exchange, "/owned-workspaces")
@@ -54,6 +72,15 @@ def install(sync_router: APIRouter, get_service, user_id) -> None:
         research_studio_exchange,
         "/research-workspace-studio",
         name="research_studio",
+    )
+    _install(
+        sync_router,
+        get_service,
+        user_id,
+        research_studio_exchange,
+        "/research-workspace-studio-files",
+        name="research_studio_files",
+        files=True,
     )
     _install(
         sync_router, get_service, user_id, research_chat_exchange, "/research-workspace-chat", name="research_chat"
@@ -69,9 +96,11 @@ def install(sync_router: APIRouter, get_service, user_id) -> None:
     )
 
 
-def _install(sync_router: APIRouter, get_service, user_id, store, prefix: str, *, name=None, details=False) -> None:
+def _install(
+    sync_router: APIRouter, get_service, user_id, store, prefix: str, *, name=None, details=False, files=False
+) -> None:
     """Use the same personal account boundary for independently enrolled workspace capabilities."""
-    options = {"details": True} if details else {}
+    options = {"files": True} if files else {"details": True} if details else {}
     router = APIRouter(prefix=prefix, dependencies=[Depends(require_expected_user_if_present)])
 
     @contextmanager
@@ -150,11 +179,14 @@ def _install(sync_router: APIRouter, get_service, user_id, store, prefix: str, *
                 **options,
             )
 
-    if details:
+    if details or files:
+        upload_request = _UploadStudioFile if files else _UploadResearchFile
+        download_request = _DownloadStudioFile if files else _DownloadResearchFile
+        resource = "research_studio_file" if files else "research_chat_file"
 
-        @router.post("/upload")
-        def upload_research_chat_file(
-            request: _UploadResearchFile, db: Database, user=Depends(get_request_user), service=Depends(get_service)
+        @router.post("/upload", name=f"upload_{resource}")
+        def upload_research_file(
+            request: upload_request, db: Database, user=Depends(get_request_user), service=Depends(get_service)
         ):
             with checked(service, db, user, request.dataset_id, request.device_id):
                 quota = service.settings.user_blob_quota_bytes
@@ -164,9 +196,9 @@ def _install(sync_router: APIRouter, get_service, user_id, store, prefix: str, *
                 store.upload(db, **request.model_dump(), quota=quota)
                 return {"ok": True}
 
-        @router.post("/download")
-        def download_research_chat_file(
-            request: _DownloadResearchFile, db: Database, user=Depends(get_request_user), service=Depends(get_service)
+        @router.post("/download", name=f"download_{resource}")
+        def download_research_file(
+            request: download_request, db: Database, user=Depends(get_request_user), service=Depends(get_service)
         ):
             with checked(service, db, user, request.dataset_id, request.device_id):
                 payload = store.download(db, **request.model_dump())

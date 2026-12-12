@@ -137,11 +137,20 @@ def _data(kind: str, data: dict, refs: dict, portable: bool) -> None:
 
 def validate_artifact(artifact: dict, *, portable: bool = False) -> dict:
     """Validate one complete native or portable output, including structured study data."""
-    _check(isinstance(artifact, dict) and artifact.keys() == _FIELDS)
-    kind = artifact["artifact_type"]
-    _check(kind in ARTIFACT_TYPES and artifact["content_type"] in ("text/markdown", "text/plain", "application/json"))
+    from .research_studio_files import FILE_TYPES, validate_file
+
+    _check(isinstance(artifact, dict))
+    kind = artifact.get("artifact_type")
+    extended = kind in FILE_TYPES
+    _check(artifact.keys() == (_FIELDS | {"file"} if extended else _FIELDS))
+    content_types = ("text/markdown", "text/plain", "application/json")
+    if extended:
+        content_types += (validate_file(kind, artifact["file"])["mime_type"],)
+    else:
+        _check(kind in ARTIFACT_TYPES)
+    _check(artifact["content_type"] in content_types)
     _text(artifact["title"], limit=1024)
-    _text(artifact["content"])
+    _text(artifact["content"], empty=extended)
     for key in ("preview_text", "summary"):
         if artifact[key] is not None:
             _text(artifact[key], empty=True)
@@ -173,15 +182,20 @@ def validate_artifact(artifact: dict, *, portable: bool = False) -> dict:
     return artifact
 
 
-def validate_record(record: dict) -> dict:
+def validate_record(record: dict, *, files: bool = False) -> dict:
     """Redact a removed item. A live snapshot must be complete and workspace-qualified."""
     _check(isinstance(record, dict) and record.keys() == {"v", "workspace_id", "deleted", "artifact"})
-    _check(type(record["v"]) is int and record["v"] == 1 and type(record["deleted"]) is bool)
+    _check(
+        type(record["v"]) is int
+        and (record["v"] == 1 or (files and record["v"] == 2))
+        and type(record["deleted"]) is bool
+    )
     _uuid(record["workspace_id"])
     if record["deleted"]:
         _check(record["artifact"] is None)
     else:
         validate_artifact(record["artifact"], portable=True)
+        _check(("file" in record["artifact"]) == (record["v"] == 2))
     _check(len(encoded(record)) <= MAX_BYTES)
     return record
 
