@@ -97,19 +97,19 @@ const PreviewRow = ({
   const { t } = useTranslation("playground");
   return (
     <li className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-2 py-1.5">
-      <div className="min-w-0">
-        <p className="text-[10px] font-semibold uppercase text-text-muted">
+      <div className="min-w-0 break-words">
+        <p className="text-label font-semibold uppercase text-text-muted">
           {entry.label}
         </p>
-        <p className="truncate text-xs font-medium text-text">{entry.title}</p>
+        <p className="truncate text-body font-medium text-text">{entry.title}</p>
         {entry.detail ? (
-          <p className="mt-0.5 line-clamp-2 text-[11px] text-text-muted">
+          <p className="mt-0.5 line-clamp-2 text-caption text-text-muted">
             {entry.detail}
           </p>
         ) : null}
       </div>
       <span
-        className={`self-start rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${stateClass(
+        className={`max-w-24 self-start break-words rounded-full border px-1.5 py-0.5 text-caption font-medium ${stateClass(
           entry.state,
         )}`}
       >
@@ -183,16 +183,16 @@ export const PlaygroundCompositionPreview = ({
       )}
       className={cockpitRailStyles.section}
     >
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <h2 className={cockpitRailStyles.heading}>
+      <div className="flex flex-wrap items-start gap-2">
+        <div className="min-w-0 flex-1 basis-24 break-words">
+          <h2 className="text-body font-semibold text-text">
             {t("cockpit.requestPreview", "Request preview")}
           </h2>
-          <p className="mt-1 text-sm font-medium text-text">
+          <p className="mt-1 text-body font-medium text-text">
             {t("cockpit.plannedNextMessage", "Planned next message")}
           </p>
           {sectionOpen && summary.settingsScopeLabel ? (
-            <p className="mt-0.5 truncate text-xs text-text-muted">
+            <p className="mt-0.5 truncate text-caption text-text-muted">
               {t(
                 "cockpit.settingsScope",
                 `Scope: ${summary.settingsScopeLabel}`,
@@ -203,9 +203,9 @@ export const PlaygroundCompositionPreview = ({
             </p>
           ) : null}
         </div>
-        <div className="flex shrink-0 items-start gap-2">
+        <div className="ml-auto flex max-w-full items-start gap-2">
           <span
-            className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${stateClass(
+            className={`min-w-0 break-words rounded-full border px-2 py-0.5 text-caption font-semibold ${stateClass(
               summary.overallState === "ready"
                 ? "active"
                 : summary.overallState === "planned"
@@ -245,23 +245,23 @@ export const PlaygroundCompositionPreview = ({
 
         <button
           type="button"
-          className={`mt-2 gap-1 ${cockpitRailStyles.action}`}
+          className={`mt-2 max-w-full gap-1 text-left ${cockpitRailStyles.action}`}
           aria-expanded={open}
           aria-controls={panelId}
           onClick={() => setOpen((value) => !value)}
         >
           {open ? (
-            <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+            <ChevronUp className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           ) : (
-            <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+            <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           )}
-          {detailButtonLabel}
+          <span className="min-w-0 break-words text-caption">{detailButtonLabel}</span>
         </button>
 
         {open ? (
           <div id={panelId} className="mt-3 space-y-3">
             <div>
-              <p className="text-[10px] font-semibold uppercase text-text-muted">
+              <p className="text-label font-semibold uppercase text-text-muted">
                 {t("cockpit.contextStack", "Context stack")}
               </p>
               {summary.contextStack.length > 0 ? (
@@ -271,7 +271,7 @@ export const PlaygroundCompositionPreview = ({
                   ))}
                 </ul>
               ) : (
-                <p className="mt-1 text-xs text-text-muted">
+                <p className="mt-1 text-caption text-text-muted">
                   {t(
                     "cockpit.noAdditionalContextStack",
                     "No additional context sources selected.",
@@ -280,10 +280,10 @@ export const PlaygroundCompositionPreview = ({
               )}
             </div>
             <div>
-              <p className="text-[10px] font-semibold uppercase text-text-muted">
+              <p className="text-label font-semibold uppercase text-text-muted">
                 {t("cockpit.contextFootprint", "Context footprint")}
               </p>
-              <ul className="mt-1 flex flex-wrap gap-1.5 text-xs text-text-muted">
+              <ul className="mt-1 flex flex-wrap gap-1.5 text-caption text-text-muted">
                 {footprintItems.map((item) => (
                   <li key={item} className={cockpitRailStyles.tag}>
                     {item}
