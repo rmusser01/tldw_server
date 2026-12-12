@@ -367,6 +367,8 @@ Multi-user deployments can override the effective STT policy per org through:
 - `GET /api/v1/admin/orgs/{org_id}/stt/settings`
 - `PATCH /api/v1/admin/orgs/{org_id}/stt/settings`
 
+A PATCH applies only the supplied, non-null fields and returns the merged policy. The first update uses the configured defaults for omitted fields. Later updates keep existing values, including changes committed by another administrator. Send `false` to disable a toggle or `{"redact_categories": []}` to clear the category list.
+
 Single-user mode does not use org policy rows; global STT config defaults are authoritative.
 
 Config file overrides (Config_Files/config.txt):
