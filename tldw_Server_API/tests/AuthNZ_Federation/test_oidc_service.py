@@ -45,8 +45,9 @@ class _FakeOrgSecretRepo:
         assert provider == "idp:corp-oidc"
         return dict(self._row)
 
-    async def touch_last_used(self, scope_type: str, scope_id: int, provider: str, used_at) -> None:  # noqa: ANN001
+    async def touch_last_used(self, scope_type: str, scope_id: int, provider: str, used_at, expected_blob: str) -> None:  # noqa: ANN001
         assert used_at is not None
+        assert expected_blob == "blob-123"
         self._touched.append((scope_type, scope_id, provider))
 
 
@@ -444,7 +445,7 @@ async def test_exchange_authorization_code_resolves_byok_org_client_secret_refer
     monkeypatch.setattr(
         oidc_module,
         "AuthnzOrgProviderSecretsRepo",
-        lambda pool: _FakeOrgSecretRepo(pool, {"encrypted_blob": "blob-123"}, touched),
+        lambda pool: _FakeOrgSecretRepo(pool, {"provider": "idp:corp-oidc", "encrypted_blob": "blob-123"}, touched),
     )
     monkeypatch.setattr(oidc_module, "loads_envelope", lambda value: {"blob": value}, raising=False)
     monkeypatch.setattr(
@@ -483,7 +484,7 @@ async def test_inspect_provider_configuration_does_not_touch_byok_secret_last_us
     monkeypatch.setattr(
         oidc_module,
         "AuthnzOrgProviderSecretsRepo",
-        lambda pool: _FakeOrgSecretRepo(pool, {"encrypted_blob": "blob-123"}, touched),
+        lambda pool: _FakeOrgSecretRepo(pool, {"provider": "idp:corp-oidc", "encrypted_blob": "blob-123"}, touched),
     )
     monkeypatch.setattr(oidc_module, "loads_envelope", lambda value: {"blob": value}, raising=False)
     monkeypatch.setattr(

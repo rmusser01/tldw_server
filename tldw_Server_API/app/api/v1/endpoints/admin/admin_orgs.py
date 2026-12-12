@@ -31,6 +31,7 @@ from tldw_Server_API.app.api.v1.schemas.org_team_schemas import (
     TeamMemberResponse,
     TeamResponse,
 )
+from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.services import admin_orgs_service
 
@@ -114,12 +115,14 @@ async def admin_update_org_stt_settings(
     payload: OrganizationSTTSettingsUpdate,
     principal: AuthPrincipal = Depends(get_auth_principal),
     db: Any = Depends(get_db_transaction),
+    pool: DatabasePool = Depends(get_db_pool),
 ) -> OrganizationSTTSettingsResponse:
     return await admin_orgs_service.update_org_stt_settings(
         org_id,
         payload,
         principal=principal,
         db=db,
+        pool=pool,
     )
 
 
@@ -131,11 +134,13 @@ async def admin_get_org_stt_settings(
     org_id: int,
     principal: AuthPrincipal = Depends(get_auth_principal),
     db: Any = Depends(get_db_transaction),
+    pool: DatabasePool = Depends(get_db_pool),
 ) -> OrganizationSTTSettingsResponse:
     return await admin_orgs_service.get_org_stt_settings(
         org_id,
         principal=principal,
         db=db,
+        pool=pool,
     )
 
 

@@ -163,8 +163,8 @@ class LocalEncryptedSecretBackend(SecretBackend):
         return await repo.fetch_secret(scope_type, scope_id, provider), repo
 
     async def resolve_for_use(self, secret_ref_id: int) -> dict[str, Any]:
-        await self.ensure_tables()
         managed_repo = ManagedSecretRefsRepo(self.db_pool)
+        await managed_repo.ensure_tables()
         ref = await managed_repo.get_ref(int(secret_ref_id))
         if not ref:
             raise ValueError("Managed secret ref is not available")
@@ -179,13 +179,16 @@ class LocalEncryptedSecretBackend(SecretBackend):
         expires_at = resolved_at + timedelta(seconds=self.ephemeral_ttl_seconds)
 
         if isinstance(repo, AuthnzUserProviderSecretsRepo):
-            await repo.touch_last_used(int(ref["owner_scope_id"]), str(ref["provider_key"]), resolved_at)
+            await repo.touch_last_used(
+                int(ref["owner_scope_id"]), str(secret_row["provider"]), resolved_at, encrypted_blob
+            )
         else:
             await repo.touch_last_used(
                 str(ref["owner_scope_type"]),
                 int(ref["owner_scope_id"]),
-                str(ref["provider_key"]),
+                str(secret_row["provider"]),
                 resolved_at,
+                encrypted_blob,
             )
         await managed_repo.touch_last_resolved(
             int(secret_ref_id),

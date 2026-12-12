@@ -289,16 +289,16 @@ END;
 
 -- Update trigger for user_provider_secrets table
 CREATE TRIGGER IF NOT EXISTS update_user_provider_secrets_timestamp
-    AFTER UPDATE ON user_provider_secrets
-    FOR EACH ROW
+    AFTER UPDATE OF provider, encrypted_blob, key_hint, metadata, revoked_at ON user_provider_secrets
+    FOR EACH ROW WHEN NEW.updated_at IS OLD.updated_at
 BEGIN
     UPDATE user_provider_secrets SET updated_at = CURRENT_TIMESTAMP WHERE id = NEW.id;
 END;
 
 -- Update trigger for org_provider_secrets table
 CREATE TRIGGER IF NOT EXISTS update_org_provider_secrets_timestamp
-    AFTER UPDATE ON org_provider_secrets
-    FOR EACH ROW
+    AFTER UPDATE OF provider, encrypted_blob, key_hint, metadata, revoked_at ON org_provider_secrets
+    FOR EACH ROW WHEN NEW.updated_at IS OLD.updated_at
 BEGIN
     UPDATE org_provider_secrets SET updated_at = CURRENT_TIMESTAMP WHERE id = NEW.id;
 END;
