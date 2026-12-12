@@ -2724,7 +2724,7 @@ _CONTENT_PREVIEW_DESCRIPTION = (
 def _cut_note_bodies(notes_data: list[dict[str, Any]], max_chars: int | None) -> None:
     """Cut each note's ``content`` to ``max_chars`` characters and flag the cut ones (W7-9c).
 
-    ``None`` keeps bodies whole; ``content_truncated`` then takes its default, false.
+    ``None`` keeps bodies whole; ``_notes_list_payload`` then marks them not cut.
     """
     if max_chars is None:
         return
@@ -2758,8 +2758,11 @@ def _notes_list_payload(
     """Build a notes list response (NS-04).
 
     ``items`` always carries the page. ``notes`` and ``results`` repeat it for
-    older clients and are ``null`` when ``legacy_aliases`` is false.
+    older clients and are ``null`` when ``legacy_aliases`` is false. Each note
+    says whether its body was cut; one ``_cut_note_bodies`` left alone is whole.
     """
+    for note in notes_data:
+        note.setdefault("content_truncated", False)
     alias_rows = notes_data if legacy_aliases else None
     return {
         "notes": alias_rows,

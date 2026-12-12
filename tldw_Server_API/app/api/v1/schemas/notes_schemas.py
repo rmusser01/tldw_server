@@ -616,8 +616,9 @@ class NotePinsImportResponse(BaseModel):
 class NoteListItem(NoteResponse):
     """A note in a list or search page, whose body the request may have cut (W7-9c)."""
 
+    # Required with no default, so the schema lists it as always present; every list,
+    # search and Trash page sets it in the endpoint's _notes_list_payload.
     content_truncated: bool = Field(
-        default=False,
         description=(
             "True when `content_preview_chars` cut this note's `content`, so it holds only the start "
             "of the body. Always present, and false whenever the body is whole, including when the "
