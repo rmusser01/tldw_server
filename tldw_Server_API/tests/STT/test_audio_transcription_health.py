@@ -228,3 +228,68 @@ def test_transcriptions_health_reports_unavailable_when_stt_deps_missing(monkeyp
     assert data["available"] is False
     assert data["usable"] is False
     assert "not available" in data["message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("succeeds", [True, False])
+async def test_whisper_warmup_allows_concurrent_passive_health(monkeypatch, succeeds):
+    """An authorized request waits for the loader while another request completes."""
+    import asyncio
+    import threading
+
+    import httpx
+
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Transcription_Lib as stt_lib
+
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+    calls = []
+
+    def load(model, device, check_download_status):
+        calls.append((model, check_download_status))
+        loop.call_soon_threadsafe(started.set)
+        if threading.get_ident() == loop_thread or not release.wait(10):
+            raise RuntimeError("event loop blocked")
+        if not succeeds:
+            raise RuntimeError("unavailable")
+        return object()
+
+    loop_thread = threading.get_ident()
+    monkeypatch.setattr(stt_lib, "get_whisper_model", load)
+    path = "/api/v1/audio/transcriptions/health"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=_health_app(monkeypatch)),
+        base_url="http://testserver",
+        headers={"X-API-KEY": _API_KEY},
+    ) as client:
+        warm = asyncio.create_task(client.get(path, params={"model": "whisper-1", "warm": True}))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=10)
+            status = await asyncio.wait_for(client.get(path, params={"model": "whisper-1"}), timeout=5)
+            assert status.status_code == 200
+            assert not warm.done()
+        finally:
+            release.set()
+            response = await warm
+    assert response.status_code == 200
+    assert response.json()["warm"]["ok"] is succeeds
+    assert calls == [(response.json()["model"], False)]
+
+
+@pytest.mark.unit
+def test_read_only_user_cannot_warm_whisper(monkeypatch, client):
+    from tldw_Server_API.app.api.v1.API_Deps import auth_deps
+    from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Transcription_Lib as stt_lib
+
+    async def reader(request):
+        return AuthPrincipal(kind="user", user_id=2, roles=["user"])
+
+    calls = []
+    monkeypatch.setattr(auth_deps, "get_auth_principal", reader)
+    monkeypatch.setattr(stt_lib, "get_whisper_model", lambda *args, **kwargs: calls.append(args))
+    path = "/api/v1/audio/transcriptions/health"
+    assert client.get(path, params={"model": "whisper-1"}).status_code == 200
+    assert client.get(path, params={"model": "whisper-1", "warm": True}).status_code == 403
+    assert calls == []

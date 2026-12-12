@@ -156,6 +156,7 @@ class CircuitBreaker:
         self._last_health_check = time.time()
         self._health_check_task: Optional[asyncio.Task] = None
         self._error_categories: dict[str, int] = {}
+        self._authentication_failed = False
 
     # -- state property -----------------------------------------------------
 
@@ -195,6 +196,7 @@ class CircuitBreaker:
     async def _record_tts_success(self) -> None:
         async with self._lock:
             self._stats.record_success()
+            self._authentication_failed = False
             current_change = self._cb.last_state_change_time
             if (
                 self._cb.state == _UnifiedState.CLOSED
@@ -211,6 +213,8 @@ class CircuitBreaker:
         async with self._lock:
             self._stats.record_failure()
             error_category = categorize_error(error)
+            if error_category == "authentication":
+                self._authentication_failed = True
             self._error_categories[error_category] = (
                 self._error_categories.get(error_category, 0) + 1
             )
@@ -291,6 +295,7 @@ class CircuitBreaker:
                 "backoff_max_delay": self.backoff_max_delay,
             },
             "error_analysis": {
+                "authentication_failed": self._authentication_failed,
                 "error_categories": self._error_categories.copy(),
                 "backoff_delay": self._stats.get_backoff_delay(
                     self.backoff_base_delay, self.backoff_max_delay,
@@ -313,6 +318,7 @@ class CircuitBreaker:
         self._stats.reset()
         self._state_changed_at = time.time()
         self._error_categories.clear()
+        self._authentication_failed = False
         self._last_health_check = time.time()
         logger.info(f"Circuit breaker for {self.provider_name} manually reset")
 
