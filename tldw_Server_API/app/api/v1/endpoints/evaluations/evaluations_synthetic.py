@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from starlette.concurrency import run_in_threadpool
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User
 from tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_auth import (
@@ -46,6 +47,11 @@ async def generate_synthetic_drafts(
     current_user: User = Depends(get_eval_request_user),
 ):
     del user_ctx
+    return await run_in_threadpool(_generate_batch, payload, current_user)
+
+
+def _generate_batch(payload: SyntheticEvalGenerationRequest, current_user: User) -> SyntheticEvalGenerationResponse:
+    """Keep database setup, batch generation and response validation in the worker."""
     service = _service_for_user(current_user)
     try:
         result = service.generate_draft_batch(
