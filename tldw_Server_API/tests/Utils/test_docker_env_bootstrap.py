@@ -3,10 +3,12 @@
 import os
 import re
 import shutil
+import sqlite3
 import stat
 import subprocess  # nosec B404
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -235,6 +237,124 @@ def test_short_existing_entrypoint_value_is_never_rotated(tmp_path):
     assert result.returncode != 0
     assert _value(dest, "SINGLE_USER_API_KEY") == existing
     assert existing not in result.stdout + result.stderr
+
+
+def _container_start(install, volume, incoming=None, *, configured_env=None, production=False, allow_legacy=False):
+    """Run the installed entrypoint and have the offline launcher fingerprint its actual process key."""
+    install.mkdir(parents=True, exist_ok=True)
+    volume.mkdir(parents=True, exist_ok=True)
+    entrypoint = install / "tldw-app-first-run"
+    shutil.copyfile(ENTRYPOINT, entrypoint)
+    env_file = configured_env or volume / ".single-user.env"
+    env = {
+        "PATH": os.defpath,
+        "HOME": str(install),
+        "PYTHON_BIN": sys.executable,
+        "PYTHONPATH": str(ROOT),
+        "AUTH_MODE": "single_user",
+        "TLDW_PRODUCTION": str(production).lower(),
+        "TLDW_ALLOW_LEGACY_SINGLE_USER_KEY": str(allow_legacy).lower(),
+        "TLDW_AUTH_MARKER_DIR": str(volume),
+        "DATABASE_URL": f"sqlite:///{volume / 'users.db'}",
+    }
+    if configured_env is not None:
+        env["TLDW_ENV_FILE"] = str(configured_env)
+    if incoming is not None:
+        env["SINGLE_USER_API_KEY"] = incoming
+    launcher = (
+        "import hashlib, os, pathlib; "
+        "from dotenv import dotenv_values; "
+        "assert dotenv_values(os.environ['TLDW_ENV_FILE'], interpolate=False)['SINGLE_USER_API_KEY'] "
+        "== os.environ['SINGLE_USER_API_KEY']; "
+        "pathlib.Path('launched').write_text(hashlib.sha256(os.environ['SINGLE_USER_API_KEY'].encode()).hexdigest())"
+    )
+    result = _run([shutil.which("sh"), str(entrypoint), sys.executable, "-c", launcher], env, install)
+    if env_file.is_file():
+        key = _value(env_file, "SINGLE_USER_API_KEY")
+        if key and key in result.stdout + result.stderr:
+            pytest.fail("entrypoint disclosed the configured credential")
+    return result, env_file
+
+
+@pytest.mark.parametrize("incoming", ["change-me", None], ids=["compose-placeholder", "unset"])
+def test_single_user_key_survives_restart_recreation_and_rotation(tmp_path, incoming):
+    install, volume = tmp_path / "original", tmp_path / "app-data"
+    result, env_file = _container_start(install, volume, incoming)
+    assert result.returncode == 0
+    assert parse_api_key(_value(env_file, "SINGLE_USER_API_KEY")) is not None
+    first = (install / "launched").read_text()
+    with sqlite3.connect(volume / "users.db") as auth_state:
+        auth_state.execute("CREATE TABLE fixture_owner (id INTEGER PRIMARY KEY)")
+        auth_state.execute("INSERT INTO fixture_owner VALUES (1)")
+    (volume / ".authnz_initialized_single_user").touch()
+    assert _container_start(install, volume, incoming)[0].returncode == 0
+    assert (install / "launched").read_text() == first
+
+    # Only the mounted application state crosses the container boundary.
+    restored_volume = tmp_path / "restored-data"
+    shutil.copytree(volume, restored_volume)
+    fresh = tmp_path / "recreated"
+    assert _container_start(fresh, restored_volume, incoming)[0].returncode == 0
+    assert (fresh / "launched").read_text() == first
+    with sqlite3.connect(restored_volume / "users.db") as auth_state:
+        assert auth_state.execute("SELECT id FROM fixture_owner").fetchone() == (1,)
+
+    rotated = "tldw_123456789abc." + "a" * 43
+    result, rotated_env = _container_start(fresh, restored_volume, rotated)
+    assert result.returncode == 0
+    assert _value(rotated_env, "SINGLE_USER_API_KEY") == rotated
+    replacement = (fresh / "launched").read_text()
+    assert replacement != first
+    assert _container_start(install, restored_volume, "change-me")[0].returncode == 0
+    assert (install / "launched").read_text() == replacement
+
+    assert stat.S_IMODE(rotated_env.stat().st_mode) == 0o600
+    assert _container_start(fresh, restored_volume, "too-short")[0].returncode != 0
+    assert _container_start(fresh, restored_volume, "change-me")[0].returncode == 0
+    assert (fresh / "launched").read_text() == replacement
+
+
+def test_first_containers_share_one_bootstrap_env(tmp_path):
+    volume = tmp_path / "app-data"
+    installs = [tmp_path / str(i) for i in range(4)]
+    with ThreadPoolExecutor(max_workers=len(installs)) as executor:
+        futures = [executor.submit(_container_start, install, volume, "change-me") for install in installs]
+        assert all(future.result()[0].returncode == 0 for future in futures)
+    assert len({(install / "launched").read_text() for install in installs}) == 1
+
+
+def test_rejected_production_rotation_preserves_durable_key(tmp_path):
+    volume, install = tmp_path / "volume", tmp_path / "install"
+    assert _container_start(install, volume, production=True)[0].returncode == 0
+    expected = (install / "launched").read_text()
+    attempt, _ = _container_start(install, volume, "long-legacy-key-without-production-opt-in", production=True)
+    assert attempt.returncode != 0
+    assert _container_start(tmp_path / "fresh", volume, "change-me", production=True)[0].returncode == 0
+    assert (tmp_path / "fresh" / "launched").read_text() == expected
+    accepted, _ = _container_start(
+        install, volume, "long-legacy-key-with-production-opt-in", production=True, allow_legacy=True
+    )
+    assert accepted.returncode == 0
+    assert (install / "launched").read_text() != expected
+
+
+
+def test_mounted_env_retains_deliberate_operator_edits_and_accepts_overrides(tmp_path):
+    import hashlib
+
+    old = tmp_path / "operator" / ".env"
+    old.parent.mkdir(parents=True)
+    legacy = "synthetic-existing-operator-credential"
+    old.write_text(f"AUTH_MODE=single_user\nSINGLE_USER_API_KEY={legacy}\n")
+    migrated_volume = tmp_path / "legacy-data"
+    assert _container_start(tmp_path / "first", migrated_volume, "change-me", configured_env=old)[0].returncode == 0
+    assert (tmp_path / "first" / "launched").read_text() == hashlib.sha256(legacy.encode()).hexdigest()
+    rotated = "synthetic-operator-rotated-credential"
+    old.write_text(old.read_text().replace(legacy, rotated))
+    fresh = tmp_path / "upgrade-recreated"
+    assert _container_start(fresh, migrated_volume, "change-me", configured_env=old)[0].returncode == 0
+    assert (fresh / "launched").read_text() == hashlib.sha256(rotated.encode()).hexdigest()
+    assert not (migrated_volume / ".single-user.env").exists()
 
 
 def test_host_preserves_existing_quoted_values_and_file_layout(tmp_path):
