@@ -8,7 +8,8 @@ from unittest.mock import MagicMock, patch
 
 from click.testing import CliRunner
 
-from tldw_Server_API.cli.commands.watchlists import watchlists_group
+import tldw_Server_API
+from tldw_Server_API.cli.commands.watchlists import _resolve_audio_smoke_script_path, watchlists_group
 
 
 def test_audio_smoke_passes_through_args_and_uses_default_python(tmp_path: Path):
@@ -84,3 +85,10 @@ def test_audio_smoke_fails_when_script_is_missing(tmp_path: Path):
 
     assert result.exit_code == 1
     assert "Audio smoke script not found" in result.output
+
+
+def test_audio_smoke_helper_is_part_of_the_installed_package() -> None:
+    """The selected Python runs a script shipped alongside the CLI, including outside a checkout."""
+    path = _resolve_audio_smoke_script_path()
+    assert path.is_file()
+    assert path.is_relative_to(Path(tldw_Server_API.__file__).parent)
