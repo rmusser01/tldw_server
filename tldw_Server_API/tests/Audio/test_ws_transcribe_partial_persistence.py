@@ -734,52 +734,6 @@ async def test_stream_transcribe_allows_unredacted_partials_but_redacts_final_pa
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reason", sorted(MODERATION_EXECUTION_REASONS))
-@pytest.mark.parametrize("operation", ["redact", "redact_many"])
-async def test_moderation_failure_is_terminal_before_transcript_persistence(monkeypatch, tmp_path, reason, operation):
-    from unittest.mock import Mock
-
-    from tldw_Server_API.app.core.Moderation.execution_incidents import prepare_moderation_incident_store
-    from tldw_Server_API.app.core.Moderation.execution_runner import ModerationExecutionRunner
-
-    monkeypatch.setenv("STT_REDACT_PII", "1")
-    monkeypatch.setenv("MODERATION_REVIEW_DB_PATH", str(tmp_path / "review.db"))
-    prepare_moderation_incident_store()
-    ws = DummyWebSocket(query_params={"persist_transcript": "1", "persist_partial_transcript": "1", "media_id": "42"})
-    save = Mock()
-    monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.media_db.legacy_transcripts.upsert_transcript", save)
-    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.DB_Deps._resolve_media_db_for_user", lambda _user: DummyMediaDB())
-
-    execute = ModerationExecutionRunner.execute
-
-    def fail(self, request, scope):
-        if request.operation == operation:
-            raise ModerationExecutionError(reason)
-        return execute(self, request, scope)
-
-    monkeypatch.setattr(ModerationExecutionRunner, "execute", fail)
-
-    async def handle(socket, config, **callbacks):
-        await _emit_result(
-            socket, callbacks["on_transcript_result"],
-            {
-                "type": "transcription", "text": "private transcript", "is_final": True,
-                "segments": [{"text": "private segment"}],
-            },
-            "private cached snapshot",
-        )
-        await socket.send_json({"type": "done"})
-
-    monkeypatch.setattr("tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified.handle_unified_websocket", handle)
-    await audio_streaming.websocket_transcribe(ws, token=None)
-    assert any(frame.get("code") == "moderation_unavailable" for frame in ws.sent_json)
-    assert all(frame.get("type") not in {"transcription", "full_transcript", "done"} for frame in ws.sent_json)
-    assert "private" not in str(ws.sent_json)
-    assert ws.closed
-    save.assert_not_called()
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("route", [audio_streaming.websocket_transcribe, audio_streaming.websocket_audio_chat_stream])
 async def test_policy_outage_closes_before_reading_audio(route, monkeypatch):
     from unittest.mock import AsyncMock
@@ -858,3 +812,49 @@ async def test_parakeet_transcript_events_obey_org_policy(monkeypatch, redact, a
         "audio_stt_redaction_total",
         {"endpoint": "audio.stream.transcribe", "redaction_outcome": "applied" if redact else "not_requested"},
     ) == 3 - int(allow_partial)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", sorted(MODERATION_EXECUTION_REASONS))
+@pytest.mark.parametrize("operation", ["redact", "redact_many"])
+async def test_moderation_failure_is_terminal_before_transcript_persistence(monkeypatch, tmp_path, reason, operation):
+    from unittest.mock import Mock
+
+    from tldw_Server_API.app.core.Moderation.execution_incidents import prepare_moderation_incident_store
+    from tldw_Server_API.app.core.Moderation.execution_runner import ModerationExecutionRunner
+
+    monkeypatch.setenv("STT_REDACT_PII", "1")
+    monkeypatch.setenv("MODERATION_REVIEW_DB_PATH", str(tmp_path / "review.db"))
+    prepare_moderation_incident_store()
+    ws = DummyWebSocket(query_params={"persist_transcript": "1", "persist_partial_transcript": "1", "media_id": "42"})
+    save = Mock()
+    monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.media_db.legacy_transcripts.upsert_transcript", save)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.DB_Deps._resolve_media_db_for_user", lambda _user: DummyMediaDB())
+
+    execute = ModerationExecutionRunner.execute
+
+    def fail(self, request, scope):
+        if request.operation == operation:
+            raise ModerationExecutionError(reason)
+        return execute(self, request, scope)
+
+    monkeypatch.setattr(ModerationExecutionRunner, "execute", fail)
+
+    async def handle(socket, config, **callbacks):
+        await _emit_result(
+            socket, callbacks["on_transcript_result"],
+            {
+                "type": "transcription", "text": "private transcript", "is_final": True,
+                "segments": [{"text": "private segment"}],
+            },
+            "private cached snapshot",
+        )
+        await socket.send_json({"type": "done"})
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified.handle_unified_websocket", handle)
+    await audio_streaming.websocket_transcribe(ws, token=None)
+    assert any(frame.get("code") == "moderation_unavailable" for frame in ws.sent_json)
+    assert all(frame.get("type") not in {"transcription", "full_transcript", "done"} for frame in ws.sent_json)
+    assert "private" not in str(ws.sent_json)
+    assert ws.closed
+    save.assert_not_called()

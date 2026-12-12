@@ -373,10 +373,7 @@ async def _stream_stt_context(
     websocket: WebSocket, jwt_user_id: int | None, outer_stream: Any, request_id: str
 ) -> tuple[int, _stt_policy.STTPolicy] | None:
     """Bind quota identity and policy once, closing before accepting audio on a lookup failure."""
-    if _settings.is_multi_user_mode() and jwt_user_id is not None:
-        user_id = int(jwt_user_id)
-    else:
-        user_id = int(getattr(_settings.get_settings(), "SINGLE_USER_FIXED_ID", 1))
+    user_id = _stt_policy.stream_policy_user_id(jwt_user_id)
     try:
         policy = await _stt_policy.resolve_effective_stt_policy(
             principal=get_websocket_auth_principal(websocket), user_id=user_id, db=None,
@@ -1169,13 +1166,13 @@ async def websocket_transcribe(
     ):
         return
 
+    # Billing: check transcription minutes quota before streaming begins
+    _ws_billing_org_id: int | None = None
     context = await _stream_stt_context(websocket, jwt_user_id, _outer_stream, request_id)
     if context is None:
         return
     user_id_for_usage, effective_stt_policy = context
 
-    # Billing: check transcription minutes quota before streaming begins
-    _ws_billing_org_id: int | None = None
     if await billing_checks_active():
         try:
             _ws_principal = get_websocket_auth_principal(websocket)

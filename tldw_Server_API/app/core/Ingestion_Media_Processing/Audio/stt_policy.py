@@ -136,6 +136,15 @@ def _stt_policy_from_config() -> STTPolicy:
     )
 
 
+def stream_policy_user_id(jwt_user_id: int | None) -> int:
+    """Use the same account for STT policy resolution and streaming quota accounting."""
+    from tldw_Server_API.app.core.AuthNZ import settings
+
+    if settings.is_multi_user_mode() and jwt_user_id is not None:
+        return int(jwt_user_id)
+    return int(settings.get_settings().SINGLE_USER_FIXED_ID)
+
+
 async def _resolve_org_id(
     *,
     principal: AuthPrincipal | None,

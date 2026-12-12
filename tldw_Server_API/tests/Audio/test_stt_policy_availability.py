@@ -129,3 +129,13 @@ def test_settings_failure_rejects_upload_before_retention_or_job_start(
     assert "policy" in response.text and "private" not in response.text
     started.assert_not_awaited()
     assert not storage.mock_calls
+
+@pytest.mark.parametrize("multi,jwt,expected", [(True, 17, 17), (False, 17, 39), (False, None, 39)])
+def test_stream_policy_user_is_the_quota_identity(monkeypatch, multi, jwt, expected):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.AuthNZ import settings
+
+    monkeypatch.setattr(settings, "is_multi_user_mode", lambda: multi)
+    monkeypatch.setattr(settings, "get_settings", lambda: SimpleNamespace(SINGLE_USER_FIXED_ID=39))
+    assert stt_policy.stream_policy_user_id(jwt) == expected
