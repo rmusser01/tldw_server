@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Any
 
+import aiosqlite
 import pytest
 
 from tldw_Server_API.app.core.AuthNZ import database
@@ -18,7 +20,9 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
 class TestSQLiteMembership(organization_membership.TestOrganizationMembership):
     @pytest.fixture
-    async def membership_pool(self, tmp_path: Path, monkeypatch, fresh_services) -> AsyncIterator[database.DatabasePool]:
+    async def membership_pool(
+        self, tmp_path: Path, monkeypatch, fresh_services
+    ) -> AsyncIterator[database.DatabasePool]:
         path = tmp_path / "membership.db"
         monkeypatch.setenv("AUTH_MODE", "single_user")
         monkeypatch.setenv("DATABASE_URL", f"sqlite:///{path}")
@@ -35,8 +39,8 @@ class TestSQLiteMembership(organization_membership.TestOrganizationMembership):
         statements = []
         configure = database.configure_sqlite_connection_async
 
-        async def trace(conn):
-            await configure(conn)
+        async def trace(conn: aiosqlite.Connection, **options: Any) -> None:
+            await configure(conn, **options)
             await conn.set_trace_callback(statements.append)
 
         monkeypatch.setattr(database, "configure_sqlite_connection_async", trace)
@@ -54,12 +58,16 @@ class TestSQLiteMembership(organization_membership.TestOrganizationMembership):
         team = await m.repo.get_team_member(m.first, m.user)
         async with pool.transaction() as conn:
             await _execute_membership_scope_sql(
-                conn, "UPDATE main.org_members SET status='suspended' WHERE org_id=? AND user_id=?",
-                (m.org, m.user), backend="sqlite",
+                conn,
+                "UPDATE main.org_members SET status='suspended' WHERE org_id=? AND user_id=?",
+                (m.org, m.user),
+                backend="sqlite",
             )
             await _execute_membership_scope_sql(
-                conn, "UPDATE main.team_members SET status='suspended' WHERE team_id=? AND user_id=?",
-                (m.first, m.user), backend="sqlite",
+                conn,
+                "UPDATE main.team_members SET status='suspended' WHERE team_id=? AND user_id=?",
+                (m.first, m.user),
+                backend="sqlite",
             )
             assert await m.repo.get_org_member(m.org, m.user) == org
             assert await m.repo.get_team_member(m.first, m.user) == team
