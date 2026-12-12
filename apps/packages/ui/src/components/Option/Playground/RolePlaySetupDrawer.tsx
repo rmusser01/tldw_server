@@ -1194,6 +1194,8 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
               <AssistantSelect
                 variant="dropdown"
                 selection={selectedIdentity}
+                markSelected
+                labelOverride={clearIdentity ? t("playground:composer.noCharacter", "No character") : undefined}
                 onSelectionChange={(selection) => stage(() => {
                   // The chat's own character keeps it as it is; re-applying it as tracked could start a new chat no row labelled.
                   const current = beforeState.identity

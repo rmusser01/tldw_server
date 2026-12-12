@@ -2,7 +2,7 @@ import { Dropdown, Input, Tooltip } from "antd"
 import type { InputRef } from "antd"
 import { useStorage } from "@plasmohq/storage/hook"
 import React from "react"
-import { Search, Star, UserCircle2, X } from "lucide-react"
+import { Check, Search, Star, UserCircle2, X } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import type { PersonaInfo } from "@/routes/personaTypes"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
@@ -58,6 +58,8 @@ type Props = {
   entryNote?: (candidate: AssistantSelection) => string | null
   /** Leaves out the scene button, for hosts that offer their own. */
   hideActorSettings?: boolean
+  /** Marks the selected row (or "No character") with a check and aria-current. */
+  markSelected?: boolean
 }
 
 const withSelectionMode = (
@@ -154,6 +156,7 @@ export const AssistantSelect: React.FC<Props> = ({
   trackedSelectionLoading = false,
   onSelectionComplete,
   noneOption,
+  markSelected = false,
   entryNote,
   hideActorSettings = false
 }) => {
@@ -950,6 +953,7 @@ export const AssistantSelect: React.FC<Props> = ({
                 aria-label={entry.name}
                 disabled={selectionPending || waitingForTrackedModels || (entry.kind === "persona" && trackedPersonaUnavailable)}
                 aria-describedby={[personaGuidance, noteId].filter(Boolean).join(" ") || undefined}
+                aria-current={markSelected && isActive ? "true" : undefined}
                 className={`flex min-w-0 flex-1 items-center gap-2 rounded-md border px-3 py-2 text-left text-sm transition ${
                   isActive
                     ? "border-primary bg-primary/10 text-text"
@@ -985,6 +989,9 @@ export const AssistantSelect: React.FC<Props> = ({
                 <span aria-hidden="true" className="text-xs text-text-subtle">
                   {entry.kind === "persona" ? "Persona" : "Character"}
                 </span>
+                {markSelected && isActive ? (
+                  <Check aria-hidden="true" data-testid="assistant-select-check" className="h-4 w-4 flex-shrink-0 text-primary" />
+                ) : null}
               </button>
               {activeTabShowsFavorites ? (
                 <Tooltip title={favoriteLabel}>
@@ -1089,6 +1096,7 @@ export const AssistantSelect: React.FC<Props> = ({
               type="button"
               aria-label={noneOption.label}
               aria-describedby={noneOption.note && !noneOption.selected ? `${noteIdBase}-none` : undefined}
+              aria-current={markSelected && noneOption.selected ? "true" : undefined}
               disabled={selectionPending || waitingForTrackedModels}
               className={`flex w-full items-center gap-2 rounded-md border px-3 py-2 text-left text-sm transition ${
                 noneOption.selected
@@ -1118,6 +1126,9 @@ export const AssistantSelect: React.FC<Props> = ({
                 <span id={`${noteIdBase}-none`} className="text-xs text-text-subtle">
                   {noneOption.note}
                 </span>
+              ) : null}
+              {markSelected && noneOption.selected ? (
+                <Check aria-hidden="true" data-testid="assistant-select-check" className="h-4 w-4 flex-shrink-0 text-primary" />
               ) : null}
             </button>
           </div>

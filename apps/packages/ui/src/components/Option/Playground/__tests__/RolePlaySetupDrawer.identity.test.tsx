@@ -539,7 +539,7 @@ describe("conversation setup identity", () => {
     const user = await choosePersona()
     await user.click(screen.getByRole("button", { name: "Apply" }))
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      /could not be saved/i
+      /couldn't be saved/i
     )
     expect(onApply).toHaveBeenCalledOnce()
     expect(onClose).not.toHaveBeenCalled()
@@ -598,6 +598,20 @@ describe("conversation setup identity", () => {
       expect.objectContaining({ clearIdentity: true }),
       expect.anything()
     );
+  });
+
+  it("names No character on the picker after it is staged", async () => {
+    renderDrawer();
+    expect(await screen.findByTestId("character-select")).toHaveAccessibleName("Mira");
+    const user = await openPicker();
+    await user.click(await screen.findByRole("button", { name: "No character" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("character-select")).toHaveAccessibleName("No character")
+    );
+    await user.click(screen.getByTestId("character-select"));
+    const panel = await screen.findByRole("tabpanel");
+    const none = await within(panel).findByRole("button", { name: "No character" });
+    expect(none).toHaveAttribute("aria-current", "true");
   });
 
   it("applies No character after a partial scene failure", async () => {

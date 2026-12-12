@@ -1640,6 +1640,53 @@ describe("AssistantSelect behavior", () => {
       expect(screen.getByRole("button", { name: "Optional scene context" })).toBeInTheDocument()
     })
 
+    it("marks the selected row with a check and aria-current when asked", async () => {
+      mocks.listAllCharacters.mockResolvedValue(characters)
+      const user = userEvent.setup()
+      renderAssistantSelect({
+        selection: { kind: "character", id: "8", name: "Captain Reyes" },
+        onSelectionChange: vi.fn(),
+        markSelected: true
+      })
+      await user.click(await screen.findByRole("button", { name: /Captain Reyes|Select character or persona/ }))
+      const panel = await screen.findByRole("tabpanel")
+      const selected = await within(panel).findByRole("button", { name: "Captain Reyes" })
+      expect(selected).toHaveAttribute("aria-current", "true")
+      expect(within(selected).getByTestId("assistant-select-check")).toBeInTheDocument()
+      expect(within(panel).getByRole("button", { name: "Mira" })).not.toHaveAttribute("aria-current")
+    })
+
+    it("marks No character when it is the selection", async () => {
+      mocks.listAllCharacters.mockResolvedValue(characters)
+      const user = userEvent.setup()
+      renderAssistantSelect({
+        selection: null,
+        onSelectionChange: vi.fn(),
+        markSelected: true,
+        noneOption: { label: "No character", selected: true, onSelect: vi.fn() }
+      })
+      const panel = await openPicker(user)
+      await within(panel).findByRole("button", { name: "Mira" })
+      const none = within(panel).getByRole("button", { name: "No character" })
+      expect(none).toHaveAttribute("aria-current", "true")
+      expect(within(none).getByTestId("assistant-select-check")).toBeInTheDocument()
+    })
+
+    it("marks nothing without markSelected", async () => {
+      mocks.listAllCharacters.mockResolvedValue(characters)
+      const user = userEvent.setup()
+      renderAssistantSelect({
+        selection: { kind: "character", id: "8", name: "Captain Reyes" },
+        onSelectionChange: vi.fn(),
+        noneOption: { label: "No character", selected: false, onSelect: vi.fn() }
+      })
+      await user.click(await screen.findByRole("button", { name: /Captain Reyes|Select character or persona/ }))
+      const panel = await screen.findByRole("tabpanel")
+      await within(panel).findByRole("button", { name: "Captain Reyes" })
+      expect(panel.querySelector("[aria-current]")).toBeNull()
+      expect(within(panel).queryByTestId("assistant-select-check")).not.toBeInTheDocument()
+    })
+
     it("leaves out its scene button when the host has its own", async () => {
       mocks.listAllCharacters.mockResolvedValue(characters)
       const user = userEvent.setup()
