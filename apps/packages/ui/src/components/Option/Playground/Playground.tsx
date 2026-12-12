@@ -3327,7 +3327,7 @@ const PlaygroundContent = () => {
             detail: toText(
               t(
                 "playground:cockpit.webSearchPlanned",
-                "Selected for the next message.",
+                "On until you turn it off.",
               ),
             ),
             state: "active" as const,

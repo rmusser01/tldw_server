@@ -818,11 +818,17 @@
   "composer_moreTools": {
     "message": "More tools"
   },
+  "composer_webSearchFailedTitle": {
+    "message": "Web search failed"
+  },
+  "composer_webSearchFailedBody": {
+    "message": "This answer doesn't use web results. Check Manage web search in Settings › Preferences, then regenerate the answer."
+  },
   "composer_openuiMode": {
-    "message": "OpenUI"
+    "message": "Interactive response"
   },
   "composer_openuiModeTooltip": {
-    "message": "Answer with an OpenUI interface for the next message."
+    "message": "Answer the next message with an interactive interface (OpenUI)."
   },
   "composer_scrollToLatest": {
     "message": "Scroll to latest messages"

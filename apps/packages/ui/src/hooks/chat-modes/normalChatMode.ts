@@ -72,6 +72,7 @@ import { removeReasoning } from "@/libs/reasoning"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { linkServerChatMirror, serverChatMirrorOwnerKey } from "@/db/dexie/server-chat-mirror"
 import { getSearchSettings } from "@/services/search"
+import { WEB_SEARCH_FAILED_EVENT } from "@/utils/web-search-events"
 import { resolveImageBackendCandidates } from "@/utils/image-backends"
 import {
   getImageBackendConfigs,
@@ -315,7 +316,7 @@ const normalizeImageBackendOverride = (
   return trimmed || null
 }
 
-const normalChatModeDefinition: ChatModeDefinition<NormalChatModeParams> = {
+export const normalChatModeDefinition: ChatModeDefinition<NormalChatModeParams> = {
   id: "normal",
   buildUserMessage: (ctx) => ({
     isBot: false,
@@ -651,6 +652,8 @@ const normalChatModeDefinition: ChatModeDefinition<NormalChatModeParams> = {
           throw error
         }
         console.error("Web search failed, continuing without context", error)
+        if (typeof window !== "undefined")
+          window.dispatchEvent(new Event(WEB_SEARCH_FAILED_EVENT))
       } finally {
         if (ctx.setIsSearchingInternet) {
           ctx.setIsSearchingInternet(false)
