@@ -48,6 +48,7 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_provider_adap
     resolve_default_transcription_model,
 )
 from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.Jobs.models import is_terminal_job_status
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, ensure_traceparent, get_ps_logger
 from tldw_Server_API.app.core.Streaming.streams import SSEStream
 from tldw_Server_API.app.core.Usage.audio_quota import (
@@ -471,52 +472,51 @@ async def stream_audio_job_progress(
         labels={"component": "jobs", "endpoint": "audio_job_progress_sse"},
     )
 
-    async def _producer() -> None:
-        nonlocal after_id
-        try:
-            snapshot = {
-                "status": job.get("status"),
-                "progress_percent": job.get("progress_percent"),
-                "progress_message": job.get("progress_message"),
-            }
-            await stream.send_event("job", {"event": "job.snapshot", "attrs": snapshot})
-        except _AUDIO_JOBS_NONCRITICAL_EXCEPTIONS:
-            pass
+    async def _produce_events() -> None:
+        """Replay events after the cursor until a terminal job has no more rows."""
+        snapshot = {
+            "status": job.get("status"),
+            "progress_percent": job.get("progress_percent"),
+            "progress_message": job.get("progress_message"),
+        }
+        await stream.send_event("job", {"event": "job.snapshot", "attrs": snapshot})
 
+        cursor = int(after_id)
+        current = job
         while True:
-            try:
-                if getattr(stream, "_closed", False):
-                    break
-            except _AUDIO_JOBS_NONCRITICAL_EXCEPTIONS:
-                pass
+            # Query the outbox after observing status. A terminal transition
+            # can commit its final event immediately after an earlier empty read.
+            rows = jm.list_job_events_after(after_id=cursor, limit=200, job_id=int(job_id))
+            for row in rows:
+                eid = int(row.get("id"))
+                et = str(row.get("event_type"))
+                attrs = row.get("attrs_json")
+                try:
+                    attrs_obj = json.loads(attrs) if isinstance(attrs, str) else (attrs or {})
+                except (TypeError, ValueError):
+                    attrs_obj = {}
+                await stream.send_event("job", {"event": et, "attrs": attrs_obj}, event_id=str(eid))
+                cursor = eid
 
-            try:
-                rows = jm.list_job_events_after(
-                    after_id=int(after_id),
-                    limit=200,
-                    job_id=int(job_id),
-                )
-            except _AUDIO_JOBS_NONCRITICAL_EXCEPTIONS:
-                rows = []
-
-            if rows:
-                for row in rows:
-                    eid = int(row.get("id"))
-                    et = str(row.get("event_type"))
-                    attrs = row.get("attrs_json")
-                    try:
-                        attrs_obj = json.loads(attrs) if isinstance(attrs, str) else (attrs or {})
-                    except (TypeError, ValueError):
-                        attrs_obj = {}
-                    await stream.send_event("job", {"event": et, "attrs": attrs_obj}, event_id=str(eid))
-                    after_id = eid
-
-            job_row = jm.get_job(int(job_id))
-            status_val = (job_row or {}).get("status")
-            if status_val in {"completed", "failed", "cancelled"} and not rows:
-                break
+            if is_terminal_job_status(current.get("status")):
+                if not rows:
+                    return
+                continue
 
             await asyncio.sleep(poll_interval)
+            current = jm.get_job(int(job_id))
+            if not current:
+                raise LookupError("Audio job unavailable")
+
+    async def _producer() -> None:
+        try:
+            await _produce_events()
+        except Exception as exc:  # noqa: BLE001 - any reader failure must terminate the SSE response
+            # The response is already open. Keep backend details out of the stream.
+            logger.warning("Audio job progress producer failed ({})", type(exc).__name__)
+            await stream.error("audio_job_progress_error", "Audio job progress could not be read.")
+        else:
+            await stream.done()
 
     async def _gen():
         prod_task = asyncio.create_task(_producer())
@@ -526,16 +526,13 @@ async def stream_audio_job_progress(
         finally:
             if not prod_task.done():
                 prod_task.cancel()
-                try:
-                    await prod_task
-                except asyncio.CancelledError:
-                    # The producer's own cancellation is expected; only propagate
-                    # when this generator's task is itself being cancelled.
-                    current = asyncio.current_task()
-                    if current is not None and current.cancelling():
-                        raise
-                except _AUDIO_JOBS_NONCRITICAL_EXCEPTIONS:
-                    pass
+            try:
+                await prod_task
+            except asyncio.CancelledError:
+                # Suppress only cancellation of the producer, never the client task.
+                current_task = asyncio.current_task()
+                if current_task is not None and current_task.cancelling():
+                    raise
 
     sse_headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
     return StreamingResponse(_gen(), media_type="text/event-stream", headers=sse_headers)
