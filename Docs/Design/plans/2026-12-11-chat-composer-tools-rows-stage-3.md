@@ -450,6 +450,7 @@ Mockup: `Docs/Design/assets/chat-composer-tools-rows/4-character.png`.
     - "Saved role-play setup list" becomes "Saved setup list";
     - "{{name}} role-play setup" becomes "{{name}} setup";
   - `PlaygroundEmpty.tsx:115`, "Pick a character and keep role-play setup visible while you chat.", becomes "Pick a character and set the scene in Character & scene.".
+  - the comment at `PlaygroundInstructions.tsx:31` says "Character & scene", because the name scan below reads comments too.
 - Modify: `PlaygroundForm.tsx:5586-5596`: pass `openRolePlaySetup`.
 - Modify: both en catalogs:
   - `composer.rolePlaySetup` is removed;
