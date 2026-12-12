@@ -50,6 +50,7 @@ from .audio_stream_protocol import (
     validate_audio_stream_config,
 )
 from .Audio_Streaming_Parakeet import AudioBuffer, StreamingConfig
+from .silero_frames import UnsupportedSignature, frame_size, load_predictor
 
 # Import existing implementations
 from .stt_execution_contract import is_transcription_error_message as _canonical_stt_error
@@ -595,22 +596,29 @@ class SileroTurnDetector:
         self.available = False
         self.unavailable_reason: Optional[str] = None
         self._iterator = None
-        self._armed = False
-        self._speech_started_at: Optional[float] = None
-        self._last_speech_at: Optional[float] = None
+        self._samples = 0
+        self._started: Optional[int] = None
+        self._last_voice: Optional[int] = None
+        self._speaking = False
         self._last_trigger_at: Optional[float] = None
         self._sample_rate = int(sample_rate or 16000)
         self._turn_stop_secs = max(0.05, float(turn_stop_secs))
         self._min_utterance_secs = max(0.0, float(min_utterance_secs))
         self._vad_threshold = float(vad_threshold)
         self._backend: str = "silero_hub"
-        self._onnx_session = None
-        self._onnx_input_name: Optional[str] = None
+        self._predictor = None
+        self._min_silence_ms = min_silence_ms
         self._vad_audio_remainder = np.empty(0, dtype=np.float32)
         self._vad_runtime_exceptions = _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS
 
         if not enabled:
             self.unavailable_reason = "disabled"
+            return
+
+        try:
+            self._width = frame_size(self._sample_rate)
+        except ValueError:
+            self.unavailable_reason = "unsupported_sample_rate"
             return
 
         # Resolve backend from config ([Diarization].vad_backend); default to silero_hub
@@ -637,36 +645,23 @@ class SileroTurnDetector:
         if self._backend == "onnx_silero":
             try:
                 import onnxruntime  # type: ignore
-            except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as err:  # pragma: no cover - optional dependency
-                self.unavailable_reason = f"onnxruntime_not_available: {err}"
-                logger.warning(f"ONNX Silero VAD unavailable (onnxruntime missing); continuing without auto-commit: {err}")
-                return
-
-            model_path_str = onnx_model_path or "models/silero_vad/silero_vad_v6.onnx"
-            model_path = Path(model_path_str).expanduser()
-            if not model_path.is_absolute():
-                model_path = (Path.cwd() / model_path).resolve()
-            if not model_path.is_file():
-                self.unavailable_reason = f"onnx_model_missing: {model_path}"
-                logger.warning(f"ONNX Silero VAD model not found at {model_path}; continuing without auto-commit")
+            except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
+                self.unavailable_reason = "onnxruntime_not_available"
                 return
 
             try:
-                session = onnxruntime.InferenceSession(str(model_path), providers=onnxruntime.get_available_providers())
-                inputs = session.get_inputs()
-                if not inputs:
-                    raise RuntimeError("ONNX Silero VAD session has no inputs")
-                self._onnx_session = session
-                self._onnx_input_name = inputs[0].name
+                model_path = Path(onnx_model_path or "models/silero_vad/silero_vad_v6.onnx").expanduser().resolve()
+                self._predictor = load_predictor(onnxruntime, model_path, self._sample_rate)
                 self.available = True
-                logger.info(f"Streaming ONNX Silero VAD initialized from {model_path}")
-                return
-            except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as err:  # pragma: no cover - defensive
-                self.unavailable_reason = f"onnx_session_error: {err}"
-                logger.warning(f"ONNX Silero VAD failed to initialize; continuing without auto-commit: {err}")
-                self.available = False
-                self._onnx_session = None
-                return
+            except FileNotFoundError:
+                self.unavailable_reason = "onnx_model_missing"
+            except UnsupportedSignature:
+                self.unavailable_reason = "unsupported_onnx_signature"
+            except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
+                self.unavailable_reason = "onnx_session_error"
+            if not self.available:
+                logger.warning("ONNX Silero VAD unavailable reason={}", self.unavailable_reason)
+            return
 
         # Backend: original Silero via torch.hub
         try:
@@ -707,8 +702,9 @@ class SileroTurnDetector:
             ):
                 self._vad_runtime_exceptions += (script_error,)
 
+            # The cached TorchScript model itself holds recurrent state.
             self._iterator = VADIterator(
-                model=model,
+                model=copy.deepcopy(model) if hasattr(model, "reset_states") else model,
                 threshold=self._vad_threshold,
                 sampling_rate=self._sample_rate,
                 min_silence_duration_ms=int(min_silence_ms),
@@ -737,7 +733,7 @@ class SileroTurnDetector:
             if isinstance(triggered, bool):
                 return triggered
             if vad_result is None:
-                return False
+                return self._speaking
             if isinstance(vad_result, dict):
                 if vad_result.get("speech_timestamps"):
                     return True
@@ -753,133 +749,86 @@ class SileroTurnDetector:
             return False
         return False
 
-    def observe(self, audio_bytes: bytes) -> bool:
-        """
-        Feed an audio chunk into the detector, retaining incomplete Silero windows.
-
-        Returns True exactly once per speech turn when silence >= turn_stop_secs
-        occurs after a detected speech span (minimum utterance guard applied).
-        """
-        if not self.available:
-            return False
-        if not audio_bytes:
-            return False
-
-        # Backend: ONNX Silero (simple chunk-level gate using max probability)
-        if self._backend == "onnx_silero":
-            if self._onnx_session is None or self._onnx_input_name is None:
-                return False
+    def _infer(self, frame: np.ndarray) -> tuple[bool, dict]:
+        """Run one window without treating a missing transition as silence."""
+        if self._predictor is not None:
+            return self._predictor(frame) >= self._vad_threshold, {}
+        torch_mod = _get_torch_module()
+        audio = frame.copy()
+        if torch_mod is not None:
             try:
-                audio_np = np.frombuffer(audio_bytes, dtype=np.float32)
-                if audio_np.size == 0:
-                    return False
-
-                # Prepare input tensor based on model input rank
-                input_meta = self._onnx_session.get_inputs()[0]
-                shape = input_meta.shape
-                if len(shape) == 3:
-                    audio_in = audio_np.reshape(1, 1, -1)
-                elif len(shape) == 2:
-                    audio_in = audio_np.reshape(1, -1)
-                else:
-                    audio_in = audio_np.reshape(1, -1)
-
-                outputs = self._onnx_session.run(None, {self._onnx_input_name: audio_in})
-                if not outputs:
-                    return False
-                probs = np.asarray(outputs[0]).reshape(-1)
-                if probs.size == 0:
-                    return False
-                speech_detected = bool(float(probs.max()) >= self._vad_threshold)
-            except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as err:
-                logger.warning(f"ONNX Silero VAD failed during observe; disabling auto-commit: {err}")
-                self.available = False
-                self.unavailable_reason = str(err)
-                return False
-        else:
-            # Backend: classic Silero iterator
-            if not self._iterator:
-                return False
-            try:
-                audio_np = np.frombuffer(audio_bytes, dtype=np.float32)
-                if audio_np.size == 0:
-                    return False
-                if self._vad_audio_remainder.size:
-                    audio_np = np.concatenate((self._vad_audio_remainder, audio_np))
-                self._vad_audio_remainder = np.empty(0, dtype=np.float32)
-                window_samples = 512 if self._sample_rate == 16000 else 256
-                complete_samples = audio_np.size - audio_np.size % window_samples
-                if complete_samples == 0:
-                    self._vad_audio_remainder = audio_np.copy()
-                    return False
-
-                torch_mod = _get_torch_module()
-                speech_detected = False
-                for start in range(0, complete_samples, window_samples):
-                    audio_in = audio_np[start : start + window_samples].copy()
-                    # Silero expects Torch tensors when Torch is available.
-                    if torch_mod is not None:
-                        try:
-                            audio_in = torch_mod.from_numpy(audio_in)  # type: ignore
-                        except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
-                            pass
-                    vad_result = self._iterator(audio_in, return_seconds=False)
-                    speech_detected = self._saw_speech(vad_result) or speech_detected
-                self._vad_audio_remainder = audio_np[complete_samples:].copy()
-            except self._vad_runtime_exceptions as err:
-                logger.warning(
-                    "Silero VAD failed during observe; disabling auto-commit error_type={}",
-                    type(err).__name__,
-                )
-                self.available = False
-                self.unavailable_reason = "vad_runtime_error"
-                self._vad_audio_remainder = np.empty(0, dtype=np.float32)
-                try:
-                    if hasattr(self._iterator, "reset_states"):
-                        self._iterator.reset_states()
-                except self._vad_runtime_exceptions:
-                    pass
-                return False
-
-        now = time.time()
-
-        if speech_detected:
-            self._speech_started_at = self._speech_started_at or now
-            self._last_speech_at = now
-            self._armed = True
-            return False
-
-        # No speech detected in this chunk
-        if not self._armed:
-            return False
-
-        # Require a minimum utterance duration before triggering EOS
-        if self._speech_started_at and (now - self._speech_started_at) < self._min_utterance_secs:
-            return False
-
-        if self._last_speech_at and (now - self._last_speech_at) >= self._turn_stop_secs:
-            self._armed = False
-            self._speech_started_at = None
-            self._last_speech_at = None
-            self._last_trigger_at = now
-            self._vad_audio_remainder = np.empty(0, dtype=np.float32)
-            try:
-                if hasattr(self._iterator, "reset_states"):
-                    self._iterator.reset_states()
+                audio = torch_mod.from_numpy(audio)
             except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
                 pass
-            except self._vad_runtime_exceptions as err:
-                self.available = False
-                self.unavailable_reason = "vad_runtime_error"
-                self._last_trigger_at = None
-                logger.warning(
-                    "Silero VAD failed during reset; disabling auto-commit error_type={}",
-                    type(err).__name__,
-                )
-                return False
-            return True
+        result = self._iterator(audio, return_seconds=False)
+        return self._saw_speech(result), result if isinstance(result, dict) else {}
 
-        return False
+    def _advance(self, frame: np.ndarray) -> bool:
+        """Advance the audio clock. Native transition offsets are absolute samples."""
+        speaking, event = self._infer(frame)
+        before = self._samples
+        self._samples += self._width
+        if speaking:
+            if self._started is None:
+                self._started = max(0, min(before, int(event.get("start", before))))
+            self._last_voice = self._samples
+        elif self._speaking and "end" in event:
+            self._last_voice = max(0, min(self._samples, int(event["end"])))
+        self._speaking = speaking
+        if speaking or self._started is None or self._last_voice is None:
+            return False
+        silence = self._turn_stop_secs
+        if self._predictor is not None:
+            silence = max(silence, self._min_silence_ms / 1000)
+        if self._samples - self._last_voice < self._sample_rate * silence:
+            return False
+        complete = self._last_voice - self._started >= self._sample_rate * self._min_utterance_secs
+        self._reset_turn()
+        return complete
+
+    def _reset_turn(self) -> None:
+        """Forget completed speech, keeping subsequent audio in the current packet."""
+        self._samples = 0
+        self._started = self._last_voice = None
+        self._speaking = False
+        provider = self._predictor if self._predictor is not None else self._iterator
+        if hasattr(provider, "reset_states"):
+            provider.reset_states()
+
+    def _disable(self, err: Exception) -> None:
+        """Fail open for manual ASR without exposing native error diagnostics."""
+        self.available = False
+        self.unavailable_reason = "vad_runtime_error"
+        self._vad_audio_remainder = np.empty(0, dtype=np.float32)
+        logger.warning("Silero VAD disabled during streaming error_type={}", type(err).__name__)
+
+    def reset(self) -> None:
+        """Drop the buffered tail on explicit stream reset or manual commit."""
+        self._vad_audio_remainder = np.empty(0, dtype=np.float32)
+        try:
+            self._reset_turn()
+        except self._vad_runtime_exceptions as err:
+            self._disable(err)
+
+    def observe(self, audio_bytes: bytes) -> bool:
+        """Consume every complete window, retaining any samples after the last boundary."""
+        if not self.available or not audio_bytes:
+            return False
+        try:
+            audio = np.frombuffer(audio_bytes, dtype=np.float32)
+            if self._vad_audio_remainder.size:
+                audio = np.concatenate((self._vad_audio_remainder, audio))
+            complete = len(audio) - len(audio) % self._width
+            self._vad_audio_remainder = audio[complete:].copy()
+            committed = False
+            for offset in range(0, complete, self._width):
+                if self._advance(audio[offset : offset + self._width]):
+                    self._last_trigger_at = time.time()
+                    committed = True
+            return committed
+        except self._vad_runtime_exceptions as err:
+            self._disable(err)
+            return False
 
 
 class StreamingDiarizer:
@@ -3490,6 +3439,9 @@ async def handle_unified_websocket(
                             if not await _process_audio_chunk(buffered_audio):
                                 return
 
+                    if decision.should_reset or decision.should_emit_full_transcript:
+                        if turn_detector and hasattr(turn_detector, "reset"):
+                            turn_detector.reset()
                     if decision.should_reset:
                         paused_audio_chunks.clear()
                         transcriber.reset()
