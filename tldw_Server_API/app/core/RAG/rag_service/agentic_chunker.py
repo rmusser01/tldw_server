@@ -27,6 +27,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Iterator
+from copy import deepcopy
 from dataclasses import asdict
 from typing import Any, Literal
 
@@ -37,6 +38,7 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     create_media_database,  # noqa: F401 - compatibility export
 )
+from tldw_Server_API.app.core.DB_Management.scope_context import content_authorization_cache_scope, get_scope
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import (
     SummaryProviderError,
 )
@@ -45,10 +47,10 @@ from tldw_Server_API.app.core.RAG.exceptions import RAGDatabaseError
 
 from . import agentic_execution as _agentic_execution
 from .advanced_cache import AGENTIC_CACHE
+from .agentic_retrieval import AgenticRetrievalScope
 from .database_retrievers import MultiDatabaseRetriever, RetrievalConfig
 from .evidence_models import RetrievedEvidence
 from .request_resolution import ResolvedRAGRequest
-from .retrieval_executor import execute_retrieval_phase
 from .retrieval_plan import RetrievalPlan, build_retrieval_plan
 from .types import DataSource, Document
 from .unified_pipeline import UnifiedSearchResult, _build_source_status, _sources_to_data_sources
@@ -67,8 +69,6 @@ except ImportError:
     AnswerGenerator = None
 
 
-# Simple in-process caches (namespaced via adapter)
-_EPHEMERAL_CACHE: dict[str, Any] = {}
 _INTRA_DOC_VEC_CACHE = _agentic_execution._INTRA_DOC_VEC_CACHE
 AgenticConfig = _agentic_execution.AgenticConfig
 AgenticToolbox = _agentic_execution.AgenticToolbox
@@ -96,18 +96,14 @@ def _bounded_provider_failure_code(exc: BaseException) -> str:
 
 
 def _cache_get(key: str) -> dict[str, Any] | None:
-    v = AGENTIC_CACHE.get("ephemeral_chunk", key)
-    if isinstance(v, dict):
-        return v
-    # Fallback to legacy dict
-    v2 = _EPHEMERAL_CACHE.get(key)
-    return v2 if isinstance(v2, dict) else None
+    """Keep returned provenance independent of the worker-local cache."""
+    value = AGENTIC_CACHE.get("ephemeral_chunk", key)
+    return deepcopy(value) if isinstance(value, dict) else None
 
 
 def _cache_set(key: str, value: dict[str, Any], ttl: int) -> None:
-    AGENTIC_CACHE.set("ephemeral_chunk", key, value, ttl)
-    # Mirror into legacy dict for test visibility
-    _EPHEMERAL_CACHE[key] = value
+    """Snapshot evidence before downstream stages can mutate it."""
+    AGENTIC_CACHE.set("ephemeral_chunk", key, deepcopy(value), ttl)
 
 
 def invalidate_intra_doc_vectors(media_id: str) -> int:
@@ -135,8 +131,6 @@ def clear_agentic_caches() -> None:
         AGENTIC_CACHE.invalidate_prefix("ephemeral_chunk", "")
     with contextlib.suppress(AttributeError, TypeError, ValueError):
         _agentic_execution._INTRA_DOC_VEC_CACHE.clear()
-    with contextlib.suppress(AttributeError, TypeError, ValueError):
-        _EPHEMERAL_CACHE.clear()
 
 
 def _keyword_terms(query: str) -> list[str]:
@@ -263,12 +257,13 @@ def _apply_agentic_citation_gate(
 
 def _build_ephemeral_cache_key(
     *,
-    user_id: str | None,
-    index_namespace: str | None,
+    request: ResolvedRAGRequest,
+    plan: RetrievalPlan,
     query: str,
     cfg: AgenticConfig,
     docs: list[Document],
 ) -> str | None:
+    """Identify only deterministic, owner-bound assemblies of ordered evidence."""
     # Timed work enters its deadline before source hashing. Provider and planner
     # calls resolve request-owned model/credential state inside the tool loop.
     if cfg.enable_tools and (
@@ -278,22 +273,41 @@ def _build_ephemeral_cache_key(
     ):
         return None
 
-    def _hashable_doc(d: Document) -> tuple:
-        md = d.metadata or {}
-        created = str(md.get("created_at") or md.get("ingestion_date") or "")
-        length = str(len(d.content or ""))
-        return (d.id, created, length, hash(d.content or ""), str(md.get("title", "")))
+    owner = str(request.user_id or "")
+    if owner != owner.strip() or owner.lower() in {"", "0", "-1", "anonymous", "single_user", "rag_agentic"}:
+        return None
+    scope = get_scope()
+    if scope and scope.user_id is not None and str(scope.user_id) != owner:
+        return None
 
-    key_raw = json.dumps(
-        [
-            user_id,
-            index_namespace,
+    payload = request.payload or {}
+    try:
+        # Keep the exact retrieval order, including ties. A source ID alone can
+        # denote different revisions, chunks, or entirely different databases.
+        evidence = [
+            (
+                doc.source.value, doc.id, doc.source_document_id, doc.parent_id, doc.chunk_index,
+                doc.start_char, doc.end_char, doc.metadata, doc.source_document_metadata,
+                hashlib.sha256((doc.content or "").encode("utf-8")).hexdigest(),
+            )
+            for doc in docs[: max(1, cfg.top_k_docs)]
+        ]
+        identity = (
+            owner,
+            content_authorization_cache_scope(scope) if scope else None,
+            payload.get("workspace_id"),
+            payload.get("include_media_ids"),
+            payload.get("include_note_ids"),
+            asdict(plan),
             query,
             asdict(cfg),
-            [_hashable_doc(d) for d in docs[: cfg.top_k_docs]],
-        ]
-    )
-    return hashlib.sha256(key_raw.encode("utf-8")).hexdigest()
+            evidence,
+        )
+        encoded = json.dumps(identity, sort_keys=True, allow_nan=False)
+    except (AttributeError, TypeError, ValueError, RecursionError):
+        # An unrepresentable scope or revision cannot safely identify a hit.
+        return None
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 # Compatibility re-exports for callers and tests that still import the old names
@@ -371,7 +385,7 @@ async def agentic_rag_pipeline(
     effective_search_mode = effective_retrieval_plan.search_mode
     effective_top_k = max(1, int(effective_retrieval_plan.top_k or top_k or 10))
     effective_min_score = float(effective_retrieval_plan.min_score if effective_retrieval_plan.min_score is not None else min_score or 0.0)
-    effective_index_namespace = effective_retrieval_plan.index_namespace
+    scope = AgenticRetrievalScope.resolve(resolved_request, effective_retrieval_plan)
     allowed_media_ids = (resolved_request.payload or {}).get("include_media_ids")
     effective_hybrid_alpha = _coerce_float(
         (resolved_request.payload or {}).get("hybrid_alpha", hybrid_alpha),
@@ -418,16 +432,7 @@ async def agentic_rag_pipeline(
     retrieval_failed = False
     source_failures: set[DataSource] = set()
     try:
-        retrieved_evidence = await execute_retrieval_phase(
-            resolved_request=resolved_request,
-            retrieval_plan=effective_retrieval_plan,
-            retriever=retriever,
-            retrieval_config=config,
-            allowed_media_ids=allowed_media_ids,
-            allowed_note_ids=(resolved_request.payload or {}).get("include_note_ids"),
-            source_failures=source_failures,
-        )
-        docs = list(retrieved_evidence.documents)
+        docs = await scope.retrieve(resolved_request, retriever, config, source_failures=source_failures)
     except _RETRIEVAL_FAILURES as exc:
         if credential_runtime is not None and isinstance(exc, (ByokResolutionError, ChatAPIError)):
             raise
@@ -441,7 +446,7 @@ async def agentic_rag_pipeline(
     if (
         not docs
         and media_db_path
-        and DataSource.MEDIA_DB.value in effective_retrieval_plan.sources
+        and scope.allows_media
         and effective_search_mode in ("fts", "hybrid")
     ):
         try:
@@ -467,8 +472,8 @@ async def agentic_rag_pipeline(
                 media_type=None,
                 allowed_media_ids=allowed_media_ids,
             )
-            if fallback_docs:
-                docs = fallback_docs
+            docs = [doc for doc in fallback_docs if scope.accepts(doc, media_only=True)]
+            if docs:
                 source_failures.discard(DataSource.MEDIA_DB)
         except _RETRIEVAL_FAILURES as exc:
             if credential_runtime is not None and isinstance(exc, (ByokResolutionError, ChatAPIError)):
@@ -591,8 +596,8 @@ async def agentic_rag_pipeline(
     # 3) Cache key
     agentic_embedding_metadata: dict[str, Any] = {}
     cache_key = _build_ephemeral_cache_key(
-        user_id=resolved_request.user_id,
-        index_namespace=effective_index_namespace,
+        request=resolved_request,
+        plan=effective_retrieval_plan,
         query=effective_query,
         cfg=cfg,
         docs=docs,
@@ -638,7 +643,7 @@ async def agentic_rag_pipeline(
             "strategy": "agentic",
         },
         score=1.0,
-        source=DataSource.MEDIA_DB,
+        source=docs[0].source,
     )
 
     retrieved_docs = list(docs[:effective_top_k])
@@ -964,7 +969,7 @@ async def agentic_rag_pipeline(
                             answer_declined = True
                         elif numeric_fidelity_behavior == "retry":
                             try:
-                                if media_db_path:
+                                if media_db_path and scope.allows_media:
                                     mdr = MultiDatabaseRetriever(
                                         {"media_db": media_db_path},
                                         user_id=str(resolved_request.user_id or "rag_agentic"),
@@ -972,23 +977,13 @@ async def agentic_rag_pipeline(
                                         chacha_db=chacha_db,
                                         credential_runtime=credential_runtime,
                                     )
-                                    conf = RetrievalConfig(
-                                        max_results=min(10, effective_top_k),
-                                        min_score=effective_min_score,
-                                        use_fts=True,
-                                        use_vector=True,
-                                        include_metadata=True,
-                                        fts_level=_normalize_fts_level(fts_level),
-                                    )
                                     added = []
                                     for tok in list(nf.missing)[:3]:
                                         try:
                                             added.extend(
-                                                await mdr.retrieve(
-                                                    query=f"{effective_query} {tok}",
-                                                    sources=[DataSource.MEDIA_DB],
-                                                    config=conf,
-                                                    index_namespace=effective_index_namespace,
+                                                await scope.retrieve(
+                                                    resolved_request, mdr, config,
+                                                    numeric_query=f"{effective_query} {tok}",
                                                 )
                                             )
                                         except (ByokResolutionError, ChatAPIError) as exc:
@@ -1052,9 +1047,11 @@ async def agentic_rag_pipeline(
                     query=effective_query,
                     answer=result.generated_answer,
                     base_documents=result.documents or [],
-                    media_db_path=media_db_path,
-                    notes_db_path=notes_db_path,
-                    character_db_path=character_db_path,
+                    # The verifier can re-query by path but cannot pass ID restrictions.
+                    # For restricted sources, verify against the scoped evidence above.
+                    media_db_path=media_db_path if scope.allows_media and scope.media_ids is None else None,
+                    notes_db_path=notes_db_path if "notes" in scope.plan.sources and scope.note_ids is None else None,
+                    character_db_path=character_db_path if "characters" in scope.plan.sources else None,
                     user_id=str(resolved_request.user_id or "rag_agentic"),
                     generation_model=generation_model,
                     generation_provider=generation_provider,
