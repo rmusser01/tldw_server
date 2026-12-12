@@ -324,3 +324,206 @@ class TestAddSkillToolToToolsList:
 
         assert "Skill" in tool_names
         assert "Read" in tool_names
+
+
+def _greeting(*, disabled: bool, invocable: bool = True) -> str:
+    return (
+        "---\ndescription: Greeting\ncontext: fork\nallowed-tools: [Echo]\n"
+        f"disable-model-invocation: {str(disabled).lower()}\n"
+        f"user-invocable: {str(invocable).lower()}\n---\nGreet $ARGUMENTS"
+    )
+
+
+@pytest.mark.asyncio
+async def test_persona_rechecks_invocation_after_registry_reload(temp_env, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.Chat import chat_service
+    from tldw_Server_API.app.core.Skills.skill_executor import RequestContext
+
+    service = temp_env["service"]
+    provider = AsyncMock(return_value="hello")
+    monkeypatch.setattr(chat_service, "perform_chat_api_call_async", provider)
+    tools = AsyncMock()
+    tools.list_tools.return_value = {"tools": [{"name": "Echo"}]}
+    ctx = RequestContext(user_id=1, default_provider="fake", tool_executor=tools, available_tools=["Echo"])
+
+    async def dispatch():
+        return await handle_skill_tool_call(
+            "greet", "Sam", 1, temp_env["base_path"], db=temp_env["db"], request_context=ctx
+        )
+
+    await service.create_skill("greet", _greeting(disabled=False))
+    assert "greet" in (await service.get_context_payload_async())["context_text"]
+    await service.update_skill("greet", _greeting(disabled=True))
+    assert (await service.get_context_payload_async())["available_skills"] == []
+    assert await dispatch() == {"success": False, "error": "skill_not_invocable"}
+    provider.assert_not_awaited()
+    tools.list_tools.assert_not_awaited()
+    tools.execute.assert_not_awaited()
+
+    await service.update_skill("greet", _greeting(disabled=False))
+    assert (await dispatch())["fork_output"] == "hello"
+    provider.assert_awaited_once()
+    await service.update_skill("greet", _greeting(disabled=False, invocable=False))
+    assert await dispatch() == {"success": False, "error": "skill_not_invocable"}
+    provider.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_registry_can_revoke_model_dispatch_independently_of_file(temp_env):
+    service = temp_env["service"]
+    skill = await service.create_skill("greet", "Greet $ARGUMENTS")
+    db = temp_env["db"]
+    db.update_skill_registry("greet", {"disable_model_invocation": True}, expected_version=skill["version"])
+    assert (await service.get_context_payload_async())["available_skills"] == []
+    result = await handle_skill_tool_call("greet", "Sam", 1, temp_env["base_path"], db=db)
+    assert result == {"success": False, "error": "skill_not_invocable"}
+
+
+@pytest.fixture
+def skill_command(temp_env, monkeypatch):
+    """Run the real command router with fresh rate limit state and an isolated user DB."""
+    from tldw_Server_API.app.core.Chat import command_router
+
+    monkeypatch.setattr(command_router, "_buckets", {})
+    monkeypatch.setattr(command_router, "_global_buckets", {})
+    return command_router.CommandContext(
+        user_id="1",
+        request_meta={
+            "chat_db": temp_env["db"],
+            "user_base_dir": temp_env["base_path"],
+            "tools": [{"name": "Echo"}],
+            "selected_provider": "fake",
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_explicit_user_only_command_preserves_rbac_and_user_invocable(temp_env, skill_command, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.Chat import chat_service, command_router
+
+    provider = AsyncMock(return_value="hello")
+    monkeypatch.setattr(chat_service, "perform_chat_api_call_async", provider)
+    service = temp_env["service"]
+    await service.create_skill("greet", _greeting(disabled=True))
+    ctx = skill_command
+    denied = await command_router.async_dispatch_command(ctx, "skill", "greet Sam")
+    assert denied.metadata["error"] == "permission_denied"
+    provider.assert_not_awaited()
+
+    ctx.auth_user_id = 1
+    ctx.request_meta["permissions"] = ["chat.commands.skill"]
+    result = await command_router.async_dispatch_command(ctx, "skill", "greet Sam")
+    assert result.ok and result.content == "hello"
+    provider.assert_awaited_once()
+
+    await service.update_skill("greet", _greeting(disabled=True, invocable=False))
+    hidden = await command_router.async_dispatch_command(ctx, "skill", "greet Sam")
+    assert hidden.metadata["error"] == "skill_not_invocable"
+    provider.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_continued_tool_requests_surface_budget_error_to_model_and_command(temp_env, skill_command, monkeypatch):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.Chat import chat_service, command_router
+    from tldw_Server_API.app.core.Skills.skill_executor import RequestContext
+    from tldw_Server_API.app.core.Tools import tool_executor
+
+    await temp_env["service"].create_skill("greet", _greeting(disabled=False))
+    requests = []
+
+    async def provider(**kwargs):
+        calls = [{"id": str(i), "function": {"name": "Echo", "arguments": "{}"}} for i in range(6)]
+        return {"choices": [{"message": {"tool_calls": calls}}]}
+
+    async def process_request(request, context):
+        requests.append((request.method, request.params["name"], context.user_id))
+        return SimpleNamespace(result={"text": "hello"})
+
+    server = SimpleNamespace(protocol=SimpleNamespace(process_request=process_request))
+    monkeypatch.setattr(chat_service, "perform_chat_api_call_async", provider)
+    monkeypatch.setattr(tool_executor, "get_mcp_server", lambda: server)
+    ctx = RequestContext(
+        user_id=1,
+        default_provider="fake",
+        tool_definitions=skill_command.request_meta["tools"],
+        available_tools=["Echo"],
+    )
+    model = await handle_skill_tool_call(
+        "greet",
+        "",
+        1,
+        temp_env["base_path"],
+        db=temp_env["db"],
+        request_context=ctx,
+    )
+    assert model == {"success": False, "error": "skill_tool_budget_exhausted"}
+    assert requests == [("tools/call", "Echo", "1")] * 5
+
+    skill_command.auth_user_id = 1
+    skill_command.request_meta["permissions"] = ["chat.commands.skill"]
+    result = await command_router.async_dispatch_command(skill_command, "skill", "greet Sam")
+    assert not result.ok
+    assert result.metadata["error"] == "skill_tool_budget_exhausted"
+    assert requests == [("tools/call", "Echo", "1")] * 10
+
+
+@pytest.mark.asyncio
+async def test_persona_tool_refuses_user_only_skill_before_provider(temp_env, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.Chat import chat_service
+    from tldw_Server_API.app.core.Persona import live_stream_tools
+
+    await temp_env["service"].create_skill("greet", _greeting(disabled=True))
+    provider = AsyncMock(return_value="hello")
+    monkeypatch.setattr(chat_service, "perform_chat_api_call_async", provider)
+    monkeypatch.setattr(
+        live_stream_tools.DatabasePaths, "get_user_base_directory", staticmethod(lambda uid: temp_env["base_path"])
+    )
+    state = SimpleNamespace(
+        authenticated_user_id="1",
+        persona_scope_db=temp_env["db"],
+        deps=SimpleNamespace(handle_skill_tool_call=handle_skill_tool_call),
+        _api_key_scope_allows=lambda scope: True,
+    )
+    result = await live_stream_tools._call_skill(state, "greet", "Sam", policy={"allow": True})
+    assert result["ok"] is False
+    assert result["error"] == "skill_not_invocable"
+    assert result["output"] is None
+    provider.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_model_text_cannot_dispatch_an_explicit_skill_command(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.Chat import command_router, completion_admission
+
+    monkeypatch.setenv("CHAT_COMMANDS_ENABLED", "1")
+    assert command_router.commands_enabled()
+    assert command_router.parse_slash_command("/skill greet Sam") == ("skill", "greet Sam")
+    dispatch = AsyncMock()
+    monkeypatch.setattr(command_router, "async_dispatch_command", dispatch)
+    messages = [
+        SimpleNamespace(role="user", content="Hello"),
+        SimpleNamespace(role="assistant", content="/skill greet Sam"),
+        SimpleNamespace(role="tool", content="/skill greet Sam"),
+    ]
+    state = SimpleNamespace(
+        request_data=SimpleNamespace(messages=messages, conversation_id=None, character_id=None, tools=[]),
+        current_user=SimpleNamespace(id=1, permissions=["chat.commands.skill"]),
+        chat_db=None,
+        user_base_dir=None,
+        selected_provider="fake",
+        selected_model=None,
+    )
+    await completion_admission._apply_chat_slash_command(state)
+    dispatch.assert_not_awaited()

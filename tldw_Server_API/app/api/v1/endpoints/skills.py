@@ -61,6 +61,7 @@ from tldw_Server_API.app.core.Skills.exceptions import (
     SkillConflictError,
     SkillNotFoundError,
     SkillsError,
+    SkillToolBudgetExceeded,
     SkillValidationError,
 )
 from tldw_Server_API.app.core.Skills.runtime_metadata import build_skill_runtime_metadata
@@ -944,6 +945,8 @@ async def execute_skill(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Skill '{skill_name}' not found",
         ) from None
+    except SkillToolBudgetExceeded as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=exc.code) from exc
     except SkillsError as e:
         logger.error("Error executing skill")
         raise HTTPException(
