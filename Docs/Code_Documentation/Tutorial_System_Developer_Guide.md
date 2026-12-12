@@ -45,9 +45,16 @@ turns narration off. Generated answers never mount the speech component.
 `GuideQuestion` in Page Help uses the selected Chat model only on submit.
 `guide-answer.ts` filters the route's eligible steps with the same target
 resolver as the runner. Only request-local IDs, translated titles and help
-text accompany the question. The request disables saving and tools.
+text accompany the question. It supplies no tools and disables saving.
 Closing the form, navigation and model or account changes cancel pending
 work. A null target displays a plain-text answer in the form.
+
+The llama.cpp adapter rejects even `tool_choice: "none"`. For that provider
+the guide omits the field and sends a llama.cpp grammar in `extra_body`.
+It uses translated titles as labels, prefixing them with request-local IDs
+when titles repeat. The grammar limits the shape of a reply. It cannot
+guarantee that the model understands the question. Always check the returned
+label against the same list and verify that its element is still available.
 
 For a valid ID and expression, the launcher passes a transient `GuidePoint`
 through the existing focus handoff. It binds the answer to the original
