@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -8,13 +9,14 @@ from collections.abc import Callable, Iterable
 from datetime import datetime
 from functools import partial
 from pathlib import Path as PathlibPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
 from jinja2 import TemplateError
 from jinja2.sandbox import SandboxedEnvironment
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_repository
 from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     DatabasePaths,
@@ -24,6 +26,9 @@ from tldw_Server_API.app.core.exceptions import InvalidStoragePathError, LLMPoli
 from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
 from tldw_Server_API.app.core.TTS.tts_service_v2 import get_tts_service_v2
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 
 _OUTPUT_TEMPLATE_ENV = SandboxedEnvironment(autoescape=True, enable_async=False)
 _OUTPUT_TEMPLATE_ENV.filters["markdown_link"] = lambda text, url: f"[{text}]({url})" if url else text
@@ -617,6 +622,66 @@ def _summarize_single_article(
     )
 
 
+def _summary_digest(*fields: object) -> str:
+    """Hash structured inputs without persisting article bodies, prompts or credentials."""
+    data = json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
+def summary_template_revision(template: Any) -> str | None:
+    """Identify a stored output template or a versioned Watchlist template."""
+    if template is None:
+        return None
+    return _summary_digest(
+        template.name,
+        getattr(template, "id", None),
+        getattr(template, "version", None),
+        getattr(template, "updated_at", None),
+        getattr(template, "body", None),
+        getattr(template, "content", None),
+    )
+
+
+def _summary_source(item: dict[str, Any]) -> tuple[str, str]:
+    """Prefer the full article and fall back only when the higher priority text is blank."""
+    for field in ("content", "summary", "title"):
+        value = item.get(field)
+        if isinstance(value, str) and value.strip():
+            return field, value
+    return "", ""
+
+
+def _article_cache_keys(
+    items: list[dict[str, Any]],
+    sources: list[tuple[str, str]],
+    api_name: str,
+    model: str | None,
+    provider_credentials: Any,
+    prompt: str | None,
+    template_revision: str | None,
+) -> dict[int, str]:
+    """Match the normal provider default when the caller did not pin a model."""
+    if not model:
+        from tldw_Server_API.app.core.LLM_Calls import Summarization_General_Lib as summary
+
+        provider = summary._adapter_provider_name(api_name)
+        config = (
+            provider_credentials.app_config or {}
+            if provider_credentials is not None
+            else summary.ensure_app_config(summary.load_and_log_configs())
+        )
+        model = summary.resolve_provider_model(provider, config)
+    generation = _summary_digest(
+        api_name, model, prompt or _SUMMARIZE_DEFAULT_PROMPT, _OUTPUTS_SYSTEM_PROMPT,
+        _SUMMARIZE_MAX_CHARS, template_revision,
+    )
+    return {
+        item["id"]: _summary_digest(generation, field, text)
+        for item, (field, text) in zip(items, sources)
+        if text and isinstance(item.get("id"), int)
+    }
+
+
 async def summarize_items_for_output(
     items: list[dict[str, Any]],
     *,
@@ -624,25 +689,46 @@ async def summarize_items_for_output(
     model_override: str | None = None,
     custom_prompt: str | None = None,
     provider_credentials: Any = None,
+    db: WatchlistsDatabase | None = None,
+    template_revision: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Give each item an ``llm_summary``: the model's summary, or "" when it gives none.
+    """Reuse only matching successful summaries. Empty answers leave fallback rendering to the template."""
+    sources = [_summary_source(item) for item in items]
+    keys: dict[int, str] = {}
+    cached: dict[int, str] = {}
+    if db is not None and items:
+        keys = await asyncio.to_thread(
+            _article_cache_keys, items, sources, api_name, model_override, provider_credentials,
+            custom_prompt, template_revision,
+        )
+        try:
+            cached = await asyncio.to_thread(db.get_article_summaries, keys)
+        except (DatabaseError, *_OUTPUTS_DB_FALLBACK_EXCEPTIONS) as exc:
+            logger.warning("Watchlist summary cache read failed ({})", type(exc).__name__)
 
-    Summaries are not cached: watchlist items have no metadata column to keep them in (TASK-13642).
-    """
-    loop = asyncio.get_running_loop()
-    for item in items:
-        sources = (item.get("content"), item.get("summary"), item.get("title"))
-        content = next((text for text in sources if isinstance(text, str) and text.strip()), "")
-        if not content:
-            item["llm_summary"] = ""
+    pending: dict[int, tuple[str, str]] = {}
+    for item, (_, content) in zip(items, sources):
+        item_id = item.get("id")
+        item["llm_summary"] = cached.get(item_id, "")
+        if not content or item["llm_summary"]:
             continue
-        item["llm_summary"] = await loop.run_in_executor(
+        answer = await asyncio.get_running_loop().run_in_executor(
             None,
-            lambda text=content: _summarize_single_article(
-                text, api_name=api_name, model_override=model_override, custom_prompt=custom_prompt,
-                provider_credentials=provider_credentials,
+            partial(
+                _summarize_single_article, content, api_name=api_name, model_override=model_override,
+                custom_prompt=custom_prompt, provider_credentials=provider_credentials,
             ),
         )
+        item["llm_summary"] = answer
+        if answer and item_id in keys:
+            pending[item_id] = (keys[item_id], answer)
+            cached[item_id] = answer
+
+    if db is not None and pending:
+        try:
+            await asyncio.to_thread(db.save_article_summaries, pending)
+        except (DatabaseError, *_OUTPUTS_DB_FALLBACK_EXCEPTIONS) as exc:
+            logger.warning("Watchlist summary cache write failed ({})", type(exc).__name__)
     return items
 
 

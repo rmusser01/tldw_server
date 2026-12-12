@@ -102,6 +102,19 @@ def test_watchlists_postgres_round_trip(request: pytest.FixtureRequest):
     )
     assert item.id > 0
 
+    # An upgraded database preserves feed excerpts and isolates generated text by job owner.
+    backend.execute("ALTER TABLE scraped_items DROP COLUMN article_summary_text")
+    db.ensure_schema()
+    other = WatchlistsDatabase(user_id="2", backend=backend)
+    keys = {item.id: "version"}
+    assert db.get_article_summaries(keys) == {}
+    db.save_article_summaries({item.id: ("version", "generated")})
+    other.save_article_summaries({item.id: ("version", "wrong owner")})
+    assert other.get_article_summaries(keys) == {}
+    assert db.get_article_summaries(keys) == {item.id: "generated"}
+    assert db.get_article_summaries({item.id: "stale"}) == {}
+    assert db.get_item(item.id) == item
+
 
 def test_watchlists_postgres_output_preset_name_races(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
