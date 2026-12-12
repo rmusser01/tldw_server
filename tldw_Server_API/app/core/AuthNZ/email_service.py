@@ -593,15 +593,26 @@ class EmailService:
         from_email = from_email or self.default_sender
 
         if self.provider == "mock":
-            result = await self._send_mock_email(
-                to_email,
-                subject,
-                html_body,
-                text_body,
-                from_email,
-                attachments,
-                redact_mock_tokens=redact_mock_tokens,
-            )
+            try:
+                result = await self._send_mock_email(
+                    to_email,
+                    subject,
+                    html_body,
+                    text_body,
+                    from_email,
+                    attachments,
+                    redact_mock_tokens=redact_mock_tokens,
+                )
+            except Exception:
+                # Local output errors may contain private mailbox paths or message content.
+                self._record_delivery(
+                    recipient=to_email,
+                    subject=subject,
+                    template=_template,
+                    status="failed",
+                    error="Mock email delivery failed",
+                )
+                raise
             self._record_delivery(
                 recipient=to_email,
                 subject=subject,

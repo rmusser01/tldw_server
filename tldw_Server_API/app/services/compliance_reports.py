@@ -83,9 +83,9 @@ async def _deliver_report(schedule_id: str, attempt: dict[str, Any]) -> dict[str
                 if accepted:
                     status = "simulated" if mail.provider == "mock" else "sent"
             except Exception as exc:  # noqa: BLE001 - transport plugins raise provider-specific errors after handoff
-                # A transport exception can occur after the provider accepted the message.
-                status = "unconfirmed"
-                logger.warning("Compliance report transport outcome unconfirmed ({})", type(exc).__name__)
+                # Only the local mock provider rules out a handoff before an exception.
+                status = "failed" if getattr(mail, "provider", None) == "mock" else "unconfirmed"
+                logger.warning("Compliance report transport outcome {} ({})", status, type(exc).__name__)
         recorded = await asyncio.to_thread(store.record_report_recipient, schedule_id, claim, recipient, status)
         if status == "sent" and recorded:
             sent += 1
