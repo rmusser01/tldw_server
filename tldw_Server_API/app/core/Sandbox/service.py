@@ -11,10 +11,12 @@ import socket
 import tempfile
 import threading
 import time
+from collections.abc import AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from weakref import WeakValueDictionary
 
 from loguru import logger
 
@@ -124,7 +126,7 @@ try:
 except Exception:
     _SANDBOX_SERVICE_HAS_MSVCRT = False
 
-_SANDBOX_WORKSPACE_FALLBACK_LOCKS: dict[str, threading.Lock] = {}
+_SANDBOX_WORKSPACE_FALLBACK_LOCKS: WeakValueDictionary[str, threading.Lock] = WeakValueDictionary()
 _SANDBOX_WORKSPACE_FALLBACK_LOCKS_GUARD = threading.Lock()
 _RUNTIME_OPERATOR_ACTION_PRIORITY = {
     "check_helper": 0,
@@ -161,17 +163,18 @@ def _get_sandbox_workspace_thread_lock(lock_path: str) -> threading.Lock:
 
 
 def _acquire_workspace_file_lock(lock_path: str) -> tuple[str, Any]:
-    if _SANDBOX_SERVICE_HAS_FCNTL:
-        handle = open(lock_path, "a", encoding="utf-8")
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        return ("fcntl", handle)
-
-    if _SANDBOX_SERVICE_HAS_MSVCRT:
+    if _SANDBOX_SERVICE_HAS_FCNTL or _SANDBOX_SERVICE_HAS_MSVCRT:
         handle = open(lock_path, "a+b")
-        with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+        try:
+            if _SANDBOX_SERVICE_HAS_FCNTL:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+                return ("fcntl", handle)
             handle.seek(0)
-        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-        return ("msvcrt", handle)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            return ("msvcrt", handle)
+        except BaseException:
+            handle.close()
+            raise
 
     lock = _get_sandbox_workspace_thread_lock(lock_path)
     lock.acquire()
@@ -180,19 +183,51 @@ def _acquire_workspace_file_lock(lock_path: str) -> tuple[str, Any]:
 
 def _release_workspace_file_lock(lock_handle: tuple[str, Any]) -> None:
     kind, handle = lock_handle
-    if kind == "fcntl":
-        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-        handle.close()
+    if kind == "thread":
+        handle.release()
         return
-
-    if kind == "msvcrt":
-        with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+    try:
+        if kind == "fcntl":
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        else:
             handle.seek(0)
-        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    finally:
         handle.close()
-        return
 
-    handle.release()
+
+@contextlib.asynccontextmanager
+async def _async_workspace_file_lock(lock_path: str) -> AsyncIterator[None]:
+    """Hand a blocking acquisition to the caller or release it in the worker.
+
+    Cancelling to_thread cannot interrupt an OS lock wait. The guard orders the
+    handoff and cancellation even if the loop exits before the worker returns.
+    """
+    guard = threading.Lock()
+    abandoned = False
+    handle: tuple[str, Any] | None = None
+
+    def acquire() -> None:
+        nonlocal handle
+        acquired = _acquire_workspace_file_lock(lock_path)
+        with guard:
+            if not abandoned:
+                handle = acquired
+                return
+        _release_workspace_file_lock(acquired)
+
+    try:
+        await asyncio.to_thread(acquire)
+        yield
+    finally:
+        with guard:
+            abandoned = True
+            owned = handle
+            handle = None
+        if owned is not None:
+            # Submit before yielding so repeated cancellation cannot skip release.
+            release = asyncio.get_running_loop().run_in_executor(None, _release_workspace_file_lock, owned)
+            await asyncio.shield(release)
 
 
 class SandboxService:
@@ -217,7 +252,7 @@ class SandboxService:
             storage_path=os.getenv("SANDBOX_SNAPSHOT_PATH")
         )
         self._snapshot_locks_guard = threading.RLock()
-        self._snapshot_locks: dict[str, threading.Lock] = {}
+        self._snapshot_locks: WeakValueDictionary[str, threading.Lock] = WeakValueDictionary()
         self._maintenance_lock = threading.RLock()
         self._maintenance_stop = threading.Event()
         self._maintenance_thread: threading.Thread | None = None
@@ -2675,18 +2710,20 @@ class SandboxService:
             yield ws
 
     @contextlib.asynccontextmanager
-    async def async_workspace_operation_lock(self, session_id: str, workspace_root: str | None = None):
+    async def async_workspace_operation_lock(
+        self, session_id: str, workspace_root: str | None = None
+    ) -> AsyncIterator[str]:
+        """Serialize uploads with synchronous workspace operations without stranding locks."""
         sid = str(session_id or "").strip()
         thread_lock = self._snapshot_lock(sid)
-        await asyncio.to_thread(thread_lock.acquire)
+        # Do not consume executor threads while waiting for another upload:
+        # the current owner needs the same pool to finish its I/O and unlock.
+        while not thread_lock.acquire(blocking=False):
+            await asyncio.sleep(0.01)
         try:
-            lock_path = self._workspace_operation_lock_path(sid, workspace_root)
-            lock_handle = await asyncio.to_thread(_acquire_workspace_file_lock, lock_path)
-            try:
-                ws = await asyncio.to_thread(self._resolve_workspace_operation_root, sid, workspace_root)
-                yield ws
-            finally:
-                await asyncio.to_thread(_release_workspace_file_lock, lock_handle)
+            lock_path = await asyncio.to_thread(self._workspace_operation_lock_path, sid, workspace_root)
+            async with _async_workspace_file_lock(lock_path):
+                yield await asyncio.to_thread(self._resolve_workspace_operation_root, sid, workspace_root)
         finally:
             thread_lock.release()
 
