@@ -125,89 +125,95 @@ class WorkflowSchedule:
 
 class WorkflowsSchedulerDB:
     def __init__(self, backend: DatabaseBackend | None = None, *, user_id: int | None = None) -> None:
-        if backend is not None:
-            self.backend = backend
-        else:
-            cfg = DatabaseConfig.from_env()
-            effective_user = user_id if user_id is not None else DatabasePaths.get_single_user_id()
-            default_path = DatabasePaths.get_workflows_scheduler_db_path(effective_user)
-
-            # Allow dedicated scheduler database URL override
-            custom_url = os.getenv("WORKFLOWS_SCHEDULER_DATABASE_URL")
-            if custom_url:
-                parsed = urlparse(custom_url)
-                scheme = (parsed.scheme or "").lower()
-                if scheme in {"sqlite", ""}:
-                    cfg.backend_type = BackendType.SQLITE
-                    raw_path = parsed.path or ""
-                    if raw_path.startswith("/./"):
-                        raw_path = raw_path[1:]
-                    if raw_path.startswith("/") and raw_path != "/:memory:":
-                        candidate = Path(raw_path)
-                    else:
-                        candidate = Path(raw_path or default_path.name)
-                        candidate = default_path.parent / candidate
-                    cfg.sqlite_path = str(candidate)
-                elif scheme in {"postgres", "postgresql"}:
-                    cfg = DatabaseConfig(
-                        backend_type=BackendType.POSTGRESQL,
-                        connection_string=custom_url,
-                    )
-                    cfg.pg_host = parsed.hostname or "localhost"
-                    try:
-                        cfg.pg_port = int(parsed.port or 5432)
-                    except Exception:
-                        cfg.pg_port = 5432
-                    cfg.pg_database = (parsed.path or "/").lstrip("/") or None
-                    cfg.pg_user = parsed.username or None
-                    cfg.pg_password = parsed.password or None
-                # Other schemes fall back to default cfg
-
-            # Allow explicit sqlite path override
-            custom_path = os.getenv("WORKFLOWS_SCHEDULER_SQLITE_PATH")
-            if custom_path:
-                cfg.backend_type = BackendType.SQLITE
-                cfg.sqlite_path = custom_path
-
-            # Do not inherit arbitrary global SQLite DB paths (e.g. DATABASE_URL
-            # for AuthNZ/content). When scheduler-specific overrides are absent,
-            # default scheduler storage should use the dedicated per-user path.
-            if (
-                not custom_url
-                and not custom_path
-                and cfg.backend_type == BackendType.SQLITE
-            ):
-                cfg.sqlite_path = str(default_path)
-
-            if cfg.backend_type == BackendType.SQLITE:
-                sqlite_path_str = (cfg.sqlite_path or "").strip()
-                default_candidates = {
-                    "",
-                    "./Databases/workflows_scheduler.db",
-                    "Databases/workflows_scheduler.db",
-                    "workflows_scheduler.db",
-                    "./Databases/workflows.db",
-                    "Databases/workflows.db",
-                    "workflows.db",
-                }
-                if sqlite_path_str in default_candidates:
-                    sqlite_path = default_path
-                else:
-                    sqlite_path = Path(sqlite_path_str)
-                    if not sqlite_path.is_absolute():
-                        sqlite_path = (default_path.parent / sqlite_path).resolve()
+        if backend is None:
+            cfg = self.resolve_config(user_id)
+            if cfg.backend_type == BackendType.SQLITE and cfg.sqlite_path is not None:
+                parent = Path(cfg.sqlite_path).parent
                 try:
-                    sqlite_path.parent.mkdir(parents=True, exist_ok=True)
+                    parent.mkdir(parents=True, exist_ok=True)
                 except OSError as e:
-                    logger.error(f"WorkflowsSchedulerDB: failed to create directory {sqlite_path.parent}: {e}")
+                    logger.error(f"WorkflowsSchedulerDB: failed to create directory {parent}: {e}")
                     raise
-                cfg.sqlite_path = str(sqlite_path)
-
-            self.backend = DatabaseBackendFactory.create_backend(cfg)
+            backend = DatabaseBackendFactory.create_backend(cfg)
+        self.backend = backend
         self._ensure_schema()
         sqlite_target = self._sqlite_target_for_logging()
         if sqlite_target is not None:
             logger.info("WorkflowsSchedulerDB using SQLite path: {}", sqlite_target)
+
+    @staticmethod
+    def resolve_config(user_id: int | None = None) -> DatabaseConfig:
+        """Resolve the scheduler database target without opening or initializing it."""
+        cfg = DatabaseConfig.from_env()
+        effective_user = user_id if user_id is not None else DatabasePaths.get_single_user_id()
+        default_path = DatabasePaths.resolve_workflows_scheduler_db_path(effective_user)
+
+        # Allow dedicated scheduler database URL override
+        custom_url = os.getenv("WORKFLOWS_SCHEDULER_DATABASE_URL")
+        if custom_url:
+            parsed = urlparse(custom_url)
+            scheme = (parsed.scheme or "").lower()
+            if scheme in {"sqlite", ""}:
+                cfg.backend_type = BackendType.SQLITE
+                raw_path = parsed.path or ""
+                if raw_path.startswith("/./"):
+                    raw_path = raw_path[1:]
+                if raw_path.startswith("/") and raw_path != "/:memory:":
+                    candidate = Path(raw_path)
+                else:
+                    candidate = Path(raw_path or default_path.name)
+                    candidate = default_path.parent / candidate
+                cfg.sqlite_path = str(candidate)
+            elif scheme in {"postgres", "postgresql"}:
+                cfg = DatabaseConfig(
+                    backend_type=BackendType.POSTGRESQL,
+                    connection_string=custom_url,
+                )
+                cfg.pg_host = parsed.hostname or "localhost"
+                try:
+                    cfg.pg_port = int(parsed.port or 5432)
+                except Exception:
+                    cfg.pg_port = 5432
+                cfg.pg_database = (parsed.path or "/").lstrip("/") or None
+                cfg.pg_user = parsed.username or None
+                cfg.pg_password = parsed.password or None
+            # Other schemes fall back to default cfg
+
+        # Allow explicit sqlite path override
+        custom_path = os.getenv("WORKFLOWS_SCHEDULER_SQLITE_PATH")
+        if custom_path:
+            cfg.backend_type = BackendType.SQLITE
+            cfg.sqlite_path = custom_path
+
+        # Do not inherit arbitrary global SQLite DB paths (e.g. DATABASE_URL
+        # for AuthNZ/content). When scheduler-specific overrides are absent,
+        # default scheduler storage should use the dedicated per-user path.
+        if (
+            not custom_url
+            and not custom_path
+            and cfg.backend_type == BackendType.SQLITE
+        ):
+            cfg.sqlite_path = str(default_path)
+
+        if cfg.backend_type == BackendType.SQLITE:
+            sqlite_path_str = (cfg.sqlite_path or "").strip()
+            default_candidates = {
+                "",
+                "./Databases/workflows_scheduler.db",
+                "Databases/workflows_scheduler.db",
+                "workflows_scheduler.db",
+                "./Databases/workflows.db",
+                "Databases/workflows.db",
+                "workflows.db",
+            }
+            if sqlite_path_str in default_candidates:
+                sqlite_path = default_path
+            else:
+                sqlite_path = Path(sqlite_path_str)
+                if not sqlite_path.is_absolute():
+                    sqlite_path = default_path.parent / sqlite_path
+            cfg.sqlite_path = str(sqlite_path.resolve())
+        return cfg
 
     def _sqlite_target_for_logging(self) -> str | None:
         cfg = getattr(self.backend, "config", None)
