@@ -8,6 +8,8 @@ environment-specific overrides, and runtime configuration updates.
 import asyncio
 import copy
 import hashlib
+import json
+import math
 import os
 import threading
 from dataclasses import dataclass, field
@@ -22,7 +24,6 @@ from tldw_Server_API.app.core.config import get_config_section
 from tldw_Server_API.app.core.config_paths import resolve_module_yaml
 from tldw_Server_API.app.core.config_utils import (
     apply_default_sources,
-    load_module_yaml,
     merge_config_layers,
     section_to_nested_dict,
 )
@@ -86,6 +87,17 @@ class CircuitBreakerConfig:
         )
 
 
+def _validate_numbers(*values: int | float) -> None:
+    """Reject malformed numeric limits while retaining the existing integer and float inputs."""
+    if any(
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or (isinstance(value, float) and not math.isfinite(value))
+        for value in values
+    ):
+        raise ValueError("Expected numeric limit settings")
+
+
 class EvaluationsConfigManager:
     """
     Manages configuration for the Evaluations module.
@@ -123,6 +135,8 @@ class EvaluationsConfigManager:
         self._config_hash: Optional[str] = None
         self._last_loaded: Optional[datetime] = None
         self._lock = threading.RLock()
+        # Serialize writers while allowing readers to use the previous revision during parsing.
+        self._load_lock = threading.RLock()
 
         # Parsed configurations
         self._rate_limit_tiers: dict[str, RateLimitTierConfig] = {}
@@ -160,136 +174,101 @@ class EvaluationsConfigManager:
         self._schedule_hot_reload()
 
     def load_config(self) -> bool:
-        """
-        Load configuration from file.
+        """Load changed inputs without disturbing the last successful revision on failure."""
+        return self._load_config(force=False)
 
-        Returns:
-            True if configuration loaded successfully
-        """
+    def _load_config(self, *, force: bool) -> bool:
+        """Hash and parse the same input bytes, then publish all views under the reader lock."""
         try:
-            if not self.config_path.exists():
-                logger.error(f"Configuration file not found: {self.config_path}")
-                return False
+            with self._load_lock:
+                content = self.config_path.read_bytes()
+                section = get_config_section("Evaluations")
+                raw_env = os.getenv("EVALUATIONS_CONFIG_OVERRIDES")
+                digest = hashlib.md5(content, usedforsecurity=False)
+                digest.update(json.dumps([self.environment, section, raw_env], sort_keys=True).encode())
+                new_hash = digest.hexdigest()
+                if not force and self._config_hash == new_hash:
+                    return True
 
-            # Calculate file hash to detect changes
-            with open(self.config_path, 'rb') as f:
-                content = f.read()
-                new_hash = hashlib.md5(content, usedforsecurity=False).hexdigest()
+                candidate = yaml.safe_load(content)
+                if not isinstance(candidate, dict) or not candidate:
+                    raise ValueError("Expected a non-empty evaluations configuration mapping")
 
-            # Skip if file hasn't changed
-            if self._config_hash == new_hash:
-                return True
-
-            with self._lock:
-                yaml_config, _ = load_module_yaml(
-                    "evaluations", filename_override=str(self.config_path)
-                )
-                if not yaml_config:
-                    logger.error("Empty or invalid configuration file")
-                    return False
-
-                self._config = yaml_config
-                self._config_hash = new_hash
-                self._last_loaded = datetime.now(timezone.utc)
-
-                # Apply environment-specific overrides
-                self._apply_environment_overrides()
-
-                config_txt_overrides = section_to_nested_dict(
-                    get_config_section("Evaluations")
-                )
-                env_overrides = self._load_env_overrides()
+                environment = candidate.get("environments", {}).get(self.environment, {})
+                if not isinstance(environment, dict):
+                    raise ValueError("Expected an evaluations environment mapping")
+                overrides = yaml.safe_load(raw_env) if raw_env else {}
+                if not isinstance(overrides, dict):
+                    raise ValueError("EVALUATIONS_CONFIG_OVERRIDES must be a mapping")
                 merged, sources = merge_config_layers(
                     [
-                        ("yaml", dict(self._config)),
-                        ("config", config_txt_overrides),
-                        ("env", env_overrides),
+                        ("yaml", candidate),
+                        ("yaml", environment),
+                        ("config", section_to_nested_dict(section)),
+                        ("env", overrides),
                     ]
                 )
-                self._config = merged
-                self._config_sources = apply_default_sources(self._config, sources)
-                logger.debug(f"Evaluations config sources: {self._config_sources}")
+                sources = apply_default_sources(merged, sources)
+                tiers = self._parse_rate_limit_configs(merged)
+                breakers = self._parse_circuit_breaker_configs(merged)
+                loaded_at = datetime.now(timezone.utc)
 
-                # Parse specialized configurations
-                self._parse_rate_limit_configs()
-                self._parse_circuit_breaker_configs()
+                with self._lock:
+                    self._config = merged
+                    self._config_sources = sources
+                    self._rate_limit_tiers = tiers
+                    self._circuit_breaker_configs = breakers
+                    self._last_loaded = loaded_at
+                    self._config_hash = new_hash
 
-            logger.info(f"Configuration loaded successfully from {self.config_path}")
-            logger.info(f"Environment: {self.environment}")
+            logger.info("Loaded evaluations configuration for {}", self.environment)
             return True
-
-        except _EVAL_CONFIG_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Failed to load configuration: {e}")
+        except _EVAL_CONFIG_NONCRITICAL_EXCEPTIONS as exc:
+            # YAML exceptions can contain raw settings or credentials.
+            logger.bind(error_type=type(exc).__name__).error("Failed to load evaluations configuration")
             return False
 
-    def _apply_environment_overrides(self):
-        """Apply environment-specific configuration overrides."""
-        environments = self._config.get("environments", {})
-        env_config = environments.get(self.environment, {})
+    @staticmethod
+    def _parse_rate_limit_configs(config: dict[str, Any]) -> dict[str, RateLimitTierConfig]:
+        """Build a complete tier view using existing defaults for omitted settings."""
+        tiers = {}
+        for name, data in config.get("rate_limiting", {}).get("tiers", {}).items():
+            tier = RateLimitTierConfig.from_dict(name, data)
+            _validate_numbers(
+                tier.evaluations_per_minute,
+                tier.batch_evaluations_per_minute,
+                tier.evaluations_per_day,
+                tier.total_tokens_per_day,
+                tier.burst_size,
+            )
+            tiers[name] = tier
+            removed = [key for key in ("max_cost_per_day", "max_cost_per_month") if key in data]
+            if removed:
+                logger.warning(
+                    f"Ignoring {', '.join(removed)} in rate limit tier '{name}': evaluation cost caps were "
+                    "removed; cap LLM spend with limits.llm_cost_per_day_usd / limits.llm_cost_per_month_usd "
+                    "and USAGE_QUOTAS_ENABLED=true (Docs/Operations/Usage_Quotas.md)"
+                )
+        return tiers
 
-        if env_config:
-            logger.info(f"Applying {self.environment} environment overrides")
-            self._deep_merge(self._config, env_config)
-
-    def _load_env_overrides(self) -> dict[str, Any]:
-        """Load env-provided config overrides (YAML/JSON payload)."""
-        raw = os.getenv("EVALUATIONS_CONFIG_OVERRIDES")
-        if not raw:
-            return {}
-        try:
-            data = yaml.safe_load(raw)
-        except _EVAL_CONFIG_NONCRITICAL_EXCEPTIONS as exc:
-            logger.warning(f"Invalid EVALUATIONS_CONFIG_OVERRIDES payload: {exc}")
-            return {}
-        if not isinstance(data, dict):
-            logger.warning("EVALUATIONS_CONFIG_OVERRIDES must be a mapping")
-            return {}
-        return data
-
-    def _deep_merge(self, base: dict[str, Any], override: dict[str, Any]):
-        """Recursively merge override config into base config."""
-        for key, value in override.items():
-            if key in base and isinstance(base[key], dict) and isinstance(value, dict):
-                self._deep_merge(base[key], value)
-            else:
-                base[key] = value
-
-    def _parse_rate_limit_configs(self):
-        """Parse rate limiting tier configurations."""
-        rate_config = self._config.get("rate_limiting", {})
-        tiers_config = rate_config.get("tiers", {})
-
-        self._rate_limit_tiers = {}
-        for tier_name, tier_data in tiers_config.items():
-            try:
-                tier_config = RateLimitTierConfig.from_dict(tier_name, tier_data)
-                self._rate_limit_tiers[tier_name] = tier_config
-                removed = [key for key in ("max_cost_per_day", "max_cost_per_month") if key in tier_data]
-                if removed:
-                    logger.warning(
-                        f"Ignoring {', '.join(removed)} in rate limit tier '{tier_name}': evaluation cost caps were "
-                        "removed; cap LLM spend with limits.llm_cost_per_day_usd / limits.llm_cost_per_month_usd "
-                        "and USAGE_QUOTAS_ENABLED=true (Docs/Operations/Usage_Quotas.md)"
-                    )
-            except _EVAL_CONFIG_NONCRITICAL_EXCEPTIONS as e:
-                logger.error(f"Invalid rate limit config for tier '{tier_name}': {e}")
-
-        logger.info(f"Loaded {len(self._rate_limit_tiers)} rate limit tier configurations")
-
-    def _parse_circuit_breaker_configs(self):
-        """Parse circuit breaker configurations."""
-        cb_config = self._config.get("circuit_breakers", {})
-        providers_config = cb_config.get("providers", {})
-
-        self._circuit_breaker_configs = {}
-        for provider_name, provider_data in providers_config.items():
-            try:
-                cb_config = CircuitBreakerConfig.from_dict(provider_name, provider_data)
-                self._circuit_breaker_configs[provider_name] = cb_config
-            except _EVAL_CONFIG_NONCRITICAL_EXCEPTIONS as e:
-                logger.error(f"Invalid circuit breaker config for provider '{provider_name}': {e}")
-
-        logger.info(f"Loaded {len(self._circuit_breaker_configs)} circuit breaker configurations")
+    @staticmethod
+    def _parse_circuit_breaker_configs(config: dict[str, Any]) -> dict[str, CircuitBreakerConfig]:
+        """Build all provider views before any of them become visible."""
+        breakers = {}
+        for name, data in config.get("circuit_breakers", {}).get("providers", {}).items():
+            breaker = CircuitBreakerConfig.from_dict(name, data)
+            _validate_numbers(
+                breaker.failure_threshold,
+                breaker.success_threshold,
+                breaker.timeout_seconds,
+                breaker.recovery_timeout_seconds,
+            )
+            if not isinstance(breaker.expected_exceptions, list) or not all(
+                isinstance(item, str) for item in breaker.expected_exceptions
+            ):
+                raise ValueError("expected_exceptions must be a list of names")
+            breakers[name] = breaker
+        return breakers
 
     async def _start_hot_reload(self):
         """Start hot reload task to watch for configuration changes."""
@@ -299,19 +278,7 @@ class EvaluationsConfigManager:
             try:
                 await asyncio.sleep(5)  # Check every 5 seconds
 
-                if self.config_path.exists():
-                    # Check if file has been modified
-                    with open(self.config_path, 'rb') as f:
-                        content = f.read()
-                        current_hash = hashlib.md5(content, usedforsecurity=False).hexdigest()
-
-                    if current_hash != self._config_hash:
-                        logger.info("Configuration file changed, reloading...")
-                        if self.load_config():
-                            logger.info("Configuration reloaded successfully")
-                        else:
-                            logger.error("Failed to reload configuration")
-
+                self.load_config()  # Only a published revision can satisfy the unchanged-input check.
             except _EVAL_CONFIG_NONCRITICAL_EXCEPTIONS as e:
                 logger.error(f"Hot reload error: {e}")
                 await asyncio.sleep(30)  # Wait longer on error
@@ -348,11 +315,13 @@ class EvaluationsConfigManager:
         Returns:
             Tier configuration or None if not found
         """
-        return self._rate_limit_tiers.get(tier)
+        with self._lock:
+            return self._rate_limit_tiers.get(tier)
 
     def get_all_rate_limit_tiers(self) -> dict[str, RateLimitTierConfig]:
         """Get all rate limit tier configurations."""
-        return self._rate_limit_tiers.copy()
+        with self._lock:
+            return self._rate_limit_tiers.copy()
 
     def get_circuit_breaker_config(self, provider: str) -> Optional[CircuitBreakerConfig]:
         """
@@ -364,18 +333,20 @@ class EvaluationsConfigManager:
         Returns:
             Circuit breaker configuration or default if not found
         """
-        config = self._circuit_breaker_configs.get(provider)
-        if config is None:
-            # Return default configuration
-            default_data = self._config.get("circuit_breakers", {}).get("providers", {}).get("default", {})
-            if default_data:
-                config = CircuitBreakerConfig.from_dict(provider, default_data)
+        with self._lock:
+            config = self._circuit_breaker_configs.get(provider)
+            if config is None:
+                # Return default configuration
+                default_data = self._config.get("circuit_breakers", {}).get("providers", {}).get("default", {})
+                if default_data:
+                    config = CircuitBreakerConfig.from_dict(provider, default_data)
 
-        return config
+            return config
 
     def get_all_circuit_breaker_configs(self) -> dict[str, CircuitBreakerConfig]:
         """Get all circuit breaker configurations."""
-        return self._circuit_breaker_configs.copy()
+        with self._lock:
+            return self._circuit_breaker_configs.copy()
 
     def update_tier_config(
         self,
@@ -395,7 +366,7 @@ class EvaluationsConfigManager:
             True if update successful
         """
         try:
-            with self._lock:
+            with self._load_lock, self._lock:
                 if tier not in self._rate_limit_tiers:
                     logger.error(f"Unknown tier: {tier}")
                     return False
@@ -460,8 +431,7 @@ class EvaluationsConfigManager:
 
     def reload(self) -> bool:
         """Force reload configuration from file."""
-        self._config_hash = None  # Force reload
-        return self.load_config()
+        return self._load_config(force=True)
 
     def validate_config(self) -> list[str]:
         """
@@ -470,14 +440,16 @@ class EvaluationsConfigManager:
         Returns:
             List of validation errors (empty if valid)
         """
+        with self._lock:
+            config = self._config
         errors = []
 
         try:
             # Validate rate limiting configuration
-            if "rate_limiting" not in self._config:
+            if "rate_limiting" not in config:
                 errors.append("Missing 'rate_limiting' section")
             else:
-                rate_config = self._config["rate_limiting"]
+                rate_config = config["rate_limiting"]
 
                 if "tiers" not in rate_config:
                     errors.append("Missing 'rate_limiting.tiers' section")
@@ -499,8 +471,8 @@ class EvaluationsConfigManager:
                                 errors.append(f"Invalid type for '{field}' in tier '{tier_name}'")
 
             # Validate circuit breaker configuration
-            if "circuit_breakers" in self._config:
-                cb_config = self._config["circuit_breakers"]
+            if "circuit_breakers" in config:
+                cb_config = config["circuit_breakers"]
                 if "providers" in cb_config:
                     for provider_name, provider_data in cb_config["providers"].items():
                         if not isinstance(provider_data, dict):
