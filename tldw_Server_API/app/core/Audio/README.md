@@ -24,6 +24,12 @@ Audio provides API-facing support services for transcription, translation, text-
 - Apply quota helpers and bounded fail-open policy for audio usage.
 - Encode and decode Qwen3-TTS tokenizer payloads with configured limits.
 
+## Speech readiness
+
+Authenticated callers can read `GET /api/v1/audio/health`. This endpoint and setup use cached TTS capabilities and configuration. An enabled provider can have a null capability envelope payload until its first synthesis. Kokoro reports dependency checks separately from adapter initialization. Kitten remains unprepared until its selected model loads. After a provider credential rejection, the next successful call clears its current authentication failure and retains historical error totals.
+
+`GET /api/v1/audio/transcriptions/health` is passive by default. Administrators can request `warm=true` for Whisper. The request waits for initialization on a worker thread and reports the outcome under `warm.ok`.
+
 ## Module Map
 
 - `transcription_service.py`: transcription model alias handling and transcription service helpers.
