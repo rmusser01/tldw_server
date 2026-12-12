@@ -63,6 +63,7 @@ from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import 
     test_previous_address_lookup_refuses_an_ambiguous_match,
     test_previous_address_lookup_uses_the_previous_email_index,
     test_recently_released_address_is_refused_in_any_letter_case,
+    test_reset_deadline_checked_at_claim,
     test_set_lock_is_first_writer_wins,
     test_sign_in_rehash_keeps_a_password_a_take_back_voided,
     test_sign_in_rehash_writes_while_the_hash_is_unchanged,
