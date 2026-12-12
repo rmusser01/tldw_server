@@ -40,9 +40,9 @@ from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import (
     get_media_db_for_user,
 )
 from tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps import get_prompts_db_for_user
+from tldw_Server_API.app.api.v1.API_Deps.rag_billing import admit_batch
 from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import (
     enforce_llm_quota,
-    enforce_rag_query_quota,
     require_rag_query_quota,
 )
 
@@ -477,6 +477,7 @@ def _build_resume_batch_request(
 ) -> UnifiedBatchRequest:
     """Rebuild a batch request from persisted checkpoint config and remaining work."""
     request_payload = dict(checkpoint_config or {})
+    request_payload.pop("billing_org_id", None)
     request_payload["queries"] = list(remaining_queries)
     request_payload["max_concurrent"] = max_concurrent
     request_payload["enable_checkpoint"] = False
@@ -800,6 +801,7 @@ def _build_source_health_source_sets(
 
 from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS, PLATFORM_ADMIN_ROLES
 from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
+from tldw_Server_API.app.core.RAG.rag_service.batch_usage import run_metered_batch
 import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as _ChaCha_Notes_DB_Deps
 import tldw_Server_API.app.api.v1.API_Deps.DB_Deps as _DB_Deps
 import tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps as _Prompts_DB_Deps
@@ -1722,25 +1724,7 @@ async def unified_batch_endpoint(
     admission_complete = False
     try:
         requested_units = len(request.queries or [])
-        limit_checker = _billing_deps.require_within_limit(LimitCategory.RAG_QUERIES_DAY, requested_units)
-        org_header = request_raw.headers.get("X-TLDW-Org-Id")
-        org_query = request_raw.query_params.get("org_id")
-        try:
-            org_header_id = int(org_header) if org_header is not None else None
-        except (TypeError, ValueError):
-            org_header_id = None
-        try:
-            org_query_id = int(org_query) if org_query is not None else None
-        except (TypeError, ValueError):
-            org_query_id = None
-
-        await limit_checker(
-            response=response,
-            principal=principal,
-            x_tldw_org_id=org_header_id,
-            org_id=org_query_id,
-        )
-        await enforce_rag_query_quota(getattr(current_user, "id", None), requested_units)
+        await admit_batch(request_raw, response, principal, current_user.id_int, requested_units)
         if request.enable_generation:
             # Usage quotas (LLM usage accounting spec §4a): one flag turns generation on for every query. The
             # providers come from the resolved request, which carries the server's search defaults (TASK-13956).
@@ -1779,6 +1763,7 @@ async def unified_batch_endpoint(
 
             checkpoint_manager = CheckpointManager()
             checkpoint_config = _sanitize_checkpoint_config_for_persistence(kwargs)
+            checkpoint_config["billing_org_id"] = getattr(request_raw.state, "rag_billing_org_id", None)
             checkpoint_config["queries"] = list(request.queries)
             checkpoint_config["max_concurrent"] = request.max_concurrent
             checkpoint_metadata = _checkpoint_creation_metadata(credential_scope)
@@ -1824,7 +1809,8 @@ async def unified_batch_endpoint(
 
             on_query_done = _on_query_done
 
-        results = await _unified_pipeline.unified_batch_pipeline(
+        results = await run_metered_batch(
+            _unified_pipeline.unified_batch_pipeline, request_raw, current_user, checkpoint_id,
             queries=request.queries,
             max_concurrent=request.max_concurrent,
             media_db=media_db,
@@ -1843,8 +1829,8 @@ async def unified_batch_endpoint(
 
         total_time = time.time() - start_time
 
-        # Each query in the batch counts as one RAG query unit.
-        await _log_rag_queries_for_org(request_raw, current_user, units=requested_units)
+        if checkpoint_id is None:
+            await _log_rag_queries_for_org(request_raw, current_user, units=requested_units)
 
         if checkpoint_state is not None and checkpoint_manager is not None:
             missing_results: list[dict[str, Any]] = []
@@ -2142,6 +2128,10 @@ async def resume_batch_endpoint(
             trusted_base_url_override=credential_scope[3],
         )
 
+        await admit_batch(
+            request_raw, response, principal, execution_user.id_int, len(remaining_indices),
+            checkpoint_config=checkpoint.config,
+        )
         max_concurrent = checkpoint.config.get("max_concurrent", 5)
         resume_config = dict(checkpoint.config)
         if owner_user_id is not None:
@@ -2210,7 +2200,8 @@ async def resume_batch_endpoint(
             except Exception as _cp_err:  # noqa: BLE001 - checkpoint should not fail request
                 logger.warning(f"Checkpoint incremental save failed: {_cp_err}")
 
-        results = await _unified_pipeline.unified_batch_pipeline(
+        results = await run_metered_batch(
+            _unified_pipeline.unified_batch_pipeline, request_raw, execution_user, checkpoint_id,
             queries=remaining_queries,
             max_concurrent=max_concurrent,
             on_query_done=_on_query_done,

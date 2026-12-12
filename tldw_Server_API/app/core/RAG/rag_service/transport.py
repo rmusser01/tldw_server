@@ -355,6 +355,9 @@ async def resolve_org_id_for_rag_context(
     """Resolve a billing organization from trusted state or verified user memberships."""
     state = getattr(request_like, "state", None)
     if state is not None:
+        if hasattr(state, "rag_billing_org_id"):
+            # A verified orgless request must never inherit the first membership.
+            return state.rag_billing_org_id
         org_id = _first_positive_int(
             getattr(state, "org_id", None),
             getattr(state, "org_ids", None),
@@ -422,19 +425,23 @@ async def log_rag_queries_for_org_context(
     request_like: Any = None,
     current_user: Optional[Any] = None,
     units: int = 1,
-) -> None:
-    """Best-effort RAG query usage logger for an HTTP/MCP request context."""
+    operation_id: str | None = None,
+    ledger: Any = None,
+    occurred_at: datetime | None = None,
+) -> bool:
+    """Return whether both writes completed, including idempotent replays."""
     if units <= 0:
-        return
+        return True
     try:
         from tldw_Server_API.app.core.DB_Management.Resource_Daily_Ledger import (
             LedgerEntry,
             ResourceDailyLedger,
         )
 
-        ledger = ResourceDailyLedger()
+        if ledger is None:
+            ledger = ResourceDailyLedger()
         await ledger.initialize()
-        now = datetime.now(timezone.utc)
+        now = occurred_at or datetime.now(timezone.utc)
         user_id = getattr(current_user, "id", None)
         if user_id is not None:
             await ledger.add(
@@ -443,24 +450,30 @@ async def log_rag_queries_for_org_context(
                     entity_value=str(user_id),
                     category="rag_queries",
                     units=int(units),
-                    op_id=f"rag:user:{user_id}:{uuid4()}",
+                    op_id=operation_id or f"rag:user:{user_id}:{uuid4()}",
                     occurred_at=now,
                 )
             )
         org_id = await resolve_org_id_for_rag_context(request_like=request_like, current_user=current_user)
         if org_id is not None:
-            await ledger.add(
+            inserted = await ledger.add(
                 LedgerEntry(  # type: ignore[call-arg]
                     entity_scope="org",
                     entity_value=str(org_id),
                     category="rag_queries",
                     units=int(units),
-                    op_id=f"rag:{org_id}:{uuid4()}",
+                    op_id=operation_id or f"rag:{org_id}:{uuid4()}",
                     occurred_at=now,
                 )
             )
+            if inserted:
+                from tldw_Server_API.app.core.Billing.enforcement import LimitCategory, get_billing_enforcer
+
+                get_billing_enforcer().apply_usage_delta(org_id, LimitCategory.RAG_QUERIES_DAY, int(units))
+        return True
     except Exception:  # noqa: BLE001 - ledger failures must not impact callers.
-        logger.debug("RAG query logging failed; continuing without usage record", exc_info=True)
+        logger.debug("RAG query usage recording failed")
+        return False
 
 
 def build_rag_capabilities_payload() -> dict[str, Any]:

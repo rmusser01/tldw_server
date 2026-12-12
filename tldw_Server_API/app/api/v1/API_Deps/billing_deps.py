@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import Depends, Header, HTTPException, Query, Response, status
+from fastapi import Depends, Header, HTTPException, Query, Request, Response, status
 from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
@@ -233,9 +233,17 @@ def require_within_limit(category: LimitCategory, units: int = 1):
         principal: AuthPrincipal = Depends(get_auth_principal),
         x_tldw_org_id: int | None = Header(None, alias="X-TLDW-Org-Id"),
         org_id: int | None = Query(None, description="Organization ID"),
+        request: Request = None,
     ) -> LimitCheckResult:
-        # Skip enforcement if disabled
+        # Only RAG's HTTP ledger needs a verified selection when plan checks are disabled.
+        record_rag = request is not None and category == LimitCategory.RAG_QUERIES_DAY
         if not await billing_checks_active():
+            if record_rag:
+                try:
+                    request.state.rag_billing_org_id = await _resolve_org_id(principal, org_id, x_tldw_org_id)
+                except HTTPException:
+                    # No verified org. Keep per-user telemetry without charging a different membership.
+                    request.state.rag_billing_org_id = None
             return LimitCheckResult(
                 category=category.value,
                 action=EnforcementAction.ALLOW,
@@ -247,6 +255,8 @@ def require_within_limit(category: LimitCategory, units: int = 1):
 
         # Resolve org_id
         org_id = await _resolve_org_id(principal, org_id, x_tldw_org_id)
+        if record_rag:
+            request.state.rag_billing_org_id = org_id
 
         if org_id is None:
             if _allow_orgless_billing_access():
