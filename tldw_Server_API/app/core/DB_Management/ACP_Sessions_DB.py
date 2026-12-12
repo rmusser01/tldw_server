@@ -24,7 +24,7 @@ from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
 )
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
-_SCHEMA_VERSION = 18
+_SCHEMA_VERSION = 19
 
 _SCHEMA_SQL = """\
 CREATE TABLE IF NOT EXISTS sessions (
@@ -254,6 +254,99 @@ _ALLOWED_MIGRATION_COLUMNS = {
 
 def _utcnow_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _reported_usage(result: dict[str, Any]) -> tuple[int, int, int]:
+    """Read provider counters, including an independently reported total."""
+    usage = result.get("usage")
+    usage = usage if isinstance(usage, dict) else {}
+
+    def reported_tokens(*names: str) -> int | None:
+        for name in names:
+            value = usage.get(name)
+            if type(value) is int and value >= 0:
+                return value
+        return None
+
+    p_tokens = reported_tokens("prompt_tokens", "input_tokens", "inputTokens") or 0
+    c_tokens = reported_tokens("completion_tokens", "output_tokens", "outputTokens") or 0
+    reported_total = reported_tokens("total_tokens", "totalTokens")
+    t_tokens = reported_total if reported_total is not None else p_tokens + c_tokens
+    return p_tokens, c_tokens, t_tokens
+
+
+def _add_daily_usage(
+    conn: sqlite3.Connection, session_id: str, day: str, prompt: int, completion: int, total: int,
+) -> None:
+    """Accumulate this session's UTC bucket in the same transaction as its lifetime counters."""
+    if prompt or completion or total:
+        conn.execute(
+            """INSERT INTO session_daily_usage (usage_day, session_id, prompt, completion, total)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT (usage_day, session_id) DO UPDATE SET
+                   prompt = prompt + excluded.prompt, completion = completion + excluded.completion,
+                   total = total + excluded.total""",
+            (day, session_id, prompt, completion, total),
+        )
+
+
+def _backfill_current_day(conn: sqlite3.Connection) -> None:
+    """Recover v18 usage attributable to the current day at cutover."""
+    today = _utcnow_iso()[:10]
+
+    def utc_day(value: str | None) -> str | None:
+        stamp = parse_iso_utc(value)
+        return stamp.date().isoformat() if stamp is not None else None
+
+    conn.create_function("acp_migration_utc_day", 1, utc_day, deterministic=True)
+    try:
+        # A session wholly within this UTC day has exact counters, including
+        # legacy direct updates and excluding any inherited fork transcript.
+        conn.execute(
+            """INSERT INTO session_daily_usage (usage_day, session_id, prompt, completion, total)
+               SELECT ?, session_id, prompt_tokens, completion_tokens, total_tokens FROM sessions
+               WHERE acp_migration_utc_day(created_at) = ? AND acp_migration_utc_day(last_activity_at) = ?
+                 AND (prompt_tokens != 0 OR completion_tokens != 0 OR total_tokens != 0)""",
+            (today, today, today),
+        )
+        # The activity timestamp can move backwards when writers commit out of
+        # order. Attribute spanning sessions by retained provider responses.
+        rows = conn.execute(
+            """SELECT s.session_id, s.created_at, s.forked_from, m.timestamp, m.raw_data, EXISTS (
+                   SELECT 1 FROM session_messages AS following
+                   WHERE following.session_id = m.session_id AND following.message_index = m.message_index + 1
+                     AND following.timestamp = m.timestamp
+               ) AS followed_in_exchange
+               FROM session_messages AS m JOIN sessions AS s ON s.session_id = m.session_id
+               WHERE m.role = 'assistant' AND m.raw_data IS NOT NULL AND acp_migration_utc_day(m.timestamp) = ?
+                 AND NOT coalesce(acp_migration_utc_day(s.created_at) = ?
+                                  AND acp_migration_utc_day(s.last_activity_at) = ?, 0)
+                 AND (s.prompt_tokens != 0 OR s.completion_tokens != 0 OR s.total_tokens != 0)
+                 AND NOT EXISTS (
+                     SELECT 1 FROM session_messages AS parent
+                     WHERE parent.session_id = s.forked_from AND parent.message_index = m.message_index
+                       AND parent.timestamp = m.timestamp AND parent.raw_data = m.raw_data
+                 )""", (today, today, today),
+        )
+        for row in rows:
+            if row["forked_from"]:
+                created = parse_iso_utc(row["created_at"])
+                stamp = parse_iso_utc(row["timestamp"])
+                if created is None or stamp is None or stamp <= created:
+                    continue
+            try:
+                result = json.loads(row["raw_data"])
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(result, dict):
+                continue
+            # v18 had no exchange marker. An assistant-role object followed at
+            # the same timestamp may be caller-supplied prompt history.
+            if result.get("role") == "assistant" and row["followed_in_exchange"]:
+                continue
+            _add_daily_usage(conn, row["session_id"], today, *_reported_usage(result))
+    finally:
+        conn.create_function("acp_migration_utc_day", 1, None)
 
 
 def _session_expired(
@@ -709,6 +802,18 @@ class ACPSessionsDB:
                 ACPSessionsDB._upgrade_schema_v16(conn)
             if current_version < 17:
                 ACPSessionsDB._upgrade_schema_v17(conn)
+            if current_version < 19:
+                execute_sqlite_schema(conn, """
+                    CREATE TABLE IF NOT EXISTS session_daily_usage (
+                        usage_day TEXT NOT NULL,
+                        session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                        prompt INTEGER NOT NULL, completion INTEGER NOT NULL, total INTEGER NOT NULL,
+                        PRIMARY KEY (usage_day, session_id)
+                    ) WITHOUT ROWID;
+                    CREATE INDEX IF NOT EXISTS idx_daily_usage_session ON session_daily_usage(session_id);
+                    CREATE INDEX IF NOT EXISTS idx_sessions_active ON sessions(status) WHERE status = 'active';
+                """)
+                _backfill_current_day(conn)
 
     @staticmethod
     def _upgrade_schema_v16(conn: sqlite3.Connection) -> None:
@@ -1315,20 +1420,8 @@ class ACPSessionsDB:
             inserted += 1
 
             # Extract token usage
-            usage = result.get("usage")
-            usage = usage if isinstance(usage, dict) else {}
-
-            def reported_tokens(*names: str) -> int | None:
-                for name in names:
-                    value = usage.get(name)
-                    if type(value) is int and value >= 0:
-                        return value
-                return None
-
-            p_tokens = reported_tokens("prompt_tokens", "input_tokens", "inputTokens") or 0
-            c_tokens = reported_tokens("completion_tokens", "output_tokens", "outputTokens") or 0
-            reported_total = reported_tokens("total_tokens", "totalTokens")
-            t_tokens = reported_total if reported_total is not None else p_tokens + c_tokens
+            p_tokens, c_tokens, t_tokens = _reported_usage(result)
+            _add_daily_usage(conn, session_id, now[:10], p_tokens, c_tokens, t_tokens)
 
             # Update session counters
             conn.execute(
@@ -1416,20 +1509,33 @@ class ACPSessionsDB:
         completion_tokens: int,
     ) -> None:
         """Directly increment token counters for a session."""
-        conn = self._get_conn()
         total = prompt_tokens + completion_tokens
-        conn.execute(
-            """
-            UPDATE sessions SET
-                prompt_tokens = prompt_tokens + ?,
-                completion_tokens = completion_tokens + ?,
-                total_tokens = total_tokens + ?,
-                last_activity_at = ?
-            WHERE session_id = ?
-            """,
-            (prompt_tokens, completion_tokens, total, _utcnow_iso(), session_id),
-        )
-        conn.commit()
+        now = _utcnow_iso()
+        with self._transaction() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE sessions SET
+                    prompt_tokens = prompt_tokens + ?,
+                    completion_tokens = completion_tokens + ?,
+                    total_tokens = total_tokens + ?,
+                    last_activity_at = ?
+                WHERE session_id = ?
+                """,
+                (prompt_tokens, completion_tokens, total, now, session_id),
+            )
+            if cursor.rowcount:
+                _add_daily_usage(conn, session_id, now[:10], prompt_tokens, completion_tokens, total)
+
+    def get_realtime_stats(self) -> dict[str, Any]:
+        """Read active sessions and today's UTC usage in one SQLite snapshot."""
+        row = self._get_conn().execute(
+            """SELECT (SELECT count(*) FROM sessions WHERE status = 'active') AS active_sessions,
+                      coalesce(sum(prompt), 0) AS prompt, coalesce(sum(completion), 0) AS completion,
+                      coalesce(sum(total), 0) AS total
+               FROM session_daily_usage WHERE usage_day = ?""", (_utcnow_iso()[:10],),
+        ).fetchone()
+        return {"active_sessions": row["active_sessions"],
+                "tokens_today": {name: row[name] for name in ("prompt", "completion", "total")}}
 
     def update_session_budget(
         self,

@@ -870,11 +870,9 @@ class TestRealtimeStats:
 
         # Mock the ACP session store
         mock_store = mock.AsyncMock()
-        mock_store.list_sessions.return_value = ([], 7)  # 7 active sessions
-        mock_store.get_agent_metrics.return_value = [
-            {"total_prompt_tokens": 100, "total_completion_tokens": 50, "total_tokens": 150},
-            {"total_prompt_tokens": 200, "total_completion_tokens": 100, "total_tokens": 300},
-        ]
+        mock_store.get_realtime_stats.return_value = {
+            "active_sessions": 7, "tokens_today": {"prompt": 300, "completion": 150, "total": 450},
+        }
 
         async def _fake_get_acp_session_store():
             return mock_store
