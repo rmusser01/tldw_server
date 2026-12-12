@@ -271,6 +271,31 @@ async def _await_child_task(task: Any) -> None:
     except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as exc:
         logger.debug("audio child task failed error_type={}", type(exc).__name__)
 
+
+async def _finish_realtime_session(session: Any, sender: Optional[asyncio.Task]) -> None:
+    """Apply the provider's drain deadline to the final downstream write too."""
+    async with asyncio.timeout(getattr(session, "drain_timeout", None)):
+        await session.finish()
+        if sender is not None:
+            await sender
+
+
+async def _abort_realtime_session(session: Any, sender: Optional[asyncio.Task]) -> None:
+    """Stop delivery before aborting input. Older sessions only expose finish."""
+    if sender is not None and not sender.done():
+        sender.cancel()
+    try:
+        if session is not None:
+            close = getattr(session, "close", None)
+            if callable(close):
+                await close()
+            else:
+                await session.finish()
+    finally:
+        if sender is not None:
+            await _await_child_task(sender)
+
+
 AUDIO_STREAM_FACTORY_TIMEOUT_SECONDS = 300.0
 AUDIO_STREAM_ITERATOR_TIMEOUT_SECONDS = 5.0
 AUDIO_STREAM_NEXT_TIMEOUT_SECONDS = 300.0
@@ -3022,15 +3047,10 @@ async def websocket_audio_chat_stream(
                         if tail and not (turn_id is not None and (active_turn_cancelled or active_turn_id != turn_id)):
                             await overlap_session.push_text(tail)
                             await overlap_session.commit()
-                        await overlap_session.finish()
+                        await _finish_realtime_session(overlap_session, overlap_sender_task)
                     except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as overlap_finish_exc:
                         logger.debug(f"audio.chat.stream overlap finish failed: {overlap_finish_exc}")
                     finally:
-                        if overlap_sender_task is not None:
-                            try:
-                                await overlap_sender_task
-                            except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as overlap_wait_exc:
-                                logger.debug(f"audio.chat.stream overlap sender wait failed: {overlap_wait_exc}")
                         if _outer_stream:
                             try:
                                 await _outer_stream.send_json(_with_turn_id({"type": "tts_done"}, turn_id))
@@ -3080,21 +3100,8 @@ async def websocket_audio_chat_stream(
                 cleanup_cancelled: Optional[asyncio.CancelledError] = None
 
                 async def _close_overlap_tts_resources() -> None:
-                    finish_failed = False
                     try:
-                        if overlap_session is not None:
-                            try:
-                                await overlap_session.finish()
-                            except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS:
-                                finish_failed = True
-                        if (
-                            finish_failed
-                            and overlap_sender_task is not None
-                            and not overlap_sender_task.done()
-                        ):
-                            overlap_sender_task.cancel()
-                        if overlap_sender_task is not None:
-                            await _await_child_task(overlap_sender_task)
+                        await _abort_realtime_session(overlap_session, overlap_sender_task)
                     finally:
                         await tts_scope_stack.aclose()
 
@@ -3791,7 +3798,6 @@ async def websocket_tts_realtime(
         _idle_timeout = None
 
     wait_for = asyncio.wait_for
-    TimeoutError = asyncio.TimeoutError
     create_task = asyncio.create_task
 
     _outer_stream = None
@@ -3893,7 +3899,7 @@ async def websocket_tts_realtime(
     sender_task: Optional[asyncio.Task] = None
     credential_scope = None
     credential_scope_entered = False
-    credentials_marked = False
+    usage_claimed = threading.Event()
 
     def _coerce_float(val: Any, default: float) -> float:
         try:
@@ -4013,8 +4019,6 @@ async def websocket_tts_realtime(
                     close=True,
                     close_code=4400,
                 )
-                with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
-                    await session.finish()
                 return
 
         await _send_json(
@@ -4030,26 +4034,29 @@ async def websocket_tts_realtime(
             await _send_json({"type": "warning", "message": handle.warning, "request_id": request_id})
 
         async def _audio_sender(session_obj: Any) -> None:
-            nonlocal credentials_marked
+            async for chunk in session_obj.audio_stream():
+                if not chunk:
+                    continue
+                await _mark_audio_credentials_used_once(tts_runtime, tts_credentials, usage_claimed)
+                await websocket.send_bytes(chunk)
+                if _outer_stream:
+                    _outer_stream.mark_activity()
+
+        async def _next_input(sender: asyncio.Task, timeout: Optional[float]) -> Optional[str]:
+            """Stop waiting for input when delivery fails or the provider terminates."""
+            incoming = create_task(receive_audio_websocket_text(websocket))
             try:
-                async for chunk in session_obj.audio_stream():
-                    if not chunk:
-                        continue
-                    if not credentials_marked:
-                        await _bounded_daemon.await_owned_worker(
-                            tts_runtime.mark_used(tts_credentials)
-                        )
-                        credentials_marked = True
-                    await websocket.send_bytes(chunk)
-                    if _outer_stream:
-                        _outer_stream.mark_activity()
-            except asyncio.CancelledError:
-                raise
-            except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(
-                    "TTS realtime audio sender failed error_type={}",
-                    type(exc).__name__,
+                done, _ = await asyncio.wait(
+                    {incoming, sender}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED
                 )
+                if sender in done:
+                    await sender
+                    raise RuntimeError("Realtime audio ended before final input")
+                return incoming.result() if incoming in done else None
+            finally:
+                if not incoming.done():
+                    incoming.cancel()
+                await asyncio.gather(incoming, return_exceptions=True)
 
         sender_task = create_task(_audio_sender(session))
 
@@ -4073,9 +4080,8 @@ async def websocket_tts_realtime(
                 remaining = (auto_flush_ms / 1000.0) - elapsed
                 timeout = max(0.0, remaining)
 
-            try:
-                raw_msg = await wait_for(receive_audio_websocket_text(websocket), timeout=timeout)
-            except TimeoutError:
+            raw_msg = await _next_input(sender_task, timeout)
+            if raw_msg is None:
                 if buffered_chars > 0:
                     await session.commit()
                     buffered_chars = 0
@@ -4111,11 +4117,7 @@ async def websocket_tts_realtime(
                 last_input_ts = None
             elif msg_type == "interrupt":
                 reason = str(data.get("reason") or "client_cancel")
-                with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
-                    await session.finish()
-                if sender_task and not sender_task.done():
-                    sender_task.cancel()
-                    await _await_child_task(sender_task)
+                await _abort_realtime_session(session, sender_task)
 
                 try:
                     handle = await tts_service.open_realtime_session(
@@ -4135,8 +4137,6 @@ async def websocket_tts_realtime(
                                 close=True,
                                 close_code=4400,
                             )
-                            with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
-                                await session.finish()
                             return
                     sender_task = create_task(_audio_sender(session))
                     buffered_chars = 0
@@ -4160,7 +4160,7 @@ async def websocket_tts_realtime(
                     await _send_error("internal_error", "Failed to recover realtime TTS session", close=True)
                     return
             elif msg_type == "final":
-                await session.finish()
+                await _finish_realtime_session(session, sender_task)
                 break
             elif msg_type == "config":
                 await _send_json({"type": "warning", "message": "Config updates are ignored after session start."})
@@ -4169,8 +4169,6 @@ async def websocket_tts_realtime(
             else:
                 await _send_json({"type": "warning", "message": f"Unknown message type '{msg_type}'"})
 
-        if sender_task:
-            await sender_task
         if getattr(session, "error", None):
             await _send_error("internal_error", "Realtime TTS session failed", close=True)
         if not error_sent:
@@ -4197,17 +4195,15 @@ async def websocket_tts_realtime(
 
         async def _close_realtime_tts_resources() -> None:
             try:
-                if session is not None:
-                    with contextlib.suppress(
-                        *_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS
-                    ):
-                        await session.finish()
-                if sender_task and not sender_task.done():
-                    sender_task.cancel()
-                    await _await_child_task(sender_task)
+                await _abort_realtime_session(session, sender_task)
             finally:
-                if credential_scope is not None and credential_scope_entered:
-                    await credential_scope.__aexit__(None, None, None)
+                try:
+                    if credential_scope is not None and credential_scope_entered:
+                        await credential_scope.__aexit__(None, None, None)
+                finally:
+                    # Only successful finalization can emit done.
+                    if _outer_stream and not done_sent:
+                        await _outer_stream.stop()
 
         try:
             await _bounded_daemon.await_owned_worker(_close_realtime_tts_resources())
@@ -4225,17 +4221,6 @@ async def websocket_tts_realtime(
                 logger.debug(
                     f"Failed to release streaming quota slot (audio.stream.tts.realtime): "
                     f"user_id={user_id_for_usage}, error={e}"
-                )
-        try:
-            if _outer_stream and not done_sent and not error_sent:
-                await _outer_stream.done()
-        except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as outer_exc:
-            try:
-                await websocket.close()
-            except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as close_exc:
-                logger.debug(
-                    "audio.stream.tts.realtime websocket close failed after _outer_stream.done error: "
-                    f"outer_error={outer_exc}, close_error={close_exc}"
                 )
         if cleanup_cancelled is not None:
             raise cleanup_cancelled

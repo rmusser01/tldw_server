@@ -29,6 +29,12 @@ All paths under `tldw_Server_API/` unless noted.
 7. Response: audio bytes with optional sample-rate and alignment headers; metrics record totals, durations, TTFB.
 8. Long-form: `POST /speech/jobs` enqueues an audio-domain `tts_longform` job forcing non-streaming; artifacts are listed per job. The job goes on the `tts` queue. `TTS_JOBS_QUEUE` overrides it: set the same value for the API server and the TTS worker, and register a custom name in `JOBS_ALLOWED_QUEUES_AUDIO`. `default` and `transcribe` are refused, because the audio pipeline workers read them without a job-type filter. The TTS jobs worker reads that queue and takes only `tts_longform` jobs. It runs in-process wherever the audio routes do (`TTS_JOBS_WORKER_ENABLED`, default on by route policy); in sidecar mode it runs as the `tts` sidecar worker (`Dockerfiles/docker-compose.workers.yml`), and it can also run standalone as `python -m tldw_Server_API.app.core.TTS.tts_jobs_worker`.
 
+### VibeVoice realtime playback
+
+On `/api/v1/audio/stream/tts/realtime`, a text `commit` leaves input open. After `final`, the relay waits for the backend's `done` event or a clean close and delivers the remaining audio before sending `done` to the client. The drain includes the last client write and uses `VIBEVOICE_REALTIME_WS_TIMEOUT` (default 30 seconds). An interrupted or disconnected stream aborts immediately. A backend error or expired drain reports an error to a connected client.
+
+The relay queues at most one audio frame (4 MiB maximum) in addition to the frame being delivered. It pauses backend reads until the sender accepts that frame.
+
 ## STT (condensed)
 
 `POST /api/v1/audio/transcriptions` (OpenAI-compatible multipart): quota pre-checks (a pessimistic monthly-minute check plus a daily call check) with usage trued up post-transcription; whisper model aliases map (`whisper-1` → `large-v3`; unknown models also fall back to `large-v3`); backends include faster_whisper, NeMo (Parakeet/Canary), Qwen2Audio, and VibeVoice-ASR; `task=transcribe|translate`; optional TreeSeg segmentation; realtime via the WS routes.

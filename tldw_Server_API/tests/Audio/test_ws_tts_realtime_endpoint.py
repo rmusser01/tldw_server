@@ -582,3 +582,256 @@ def test_a_cancelled_cleanup_reraises_the_hosts_own_cancellation(monkeypatch: py
 
     assert (error["code"], closed["code"]) == ("bad_request", 4400)
     assert cancelled_in_cleanup == [True]  # the cancellation did land in cleanup, and left quietly
+
+
+class _VibeVoicePeer:
+    """Scripted aiohttp peer which offers frames only on commit or final."""
+
+    def __init__(self, frames, terminal="done", trigger="final"):
+        self.frames = frames
+        self.terminal = terminal
+        self.trigger = trigger
+        self.sent = []
+        self.triggered = asyncio.Event()
+        self.closed = asyncio.Event()
+        self.read = 0
+        self.session_closes = 0
+        self.socket_closes = 0
+
+    async def ws_connect(self, _url, **options):
+        self.options = options
+        return self
+
+    async def send_json(self, payload):
+        self.sent.append(payload["type"])
+        if payload["type"] == self.trigger:
+            self.triggered.set()
+
+    async def __aiter__(self):
+        import aiohttp
+
+        await self.triggered.wait()
+        await asyncio.sleep(0)
+        for chunk in self.frames:
+            if self.closed.is_set():
+                return
+            self.read += 1
+            yield SimpleNamespace(type=aiohttp.WSMsgType.BINARY, data=chunk)
+        if self.terminal == "eof":
+            return
+        if self.terminal == "transport":
+            yield SimpleNamespace(type=aiohttp.WSMsgType.ERROR, data=OSError())
+        elif self.terminal:
+            yield SimpleNamespace(type=aiohttp.WSMsgType.TEXT, data=json.dumps({"type": self.terminal}))
+        await self.closed.wait()
+
+    async def close(self):
+        self.socket_closes += 1
+        self.closed.set()
+
+
+@pytest.fixture
+def vibevoice_service(monkeypatch):
+    """Use the real relay and route with network and credential dependencies stubbed."""
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.TTS.adapters import vibevoice_realtime_adapter as adapter
+
+    peers = []
+    sessions = []
+
+    async def open_realtime_session(*, config, **_kwargs):
+        peer = peers[len(sessions)]
+
+        async def close_client():
+            peer.session_closes += 1
+
+        client = SimpleNamespace(ws_connect=peer.ws_connect, close=close_client)
+        session = adapter._VibeVoiceRealtimeWebSocketSession(
+            ws_url="wss://voice.example.test",
+            ws_headers=None,
+            ws_timeout=0.05 if peer.terminal is None else 10,
+            config=config,
+        )
+        sessions.append(session)
+        monkeypatch.setattr(session, "_create_client", lambda _validation: client)
+        await session.start()
+        return RealtimeSessionHandle(session=session, provider="vibevoice_realtime")
+
+    service = SimpleNamespace(open_realtime_session=open_realtime_session)
+    monkeypatch.setattr(adapter, "_validate_websocket_egress", lambda _url: SimpleNamespace(resolved_ips=()))
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Audio.streaming_service._audio_ws_authenticate",
+        AsyncMock(return_value=(True, 1)),
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Usage.audio_quota.can_start_stream",
+        AsyncMock(return_value=(True, None)),
+    )
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.finish_stream", AsyncMock(return_value=None))
+    monkeypatch.setattr("tldw_Server_API.app.core.TTS.tts_service_v2._service_instance", service)
+    return peers, sessions
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+@pytest.mark.parametrize("terminal", ["done", "eof", "error", "transport", None])
+async def test_vibevoice_relay_drains_final_before_done(vibevoice_service, terminal):
+    peers, sessions = vibevoice_service
+    peer = _VibeVoicePeer([b"one", b"two", b"three"], terminal)
+    peers.append(peer)
+
+    class SlowSocket(DummyWebSocket):
+        async def send_bytes(self, data):
+            await asyncio.sleep(0)
+            await super().send_bytes(data)
+
+    ws = SlowSocket(
+        [
+            {"type": "config", "format": "pcm"},
+            {"type": "text", "delta": "before"},
+            {"type": "commit"},
+            {"type": "text", "delta": "after"},
+            {"type": "final"},
+        ]
+    )
+    await asyncio.wait_for(audio.websocket_tts_realtime(ws, token=None), 2)
+    assert ws.sent_bytes == peer.frames
+    expected = "done" if terminal in {"done", "eof"} else "error"
+    assert ws.sent_events[-1][1]["type"] == expected
+    assert [m["type"] for m in ws.sent_json if m["type"] in {"done", "error"}] == [expected]
+    await sessions[0].finish()
+    await sessions[0].close()
+    assert peer.sent == ["config", "text", "commit", "text", "final"]
+    assert peer.session_closes == peer.socket_closes == 1
+    assert sessions[0]._recv_task.done()
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+@pytest.mark.parametrize("action", ["final", "interrupt", "disconnect"])
+async def test_vibevoice_relay_backpressures_stalled_client(vibevoice_service, action):
+    from starlette.websockets import WebSocketDisconnect
+
+    peers, sessions = vibevoice_service
+    peer = _VibeVoicePeer([bytes([i]) * 16384 for i in range(100)], trigger="commit")
+    peers.append(peer)
+    if action == "interrupt":
+        peers.append(_VibeVoicePeer([b"new"]))
+    sending = asyncio.Event()
+    release = asyncio.Event()
+    stalled_at = []
+    send_stopped = asyncio.Event()
+
+    class StalledSocket(DummyWebSocket):
+        async def send_bytes(self, data):
+            if data != b"new":
+                sending.set()
+                try:
+                    await release.wait()
+                finally:
+                    send_stopped.set()
+            await super().send_bytes(data)
+
+        async def receive_text(self):
+            if peer.triggered.is_set() and not stalled_at:
+                await sending.wait()
+                await asyncio.sleep(0)
+                stalled_at.append(peer.read)
+                if action == "disconnect":
+                    raise WebSocketDisconnect()
+                if action == "interrupt":
+                    return json.dumps({"type": "interrupt"})
+                release.set()
+            return await super().receive_text()
+
+    ws = StalledSocket(
+        [
+            {"type": "config", "format": "pcm"},
+            {"type": "text", "delta": "hello"},
+            {"type": "commit"},
+            {"type": "final"},
+        ]
+    )
+    await asyncio.wait_for(audio.websocket_tts_realtime(ws, token=None), 2)
+    assert stalled_at == [2]  # one in delivery and one queued
+    assert peer.options["max_msg_size"] == 4 * 1024 * 1024
+    assert ws.sent_bytes == {"final": peer.frames, "interrupt": [b"new"], "disconnect": []}[action]
+    assert ("final" in peer.sent) == (action == "final")
+    assert send_stopped.is_set()
+    assert all(p.session_closes == p.socket_closes == 1 for p in peers)
+    assert all(s._recv_task.done() for s in sessions)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["backend", "send", "timeout", "oversize"])
+async def test_vibevoice_relay_does_not_wait_for_dead_peers(vibevoice_service, failure):
+    peers, sessions = vibevoice_service
+    if failure == "timeout":
+        peer = _VibeVoicePeer([b"blocked"], terminal=None)
+    elif failure == "oversize":
+        peer = _VibeVoicePeer([bytes(4 * 1024 * 1024 + 1)])
+    elif failure == "backend":
+        peer = _VibeVoicePeer([], terminal="error", trigger="commit")
+    else:
+        peer = _VibeVoicePeer([b"blocked"] * 100, trigger="commit")
+    peers.append(peer)
+    idle = asyncio.Event()
+
+    class IdleSocket(DummyWebSocket):
+        async def receive_text(self):
+            if not self._messages:
+                await idle.wait()
+            return await super().receive_text()
+
+        async def send_bytes(self, data):
+            if failure == "timeout":
+                await idle.wait()
+            if failure == "send":
+                raise RuntimeError("write failed")
+            await super().send_bytes(data)
+
+    ws = IdleSocket(
+        [
+            {"type": "config", "format": "pcm"},
+            {"type": "text", "delta": "hello"},
+            {"type": peer.trigger},
+        ]
+    )
+    await asyncio.wait_for(audio.websocket_tts_realtime(ws, token=None), 1)
+    assert not ws.sent_bytes
+    assert ws.sent_events[-1][1]["type"] == "error"
+    assert sessions[0]._recv_task.done()
+    assert peer.session_closes == peer.socket_closes == 1
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_vibevoice_relay_cancel_during_drain(vibevoice_service):
+    peers, sessions = vibevoice_service
+    peer = _VibeVoicePeer([b"blocked"] * 3)
+    peers.append(peer)
+    writing = asyncio.Event()
+    stopped = asyncio.Event()
+
+    class BlockedSocket(DummyWebSocket):
+        async def send_bytes(self, data):
+            writing.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+    ws = BlockedSocket([{"type": "config"}, {"type": "final"}])
+    route = asyncio.create_task(audio.websocket_tts_realtime(ws, token=None))
+    try:
+        await asyncio.wait_for(writing.wait(), 1)
+    finally:
+        route.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(route, 1)
+    assert stopped.is_set()
+    assert sessions[0]._recv_task.done()
+    assert peer.session_closes == peer.socket_closes == 1
+    assert all(frame["type"] != "done" for frame in ws.sent_json)
