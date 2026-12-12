@@ -453,3 +453,45 @@ def test_an_earlier_import_is_reported_with_the_local_chat_it_matched(service, t
     assert job.warnings == [
         f"Earlier import detected for canonical conversation ID remote-chat-1 (local conversation {local_id}); {outcome}."
     ]
+
+
+def test_reimported_twins_pair_with_the_copies_they_made(service, tmp_path):
+    """Twin chats match their own earlier copies, not each other's.
+
+    The fingerprint cannot tell twins apart, but their settings or character can
+    differ, and a fork's lineage and the job's warnings follow the match. Within the
+    window the oldest match wins, and an import writes chats in archive order.
+    """
+    twin_1 = {**_chat("Twin", "", chat_id="twin-1", messages=_exported_messages(*TURNS)), "settings": {"who": "first"}}
+    twin_2 = {**_chat("Twin", "", chat_id="twin-2", messages=_exported_messages(*TURNS)), "settings": {"who": "second"}}
+    fork = {
+        **_chat("Fork", "", chat_id="fork", messages=_exported_messages(*TURNS, ("user", "More"))),
+        "parent_conversation_id": "twin-1",
+        "root_id": "twin-1",
+        "forked_from_message_id": "archive-message-1",
+    }
+    first_map: dict[str, str] = {}
+    _import_chats(
+        service, tmp_path / "one", [twin_1], version=ChatbookVersion.V1_1, resolution=ConflictResolution.SKIP,
+        conversation_id_map=first_map,
+    )
+    time.sleep(0.01)  # The second twin's copy is the newer one.
+    second_map: dict[str, str] = {}
+    _import_chats(
+        service, tmp_path / "two", [twin_1, twin_2, fork], version=ChatbookVersion.V1_1,
+        resolution=ConflictResolution.SKIP, conversation_id_map=second_map,
+    )
+    copy_1, copy_2 = first_map["twin-1"], second_map["twin-2"]
+    changed_fork = {**fork, "messages": _exported_messages(*TURNS, ("user", "More"), ("assistant", "Sure."))}
+
+    third_map: dict[str, str] = {}
+    job = _import_chats(
+        service, tmp_path / "three", [twin_1, twin_2, changed_fork], version=ChatbookVersion.V1_1,
+        resolution=ConflictResolution.SKIP, conversation_id_map=third_map,
+    )
+
+    assert [warning for warning in job.warnings if warning.startswith("Earlier import")] == [
+        f"Earlier import detected for canonical conversation ID twin-1 (local conversation {copy_1}); skipped.",
+        f"Earlier import detected for canonical conversation ID twin-2 (local conversation {copy_2}); skipped.",
+    ]
+    assert service.db.get_conversation_by_id(third_map["fork"])["parent_conversation_id"] == copy_1

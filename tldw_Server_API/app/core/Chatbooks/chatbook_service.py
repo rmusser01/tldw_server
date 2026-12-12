@@ -6972,7 +6972,10 @@ class ChatbookService:
         import of another archive chat, and one local chat stands for one archive chat
         at most. Only the ``_REIMPORT_CANDIDATE_LIMIT`` most recently modified other
         candidates are read; an earlier import older than those is not found and the
-        chat imports as new.
+        chat imports as new. Among those, the oldest match wins (by ``created_at``,
+        then id): an import writes an archive's chats in archive order, so twin chats
+        that the fingerprint cannot tell apart each pair with the copy they made.
+        Copies written in the same millisecond tie and pair by id.
         An archive chat with no messages never matches: it carries nothing to tell
         it from another empty chat with the title.
         """
@@ -6989,12 +6992,12 @@ class ChatbookService:
             return None
         try:
             cursor = self.db.execute_query(
-                "SELECT id FROM conversations WHERE title = ? AND client_id = ? AND deleted = FALSE "
+                "SELECT id, created_at FROM conversations WHERE title = ? AND client_id = ? AND deleted = FALSE "
                 "ORDER BY last_modified DESC, id DESC LIMIT ?",
                 (title, str(self.db.client_id), _REIMPORT_CANDIDATE_LIMIT + len(exclude_ids)),
             )
-            candidate_ids = [str(row["id"]) for row in cursor.fetchall() if str(row["id"]) not in exclude_ids]
-            for candidate_id in candidate_ids[:_REIMPORT_CANDIDATE_LIMIT]:
+            window = [row for row in cursor.fetchall() if str(row["id"]) not in exclude_ids][:_REIMPORT_CANDIDATE_LIMIT]
+            for candidate_id in self._oldest_first(window):
                 # One message more than the archive has is enough to tell a longer chat apart.
                 rows = self.db.message_store.get_messages_for_conversation(candidate_id, limit=len(turns) + 1)
                 if [self._message_turn(row.get("sender"), row.get("content")) for row in rows] == turns:
@@ -7002,6 +7005,19 @@ class ChatbookService:
         except _CHATBOOK_NONCRITICAL_EXCEPTIONS as exc:
             logger.warning(f"Earlier-import lookup for an archive chat failed; importing it as new: {exc}")
         return None
+
+    def _oldest_first(self, rows: list[Any]) -> list[str]:
+        """Order conversation rows by creation, oldest first, then by id; return their ids.
+
+        ``created_at`` is parsed rather than compared as stored: SQLite keeps it as
+        text that is not always in one format. An unreadable one sorts last.
+        """
+
+        def age(row: Any) -> tuple[bool, datetime, str]:
+            created = self._normalize_timestamp_to_naive(self._parse_timestamp(row["created_at"]))
+            return created is None, created or datetime.min, str(row["id"])
+
+        return [str(row["id"]) for row in sorted(rows, key=age)]
 
     def _load_message_image_attachments(
         self,
