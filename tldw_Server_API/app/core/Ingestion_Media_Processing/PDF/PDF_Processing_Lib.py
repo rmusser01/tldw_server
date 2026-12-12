@@ -1412,27 +1412,8 @@ def process_pdf(
     finally:
         current_status_before_cleanup = result["status"]
 
-        if path_for_processing and temp_dir_for_pdf and os.path.exists(path_for_processing):
-            try:
-                # --- Optional: Explicitly close handles via garbage collection ---
-                # This can sometimes help if objects holding handles are lingering.
-                logging.debug(f"Triggering garbage collection before file removal for {path_for_processing}")
-                gc.collect()
-                time.sleep(0.1) # Short delay after GC
-
-                logging.debug(f"Attempting to remove temporary file: {path_for_processing}")
-                os.remove(path_for_processing)
-                logging.debug(f"Successfully removed temporary file: {path_for_processing}")
-                time.sleep(0.1) # Small delay AFTER file removal before dir removal
-
-            except OSError as file_rm_err:
-                 logging.warning(f"OSError removing temporary file {path_for_processing}: {file_rm_err}")
-                 result["warnings"].append(f"Failed to cleanup temp file: {file_rm_err}")
-            except _PDF_NONCRITICAL_EXCEPTIONS as file_rm_exc:
-                 logging.error(f"Unexpected error removing temporary file {path_for_processing}: {file_rm_exc}", exc_info=True)
-                 result["warnings"].append(f"Unexpected error cleaning up temp file: {file_rm_exc}")
-
-        # --- Now attempt to remove the directory ---
+        # Byte inputs own the whole directory. Remove it in one pass once
+        # the parser and metadata context managers have released their files.
         if temp_dir_for_pdf and os.path.isdir(temp_dir_for_pdf):
              max_retries = 4
              retry_delay = 0.5 # Slightly increase delay
@@ -1459,6 +1440,9 @@ def process_pdf(
                             logging.warning(f"Temp dir cleanup failed, but original status was already {current_status_before_cleanup}. Keeping status.")
                          # --- End modify status handling ---
                      else:
+                         # A native parser may leave a handle in a reference cycle.
+                         if attempt == 0 and isinstance(rm_err, PermissionError):
+                             gc.collect()
                          logging.info("Retrying temp dir removal after delay...")
                          time.sleep(retry_delay * (attempt + 1))
 
