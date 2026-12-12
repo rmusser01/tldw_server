@@ -40,11 +40,13 @@ const slide = z.strictObject({
     })
     .optional(),
 });
-const deck = z.strictObject({
+const snapshot = z.strictObject({
   title: z.string(),
   description: z.string().nullish(),
   theme: z.string().nullish(),
   slides: z.array(slide).min(1),
+});
+const deck = snapshot.extend({
   assets: z
     .record(
       reference,
@@ -55,19 +57,29 @@ const deck = z.strictObject({
     )
     .optional(),
 });
+const presentation = deck.extend({
+  history: z
+    .strictObject({
+      versions: z.array(snapshot).min(1),
+      assets: deck.shape.assets,
+    })
+    .optional(),
+});
 
 const originalIndex = Symbol("original-slide-position");
 export type StoredSlide = z.infer<typeof slide> & { [originalIndex]?: number };
 type MediaKind = "audio" | "image";
 type Deck = z.infer<typeof deck>;
 type Assets = NonNullable<Deck["assets"]>;
+type Presentation = z.infer<typeof presentation>;
+type SavedProject = { versions: z.infer<typeof snapshot>[]; assets: Assets };
 export type StudioMedia = { ref: string; asset: Assets[string] };
 
-// Object spreads keep the draft identity and original sequence. JSON never includes them.
+// Object spreads preserve the saved versions and draft identity. JSON only sees the selected deck.
 const draft = Symbol("presentation-draft");
 export type StudioProject = Omit<Deck, "slides"> & {
   slides: StoredSlide[];
-  [draft]?: { createId?: string; originalLength?: number };
+  [draft]?: { createId?: string; originalLength?: number; saved?: SavedProject };
 };
 
 export const newStudioSlide = (): StoredSlide => ({ title: "", content: "", speaker_notes: "" });
@@ -131,8 +143,7 @@ async function verifyAsset(ref: string, mime: string, encoded: string) {
   return bytes;
 }
 
-function linkedAssets({ slides, assets }: Deck) {
-  const used = new Set<string>();
+function linkedAssets({ slides, assets }: Deck, used = new Set<string>()) {
   const checkLink = (ref: string, kind: MediaKind) => {
     if (!assets?.[ref]?.mime.startsWith(kind + "/")) throw new Error("Invalid saved slide link.");
     used.add(ref);
@@ -145,18 +156,64 @@ function linkedAssets({ slides, assets }: Deck) {
   return used;
 }
 
-async function verifyDeck(project: Deck, signal: AbortSignal, media?: Map<string, Blob>) {
-  const { assets } = project;
-  const used = linkedAssets(project);
-  if (!assets) return;
-  if (!used.size || Object.keys(assets).length !== used.size)
+async function verifyDeck(
+  project: Presentation,
+  signal: AbortSignal,
+  media?: Map<string, Blob>,
+): Promise<SavedProject> {
+  const { assets, history, ...latest } = project;
+  const current = linkedAssets(project);
+  if (assets && (!current.size || Object.keys(assets).length !== current.size))
     throw new Error("Unexpected saved slide media.");
+  const pool = { ...assets, ...history?.assets };
+  const used = new Set(current);
+  const prior = history?.versions ?? [];
+  for (const version of prior) linkedAssets({ ...version, assets: pool }, used);
+  if (history?.assets) {
+    const retired = Object.keys(history.assets);
+    if (!retired.length || retired.some((ref) => current.has(ref) || !used.has(ref)))
+      throw new Error("Unexpected historical slide media.");
+  }
+  const versions = [...prior, latest];
+  // Strict schemas produce a stable field order even across differently ordered JSON keys.
+  let previous: string | undefined;
+  for (const version of versions) {
+    const serialized = JSON.stringify(version);
+    if (serialized === previous) throw new Error("Duplicate consecutive presentation versions.");
+    previous = serialized;
+  }
   for (const ref of used) {
-    const { mime, data_b64 } = assets[ref];
+    const { mime, data_b64 } = pool[ref];
     const bytes = await verifyAsset(ref, mime, data_b64);
     signal.throwIfAborted();
-    media?.set(ref, new Blob([bytes], { type: mime }));
+    if (current.has(ref)) media?.set(ref, new Blob([bytes], { type: mime }));
   }
+  return { versions, assets: pool };
+}
+
+function versionDraft(saved: SavedProject, number: number): StudioProject {
+  const selected = saved.versions[number - 1];
+  if (!selected || !Number.isInteger(number))
+    throw new Error("Choose a saved presentation version.");
+  // Clone the selected slides and links so in-place edits cannot change the saved original.
+  const project = deck.parse(pruneAssets({ ...selected, assets: saved.assets }));
+  project.slides.forEach((item, index) => Object.assign(item, { [originalIndex]: index }));
+  return { ...project, [draft]: { saved, originalLength: project.slides.length } };
+}
+
+export function studioProjectVersions(project: StudioProject) {
+  return (project[draft]?.saved?.versions ?? []).map(({ title, slides }, index) => ({
+    number: index + 1,
+    title,
+    slideCount: slides.length,
+    firstSlide: (slides[0].title?.trim() || slides[0].content.trim()).slice(0, 100),
+  }));
+}
+
+export function selectStudioVersion(project: StudioProject, number: number): StudioProject {
+  const saved = project[draft]?.saved;
+  if (!saved) throw new Error("Open a saved presentation first.");
+  return versionDraft(saved, number);
 }
 
 /** Validate the same self-contained file for the editor and viewer. */
@@ -176,10 +233,14 @@ export async function readStudioProject(
     if (structureBytes > MAX_STRUCTURE_BYTES)
       throw new Error("Saved presentation exceeds the text limit.");
   }
-  const project = deck.parse(JSON.parse(text));
-  await verifyDeck(project, signal, media);
-  project.slides.forEach((item, index) => Object.assign(item, { [originalIndex]: index }));
-  return { ...project, [draft]: { originalLength: project.slides.length } };
+  const saved = await verifyDeck(presentation.parse(JSON.parse(text)), signal, media);
+  return versionDraft(saved, saved.versions.length);
+}
+
+/** Ordinary downloads contain only the current slides and their verified media. */
+export async function studioPresentationCopy(file: Blob, signal: AbortSignal): Promise<Blob> {
+  const current = await readStudioProject(file, signal);
+  return new Blob([JSON.stringify(current)], { type: "application/json" });
 }
 
 export async function readStoredDeck(file: Blob, signal: AbortSignal) {
@@ -295,6 +356,25 @@ export function studioMediaUrl(
   return "data:" + asset.mime + ";base64," + asset.data_b64;
 }
 
+function withHistory(current: Deck, saved?: SavedProject): Presentation {
+  if (!saved) return current;
+  const { assets, ...version } = current;
+  const same = JSON.stringify(saved.versions.at(-1)) === JSON.stringify(version);
+  const versions = same ? saved.versions.slice(0, -1) : saved.versions;
+  const prior = { ...saved.assets };
+  for (const [ref, asset] of Object.entries(assets ?? {})) {
+    const original = prior[ref];
+    if (original && (original.mime !== asset.mime || original.data_b64 !== asset.data_b64))
+      throw new Error("Inconsistent slide media.");
+    delete prior[ref];
+  }
+  if (!versions.length) return current;
+  return {
+    ...current,
+    history: Object.keys(prior).length ? { versions, assets: prior } : { versions },
+  };
+}
+
 /** Save one bounded JSON document, preserving the source ordering on text-only changes. */
 export async function encodeStudioProject(
   project: StudioProject,
@@ -304,17 +384,19 @@ export async function encodeStudioProject(
   const keepOrder =
     project[draft]?.originalLength === project.slides.length &&
     project.slides.every((item, index) => item[originalIndex] === index);
-  const document = deck.parse(pruneAssets(project));
+  const current = deck.parse(pruneAssets(project));
   if (!keepOrder)
-    document.slides.forEach((item, index) => {
+    current.slides.forEach((item, index) => {
       item.order = index;
     });
-  const body = JSON.stringify(document);
-  const size = new Blob([body]).size;
-  const inlineSize = Object.values(document.assets ?? {}).reduce(
+  const document = withHistory(current, project[draft]?.saved);
+  const inlineSize = Object.values({ ...document.assets, ...document.history?.assets }).reduce(
     (sum, item) => sum + item.data_b64.length,
     0,
   );
+  if (inlineSize > MAX_DECK_BYTES) throw new Error("Presentations can contain up to 128 MiB.");
+  const body = JSON.stringify(document);
+  const size = new Blob([body]).size;
   if (size > MAX_DECK_BYTES || size - inlineSize > MAX_STRUCTURE_BYTES)
     throw new Error("Presentations can contain up to 4 MiB of text and 128 MiB in total.");
   await verifyDeck(document, signal);

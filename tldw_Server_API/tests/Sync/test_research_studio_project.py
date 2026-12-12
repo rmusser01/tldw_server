@@ -45,7 +45,7 @@ def test_owner_can_start_and_revise_a_project_with_no_incomplete_card(http):
     changed = json.dumps({**DECK, "title": "Edited"}).encode()
     assert http.put(fresh.replace("version=0", "version=1"), content=changed).json()["version"] == 2
     assert http.put(fresh.replace("version=0", "version=1"), content=data).status_code == 409
-    assert http.get(path + "?version=2").content == changed
+    assert http.get(path + "?version=2").json() == {**json.loads(changed), "history": {"versions": [DECK]}}
     assert len(http.get(NATIVE).json()) == 1
 
 
@@ -104,3 +104,34 @@ def test_workspace_slide_edit_clears_verification_for_previous_text(http):
     assert edit["content"] == row["content"]
     assert edit["version_metadata"]["workspaceClient"]["data"] == {"sourceCount": 4}
     assert edit["producer_metadata"] == {}
+
+
+def test_check_history_prefix_and_restore_without_losing_intervening_versions(http):
+    path = f"{NATIVE}/{uuid4()}/file"
+
+    def write(version, deck):
+        return http.put(path, params={"version": version, "filename": FILE}, content=json.dumps(deck).encode())
+
+    def load(version):
+        return http.get(path, params={"version": version}).raise_for_status()
+
+    assert write(0, DECK).status_code == 200
+    second = dict(DECK, title="Edited")
+    assert write(1, second).status_code == 200
+    assert load(2).json() == dict(second, history={"versions": [DECK]})
+    third = dict(DECK, title="Latest")
+    submitted = dict(third, history={"versions": [DECK, second]})
+    assert write(2, submitted).status_code == 200
+    assert load(3).content == json.dumps(submitted).encode()
+    # A stale restore or an attempt to forge the prefix cannot mutate the card.
+    assert write(2, DECK).status_code == 409
+    for bad in ([second], [third, second, DECK], [dict(DECK, history={})], []):
+        assert write(3, dict(DECK, history={"versions": bad})).status_code == 422
+    assert http.put(path + "?version=3&filename=deck.pdf", content=b"%PDF-1.4").status_code == 422
+    assert load(3).json() == submitted
+    assert write(3, DECK).status_code == 200
+    restored = dict(DECK, history={"versions": [DECK, second, third]})
+    assert load(4).json() == restored
+    assert write(4, DECK).status_code == 200
+    assert load(5).json() == restored
+    assert len(http.get(NATIVE).json()) == 1

@@ -5,6 +5,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { fetchTldwVoiceCatalog } from "@/services/tldw/audio-voices"
 import { inferTldwProviderFromModel } from "@/services/tts-provider"
+import { encodeStudioProject, readStudioProject } from "@/services/workspace-artifact-deck"
 import { bindWorkspaceArtifactOrigin } from "@/store/workspace-artifact-codec"
 import type { GeneratedArtifact } from "@/types/workspace"
 import { StudioPane, estimateGenerationSeconds } from "../StudioPane"
@@ -743,11 +744,148 @@ describe("StudioPane Stage 3 information architecture and UX polish", () => {
       messageOptionStoreState.selectedModel = ""
     })
 
+    const map = "sha256:4f774e8df57c95d3897612b4f0d2b34c61d4899bdcc938cc24cff86a2cfd3da7"
+    const voice = "sha256:220fa0a0ee1023a3d0308e5d844a9b2c8229a287bdc7b3988fa279983da80d5e"
+    const first = {
+      title: "Expedition", theme: "ocean",
+      slides: [
+        {
+          order: 1, title: "Route", content: "On foot", speaker_notes: "Show the map",
+          metadata: {
+            images: [{ asset_ref: map, alt: "Old route" }],
+            studio: { audio: { asset_ref: voice } }
+          }
+        },
+        { order: 2, content: "Arrive at camp" }
+      ]
+    }
+    const second = { title: "Survey", slides: [{ content: "By boat" }] }
+    const current = { title: "Return", slides: [{ content: "Home" }] }
+    const assets = {
+      [map]: { mime: "image/gif", data_b64: "R0lGODlhMTIzNDU2" },
+      [voice]: { mime: "audio/mpeg", data_b64: "SUQzQUJDREVGR0hJ" }
+    }
+    const projectFile = () => new Blob([JSON.stringify({
+      ...current, history: { versions: [first, second], assets }
+    })], { type: "application/json" })
+
+    const editWithHistory = async () => {
+      const artifact = draft()
+      workspaceStoreState.generatedArtifacts = [artifact]
+      presentation.load.mockImplementationOnce((_workspace, _artifact, signal) =>
+        readStudioProject(projectFile(), signal))
+      render(tree())
+      fireEvent.click(button("Edit presentation"))
+      const content = await screen.findByLabelText("Slide content")
+      await waitFor(() => expect(content).toBeVisible())
+      expect(content).toHaveValue("Home")
+      return artifact
+    }
+
+    it("previews saved versions without a write and restores the selected slides on the pinned card", async () => {
+      const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {})
+      const artifact = await editWithHistory()
+      fireEvent.click(button("Version history"))
+      expect(screen.getByRole("option", { name: /Version 3.*current.*Return/i, selected: true })).toBeInTheDocument()
+      expect(button("Restore version 3")).toBeDisabled()
+      expect(screen.queryByLabelText("Slide content")).toBeNull()
+      change("Saved version", "1")
+      expect(screen.getByText("On foot")).toBeVisible()
+      expect(screen.getByText("Show the map")).toBeInTheDocument()
+      expect(screen.getByRole("img", { name: "Old route" }))
+        .toHaveAttribute("src", "data:image/gif;base64,R0lGODlhMTIzNDU2")
+      expect(screen.getByLabelText("Slide 1 narration"))
+        .toHaveAttribute("src", "data:audio/mpeg;base64,SUQzQUJDREVGR0hJ")
+      fireEvent.click(button("Next slide"))
+      expect(pause).toHaveBeenCalledOnce()
+      expect(screen.getByText("Arrive at camp")).toBeVisible()
+      change("Saved version", "2")
+      expect(screen.getByText("By boat")).toBeVisible()
+      expect(presentation.save).not.toHaveBeenCalled()
+      change("Saved version", "1")
+      fireEvent.click(button("Restore version 1"))
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+      expect(presentation.save).toHaveBeenCalledExactlyOnceWith(
+        "workspace-a", artifact, expect.any(Object), expect.any(AbortSignal))
+      const saved = await encodeStudioProject(presentation.save.mock.calls[0][2], new AbortController().signal)
+      expect(JSON.parse(saved)).toEqual({ ...first, assets, history: { versions: [first, second, current] } })
+    })
+
+    it("keeps unsaved changes and slide position separate from read-only version previews", async () => {
+      isMobile = true
+      await editWithHistory()
+      fireEvent.click(button("Add slide"))
+      change("Slide content", "Still editing")
+      fireEvent.click(button("Version history"))
+      expect(screen.getByText("Home")).toBeVisible()
+      expect(button("Next slide")).toBeDisabled()
+      change("Saved version", "2")
+      expect(button("Restore version 2")).toBeDisabled()
+      fireEvent.click(button("Back to editor"))
+      expect(screen.getByLabelText("Slide content")).toHaveValue("Still editing")
+      expect(button("Save presentation")).toBeEnabled()
+      expect(presentation.save).not.toHaveBeenCalled()
+    })
+
+    it("keeps the preview and original deck intact when a newer revision blocks restore", async () => {
+      await editWithHistory()
+      presentation.save.mockRejectedValueOnce(new Error("Conflict"))
+      fireEvent.click(button("Version history"))
+      change("Saved version", "2")
+      fireEvent.click(button("Restore version 2"))
+      expect(await screen.findByRole("alert")).toHaveTextContent(/restore/i)
+      expect(screen.getByText("By boat")).toBeVisible()
+      fireEvent.click(button("Back to editor"))
+      expect(screen.getByLabelText("Slide content")).toHaveValue("Home")
+      expect(button("Save presentation")).toBeDisabled()
+      expect(mockMessageSuccess).not.toHaveBeenCalled()
+      expect(presentation.save).toHaveBeenCalledOnce()
+    })
+
+    it("cancels a pending restore on account changes and ignores late success", async () => {
+      await editWithHistory()
+      let finish!: () => void
+      presentation.save.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }))
+      fireEvent.click(button("Version history"))
+      change("Saved version", "2")
+      fireEvent.click(button("Restore version 2"))
+      expect(button("Restore version 2")).toBeDisabled()
+      expect(button("Restore version 2")).toHaveAttribute("aria-busy", "true")
+      expect(screen.getByLabelText("Saved version")).toBeDisabled()
+      const signal = presentation.save.mock.calls[0][3]
+      fireEvent(window, new Event("tldw:auth-principal-changed"))
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+      expect(signal.aborted).toBe(true)
+      await act(async () => finish())
+      expect(mockMessageSuccess).not.toHaveBeenCalled()
+    })
+
+    it("downloads only the current presentation, omitting removed slides and media", async () => {
+      workspaceStoreState.generatedArtifacts = [draft()]
+      storedAudioRead.mockResolvedValueOnce(projectFile())
+      const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
+      class FileURL extends URL {
+        static createObjectURL = vi.fn((_blob: Blob | MediaSource) => "blob:copy")
+        static revokeObjectURL = vi.fn()
+      }
+      vi.stubGlobal("URL", FileURL)
+      try {
+        render(tree())
+        fireEvent.click(button("Download"))
+        await waitFor(() => expect(click).toHaveBeenCalledOnce())
+        const copy = FileURL.createObjectURL.mock.calls[0][0] as Blob
+        expect(JSON.parse(await copy.text())).toEqual(current)
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+
     it("creates a project without sources or a model and moves slide text, notes and media together", async () => {
       const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {})
       render(tree())
       fireEvent.click(button("New presentation"))
       await screen.findByLabelText("Project title")
+      expect(screen.queryByRole("button", { name: "Version history" })).toBeNull()
       expect(button("Delete slide")).toBeDisabled()
       change("Project title", "Expedition")
       change("Slide title", "Route")
@@ -808,18 +946,23 @@ describe("StudioPane Stage 3 information architecture and UX polish", () => {
         ? { versionMetadata: undefined, presentationId: "original", presentationVersion: 6 }
         : {})
       workspaceStoreState.generatedArtifacts = [artifact]
-      presentation.load.mockResolvedValueOnce({
+      const file = new Blob([JSON.stringify({
         title: "Project title inside file", theme: "ocean",
         slides: [
           { content: "Discard me" },
           { content: "Original", layout: "two-column", speaker_notes: "Cue" }
         ]
-      })
+      })], { type: "application/json" })
+      presentation.load.mockImplementationOnce((_workspace, _artifact, signal) => readStudioProject(file, signal))
       presentation.save.mockRejectedValueOnce(new Error("Conflict"))
       render(tree())
       fireEvent.click(button("Edit presentation"))
       expect(await screen.findByLabelText("Project title")).toHaveValue("Project title inside file")
       expect(presentation.load).toHaveBeenCalledWith("workspace-a", artifact, expect.any(AbortSignal))
+      fireEvent.click(button("Version history"))
+      expect(screen.getByLabelText("Saved version")).toHaveValue("1")
+      expect(button("Restore version 1")).toBeDisabled()
+      fireEvent.click(button("Back to editor"))
       fireEvent.click(button("Delete slide"))
       expect(screen.getByLabelText("Slide content")).toHaveValue("Original")
       change("Slide content", "Revised")

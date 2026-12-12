@@ -13,6 +13,7 @@ import { decodeStoredWorkspaceFile, withWorkspaceFileAccess } from "./workspace-
 import {
   encodeStudioProject,
   readStudioProject,
+  selectStudioVersion,
   studioCreationId,
   studioDigest,
   type StudioProject,
@@ -25,6 +26,7 @@ export {
   newStudioSlide,
   prepareStudioMedia,
   studioMediaUrl,
+  studioProjectVersions,
   type StoredSlide,
   type StudioMedia,
   type StudioProject,
@@ -37,6 +39,12 @@ const opened = Symbol("workspace-project-source");
 type OpenProject = StudioProject & {
   [opened]?: { artifact: GeneratedArtifact; ref: ReturnType<typeof getWorkspaceProjectRef> };
 };
+
+/** Restoring replaces the originally opened revision, even when previewing an older deck. */
+export function studioProjectVersion(project: StudioProject, version: number): StudioProject {
+  const selected = selectStudioVersion(project, version);
+  return Object.assign(selected, { [opened]: (project as OpenProject)[opened] });
+}
 
 export function canEditStudioProject(artifact: GeneratedArtifact): boolean {
   try {

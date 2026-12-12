@@ -228,6 +228,17 @@ The [workspace project](../ADR/163-editable-studio-presentations.md) uses the sa
 * Open a current draft with **GET** on the file path with its positive workspace artifact version. A generated card yields its pinned structured Slides version. Save the edited deck with **PUT** using the same positive version and a JSON filename. The workspace retains its card identity, independent label and associated sources. The first edit detaches the card from the specialist export. Earlier verification results do not apply to new slide text.
 * Check the returned workspace, artifact, version, length and digest before replacing the open copy. A stale write returns 409. If the reply was lost, check the current version and descriptor before retrying. Competing synced edits require a whole-project review. The separate Slides original, its versions and other cards remain unchanged.
 
+#### Presentation history and restore
+
+Open **Edit presentation → Version history** to preview a saved version. Choose **Restore version** to save it on the same workspace draft. This keeps the intervening versions. The project title, slides, notes, order, timing and media travel together. The card label, attached sources and independent Slides record keep their current values.
+
+[ADR-164](../ADR/164-studio-presentation-history.md) extends the JSON file. The first available version is 1. `history.versions` contains prior title, optional description and theme, and slides in oldest-first order. The top-level deck is the current version. The current `assets` map contains only its referenced originals. Earlier slides resolve against both that map and `history.assets`, which holds only historical originals absent from the current map. No nested histories, missing media, duplicate digests across maps, unused originals or consecutive identical versions are allowed. Both maps are optional when empty.
+
+* **GET** with the current **card** revision returns the full project. Each saved **deck** has its own position in the list. These numbers can differ after card metadata edits or sync.
+* **PUT** an edited or restored deck using the opened card revision. Send the selected deck with only its current media and the owner adds history, or include the exact extended history for a byte-identical receipt. A changed deck appends the previous snapshot once. Replacing or forging earlier snapshots fails. After a plain save, fetch the returned revision for the complete bytes.
+* Restore can recover versions saved between syncs. A stale request returns 409. A project exceeding 4 MiB of structure or 128 MiB total fails without trimming prior versions. Keep PDF and PPTX files on separate cards.
+* Studio file sync exchanges the entire project including removed text and unlinked media. Conflict review selects a complete history. Ordinary web downloads include only current slides and their linked media.
+
 [Decision](../ADR/161-research-studio-files.md) · [Supported formats and limits](../../tldw_Server_API/app/core/Sync_Contracts/research_studio_files.py) · [Native reads](../../tldw_Server_API/app/core/DB_Management/research_studio_native.py)
 
 ### Research workspace Quick Notes

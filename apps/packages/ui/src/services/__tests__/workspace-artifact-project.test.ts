@@ -13,6 +13,8 @@ import {
   canEditStudioProject,
   loadWorkspaceArtifactProject,
   saveWorkspaceArtifactProject,
+  studioProjectVersion,
+  studioProjectVersions,
 } from "../workspace-artifact-project";
 
 import * as deck from "../workspace-artifact-deck";
@@ -23,6 +25,140 @@ const digest = (data: string) => createHash("sha256").update(data).digest("hex")
 const imageId = "sha256:" + digest("GIF89aimage");
 const audioId = "sha256:" + digest("RIFF1234WAVEaudio");
 const signal = new AbortController().signal;
+const slideFile = (project: unknown) =>
+  new Blob([JSON.stringify(project)], { type: "application/json" });
+const map = { mime: "image/gif", data_b64: "R0lGODlhaW1hZ2U=" };
+const voice = { mime: "audio/wav", data_b64: "UklGRjEyMzRXQVZFYXVkaW8=" };
+const originalTalk = {
+  title: "Talk",
+  theme: "slate",
+  description: null,
+  slides: [
+    {
+      order: 7,
+      title: "Map",
+      content: "First",
+      layout: "cover",
+      speaker_notes: "Say hello",
+      metadata: {
+        images: [{ asset_ref: imageId, alt: "Route", width: 160 }],
+        studio: { audio: { asset_ref: audioId, duration_ms: 2900 }, transition: "cut" },
+      },
+    },
+    { order: 11, content: "Second" },
+  ],
+};
+const currentTalk = {
+  title: "Trip",
+  slides: [{ content: "Park", metadata: { images: [{ asset_ref: imageId }] } }],
+};
+const originalTalkWithMedia = { ...originalTalk, assets: { [imageId]: map, [audioId]: voice } };
+const talkWithHistory = {
+  ...currentTalk,
+  assets: { [imageId]: map },
+  history: { versions: [originalTalk], assets: { [audioId]: voice } },
+};
+
+describe("saved presentation versions", () => {
+  it("tracks saved slides independently of the editable draft and does not add no-op saves", async () => {
+    expect(studioProjectVersions(deck.newStudioProject())).toEqual([]);
+    const opened = await deck.readStudioProject(slideFile(originalTalkWithMedia), signal);
+    expect(studioProjectVersions(opened)).toEqual([
+      { number: 1, title: "Talk", slideCount: 2, firstSlide: "Map" },
+    ]);
+    expect(JSON.parse(await deck.encodeStudioProject(opened, signal))).toEqual(
+      originalTalkWithMedia,
+    );
+    opened.slides[0].metadata!.images![0].alt = "New route";
+    opened.slides.reverse();
+    const changed = JSON.parse(await deck.encodeStudioProject(opened, signal));
+    expect(changed.history).toEqual({ versions: [originalTalk] });
+    expect(changed.slides.map((s: deck.StoredSlide) => s.order)).toEqual([0, 1]);
+    const saved = await deck.readStudioProject(slideFile(changed), signal);
+    expect(JSON.parse(await deck.encodeStudioProject(saved, signal))).toEqual(changed);
+  });
+
+  it("moves unlinked media into history only and promotes it on restore, keeping one copy per digest", async () => {
+    const opened = await deck.readStudioProject(slideFile(talkWithHistory), signal);
+    const removed = deck.changeStudioSlideMedia(opened, 0, "image", null, 0);
+    const saved = JSON.parse(await deck.encodeStudioProject(removed, signal));
+    expect(saved).not.toHaveProperty("assets");
+    expect(saved.history).toEqual({
+      versions: [originalTalk, currentTalk],
+      assets: { [imageId]: map, [audioId]: voice },
+    });
+    const reopened = await deck.readStudioProject(slideFile(saved), signal);
+    const preview = studioProjectVersion(reopened, 1);
+    expect(deck.studioMediaUrl(preview, 0, "audio")).toBe(
+      "data:audio/wav;base64," + voice.data_b64,
+    );
+    preview.slides[0].metadata!.images![0].alt = "Changed preview";
+    const restore = studioProjectVersion(reopened, 1);
+    expect(JSON.parse(await deck.encodeStudioProject(restore, signal))).toEqual({
+      ...originalTalkWithMedia,
+      history: {
+        versions: [
+          originalTalk,
+          currentTalk,
+          { ...currentTalk, slides: [{ content: "Park", metadata: { images: [] } }] },
+        ],
+      },
+    });
+  });
+
+  it("keeps prior text and media out of the viewer and plain presentation downloads", async () => {
+    const file = slideFile(talkWithHistory);
+    const viewer = await deck.readStoredDeck(file, signal);
+    expect([...viewer.media.keys()]).toEqual([imageId]);
+    expect(viewer.slides).toMatchObject(currentTalk.slides);
+    const copy = await deck.studioPresentationCopy(file, signal);
+    expect(copy.type).toBe("application/json");
+    expect(JSON.parse(await copy.text())).toEqual({ ...currentTalk, assets: { [imageId]: map } });
+  });
+
+  it("does not rewrite media used in a saved version even when the decoded digest is equal", async () => {
+    const opened = await deck.readStudioProject(slideFile(talkWithHistory), signal);
+    // Only padding bits differ. The owner verifies the exact shared record.
+    opened.assets![imageId].data_b64 = "R0lGODlhaW1hZ2V=";
+    await expect(deck.encodeStudioProject(opened, signal)).rejects.toThrow();
+  });
+
+  it.each([
+    { versions: [] },
+    { versions: [{ slides: currentTalk.slides, title: currentTalk.title }] },
+    { versions: [originalTalk, originalTalk], assets: { [audioId]: voice } },
+    { versions: [{ ...currentTalk, history: { versions: [originalTalk] } }] },
+    { versions: [{ ...originalTalk, assets: { [audioId]: voice } }] },
+    { versions: [{ title: "Incomplete", slides: [] }] },
+    { versions: [originalTalk] },
+    { versions: [originalTalk], assets: { [audioId]: voice, [imageId]: map } },
+    { versions: [{ ...currentTalk, title: "Earlier" }], assets: {} },
+    { versions: [{ title: "Unused", slides: [{ content: "" }] }], assets: { [audioId]: voice } },
+    {
+      versions: [originalTalk],
+      assets: { [audioId]: { ...voice, data_b64: "UklGRjEyMzRXQVZFYXVkaWE=" } },
+    },
+    {
+      versions: [
+        {
+          title: "Wrong kind",
+          slides: [{ content: "", metadata: { studio: { audio: { asset_ref: imageId } } } }],
+        },
+      ],
+    },
+  ])("rejects malformed or unverified history %#", async (history) => {
+    const file = slideFile({ ...talkWithHistory, history });
+    await expect(deck.readStudioProject(file, signal)).rejects.toThrow();
+  });
+
+  it("rejects a save exceeding the combined text limit without discarding earlier versions", async () => {
+    const large = { title: "Talk", slides: [{ content: "é".repeat(1_100_000) }] };
+    const project = await deck.readStudioProject(slideFile(large), signal);
+    project.title = "Revision";
+    await expect(deck.encodeStudioProject(project, signal)).rejects.toThrow(/4 MiB/);
+    expect(studioProjectVersion(project, 1).title).toBe("Talk");
+  });
+});
 
 describe("editable slide files", () => {
   it("moves all links with the slide, retains metadata and discards media after its last use", async () => {
@@ -311,6 +447,9 @@ describe("workspace presentation revisions", () => {
     project.slides[0].content = "Revised";
     io.request.mockImplementationOnce(async ({ body }) => uploaded(body));
     const updated = await saveWorkspaceArtifactProject("owned", original, project);
+    expect(JSON.parse(io.request.mock.calls[1][0].body).history).toEqual({
+      versions: [JSON.parse(deckText)],
+    });
     expect(JSON.parse(io.request.mock.calls[1][0].body).slides[0]).toEqual({
       order: 2,
       content: "Revised",
@@ -327,6 +466,43 @@ describe("workspace presentation revisions", () => {
     expect(useWorkspaceStore.getState().generatedArtifacts).toEqual([updated]);
     await expect(saveWorkspaceArtifactProject("owned", original, project)).rejects.toThrow();
     expect(io.request).toHaveBeenCalledTimes(2);
+  });
+
+  it("restores a saved version under the original card revision and keeps the intervening deck", async () => {
+    const body = JSON.stringify(talkWithHistory);
+    const artifact = visible(uploaded(body));
+    io.request.mockResolvedValueOnce(file(body));
+    const project = await loadWorkspaceArtifactProject("owned", artifact);
+    project.title = "Unsaved";
+    expect(studioProjectVersions(project)).toEqual([
+      { number: 1, title: "Talk", slideCount: 2, firstSlide: "Map" },
+      { number: 2, title: "Trip", slideCount: 1, firstSlide: "Park" },
+    ]);
+    for (const invalid of [0, 1.5, 3, NaN])
+      expect(() => studioProjectVersion(project, invalid)).toThrow();
+    const restore = studioProjectVersion(project, 1);
+    expect(JSON.parse(JSON.stringify(studioProjectVersion(restore, 2)))).toEqual({
+      ...currentTalk,
+      assets: { [imageId]: map },
+    });
+    io.request.mockImplementationOnce(async ({ body }) =>
+      uploaded(body, { ...pinned, version: 7 }),
+    );
+    const saved = await saveWorkspaceArtifactProject("owned", artifact, restore);
+    expect(io.request.mock.calls[1][0].path).toContain("/canonical/file?version=7&");
+    const data = io.request.mock.calls[1][0].body;
+    expect(JSON.parse(data)).toEqual({
+      ...originalTalkWithMedia,
+      history: { versions: [originalTalk, currentTalk] },
+    });
+    await expect(saveWorkspaceArtifactProject("owned", artifact, restore)).rejects.toThrow();
+    io.request.mockResolvedValueOnce(file(data));
+    const reopened = await loadWorkspaceArtifactProject("owned", saved);
+    expect(studioProjectVersions(reopened).map(({ title }) => title)).toEqual([
+      "Talk",
+      "Trip",
+      "Talk",
+    ]);
   });
 
   it("rejects attachments, stale copies and unverified workspaces without network access", async () => {
