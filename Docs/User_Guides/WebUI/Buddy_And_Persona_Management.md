@@ -72,6 +72,12 @@ conversation. The answer can point to one control or appear as text in Help.
 You decide what to click. Answers aren't narrated and don't count toward
 tour completion. On pages without tours, the question form is unavailable.
 
+For a local setup, select the model your llama.cpp server is serving in
+Chat. For narration, choose the tldw speech provider, model `kokoro` and
+voice `af_heart` with the backend on automatic. This uses the server's
+installed Kokoro voices. If a small model points to the wrong control,
+try a more capable model or follow the written tour.
+
 ## Optional Speech And Dictation
 
 **Read new responses aloud** is off until you enable it. Newly detected responses join a single speech queue and are introduced by their conversation name. Use **Pause speech**, **Resume speech**, or **Skip** to control playback. Enabling speech does not replay the initial history or mark results read. Playback uses the application's configured speech service.

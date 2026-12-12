@@ -92,9 +92,9 @@ const retainedClick = (button: HTMLElement) => {
     .onClick
 }
 
-async function askForKnowledge() {
+async function askForKnowledge(model = "openai:gpt-4o") {
   useStoreMessageOption.setState({
-    selectedModel: "openai:gpt-4o",
+    selectedModel: model,
     selectedModelStorageHandled: true
   })
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
@@ -154,6 +154,57 @@ it("lets the model point once using only visible authored context without consum
   await waitFor(() => expect(useTutorialStore.getState().activeRun).toBeNull())
   expect(useTutorialStore.getState().completedTutorials).toEqual([])
   expect(localStorage.getItem("tldw-tutorials")).not.toContain("Try Knowledge")
+})
+
+it("constrains llama.cpp to offered labels without unsupported tool parameters", async () => {
+  const request = vi
+    .spyOn(tldwClient, "createChatCompletion")
+    .mockResolvedValue(answer("Knowledge Base"))
+  await askForKnowledge("llama.cpp:qwen2.5-0.5b-instruct")
+  await waitFor(() => expect(request).toHaveBeenCalledOnce())
+  const body = request.mock.calls[0][0]
+  expect(body).toMatchObject({ api_provider: "llama.cpp", save_to_db: false })
+  expect(body).not.toHaveProperty("tool_choice")
+  expect(body).not.toHaveProperty("tools")
+  expect(body.extra_body?.grammar).toContain("Knowledge Base")
+  expect(JSON.stringify(body)).not.toMatch(
+    /Confidential|private-key|data-testid|Chat with AI/
+  )
+  expect(await screen.findByText("Try Knowledge.")).toBeVisible()
+  expect(useTutorialStore.getState().activeRun?.point?.element).toBe(
+    screen.getByTestId("companion-home-action-knowledge")
+  )
+  fireEvent.click(document.querySelector('[data-action="primary"]')!)
+  await waitFor(() => expect(useTutorialStore.getState().activeRun).toBeNull())
+})
+
+it("disambiguates duplicate translated titles and quotes them as grammar literals", async () => {
+  const { askGuide } = await import("../guide-answer")
+  const title = 'Open "My files"'
+  const request = vi
+    .spyOn(tldwClient, "createChatCompletion")
+    .mockResolvedValue(answer("t2 " + title))
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(10, 20, 130, 28)
+  )
+  render(
+    <>
+      <button data-testid="companion-home-action-chat" />
+      <button data-testid="companion-home-action-knowledge" />
+    </>
+  )
+  const { point } = await askGuide({
+    model: "llama.cpp:local",
+    pathname: "/",
+    completedTutorialIds: [],
+    translate: () => title,
+    question: "Find my documents",
+    signal: new AbortController().signal
+  })
+  const grammar = request.mock.calls[0][0].extra_body?.grammar
+  expect(grammar).toContain(JSON.stringify(JSON.stringify("t2 " + title)))
+  expect(grammar).not.toContain("Find my documents")
+  expect(point?.element).toBe(screen.getByTestId("companion-home-action-knowledge"))
 })
 
 it("rejects a selector returned in place of an offered ID", async () => {
