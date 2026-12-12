@@ -142,6 +142,26 @@ def session_replaced_http_exception() -> HTTPException:
 #
 # Session Manager Class
 
+def _matches_cached_session(
+    row: dict[str, Any], cached: dict[str, Any], candidates: list[str]
+) -> bool:
+    """A cache hit only identifies a row. Verify the current binding before normalization."""
+    stored = row.get("token_hash")
+    return (
+        row["user_id"] == cached["user_id"]
+        and isinstance(stored, str)
+        and any(hmac.compare_digest(stored, candidate) for candidate in candidates)
+    )
+
+
+def _index_session_member(pipe: Any, key: str, member: str, now: float, ttl: int) -> None:
+    """Bound each reverse index by its longest live member, even on shorter writes."""
+    pipe.zremrangebyscore(key, "-inf", now)
+    pipe.zadd(key, {member: now + ttl}, gt=True)
+    pipe.expire(key, ttl, nx=True)
+    pipe.expire(key, ttl, gt=True)
+
+
 class SessionManager:
     """Manages user sessions with database persistence, encryption, and optional Redis caching"""
 
@@ -1307,15 +1327,17 @@ class SessionManager:
 
             # Attempt to reuse cached session_id to minimize lookups,
             # but always verify current DB state.
-            if cached and cached.get("session_id") is not None:
-                session_data = await repo.fetch_session_for_validation_by_id(
-                    int(cached["session_id"])
-                )
-                if session_data:
-                    matched_hash = session_data.get("token_hash")
-                if not session_data and cached.get("session_id") is not None:
-                    # Cache is stale; purge it.
-                    await self._clear_session_cache(int(cached["session_id"]))
+            if cached:
+                session_data = await repo.fetch_session_for_validation_by_id(cached["session_id"])
+                if session_data and _matches_cached_session(session_data, cached, token_hash_candidates):
+                    matched_hash = session_data["token_hash"]
+                else:
+                    # A legacy writer or an in-flight refresh can leave a stale hint.
+                    session_data = None
+                    try:
+                        await self.redis_client.delete(f"session:{candidate_hash}")
+                    except RedisError:
+                        logger.debug("Could not evict stale session hint")
 
             if not session_data:
                 for candidate_hash in token_hash_candidates:
@@ -1357,10 +1379,13 @@ class SessionManager:
             # Use timing-safe comparison to prevent timing attacks
             if matched_hash and not hmac.compare_digest(matched_hash, token_hash_primary):
                 try:
-                    await repo.normalize_session_token_hash(
+                    normalized = await repo.normalize_session_token_hash(
+                        expected_token_hash=matched_hash,
                         session_id=session_data["id"],
                         new_token_hash=token_hash_primary,
                     )
+                    if not normalized:
+                        return None
                     session_data["token_hash"] = token_hash_primary
                     cache_normalize_required = True
                 except _SESSION_MANAGER_NONCRITICAL_EXCEPTIONS as normalize_exc:
@@ -1387,7 +1412,7 @@ class SessionManager:
 
             # Always clear old cache if normalization was required (cache consistency)
             if self.redis_client and cache_normalize_required:
-                await self._clear_session_cache(session_data['id'])
+                await self._clear_session_cache(session_data['id'], known_hash=matched_hash)
 
             # Update cache with new validation status
             if self.redis_client and expires_at_dt:
@@ -1434,7 +1459,7 @@ class SessionManager:
 
             # Clear from cache
             if self.redis_client and session_details:
-                await self._clear_session_cache(session_id)
+                await self._clear_session_cache(session_id, owner_id=session_details.get("user_id"))
 
             if session_details:
                 if self.settings.PII_REDACT_LOGS:
@@ -1625,7 +1650,7 @@ class SessionManager:
 
             # Update cache
             if self.redis_client:
-                await self._clear_session_cache(session_data["id"])
+                await self._clear_session_cache(session_data["id"], known_hash=expected_access_hash)
                 await self._cache_session(
                     new_access_hash,
                     session_data["user_id"],
@@ -1930,21 +1955,16 @@ class SessionManager:
 
             # Calculate TTL - ensure expires_at is timezone-aware for comparison
             expires_at_aware = expires_at.replace(tzinfo=timezone.utc) if expires_at.tzinfo is None else expires_at
-            ttl = int((expires_at_aware - datetime.now(timezone.utc)).total_seconds())
+            now = datetime.now(timezone.utc).timestamp()
+            ttl = int(expires_at_aware.timestamp() - now)
             if ttl > 0:
-                # Cache session data
-                await self.redis_client.setex(
-                    f"session:{token_hash}",
-                    ttl,
-                    json.dumps(cache_data)
-                )
-
-                # Add to user's session set
-                await self.redis_client.sadd(f"user:{user_id}:sessions", session_id)
-                await self.redis_client.expire(f"user:{user_id}:sessions", ttl)
-
-        except RedisError as e:
-            logger.warning(f"Failed to cache session: {e}")
+                pipe = self.redis_client.pipeline(transaction=True)
+                pipe.setex(f"session:{token_hash}", ttl, json.dumps(cache_data))
+                _index_session_member(pipe, f"authnz:session:{session_id}:hashes", token_hash, now, ttl)
+                _index_session_member(pipe, f"authnz:user:{user_id}:sessions", str(session_id), now, ttl)
+                await pipe.execute()
+        except RedisError:
+            logger.warning("Failed to cache session")
 
     async def _get_cached_session(self, token_hash: str) -> Optional[dict[str, Any]]:
         """Get session metadata from Redis cache (if still valid)."""
@@ -1955,6 +1975,10 @@ class SessionManager:
             cached = await self.redis_client.get(f"session:{token_hash}")
             if cached:
                 data = json.loads(cached)
+                if not isinstance(data, dict) or any(
+                    type(data.get(field)) is not int for field in ("session_id", "user_id")
+                ):
+                    return None
                 expires = datetime.fromisoformat(data['expires_at'])
                 # Ensure timezone-aware comparison
                 if expires.tzinfo is None:
@@ -1968,50 +1992,46 @@ class SessionManager:
                     await self.redis_client.delete(f"session:{token_hash}")
             return None
 
-        except RedisError:
+        except (RedisError, KeyError, TypeError, ValueError):
             return None
 
-    async def _clear_session_cache(self, session_id: int):
-        """Clear specific session from cache"""
+    async def _clear_session_cache(
+        self, session_id: int, *, known_hash: str | None = None, owner_id: int | None = None
+    ) -> None:
+        """Detach all aliases together. Also evict a known pre-index hash on rotation."""
         if not self.redis_client:
             return
 
         try:
-            # Find and delete session by scanning (not ideal but necessary)
-            async for key in self.redis_client.scan_iter("session:*"):
-                data = await self.redis_client.get(key)
-                if data:
-                    session_data = json.loads(data)
-                    if session_data.get('session_id') == session_id:
-                        await self.redis_client.delete(key)
-                        break
+            key = f"authnz:session:{session_id}:hashes"
+            pipe = self.redis_client.pipeline(transaction=True)
+            pipe.zrange(key, 0, -1)
+            pipe.delete(key)
+            if owner_id is not None:
+                pipe.zrem(f"authnz:user:{owner_id}:sessions", str(session_id))
+            aliases = (await pipe.execute())[0]
+            if known_hash:
+                aliases.append(known_hash)
+            if aliases:
+                await self.redis_client.delete(*(f"session:{alias}" for alias in set(aliases)))
+        except RedisError:
+            logger.warning("Failed to clear session cache")
 
-        except _SESSION_MANAGER_NONCRITICAL_EXCEPTIONS as exc:
-            logger.bind(exception_type=type(exc).__name__).warning(
-                "Failed to clear session cache"
-            )
-
-    async def _clear_user_sessions_cache(self, user_id: int):
-        """Clear all sessions for a user from cache"""
+    async def _clear_user_sessions_cache(self, user_id: int) -> None:
+        """Clear one owner's index. Unknown legacy hints expire and require DB verification."""
         if not self.redis_client:
             return
 
         try:
-            # Clear each session
-            async for key in self.redis_client.scan_iter("session:*"):
-                data = await self.redis_client.get(key)
-                if data:
-                    session_data = json.loads(data)
-                    if session_data.get('user_id') == user_id:
-                        await self.redis_client.delete(key)
-
-            # Clear user's session set
-            await self.redis_client.delete(f"user:{user_id}:sessions")
-
-        except _SESSION_MANAGER_NONCRITICAL_EXCEPTIONS as exc:
-            logger.bind(exception_type=type(exc).__name__).warning(
-                "Failed to clear user session cache"
-            )
+            key = f"authnz:user:{user_id}:sessions"
+            pipe = self.redis_client.pipeline(transaction=True)
+            pipe.zrange(key, 0, -1)
+            pipe.delete(key, f"user:{user_id}:sessions")
+            session_ids, _ = await pipe.execute()
+            for session_id in session_ids:
+                await self._clear_session_cache(int(session_id))
+        except (RedisError, ValueError):
+            logger.warning("Failed to clear user session cache")
 
     async def _cleanup_redis_cache(self):
         """Clean up expired sessions from Redis"""
