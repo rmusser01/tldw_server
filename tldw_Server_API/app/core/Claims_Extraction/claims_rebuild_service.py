@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import contextlib
 import sqlite3
 import threading
 import time
@@ -133,10 +132,15 @@ def rebuild_claims_for_media(*, db_path: str, media_id: int) -> dict[str, Any]:
 
 
 class ClaimsRebuildService:
-    """Background service to rebuild claims for media items."""
+    """Rebuild media claims in a bounded pool of background threads.
+
+    Stop lets already claimed work finish. Pending and newly submitted work
+    stays queued in FIFO order until an explicit start after every worker exits.
+    """
 
     def __init__(self, worker_threads: int = 1):
         self._queue: Queue[ClaimsRebuildTask] = Queue()
+        self._lifecycle = threading.Condition()
         self._threads: list[threading.Thread] = []
         self._stop = threading.Event()
         self._worker_threads = max(1, int(worker_threads))
@@ -151,23 +155,37 @@ class ClaimsRebuildService:
         self._health_db_initialized = False
 
     def start(self) -> None:
-        if self._threads:
-            return
-        for i in range(self._worker_threads):
-            t = threading.Thread(target=self._worker_loop, name=f"claims-rebuild-{i}", daemon=True)
-            t.start()
-            self._threads.append(t)
+        """Start one worker pool unless an existing pool is running or stopping."""
+        with self._lifecycle:
+            if any(thread.is_alive() for thread in self._threads):
+                return
+            self._threads.clear()
+            self._stop.clear()
+            for i in range(self._worker_threads):
+                thread = threading.Thread(target=self._worker_loop, name=f"claims-rebuild-{i}", daemon=True)
+                thread.start()
+                self._threads.append(thread)
         logger.info(f"ClaimsRebuildService started with {self._worker_threads} thread(s)")
 
     def stop(self) -> None:
-        self._stop.set()
-        for _ in self._threads:
-            self._queue.put_nowait(ClaimsRebuildTask(media_id=-1, db_path=""))
-        for t in self._threads:
-            with contextlib.suppress(_CLAIMS_REBUILD_NONCRITICAL_EXCEPTIONS):
-                t.join(timeout=1.0)
-        self._threads.clear()
-        self._stop.clear()
+        """Stop admitting work to workers and spend at most one second joining the pool."""
+        with self._lifecycle:
+            self._stop.set()
+            workers = tuple(self._threads)
+            self._lifecycle.notify_all()
+
+        deadline = time.monotonic() + 1.0
+        for thread in workers:
+            if thread is not threading.current_thread():
+                thread.join(timeout=max(0.0, deadline - time.monotonic()))
+
+        with self._lifecycle:
+            # Another start may already own a new pool. Never remove its workers.
+            self._threads = [thread for thread in self._threads if thread.is_alive()]
+            pending = sum(thread.is_alive() for thread in workers)
+        if pending:
+            logger.warning("ClaimsRebuildService stopping with {} worker(s) still active", pending)
+            return
         stats = self.get_stats()
         logger.info(
             "ClaimsRebuildService stopped (enqueued={enq}, processed={proc}, failed={fail}, queue_len={q})",
@@ -178,11 +196,13 @@ class ClaimsRebuildService:
         )
 
     def submit(self, media_id: int, db_path: str, owner_user_id: int | str | None = None) -> None:
-        self._queue.put_nowait(
-            ClaimsRebuildTask(media_id=int(media_id), db_path=str(db_path), owner_user_id=owner_user_id)
-        )
-        with self._stats_lock:
-            self._stats["enqueued"] += 1
+        """Queue a rebuild even when stopped, preserving the owner's identity."""
+        task = ClaimsRebuildTask(media_id=int(media_id), db_path=str(db_path), owner_user_id=owner_user_id)
+        with self._lifecycle:
+            self._queue.put_nowait(task)
+            with self._stats_lock:
+                self._stats["enqueued"] += 1
+            self._lifecycle.notify()
         record_claims_rebuild_metrics(queue_size=self._queue.qsize())
         self._persist_health()
 
@@ -234,14 +254,16 @@ class ClaimsRebuildService:
     def _worker_loop(self) -> None:
         while not self._stop.is_set():
             self._touch_heartbeat()
-            try:
-                task = self._queue.get(timeout=0.5)
-            except Empty:
-                continue
-            if task.media_id < 0:
-                # sentinel
-                self._queue.task_done()
-                continue
+            # Heartbeat persistence may block. Check stop again and claim a task
+            # under the same lock, releasing it before any provider or storage work.
+            with self._lifecycle:
+                if self._stop.is_set():
+                    return
+                try:
+                    task = self._queue.get_nowait()
+                except Empty:
+                    self._lifecycle.wait(timeout=0.5)
+                    continue
             start_time = time.time()
             try:
                 logger.debug(
@@ -296,7 +318,8 @@ class ClaimsRebuildService:
         return self._queue.qsize()
 
     def get_worker_count(self) -> int:
-        return len(self._threads)
+        with self._lifecycle:
+            return sum(thread.is_alive() for thread in self._threads)
 
     def get_health(self) -> dict[str, Any]:
         return {
