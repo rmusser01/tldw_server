@@ -239,7 +239,7 @@ async def test_process_pdf_task_filters_internal_backend_details_from_output(mon
 @pytest.mark.unit
 @pytest.mark.asyncio
 @pytest.mark.parametrize("backend_name", ["llamacpp", "chatllm"])
-async def test_process_pdf_task_appends_ocr_text_when_append_branch_is_taken(
+async def test_process_pdf_task_publishes_only_the_recognized_page_when_fallback_runs(
     monkeypatch, backend_name: str
 ):
     from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF import PDF_Processing_Lib as pdf_lib
@@ -262,13 +262,6 @@ async def test_process_pdf_task_appends_ocr_text_when_append_branch_is_taken(
     monkeypatch.setattr(pdf_lib, "_get_ocr_backend", _fake_get_backend)
     monkeypatch.setattr(pdf_lib, "_ocr_pdf_pages", _fake_ocr_pdf_pages)
     monkeypatch.setattr(pdf_lib, "pymupdf4llm_parse_pdf", lambda path: "parser text")
-    monkeypatch.setattr(
-        pdf_lib,
-        "_should_replace_ocr_content",
-        lambda content_text_len, ocr_mode, ocr_min_page_text_chars: False,
-        raising=False,
-    )
-
     result = await pdf_lib.process_pdf_task(
         file_bytes=_build_minimal_pdf_bytes(),
         filename=f"{backend_name}.pdf",
@@ -282,5 +275,5 @@ async def test_process_pdf_task_appends_ocr_text_when_append_branch_is_taken(
     )
 
     assert ocr_calls["count"] == 1  # nosec B101
-    assert result["content"] == "parser text\n\nOCR PAGE TEXT"  # nosec B101
-    assert result["parser_used"].endswith("+ocr-appended") is True  # nosec B101
+    assert result["content"] == "OCR PAGE TEXT"  # nosec B101
+    assert result["parser_used"].endswith("+ocr") is True  # nosec B101
