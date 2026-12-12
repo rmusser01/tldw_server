@@ -337,7 +337,7 @@ class _StoredRowReader:
 
     def _conversation_row(self, conversation_id: str) -> dict[str, Any] | None:
         if conversation_id not in self._conversations:
-            self._conversations[conversation_id] = self._db.get_conversation_by_id(
+            self._conversations[conversation_id] = self._db.conversation_store.get_conversation_by_id(
                 conversation_id, include_deleted=True
             )
         return self._conversations[conversation_id]
@@ -363,7 +363,7 @@ class _StoredRowReader:
         if chat is not None and chat.get("scope_type") == "workspace":
             return None
         # None for a deleted message, and for a live message in a deleted chat.
-        row = self._db.get_message_by_id(item.object_id)
+        row = self._db.message_store.get_message_by_id(item.object_id)
         if row is not None and not item.deleted:
             return AppliedServerOriginObject(
                 domain="chat.message",
@@ -383,7 +383,7 @@ class _StoredRowReader:
 
     def _note(self, item: UnpublishedServerOriginObject) -> AppliedServerOriginObject | None:
         # Only tombstone rows get this far (a note create is refused before the fence).
-        row = self._db.get_note_by_id(item.object_id, include_deleted=True)
+        row = self._db.note_store.get_note_by_id(item.object_id, include_deleted=True)
         if row is not None and not bool(row.get("deleted")):
             return None
         payload = self._tombstones.get((item.domain, item.object_id))

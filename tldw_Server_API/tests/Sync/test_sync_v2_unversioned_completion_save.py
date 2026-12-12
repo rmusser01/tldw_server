@@ -27,7 +27,6 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import DEFAULT_CHARACTER_NAME
-from tldw_Server_API.app.api.v1.endpoints import character_messages
 from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.Chat.tool_auto_exec import ToolExecutionBatchResult, ToolExecutionRecord
@@ -53,18 +52,33 @@ def chat_db(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Characte
         db.close_all_connections()
 
 
+class _DefaultDatasetStore:
+    """The Sync store of an owner whose profile is active: it holds the default personal dataset."""
+
+    @staticmethod
+    def list_datasets_for_user(_user_id: str) -> list[SimpleNamespace]:
+        metadata = {"default_personal": True, "client_family": "chatbook"}
+        return [SimpleNamespace(scope_type="personal", metadata=metadata)]
+
+
 @pytest.fixture
 def sync_profile(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    """The owner's Sync v2 profile as the completion save looks it up: active unless a test changes it."""
-    profile = SimpleNamespace(service=object(), error=None, lookups=[])
+    """The owner's Sync v2 profile as the completion save looks it up: active unless a test changes it.
 
-    def lookup(user_id: str) -> object | None:
+    The real lookup runs (``server_origin.get_active_server_origin_sync_service_for_user``);
+    only the Sync factory it calls is faked. ``service`` may be set to a real service whose
+    owner has a profile, or to ``None`` for an owner without one.
+    """
+    profile = SimpleNamespace(service=SimpleNamespace(store=_DefaultDatasetStore()), error=None, lookups=[])
+
+    def storage_exists(user_id: str) -> bool:
         profile.lookups.append(user_id)
         if profile.error is not None:
             raise profile.error
-        return profile.service
+        return profile.service is not None
 
-    monkeypatch.setattr(character_messages, "get_active_server_origin_sync_service_for_user", lookup)
+    monkeypatch.setattr("tldw_Server_API.app.core.Sync.v2.factory.sync_v2_storage_exists_for_user", storage_exists)
+    monkeypatch.setattr("tldw_Server_API.app.core.Sync.v2.factory.sync_v2_service_for_user", lambda _user: profile.service)
     return profile
 
 

@@ -26,7 +26,6 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import DEFAULT_CHARACTER_NAME
-from tldw_Server_API.app.api.v1.endpoints import character_messages
 from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.Chat import sync_outbox_arming
@@ -45,6 +44,7 @@ from tldw_Server_API.tests.Sync.test_sync_v2_unversioned_completion_save import 
     _conversation_id,
 )
 from tldw_Server_API.tests.Sync.test_sync_v2_unversioned_completion_save import provider as provider
+from tldw_Server_API.tests.Sync.test_sync_v2_unversioned_completion_save import sync_profile as sync_profile
 
 pytestmark = pytest.mark.integration
 
@@ -101,15 +101,12 @@ def client(
     chat_db: CharactersRAGDB,
     sync_service: SyncV2Service,
     provider: Any,
+    sync_profile: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[TestClient]:
-    """The real chat routes over the owner's database, with the owner's real Sync service."""
+    """The real chat routes over the owner's database; the profile lookup finds the owner's real Sync service."""
     monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
-    monkeypatch.setattr(
-        character_messages,
-        "get_active_server_origin_sync_service_for_user",
-        lambda user_id: sync_service if user_id == OWNER else None,
-    )
+    sync_profile.service = sync_service
     app = FastAPI()
     app.include_router(chat_endpoint.router, prefix="/api/v1/chat")
     app.dependency_overrides[chat_endpoint.get_chacha_db_for_user] = lambda: chat_db

@@ -689,18 +689,18 @@ def test_a_stored_row_that_cannot_be_read_publishes_nothing_of_the_pass(
 ) -> None:
     """The Sync transaction is all or nothing: rows read before the failure are not published either."""
     _save_turn(chacha_db)
-    read = chacha_db.get_message_by_id
+    read = chacha_db.message_store.get_message_by_id
 
     def unreadable_answer(message_id: str, *args: Any, **kwargs: Any):
         if message_id == ANSWER:
             raise CharactersRAGDBError("ChaChaNotes read failed")
         return read(message_id, *args, **kwargs)
 
-    monkeypatch.setattr(chacha_db, "get_message_by_id", unreadable_answer)
+    monkeypatch.setattr(chacha_db.message_store, "get_message_by_id", unreadable_answer)
     assert _drain(chacha_db, sync_service) == _result(pending=4)
     assert _log(sync_service) == []
 
-    monkeypatch.setattr(chacha_db, "get_message_by_id", read)
+    monkeypatch.setattr(chacha_db.message_store, "get_message_by_id", read)
     assert _drain(chacha_db, sync_service) == _result(published=4)
     assert _log(sync_service) == _published_turn()
 

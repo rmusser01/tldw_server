@@ -37,7 +37,6 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.app.api.v1.endpoints import character_messages
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError, ConflictError
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
 from tldw_Server_API.app.core.Sync.v2 import server_origin
@@ -742,7 +741,10 @@ def test_a_direct_message_delete_that_loses_to_a_concurrent_edit_answers_409(
     def changed_meanwhile(*_args, **_kwargs):
         raise ConflictError("the message changed since it was read")
 
-    monkeypatch.setattr(character_messages._Character_Chat_Lib_facade, "remove_message_from_conversation", changed_meanwhile)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade.remove_message_from_conversation",
+        changed_meanwhile,
+    )
 
     refused = _delete_message(client, chacha_db, LEGACY_QUESTION)
 

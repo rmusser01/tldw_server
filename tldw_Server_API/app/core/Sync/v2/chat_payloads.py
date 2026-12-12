@@ -70,7 +70,7 @@ def applied_message_object(db: CharactersRAGDB, message_id: str, owner_id: str) 
         CharactersRAGDBError: The message is not in the owner's database, or
             is deleted.
     """
-    row = db.get_message_by_id(message_id)
+    row = db.message_store.get_message_by_id(message_id)
     if row is None:
         raise CharactersRAGDBError(f"Message {message_id} is unavailable for Sync capture.")
     return AppliedServerOriginObject(
