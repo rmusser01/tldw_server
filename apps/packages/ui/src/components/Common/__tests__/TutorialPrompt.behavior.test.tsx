@@ -40,6 +40,7 @@ const getPrimaryTutorialForRouteMock = vi.fn<
     descriptionKey: string
     descriptionFallback: string
     requireFirstTargetForPrompt?: boolean
+    promptTarget?: string
     steps?: { target: string }[]
   }
 >(() => ({

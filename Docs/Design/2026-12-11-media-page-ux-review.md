@@ -137,7 +137,7 @@ Dropped after re-test: "Chat with this media" once seemed to stay on `/media` af
 
 ## G. After the fixes: status and re-score
 
-Every finding has a fix PR against `dev`, armed for the merge queue. Each PR has a test that failed before its fix and passes after, and was checked live on its own branch. The last check ran on a local integration branch: `origin/dev` plus all fix branches merged, on the live dev build at 1440 × 900 and 390 × 844, against the same 951-item library. Screenshots are in [`after/`](assets/media-ux-2026-12-11/after/).
+Every finding is fixed. The fixes were built as separate PRs and then combined into **#4658**, which lands them together; the PR numbers below are where each fix was developed and describe it in detail. Each fix has a test that failed before it and passes after, and was checked live on its own branch. The last check ran on a local integration branch: `origin/dev` plus all fix branches merged, on the live dev build at 1440 × 900 and 390 × 844, against the same 951-item library. Screenshots are in [`after/`](assets/media-ux-2026-12-11/after/).
 
 | Finding | PR | Evidence after the fix |
 |---|---|---|
@@ -185,13 +185,6 @@ Every finding has a fix PR against `dev`, armed for the merge queue. Each PR has
 | 9 | Error recognition and recovery | 2 | 2 | **3** | Error state with Retry (F3). No-match offers Clear search (F5). No unhandled rejection (F20). |
 | 10 | Help and documentation | 2 | 2 | **3** | The tour waits for a result (F18). An inline hint in metadata mode (F19). |
 | | **Total** | **22** | **19** | **29/40** | Up 10 on December 11 and 7 on October. Remaining gaps: the separate Compare filter rail and selection store (ADR-143 Horizon), bulk endpoints (section F), duplicate indexing status, and a 7-key shortcuts overlay. |
-
-**Merge order.** Three pairs of these PRs edit the same lines, so whichever lands second will conflict once the first is on `dev`:
-- #4658 / #4713: the results `<div>`. Keep #4713's region attributes without `data-sidebar-target-list-height`.
-- #4682 / #4713: appended tests. Keep both.
-- #4713 / #4742: `review.json` keys. Keep both.
-
-Each is resolved on the integration branch, and the Review and Media suites pass there.
 
 ## Reproduction
 
