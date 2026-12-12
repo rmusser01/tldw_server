@@ -6,14 +6,16 @@ import os
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from jose import jwt
-from jose.exceptions import JWTError
+from jose.exceptions import JWSError, JWTError
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+from tldw_Server_API.app.core.AuthNZ.federation.oidc_metadata import metadata_cache, public_signing_keys
 from tldw_Server_API.app.core.http_client import afetch_json
 from tldw_Server_API.app.core.Provider_Credentials.repos.org_provider_secrets_repo import (
     AuthnzOrgProviderSecretsRepo,
@@ -211,6 +213,33 @@ async def _resolve_client_secret_ref(
     return env_value
 
 
+class _SigningKeyMismatch(ValueError):
+    """A missing key ID or signature failure can signal a rotated signing key."""
+
+
+def _public_config(provider: dict[str, Any]) -> dict[str, Any]:
+    """Snapshot only public provider identity and configuration before awaiting discovery."""
+    config = {
+        field: _coerce_nonempty_string(provider.get(field))
+        for field in ("issuer", "discovery_url", "authorization_url", "token_url", "jwks_url", "client_id")
+    }
+    for field in ("discovery_url", "authorization_url", "token_url", "jwks_url"):
+        config[field] = _validate_oidc_provider_url(field, config[field])
+    algorithms = tuple(sorted(
+        _coerce_string_set(provider.get("allowed_signing_algs")) or _coerce_string_set(provider.get("signing_algorithms"))
+    ))
+    identity = tuple(
+        str(provider.get(field, ""))
+        for field in ("id", "slug", "owner_scope_type", "owner_scope_id", "updated_at")
+    )
+    return {**config, "signing_algorithms": algorithms, "identity": identity}
+
+
+async def _load_jwks(url: str) -> dict[str, Any]:
+    payload = await afetch_json(method="GET", url=url, max_bytes=OIDC_JWKS_MAX_BYTES)
+    return public_signing_keys(payload)
+
+
 @dataclass
 class OIDCFederationService:
     """Construct OIDC authorization requests for trusted identity providers."""
@@ -242,40 +271,39 @@ class OIDCFederationService:
         required_fields = ("issuer", "authorization_url", "token_url", "jwks_url")
         return any(not _coerce_nonempty_string(provider.get(field_name)) for field_name in required_fields)
 
+    async def _discover_config(self, config: dict[str, Any]) -> dict[str, Any]:
+        """Validate discovery and publish only the public fields needed by login."""
+        discovery = await self._fetch_discovery_document(config)
+        resolved = dict(config)
+        issuer = _coerce_nonempty_string(discovery.get("issuer"))
+        if not issuer:
+            raise ValueError("OIDC discovery issuer is missing")
+        resolved["issuer"] = issuer
+        for field, source in (
+            ("authorization_url", "authorization_endpoint"),
+            ("token_url", "token_endpoint"),
+            ("jwks_url", "jwks_uri"),
+        ):
+            resolved[field] = config[field] or _validate_oidc_provider_url(field, discovery.get(source))
+            if not resolved[field]:
+                raise ValueError(f"OIDC provider is missing {field}")
+        if not config["signing_algorithms"]:
+            resolved["signing_algorithms"] = tuple(sorted(
+                _coerce_string_set(discovery.get("id_token_signing_alg_values_supported"))
+            ))
+        return resolved
+
     async def _resolve_provider_runtime_config(
-        self,
-        provider: dict[str, Any],
-        *,
-        touch_secret_refs: bool = True,
+        self, provider: dict[str, Any], *, inspect: bool = False,
     ) -> dict[str, Any]:
-        if _coerce_nonempty_string(provider.get("discovery_url")):
-            _validate_oidc_provider_url("discovery_url", provider.get("discovery_url"))
-        discovery = (
-            await self._fetch_discovery_document(provider)
-            if self._provider_requires_discovery(provider)
-            else {}
-        )
-        resolved = {
-            "issuer": _coerce_nonempty_string(provider.get("issuer")) or _coerce_nonempty_string(discovery.get("issuer")),
-            "authorization_url": _coerce_nonempty_string(provider.get("authorization_url"))
-            or _coerce_nonempty_string(discovery.get("authorization_endpoint")),
-            "token_url": _coerce_nonempty_string(provider.get("token_url"))
-            or _coerce_nonempty_string(discovery.get("token_endpoint")),
-            "jwks_url": _coerce_nonempty_string(provider.get("jwks_url"))
-            or _coerce_nonempty_string(discovery.get("jwks_uri")),
-            "client_id": _coerce_nonempty_string(provider.get("client_id")),
-            "client_secret": await _resolve_client_secret_ref(
-                provider.get("client_secret_ref"),
-                touch_last_used=touch_secret_refs,
-            ),
-            "signing_algorithms": sorted(
-                _coerce_string_set(provider.get("allowed_signing_algs"))
-                or _coerce_string_set(provider.get("signing_algorithms"))
-                or _coerce_string_set(discovery.get("id_token_signing_alg_values_supported"))
-            ),
-        }
-        for field_name in ("authorization_url", "token_url", "jwks_url"):
-            resolved[field_name] = _validate_oidc_provider_url(field_name, resolved.get(field_name))
+        config = _public_config(provider)
+        if not self._provider_requires_discovery(config):
+            return config
+        if inspect:
+            # Admin validation must see the live upstream configuration.
+            return await self._discover_config(config)
+        key = ("discovery", *config.items())
+        resolved, _ = await metadata_cache().read(key, partial(self._discover_config, config))
         return resolved
 
     async def inspect_provider_configuration(
@@ -285,8 +313,9 @@ class OIDCFederationService:
     ) -> dict[str, Any]:
         runtime_config = await self._resolve_provider_runtime_config(
             provider,
-            touch_secret_refs=False,
+            inspect=True,
         )
+        await _resolve_client_secret_ref(provider.get("client_secret_ref"), touch_last_used=False)
         missing_fields = [
             field_name
             for field_name in ("issuer", "authorization_url", "token_url", "jwks_url", "client_id")
@@ -344,8 +373,8 @@ class OIDCFederationService:
             for key in keys:
                 if isinstance(key, dict) and _coerce_nonempty_string(key.get("kid")) == kid:
                     return key
-            raise ValueError("OIDC JWKS does not contain the signing key")
-        if len(keys) == 1 and isinstance(keys[0], dict):
+            raise _SigningKeyMismatch("OIDC JWKS does not contain the signing key")
+        if len(keys) == 1 and not jwks_payload.get("require_kid") and isinstance(keys[0], dict):
             return keys[0]
         raise ValueError("OIDC id_token header is missing kid")
 
@@ -420,7 +449,6 @@ class OIDCFederationService:
         client_id = runtime_config["client_id"]
         issuer = runtime_config["issuer"]
         jwks_url = runtime_config["jwks_url"]
-        client_secret = runtime_config["client_secret"]
         if not token_url or not client_id or not issuer:
             raise ValueError("OIDC provider is missing token_url, client_id, or issuer")
         if not jwks_url:
@@ -433,6 +461,7 @@ class OIDCFederationService:
             "redirect_uri": redirect_uri,
             "code_verifier": code_verifier,
         }
+        client_secret = await _resolve_client_secret_ref(provider.get("client_secret_ref"))
         if client_secret:
             form_data["client_secret"] = client_secret
 
@@ -447,14 +476,40 @@ class OIDCFederationService:
         if not id_token:
             raise ValueError("OIDC token response is missing id_token")
 
-        jwks_payload = await afetch_json(
-            method="GET",
-            url=jwks_url,
-            max_bytes=OIDC_JWKS_MAX_BYTES,
-        )
-        jwk = self._resolve_jwk_for_token(id_token, jwks_payload)
+        claims = await self._verify_id_token(id_token, runtime_config)
+        if nonce:
+            token_nonce = _coerce_nonempty_string(claims.get("nonce"))
+            if token_nonce != nonce:
+                raise ValueError("OIDC nonce mismatch")
+        if not _coerce_nonempty_string(claims.get("sub")):
+            raise ValueError("OIDC subject is missing")
+        if client_id not in _coerce_string_set(claims.get("aud")):
+            raise ValueError("OIDC audience mismatch")
+        return claims
+
+    async def _verify_id_token(self, id_token: str, config: dict[str, Any]) -> dict[str, Any]:
+        """Retry verification once on a warm signing-key miss, never replay the token POST."""
+        cache = metadata_cache()
+        key = ("jwks", *config.items())
+        load = partial(_load_jwks, config["jwks_url"])
+        keys, warm = await cache.read(key, load)
+        try:
+            return self._decode_id_token(id_token, config, keys)
+        except _SigningKeyMismatch:
+            if not warm:
+                raise
+            updated, _ = await cache.read(key, load, refresh=keys)
+            if updated is keys:
+                raise
+        return self._decode_id_token(id_token, config, updated)
+
+    def _decode_id_token(
+        self, id_token: str, config: dict[str, Any], keys: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Check the current token and claims even when all metadata was cached."""
+        jwk = self._resolve_jwk_for_token(id_token, keys)
         allowed_algorithms = self._resolve_allowed_signing_algorithms(
-            provider_runtime_config=runtime_config,
+            provider_runtime_config=config,
             jwk=jwk,
         )
         header = jwt.get_unverified_header(id_token)
@@ -469,20 +524,14 @@ class OIDCFederationService:
                 id_token,
                 jwk,
                 algorithms=sorted(allowed_algorithms),
-                audience=client_id,
-                issuer=issuer,
+                audience=config["client_id"],
+                issuer=config["issuer"],
             )
         except JWTError as exc:
+            # python-jose wraps signature verification errors as JWTError(JWSError).
+            if exc.args and isinstance(exc.args[0], JWSError):
+                raise _SigningKeyMismatch("OIDC id_token verification failed: invalid signature") from exc
             raise ValueError(f"OIDC id_token verification failed: {exc}") from exc
         if not isinstance(claims, dict):
             raise ValueError("OIDC id_token payload is invalid")
-
-        if nonce:
-            token_nonce = _coerce_nonempty_string(claims.get("nonce"))
-            if token_nonce != nonce:
-                raise ValueError("OIDC nonce mismatch")
-        if not _coerce_nonempty_string(claims.get("sub")):
-            raise ValueError("OIDC subject is missing")
-        if client_id not in _coerce_string_set(claims.get("aud")):
-            raise ValueError("OIDC audience mismatch")
         return claims
