@@ -1,7 +1,7 @@
 ---
 id: TASK-16196
 title: Give the canvas room at 1024 px: drop the standalone shortcuts row
-status: In Progress
+status: Done
 labels:
 - ui
 - notes
@@ -25,8 +25,8 @@ ADR check: ADR-142 consequence 2 (canvas).
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 The standalone Keyboard shortcuts row is gone; shortcuts stay reachable via ? and the help modal
-- [ ] #2 At 1024x768 Edit, the canvas is at least 40% of the viewport height
-- [ ] #3 The header fits in 2 rows at 1024
+- [x] #2 At 1024x768 Edit, the canvas is at least 40% of the viewport height
+- [x] #3 The header fits in 2 rows at 1024
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -49,15 +49,31 @@ Part 1 (shortcuts row and toolbar):
   | 1024 Split | 220 px | 265 px |
   | 1440 Edit | 399 px | 459 px (51%) |
 
-- Remaining for AC #2 and #3: at 1024 the header actions block is 353 px wide and wraps to two rows. Planned: the TSK-06 Study menu, plus Save & new into ⋯ below 1280 px.
+Part 2 (header):
+- With the TSK-06 Study menu (TASK-16201), only the Inspector toggle and ⋯ still wrapped at 1024.
+- Save & new is now `max-xl:!hidden` in the header. Its ⋯ item (`xl:!hidden`) stands in below 1280 px.
+- This is CSS, not a media-query hook, because the tests mock `useMediaQuery` with only `useMobile`.
+- New stage2 test, red first.
+- Live (`out/p02k-*.json`, `out/p02l.json`):
+  - At 1024 the header is 2 rows (title, then actions).
+  - 1024 Edit: 327 px (42.6%); 1024 Split: 297 px (was 220).
+  - 1440 Edit: 475 px (52.8%).
+  - Save & new shows in the header from 1280 px and in ⋯ below that.
+- Checks: 11 files that use Save & new or ⋯ passed (205 tests). Typecheck: no new diagnostics.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+At 1024×768 the editor went from 280 px (36.5%) to 327 px (42.6%) in Edit, and from 220 to 297 px in Split. It is 475 px at 1440. Shortcuts, the Assist actions, study actions and (below 1280 px) Save & new all stay reachable. Bandit: no Python touched.
+<!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

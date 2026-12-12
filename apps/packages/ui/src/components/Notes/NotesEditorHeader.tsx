@@ -222,12 +222,14 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
     if (!editorDisabled) {
       const createChildren: MenuProps['items'] = []
 
-      if (isMobileViewport && onSaveAndNew) {
+      // Below 1280 px the header button hides and this item stands in, so the header fits one row (R2-WRI-02).
+      if (onSaveAndNew && (isMobileViewport || !hideSecondaryActions)) {
         createChildren.push({
           key: 'save-and-new',
           label: t('option:notesSearch.saveAndNewAction', { defaultValue: 'Save & new' }),
           icon: (<FilePlusIcon className="w-4 h-4" />),
-          disabled: !canSave || isSaving
+          disabled: !canSave || isSaving,
+          className: 'xl:!hidden'
         })
       }
 
@@ -599,7 +601,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
               disabled={!canSave || isSaving}
               aria-description={saveUnavailableReason || undefined}
               icon={(<FilePlusIcon className="w-4 h-4" />)}
-              className={touchTargetClass}
+              className={`${touchTargetClass} max-xl:!hidden`}
               data-testid="notes-save-and-new-button"
             >
               {t('option:notesSearch.saveAndNewAction', { defaultValue: 'Save & new' })}
