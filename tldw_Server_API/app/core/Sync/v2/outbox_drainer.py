@@ -20,7 +20,8 @@ from __future__ import annotations
 
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
-from typing import TYPE_CHECKING
+from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
@@ -33,6 +34,11 @@ if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
     from .service import SyncV2Service
+
+# An exchange skips its drain while the owner's next row was refused this recently because an
+# unresolved conflict blocks the dataset: the drain would only be refused again under the fence.
+BLOCKED_DATASET_BACKOFF_SEC = 60.0
+_BLOCKED_DATASET_ERROR_CODE = "sync_projection_predecessor_unresolved"
 
 _claims_lock = threading.Lock()
 _claimed_owners: set[str] = set()
@@ -93,6 +99,12 @@ class SyncOutboxRequestDrainer:
     the log in that same exchange. It never fails the exchange (Q8):
 
     * An owner with nothing pending costs one indexed read, on the caller's thread.
+    * It is skipped while the owner's next row was refused less than
+      ``BLOCKED_DATASET_BACKOFF_SEC`` ago because an unresolved conflict blocks
+      the dataset (``sync_projection_predecessor_unresolved``): a device
+      exchanging every few seconds would otherwise retry it, under the fence,
+      each time. The sweep still drains it, and so does the first exchange
+      after the backoff.
     * Otherwise it claims the owner and drains up to ``limit`` rows on a small
       shared thread pool, in its own ChaChaNotes operation, and waits at most
       ``wait_sec`` seconds. A drain still running then (a busy projection
@@ -124,7 +136,16 @@ class SyncOutboxRequestDrainer:
 
     def __call__(self, service: SyncV2Service, *, user_id: str) -> None:
         owner_id = str(user_id)
-        if not self.db.sync_outbox.has_pending(owner_id):
+        head = self.db.sync_outbox.list_pending(owner_id, 1)
+        if not head:
+            return
+        if _refused_by_a_blocked_dataset_recently(head[0], now=datetime.now(timezone.utc)):
+            logger.debug(
+                "Sync outbox: owner {}'s dataset refused the next row {} less than {}s ago; this exchange skips the drain.",
+                owner_id,
+                head[0]["seq"],
+                BLOCKED_DATASET_BACKOFF_SEC,
+            )
             return
         future = self._submit(service, owner_id, check_pending=False)
         if future is None:
@@ -175,4 +196,17 @@ class SyncOutboxRequestDrainer:
             release_owner_drain(owner_id)
 
 
-__all__ = ["SyncOutboxRequestDrainer", "drain_owner_outbox", "release_owner_drain", "try_claim_owner_drain"]
+def _refused_by_a_blocked_dataset_recently(row: Any, *, now: datetime) -> bool:
+    """Whether a blocked dataset refused ``row`` (a pending outbox row) within the backoff."""
+    if row["last_error_code"] != _BLOCKED_DATASET_ERROR_CODE or not row["last_attempt_at"]:
+        return False
+    try:
+        attempted = datetime.fromisoformat(str(row["last_attempt_at"]).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if attempted.tzinfo is None:
+        attempted = attempted.replace(tzinfo=timezone.utc)
+    return now - attempted < timedelta(seconds=BLOCKED_DATASET_BACKOFF_SEC)
+
+
+__all__ = ["BLOCKED_DATASET_BACKOFF_SEC", "SyncOutboxRequestDrainer", "drain_owner_outbox", "release_owner_drain", "try_claim_owner_drain"]

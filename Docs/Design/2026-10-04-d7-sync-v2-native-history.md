@@ -206,6 +206,7 @@ The inline drain and the push/pull drain are the same drainer (`api/core/Sync/v2
 - The reply never waits for it: the inline drain is started on the drainer's own pool and the reply, its tool results and the stream's `[DONE]` go out at once.
 - A push or pull waits for its drain first, at most `SYNC_V2_OUTBOX_DRAIN_REQUEST_WAIT_SEC` (2 seconds), so the device receives the rows in that exchange; a drain still running then finishes in the background. That bounds the wait, not the drain: the drain keeps the projection fence, and a push's own projection can queue behind it (on PostgreSQL up to the fence's 10-second lock timeout, then a retryable `sync_projection_busy`).
 - In each process an owner is drained by one drain at a time. A drain that finds the owner claimed leaves the rows to the drain holding it and does not wait.
+- A push or pull skips its drain for 60 seconds after an unresolved conflict that blocks the dataset refused the owner's next row (`sync_projection_predecessor_unresolved`), so a device that exchanges every few seconds does not retry a refused drain, under the fence, each time. The sweep is not held back, and a push settles a stranded tombstone before its drain.
 - Each drain runs in its own ChaCha operation and never fails the save, the reply, the push or the pull.
 
 The settings are in `Docs/Operations/Env_Vars.md`.

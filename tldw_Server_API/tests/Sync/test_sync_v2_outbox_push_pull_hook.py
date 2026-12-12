@@ -15,6 +15,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Iterator
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -32,6 +33,7 @@ from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
 from tldw_Server_API.tests.Sync.test_sync_v2_native_history_capture import (
     CHAT_DOMAINS,
     USER,
+    _block_dataset,
     _dataset_id,
     _pull,
 )
@@ -80,6 +82,17 @@ def _wait_until(condition: Any, timeout: float = 30.0) -> bool:
             return True
         time.sleep(0.05)
     return condition()
+
+
+def _refused_ago(db: CharactersRAGDB, seconds: float, error_code: str) -> None:
+    """Record that the owner's next row was refused ``seconds`` ago with ``error_code``."""
+    at = (datetime.now(timezone.utc) - timedelta(seconds=seconds)).isoformat(timespec="milliseconds")
+    with db.transaction() as conn:
+        conn.execute(
+            "UPDATE sync_outbox SET attempts = 1, last_attempt_at = ?, last_error_code = ? "
+            "WHERE seq = (SELECT MIN(seq) FROM sync_outbox WHERE owner_id = ?)",
+            (at.replace("+00:00", "Z"), error_code, USER),
+        )
 
 
 @pytest.fixture()
@@ -183,6 +196,43 @@ def test_only_a_pull_of_the_default_personal_dataset_drains(chacha_db: Character
 
 
 # ---------------------------------------------------------------------------
+# Backing off a blocked dataset
+# ---------------------------------------------------------------------------
+
+
+def test_an_exchange_skips_its_drain_while_a_blocked_dataset_just_refused_the_next_row(
+    chacha_db: CharactersRAGDB, drained: SyncV2Service
+) -> None:
+    """A device pulling every few seconds would retry a refused drain each time, under the fence, for nothing."""
+    _save_turn(chacha_db)
+    _block_dataset(drained)
+
+    _pull(drained)
+    refused = _outbox(chacha_db)[0]
+    assert (refused["attempts"], refused["last_error_code"]) == (1, "sync_projection_predecessor_unresolved")
+    _pull(drained)
+    _push_nothing(drained)
+
+    assert _outbox(chacha_db)[0]["attempts"] == 1
+    assert _outbox_ids(chacha_db) == TURN
+
+
+@pytest.mark.parametrize(
+    ("seconds_ago", "error_code"),
+    [(120, "sync_projection_predecessor_unresolved"), (1, "sync_projection_busy"), (1, "sync_dataset_blocked")],
+    ids=["an-older-refusal", "a-busy-fence", "another-refusal"],
+)
+def test_an_exchange_drains_after_the_backoff_or_after_any_other_refusal(
+    chacha_db: CharactersRAGDB, drained: SyncV2Service, seconds_ago: float, error_code: str
+) -> None:
+    _save_turn(chacha_db)
+    _refused_ago(chacha_db, seconds_ago, error_code)
+
+    assert _received(_pull(drained)) == _turn_as_received()
+    assert _outbox(chacha_db) == []
+
+
+# ---------------------------------------------------------------------------
 # Never fails, never holds up the exchange (Q8)
 # ---------------------------------------------------------------------------
 
@@ -195,10 +245,8 @@ def test_a_drain_that_cannot_read_the_outbox_never_fails_a_pull_or_a_push(
     def unreadable(*_args: Any, **_kwargs: Any) -> Any:
         raise CharactersRAGDBError("outbox unreadable")
 
+    # The exchange's own read of the next row, and the drain's.
     with _patched(projection_db.sync_outbox, "list_pending", unreadable):
-        assert _received(_pull(drained)) == []
-        assert _push_nothing(drained).rejected == []
-    with _patched(projection_db.sync_outbox, "has_pending", unreadable):
         assert _received(_pull(drained)) == []
         assert _push_nothing(drained).rejected == []
 
