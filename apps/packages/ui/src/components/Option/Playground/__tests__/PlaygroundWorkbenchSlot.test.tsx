@@ -94,7 +94,10 @@ describe("Horizon 1.1: PlaygroundWorkbenchSlot (Zone 4 single right dock)", () =
     expect(screen.queryByTestId("sidechat-pane")).not.toBeInTheDocument()
 
     // Switch to Canvas
-    fireEvent.click(screen.getByRole("button", { name: /Canvas/i }))
+    const canvasButton = screen.getByRole("button", { name: /Canvas/i })
+    expect(canvasButton).toHaveClass("text-caption")
+    expect(screen.getByText("2")).toHaveClass("text-caption", "tabular-nums")
+    fireEvent.click(canvasButton)
     expect(onTabChange).toHaveBeenCalledWith("canvas")
 
     // Switch to Side-Chat
@@ -154,6 +157,7 @@ describe("Horizon 1.1: PlaygroundWorkbenchSlot (Zone 4 single right dock)", () =
     expect(screen.getByTestId("canvas-pane")).toBeInTheDocument()
 
     const backBtn = screen.getByTestId("playground-mobile-artifacts-return")
+    expect(backBtn).toHaveClass("text-caption", "min-h-11")
     fireEvent.click(backBtn)
     expect(onTabChange).toHaveBeenCalledWith(null)
     expect(onReturnFocus).toHaveBeenCalledWith("canvas")
