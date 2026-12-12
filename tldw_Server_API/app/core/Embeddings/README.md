@@ -52,6 +52,8 @@
   - Dimensions: `EMBEDDINGS_DIMENSION_POLICY` (reduce|pad|ignore)
   - Backpressure: `EMBEDDINGS_RATE_LIMIT`, `EMB_BACKPRESSURE_*`, Redis `REDIS_URL`
   - Model ops: `PRELOAD_EMBEDDING_MODELS`, `AUTO_DOWNLOAD_MODELS`, `TRUSTED_HF_REMOTE_CODE_MODELS`
+  - Local weights and tokenizer cache directories depend on provider, model source, effective revision and remote-code policy. A changed revision gets a fresh directory. Existing alias-only caches stay on disk and are ignored. Prewarm the new cache before going offline, and pin a revision when a source can change in place.
+  - Matching model aliases share a resident instance when storage, maximum length, unload timeout and execution providers also match. ONNX sessions with different execution providers can reuse a single export.
   - Redis pipeline: `EMBEDDINGS_REDIS_STREAM_*`, `EMBEDDINGS_REDIS_GROUP_*`, `EMBEDDINGS_REDIS_WORKERS_*`, `EMBEDDINGS_REDIS_ALLOW_STUB`
   - Testing: `TESTING`, `USE_REAL_OPENAI_IN_TESTS`, `CHROMADB_FORCE_STUB`
 - Concurrency & Performance:
