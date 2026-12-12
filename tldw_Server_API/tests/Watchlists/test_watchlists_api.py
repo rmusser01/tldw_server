@@ -1954,7 +1954,8 @@ def test_output_renders_article_fallback_then_an_uncached_provider_answer(client
         "llm_provider": "openai",
         "llm_model": "article-model",
     }
-    for expected in ("Display excerpt.", "Adapter answer."):
+    # A failed provider result must miss again, then a successful output is reusable.
+    for expected in ("Display excerpt.", "Adapter answer.", "Adapter answer."):
         output = client_with_user.post("/api/v1/watchlists/outputs", json=payload)
         assert output.status_code == 200, output.text
         file = client_with_user.get(f"/api/v1/watchlists/outputs/{output.json()['id']}/download")

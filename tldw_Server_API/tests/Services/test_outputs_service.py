@@ -370,3 +370,85 @@ def test_custom_exact_tag_rules_match_tag_identities() -> None:
     groups = {group["name"]: [item["id"] for item in group["items"]] for group in outputs_service.group_items(items, group_by="custom", custom_rules=rules)}
 
     assert groups == {"AI": [1], "Streets": [2], "Uncategorized": [3]}
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_cached_article_uses_current_source_and_generation_inputs(adapter, tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
+
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    db = WatchlistsDatabase.for_user(555)
+    job = db.create_job(
+        name="Briefing", description=None, scope_json="{}", schedule_expr=None, schedule_timezone="UTC",
+        active=True, max_concurrency=1, per_host_delay_ms=0, retry_policy_json=None, output_prefs_json=None,
+    )
+    feed = db.create_source(
+        name="Source", url="https://example.org/news", source_type="rss",
+        active=True, settings_json=None, tags=[], group_ids=[],
+    )
+    run = db.create_run(job.id, status="finished")
+    row = db.record_scraped_item(
+        run_id=run.id, job_id=job.id, source_id=feed.id, media_id=None, media_uuid=None,
+        url="https://example.org/item", title="Title", summary="Excerpt", content="Full story",
+        published_at=None, tags=[], status="ingested",
+    )
+    item = {"id": row.id, "title": row.title, "summary": row.summary, "content": row.content}
+    settings = dict(_LLM, custom_prompt="Describe {text}", template_revision="v1")
+
+    async def generate():
+        results = await outputs_service.summarize_items_for_output([dict(item)], db=db, **settings)
+        return results[0]["llm_summary"]
+
+    assert await generate() == "Model summary."
+    adapter.reply = "A fresh answer"
+    assert await generate() == "Model summary."
+    assert adapter.sent() == "Describe Full story"
+    monkeypatch.setattr(summarization, "load_and_log_configs", lambda: {})
+    settings.pop("model_override")
+    for model in ("default-one", "default-two"):
+        monkeypatch.setenv("DEFAULT_MODEL_OPENAI", model)
+        before = len(adapter.requests)
+        await generate()
+        await generate()
+        assert len(adapter.requests) == before + 1
+        assert adapter.requests[-1]["model"] == model
+    settings["model_override"] = _LLM["model_override"]
+    await generate()
+    for field, value in (
+        ("api_name", "groq"), ("model_override", "different"), ("custom_prompt", "Explain {text}"),
+        ("template_revision", "v2"),
+    ):
+        before = len(adapter.requests)
+        settings[field] = value
+        assert await generate() == "A fresh answer"
+        assert await generate() == "A fresh answer"
+        assert len(adapter.requests) == before + 1
+    for body, expected in (("Edited", "Edited"), ("  ", "Excerpt"), (None, "Title")):
+        item["content"] = body
+        if body is None:
+            item["summary"] = None
+        before = len(adapter.requests)
+        await generate()
+        assert len(adapter.requests) == before + 1
+        assert adapter.requests[-1]["messages"][0]["content"] == f"Explain {expected}"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_content_only_summary_preserves_article_limit(adapter):
+    text = "x" * outputs_service._SUMMARIZE_MAX_CHARS
+    await outputs_service.summarize_items_for_output([{"content": text + "overflow"}], **_LLM)
+    assert text in adapter.sent()
+    assert "overflow" not in adapter.sent()
+
+
+@pytest.mark.unit
+def test_summary_template_revision_tracks_edits_with_the_same_name() -> None:
+    revision = outputs_service.summary_template_revision
+    template = SimpleNamespace(name="Brief", body="First", version=1)
+    original = revision(template)
+    template.version = 2
+    second = revision(template)
+    template.body = "Second"
+    assert len({original, second, revision(template), revision(None)}) == 4
