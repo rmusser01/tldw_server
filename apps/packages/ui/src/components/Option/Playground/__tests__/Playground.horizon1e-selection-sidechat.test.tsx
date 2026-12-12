@@ -114,26 +114,35 @@ describe("Horizon 1.5: Transcript Selection Pill & Ephemeral Selection Side-Chat
     range.setEnd(textNode, 22) // "Architecture decisions"
     range.getBoundingClientRect = () =>
       ({
-        top: 120,
-        left: 200,
-        right: 340,
-        bottom: 140,
-        width: 140,
+        top: 20,
+        left: 272,
+        right: 312,
+        bottom: 40,
+        width: 40,
         height: 20,
-        x: 200,
-        y: 120,
+        x: 272,
+        y: 20,
         toJSON: () => ({})
       }) as DOMRect
 
     sel.removeAllRanges()
     sel.addRange(range)
 
-    act(() => {
-      fireEvent.mouseUp(screen.getByTestId("transcript-container"))
-    })
+    const viewportWidth = vi.spyOn(document.documentElement, "clientWidth", "get").mockReturnValue(320)
+    const toolbarBounds = vi.spyOn(HTMLDivElement.prototype, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(0, 0, 304, 74))
+    try {
+      act(() => {
+        fireEvent.mouseUp(screen.getByTestId("transcript-container"))
+      })
 
-    const pill = screen.getByTestId("transcript-selection-pill")
-    expect(pill).toBeInTheDocument()
+      const toolbar = screen.getByRole("toolbar", { name: "Selected text actions" })
+      expect(toolbar).toHaveStyle({ left: "8px", top: "48px" })
+      expect(toolbar).toHaveClass("text-caption")
+    } finally {
+      toolbarBounds.mockRestore()
+      viewportWidth.mockRestore()
+    }
 
     // 1. Quote
     fireEvent.click(screen.getByTestId("selection-action-quote"))
