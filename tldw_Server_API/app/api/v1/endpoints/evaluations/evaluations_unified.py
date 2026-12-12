@@ -562,30 +562,6 @@ def _estimate_tokens_from_texts(*texts: Optional[str], provider: Optional[str] =
     return max(0, total_chars // 4)
 
 
-def _quality_input_tokens(item: dict[str, Any]) -> int:
-    """Reserve every planned judge input. The text-only adapter has no token receipt."""
-    response = item.get("response", "")
-    checks = quality_checks(
-        item.get("prompt", ""), response, item.get("expected_format"), item.get("evaluation_criteria")
-    )
-    return sum(
-        _estimate_tokens_from_texts(
-            response, check.rubric, check.system,
-            provider=item.get("api_name") or "openai", model=item.get("model") or item.get("target_model"),
-        )
-        for check in checks
-    )
-
-
-def _batch_result(eval_type: str, result: dict[str, Any]) -> dict[str, Any]:
-    """Expose partial and unavailable quality results in both batch schedules."""
-    data = result.get("results", {})
-    status = "completed"
-    if eval_type == "response_quality" and isinstance(data, dict):
-        status = data.get("status", status)
-    return {"evaluation_id": result.get("evaluation_id"), "status": status, "results": data}
-
-
 # ============= Rate Limiting =============
 
 # check_evaluation_rate_limit imported
@@ -1416,6 +1392,30 @@ async def evaluate_rag(
     finally:
         if credential_runtime is not None:
             await await_owned_worker(credential_runtime.close())
+
+
+def _quality_input_tokens(item: dict[str, Any]) -> int:
+    """Reserve every planned judge input. The text-only adapter has no token receipt."""
+    response = item.get("response", "")
+    checks = quality_checks(
+        item.get("prompt", ""), response, item.get("expected_format"), item.get("evaluation_criteria")
+    )
+    return sum(
+        _estimate_tokens_from_texts(
+            response, check.rubric, check.system,
+            provider=item.get("api_name") or "openai", model=item.get("model") or item.get("target_model"),
+        )
+        for check in checks
+    )
+
+
+def _batch_result(eval_type: str, result: dict[str, Any]) -> dict[str, Any]:
+    """Expose partial and unavailable quality results in both batch schedules."""
+    data = result.get("results", {})
+    status = "completed"
+    if eval_type == "response_quality" and isinstance(data, dict):
+        status = data.get("status", status)
+    return {"evaluation_id": result.get("evaluation_id"), "status": status, "results": data}
 
 
 @router.post("/response-quality", response_model=ResponseQualityResponse, dependencies=[Depends(check_evaluation_rate_limit)])

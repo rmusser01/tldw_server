@@ -9,17 +9,26 @@ import html
 import re
 from datetime import datetime
 from enum import Enum
-from typing import Any, Literal, Optional, Union
+from typing import Annotated, Any, Literal, Optional, Union
 
 from loguru import logger
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
+import tldw_Server_API.app.core.Evaluations.response_quality_plan as quality_plan
 from tldw_Server_API.app.api.v1.schemas.pagination import (
     CursorPaginationMeta,
     OffsetPaginationMeta,
     default_cursor_pagination_aliases,
 )
-from tldw_Server_API.app.core.Evaluations.response_quality_plan import MAX_CRITERIA, validate_criteria
 from tldw_Server_API.app.core.Evaluations.run_state import RunStatus, normalize_run_status
 
 try:
@@ -605,7 +614,7 @@ class ResponseQualityRequest(BaseModel):
     response: str = Field(..., min_length=1, max_length=50000)
     expected_format: Optional[str] = Field(None, max_length=1000)
     evaluation_criteria: Optional[dict[str, str]] = Field(
-        None, max_length=MAX_CRITERIA,
+        None, max_length=quality_plan.MAX_CRITERIA,
         description="Up to eight criteria with nonblank names (100 characters) and descriptions (1000 characters).",
     )
     api_name: Optional[str] = Field("openai")
@@ -619,7 +628,7 @@ class ResponseQualityRequest(BaseModel):
     @field_validator("evaluation_criteria")
     @classmethod
     def check_criteria(cls, value: Optional[dict[str, str]]) -> Optional[dict[str, str]]:
-        validate_criteria(value)
+        quality_plan.validate_criteria(value)
         return value
 
     @field_validator('prompt', 'response', 'expected_format')
@@ -841,24 +850,26 @@ class QA3Response(BaseModel):
     metadata: Optional[dict[str, Any]] = None
 
 
+def _check_quality_items(items: list[dict[str, Any]], info: ValidationInfo) -> list[dict[str, Any]]:
+    """Reject invalid work across the entire batch before dispatching the first item."""
+    if info.data.get("evaluation_type") == "response_quality":
+        for item in items:
+            quality_plan.validate_criteria(item.get("evaluation_criteria"))
+            for key, limit in (("prompt", 50000), ("response", 50000), ("expected_format", 1000)):
+                text = item.get(key)
+                if text is not None and (not isinstance(text, str) or len(text) > limit):
+                    raise ValueError(f"Invalid response quality {key}")
+    return items
+
+
 class BatchEvaluationRequest(BaseModel):
     """Batch evaluation request"""
     evaluation_type: Literal["geval", "rag", "response_quality", "ocr", "propositions"]
-    items: list[dict[str, Any]] = Field(..., min_length=1, max_length=1000)
+    items: Annotated[list[dict[str, Any]], AfterValidator(_check_quality_items)] = Field(
+        ..., min_length=1, max_length=1000
+    )
     parallel_workers: int = Field(4, ge=1, le=20)
     continue_on_error: bool = Field(True)
-
-    @model_validator(mode="after")
-    def check_quality_work(self) -> "BatchEvaluationRequest":
-        """Reject invalid work across the entire batch before dispatching the first item."""
-        if self.evaluation_type == "response_quality":
-            for item in self.items:
-                validate_criteria(item.get("evaluation_criteria"))
-                for key, limit in (("prompt", 50000), ("response", 50000), ("expected_format", 1000)):
-                    text = item.get(key)
-                    if text is not None and (not isinstance(text, str) or len(text) > limit):
-                        raise ValueError(f"Invalid response quality {key}")
-        return self
 
 
 class BatchEvaluationResponse(BaseModel):
