@@ -1,6 +1,7 @@
 import os
 import pathlib
-import asyncio
+import re
+
 import pytest
 pytestmark = pytest.mark.integration
 from fastapi.testclient import TestClient
@@ -188,6 +189,17 @@ def test_query_by_text_with_embeddings_optional(client):
     sid = s['id']
     body = {'records': [{'content': 'alpha bravo charlie'}, {'content': 'bravo delta echo'}]}
     r = client.post(f"/api/v1/vector_stores/{sid}/vectors", json=body)
+    if r.status_code == 422:
+        # A configured model can produce a different width from the fixture's eight.
+        mismatch = re.fullmatch(r"Auto-embedded vector length ([1-9][0-9]*) != store dimension 8", r.json()["detail"])
+        assert mismatch is not None, r.json()
+        width = int(mismatch.group(1))
+        assert width != 8
+        sized = client.post("/api/v1/vector_stores", json={"name": "EmbQSized", "dimensions": width})
+        assert sized.status_code == 200
+        sid = sized.json()["id"]
+        r = client.post(f"/api/v1/vector_stores/{sid}/vectors", json=body)
+        assert r.status_code == 200, r.json()
     # If embeddings are not available, this may 500, or 503 once the runtime's circuit breaker is open
     # (it is process-wide, so an earlier test in the worker can open it); handle skip in query stage below
     if r.status_code not in (200, 500, 503):
