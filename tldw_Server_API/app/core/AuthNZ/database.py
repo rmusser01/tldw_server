@@ -1314,8 +1314,8 @@ class DatabasePool:
 
                 # Serialize legacy column discovery and ALTER across concurrently starting pools.
                 await conn.execute("BEGIN IMMEDIATE")
-                await migrate_sqlite_ingestion_sources(conn)
                 await _repair_provider_usage_triggers(conn)
+                await migrate_sqlite_ingestion_sources(conn)
                 for statement in native_quota_schema_statements(postgres=False):
                     await conn.execute(statement)
                 await conn.commit()
