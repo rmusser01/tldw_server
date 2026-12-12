@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import AsyncGenerator, Set
+from collections.abc import AsyncGenerator, Callable, Set
 from datetime import datetime, timezone
 from typing import Any
 
@@ -74,6 +74,34 @@ class AdminEventBus:
                 if queue.full():
                     queue.get_nowait()
                 queue.put_nowait(event)
+
+    async def stream(
+        self,
+        categories: Set[str],
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        heartbeat_seconds: float = _HEARTBEAT_SECONDS,
+    ) -> AsyncGenerator[str, None]:
+        """Yield filtered SSE frames and heartbeats on a monotonic deadline."""
+        queue = await self.subscribe(categories)
+        try:
+            deadline = clock() + heartbeat_seconds
+            yield _sse_format("connected", {"subscriber_count": self.subscriber_count})
+            while True:
+                remaining = deadline - clock()
+                if remaining <= 0:
+                    deadline = clock() + heartbeat_seconds
+                    yield ": heartbeat\n\n"
+                    continue
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=remaining)
+                except asyncio.TimeoutError:
+                    continue
+                if event is None:
+                    break
+                yield _sse_format(event.get("event", "update"), event)
+        finally:
+            await self.unsubscribe(queue)
 
     @property
     def subscriber_count(self) -> int:
@@ -176,30 +204,8 @@ async def admin_events_stream(
     bus = await get_admin_event_bus()
     category_filter = {c.strip().lower() for c in (categories or "").split(",") if c.strip()}
 
-    async def event_generator() -> AsyncGenerator[str, None]:
-        # The response owns disconnect detection. A second reader could consume
-        # its disconnect message while the stream is waiting for an event.
-        queue = await bus.subscribe(category_filter)
-        try:
-            deadline = time.monotonic() + _HEARTBEAT_SECONDS
-            yield _sse_format("connected", {"subscriber_count": bus.subscriber_count})
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    deadline = time.monotonic() + _HEARTBEAT_SECONDS
-                    yield ": heartbeat\n\n"
-                    continue
-                try:
-                    event = await asyncio.wait_for(queue.get(), timeout=remaining)
-                except asyncio.TimeoutError:
-                    continue
-                if event is None:
-                    break
-                yield _sse_format(event.get("event", "update"), event)
-        finally:
-            await bus.unsubscribe(queue)
-
-    return _AdminEventResponse(event_generator())
+    # The response owns disconnect detection, so there is only one ASGI reader.
+    return _AdminEventResponse(bus.stream(category_filter))
 
 
 def _sse_format(event: str, data: dict[str, Any]) -> str:
