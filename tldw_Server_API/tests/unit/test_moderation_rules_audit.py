@@ -39,7 +39,13 @@ async def rule_case(tmp_path, monkeypatch):
     }
     monkeypatch.setattr(moderation_service, "load_and_log_configs", lambda: configuration)
     service = moderation_service.ModerationService()
-    monkeypatch.setattr(moderation, "get_moderation_service", lambda: service)
+    lookups = []
+
+    def current_service() -> moderation_service.ModerationService:
+        lookups.append(threading.get_ident())
+        return service
+
+    monkeypatch.setattr(moderation, "get_moderation_service", current_service)
     audit = UnifiedAuditService(db_path=str(tmp_path / "audit.db"), storage_mode="per_user")
     await audit.initialize(start_background_tasks=False)
 
@@ -76,7 +82,7 @@ async def rule_case(tmp_path, monkeypatch):
     app.dependency_overrides[auth_deps.get_auth_principal] = principal
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-            yield SimpleNamespace(client=client, service=service, audit=audit, actor=actor)
+            yield SimpleNamespace(client=client, service=service, audit=audit, actor=actor, lookups=lookups)
     finally:
         await audit.stop()
 
@@ -423,19 +429,14 @@ async def test_policy_write_keeps_loop_responsive_and_drains_audit(rule_case, mo
 async def test_rules_policy_reads_and_lazy_initialization_run_off_loop(rule_case, monkeypatch):
     """Even the first service lookup may open and compile files."""
     loop_thread = threading.get_ident()
-    lookups = []
+    lookups = rule_case.lookups
     reads = []
     read = rule_case.service.list_user_overrides
-
-    def service():
-        lookups.append(threading.get_ident())
-        return rule_case.service
 
     def read_overrides():
         reads.append(threading.get_ident())
         return read()
 
-    monkeypatch.setattr(moderation, "get_moderation_service", service)
     monkeypatch.setattr(rule_case.service, "list_user_overrides", read_overrides)
     response = await rule_case.client.get("/api/v1/moderation/users")
     assert response.status_code == 200
