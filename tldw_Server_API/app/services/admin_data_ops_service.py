@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import csv
 import hashlib
+import heapq
 import hmac
 import io
 import json
@@ -17,6 +18,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from stat import S_ISREG
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -106,11 +108,17 @@ _RETENTION_PREVIEW_SCHEMA_VERSION = "v1"
 # every dataset directory and user_<id>/ subtree.
 BACKUP_SCAN_CACHE_TTL_SEC = 30.0
 
-# Cache key: (dataset, user_id) exactly as the list endpoint filters them.
-# Value: (monotonic timestamp of the scan, pre-sorted lightweight scan rows).
-# The rows list is immutable-by-convention once published: readers only slice
-# it, never mutate, so no lock is needed while paginating.
-_backup_cache: dict[tuple[str | None, int | None], tuple[float, list[_BackupScanRow]]] = {}
+
+@dataclass(frozen=True)
+class _BackupWindow:
+    """An immutable newest-first prefix and the total across the entire scan."""
+
+    scanned_at: float
+    rows: tuple[_BackupScanRow, ...]
+    total: int
+
+
+_backup_cache: dict[tuple[str | None, int | None], _BackupWindow] = {}
 _backup_cache_lock = threading.Lock()
 
 
@@ -178,49 +186,66 @@ def _extract_backup_path(message: str) -> str | None:
     return None
 
 
-def _scan_backup_rows(dataset: str, user_id: int | None) -> list[_BackupScanRow]:
+def _scan_backup_rows(dataset: str, user_id: int | None) -> Iterator[_BackupScanRow]:
+    """Stream regular backup files in native directory order."""
     backup_dir = _backup_dir_for_dataset(dataset, user_id)
     if not os.path.isdir(backup_dir):
-        return []
-    rows: list[_BackupScanRow] = []
-    for entry in os.scandir(backup_dir):
-        if entry.is_symlink() or not entry.is_file(follow_symlinks=False):
-            continue
-        if not entry.name.endswith(_BACKUP_EXTENSIONS):
-            continue
-        rows.append(
-            _BackupScanRow(
-                dataset=dataset,
-                user_id=user_id,
-                filename=entry.name,
-                path=entry.path,
-                mtime=entry.stat().st_mtime,
+        return
+    with os.scandir(backup_dir) as entries:
+        for entry in entries:
+            if not entry.name.endswith(_BACKUP_EXTENSIONS) or not entry.is_file(follow_symlinks=False):
+                continue
+            try:
+                mtime = entry.stat(follow_symlinks=False).st_mtime
+            except FileNotFoundError:
+                continue
+            yield _BackupScanRow(
+                dataset=dataset, user_id=user_id, filename=entry.name, path=entry.path, mtime=mtime,
             )
-        )
-    return rows
 
 
-def _scan_all_users_backup_rows(dataset: str) -> list[_BackupScanRow]:
+def _scan_all_users_backup_rows(dataset: str) -> Iterator[_BackupScanRow]:
     """Every user's backups for a per-user dataset (admin unfiltered view)."""
     base_dir = _backup_base_dir()
     if not os.path.isdir(base_dir):
-        return []
-    rows: list[_BackupScanRow] = []
-    for entry in os.scandir(base_dir):
-        if not entry.is_dir(follow_symlinks=False):
-            continue
-        match = re.fullmatch(r"user_(\d+)", entry.name)
-        if not match:
-            continue
-        rows.extend(_scan_backup_rows(dataset, int(match.group(1))))
-    return rows
+        return
+    with os.scandir(base_dir) as entries:
+        for entry in entries:
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+            match = re.fullmatch(r"user_(\d+)", entry.name)
+            if match:
+                yield from _scan_backup_rows(dataset, int(match.group(1)))
+
+
+def _scan_backup_window(dataset: str | None, user_id: int | None, size: int) -> _BackupWindow:
+    """Count every match but retain only the rows needed for pagination."""
+    datasets = [dataset] if dataset is not None else [*DATASET_DB_RESOLVERS, "authnz"]
+    total = 0
+
+    def rows() -> Iterator[_BackupScanRow]:
+        nonlocal total
+        for key in datasets:
+            for row in _scan_backup_rows(key, None if key == "authnz" else user_id):
+                total += 1
+                yield row
+            if user_id is None and key != "authnz":
+                for row in _scan_all_users_backup_rows(key):
+                    total += 1
+                    yield row
+
+    # nlargest preserves encounter order for tied mtimes, as the full stable sort did.
+    prefix = heapq.nlargest(max(1, size), rows(), key=lambda row: row.mtime)
+    return _BackupWindow(time.monotonic(), tuple(prefix), total)
 
 
 def _backup_file_from_row(row: _BackupScanRow) -> BackupFile | None:
     # A backup can vanish between the (TTL-cached) scan and this page build;
     # treat a vanished file as absent rather than 500-ing the whole listing.
     try:
-        stat = os.stat(row.path)
+        stat = os.stat(row.path, follow_symlinks=False)
+        if not S_ISREG(stat.st_mode):
+            return None
     except OSError:
         return None
     return BackupFile(
@@ -244,37 +269,21 @@ def list_backup_items(
     safe_user_id = _normalize_user_id(user_id)
     cache_key = (validated_dataset, safe_user_id)
 
-    now = time.monotonic()
+    end = offset + limit
     with _backup_cache_lock:
         cached = _backup_cache.get(cache_key)
-    if cached is not None and now - cached[0] < BACKUP_SCAN_CACHE_TTL_SEC:
-        rows = cached[1]
-    else:
-        datasets = [validated_dataset] if validated_dataset is not None else [*DATASET_DB_RESOLVERS.keys(), "authnz"]
-        scanned: list[_BackupScanRow] = []
-        for key in datasets:
-            if key == "authnz":
-                scanned.extend(_scan_backup_rows(key, None))
-                continue
-            if safe_user_id is not None:
-                scanned.extend(_scan_backup_rows(key, safe_user_id))
-                continue
-            # Unfiltered admin view: per-user datasets live under user_<id>/
-            # subdirectories, which the userless scan never visited - so the
-            # most common backups were invisible without a filter (#2921).
-            scanned.extend(_scan_backup_rows(key, None))
-            scanned.extend(_scan_all_users_backup_rows(key))
-        scanned.sort(key=lambda row: row.mtime, reverse=True)
-        # Publish only after sorting: cached rows are shared across threads
-        # and must never be mutated post-publication. A concurrent miss may
-        # scan+store in parallel - last write wins with equally fresh data,
-        # so the duplicate work is benign at this TTL.
+    if (
+        cached is None
+        or time.monotonic() - cached.scanned_at >= BACKUP_SCAN_CACHE_TTL_SEC
+        or (offset < cached.total and len(cached.rows) < min(end, cached.total))
+    ):
+        # A deeper page may need a longer prefix. Keep one window per filter.
+        cached = _scan_backup_window(validated_dataset, safe_user_id, end)
         with _backup_cache_lock:
-            _backup_cache[cache_key] = (time.monotonic(), scanned)
-        rows = scanned
+            _backup_cache[cache_key] = cached
 
-    total = len(rows)
-    page_rows = rows[offset: offset + limit]
+    total = cached.total
+    page_rows = cached.rows[offset:end]
     # Rows whose file vanished between scan and page build are skipped, so a
     # page may hold fewer items than requested while `total` still reflects
     # the cached scan - the listing self-corrects at the next TTL refresh.
