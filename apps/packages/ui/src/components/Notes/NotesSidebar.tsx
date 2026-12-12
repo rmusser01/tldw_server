@@ -176,7 +176,7 @@ export interface NotesSidebarProps {
   updateMoodboardRules?: (updates: {
     description?: string | null
     smartRule?: Record<string, unknown> | null
-  }) => Promise<void>
+  }) => Promise<boolean>
   clearBulkSelection: () => void
   exportSelectedBulk: () => void
   addTagsToSelectedBulk: () => Promise<void>

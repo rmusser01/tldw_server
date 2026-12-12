@@ -956,20 +956,22 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
   /** Updates a collection's description and/or smart rule (ADR-040 / ADR-142). */
   const updateMoodboardRules = React.useCallback(
     async (updates: { description?: string | null; smartRule?: Record<string, unknown> | null }) => {
+      // Resolves true once saved, so a failed save keeps the editor and its edits open (R2-ORG-04).
       const requestOwner = authorityOwner
-      if (!isCurrentAuthority(requestOwner) || !selectedMoodboard) return
+      if (!isCurrentAuthority(requestOwner) || !selectedMoodboard) return false
       const expectedVersion = selectedMoodboard.version ?? 1
       try {
         await updateMoodboardRulesApi(selectedMoodboard.id, expectedVersion, updates)
-        if (!isCurrentAuthority(requestOwner)) return
+        if (!isCurrentAuthority(requestOwner)) return false
         await refetchMoodboards()
-        if (!isCurrentAuthority(requestOwner)) return
+        if (!isCurrentAuthority(requestOwner)) return false
         await refetch()
         message.success(
           t('option:notesSearch.moodboardRulesUpdated', {
             defaultValue: 'Updated collection rules'
           })
         )
+        return true
       } catch {
         if (isCurrentAuthority(requestOwner)) {
           message.error(
@@ -978,6 +980,7 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
             })
           )
         }
+        return false
       }
     },
     [authorityOwner, isCurrentAuthority, message, refetch, refetchMoodboards, selectedMoodboard, t]

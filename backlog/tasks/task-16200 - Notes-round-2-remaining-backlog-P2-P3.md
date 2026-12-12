@@ -25,6 +25,15 @@ ADR check: per item.
 - [ ] #1 Each item is either shipped with its finding ID in the commit, or split into its own task
 <!-- AC:END -->
 
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+- R2-ORG-04 (Smart Rule save failure):
+  - `updateMoodboardRules` resolves true only once saved, and `NotesCollectionControls` closes the form only then.
+  - New NotesSidebar.collection-view test: it was red (the form closed) and is now green. Collection tests: 11/11. Typecheck: no new diagnostics.
+  - Live (`out/p14.json`): a stale-version save returns 409, the "Could not update collection rules" toast shows, and the form stays open with the query kept.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
+
 ## Definition of Done
 <!-- DOD:BEGIN -->
 - [ ] #1 Acceptance criteria completed

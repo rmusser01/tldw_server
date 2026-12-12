@@ -24,7 +24,7 @@ export interface NotesCollectionControlsProps {
   updateMoodboardRules?: (updates: {
     description?: string | null
     smartRule?: Record<string, unknown> | null
-  }) => Promise<void>
+  }) => Promise<boolean>
 }
 
 /**
@@ -95,11 +95,11 @@ const NotesCollectionControls: React.FC<NotesCollectionControlsProps> = ({
               ...(cleanTags.length > 0 ? { keyword_tokens: cleanTags } : {})
             }
           : null
-      await updateMoodboardRules({
+      const saved = await updateMoodboardRules({
         description: ruleDescription.trim() || null,
         smartRule
       })
-      setRulesOpen(false)
+      if (saved) setRulesOpen(false)
     } finally {
       setSavingRules(false)
     }
