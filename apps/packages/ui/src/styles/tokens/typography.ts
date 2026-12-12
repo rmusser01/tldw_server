@@ -28,6 +28,8 @@ export const fontSize = {
   label: "text-label",
   /** 12px - Captions, helper text */
   caption: "text-caption",
+  /** 13px - Control labels */
+  control: "text-control",
   /** 14px - Body text (default) */
   body: "text-body",
   /** 15px - Message text, slightly larger body */

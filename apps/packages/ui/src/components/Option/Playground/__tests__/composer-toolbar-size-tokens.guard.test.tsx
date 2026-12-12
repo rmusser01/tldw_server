@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 // Size tokens (CC-07 follow-up, #3101), owner decision [3]: composer toolbar
 // controls are 32px on desktop and 44px on touch, through one set of tokens.
-// D9 and D10 were dropped, so this covers sizes only.
 import React from "react"
 import { render, screen } from "@testing-library/react"
 import { ConfigProvider } from "antd"
 import { describe, expect, it, vi } from "vitest"
 
 import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-toolbar-tokens"
+import { fontSize } from "@/styles/tokens/typography"
 import { ChatModelSelectorDropdown } from "../ChatModelSelectorDropdown"
 import { PlaygroundModeLauncher } from "../PlaygroundModeLauncher"
 import { PlaygroundAttachmentButton } from "../PlaygroundSendControl"
@@ -40,6 +40,15 @@ const expectTokens = (element: HTMLElement, token: string) => {
 }
 
 describe("composer toolbar size tokens", () => {
+  it("uses the shared label and corner styles (N25, #3132)", () => {
+    expect(fontSize).toHaveProperty("control", "text-control")
+    expect(COMPOSER_TOOLBAR_TOKENS.label.split(" ")).toContain("text-control")
+    expect(COMPOSER_TOOLBAR_TOKENS.textControl.split(" ")).toContain("text-control")
+    expect(COMPOSER_TOOLBAR_TOKENS.radius).toBe("rounded-lg")
+    expect(COMPOSER_TOOLBAR_TOKENS.textControl.split(" ")).toContain("rounded-lg")
+    expect(COMPOSER_TOOLBAR_TOKENS.iconButton.split(" ")).toContain("rounded-lg")
+  })
+
   it("defines 44px controls by default and on touch, 32px from the desktop breakpoint", () => {
     expect(COMPOSER_TOOLBAR_TOKENS.textControl.split(" ")).toEqual(
       expect.arrayContaining([
