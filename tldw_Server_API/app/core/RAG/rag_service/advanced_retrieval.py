@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import math
 from dataclasses import dataclass
 from functools import partial
 from typing import Any
@@ -76,24 +77,15 @@ def _sliding_spans(text: str, span_chars: int, stride: int, max_spans: int) -> l
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
-    try:
-        import numpy as np  # local import to avoid hard dep at import time
-        va = np.array(a, dtype=float)
-        vb = np.array(b, dtype=float)
-        na = np.linalg.norm(va)
-        nb = np.linalg.norm(vb)
-        if na == 0.0 or nb == 0.0:
-            return 0.0
-        return float(va.dot(vb) / (na * nb))
-    except (ImportError, AttributeError, TypeError, ValueError, ZeroDivisionError):
-        # Fallback: Jaccard over rounded floats as tokens (very rough)
-        sa = {round(x, 3) for x in a}
-        sb = {round(x, 3) for x in b}
-        if not sa or not sb:
-            return 0.0
-        inter = len(sa & sb)
-        union = len(sa | sb)
-        return inter / union if union else 0.0
+    """Score matching coordinates, using zero for empty, mismatched or degenerate vectors."""
+    if len(a) != len(b) or not len(a):
+        return 0.0
+    norm_a, norm_b = math.hypot(*a), math.hypot(*b)
+    if not norm_a or not norm_b or not math.isfinite(norm_a) or not math.isfinite(norm_b):
+        return 0.0
+    # Normalize before multiplying to avoid overflowing or underflowing the raw dot product.
+    score = math.fsum((x / norm_a) * (y / norm_b) for x, y in zip(a, b, strict=True))
+    return min(1.0, max(-1.0, score))
 
 
 async def apply_multi_vector_passages(
