@@ -1,3 +1,4 @@
+from io import BytesIO
 from typing import Any
 
 import pytest
@@ -54,9 +55,10 @@ class _FakeUploadFile:
     def __init__(self, filename: str):
         self.filename = filename
         self.closed = False
+        self.stream = BytesIO(b"print('hello')")
 
-    async def read(self) -> bytes:
-        return b"print('hello')"
+    async def read(self, size: int) -> bytes:
+        return self.stream.read(size)
 
     async def close(self) -> None:
         self.closed = True

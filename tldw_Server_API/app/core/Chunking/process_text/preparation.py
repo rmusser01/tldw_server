@@ -73,26 +73,27 @@ def _parse_frontmatter(
     prefix_offset = prepared.prefix_offset
     if frontmatter_enabled:
         try:
-            stripped = processed_text.lstrip()
-            if stripped.startswith("{"):
+            start = re.match(r"\s*\{", processed_text)
+            if start:
+                leading_ws = start.end() - 1
+                candidate = processed_text[leading_ws : leading_ws + 1_000_000]
                 decoder = json.JSONDecoder()
                 try:
-                    parsed_candidate, end_idx = decoder.raw_decode(stripped)
+                    parsed_candidate, end_idx = decoder.raw_decode(candidate)
                 except ValueError:
                     parsed_candidate = None
                     end_idx = 0
                 if (
                     isinstance(parsed_candidate, dict)
-                    and len(stripped[:end_idx]) <= 1_000_000
                     and sentinel_key in parsed_candidate
                     and bool(parsed_candidate.get(sentinel_key))
                 ):
                     json_meta = {k: v for k, v in parsed_candidate.items() if k != sentinel_key}
-                    leading_ws = len(processed_text) - len(stripped)
-                    tail = stripped[end_idx:]
-                    tail_trimmed = tail.lstrip("\n\r")
-                    prefix_offset += leading_ws + end_idx + (len(tail) - len(tail_trimmed))
-                    processed_text = tail_trimmed
+                    offset = leading_ws + end_idx
+                    while offset < len(processed_text) and processed_text[offset] in "\n\r":
+                        offset += 1
+                    prefix_offset += offset
+                    processed_text = processed_text[offset:]
         except CHUNKER_NONCRITICAL_EXCEPTIONS:
             pass
 
