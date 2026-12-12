@@ -82,6 +82,7 @@ from tldw_Server_API.app.api.v1.schemas.auth_schemas import (
 )
 from tldw_Server_API.app.api.v1.utils.deprecation import build_deprecation_headers
 from tldw_Server_API.app.core.config_sections.auth import api_key_env, single_user_api_key_env
+from tldw_Server_API.app.core.exceptions import FederatedIdentityConflict
 from tldw_Server_API.app.core.Audit.unified_audit_service import (
     AuditContext,
     AuditEventType,
@@ -773,6 +774,11 @@ async def federation_callback(
                 settings=settings,
                 credential_checked_at=credential_checked_at,
             )
+    except FederatedIdentityConflict:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Federated account link conflict",
+        ) from None
     except StaleCredentialError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
