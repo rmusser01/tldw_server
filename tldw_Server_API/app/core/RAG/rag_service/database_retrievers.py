@@ -16,13 +16,13 @@ import threading
 import time
 import urllib.parse as _urlparse
 from abc import ABC, abstractmethod
+from collections import OrderedDict
 from collections.abc import Awaitable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Optional
-from collections import OrderedDict
 
 from loguru import logger
 
@@ -1230,6 +1230,7 @@ class MediaDBRetriever(BaseRetriever):
         self._own_media_db = own
         self.user_id = user_id
         self.credential_runtime = credential_runtime
+        self.vector_warnings: set[str] = set()
         self.vector_store: Optional[VectorStoreAdapter] = None
         if self.config.use_vector:
             self._initialize_vector_store()
@@ -2610,6 +2611,7 @@ class MediaDBRetriever(BaseRetriever):
         """
         vector_store = self.vector_store
         if vector_store is None:
+            self.vector_warnings.add("unavailable")
             logger.warning("Vector store not initialized, falling back to FTS")
             return await self._retrieve_fts(query, media_type, **kwargs)
 
@@ -2681,6 +2683,7 @@ class MediaDBRetriever(BaseRetriever):
                                 "Embedding provider returned no query vector.",
                                 provider=provider,
                             )
+                        self.vector_warnings.add("unavailable")
                         logger.error("Failed to generate query embedding")
                         return []
 
@@ -2690,6 +2693,7 @@ class MediaDBRetriever(BaseRetriever):
                 except (ByokResolutionError, ChatAPIError):
                     if self.config.require_existing_index or getattr(self, "credential_runtime", None) is not None:
                         raise
+                    self.vector_warnings.add("unavailable")
                     logger.error("Failed to generate query embedding")
                     return []
                 except (
@@ -2756,6 +2760,7 @@ class MediaDBRetriever(BaseRetriever):
                             "Embedding provider request failed.",
                             provider=provider,
                         ) from exc
+                    self.vector_warnings.add("unavailable")
                     logger.error("Failed to generate query embedding")
                     return []
 
@@ -2992,11 +2997,13 @@ class MediaDBRetriever(BaseRetriever):
         except (ByokResolutionError, ChatAPIError):
             if self.config.require_existing_index or getattr(self, "credential_runtime", None) is not None:
                 raise
+            self.vector_warnings.add("unavailable")
             logger.error("Vector search failed")
             return await self._retrieve_fts(query, media_type, **kwargs)
         except (AttributeError, ConnectionError, OSError, RuntimeError, TypeError, ValueError) as e:
             if self.config.require_existing_index:
                 raise
+            self.vector_warnings.add("unavailable")
             logger.error(f"Vector search failed: {e}")
             # Fallback to FTS
             return await self._retrieve_fts(query, media_type, **kwargs)

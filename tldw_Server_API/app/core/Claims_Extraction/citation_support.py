@@ -17,7 +17,14 @@ from tldw_Server_API.app.core.Sync_Contracts.citation_support_types import MAX_C
 
 from .analyze_types import ClaimsAnalyzeCallable
 from .citation_syntax import CITATION_RUN, extract_citation_ids
-from .claims_engine import CITATION_CHECKS, NEGATION_TERM, PERMISSION_TERM, Claim, HybridClaimVerifier
+from .claims_engine import (
+    CITATION_CHECKS,
+    NEGATION_TERM,
+    OBLIGATION_HEADING,
+    PERMISSION_TERM,
+    Claim,
+    HybridClaimVerifier,
+)
 
 
 def verification_options(provider: str, model: str | None, max_tokens: int) -> dict[str, Any]:
@@ -159,6 +166,10 @@ def _strict_response(raw: Any, claim_text: str = "") -> dict[str, Any]:
                 raise ValueError("judge_response_invalid")
             if not item["supported"]:
                 failed.append(f"{item['claim']} vs. {item['evidence']}")
+        if not failed:
+            anchors = {item["claim"].lstrip("#").strip() for item in comparisons}
+            if any(title.strip() not in anchors for title in OBLIGATION_HEADING.findall(claim_text)):
+                raise ValueError("judge_response_invalid")
         for term_pattern in (PERMISSION_TERM, NEGATION_TERM):
             if failed or not term_pattern.search(claim_text):
                 continue

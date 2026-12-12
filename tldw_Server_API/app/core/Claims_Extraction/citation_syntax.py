@@ -29,3 +29,13 @@ def extract_citation_ids(text: str) -> list[str]:
         else:
             ids.extend(token.strip().removeprefix("Source ") for token in group.split(","))
     return list(dict.fromkeys(ids))
+
+
+def section_references(text: str) -> set[str]:
+    """Collect literal evidence references, including malformed and passage-only IDs."""
+    references = set(re.findall(r"\bE\d+(?:\.\d+)*\b", text))
+    for match in CITATION_RUN.finditer(text):
+        for token in extract_citation_ids(match.group()):
+            if re.match(r"[EP]\d", token) or token.isdecimal():
+                references.add(token)
+    return references

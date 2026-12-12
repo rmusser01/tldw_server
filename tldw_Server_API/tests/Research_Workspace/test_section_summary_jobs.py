@@ -746,6 +746,8 @@ def test_queued_cancel_persists_terminal_artifact_and_retains_completed_evidence
         ({"choices": [{"finish_reason": "length", "message": {"content": "{unfinished"}}]}, "output_truncated"),
         ({"choices": [{"message": {"content": ""}}]}, "empty_response"),
         ({"choices": [{"message": {"content": "not JSON"}}]}, "invalid_json"),
+        ({"choices": [{"message": {"content": "Output violates moderation policy"}}]}, "provider_refusal"),
+        ({"choices": [{"finish_reason": "content_filter", "message": {"content": ""}}]}, "provider_refusal"),
         (
             {
                 "choices": [
@@ -1483,7 +1485,7 @@ async def test_combined_synthesis_progress_reports_completed_and_failed_sections
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("citation,accepted", [("[E1.1.1, E1.1.1]", True), ("[E1.1.1, E99.1.1]", False)])
+@pytest.mark.parametrize("citation,accepted", [("[E1.1.1, E1.1.1]", True), ("[E1.1.1, E99.1.1]", False), ("[E2.5] [E2.6]", False), ("[P2]", False), ("[E1.1.1–E1.1.1]", False)])
 async def test_grouped_synthesis_citations_reject_unknown_evidence_ids(monkeypatch, citation, accepted):
     from unittest.mock import AsyncMock
 
@@ -1730,7 +1732,7 @@ async def test_synthesis_vocabulary_contains_only_literal_registered_ids_for_tha
                 {"claim": f"Separate point {index}", "source_span_ids": [f"P{index}"]}
                 for index in (1, 2, 3)]})
         elif len(prompts) == 2:
-            content = "Two known endpoints [E1.1.1] [E1.1.3]. A suggested range [E1.1.1–E1.1.3]."
+            content = "Two known endpoints [E1.1.1] [E1.1.3]."
         else:
             content = "An inferred range interior [E1.1.2]."
         return {"choices": [{"finish_reason": "stop", "message": {"content": content}}]}

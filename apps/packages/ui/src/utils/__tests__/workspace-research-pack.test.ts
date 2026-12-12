@@ -37,6 +37,24 @@ describe("complete research pack archive", () => {
     expect(restored?.notes[0].content).toBe("")
   })
 
+  it("keeps unresolved citations in the backup only and explains how to recover", async () => {
+    const bundle = portableFixture()
+    const artifact = bundle.workspace.snapshot.generatedArtifacts[0]
+    artifact.content = "Unresolved prose [E2.5]"
+    artifact.data = { sectionAnalysis: { schemaVersion: 1, sections: [
+      { title: "Agency", status: "completed", content: artifact.content, batches: [{ evidence: [{ id: "E24.1.1" }] }] }
+    ] } }
+    const blob = await buildCompleteResearchPack({ bundle, chatbook: await chatbook(), notes: [bundle.workspace.snapshot.currentNote], sourceWorkspaceId: "old" })
+    const zip = await JSZip.loadAsync(await readBlobBytes(blob))
+    for (const ext of ["html", "md"]) {
+      const report = await zip.file("offline/reports/artifact-1." + ext)!.async("string")
+      expect(report).not.toContain("Unresolved prose")
+      expect(report).toContain("Retry")
+    }
+    const restored = await parseCompleteResearchPack(new File([await readBlobBytes(blob)], "review.zip"))
+    expect(restored?.bundle.workspace.snapshot.generatedArtifacts[0].content).toBe(artifact.content)
+  })
+
   it("shows processing and overview coverage separately for a partial canonical-only artifact", async () => {
     const bundle = portableFixture()
     const artifact = bundle.workspace.snapshot.generatedArtifacts[0]

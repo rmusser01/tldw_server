@@ -292,7 +292,7 @@ def retrieval_checks(body: dict, case: dict, media_id: int, page_count: int) -> 
             if pages - expected:
                 overbroad.append([start, end])
     errors = body.get("errors", []) if isinstance(body, dict) else ["invalid_response"]
-    return {"expected_pages": sorted(expected), "covered_pages": sorted(covered), "all_expected_pages_covered": covered == expected,
+    return {"passed": scoped and not errors, "expected_pages": sorted(expected), "covered_pages": sorted(covered), "all_expected_pages_covered": covered == expected,
             "returned_page_ranges": ranges, "source_scope_valid": scoped, "pipeline_errors": errors, "overbroad_ranges": overbroad}
 
 

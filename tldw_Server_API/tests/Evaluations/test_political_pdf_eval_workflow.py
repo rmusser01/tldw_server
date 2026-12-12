@@ -921,3 +921,12 @@ def test_summary_can_explicitly_resume_saved_sections_through_public_job(runner_
     assert len(submitted) == 1
     assert submitted[0]["resume_artifact_id"] == "saved-summary"
     assert "resume_artifact_ids" not in submitted[0]["settings"]
+
+
+def test_retrieval_cannot_pass_on_lexical_hits_after_vector_failure(runner_module):
+    case = {"source_pages": [{"pdf_page": 7}]}
+    body = {"results": [{"content": "Text", "metadata": {"media_id": 7, "page_start": 7, "page_end": 7}}],
+            "errors": ["Vector search unavailable. Use text search."]}
+    checks = runner_module.retrieval_checks(body, case, 7, 22)
+    assert checks["covered_pages"] == [7]
+    assert checks["passed"] is False

@@ -758,6 +758,15 @@ async def run_retrieval(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 # Optional: guided query decomposition to broaden recall for multi-part queries
                 await run_decomposition(rcfg, state)
 
+                # Report a degraded hybrid search even when lexical results were available.
+                if state.retrieval_search_mode in ("vector", "hybrid"):
+                    sources = getattr(state.retriever, "retrievers", None)
+                    media = sources.get(up.DataSource.MEDIA_DB) if isinstance(sources, dict) else None
+                    if "unavailable" in getattr(media, "vector_warnings", ()):
+                        state.result.errors.append(
+                            "Vector search unavailable. Use text search while you check the embedding "
+                            "model and rebuild the source index."
+                        )
                 record_retrieval_diagnostics(rcfg, state)
 
         except (

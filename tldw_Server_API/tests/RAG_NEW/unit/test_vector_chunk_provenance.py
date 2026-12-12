@@ -57,9 +57,9 @@ async def test_real_chroma_distance_uses_collection_metric_not_adapter_default(t
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("expand", [False, True])
+@pytest.mark.parametrize("expand,unavailable", [(False, False), (True, False), (False, True)])
 async def test_public_vector_pipeline_preserves_distinct_exact_chunk_pages(
-    tmp_path, media_database, monkeypatch, expand
+    tmp_path, media_database, monkeypatch, expand, unavailable
 ):
     from fastapi import BackgroundTasks
     from starlette.requests import Request
@@ -121,7 +121,7 @@ async def test_public_vector_pipeline_preserves_distinct_exact_chunk_pages(
     monkeypatch.setattr(
         embeddings, "get_embedding_config", lambda: {"embedding_config": {"default_model_id": None, "models": {}}}
     )
-    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", AsyncMock(return_value=[[0.0, 0.0]]))
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", AsyncMock(side_effect=OSError("private path")) if unavailable else AsyncMock(return_value=[[0.0, 0.0]]))
     monkeypatch.setattr(DatabasePaths, "get_kanban_db_path", Mock(side_effect=FileNotFoundError("No Kanban fixture")))
     monkeypatch.setattr(transport, "log_rag_queries_for_org_context", AsyncMock())
     monkeypatch.setattr(
@@ -160,6 +160,10 @@ async def test_public_vector_pipeline_preserves_distinct_exact_chunk_pages(
             prompts_db=None,
             collections_db=None,
         )
+    if unavailable:
+        assert any("Vector search unavailable" in error for error in response.errors)
+        assert "private path" not in str(response.errors)
+        return
     docs = response.model_dump()["documents"]
     assert {doc["id"] for doc in docs} == set(ids)
     assert all(doc["metadata"]["chunk_id"] == doc["id"] for doc in docs)

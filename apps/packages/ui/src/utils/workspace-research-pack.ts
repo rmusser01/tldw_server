@@ -126,6 +126,41 @@ const validateChatbookInventory = async (zip: JSZip, mediaIds: string[], noteIds
 // readable by the bounded importer while leaving canonical JSON untouched.
 const markdownView = (text?: string | null): string => text || "\n"
 
+// Keep the complete draft in the restore bundle, never in a distributable report.
+function unresolvedSectionReport(analysis: Record<string, unknown>, content: unknown): boolean {
+  const all = new Set<string>()
+  const invalid = (text: unknown, receipt: unknown, allowed: Set<string>) => {
+    const findings = record(receipt) && Array.isArray(receipt.findings) ? receipt.findings : []
+    if (findings.some(item => record(item) && ["citation_not_resolved", "citation_source_changed_or_unresolved"].includes(String(item.reason)))) return true
+    const evidence = record(receipt) && record(receipt.evidence) ? receipt.evidence : {}
+    const prose = String(text || "")
+    const ids = prose.match(/\bE\d+(?:\.\d+)*\b/g) || []
+    if (ids.some(id => !allowed.has(id))) return true
+    for (const group of prose.matchAll(/\[([^\]\n]+)\]/g)) {
+      for (const value of group[1].split(",")) {
+        const id = value.trim().replace(/^Source /, "")
+        if (/^[EP]\d/.test(id) && !allowed.has(id)) return true
+        if (/^\d+$/.test(id) && !record(evidence[id])) return true
+      }
+    }
+    return false
+  }
+  if (!Array.isArray(analysis.sections)) return true
+  for (const section of analysis.sections.filter(record)) {
+    const local = new Set<string>()
+    for (const batch of Array.isArray(section.batches) ? section.batches.filter(record) : []) {
+      for (const item of Array.isArray(batch.evidence) ? batch.evidence.filter(record) : []) {
+        if (typeof item.id === "string" && /^E\d+\.\d+\.\d+$/.test(item.id)) {
+          local.add(item.id)
+          all.add(item.id)
+        }
+      }
+    }
+    if (invalid(section.content, section.claim_verification, local)) return true
+  }
+  return invalid(analysis.synthesis, analysis.synthesis_verification, all) || invalid(content, null, all)
+}
+
 export const buildCompleteResearchPack = async ({ bundle, chatbook, notes, sourceWorkspaceId }: {
   bundle: WorkspaceExportBundle
   chatbook: Uint8Array
@@ -192,9 +227,16 @@ export const buildCompleteResearchPack = async ({ bundle, chatbook, notes, sourc
   for (const [index, artifact] of bundle.workspace.snapshot.generatedArtifacts.entries()) {
     const stem = `artifact-${index + 1}`
     const imported = ["workspace_snapshot_import", "research_pack_import"].includes(String(artifact.producerMetadata?.origin))
-    zip.file(`offline/reports/${stem}.md`, markdownView(artifact.reviewMetadata ? renderSectionReviewExport(artifact) : artifact.content))
     const savedAnalysis = artifact.data?.sectionAnalysis ?? readWorkspaceArtifactClientPayload(artifact.versionMetadata).data?.sectionAnalysis
     const analysis = record(savedAnalysis) ? savedAnalysis : null
+    if (analysis && unresolvedSectionReport(analysis, artifact.content)) {
+      const notice = "Report withheld because a citation could not be matched to its source. Retry the affected chapter or overview in the workspace. The draft is saved in the backup."
+      zip.file(`offline/reports/${stem}.md`, notice)
+      zip.file(`offline/reports/${stem}.html`, htmlPage(artifact.title, textBlock(notice)))
+      reportLinks.push(`<li><a href="reports/${stem}.html">${escapeHtml(artifact.title)}</a> — Citation review needed</li>`)
+      continue
+    }
+    zip.file(`offline/reports/${stem}.md`, markdownView(artifact.reviewMetadata ? renderSectionReviewExport(artifact) : artifact.content))
     let body = textBlock(artifact.content || artifact.errorMessage || "No completed text is available.")
     if (analysis && Array.isArray(analysis.sections)) {
       const links: string[] = []

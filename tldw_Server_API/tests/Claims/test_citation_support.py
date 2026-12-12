@@ -815,3 +815,17 @@ def test_luna_claims_reasoning_survives_adapter(monkeypatch):
     assert payload["max_completion_tokens"] == 16384
     assert verification_options("openai", "other", 4096) == {"max_tokens": 4096}
     assert verification_options("custom", model, 2048) == {"max_tokens": 2048}
+
+
+def test_obligation_heading_cannot_be_silently_dropped():
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _strict_response
+
+    body = "The President should oppose the change. [P1]"
+    assert _strict_response(response(), "## Election policy\n\n" + body)["label"] == "supported"
+    with pytest.raises(ValueError, match="judge_response_invalid"):
+        _strict_response(response(), "## Agency must oppose the change\n\n" + body)
+    raw = response()
+    title = "President should oppose the change"
+    message = raw["choices"][0]["message"]
+    message["content"] = message["content"].replace("Action", title)
+    assert _strict_response(raw, "## " + title + "\n\n" + body)["label"] == "supported"

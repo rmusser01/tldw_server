@@ -72,7 +72,7 @@ def evidence_digest(evidence: dict[str, Any]) -> str:
     return hashlib.sha256(serialized.encode()).hexdigest()
 
 
-_SUPPORT_PROTOCOL = "propositions-v3"
+_SUPPORT_PROTOCOL = "propositions-v4"
 
 
 def verification_is_current(

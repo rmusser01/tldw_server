@@ -328,6 +328,10 @@ _CLAIMS_VERIFY_RESPONSE_SCHEMA: dict[str, Any] = {
 }
 
 
+OBLIGATION_HEADING = re.compile(
+    r"^#{1,6}[ \t]+([^\r\n]*\b(?:must|should|shall|required|requires)\b[^\r\n]*)",
+    re.IGNORECASE | re.MULTILINE,
+)
 NEGATION_TERM = re.compile(r"\b(?:not|never|neither|nor)\b|n['’]t\b", re.IGNORECASE)
 PERMISSION_TERM = re.compile(
     r"\b(?:permission|(?<!advice and )consent(?! decrees?\b))\b", re.IGNORECASE,
@@ -1166,6 +1170,13 @@ class HybridClaimVerifier:
                     "but neither establishes identical requirements. Distinguish a necessary condition "
                     "from a sufficient one. A concise 'with' does not by itself assert 'whenever' or "
                     "'regardless of circumstances'. Preserve concrete triggers and explicit exceptions."
+                )
+            if OBLIGATION_HEADING.search(claim_text):
+                prompt += (
+                    "\nCheck each obligation in a heading as a separate proposition first. "
+                    "Copy its complete heading text verbatim without the Markdown prefix into claim. "
+                    "Compare the named actor and force of the obligation directly with the evidence. "
+                    "A correct body cannot repair a false heading."
                 )
             if NEGATION_TERM.search(claim_text):
                 prompt += (

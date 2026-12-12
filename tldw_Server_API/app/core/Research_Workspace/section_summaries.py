@@ -17,7 +17,11 @@ from loguru import logger
 from tldw_Server_API.app.core.Chat.chat_exceptions import ChatModuleException
 from tldw_Server_API.app.core.Chat.chat_helpers import extract_response_content
 from tldw_Server_API.app.core.Chat.chat_service import perform_chat_api_call_async
-from tldw_Server_API.app.core.Claims_Extraction.citation_syntax import CITATION_RUN, extract_citation_ids
+from tldw_Server_API.app.core.Claims_Extraction.citation_syntax import (
+    CITATION_RUN,
+    extract_citation_ids,
+    section_references,
+)
 from tldw_Server_API.app.core.exceptions import ChatAPIError, ResearchWorkspaceOutputJobError
 from tldw_Server_API.app.core.Media.navigation import load_navigation_sections
 from tldw_Server_API.app.core.Media.page_provenance import page_spans_for_range, resolve_navigation_span
@@ -85,6 +89,7 @@ _FAITHFULNESS_INSTRUCTION = (
 _FAILURE_MESSAGES = {
     "output_truncated": "The provider reached the output token limit before finishing. Increase Max tokens and retry; reasoning tokens share this budget.",
     "empty_response": "The provider returned no final answer. Increase Max tokens and retry. To change models, generate a new output.",
+    "provider_refusal": "The provider declined this portion. Review the source directly. Completed portions are saved.",
     "invalid_json": "The model did not return complete valid JSON. Retry this portion. To choose a model with structured output support, generate a new output.",
     "invalid_response_shape": "The model did not return a summary with supporting evidence. Retry this portion. To change models, generate a new output.",
     "invalid_evidence_shape": "The model returned an evidence item without a valid claim and a nonempty bounded list of source passage IDs. Retry this portion.",
@@ -923,7 +928,7 @@ async def process_section_summary(
         first_choice = choices[0] if isinstance(choices, list) and choices else None
         text = extract_response_content(response)
         raw_text = text if isinstance(text, str) else ""
-        unknown = sorted(set(re.findall(r"\bE\d+\.\d+\.\d+\b", raw_text)) - known) if not structured else []
+        unknown = sorted(section_references(raw_text) - known) if not structured else []
         # Owner-scoped artifact metadata retains bounded forensic evidence; logs and
         # generic errors continue to contain only the classified error code.
         last_completion = {
@@ -937,6 +942,12 @@ async def process_section_summary(
             "unknown_ids": [value[:64] for value in unknown[:_FAILURE_UNKNOWN_IDS]],
             "unknown_ids_truncated": len(unknown) > _FAILURE_UNKNOWN_IDS or any(len(value) > 64 for value in unknown),
         }
+        if isinstance(first_choice, dict):
+            message = first_choice.get("message")
+            if (first_choice.get("finish_reason") == "content_filter"
+                    or (isinstance(message, dict) and message.get("refusal"))
+                    or raw_text.strip().rstrip(".").casefold() == "output violates moderation policy"):
+                raise SectionGenerationError("provider_refusal")
         if isinstance(first_choice, dict) and first_choice.get("finish_reason") == "length":
             raise SectionGenerationError("output_truncated")
         if not isinstance(text, str) or not text.strip():
