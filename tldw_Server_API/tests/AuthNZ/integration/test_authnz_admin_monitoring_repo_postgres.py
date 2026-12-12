@@ -83,3 +83,12 @@ async def test_authnz_admin_monitoring_repo_postgres_round_trip(test_db_pool: An
     assert len(events) == 2
     assert events[0]["action"] == "dismissed"
     assert events[1]["action"] == "assigned"
+
+
+@pytest.mark.asyncio
+async def test_concurrent_alert_state_postgres(test_db_pool: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """PostgreSQL shares the partial update, clear and event history contract."""
+    from tldw_Server_API.tests.helpers.admin_alert_state import check_concurrent_alert_state
+
+    assert test_db_pool.pool is not None
+    await check_concurrent_alert_state(test_db_pool, monkeypatch)
