@@ -343,11 +343,17 @@ Notes:
 - If multiple segments overlap a chunk, the first overlap is used.
 
 ## Config Settings (Regex Safety)
-Configure regex safety for `ebook_chapters` via `Config_Files/config.txt` under `[Chunking]`:
+Configure regex safety for template rules and ebook chapters via `Config_Files/config.txt` under `[Chunking]`:
 
 - `regex_timeout_seconds`
-  - Cap regex execution time (seconds) for chapter/section detection. `0` disables.
-  - Default: `0` (disabled). Example: `regex_timeout_seconds = 0.5`.
+  - Set a positive number of seconds, for example 0.5, to enforce an active deadline
+    on each template boundary or classifier search, header removal and section scan.
+    A failed boundary is skipped for the rest of that document. Failed classifiers
+    contribute no match, failed substitutions preserve the input, and incomplete
+    section lists are discarded.
+  - The shipped value 0 disables template deadlines. Only in that mode can optional
+    RE2 handle searches without explicit flags. A missing or invalid setting uses
+    two seconds. Ebook chapter detection retains its own two-second default at zero.
 
 - `regex_disable_multiprocessing`
   - When `true`, disables process-based isolation fallback and uses thread-guarded execution only.
