@@ -89,6 +89,7 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_execution_con
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_execution_contract import (
     is_transcription_error_message as _is_transcription_error_message,
 )
+from tldw_Server_API.app.core.Ingestion_Media_Processing.metric_labels import ingestion_labels
 from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import resolve_safe_local_path
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram, timeit
 from tldw_Server_API.app.core.testing import is_truthy
@@ -4147,16 +4148,10 @@ def speech_to_text(
                 label="Audio input path",
             )
         except ValueError as exc:
-            log_counter(
-                "speech_to_text_error",
-                labels={"error": "Audio path rejected", "file_path": str(raw_path)},
-            )
+            log_counter("speech_to_text_error", labels={"error": "Audio path rejected"})
             raise ValueError(str(exc)) from exc
         if not raw_path.exists():
-            log_counter(
-                "speech_to_text_error",
-                labels={"error": "Audio file not found", "file_path": str(raw_path)},
-            )
+            log_counter("speech_to_text_error", labels={"error": "Audio file not found"})
             raise FileNotFoundError(f"speech-to-text: Audio file not found at {raw_path}")
         _assert_no_symlink(raw_path, label="Audio input path")
         file_path = raw_path.resolve()
@@ -4167,7 +4162,9 @@ def speech_to_text(
         sr = input_sample_rate or 16000
         audio_path_for_model = _resample_audio_if_needed(audio_np, sr, target_sr=16000)
 
-    log_counter("speech_to_text_attempt", labels={"file_path": file_path_label, "model": whisper_model})
+    metric_model = model if provider == "whisper" else provider
+    failure_category: str | None = None
+    log_counter("speech_to_text_attempt", labels=ingestion_labels(model=metric_model))
     _check_cancel(cancel_check, label="speech-to-text")
 
     # Route to the appropriate transcription provider (only supports file paths today)
@@ -4409,7 +4406,7 @@ def speech_to_text(
             )
 
         if not segments:
-            log_counter("speech_to_text_error", labels={"error": "No transcription produced"})
+            failure_category = "No transcription produced"
             raise RuntimeError("No transcription produced. The audio may be invalid or empty.")
 
         transcription_time = time.time() - time_start
@@ -4417,9 +4414,9 @@ def speech_to_text(
         log_histogram(
             "speech_to_text_duration",
             transcription_time,
-            labels={"file_path": file_path_label, "model": whisper_model}
+            labels=ingestion_labels(model=metric_model)
         )
-        log_counter("speech_to_text_success", labels={"file_path": file_path_label, "model": whisper_model, "segments": len(segments)})
+        log_counter("speech_to_text_success", labels=ingestion_labels(model=metric_model))
 
         # Persist transcription to disk for cache-aware callers (unless disabled)
         _persist_allowed = (file_path is not None) and (PERSIST_TRANSCRIPTS_DEFAULT if persist_segments is None else persist_segments)
@@ -4457,7 +4454,7 @@ def speech_to_text(
         logging.error(f"speech-to-text: Error transcribing audio {file_path_label}: {e}", exc_info=True)
         log_counter(
             "speech_to_text_error",
-            labels={"file_path": file_path_label, "model": whisper_model, "error": type(e).__name__}
+            labels=ingestion_labels(model=metric_model, error=failure_category or e)
         )
         if file_path is not None:
             raise RuntimeError(f"speech-to-text: Error during transcription of {file_path.name}") from e
@@ -4745,7 +4742,7 @@ def convert_to_wav(
             ffmpeg command returns non-zero exit code). This can also wrap other
             unexpected errors during ffmpeg execution.
     """
-    log_counter("convert_to_wav_attempt", labels={"file_path": video_file_path})
+    log_counter("convert_to_wav_attempt")
     start_time = time.time()
 
     input_path = Path(video_file_path)
@@ -4780,7 +4777,7 @@ def convert_to_wav(
             logging.info(
                 f"Skipping conversion for WAV input (overwrite=False): {out_path}"
             )
-            log_counter("convert_to_wav_skipped", labels={"file_path": video_file_path})
+            log_counter("convert_to_wav_skipped")
             return str(out_path)
         else:
             # Select a new output filename in the same directory
@@ -4795,7 +4792,7 @@ def convert_to_wav(
 
     if out_path.exists() and not overwrite:
         logging.info(f"Skipping conversion as WAV file already exists and overwrite=False: {out_path}")
-        log_counter("convert_to_wav_skipped", labels={"file_path": video_file_path})
+        log_counter("convert_to_wav_skipped")
         return str(out_path)
 
     if end_time is not None:
@@ -5006,7 +5003,6 @@ def convert_to_wav(
             logging.info(f"Conversion to WAV completed successfully: {out_path}")
             if result.stderr: # Log warnings even on success
                 logging.warning(f"FFmpeg potential warnings for '{input_path.name}': {result.stderr.strip()}")
-            log_counter("convert_to_wav_success", labels={"file_path": video_file_path})
 
     except TranscriptionCancelled:
          if out_path.exists():
@@ -5015,13 +5011,13 @@ def convert_to_wav(
          raise
     except ConversionError:
          # Re-raise ConversionError explicitly to ensure it's caught
-         log_counter("convert_to_wav_error", labels={"file_path": video_file_path, "error": "ffmpeg_failed"})
+         log_counter("convert_to_wav_error", labels={"error": "ffmpeg_failed"})
          raise
     except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS as e:
         # Catch other potential errors like permissions, etc.
         error_msg = f"Unexpected error during ffmpeg execution for '{input_path.name}': {e}"
         logging.error(error_msg, exc_info=True)
-        log_counter("convert_to_wav_error", labels={"file_path": video_file_path, "error": str(e)})
+        log_counter("convert_to_wav_error", labels=ingestion_labels(error=e))
         # Clean up potentially corrupted output file
         if out_path.exists():
              with contextlib.suppress(OSError):
@@ -5029,7 +5025,8 @@ def convert_to_wav(
         raise ConversionError(error_msg) from e # Wrap other errors in ConversionError
 
     conversion_time = time.time() - start_time
-    log_histogram("convert_to_wav_duration", conversion_time, labels={"file_path": video_file_path})
+    log_counter("convert_to_wav_success")
+    log_histogram("convert_to_wav_duration", conversion_time)
 
     gc.collect()
     return str(out_path)
