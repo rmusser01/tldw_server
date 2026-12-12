@@ -15,6 +15,7 @@ import pytest
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
 from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import PGUsageSchemaError
+from tldw_Server_API.app.core.DB_Management.backends import pg_prototype_schema
 from tldw_Server_API.app.core.exceptions import SchemaReadinessError
 
 
@@ -236,6 +237,7 @@ async def test_init_auth_services_runs_pg_extras_when_pool_present(
         ensure_virtual_key_counters_pg=_make_pg_ensure("virtual_key_counters"),
         ensure_llm_provider_overrides_pg=_make_pg_ensure("provider_overrides"),
     )
+    monkeypatch.setattr(pg_prototype_schema, "ensure_prototype_tables_pg", _make_pg_ensure("prototypes"))
 
     startup_auth = _import_startup_auth()
 
@@ -260,6 +262,7 @@ async def test_init_auth_services_runs_pg_extras_when_pool_present(
         "privilege_snapshots",
         "api_keys",
         "usage",
+        "prototypes",
         "virtual_key_counters",
         "provider_overrides",
     ]
@@ -410,6 +413,7 @@ async def test_pg_usage_ddl_failure_classification_survives_canonical_transactio
         "ensure_api_keys_tables_pg",
     ):
         monkeypatch.setattr(pg_migrations_extra, name, _successful_ensure)
+    monkeypatch.setattr(pg_prototype_schema, "ensure_prototype_tables_pg", _later_ensure("prototypes"))
     monkeypatch.setattr(pg_migrations_extra, "ensure_virtual_key_counters_pg", _later_ensure("counters"))
     monkeypatch.setattr(pg_migrations_extra, "ensure_llm_provider_overrides_pg", _later_ensure("overrides"))
     startup_auth = _import_startup_auth()
@@ -427,7 +431,7 @@ async def test_pg_usage_ddl_failure_classification_survives_canonical_transactio
     try:
         if failure_kind in {"timeout", "socket"}:
             await startup_auth._ensure_pg_extras(db_pool)
-            assert later_ensures == ["counters", "overrides"]
+            assert later_ensures == ["prototypes", "counters", "overrides"]
             assert any(record["level"].name == "WARNING" for record in records)
         elif failure_kind == "cancelled":
             startup_task = asyncio.create_task(startup_auth._ensure_pg_extras(db_pool))
@@ -516,6 +520,7 @@ async def test_pg_ensure_false_emits_high_signal_warning(
         **pg_ensures,
     )
     startup_auth = _import_startup_auth()
+    monkeypatch.setattr(pg_prototype_schema, "ensure_prototype_tables_pg", _successful_ensure)
     warnings: list[str] = []
     monkeypatch.setattr(startup_auth.logger, "warning", warnings.append)
 
@@ -627,6 +632,7 @@ async def test_pg_authnz_core_readiness_failure_blocks_startup(
         ("ensure_authnz_token_blacklist_pg", "AUTHNZ_PG_TOKEN_BLACKLIST_NOT_READY"),
         ("ensure_resource_daily_ledger_pg", "AUTHNZ_PG_DAILY_LEDGER_NOT_READY"),
         ("ensure_org_stt_settings_pg", "AUTHNZ_PG_STT_SCHEMA_NOT_READY"),
+        ("ensure_prototype_tables_pg", "AUTHNZ_PG_PROTOTYPE_SCHEMA_NOT_READY"),
         ("ensure_admin_monitoring_tables_pg", "AUTHNZ_PG_MONITORING_SCHEMA_NOT_READY"),
     ],
 )
@@ -666,7 +672,10 @@ async def test_pg_required_schema_readiness_failure_blocks_startup(
         "ensure_virtual_key_counters_pg": _successful_ensure,
         "ensure_llm_provider_overrides_pg": _successful_ensure,
     }
-    pg_ensures[ensure_name] = _required_ensure
+    if ensure_name == "ensure_prototype_tables_pg":
+        monkeypatch.setattr(pg_prototype_schema, ensure_name, _required_ensure)
+    else:
+        pg_ensures[ensure_name] = _required_ensure
     _install_module(
         monkeypatch,
         "tldw_Server_API.app.core.AuthNZ.pg_migrations_extra",
