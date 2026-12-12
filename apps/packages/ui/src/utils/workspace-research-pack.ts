@@ -122,6 +122,10 @@ const validateChatbookInventory = async (zip: JSZip, mediaIds: string[], noteIds
   return items
 }
 
+// JSZip drops size metadata for zero-byte files on reload. Keep Markdown views
+// readable by the bounded importer while leaving canonical JSON untouched.
+const markdownView = (text?: string | null): string => text || "\n"
+
 export const buildCompleteResearchPack = async ({ bundle, chatbook, notes, sourceWorkspaceId }: {
   bundle: WorkspaceExportBundle
   chatbook: Uint8Array
@@ -188,7 +192,7 @@ export const buildCompleteResearchPack = async ({ bundle, chatbook, notes, sourc
   for (const [index, artifact] of bundle.workspace.snapshot.generatedArtifacts.entries()) {
     const stem = `artifact-${index + 1}`
     const imported = ["workspace_snapshot_import", "research_pack_import"].includes(String(artifact.producerMetadata?.origin))
-    zip.file(`offline/reports/${stem}.md`, artifact.reviewMetadata ? renderSectionReviewExport(artifact) : artifact.content || "")
+    zip.file(`offline/reports/${stem}.md`, markdownView(artifact.reviewMetadata ? renderSectionReviewExport(artifact) : artifact.content))
     const savedAnalysis = artifact.data?.sectionAnalysis ?? readWorkspaceArtifactClientPayload(artifact.versionMetadata).data?.sectionAnalysis
     const analysis = record(savedAnalysis) ? savedAnalysis : null
     let body = textBlock(artifact.content || artifact.errorMessage || "No completed text is available.")
@@ -219,16 +223,16 @@ export const buildCompleteResearchPack = async ({ bundle, chatbook, notes, sourc
     reportLinks.push(`<li><a href="reports/${stem}.html">${escapeHtml(typeLabel)} — ${escapeHtml(artifact.title)}</a> — ${escapeHtml(artifact.status)}${reviewLabel ? ` · Review: ${escapeHtml(reviewLabel)}` : ""}</li>`)
   }
   const noteLinks = notes.map((note, index) => {
-    zip.file(`offline/notes/note-${index + 1}.md`, note.content)
+    zip.file(`offline/notes/note-${index + 1}.md`, markdownView(note.content))
     zip.file(`offline/notes/note-${index + 1}.html`, htmlPage(note.title, textBlock(stripKnowledgeNoteProvenance(note.content))))
     return `<li><a href="notes/note-${index + 1}.html">${escapeHtml(note.title)}</a></li>`
   })
   if (bundle.workspace.snapshot.currentNote.isDirty) {
-    zip.file("offline/current-note-draft.md", bundle.workspace.snapshot.currentNote.content)
+    zip.file("offline/current-note-draft.md", markdownView(bundle.workspace.snapshot.currentNote.content))
     noteLinks.push('<li><a href="current-note-draft.md">Current unsaved Note draft</a></li>')
   }
   const messages = bundle.workspace.chatSession?.messages || []
-  zip.file("offline/chat.md", messages.map(message => `## ${message.name || (message.isBot ? "Assistant" : "You")}\n\n${message.message}${message.isBot ? `\n\n${renderClaimVerification(message.metadataExtra?.[CLAIM_VERIFICATION_KEY], message.message, message.metadataExtra?.[CLAIM_VERIFICATION_IMPORTED_KEY] === true)}` : ""}`).join("\n\n"))
+  zip.file("offline/chat.md", markdownView(messages.map(message => `## ${message.name || (message.isBot ? "Assistant" : "You")}\n\n${message.message}${message.isBot ? `\n\n${renderClaimVerification(message.metadataExtra?.[CLAIM_VERIFICATION_KEY], message.message, message.metadataExtra?.[CLAIM_VERIFICATION_IMPORTED_KEY] === true)}` : ""}`).join("\n\n")))
   zip.file("offline/chat.html", htmlPage("Saved conversation", messages.map(message => `<h2>${escapeHtml(message.name || (message.isBot ? "Assistant" : "You"))}</h2>${textBlock(message.message)}${(message.sources || []).filter(record).map(source => {
     const metadata = record(source.metadata) ? source.metadata : source
     const spans = projectPdfPageSpans(metadata.page_spans)?.map(span => ({

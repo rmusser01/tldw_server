@@ -22,6 +22,21 @@ const chatbook = async (missing = false) => {
 }
 
 describe("complete research pack archive", () => {
+  it("reopens a workspace without chat or populated Markdown views", async () => {
+    const bundle = portableFixture()
+    delete bundle.workspace.chatSession
+    const { currentNote, generatedArtifacts } = bundle.workspace.snapshot
+    currentNote.content = ""
+    generatedArtifacts[0].content = ""
+    const blob = await buildCompleteResearchPack({
+      bundle, chatbook: await chatbook(), notes: [currentNote], sourceWorkspaceId: "old"
+    })
+    const restored = await parseCompleteResearchPack(new File([await readBlobBytes(blob)], "empty-views.zip"))
+    expect(restored?.bundle.workspace.chatSession).toBeUndefined()
+    expect(restored?.bundle.workspace.snapshot.generatedArtifacts[0].content).toBe("")
+    expect(restored?.notes[0].content).toBe("")
+  })
+
   it("shows processing and overview coverage separately for a partial canonical-only artifact", async () => {
     const bundle = portableFixture()
     const artifact = bundle.workspace.snapshot.generatedArtifacts[0]
