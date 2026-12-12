@@ -9,7 +9,10 @@ from typing import Any
 
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError, ConflictError
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError as MediaDatabaseError
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.session import MediaDbSession
 from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.StudyPacks.source_resolver import SUPPORTED_SOURCE_TYPES, StudySourceResolver
 
 from .actions import remap_unicode_snapshot_selection
 from .flashcard_adapter import build_flashcard_suggestion_context, extract_flashcard_suggestion_evidence
@@ -437,47 +440,58 @@ def get_anchor_status(
 def _source_available_from_note_db(
     note_db: CharactersRAGDB,
     *,
-    source_type: str | None,
-    source_id: str | None,
+    source_type: str,
+    source_id: str,
 ) -> bool:
     """Return whether a frozen evidence source still resolves in the note database."""
 
-    if not source_type or not source_id:
-        return False
-    normalized_source_type = source_type.strip().lower()
-    normalized_source_id = source_id.strip()
-    if not normalized_source_id:
-        return False
+    if source_type == "flashcard_deck":
+        deck = note_db.flashcard_store.get_deck(int(source_id))
+        return bool(deck) and not bool(deck.get("deleted"))
+    if source_type == "flashcard_card":
+        card = note_db.flashcard_store.get_flashcard(source_id)
+        if not card:
+            return False
+        deck_id = card.get("deck_id")
+        if deck_id is None:
+            return True
+        deck = note_db.flashcard_store.get_deck(int(deck_id))
+        return bool(deck) and not bool(deck.get("deleted"))
+    if source_type == "quiz":
+        return note_db.get_quiz(int(source_id)) is not None
+    if source_type == "quiz_attempt":
+        return note_db.get_attempt(int(source_id)) is not None
+    return False
 
-    try:
-        if normalized_source_type == "flashcard_deck":
-            with contextlib.suppress(TypeError, ValueError):
-                deck = note_db.flashcard_store.get_deck(int(normalized_source_id))
-                return bool(deck) and not bool(deck.get("deleted"))
-            return False
-        if normalized_source_type == "flashcard_card":
-            card = note_db.flashcard_store.get_flashcard(normalized_source_id)
-            if not card:
-                return False
-            deck_id = card.get("deck_id")
-            if deck_id is None:
-                return True
-            with contextlib.suppress(TypeError, ValueError):
-                deck = note_db.flashcard_store.get_deck(int(deck_id))
-                return bool(deck) and not bool(deck.get("deleted"))
-            return False
-        if normalized_source_type == "quiz":
-            with contextlib.suppress(TypeError, ValueError):
-                return note_db.get_quiz(int(normalized_source_id)) is not None
-            return False
-        if normalized_source_type == "quiz_attempt":
-            with contextlib.suppress(TypeError, ValueError):
-                return note_db.get_attempt(int(normalized_source_id)) is not None
-            return False
-    except CharactersRAGDBError:
-        return False
 
-    return True
+def _load_live_source(
+    note_db: CharactersRAGDB,
+    resolver: StudySourceResolver,
+    *,
+    source_type: str,
+    source_id: str,
+    owner_id: int | None,
+) -> dict[str, Any] | None:
+    """Return data visible under the current scope for a resolved source."""
+    kind = source_type.casefold()
+    live = {"source_available": True, "source_type": source_type, "source_id": source_id}
+    if kind not in SUPPORTED_SOURCE_TYPES:
+        return live if _source_available_from_note_db(note_db, source_type=kind, source_id=source_id) else None
+
+    source = resolver.resolve([{"source_type": kind, "source_id": source_id}]).items[0]
+    if kind == "message":
+        if owner_id is None:
+            return None
+        conversation = note_db.get_conversation_by_id(source.locator["conversation_id"])
+        # The frozen source reference carries no workspace scope.
+        if (
+            conversation is None
+            or str(conversation.get("client_id")) != str(owner_id)
+            or (conversation.get("scope_type") or "global") != "global"
+        ):
+            return None
+    live["excerpt_text"] = source.evidence_text
+    return live
 
 
 def load_live_evidence_for_snapshot(
@@ -485,15 +499,16 @@ def load_live_evidence_for_snapshot(
     *,
     note_db: CharactersRAGDB,
     principal: AuthPrincipal,
+    media_db: MediaDbSession | None = None,
 ) -> dict[str, Any]:
-    """Hydrate best-effort live evidence for a stored snapshot."""
+    """Hydrate current evidence per topic using the viewer's scoped database handles."""
 
-    _ = principal
     payload = snapshot_row.get("payload_json") or {}
     topics = payload.get("topics") if isinstance(payload, Mapping) else []
     if not isinstance(topics, list):
         return {}
 
+    resolver = StudySourceResolver(db=note_db, media_db=media_db)
     live_evidence: dict[str, Any] = {}
     for index, topic in enumerate(topics, start=1):
         if not isinstance(topic, Mapping):
@@ -501,21 +516,17 @@ def load_live_evidence_for_snapshot(
         topic_id = _safe_text(topic.get("id")) or f"topic-{index}"
         source_type = _safe_text(topic.get("source_type"))
         source_id = _safe_text(topic.get("source_id"))
-        source_available = _source_available_from_note_db(
-            note_db,
-            source_type=source_type,
-            source_id=source_id,
-        )
-        item: dict[str, Any] = {
-            "source_available": source_available,
-        }
-        if source_type:
-            item["source_type"] = source_type
-        if source_id:
-            item["source_id"] = source_id
-        if not source_available:
-            item["reason"] = "unavailable"
-        live_evidence[topic_id] = item
+        item = None
+        if source_type and source_id:
+            with contextlib.suppress(OverflowError, ValueError, PermissionError, CharactersRAGDBError, MediaDatabaseError):
+                item = _load_live_source(
+                    note_db,
+                    resolver,
+                    source_type=source_type,
+                    source_id=source_id,
+                    owner_id=principal.user_id,
+                )
+        live_evidence[topic_id] = item or {"source_available": False, "reason": "unavailable"}
     return live_evidence
 
 
