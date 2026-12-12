@@ -29,6 +29,7 @@ ADR required: no. UI-only use of existing authenticated chat and playback. ADR-0
 Plan: IMPLEMENTATION_PLAN_guide_16351.md. Use Page Help, bounded transient pointers, opt-in TTS and local gesture/step reactions.
 Completed the three planned stages and retired the temporary plan. Updated the Buddy user guide and Tutorial System developer guide. Authored UI context only, opt-in speech, step reactions and local pats. ChatCompletionRequest validated with saving disabled and tool choice none.
 Verification passed. 41 focused Vitest tests in the checkout and 474 tests across 42 files in a HEAD snapshot with this UI delta, isolating unrelated Prompts edits. Focused TypeScript, ESLint, diff checks and Chromium at 1100 and 360 px passed. Browser tests used local model and speech fixtures, no live provider call. Bandit ran on the UI scope with zero Python lines and no findings.
+Draft PR #5035 against dev at https://github.com/rmusser01/tldw_server/pull/5035 covers TASK-16350, TASK-16351, TASK-16361 and TASK-16364. Integration preserved dev’s avatar video callbacks. All 260 tests in 17 suites, focused TypeScript and ESLint passed. No new ADR required. ADR-009, ADR-046 and ADR-137 retain the existing Chat, Persona Live and Buddy boundaries.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
