@@ -37,6 +37,19 @@ describe("complete research pack archive", () => {
     expect(restored?.notes[0].content).toBe("")
   })
 
+  it("does not interpret bracketed years and URL escapes inside exact source quotes", async () => {
+    const bundle = portableFixture()
+    const artifact = bundle.workspace.snapshot.generatedArtifacts[0]
+    const quote = "URL%20%E2%80\n[2015] Policy [55] /pdf/E9-31418.pdf"
+    artifact.content = "Fact [E1.1.1]\n  > " + quote + "\n"
+    artifact.data = { sectionAnalysis: { schemaVersion: 1, sections: [
+      { title: "Agency", status: "completed", content: "Fact [E1.1.1]", batches: [{ evidence: [{ id: "E1.1.1", quote }] }] }
+    ] } }
+    const blob = await buildCompleteResearchPack({ bundle, chatbook: await chatbook(), notes: [bundle.workspace.snapshot.currentNote], sourceWorkspaceId: "old" })
+    const zip = await JSZip.loadAsync(await readBlobBytes(blob))
+    expect(await zip.file("offline/reports/artifact-1.md")!.async("string")).toContain(quote)
+  })
+
   it("keeps unresolved citations in the backup only and explains how to recover", async () => {
     const bundle = portableFixture()
     const artifact = bundle.workspace.snapshot.generatedArtifacts[0]

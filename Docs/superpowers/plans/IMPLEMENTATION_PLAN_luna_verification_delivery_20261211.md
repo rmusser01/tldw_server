@@ -7,7 +7,7 @@ Require equivalent reasoning in both gateways and faithful numeric and negative 
 Run Luna on a new upload and compare positive and negative controls.
 ## Stage 3 — Publication (Complete)
 Test unresolved identifiers in draft and report outputs.
-## Stage 4 — Retrieval and recovery (In Progress)
+## Stage 4 — Retrieval and recovery (Complete)
 Verify indexing and actionable failure states with regression tests.
 ## Stage 5 — Qualification (In Progress)
 Repeat from empty storage. Check citations, export, control labels, Bandit and PR checks.

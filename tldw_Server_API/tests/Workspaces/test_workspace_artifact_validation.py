@@ -291,3 +291,17 @@ def test_malformed_section_records_fail_closed():
     artifact = {"review_state": "accepted", "version_metadata": {"workspaceClient": {"data": {"sectionAnalysis": analysis}}}}
     with pytest.raises(WorkspaceArtifactExportStateError, match="workspace_artifact_unresolved_citation"):
         export_workspace_artifact_version(artifact, export_format="md")
+
+
+@pytest.mark.parametrize("tail", ["", "\nUnmatched [E2.5]"])
+def test_export_exempts_only_exact_rendered_source_quotes(tail):
+    quote = "URL%20%E2%80\n[2015] Policy [55] /pdf/E9-31418.pdf"
+    entry = {"id": "E1.1.1", "quote": quote}
+    analysis = {"sections": [{"content": "Fact [E1.1.1]", "batches": [{"evidence": [entry]}]}]}
+    artifact = {"review_state": "accepted", "content": f"Fact [E1.1.1]\n  > {quote}\n{tail}",
+                "version_metadata": {"workspaceClient": {"data": {"sectionAnalysis": analysis}}}}
+    if tail:
+        with pytest.raises(WorkspaceArtifactExportStateError, match="workspace_artifact_unresolved_citation"):
+            export_workspace_artifact_version(artifact, export_format="md")
+    else:
+        assert quote in export_workspace_artifact_version(artifact, export_format="md")["content"]

@@ -129,6 +129,7 @@ const markdownView = (text?: string | null): string => text || "\n"
 // Keep the complete draft in the restore bundle, never in a distributable report.
 function unresolvedSectionReport(analysis: Record<string, unknown>, content: unknown): boolean {
   const all = new Set<string>()
+  let body = String(content || "")
   const invalid = (text: unknown, receipt: unknown, allowed: Set<string>) => {
     const findings = record(receipt) && Array.isArray(receipt.findings) ? receipt.findings : []
     if (findings.some(item => record(item) && ["citation_not_resolved", "citation_source_changed_or_unresolved"].includes(String(item.reason)))) return true
@@ -153,12 +154,16 @@ function unresolvedSectionReport(analysis: Record<string, unknown>, content: unk
         if (typeof item.id === "string" && /^E\d+\.\d+\.\d+$/.test(item.id)) {
           local.add(item.id)
           all.add(item.id)
+          // Ignore only exact source excerpts embedded by the Markdown renderer.
+          if (typeof item.quote === "string" && invalid(item.quote, null, all)) {
+            body = body.split("\n  > " + item.quote + "\n").join("\n")
+          }
         }
       }
     }
     if (invalid(section.content, section.claim_verification, local)) return true
   }
-  return invalid(analysis.synthesis, analysis.synthesis_verification, all) || invalid(content, null, all)
+  return invalid(analysis.synthesis, analysis.synthesis_verification, all) || invalid(body, null, all)
 }
 
 export const buildCompleteResearchPack = async ({ bundle, chatbook, notes, sourceWorkspaceId }: {

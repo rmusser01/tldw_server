@@ -242,14 +242,23 @@ def _check_section_citations(artifact: Mapping[str, Any]) -> None:
         ):
             raise WorkspaceArtifactExportStateError("workspace_artifact_unresolved_citation")
 
+    body = str(artifact.get("content") or "")
     all_ids: set[str] = set()
     for section in records(analysis, "sections"):
-        local = {entry["id"] for batch in records(section, "batches") for entry in records(batch, "evidence")
-                 if isinstance(entry.get("id"), str) and re.fullmatch(r"E\d+\.\d+\.\d+", entry["id"])}
+        local: set[str] = set()
+        for batch in records(section, "batches"):
+            for entry in records(batch, "evidence"):
+                identifier = entry.get("id")
+                if isinstance(identifier, str) and re.fullmatch(r"E\d+\.\d+\.\d+", identifier):
+                    local.add(identifier)
+                    # The renderer appends literal PDF excerpts, including source footnotes.
+                    quote = entry.get("quote")
+                    if isinstance(quote, str) and section_references(quote):
+                        body = body.replace(f"\n  > {quote}\n", "\n")
         check(section.get("content"), section.get("claim_verification"), local)
         all_ids.update(local)
     check(analysis.get("synthesis"), analysis.get("synthesis_verification"), all_ids)
-    check(artifact.get("content"), None, all_ids)
+    check(body, None, all_ids)
 
 
 def validate_workspace_artifact_for_export(artifact: Mapping[str, Any]) -> dict[str, Any]:
