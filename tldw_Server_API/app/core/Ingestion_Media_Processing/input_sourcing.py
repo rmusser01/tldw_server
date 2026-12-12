@@ -21,15 +21,18 @@ from pathlib import Path as FilePath
 from typing import Any
 
 import aiofiles
+import anyio
 
 from tldw_Server_API.app.core.config import loaded_config_data
 from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import exception_type_for_log
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink import (
     FileValidationError,
     FileValidator,
+    ValidationResult,
     _extension_candidates,
     process_and_validate_file,
 )
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Utils.Utils import logging, sanitize_filename
 from tldw_Server_API.app.core.Utils.Utils import logging as logger
 
@@ -87,6 +90,73 @@ class TempDirManager:
         return self.temp_dir_path
 
 
+def _validate_saved_upload(
+    local_file_path: Path,
+    original_filename: str,
+    file_extension: str,
+    validator: FileValidator,
+    expected_media_type_key: str | None,
+    normalized_allowed_extensions: set[str] | None,
+    skip_archive_scanning: bool,
+) -> ValidationResult:
+    """Keep MIME, archive and sanitizer work together on the validation worker."""
+    archive_exts = {
+        ".zip",
+        ".tar",
+        ".tgz",
+        ".tar.gz",
+        ".tbz2",
+        ".tar.bz2",
+        ".txz",
+        ".tar.xz",
+    }
+    is_pst_ost = file_extension in {".pst", ".ost"}
+    pst_accepted = normalized_allowed_extensions is not None and (
+        ".pst" in normalized_allowed_extensions or ".ost" in normalized_allowed_extensions
+    )
+
+    if skip_archive_scanning and file_extension in archive_exts:
+        return validator.validate_file(
+            local_file_path,
+            original_filename=original_filename,
+            media_type_key="archive",
+        )
+    elif is_pst_ost and pst_accepted:
+        return validator.validate_file(
+            local_file_path,
+            original_filename=original_filename,
+            media_type_key="email",
+            allowed_mimetypes_override=set(),
+        )
+    else:
+        try:
+            from tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink import (
+                _resolve_media_type_key as _resolve_media_type_key_for_upload,
+            )
+
+            inferred_media_key = _resolve_media_type_key_for_upload(
+                original_filename or str(local_file_path)
+            )
+        except Exception:
+            inferred_media_key = None
+        media_key_override = expected_media_type_key or inferred_media_key
+        return process_and_validate_file(
+            local_file_path,
+            validator,
+            original_filename=original_filename,
+            media_type_key_override=media_key_override,
+        )
+
+
+async def _close_upload(file: Any) -> None:
+    """Release either an async upload or a synchronous file wrapper."""
+    close = getattr(file, "close", None)
+    if asyncio.iscoroutinefunction(close):
+        await close()
+    elif callable(close):
+        close()
+
+
 async def save_uploaded_files(
     files: list[aiofiles.threadpool.binary.AsyncBufferedIOBase],  # UploadFile duck type
     temp_dir: Path,
@@ -128,7 +198,7 @@ async def save_uploaded_files(
     normalized_allowed_extensions = {ext.lower().strip() for ext in allowed_extensions} if allowed_extensions else None
     logger.debug(f"Allowed extensions for upload: {normalized_allowed_extensions}")
 
-    for file in files:
+    for index, file in enumerate(files):
         original_filename = getattr(file, "filename", None)
         input_ref = original_filename or f"upload_{uuid.uuid4()}"
         local_file_path: Path | None = None
@@ -427,52 +497,20 @@ async def save_uploaded_files(
                 continue
 
             try:
-                archive_exts = {
-                    ".zip",
-                    ".tar",
-                    ".tgz",
-                    ".tar.gz",
-                    ".tbz2",
-                    ".tar.bz2",
-                    ".txz",
-                    ".tar.xz",
-                }
-                is_pst_ost = file_extension in {".pst", ".ost"}
-                pst_accepted = normalized_allowed_extensions is not None and (
-                    ".pst" in normalized_allowed_extensions or ".ost" in normalized_allowed_extensions
-                )
-
-                if skip_archive_scanning and file_extension in archive_exts:
-                    validation_result = validator.validate_file(
+                # Only one file per batch enters the bounded AnyIO worker pool.
+                # Drain the worker before the request can remove its directory.
+                validation_result = await await_owned_worker(
+                    anyio.to_thread.run_sync(
+                        _validate_saved_upload,
                         local_file_path,
-                        original_filename=original_filename,
-                        media_type_key="archive",
-                    )
-                elif is_pst_ost and pst_accepted:
-                    validation_result = validator.validate_file(
-                        local_file_path,
-                        original_filename=original_filename,
-                        media_type_key="email",
-                        allowed_mimetypes_override=set(),
-                    )
-                else:
-                    try:
-                        from tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink import (
-                            _resolve_media_type_key as _resolve_media_type_key_for_upload,
-                        )
-
-                        inferred_media_key = _resolve_media_type_key_for_upload(
-                            original_filename or str(local_file_path)
-                        )
-                    except Exception:
-                        inferred_media_key = None
-                    media_key_override = expected_media_type_key or inferred_media_key
-                    validation_result = process_and_validate_file(
-                        local_file_path,
+                        original_filename,
+                        file_extension,
                         validator,
-                        original_filename=original_filename,
-                        media_type_key_override=media_key_override,
+                        expected_media_type_key,
+                        normalized_allowed_extensions,
+                        skip_archive_scanning,
                     )
+                )
             except FileValidationError as validation_err:
                 issues = getattr(validation_err, "issues", None) or [str(validation_err)]
                 logger.warning("Upload validation raised an error (error_type={}, issue_count={})", exception_type_for_log(validation_err), len(issues))
@@ -543,13 +581,16 @@ async def save_uploaded_files(
                     logger.debug(f"Cleaned up partially saved/failed file: {local_file_path}")
                 except OSError as unlink_err:  # pragma: no cover - defensive
                     logger.warning("Failed upload cleanup failed (error_type={})", exception_type_for_log(unlink_err))
+        except asyncio.CancelledError:
+            # Unvisited uploads will never reach their own finally block.
+            for pending in files[index + 1:]:
+                try:
+                    await _close_upload(pending)
+                except Exception as exc:
+                    logger.warning("Pending upload cleanup failed (error_type={})", exception_type_for_log(exc))
+            raise
         finally:
-            # Ensure the UploadFile is closed, releasing resources
-            close = getattr(file, "close", None)
-            if asyncio.iscoroutinefunction(close):
-                await close()  # type: ignore[arg-type]
-            elif callable(close):
-                close()
+            await _close_upload(file)
 
     return processed_files, file_handling_errors
 
