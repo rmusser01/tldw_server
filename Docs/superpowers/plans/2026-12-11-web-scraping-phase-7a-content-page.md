@@ -14,12 +14,28 @@
 
 ---
 
+### Execution checkpoints (TASK-16343)
+
+Use two sequential implementers. Checkpoint A owns Tasks 1 and 2 together;
+checkpoint B owns Task 3. The controller records the immutable baseline
+(`75863214e0` for this run), runs Task 4 before each commit, regenerates the
+inventory, updates backlog-py and commits only the reviewed checkpoint.
+Each worker reinitializes paths below in its own shell and receives the
+baseline and task ID explicitly. Never recalculate BASE after checkpoint A.
+Require independent specification review followed by quality review at each
+checkpoint; correct findings and recheck before advancing.
+
+Before any source edits run the Task 4 pytest selection without the new file
+and capture Bandit JSON for every existing touched Python file. Compare findings
+by rule and code, not line. Record baseline failures separately.
+
 ### Task 1: Freeze legacy behavior before editing production
 
 - [ ] Start from current dev plus the approved docs. Search backlog-py for `is_content_page` and find or create a separate implementation task linked to TASK-16185 before editing. Record its ID as `TASK`. Activate the project venv. From the repository root define:
 
 ```bash
-BASE=$(git rev-parse HEAD)
+BASE=75863214e0
+TASK=TASK-16343
 W=tldw_Server_API/app/core/Web_Scraping
 T=tldw_Server_API/tests/Web_Scraping
 F=$T/test_phase7a_content_page.py
@@ -37,7 +53,7 @@ python -m pytest -q "$I" "$T/test_phase4_consumer_imports.py"
 
 Expect green tests and the two documented production consumers. Check dynamic lookups, patches, and annotation consumers too. Investigate drift before proceeding. Do not absorb unrelated inventory fixes.
 
-- [ ] Create `$F` with the following characterization tests. Expected values are literal, never calculated using the new function.
+- [ ] Create `$F` with the following characterization tests. Expected values are literal, never calculated using the new function. Extend the matrix with all 19 literal exclusions in query strings on an allowed path so extension rejection cannot mask a missing pattern. Include a positive control.
 
 ```python
 from inspect import signature
@@ -158,6 +174,9 @@ python -c 'from tldw_Server_API.app.core.Web_Scraping import Article_Extractor_L
 
 ### Task 3: Require the canonical import, then migrate callers
 
+- [ ] Before changing callers, exercise real Watchlists sitemap and HTML fallback with mocked transport and test mode off. Assert both allowed and excluded links. Capture the enhanced service's actual `_crawl_report` callbacks for sitemap, recursive and URL-level runs; test allowed, excluded and over-depth cases. Keep these offline checks in `$F` or the existing Watchlists preview suite. Confirm green against the legacy imports.
+- [ ] Require the Watchlists import inside the existing guarded try in `fetch_site_top_links`, not at module scope, and the service binding at module scope. Check AST placement in addition to the name checks. Verify red before migration.
+
 - [ ] Edit `$T/test_phase4_consumer_imports.py`. Define the filters module constant beside `LEGACY_MODULE`. In **both** existing entries for `$A` and `$S` replace the old helper exception with these two expectations, preserving all unrelated expectations:
 
 ```python
@@ -197,7 +216,9 @@ python -m pytest -q "$F" "$I" "$T/test_phase4_consumer_imports.py" \
     "$T/test_phase4_article_orchestration.py" "$T/test_phase5_profile_contracts.py" \
     "$T/test_phase5_crawl_composition.py" "$T/test_phase5_adapter_outcomes.py" \
     tldw_Server_API/tests/Watchlists/test_source_validation_and_preview.py \
-    tldw_Server_API/tests/WebSearch/test_phase6_compatibility.py
+    tldw_Server_API/tests/WebSearch/test_phase6_compatibility.py \
+    tldw_Server_API/tests/WebSearch/integration/test_websearch_endpoint.py::test_phase6_route_preserves_preflight_handoff \
+    tldw_Server_API/tests/WebSearch/integration/test_websearch_endpoint.py::test_phase6_capture_failure_keeps_snippet
 git diff --exit-code "$BASE" -- "$W/preflight" "$W/scraper_analyzers" "$W/orchestration" "$W/search" \
     tldw_Server_API/app/core/WebSearch tldw_Server_API/app/core/RAG
 python -m bandit "$W/filters.py" "$W/Article_Extractor_Lib.py" "$A" "$S" "$F" "$T/test_phase4_consumer_imports.py"
@@ -216,4 +237,4 @@ python -m pre_commit run
 ```
 
 - [ ] Expect no regeneration drift, no unrelated paths and passing hooks. If formatting moves imports, regenerate and recheck before committing. Use `git commit -m "Move the content-page predicate beside its filters ($TASK)"` for Task 2 and `git commit -m "Use the canonical content-page filter in both consumers ($TASK)"` for Task 3.
-- [ ] Review `git diff --name-status "$BASE" HEAD`. Require only the listed files. Record final results and independent review before publication. Keep any behavior changes, analyzer work or broad wrapper cleanup out of this PR.
+- [ ] Include any changed callback tests in Task 3 staging and Bandit. Compare inventory records by path, target, module, name and import kind: only the new test imports and two consumer removals are expected, plus verified line shifts. Review `git diff --name-status "$BASE" HEAD`. Require only the listed files. Record final results and independent review before publication. Keep any behavior changes, analyzer work or broad wrapper cleanup out of this PR.
