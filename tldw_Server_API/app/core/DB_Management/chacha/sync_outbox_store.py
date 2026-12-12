@@ -26,11 +26,23 @@ that create and deleting its row; the drain's ``delete`` and
 tombstone, which stays pending for the next drain. Both also take an optional
 ``kind``, the kind of the row as the drain listed it, as a second guard.
 
-``delete`` and ``record_attempt`` commit their own write unless the caller has
-an explicit transaction open, which they join. On PostgreSQL the drain's reads
-of the owner's rows leave the driver's implicit transaction open; joining it
-would leave the settle uncommitted, so it would be lost with an operation's
-checkout or keep its row locks on a thread's connection.
+Transactions. ``enqueue`` writes in the caller's transaction ``conn`` and
+never commits. Every other write (``delete``, ``record_attempt``,
+``delete_failed_before``, and the ``failed`` mark ``list_pending`` puts on an
+unreadable row) goes through ``db.transaction()``, which differs by backend:
+
+- **SQLite.** ChaChaNotes connections run in autocommit mode, so a read never
+  leaves a transaction open. The write joins any transaction open on the
+  thread's connection, whoever opened it: a ``db.transaction()`` block, or a
+  raw ``BEGIN`` or ``SAVEPOINT``. That transaction then decides, and a
+  rollback takes the write with it. With none open, the write runs in its own
+  ``BEGIN IMMEDIATE`` transaction and commits.
+- **PostgreSQL.** The write joins only a ``db.transaction()`` block open on
+  the handle, which then decides. Otherwise it commits, and that commit also
+  ends any implicit transaction the driver had open on the connection. The
+  drain's own reads leave one open; joining it instead would leave the write
+  uncommitted, lost with an operation's checkout or holding its row locks on a
+  thread's connection.
 
 PostgreSQL forces owner row-level security on the table; every query also
 filters on ``owner_id``.

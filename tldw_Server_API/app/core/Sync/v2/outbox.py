@@ -136,6 +136,18 @@ def drain_sync_outbox(
             failure is never raised: it leaves the rows pending. A failure to
             settle the outbox after the Sync commit is logged, not raised; the
             next drain settles those rows.
+
+    Transactions:
+        Call it outside any ChaChaNotes transaction. Each outbox write it
+        makes (a delete, a ``failed`` mark, an attempt) then commits on its
+        own, as soon as it is made. Inside one it joins instead (the outbox
+        store's module docstring says exactly when): on SQLite any
+        transaction open on the thread's connection, even one a raw
+        ``BEGIN`` or ``SAVEPOINT`` opened; on PostgreSQL a
+        ``db.transaction()`` block. That transaction then decides. Its
+        rollback restores the rows the drain settled, while what the drain
+        recorded in the Sync store stays committed, so the next drain finds
+        that history and publishes nothing twice.
     """
 
     owner_id = str(user_id)
