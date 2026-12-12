@@ -315,6 +315,50 @@ describe("AlertsTab", () => {
     expect(await screen.findByText("Rule saved · Cedar release notes")).toHaveFocus()
   })
 
+  it("saves UTC expiry, snooze and unrelated metadata together", async () => {
+    mocks.fetchRules.mockResolvedValue({ items: [{ ...rule, metadata: { retained: 1 } }], total: 1 })
+    render(<AlertsTab />)
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }))
+    fireEvent.change(screen.getByLabelText("Stop matching (UTC)"), { target: { value: "2099-03-12T06:30" } })
+    fireEvent.click(screen.getByRole("button", { name: "Snooze for 24 hours" }))
+    fireEvent.click(screen.getByRole("button", { name: "Save rule" }))
+    expect(mocks.updateRule.mock.calls[0][2].metadata).toEqual({
+      retained: 1, notification_snooze_until: expect.any(String), alert_expires_at: "2099-03-12T06:30:00.000Z"
+    })
+  })
+
+  it("displays an expired rule in UTC and allows clearing the limit", async () => {
+    mocks.fetchRules.mockResolvedValue({
+      items: [{ ...rule, metadata: { alert_expires_at: "2000-01-01T12:00:00-08:00" } }], total: 1
+    })
+    render(<AlertsTab />)
+    expect(await screen.findByText(/Expired ·/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }))
+    const expiry = screen.getByLabelText("Stop matching (UTC)")
+    expect(expiry).toHaveValue("2000-01-01T20:00")
+    fireEvent.change(expiry, { target: { value: "" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save rule" }))
+    expect(mocks.updateRule.mock.calls[0][2].metadata.alert_expires_at).toBeNull()
+  })
+
+  it.each([
+    ["logged", "Logged locally"],
+    ["batched", "Queued for digest"],
+    ["failed", "Local logging failed"],
+    ["skipped", "Skipped by severity threshold"],
+    ["error", "Notification service error"],
+    ["snoozed", "Snoozed at match time"],
+    ["private error details", "Outcome unknown"]
+  ])("explains notifier result %s without claiming delivery", async (outcome, label) => {
+    mocks.fetchAlerts.mockResolvedValue({
+      items: [{ ...alert, evidence: { notification: { outcome, recorded_at: alert.created_at } } }], total: 1
+    })
+    render(<AlertsTab />)
+    expect(await screen.findByText(label)).toBeInTheDocument()
+    expect(screen.queryByText(/private error details/)).toBeNull()
+    expect(screen.queryByText(/delivered/i)).toBeNull()
+  })
+
   it("filters by feed name", async () => {
     mocks.fetchSources.mockResolvedValue({ items: [{ id: 11, name: "Advisory feed" }], total: 1 })
     render(<AlertsTab />)
@@ -429,4 +473,28 @@ describe("AlertsTab", () => {
       expect(retryingButton).toBeDisabled()
     })
   })
+})
+
+vi.mock("@/services/recipe-persistence-uncertainty", () => ({
+  resolveRecipePersistenceOwnerView: async () => ({ ownerId: "alert-draft-test" })
+}))
+
+it("resumes a rule only by request and clears it after saving", async () => {
+  mocks.selectedWatchlistId = 42
+  mocks.alertSeed = null
+  mocks.createRule.mockResolvedValue(rule)
+  render(<AlertsTab />)
+  fireEvent.click(await screen.findByText("Create rule"))
+  fireEvent.change(screen.getByLabelText("Rule name"), { target: { value: "Saved topic" } })
+  fireEvent.change(screen.getByLabelText("Pattern"), { target: { value: "Orchard" } })
+  fireEvent.click(await screen.findByText("Save draft in this tab"))
+  fireEvent.click(screen.getByText("Cancel"))
+  fireEvent.click(screen.getByText("Create rule"))
+  expect(screen.getByLabelText("Pattern")).toHaveValue("")
+  fireEvent.click(await screen.findByText("Resume draft"))
+  expect(screen.getByLabelText("Pattern")).toHaveValue("Orchard")
+  fireEvent.click(screen.getByText("Save rule"))
+  await screen.findByText("Rule saved · Saved topic")
+  expect(JSON.stringify(sessionStorage)).not.toContain("Orchard")
+  cleanup()
 })

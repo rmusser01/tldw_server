@@ -22,6 +22,9 @@ import {
 } from "@/services/watchlists"
 import { useWatchlistsCatalog, WatchlistsCatalogPagination } from "../shared/WatchlistsCatalog"
 import { useWatchlistDraftGuard } from "../shared/useWatchlistDraftGuard"
+import { ExpiryInput, NotificationOutcome, RuleExpiry, storedExpiry } from "./AlertLifecycle"
+import { RuleAssistant } from "./RuleAssistant"
+import { useWatchlistDraft } from "../shared/useWatchlistDraft"
 import { RuleTrial } from "./RuleTrial"
 import { Alert } from "@/components/ui/primitives"
 import { useInvalidateWatchlists, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
@@ -56,6 +59,7 @@ interface RuleFormState {
   constraints?: WatchlistContentAlertRule["source_constraints"]
   metadata?: WatchlistContentAlertRule["metadata"]
   snoozeUntil?: string | null
+  expiresUtc?: string
 }
 
 const DEFAULT_RULE_FORM: RuleFormState = {
@@ -235,6 +239,14 @@ export const AlertsTab: React.FC = () => {
   const { isFetching: rulesLoading, refetch: reloadRules } = rulesQuery
   const { isFetching: alertsLoading, refetch: reloadAlerts } = alertsQuery
   const rules = Array.isArray(rulesQuery.data?.items) ? rulesQuery.data.items : EMPTY_RULES
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const future = rules.map(rule => storedExpiry(rule.metadata)?.getTime() ?? 0).filter(time => time > now)
+    if (!future.length) return
+    const delay = Math.min(86400000, Math.max(0, Math.min(...future) - Date.now()))
+    const timer = window.setTimeout(() => setNow(Date.now()), delay)
+    return () => window.clearTimeout(timer)
+  }, [rules, now])
   const alerts = Array.isArray(alertsQuery.data?.items) ? alertsQuery.data.items : EMPTY_ALERTS
   const alertsTotal = Number(alertsQuery.data?.total || 0)
   const error = alertsQuery.isError
@@ -339,6 +351,33 @@ export const AlertsTab: React.FC = () => {
     })
   }
 
+  const { controls: ruleDraft, discard: discardRuleDraft } = useWatchlistDraft({
+    open: editing,
+    watchlistId: selectedWatchlistId,
+    editor: "alerts",
+    // Never apply an article-specific draft to a rule with a different feed scope.
+    recordId: ruleForm.id ?? ruleForm.constraints?.source_ids?.join(",") ?? "new",
+    busy: ruleSaving,
+    getDraft: () => ({
+      name: ruleForm.name, pattern: ruleForm.pattern, severity: ruleForm.severity,
+      rule_kind: ruleForm.rule_kind, match_mode: ruleForm.match_mode,
+      sourceTagsText: ruleForm.sourceTagsText, expiresUtc: ruleForm.expiresUtc
+    }),
+    restore: ({ name, pattern, severity, rule_kind, match_mode, sourceTagsText, expiresUtc }) => {
+      if (typeof name !== "string" || name.length > 200 || typeof pattern !== "string" ||
+          pattern.length > 1000 || typeof sourceTagsText !== "string" ||
+          !RULE_KIND_OPTIONS.some(option => option.value === rule_kind) ||
+          !MATCH_MODE_OPTIONS.some(option => option.value === match_mode) ||
+          !SEVERITY_OPTIONS.some(option => option.value === severity) ||
+          (expiresUtc !== undefined && (typeof expiresUtc !== "string" ||
+            (expiresUtc && !/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(expiresUtc))))) return false
+      setRuleForm(current => ({
+        ...current, name, pattern, severity, rule_kind, match_mode, sourceTagsText, expiresUtc
+      }))
+      setRuleFormError(null)
+    }
+  })
+
   const saveRule = useCallback(async () => {
     if (selectedWatchlistId == null || ruleFormOwner !== selectedWatchlistId || ruleSaving) return
     const session = editorSession.current
@@ -349,13 +388,22 @@ export const AlertsTab: React.FC = () => {
       return
     }
 
-    const payload = draftRule(ruleForm)
-    if (ruleForm.id != null && payload.source_constraints === ruleForm.constraints) {
-      delete payload.source_constraints
+    const changes = draftRule(ruleForm)
+    if (ruleForm.id != null && changes.source_constraints === ruleForm.constraints) {
+      delete changes.source_constraints
     }
-    const changes = ruleForm.snoozeUntil === undefined ? payload : {
-      ...payload,
-      metadata: { ...ruleForm.metadata, notification_snooze_until: ruleForm.snoozeUntil }
+    if (ruleForm.snoozeUntil !== undefined || ruleForm.expiresUtc !== undefined) {
+      const metadata = { ...ruleForm.metadata }
+      if (ruleForm.snoozeUntil !== undefined) metadata.notification_snooze_until = ruleForm.snoozeUntil
+      if (ruleForm.expiresUtc !== undefined) {
+        const expiry = new Date(ruleForm.expiresUtc + "Z")
+        if (ruleForm.expiresUtc && (!Number.isFinite(expiry.getTime()) || expiry.getTime() <= Date.now())) {
+          setRuleFormError(t("watchlists:alerts.invalidExpiry", "Choose a future time in UTC or clear the end date."))
+          return
+        }
+        metadata.alert_expires_at = ruleForm.expiresUtc ? expiry.toISOString() : null
+      }
+      changes.metadata = metadata
     }
 
     setRuleSaving(true)
@@ -370,6 +418,7 @@ export const AlertsTab: React.FC = () => {
       }
       if (editorSession.current === session) {
         setRuleFormOwner(null)
+        discardRuleDraft()
         setSavedRule({ owner: selectedWatchlistId, name })
       }
       await invalidateWatchlists("alert-rules", "alerts")
@@ -380,7 +429,7 @@ export const AlertsTab: React.FC = () => {
     } finally {
       if (editorSession.current === session) setRuleSaving(false)
     }
-  }, [invalidateWatchlists, ruleForm, ruleFormOwner, ruleSaving, selectedWatchlistId, t])
+  }, [discardRuleDraft, invalidateWatchlists, ruleForm, ruleFormOwner, ruleSaving, selectedWatchlistId, t])
 
   const toggleRule = useCallback(async (rule: WatchlistContentAlertRule, enabled: boolean) => {
     if (selectedWatchlistId == null) return
@@ -557,6 +606,7 @@ export const AlertsTab: React.FC = () => {
                 <Input
                   aria-label={t("watchlists:alerts.form.pattern", "Pattern")}
                   className="mt-1"
+                  id="watchlists-alert-pattern"
                   maxLength={1000}
                   aria-invalid={!!ruleFormError && !ruleForm.pattern.trim()}
                   aria-describedby={ruleFormError ? "rule-error rule-help" : "rule-help"}
@@ -588,6 +638,14 @@ export const AlertsTab: React.FC = () => {
                 ))}
               </div>
             )}
+            {!ruleSaving && <RuleAssistant key={ruleForm.id ?? "new"} onApply={phrase => {
+              setRuleForm(current => ({
+                ...current, name: current.name.trim() ? current.name : phrase,
+                rule_kind: "keyword", match_mode: "contains", pattern: phrase
+              }))
+              setRuleFormError(null)
+              document.getElementById("watchlists-alert-pattern")?.focus()
+            }} />}
             <RuleTrial key={JSON.stringify(draft)} watchlistId={selectedWatchlistId} draft={draft} />
             <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
               <Button onClick={() => updateRuleField("snoozeUntil", snooze ? null : new Date(Date.now() + 86400000).toISOString())}>
@@ -596,9 +654,14 @@ export const AlertsTab: React.FC = () => {
               {snooze && t("watchlists:alerts.until", "Notifications muted until {{time}}", { time: formatTimestamp(snooze) })}
               {t("watchlists:alerts.muteHint", "Save to apply. Matches still appear in the inbox during snooze.")}
             </div>
+            <ExpiryInput
+              value={ruleForm.expiresUtc ?? storedExpiry(ruleForm.metadata)?.toISOString().slice(0, 16) ?? ""}
+              onChange={value => updateRuleField("expiresUtc", value)}
+            />
             {ruleFormError && (
               <div role="alert" id="rule-error" className="mt-2 text-sm text-danger">{ruleFormError}</div>
             )}
+            {ruleDraft}
             <div className="mt-3 flex flex-wrap gap-2">
               <Button type="primary" onClick={() => void saveRule()} loading={ruleSaving}>
                 {t("watchlists:alerts.saveRule", "Save rule")}
@@ -614,56 +677,62 @@ export const AlertsTab: React.FC = () => {
           {rules.length === 0 && !rulesLoading && !rulesQuery.isError ? (
             <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t("watchlists:alerts.emptyRules", "No content alert rules yet.")} />
           ) : (
-            rules.map((rule) => (
-              <div
-                key={rule.id}
-                className="flex flex-col gap-3 rounded-md border border-border bg-background p-3 md:flex-row md:items-start md:justify-between"
-              >
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium text-text">{rule.name}</span>
-                    <Tag color={severityColor(rule.severity)}>{rule.severity}</Tag>
-                    <Tag>{rule.rule_kind}</Tag>
-                    <Tag>{rule.rule_kind === "regex" ? "regex" : MATCH_MODE_OPTIONS.find(mode => mode.value === rule.match_mode)?.label}</Tag>
-                    {snoozeValue(rule.metadata) && <Tag>{t("watchlists:alerts.until", "Notifications muted until {{time}}", { time: formatTimestamp(snoozeValue(rule.metadata)) })}</Tag>}
-                    {!rule.enabled && <Tag>{t("watchlists:alerts.disabled", "Disabled")}</Tag>}
-                  </div>
-                  <div className="mt-1 break-words text-sm text-text-muted">{rule.pattern}</div>
-                  <FixedScope scope={rule.source_constraints} />
-                  {Array.isArray(rule.source_constraints?.source_tags) && rule.source_constraints.source_tags.length > 0 && (
-                    <div className="mt-2 flex flex-wrap gap-1 text-xs text-text-muted">
-                      {rule.source_constraints.source_tags.map((tag) => (
-                        <Tag key={tag}>{tag}</Tag>
-                      ))}
+            rules.map((rule) => {
+              const expiry = storedExpiry(rule.metadata)
+              const expired = expiry != null && expiry.getTime() <= now
+              return (
+                <div
+                  key={rule.id}
+                  className="flex flex-col gap-3 rounded-md border border-border bg-background p-3 md:flex-row md:items-start md:justify-between"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium text-text">{rule.name}</span>
+                      <Tag color={severityColor(rule.severity)}>{rule.severity}</Tag>
+                      <Tag>{rule.rule_kind}</Tag>
+                      <Tag>{rule.rule_kind === "regex" ? "regex" : MATCH_MODE_OPTIONS.find(mode => mode.value === rule.match_mode)?.label}</Tag>
+                      {snoozeValue(rule.metadata) && <Tag>{t("watchlists:alerts.until", "Notifications muted until {{time}}", { time: formatTimestamp(snoozeValue(rule.metadata)) })}</Tag>}
+                      {expiry && <RuleExpiry value={expiry} expired={expired} />}
+                      {!rule.enabled && <Tag>{t("watchlists:alerts.disabled", "Disabled")}</Tag>}
                     </div>
-                  )}
+                    <div className="mt-1 break-words text-sm text-text-muted">{rule.pattern}</div>
+                    <FixedScope scope={rule.source_constraints} />
+                    {Array.isArray(rule.source_constraints?.source_tags) && rule.source_constraints.source_tags.length > 0 && (
+                      <div className="mt-2 flex flex-wrap gap-1 text-xs text-text-muted">
+                        {rule.source_constraints.source_tags.map((tag) => (
+                          <Tag key={tag}>{tag}</Tag>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button onClick={() => {
+                      setSelectedRule(rule)
+                      setSourceFilter("all")
+                      setSeverityFilter("all")
+                      setStatusFilter("all")
+                      setSearchText("")
+                      setAlertsPage(1)
+                      document.getElementById("watchlist-alert-history")?.focus()
+                    }}>{t("watchlists:alerts.history", "Match history")}</Button>
+                    <Tooltip title={t("watchlists:alerts.enabledTooltip", "Enable or pause this content alert rule")}>
+                      <Switch
+                        aria-label={t("watchlists:alerts.enabledTooltip", "Enable or pause this content alert rule")}
+                        disabled={expired}
+                        checked={rule.enabled && !expired}
+                        onChange={(checked) => void toggleRule(rule, checked)}
+                      />
+                    </Tooltip>
+                    <Button icon={<Edit2 className="h-4 w-4" />} disabled={dirty} onClick={event => { opener.current = event.currentTarget; openEditRule(rule) }}>
+                      {t("common:edit", "Edit")}
+                    </Button>
+                    <Button icon={<Trash2 className="h-4 w-4" />} danger onClick={() => void deleteRule(rule)}>
+                      {t("common:delete", "Delete")}
+                    </Button>
+                  </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button onClick={() => {
-                    setSelectedRule(rule)
-                    setSourceFilter("all")
-                    setSeverityFilter("all")
-                    setStatusFilter("all")
-                    setSearchText("")
-                    setAlertsPage(1)
-                    document.getElementById("watchlist-alert-history")?.focus()
-                  }}>{t("watchlists:alerts.history", "Match history")}</Button>
-                  <Tooltip title={t("watchlists:alerts.enabledTooltip", "Enable or pause this content alert rule")}>
-                    <Switch
-                      aria-label={t("watchlists:alerts.enabledTooltip", "Enable or pause this content alert rule")}
-                      checked={rule.enabled}
-                      onChange={(checked) => void toggleRule(rule, checked)}
-                    />
-                  </Tooltip>
-                  <Button icon={<Edit2 className="h-4 w-4" />} disabled={dirty} onClick={event => { opener.current = event.currentTarget; openEditRule(rule) }}>
-                    {t("common:edit", "Edit")}
-                  </Button>
-                  <Button icon={<Trash2 className="h-4 w-4" />} danger onClick={() => void deleteRule(rule)}>
-                    {t("common:delete", "Delete")}
-                  </Button>
-                </div>
-              </div>
-            ))
+              )
+            })
           )}
         </div>
         <WatchlistsCatalogPagination label={t("watchlists:catalog.rulePages", "Rule pages")} {...catalog.pagination} />
@@ -773,6 +842,7 @@ export const AlertsTab: React.FC = () => {
                       <h4 className="m-0 break-words text-base font-semibold text-text">
                         {alert.title || t("watchlists:alerts.untitled", "Untitled alert")}
                       </h4>
+                      <NotificationOutcome value={alert.evidence?.notification} />
                       {alert.snippet && (
                         <p className="m-0 max-w-4xl break-words text-sm text-text-muted">{alert.snippet}</p>
                       )}

@@ -57,13 +57,17 @@ export function originalReportInputs(output: WatchlistOutput | null, evidence?: 
       snapshot.included_count !== snapshot.included_items.length) return null
   const ids = snapshot.included_items.map(item => item.id)
   if (ids.some(id => !Number.isSafeInteger(id) || id <= 0) || new Set(ids).size !== ids.length) return null
-  return { item_ids: ids, report_preset: snapshot.preset, format: output.format }
+  const original = { item_ids: ids, report_preset: snapshot.preset, format: output.format }
+  if (snapshot.included_items.every(item => item.run_id == null || item.run_id === output.run_id)) return original
+  if (!snapshot.watchlist_id || !snapshot.included_items.every(item => item.run_id && item.job_id) ||
+      !snapshot.included_items.some(item => item.run_id === output.run_id && item.job_id === output.job_id)) return null
+  return { ...original, selection_watchlist_id: snapshot.watchlist_id, include_excluded_items: false }
 }
 
 export function reportFailure(error: unknown) {
   const detail = error as { detail?: unknown, message?: unknown, data?: { detail?: unknown }, details?: { detail?: unknown } }
   const code = String(detail?.detail ?? detail?.data?.detail ?? detail?.details?.detail ?? detail?.message ?? error)
   if (/template_(version_)?not_found|invalid_template_name|template_version_not_supported/i.test(code)) return "template"
-  if (error instanceof ReportInputsChanged || /items_not_found|items_must_belong_to_run/i.test(code)) return "inputs"
+  if (error instanceof ReportInputsChanged || /items_not_found|items_must_belong_to_run|invalid_report_selection/i.test(code)) return "inputs"
   return "unknown"
 }

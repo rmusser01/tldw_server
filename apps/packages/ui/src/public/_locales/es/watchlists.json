@@ -7092,67 +7092,67 @@
     "message": "Guardar para uso manual"
   },
   "overview_manualSaved": {
-    "message": "Saved for manual use. No automatic checks. Choose Run now in Monitors to create a report."
+    "message": "Guardado para uso manual. No habrá comprobaciones automáticas. Elige «Ejecutar ahora» en Monitores para crear un informe."
   },
   "overview_scheduledNext": {
-    "message": "Briefing scheduled. Next local check {{date}}. Find editions in Reports."
+    "message": "Boletín programado. Próxima comprobación en hora local {{date}}. Consulta las ediciones en Informes."
   },
   "overview_scheduledSaved": {
-    "message": "Briefing scheduled. Check Monitors for the next run and Reports for editions."
+    "message": "Boletín programado. Consulta la próxima ejecución en Monitores y las ediciones en Informes."
   },
   "overview_editFuture": {
-    "message": "Edit future briefings"
+    "message": "Editar futuros boletines"
   },
   "overview_openMonitors": {
-    "message": "Open Monitors"
+    "message": "Abrir Monitores"
   },
   "overview_dismissReceipt": {
-    "message": "Dismiss"
+    "message": "Cerrar"
   },
   "alerts_trial_action": {
     "message": "Probar con elementos recientes"
   },
   "alerts_trial_limit": {
-    "message": "Tests up to 50 recently collected items. No rule, inbox entry or notification is created."
+    "message": "Prueba hasta 50 elementos recientes. No crea reglas, entradas en la bandeja ni notificaciones."
   },
   "alerts_trial_error": {
-    "message": "Could not run the test. Check the pattern, simplify any regex and retry."
+    "message": "No se pudo realizar la prueba. Revisa el patrón, simplifica las expresiones regulares y vuelve a intentarlo."
   },
   "alerts_trial_counts": {
-    "message": "{{checked}} checked · {{eligible}} in scope · {{matched}} matched"
+    "message": "{{checked}} revisados · {{eligible}} dentro del alcance · {{matched}} coincidencias"
   },
   "alerts_trial_empty": {
-    "message": "No recent input. Check monitor runs in Activity."
+    "message": "No hay datos recientes. Consulta las ejecuciones en Actividad."
   },
   "alerts_trial_scope": {
-    "message": "No sampled feeds meet these restrictions. Check tags and feed IDs."
+    "message": "Ningún canal de la muestra cumple estas restricciones. Revisa las etiquetas y los ID de los canales."
   },
   "alerts_trial_quiet": {
-    "message": "No matches in this sample. Try a shorter phrase or Contains."
+    "message": "No hay coincidencias en la muestra. Prueba una frase más corta o «Contiene»."
   },
   "alerts_feedIds": {
-    "message": "Feed IDs"
+    "message": "ID de canales"
   },
   "alerts_feedTypes": {
-    "message": "Feed types"
+    "message": "Tipos de canal"
   },
   "alerts_urlContains": {
-    "message": "Feed URL contains"
+    "message": "La URL del canal contiene"
   },
   "alerts_fixedScope": {
-    "message": "Feed restrictions (read-only)"
+    "message": "Restricciones de canales (solo lectura)"
   },
   "alerts_monitoringDescription": {
-    "message": "Rules check new items as they are collected. Severity indicates importance and does not change the schedule. An inbox match does not confirm delivery. Pausing stops new matches until you enable the rule again."
+    "message": "Las reglas comprueban los elementos al recopilarlos. La gravedad indica la importancia y no cambia la programación. Una coincidencia en la bandeja de entrada no confirma la entrega. Al pausar la regla, no se detectan más coincidencias hasta que vuelvas a activarla."
   },
   "alerts_checkMonitors": {
-    "message": "Check monitor schedules"
+    "message": "Comprobar programación de monitores"
   },
   "alerts_checkActivity": {
-    "message": "Review Activity"
+    "message": "Revisar Actividad"
   },
   "alerts_matchHelp": {
-    "message": "Entity and Classification are text labels. Regex in either field activates regular expressions. Contains and Regex ignore case by default. Matching joins title, summary, content, URL and item tags with line breaks. Separate feed tags with commas to allow any one of them."
+    "message": "«Entidad» y «Clasificación» son etiquetas de texto. «Regex» en cualquiera de los campos activa las expresiones regulares. Por defecto, «Contiene» y «Regex» ignoran las mayúsculas y minúsculas. El análisis une título, resumen, contenido, URL y etiquetas del elemento con saltos de línea. Separa las etiquetas del canal con comas para aceptar cualquiera de ellas."
   },
   "alerts_resume": {
     "message": "Reanudar notificaciones"
@@ -7161,156 +7161,291 @@
     "message": "Silenciar 24 horas"
   },
   "alerts_until": {
-    "message": "Notifications muted until {{time}}"
+    "message": "Notificaciones silenciadas hasta {{time}}"
   },
   "alerts_muteHint": {
-    "message": "Save to apply. Matches still appear in the inbox during snooze."
+    "message": "Guarda para aplicar los cambios. Las coincidencias seguirán apareciendo en la bandeja de entrada mientras las notificaciones estén silenciadas."
   },
   "alerts_history": {
-    "message": "Match history"
+    "message": "Historial de coincidencias"
   },
   "jobs_form_templateResolution": {
-    "message": "Scheduled reports load the template by name. Changes to that template affect future reports, even if a version was previously saved."
+    "message": "Los informes programados cargan la plantilla por nombre. Los cambios en la plantilla afectan a los informes futuros aunque se haya guardado una versión anterior."
   },
   "jobs_scope_incomplete": {
-    "message": "Some feeds could not be loaded. The list may be incomplete."
+    "message": "No se pudieron cargar algunos canales. La lista podría estar incompleta."
   },
   "jobs_cloneReview": {
-    "message": "Paused copy created with the same scope, filters, schedule and output. Email recipients were cleared and email and Chatbook delivery are off. Review before enabling."
+    "message": "Copia pausada creada con el mismo alcance, filtros, programación y salida. Se eliminaron los destinatarios de correo y se desactivó la entrega por correo y Chatbook. Revísala antes de activarla."
   },
   "filters_conditionalSummary": {
-    "message": "{{ingestable}} to collect, {{filtered}} filtered, {{count}} depend on the inherited include policy."
+    "message": "{{ingestable}} por recopilar, {{filtered}} filtrados, {{count}} dependen de la política de inclusión heredada."
   },
   "filters_noMatch": {
-    "message": "No matching rule"
+    "message": "Ninguna regla coincide"
   },
   "filters_dependent": {
-    "message": "{{count}} samples depend on the inherited include policy. Choose a policy in Filters to resolve them."
+    "message": "{{count}} muestras dependen de la política de inclusión heredada. Elige una política en Filtros para determinar el resultado."
   },
   "filters_includePolicy": {
-    "message": "When include rules exist"
+    "message": "Cuando existen reglas de inclusión"
   },
   "filters_inherit": {
-    "message": "Inherit organization or server policy"
+    "message": "Heredar la política de la organización o del servidor"
   },
   "filters_require": {
-    "message": "Require an include match"
+    "message": "Exigir coincidencia con una regla de inclusión"
   },
   "filters_optional": {
-    "message": "Allow unmatched items"
+    "message": "Permitir elementos sin coincidencia"
   },
   "filters_policyHelp": {
-    "message": "First match wins in priority order. A flag does not count as an include. Disabled include rules still trigger the policy. This local estimate uses sample fields only. Server regex and date matching may differ."
+    "message": "Prevalece la primera coincidencia por orden de prioridad. Una marca no cuenta como inclusión. Las reglas de inclusión desactivadas también activan la política. Esta estimación local solo usa campos de muestra. El servidor puede evaluar las fechas y expresiones regulares de otro modo."
   },
   "items_batch_report": {
-    "message": "Report from {{count}}"
+    "message": "Informe a partir de {{count}} elementos"
   },
   "items_batch_pageOnly": {
-    "message": "Changing page or filters clears checks. Your report queue stays saved."
+    "message": "Cambiar de página o de filtros borra las marcas. La cola del informe se conserva."
   },
   "items_batch_singleRun": {
-    "message": "Select updates from a single run to create a report."
+    "message": "Elige novedades de una sola ejecución para crear un informe."
   },
   "items_reportIncluded": {
-    "message": "Added to the report queue."
+    "message": "Se añadió a la cola del informe."
   },
   "items_reportRemoved": {
-    "message": "Removed from the report queue."
+    "message": "Se quitó de la cola del informe."
   },
   "items_reportQueueError": {
-    "message": "Failed to update report queue."
+    "message": "No se pudo actualizar la cola del informe."
   },
   "items_reportQueue": {
-    "message": "Report queue"
+    "message": "Cola del informe"
   },
   "items_removeFromReportQueue": {
-    "message": "Remove from report queue"
+    "message": "Quitar de la cola del informe"
   },
   "items_addToReportQueue": {
-    "message": "Add to report queue"
+    "message": "Añadir a la cola del informe"
   },
   "items_seedAlert": {
-    "message": "Create alert from article"
+    "message": "Crear alerta a partir del artículo"
   },
   "reports_builder_queuedCount": {
-    "message": "{{count}} queued updates"
+    "message": "{{count}} novedades en cola"
   },
   "reports_builder_sourceCount": {
-    "message": "{{count}} sources"
+    "message": "{{count}} fuentes"
   },
   "reports_builder_excludedCount": {
-    "message": "{{count}} updates not queued"
+    "message": "{{count}} novedades fuera de la cola"
   },
   "reports_only": {
     "message": "Guardar solo en Informes. Correo, Chatbook y audio desactivados."
   },
   "reports_templateMissing": {
-    "message": "Template unavailable. Choose another template or restore the selected version."
+    "message": "Plantilla no disponible. Elige otra o restaura la versión seleccionada."
   },
   "reports_uncertain": {
-    "message": "Generation could not be confirmed. Check Reports before retrying."
+    "message": "No se pudo confirmar la generación. Consulta Informes antes de volver a intentarlo."
   },
   "reports_changed": {
-    "message": "Report inputs changed or could not be loaded. Review the full selection before generating."
+    "message": "Los datos del informe cambiaron o no se pudieron cargar. Revisa toda la selección antes de generarlo."
   },
   "reports_refreshInputs": {
-    "message": "Reload updates"
+    "message": "Recargar novedades"
   },
   "reports_sample": {
-    "message": "Showing {{shown}} of {{total}}"
+    "message": "Se muestran {{shown}} de {{total}}"
   },
   "reports_less": {
-    "message": "Show first eight"
+    "message": "Mostrar las ocho primeras"
   },
   "reports_all": {
-    "message": "Show all updates"
+    "message": "Mostrar todas las novedades"
   },
   "reports_fixedCount": {
-    "message": "{{count}} selected updates"
+    "message": "{{count}} novedades seleccionadas"
   },
   "reports_coverage": {
-    "message": "Article text available {{text}} · Summary only {{summaries}} · No text {{missing}} · Missing URL {{origin}}"
+    "message": "Texto del artículo disponible {{text}} · Solo resumen {{summaries}} · Sin texto {{missing}} · Sin URL {{origin}}"
   },
   "reports_unverified": {
-    "message": "Check the evidence snapshot after generation. Claims have not been verified."
+    "message": "Revisa las evidencias guardadas tras generar el informe. No se han verificado las afirmaciones."
   },
   "reports_basicChecks": {
-    "message": "Basic checks passed"
+    "message": "Comprobaciones básicas superadas"
   },
   "reports_otherUpdates": {
-    "message": "{{count}} outside selection"
+    "message": "{{count}} fuera de la selección"
   },
   "outputs_audioRetry": {
-    "message": "Open Activity to inspect the original audio stage and retry it when available."
+    "message": "Abre Actividad para revisar la etapa de audio original y reintentarla cuando esté disponible."
   },
   "outputs_openActivity": {
-    "message": "Open Activity"
+    "message": "Abrir Actividad"
   },
   "outputs_loadingOriginals": {
-    "message": "Checking original inputs…"
+    "message": "Comprobando datos originales…"
   },
   "outputs_missingOriginals": {
-    "message": "Original inputs unavailable. Select updates again to create a new report."
+    "message": "Datos originales no disponibles. Selecciona de nuevo las novedades para crear otro informe."
   },
   "outputs_reselect": {
-    "message": "Select updates"
+    "message": "Seleccionar novedades"
   },
   "outputs_sameInputs": {
-    "message": "{{count}} original updates · No additions or removals · {{format}} · Template version {{version}}"
+    "message": "{{count}} novedades originales · Sin altas ni bajas · {{format}} · Versión de plantilla {{version}}"
   },
   "outputs_latest": {
-    "message": "latest/default"
+    "message": "última/predeterminada"
   },
   "setup_scheduledSuccess": {
-    "message": "Briefing scheduled. Edit feeds, filters or delivery in Monitors."
+    "message": "Boletín programado. Edita los canales, los filtros o la entrega en Monitores."
   },
   "setup_savedSuccess": {
-    "message": "Monitor saved. Run or edit it in Monitors."
+    "message": "Monitor guardado. Ejecútalo o edítalo en Monitores."
   },
   "items_descriptionRows": {
     "message": "Filas de descripción"
   },
   "alerts_ruleSaved": {
     "message": "Regla guardada · {{name}}"
+  },
+  "alerts_expired": {
+    "message": "Caducó · {{time}}"
+  },
+  "alerts_expires": {
+    "message": "Caduca · {{time}}"
+  },
+  "alerts_stopMatching": {
+    "message": "Fin de la detección (UTC)"
+  },
+  "alerts_stopHint": {
+    "message": "Deja el campo vacío para no fijar fecha de fin. Al caducar, cesan las coincidencias en la bandeja de entrada y las notificaciones."
+  },
+  "alerts_notifier_logged": {
+    "message": "Registrado localmente"
+  },
+  "alerts_notifier_failed": {
+    "message": "Error de registro local"
+  },
+  "alerts_notifier_skipped": {
+    "message": "Omitido por el umbral de gravedad"
+  },
+  "alerts_notifier_batched": {
+    "message": "En cola para el resumen"
+  },
+  "alerts_notifier_error": {
+    "message": "Error del servicio de notificaciones"
+  },
+  "alerts_notifier_snoozed": {
+    "message": "Silenciado al detectarse la coincidencia"
+  },
+  "alerts_notifier_unknown": {
+    "message": "Resultado desconocido"
+  },
+  "alerts_notifier_label": {
+    "message": "Notificación"
+  },
+  "alerts_invalidExpiry": {
+    "message": "Elige una hora futura en UTC o borra la fecha de fin."
+  },
+  "items_batch_chooseScope": {
+    "message": "Elige una lista de seguimiento antes de combinar novedades de distintas ejecuciones."
+  },
+  "reports_evidence_origin": {
+    "message": "{{source}} · Ejecución n.º {{run}} · Monitor n.º {{job}}"
+  },
+  "reports_reviewSelection": {
+    "message": "Revisar selección en Novedades"
+  },
+  "reports_combined": {
+    "message": "{{count}} ejecuciones ({{runs}}). Se guarda en la ejecución n.º {{primary}}. Solo se incluyen los artículos marcados."
+  },
+  "reports_itemRun": {
+    "message": "Ejecución n.º {{id}}"
+  },
+  "assist_loading": {
+    "message": "Comprobando modelos configurados…"
+  },
+  "assist_unavailable": {
+    "message": "No hay modelos configurados disponibles. Escribe una frase o revisa la configuración de los modelos."
+  },
+  "assist_retry": {
+    "message": "Reintentar"
+  },
+  "assist_privacy": {
+    "message": "Solo se enviará la pregunta de abajo al modelo elegido. El proveedor puede ser externo y cobrar por el uso. Omite los datos privados."
+  },
+  "assist_model": {
+    "message": "Proveedor y modelo"
+  },
+  "assist_choose": {
+    "message": "Elegir modelo"
+  },
+  "assist_question": {
+    "message": "¿Qué quieres seguir?"
+  },
+  "assist_send": {
+    "message": "Enviar pregunta"
+  },
+  "assist_failed": {
+    "message": "No hay sugerencias útiles. Simplifica la pregunta o escribe tu propia frase."
+  },
+  "assist_review": {
+    "message": "Elige una frase para sustituir el patrón por «Palabra clave» y «Contiene». No se admiten exclusiones, horarios ni condiciones combinadas. Haz una prueba antes de guardar."
+  },
+  "assist_phrase": {
+    "message": "Frase sugerida {{number}}"
+  },
+  "assist_use": {
+    "message": "Usar frase"
+  },
+  "assist_remove": {
+    "message": "Eliminar"
+  },
+  "assist_close": {
+    "message": "Cerrar sugerencias"
+  },
+  "assist_open": {
+    "message": "Sugerir una frase con IA"
+  },
+  "draft_unavailable": {
+    "message": "No se pueden guardar borradores. Mantén el editor abierto para conservar los cambios."
+  },
+  "draft_unsafe": {
+    "message": "Elimina las credenciales o los enlaces privados antes de guardar un borrador."
+  },
+  "draft_invalid": {
+    "message": "El borrador ha caducado o ya no es válido."
+  },
+  "draft_restored": {
+    "message": "Borrador restaurado. Revisa los cambios antes de enviarlos."
+  },
+  "draft_notice": {
+    "message": "Los borradores se guardan en esta pestaña hasta 24 horas. Omite los datos confidenciales."
+  },
+  "draft_save": {
+    "message": "Guardar borrador en esta pestaña"
+  },
+  "draft_resume": {
+    "message": "Retomar borrador"
+  },
+  "draft_discard": {
+    "message": "Descartar borrador"
+  },
+  "draft_saved": {
+    "message": "Borrador guardado el {{date}}."
+  },
+  "draft_reportFields": {
+    "message": "Guarda el título y la configuración del informe. Para continuar, vuelve a abrir esta ejecución o marca los mismos artículos. Revisa los datos actuales antes de generar el informe."
+  },
+  "draft_briefingFields": {
+    "message": "Guarda la selección de canales existentes, la programación y los ajustes de redacción. Revisa los canales al restaurar. Se omiten URL, entregas, voces, proveedores y resultados de pruebas. Busca borradores ya probados en Monitores antes de crear otro."
+  },
+  "reports_combined_one": {
+    "message": "{{count}} ejecución ({{runs}}). Se guarda en la ejecución n.º {{primary}}. Solo se incluyen los artículos marcados."
   }
 }

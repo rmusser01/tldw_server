@@ -1180,7 +1180,22 @@
     "until": "Notifications muted until {{time}}",
     "muteHint": "Save to apply. Matches still appear in the inbox during snooze.",
     "history": "Match history",
-    "ruleSaved": "Rule saved · {{name}}"
+    "ruleSaved": "Rule saved · {{name}}",
+    "expired": "Expired · {{time}}",
+    "expires": "Expires · {{time}}",
+    "stopMatching": "Stop matching (UTC)",
+    "stopHint": "Leave blank for no end date. Expiry stops both inbox matches and notifications.",
+    "notifier": {
+      "logged": "Logged locally",
+      "failed": "Local logging failed",
+      "skipped": "Skipped by severity threshold",
+      "batched": "Queued for digest",
+      "error": "Notification service error",
+      "snoozed": "Snoozed at match time",
+      "unknown": "Outcome unknown",
+      "label": "Notification"
+    },
+    "invalidExpiry": "Choose a future time in UTC or clear the end date."
   },
   "healthBar": {
     "toggleLabel": "Toggle health bar",
@@ -2387,7 +2402,8 @@
       "watchlistRequired": "Select a Watchlist first.",
       "report": "Report from {{count}}",
       "pageOnly": "Changing page or filters clears checks. Your report queue stays saved.",
-      "singleRun": "Select updates from a single run to create a report."
+      "singleRun": "Select updates from a single run to create a report.",
+      "chooseScope": "Choose a Watchlist before combining updates across runs."
     },
     "savedViews": {
       "label": "Saved views",
@@ -2568,7 +2584,8 @@
         "alerts": "Alert evidence",
         "state": "Read and queued",
         "link": "Link"
-      }
+      },
+      "origin": "{{source}} · Run #{{run}} · Monitor #{{job}}"
     },
     "only": "Save to Reports only. Email, Chatbook and audio are off.",
     "templateMissing": "Template unavailable. Choose another template or restore the selected version.",
@@ -2582,7 +2599,11 @@
     "coverage": "Article text available {{text}} · Summary only {{summaries}} · No text {{missing}} · Missing URL {{origin}}",
     "unverified": "Check the evidence snapshot after generation. Claims have not been verified.",
     "basicChecks": "Basic checks passed",
-    "otherUpdates": "{{count}} outside selection"
+    "otherUpdates": "{{count}} outside selection",
+    "reviewSelection": "Review selection in Updates",
+    "combined": "{{count}} runs ({{runs}}). Saved under run #{{primary}}. Only checked articles are included.",
+    "itemRun": "Run #{{id}}",
+    "combined_one": "{{count}} run ({{runs}}). Saved under run #{{primary}}. Only checked articles are included."
   },
   "outputs": {
     "title": "Reports",
@@ -3098,5 +3119,35 @@
   "setup": {
     "scheduledSuccess": "Briefing scheduled. Edit feeds, filters or delivery in Monitors.",
     "savedSuccess": "Monitor saved. Run or edit it in Monitors."
+  },
+  "assist": {
+    "loading": "Checking configured models…",
+    "unavailable": "No configured model available. Enter a phrase manually or check model settings.",
+    "retry": "Retry",
+    "privacy": "Send only the question below to the selected model. Its provider may be external and may charge for use. Leave private details out.",
+    "model": "Provider and model",
+    "choose": "Choose a model",
+    "question": "What do you want to follow?",
+    "send": "Send question",
+    "failed": "No usable suggestion. Try a simpler question or type a phrase yourself.",
+    "review": "Choose one phrase to replace the pattern with Keyword and Contains. Exclusions, timing and combined conditions are unsupported. Test before saving.",
+    "phrase": "Suggested phrase {{number}}",
+    "use": "Use phrase",
+    "remove": "Remove",
+    "close": "Close suggestions",
+    "open": "Suggest a phrase with AI"
+  },
+  "draft": {
+    "unavailable": "Draft storage unavailable. Keep this editor open to retain changes.",
+    "unsafe": "Remove credentials or private links before saving a draft.",
+    "invalid": "This draft expired or is no longer valid.",
+    "restored": "Draft restored. Review your changes before submitting.",
+    "notice": "Saved drafts stay in this browser tab for up to 24 hours. Leave out secrets.",
+    "save": "Save draft in this tab",
+    "resume": "Resume draft",
+    "discard": "Discard draft",
+    "saved": "Draft saved {{date}}.",
+    "reportFields": "Saves title and report settings. Reopen this run or check the same articles to resume. Review the current inputs before generating.",
+    "briefingFields": "Save existing feed choices, schedule and writing settings. Review feeds after restoring. URLs, delivery, voices, providers and test results are omitted. Check Monitors for previously tested drafts before creating another."
   }
 }

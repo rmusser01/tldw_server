@@ -1193,13 +1193,32 @@ describe("ItemsTab batch throughput controls", () => {
     ))
   })
 
-  it("explains why a mixed-run selection cannot become a report", async () => {
+  it("combines checked articles across runs only in the active Watchlist", async () => {
+    setupFetchScrapedItemsMock(makeItems().map(item => ({ ...item, run_id: item.id })))
+    render(<ItemsTab />)
+    fireEvent.click(await screen.findByTestId("watchlists-item-select-101"))
+    fireEvent.click(screen.getByTestId("watchlists-item-select-102"))
+    fireEvent.click(screen.getByTestId("watchlists-items-report-selected"))
+    expect(await screen.findByText(/2 runs.*#101.*#102/)).toBeVisible()
+    expect(screen.queryByText("Include excluded trail")).toBeNull()
+    fireEvent.click(await screen.findByText("Proceed with warnings", {}, { timeout: 5000 }))
+    await waitFor(() => expect(serviceMocks.createWatchlistOutput).toHaveBeenCalledWith(
+      expect.objectContaining({
+        selection_watchlist_id: 42, item_ids: [101, 102], include_excluded_items: false,
+        generate_audio: false, generate_tts: false,
+        deliveries: { email: { enabled: false }, chatbook: { enabled: false } }
+      })
+    ))
+  })
+
+  it("requires a Watchlist to combine runs", async () => {
+    useWatchlistsStore.getState().setSelectedWatchlistId(null)
     setupFetchScrapedItemsMock(makeItems().map(item => ({ ...item, run_id: item.id })))
     render(<ItemsTab />)
     fireEvent.click(await screen.findByTestId("watchlists-item-select-101"))
     fireEvent.click(screen.getByTestId("watchlists-item-select-102"))
     expect(screen.getByTestId("watchlists-items-report-selected")).toBeDisabled()
-    expect(screen.getByText(/select updates from a single run/i)).toBeInTheDocument()
+    expect(screen.getByText(/choose a watchlist/i)).toBeInTheDocument()
   })
 
   it("supports explicit queued view and run-scoped report generation", async () => {

@@ -898,12 +898,12 @@
       "unread": "{{count}} uleste",
       "running": "{{count}} kjører"
     },
-    "manualSaved": "Saved for manual use. No automatic checks. Choose Run now in Monitors to create a report.",
-    "scheduledNext": "Briefing scheduled. Next local check {{date}}. Find editions in Reports.",
-    "scheduledSaved": "Briefing scheduled. Check Monitors for the next run and Reports for editions.",
-    "editFuture": "Edit future briefings",
-    "openMonitors": "Open Monitors",
-    "dismissReceipt": "Dismiss"
+    "manualSaved": "Lagret for manuell bruk uten automatiske kontroller. Velg Kjør nå i Monitorer for å lage en rapport.",
+    "scheduledNext": "Orienteringen er planlagt. Neste kontroll i lokal tid er {{date}}. Finn utgavene i Rapporter.",
+    "scheduledSaved": "Orienteringen er planlagt. Se neste kjøring i Monitorer og utgavene i Rapporter.",
+    "editFuture": "Rediger kommende orienteringer",
+    "openMonitors": "Åpne Monitorer",
+    "dismissReceipt": "Lukk"
   },
   "guide": {
     "title": "Omvisning i Overvåkingslister",
@@ -1155,27 +1155,42 @@
     "totalItems_other": "{{total}} varsler",
     "trial": {
       "action": "Test på nylige elementer",
-      "limit": "Tests up to 50 recently collected items. No rule, inbox entry or notification is created.",
-      "error": "Could not run the test. Check the pattern, simplify any regex and retry.",
-      "counts": "{{checked}} checked · {{eligible}} in scope · {{matched}} matched",
-      "empty": "No recent input. Check monitor runs in Activity.",
-      "scope": "No sampled feeds meet these restrictions. Check tags and feed IDs.",
-      "quiet": "No matches in this sample. Try a shorter phrase or Contains."
+      "limit": "Tester opptil 50 nylig innsamlede elementer. Det opprettes ingen regel, innboksoppføring eller varsling.",
+      "error": "Kunne ikke kjøre testen. Sjekk mønsteret, forenkle eventuelle regulære uttrykk og prøv igjen.",
+      "counts": "{{checked}} sjekket · {{eligible}} innenfor utvalget · {{matched}} treff",
+      "empty": "Ingen nye data. Sjekk monitorkjøringer i Aktivitet.",
+      "scope": "Ingen av feedene i utvalget oppfyller kravene. Sjekk tagger og feed-ID-er.",
+      "quiet": "Ingen treff i utvalget. Prøv en kortere frase eller Inneholder."
     },
-    "feedIds": "Feed IDs",
-    "feedTypes": "Feed types",
-    "urlContains": "Feed URL contains",
-    "fixedScope": "Feed restrictions (read-only)",
-    "monitoringDescription": "Rules check new items as they are collected. Severity indicates importance and does not change the schedule. An inbox match does not confirm delivery. Pausing stops new matches until you enable the rule again.",
-    "checkMonitors": "Check monitor schedules",
-    "checkActivity": "Review Activity",
-    "matchHelp": "Entity and Classification are text labels. Regex in either field activates regular expressions. Contains and Regex ignore case by default. Matching joins title, summary, content, URL and item tags with line breaks. Separate feed tags with commas to allow any one of them.",
+    "feedIds": "Feed-ID-er",
+    "feedTypes": "Feedtyper",
+    "urlContains": "Nettadressen til feeden inneholder",
+    "fixedScope": "Feedbegrensninger (skrivebeskyttet)",
+    "monitoringDescription": "Regler sjekker nye elementer når de samles inn. Alvorlighetsgrad angir viktighet og endrer ikke tidsplanen. Treff i innboksen bekrefter ikke levering. En pause stopper nye treff til du aktiverer regelen igjen.",
+    "checkMonitors": "Sjekk tidsplanene for monitorene",
+    "checkActivity": "Se gjennom Aktivitet",
+    "matchHelp": "Entitet og Klassifisering er tekstetiketter. Regex i ett av feltene aktiverer regulære uttrykk. Inneholder og Regex skiller som standard ikke mellom store og små bokstaver. Søket kombinerer tittel, sammendrag, innhold, nettadresse og tagger med linjeskift. Skill feedtagger med komma for å godta treff på minst én av dem.",
     "resume": "Gjenoppta varsler",
     "snooze": "Demp i 24 timer",
-    "until": "Notifications muted until {{time}}",
-    "muteHint": "Save to apply. Matches still appear in the inbox during snooze.",
-    "history": "Match history",
-    "ruleSaved": "Regel lagret · {{name}}"
+    "until": "Varsler dempet til {{time}}",
+    "muteHint": "Lagre for å ta i bruk. Treff vises fortsatt i innboksen mens varsler er dempet.",
+    "history": "Treffhistorikk",
+    "ruleSaved": "Regel lagret · {{name}}",
+    "expired": "Utløpt · {{time}}",
+    "expires": "Utløper · {{time}}",
+    "stopMatching": "Stopp søk etter treff (UTC)",
+    "stopHint": "La feltet stå tomt for å unngå sluttdato. Når regelen utløper, stopper både nye treff i innboksen og varsler.",
+    "notifier": {
+      "logged": "Logget lokalt",
+      "failed": "Lokal logging mislyktes",
+      "skipped": "Hoppet over på grunn av grensen for alvorlighetsgrad",
+      "batched": "I kø til sammendrag",
+      "error": "Feil i varslingstjenesten",
+      "snoozed": "Varsler var satt på pause da treffet kom",
+      "unknown": "Ukjent resultat",
+      "label": "Varsel"
+    },
+    "invalidExpiry": "Velg et fremtidig tidspunkt i UTC, eller fjern sluttdatoen."
   },
   "healthBar": {
     "toggleLabel": "Vis/skjul statuslinjen",
@@ -1820,7 +1835,7 @@
         "outputs": "Rapportmal"
       },
       "updateOutputPreset": "Oppdater valgt",
-      "templateResolution": "Scheduled reports load the template by name. Changes to that template affect future reports, even if a version was previously saved."
+      "templateResolution": "Planlagte rapporter henter malen etter navn. Endringer i malen påvirker fremtidige rapporter selv om en versjon er lagret tidligere."
     },
     "noFeeds": "Ingen feeder valgt",
     "scope": {
@@ -1841,7 +1856,7 @@
         "tagCount_one": "{{count}} etikett",
         "tagCount_other": "{{count}} etiketter"
       },
-      "incomplete": "Some feeds could not be loaded. The list may be incomplete."
+      "incomplete": "Noen feeder kunne ikke lastes inn. Listen kan være ufullstendig."
     },
     "preview": {
       "button": "Forhåndsvis",
@@ -1892,7 +1907,7 @@
       }
     },
     "tableAria": "Tabell over monitorer",
-    "cloneReview": "Paused copy created with the same scope, filters, schedule and output. Email recipients were cleared and email and Chatbook delivery are off. Review before enabling."
+    "cloneReview": "Kopi opprettet på pause med samme omfang, filtre, tidsplan og resultatinnstillinger. E-postmottakere er fjernet, og levering via e-post og Chatbook er slått av. Sjekk kopien før aktivering."
   },
   "filters": {
     "noFilters": "Ingen filtre konfigurert. Alle elementer tas med.",
@@ -1951,14 +1966,14 @@
     "presets": "Forhåndsvalg",
     "priority": "Prioritet",
     "selectPreset": "Velg et forhåndsvalg",
-    "conditionalSummary": "{{ingestable}} to collect, {{filtered}} filtered, {{count}} depend on the inherited include policy.",
-    "noMatch": "No matching rule",
-    "dependent": "{{count}} samples depend on the inherited include policy. Choose a policy in Filters to resolve them.",
-    "includePolicy": "When include rules exist",
-    "inherit": "Inherit organization or server policy",
-    "require": "Require an include match",
-    "optional": "Allow unmatched items",
-    "policyHelp": "First match wins in priority order. A flag does not count as an include. Disabled include rules still trigger the policy. This local estimate uses sample fields only. Server regex and date matching may differ."
+    "conditionalSummary": "{{ingestable}} skal samles inn, {{filtered}} filtrert ut, {{count}} avhenger av de arvede reglene for inkludering.",
+    "noMatch": "Ingen regel ga treff",
+    "dependent": "{{count}} eksempler avhenger av de arvede reglene for inkludering. Velg en praksis i Filtre for å avklare dem.",
+    "includePolicy": "Når det finnes inkluderingsregler",
+    "inherit": "Bruk organisasjonens eller serverens praksis",
+    "require": "Krev treff på en inkluderingsregel",
+    "optional": "Tillat elementer uten treff",
+    "policyHelp": "Første treff i prioritert rekkefølge gjelder. Et flagg teller ikke som inkludering. Også deaktiverte inkluderingsregler utløser denne praksisen. Det lokale anslaget bruker bare felter fra utvalget. Serverens søk etter regulære uttrykk og datoer kan gi andre treff."
   },
   "schedule": {
     "presets": "Forhåndsvalgte tidsplaner",
@@ -2379,9 +2394,10 @@
       "confirmDescriptionScoped_one": "Omfang: {{scope}}. Dette merker {{count}} oppdatering som lest.",
       "chatSelected": "Chat om valgte ({{count}})",
       "watchlistRequired": "Velg en overvåkingsliste først.",
-      "report": "Report from {{count}}",
-      "pageOnly": "Changing page or filters clears checks. Your report queue stays saved.",
-      "singleRun": "Select updates from a single run to create a report."
+      "report": "Rapport fra {{count}}",
+      "pageOnly": "Bytte av side eller filtre fjerner avmerkingene. Rapportkøen forblir lagret.",
+      "singleRun": "Velg oppdateringer fra én kjøring for å lage en rapport.",
+      "chooseScope": "Velg en overvåkingsliste før du kombinerer oppdateringer fra flere kjøringer."
     },
     "savedViews": {
       "label": "Lagrede visninger",
@@ -2470,13 +2486,13 @@
     "feedListAria": "Liste over feeder",
     "readerRegionAria": "Lesevisning for oppdateringer",
     "sourceCapHint": "Viser de første {{limit}} feedene. Bruk filtrene i Feeder for å avgrense listen.",
-    "reportIncluded": "Added to the report queue.",
-    "reportRemoved": "Removed from the report queue.",
-    "reportQueueError": "Failed to update report queue.",
-    "reportQueue": "Report queue",
-    "removeFromReportQueue": "Remove from report queue",
-    "addToReportQueue": "Add to report queue",
-    "seedAlert": "Create alert from article",
+    "reportIncluded": "Lagt til i rapportkøen.",
+    "reportRemoved": "Fjernet fra rapportkøen.",
+    "reportQueueError": "Kunne ikke oppdatere rapportkøen.",
+    "reportQueue": "Rapportkø",
+    "removeFromReportQueue": "Fjern fra rapportkø",
+    "addToReportQueue": "Legg til i rapportkø",
+    "seedAlert": "Opprett varsel fra artikkel",
     "descriptionRows": "Beskrivelseslinjer"
   },
   "reports": {
@@ -2513,9 +2529,9 @@
       "sourceCount_other": "{{count}} kilder",
       "excludedCount_one": "{{count}} oppdatering ikke i kø",
       "excludedCount_other": "{{count}} oppdateringer ikke i kø",
-      "queuedCount": "{{count}} queued updates",
-      "sourceCount": "{{count}} sources",
-      "excludedCount": "{{count}} updates not queued"
+      "queuedCount": "{{count}} oppdateringer i kø",
+      "sourceCount": "{{count}} kilder",
+      "excludedCount": "{{count}} oppdateringer utenfor køen"
     },
     "presets": {
       "cti": "CTI / OSINT",
@@ -2563,21 +2579,26 @@
         "alerts": "Varseldokumentasjon",
         "state": "Lesestatus og kø",
         "link": "Lenke"
-      }
+      },
+      "origin": "{{source}} · Kjøring nr. {{run}} · Monitor nr. {{job}}"
     },
     "only": "Lagre bare i Rapporter. E-post, Chatbook og lyd er slått av.",
-    "templateMissing": "Template unavailable. Choose another template or restore the selected version.",
-    "uncertain": "Generation could not be confirmed. Check Reports before retrying.",
-    "changed": "Report inputs changed or could not be loaded. Review the full selection before generating.",
-    "refreshInputs": "Reload updates",
-    "sample": "Showing {{shown}} of {{total}}",
-    "less": "Show first eight",
-    "all": "Show all updates",
-    "fixedCount": "{{count}} selected updates",
-    "coverage": "Article text available {{text}} · Summary only {{summaries}} · No text {{missing}} · Missing URL {{origin}}",
-    "unverified": "Check the evidence snapshot after generation. Claims have not been verified.",
-    "basicChecks": "Basic checks passed",
-    "otherUpdates": "{{count}} outside selection"
+    "templateMissing": "Malen er ikke tilgjengelig. Velg en annen mal eller gjenopprett den valgte versjonen.",
+    "uncertain": "Kunne ikke bekrefte at rapporten ble opprettet. Sjekk Rapporter før du prøver igjen.",
+    "changed": "Rapportgrunnlaget er endret eller kunne ikke lastes inn. Sjekk hele utvalget før du lager rapporten.",
+    "refreshInputs": "Last inn oppdateringer på nytt",
+    "sample": "Viser {{shown}} av {{total}}",
+    "less": "Vis de første åtte",
+    "all": "Vis alle oppdateringer",
+    "fixedCount": "{{count}} valgte oppdateringer",
+    "coverage": "Artikkeltekst tilgjengelig {{text}} · Bare sammendrag {{summaries}} · Ingen tekst {{missing}} · Mangler nettadresse {{origin}}",
+    "unverified": "Sjekk det lagrede kildegrunnlaget etter at rapporten er opprettet. Påstandene er ikke bekreftet.",
+    "basicChecks": "Grunnleggende kontroller bestått",
+    "otherUpdates": "{{count}} utenfor utvalget",
+    "reviewSelection": "Se gjennom utvalget i Oppdateringer",
+    "combined": "{{count}} kjøringer ({{runs}}). Lagres under kjøring nr. {{primary}}. Bare avmerkede artikler tas med.",
+    "itemRun": "Kjøring nr. {{id}}",
+    "combined_one": "{{count}} kjøring ({{runs}}). Lagres under kjøring nr. {{primary}}. Bare avmerkede artikler tas med."
   },
   "outputs": {
     "title": "Rapporter",
@@ -2697,13 +2718,13 @@
     "deliveryIssuesBannerTitle_one": "Leveringsproblemer oppdaget i {{count}} rapport.",
     "deliveryIssuesBannerTitle_other": "Leveringsproblemer oppdaget i {{count}} rapporter.",
     "chatAbout": "Chat om dette",
-    "audioRetry": "Open Activity to inspect the original audio stage and retry it when available.",
-    "openActivity": "Open Activity",
-    "loadingOriginals": "Checking original inputs…",
-    "missingOriginals": "Original inputs unavailable. Select updates again to create a new report.",
-    "reselect": "Select updates",
-    "sameInputs": "{{count}} original updates · No additions or removals · {{format}} · Template version {{version}}",
-    "latest": "latest/default"
+    "audioRetry": "Åpne Aktivitet for å se det opprinnelige lydtrinnet og prøve på nytt når det er mulig.",
+    "openActivity": "Åpne Aktivitet",
+    "loadingOriginals": "Sjekker det opprinnelige grunnlaget…",
+    "missingOriginals": "Det opprinnelige grunnlaget er ikke tilgjengelig. Velg oppdateringer på nytt for å lage en ny rapport.",
+    "reselect": "Velg oppdateringer",
+    "sameInputs": "{{count}} opprinnelige oppdateringer · Ingen tillegg eller fjerninger · {{format}} · Malversjon {{version}}",
+    "latest": "nyeste/standard"
   },
   "templates": {
     "title": "Maler",
@@ -3096,7 +3117,37 @@
     "discoverMoreWithAi": "Oppdag mer med AI"
   },
   "setup": {
-    "scheduledSuccess": "Briefing scheduled. Edit feeds, filters or delivery in Monitors.",
-    "savedSuccess": "Monitor saved. Run or edit it in Monitors."
+    "scheduledSuccess": "Orienteringen er planlagt. Rediger feeder, filtre eller levering i Monitorer.",
+    "savedSuccess": "Monitor lagret. Kjør eller rediger den i Monitorer."
+  },
+  "assist": {
+    "loading": "Sjekker konfigurerte modeller…",
+    "unavailable": "Ingen konfigurert modell er tilgjengelig. Skriv inn en frase selv, eller sjekk modellinnstillingene.",
+    "retry": "Prøv igjen",
+    "privacy": "Bare spørsmålet nedenfor sendes til den valgte modellen. Leverandøren kan være ekstern og ta betalt for bruken. Utelat private opplysninger.",
+    "model": "Leverandør og modell",
+    "choose": "Velg modell",
+    "question": "Hva vil du følge med på?",
+    "send": "Send spørsmål",
+    "failed": "Ingen brukbare forslag. Prøv et enklere spørsmål eller skriv en frase selv.",
+    "review": "Velg én frase for å erstatte mønsteret med Nøkkelord og Inneholder. Unntak, tidsstyring og kombinerte vilkår støttes ikke. Test før du lagrer.",
+    "phrase": "Foreslått frase {{number}}",
+    "use": "Bruk frase",
+    "remove": "Fjern",
+    "close": "Lukk forslag",
+    "open": "Få KI til å foreslå en frase"
+  },
+  "draft": {
+    "unavailable": "Utkast kan ikke lagres. Hold redigeringsvinduet åpent for å beholde endringene.",
+    "unsafe": "Fjern påloggingsinformasjon og private lenker før du lagrer et utkast.",
+    "invalid": "Utkastet er utløpt eller ikke lenger gyldig.",
+    "restored": "Utkast gjenopprettet. Se gjennom endringene før du sender inn.",
+    "notice": "Lagrede utkast blir i denne nettleserfanen i opptil 24 timer. Utelat hemmelige opplysninger.",
+    "save": "Lagre utkast i denne fanen",
+    "resume": "Fortsett med utkast",
+    "discard": "Forkast utkast",
+    "saved": "Utkast lagret {{date}}.",
+    "reportFields": "Lagrer tittel og rapportinnstillinger. Åpne kjøringen igjen eller merk av de samme artiklene for å fortsette. Sjekk det gjeldende grunnlaget før du lager rapporten.",
+    "briefingFields": "Lagre valgte feeder, tidsplan og skriveinnstillinger. Sjekk feedene etter gjenoppretting. Nettadresser, levering, stemmer, leverandører og testresultater utelates. Se etter tidligere testede utkast i Monitorer før du oppretter et nytt."
   }
 }

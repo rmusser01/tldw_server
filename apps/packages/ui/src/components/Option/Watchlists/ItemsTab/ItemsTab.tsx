@@ -403,7 +403,7 @@ export const ItemsTab: React.FC = () => {
   const [updatingItemId, setUpdatingItemId] = useState<number | null>(null)
   const accountGeneration = useWatchlistsAccountGeneration()
   const setAlertSeed = useWatchlistsStore((s) => s.setAlertSeed)
-  const [report, setReport] = useState<{ runId: number, ids?: number[] } | null>(null)
+  const [report, setReport] = useState<{ runId: number, ids?: number[], combined?: ScrapedItem[] } | null>(null)
   useEffect(() => setReport(null), [selectedWatchlistId, accountGeneration])
   const containers = useWatchlistsQuery("containers", { page: 1, size: 100 },
     ({ signal }) => fetchWatchlists({ page: 1, size: 100 }, signal), { enabled: !!report })
@@ -1009,8 +1009,9 @@ export const ItemsTab: React.FC = () => {
 
   const checkedUpdates = items.filter(item => selectedItemIdSet.has(item.id))
   const checkedRun = checkedUpdates[0]?.run_id
+  const combinesRuns = checkedUpdates.some(item => item.run_id !== checkedRun)
   const canReport = !!checkedRun && checkedUpdates.length === selectedItemIds.length &&
-    checkedUpdates.every(item => item.run_id === checkedRun)
+    (!combinesRuns || selectedWatchlistId != null)
 
   const selectedUnreviewedItemIds = useMemo(
     () =>
@@ -2032,6 +2033,7 @@ export const ItemsTab: React.FC = () => {
           scopeId={selectedWatchlistId ?? undefined}
           defaultRunId={report.runId}
           fixedItemIds={report.ids}
+          combinedItems={report.combined}
           onClose={() => setReport(null)}
           onCreated={output => {
             setReport(null)
@@ -2211,7 +2213,7 @@ export const ItemsTab: React.FC = () => {
             className="flex min-h-0 flex-col border-b border-border p-3 lg:border-b-0 lg:border-r"
             aria-label={t("watchlists:items.articleListRegionAria", "Updates list and triage controls")}
             data-testid="watchlists-items-list-pane">
-            <div className="mb-2 space-y-2">
+            <div className="mb-2 space-y-2 lg:max-h-[55%] lg:overflow-y-auto">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-baseline gap-2">
                   <h3 className="truncate text-lg font-semibold text-text">{selectedSourceName}</h3>
@@ -2382,69 +2384,6 @@ export const ItemsTab: React.FC = () => {
               </summary>
               <div className="border-t border-border p-2.5">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-xs font-semibold uppercase tracking-wide text-text-subtle">
-                    {t("watchlists:items.savedViews.label", "Saved views")}
-                  </span>
-                  <Select
-                    size="small"
-                    allowClear
-                    aria-label={t("watchlists:items.savedViews.label", "Saved views")}
-                    value={activePresetId ?? undefined}
-                    placeholder={t("watchlists:items.savedViews.placeholder", "Select a saved view")}
-                    options={viewPresetOptions}
-                    loading={viewPresetsLoading}
-                    onChange={(presetId) => {
-                      if (!presetId) {
-                        setActivePresetId(null)
-                        return
-                      }
-                      applyViewPreset(presetId)
-                    }}
-                    className="min-w-[220px]"
-                    data-testid="watchlists-items-view-presets-select"
-                  />
-                  <Button
-                    size="small"
-                    onClick={saveCurrentView}
-                    data-testid="watchlists-items-view-save"
-                  >
-                    {activePresetId && !activePresetIsSystem
-                      ? t("watchlists:items.savedViews.update", "Update view")
-                      : t("watchlists:items.savedViews.save", "Save view")}
-                  </Button>
-                  <Button
-                    size="small"
-                    danger
-                    disabled={!activePresetId || activePresetIsSystem}
-                    onClick={deleteActiveView}
-                    data-testid="watchlists-items-view-delete"
-                  >
-                    {t("watchlists:items.savedViews.delete", "Delete view")}
-                  </Button>
-                  {selectedWatchlistId != null && legacyViewPresets.length > 0 && (
-                    <Button
-                      size="small"
-                      onClick={() => void importLegacySavedViews()}
-                      loading={importingLocalViews}
-                      data-testid="watchlists-items-import-local-views"
-                    >
-                      {t(
-                        "watchlists:items.savedViews.importLocal",
-                        "Import local views"
-                      )}
-                    </Button>
-                  )}
-                </div>
-                <p className="mt-2 text-xs text-text-subtle">
-                  {t(
-                    "watchlists:items.savedViews.defaultsHint",
-                    "Default triage views are pinned. Save changes as a custom view."
-                  )}
-                </p>
-              </div>
-
-              <div className="border-t border-border p-2.5">
-                <div className="flex flex-wrap items-center gap-2">
                   <Checkbox
                     checked={allPageItemsSelected}
                     indeterminate={somePageItemsSelected}
@@ -2463,20 +2402,26 @@ export const ItemsTab: React.FC = () => {
                       count: selectedItemIds.length
                     })}
                   </span>
+                  {selectedItemIds.length > 0 && (
+                    <Button type="primary" size="small" disabled={!canReport} data-testid="watchlists-items-report-selected"
+                      onClick={() => canReport && setReport({
+                        runId: checkedRun,
+                        ids: checkedUpdates.map(item => item.id),
+                        combined: combinesRuns ? checkedUpdates : undefined
+                      })}>
+                      {t("watchlists:items.batch.report", "Report from {{count}}", { count: selectedItemIds.length })}
+                    </Button>
+                  )}
                 </div>
 
                 <div className="mt-2 flex flex-wrap items-center gap-2">
-                  {selectedItemIds.length > 0 && <>
-                    <Button size="small" disabled={!canReport} data-testid="watchlists-items-report-selected"
-                      onClick={() => canReport && setReport({ runId: checkedRun, ids: [...selectedItemIds] })}>
-                      {t("watchlists:items.batch.report", "Report from {{count}}", { count: selectedItemIds.length })}
-                    </Button>
+                  {selectedItemIds.length > 0 && (
                     <p role="status" className="text-xs text-text-muted">
                       {canReport
                         ? t("watchlists:items.batch.pageOnly", "Changing page or filters clears checks. Your report queue stays saved.")
-                        : t("watchlists:items.batch.singleRun", "Select updates from a single run to create a report.")}
+                        : t("watchlists:items.batch.chooseScope", "Choose a Watchlist before combining updates across runs.")}
                     </p>
-                  </>}
+                  )}
                   <Button
                     size="small"
                     onClick={handleMarkSelectedReviewed}
@@ -2604,6 +2549,69 @@ export const ItemsTab: React.FC = () => {
                   )}
                 </p>
 
+              </div>
+
+              <div className="border-t border-border p-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold uppercase tracking-wide text-text-subtle">
+                    {t("watchlists:items.savedViews.label", "Saved views")}
+                  </span>
+                  <Select
+                    size="small"
+                    allowClear
+                    aria-label={t("watchlists:items.savedViews.label", "Saved views")}
+                    value={activePresetId ?? undefined}
+                    placeholder={t("watchlists:items.savedViews.placeholder", "Select a saved view")}
+                    options={viewPresetOptions}
+                    loading={viewPresetsLoading}
+                    onChange={(presetId) => {
+                      if (!presetId) {
+                        setActivePresetId(null)
+                        return
+                      }
+                      applyViewPreset(presetId)
+                    }}
+                    className="min-w-[220px]"
+                    data-testid="watchlists-items-view-presets-select"
+                  />
+                  <Button
+                    size="small"
+                    onClick={saveCurrentView}
+                    data-testid="watchlists-items-view-save"
+                  >
+                    {activePresetId && !activePresetIsSystem
+                      ? t("watchlists:items.savedViews.update", "Update view")
+                      : t("watchlists:items.savedViews.save", "Save view")}
+                  </Button>
+                  <Button
+                    size="small"
+                    danger
+                    disabled={!activePresetId || activePresetIsSystem}
+                    onClick={deleteActiveView}
+                    data-testid="watchlists-items-view-delete"
+                  >
+                    {t("watchlists:items.savedViews.delete", "Delete view")}
+                  </Button>
+                  {selectedWatchlistId != null && legacyViewPresets.length > 0 && (
+                    <Button
+                      size="small"
+                      onClick={() => void importLegacySavedViews()}
+                      loading={importingLocalViews}
+                      data-testid="watchlists-items-import-local-views"
+                    >
+                      {t(
+                        "watchlists:items.savedViews.importLocal",
+                        "Import local views"
+                      )}
+                    </Button>
+                  )}
+                </div>
+                <p className="mt-2 text-xs text-text-subtle">
+                  {t(
+                    "watchlists:items.savedViews.defaultsHint",
+                    "Default triage views are pinned. Save changes as a custom view."
+                  )}
+                </p>
               </div>
               </details>
               ) : null}

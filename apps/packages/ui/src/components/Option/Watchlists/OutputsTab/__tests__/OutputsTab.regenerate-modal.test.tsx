@@ -268,6 +268,24 @@ describe("OutputsTab regenerate modal", () => {
     ))
   })
 
+  it("retains the Watchlist and exact inputs on a combined revision", async () => {
+    mocks.getEvidence.mockResolvedValue({
+      output_id: 18, immutable_snapshot: true,
+      snapshot: {
+        run_id: 91, job_id: 4, watchlist_id: 42, preset: "news_briefing", included_count: 2,
+        included_items: [{ id: 1, run_id: 91, job_id: 4 }, { id: 5, run_id: 92, job_id: 7 }]
+      }
+    })
+    render(<OutputsTab />)
+    fireEvent.click(await screen.findByRole("button", { name: "Regenerate" }))
+    const modal = screen.getByTestId("antd-modal")
+    expect(await within(modal).findByText(/2 original updates/)).toBeVisible()
+    fireEvent.click(within(modal).getByRole("button", { name: "Regenerate" }))
+    await waitFor(() => expect(mocks.createWatchlistOutputMock).toHaveBeenCalledWith(
+      expect.objectContaining({ selection_watchlist_id: 42, item_ids: [1, 5], include_excluded_items: false })
+    ))
+  })
+
   it("requires re-selection when the snapshot is incomplete", async () => {
     mocks.getEvidence.mockResolvedValue({ output_id: 18, immutable_snapshot: false, snapshot: null })
     render(<OutputsTab />)

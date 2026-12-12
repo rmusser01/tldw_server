@@ -898,12 +898,12 @@
       "unread": "{{count}} ungelesen",
       "running": "{{count}} laufend"
     },
-    "manualSaved": "Saved for manual use. No automatic checks. Choose Run now in Monitors to create a report.",
-    "scheduledNext": "Briefing scheduled. Next local check {{date}}. Find editions in Reports.",
-    "scheduledSaved": "Briefing scheduled. Check Monitors for the next run and Reports for editions.",
-    "editFuture": "Edit future briefings",
-    "openMonitors": "Open Monitors",
-    "dismissReceipt": "Dismiss"
+    "manualSaved": "Für manuelle Nutzung gespeichert. Keine automatischen Prüfungen. Wähle unter „Monitore“ die Option „Jetzt ausführen“, um einen Bericht zu erstellen.",
+    "scheduledNext": "Briefing geplant. Nächste Prüfung nach Ortszeit {{date}}. Die Ausgaben findest du unter „Berichte“.",
+    "scheduledSaved": "Briefing geplant. Den nächsten Durchlauf findest du unter „Monitore“, die Ausgaben unter „Berichte“.",
+    "editFuture": "Künftige Briefings bearbeiten",
+    "openMonitors": "Monitore öffnen",
+    "dismissReceipt": "Ausblenden"
   },
   "guide": {
     "title": "Geführte Tour durch Watchlists",
@@ -1155,27 +1155,42 @@
     "totalItems_other": "{{total}} Warnungen",
     "trial": {
       "action": "An aktuellen Einträgen testen",
-      "limit": "Tests up to 50 recently collected items. No rule, inbox entry or notification is created.",
-      "error": "Could not run the test. Check the pattern, simplify any regex and retry.",
-      "counts": "{{checked}} checked · {{eligible}} in scope · {{matched}} matched",
-      "empty": "No recent input. Check monitor runs in Activity.",
-      "scope": "No sampled feeds meet these restrictions. Check tags and feed IDs.",
-      "quiet": "No matches in this sample. Try a shorter phrase or Contains."
+      "limit": "Prüft bis zu 50 kürzlich erfasste Einträge. Erstellt weder Regeln noch Posteingangseinträge oder Benachrichtigungen.",
+      "error": "Test fehlgeschlagen. Prüfe das Muster, vereinfache reguläre Ausdrücke und versuche es erneut.",
+      "counts": "{{checked}} geprüft · {{eligible}} im Geltungsbereich · {{matched}} Treffer",
+      "empty": "Keine aktuellen Daten. Prüfe die Monitordurchläufe unter „Aktivität“.",
+      "scope": "Kein Feed in der Stichprobe erfüllt diese Bedingungen. Prüfe Tags und Feed-IDs.",
+      "quiet": "Keine Treffer in dieser Stichprobe. Versuche einen kürzeren Ausdruck oder „Enthält“."
     },
-    "feedIds": "Feed IDs",
-    "feedTypes": "Feed types",
-    "urlContains": "Feed URL contains",
-    "fixedScope": "Feed restrictions (read-only)",
-    "monitoringDescription": "Rules check new items as they are collected. Severity indicates importance and does not change the schedule. An inbox match does not confirm delivery. Pausing stops new matches until you enable the rule again.",
-    "checkMonitors": "Check monitor schedules",
-    "checkActivity": "Review Activity",
-    "matchHelp": "Entity and Classification are text labels. Regex in either field activates regular expressions. Contains and Regex ignore case by default. Matching joins title, summary, content, URL and item tags with line breaks. Separate feed tags with commas to allow any one of them.",
+    "feedIds": "Feed-IDs",
+    "feedTypes": "Feed-Typen",
+    "urlContains": "Feed-URL enthält",
+    "fixedScope": "Feed-Einschränkungen (schreibgeschützt)",
+    "monitoringDescription": "Regeln prüfen neue Einträge bei der Erfassung. Der Schweregrad gibt die Wichtigkeit an und ändert den Zeitplan nicht. Ein Treffer im Posteingang bestätigt keine Zustellung. Bei einer Pause gibt es erst nach erneuter Aktivierung der Regel neue Treffer.",
+    "checkMonitors": "Monitorzeitpläne prüfen",
+    "checkActivity": "Aktivität prüfen",
+    "matchHelp": "„Entität“ und „Klassifizierung“ sind Textbezeichnungen. „Regex“ in einem der Felder aktiviert reguläre Ausdrücke. „Enthält“ und „Regex“ ignorieren standardmäßig Groß- und Kleinschreibung. Für den Abgleich werden Titel, Zusammenfassung, Inhalt, URL und Eintrags-Tags mit Zeilenumbrüchen verbunden. Trenne Feed-Tags mit Kommas, damit ein passendes Tag genügt.",
     "resume": "Benachrichtigungen fortsetzen",
     "snooze": "24 Stunden stummschalten",
-    "until": "Notifications muted until {{time}}",
-    "muteHint": "Save to apply. Matches still appear in the inbox during snooze.",
-    "history": "Match history",
-    "ruleSaved": "Regel gespeichert · {{name}}"
+    "until": "Benachrichtigungen stumm bis {{time}}",
+    "muteHint": "Zum Anwenden speichern. Treffer erscheinen auch während der Stummschaltung im Posteingang.",
+    "history": "Trefferverlauf",
+    "ruleSaved": "Regel gespeichert · {{name}}",
+    "expired": "Abgelaufen · {{time}}",
+    "expires": "Läuft ab · {{time}}",
+    "stopMatching": "Abgleich beenden (UTC)",
+    "stopHint": "Für eine unbegrenzte Laufzeit leer lassen. Nach Ablauf gibt es weder neue Treffer im Posteingang noch Benachrichtigungen.",
+    "notifier": {
+      "logged": "Lokal protokolliert",
+      "failed": "Lokale Protokollierung fehlgeschlagen",
+      "skipped": "Schwellenwert für Schweregrad nicht erreicht",
+      "batched": "Für Zusammenfassung vorgemerkt",
+      "error": "Fehler im Benachrichtigungsdienst",
+      "snoozed": "Beim Treffer stummgeschaltet",
+      "unknown": "Ergebnis unbekannt",
+      "label": "Benachrichtigung"
+    },
+    "invalidExpiry": "Wähle einen zukünftigen Zeitpunkt in UTC oder lösche das Enddatum."
   },
   "healthBar": {
     "toggleLabel": "Statusleiste ein-/ausblenden",
@@ -1820,7 +1835,7 @@
         "outputs": "Berichtsvorlage"
       },
       "updateOutputPreset": "Auswahl aktualisieren",
-      "templateResolution": "Scheduled reports load the template by name. Changes to that template affect future reports, even if a version was previously saved."
+      "templateResolution": "Geplante Berichte laden die Vorlage anhand ihres Namens. Änderungen daran wirken sich auch dann auf künftige Berichte aus, wenn zuvor eine Version gespeichert wurde."
     },
     "noFeeds": "Keine Feeds ausgewählt",
     "scope": {
@@ -1841,7 +1856,7 @@
         "tagCount_one": "{{count}} Tag",
         "tagCount_other": "{{count}} Tags"
       },
-      "incomplete": "Some feeds could not be loaded. The list may be incomplete."
+      "incomplete": "Einige Feeds konnten nicht geladen werden. Die Liste ist möglicherweise unvollständig."
     },
     "preview": {
       "button": "Vorschau",
@@ -1892,7 +1907,7 @@
       }
     },
     "tableAria": "Monitortabelle",
-    "cloneReview": "Paused copy created with the same scope, filters, schedule and output. Email recipients were cleared and email and Chatbook delivery are off. Review before enabling."
+    "cloneReview": "Pausierte Kopie mit gleichem Geltungsbereich, denselben Filtern, demselben Zeitplan und derselben Ausgabe erstellt. E-Mail-Empfänger wurden entfernt. Die Zustellung per E-Mail und Chatbook ist deaktiviert. Vor der Aktivierung prüfen."
   },
   "filters": {
     "noFilters": "Keine Filter konfiguriert. Alle Elemente werden einbezogen.",
@@ -1951,14 +1966,14 @@
     "presets": "Voreinstellungen",
     "priority": "Priorität",
     "selectPreset": "Voreinstellung auswählen",
-    "conditionalSummary": "{{ingestable}} to collect, {{filtered}} filtered, {{count}} depend on the inherited include policy.",
-    "noMatch": "No matching rule",
-    "dependent": "{{count}} samples depend on the inherited include policy. Choose a policy in Filters to resolve them.",
-    "includePolicy": "When include rules exist",
-    "inherit": "Inherit organization or server policy",
-    "require": "Require an include match",
-    "optional": "Allow unmatched items",
-    "policyHelp": "First match wins in priority order. A flag does not count as an include. Disabled include rules still trigger the policy. This local estimate uses sample fields only. Server regex and date matching may differ."
+    "conditionalSummary": "{{ingestable}} zu erfassen, {{filtered}} herausgefiltert, {{count}} abhängig von der übernommenen Einschlussrichtlinie.",
+    "noMatch": "Keine passende Regel",
+    "dependent": "{{count}} Beispiele hängen von der übernommenen Einschlussrichtlinie ab. Wähle unter „Filter“ eine Richtlinie, um das Ergebnis zu bestimmen.",
+    "includePolicy": "Wenn Einschlussregeln vorhanden sind",
+    "inherit": "Richtlinie der Organisation oder des Servers übernehmen",
+    "require": "Treffer für eine Einschlussregel verlangen",
+    "optional": "Einträge ohne Treffer zulassen",
+    "policyHelp": "Der erste Treffer nach Priorität entscheidet. Eine Markierung zählt nicht als Einschluss. Auch deaktivierte Einschlussregeln lösen die Richtlinie aus. Diese lokale Schätzung nutzt nur Beispielfelder. Der Server kann reguläre Ausdrücke und Datumsangaben anders auswerten."
   },
   "schedule": {
     "presets": "Zeitplan-Voreinstellungen",
@@ -2379,9 +2394,10 @@
       "confirmDescriptionScoped_one": "Umfang: {{scope}}. {{count}} Aktualisierung wird als gelesen markiert.",
       "chatSelected": "Über Auswahl chatten ({{count}})",
       "watchlistRequired": "Wählen Sie zuerst eine Watchlist aus.",
-      "report": "Report from {{count}}",
-      "pageOnly": "Changing page or filters clears checks. Your report queue stays saved.",
-      "singleRun": "Select updates from a single run to create a report."
+      "report": "Bericht aus {{count}} Einträgen",
+      "pageOnly": "Beim Seiten- oder Filterwechsel werden Markierungen entfernt. Die Berichtswarteschlange bleibt gespeichert.",
+      "singleRun": "Wähle Updates aus einem einzigen Durchlauf, um einen Bericht zu erstellen.",
+      "chooseScope": "Wähle eine Watchlist, bevor du Updates aus mehreren Durchläufen zusammenführst."
     },
     "savedViews": {
       "label": "Gespeicherte Ansichten",
@@ -2470,13 +2486,13 @@
     "feedListAria": "Feed-Liste",
     "readerRegionAria": "Leseansicht für Aktualisierungen",
     "sourceCapHint": "Die ersten {{limit}} Feeds werden angezeigt. Grenzen Sie die Liste mit den Filtern unter Feeds ein.",
-    "reportIncluded": "Added to the report queue.",
-    "reportRemoved": "Removed from the report queue.",
-    "reportQueueError": "Failed to update report queue.",
-    "reportQueue": "Report queue",
-    "removeFromReportQueue": "Remove from report queue",
-    "addToReportQueue": "Add to report queue",
-    "seedAlert": "Create alert from article",
+    "reportIncluded": "Zur Berichtswarteschlange hinzugefügt.",
+    "reportRemoved": "Aus der Berichtswarteschlange entfernt.",
+    "reportQueueError": "Berichtswarteschlange konnte nicht aktualisiert werden.",
+    "reportQueue": "Berichtswarteschlange",
+    "removeFromReportQueue": "Aus Berichtswarteschlange entfernen",
+    "addToReportQueue": "Zur Berichtswarteschlange hinzufügen",
+    "seedAlert": "Alarm aus Artikel erstellen",
     "descriptionRows": "Beschreibungszeilen"
   },
   "reports": {
@@ -2513,9 +2529,9 @@
       "sourceCount_other": "{{count}} Feeds",
       "excludedCount_one": "{{count}} Aktualisierung nicht vorgemerkt",
       "excludedCount_other": "{{count}} Aktualisierungen nicht vorgemerkt",
-      "queuedCount": "{{count}} queued updates",
-      "sourceCount": "{{count}} sources",
-      "excludedCount": "{{count}} updates not queued"
+      "queuedCount": "{{count}} Updates in der Warteschlange",
+      "sourceCount": "{{count}} Quellen",
+      "excludedCount": "{{count}} Updates außerhalb der Warteschlange"
     },
     "presets": {
       "cti": "CTI / OSINT",
@@ -2563,21 +2579,26 @@
         "alerts": "Belege für Warnungen",
         "state": "Gelesen und vorgemerkt",
         "link": "Link"
-      }
+      },
+      "origin": "{{source}} · Durchlauf Nr. {{run}} · Monitor Nr. {{job}}"
     },
     "only": "Nur unter Berichte speichern. E-Mail, Chatbook und Audio sind aus.",
-    "templateMissing": "Template unavailable. Choose another template or restore the selected version.",
-    "uncertain": "Generation could not be confirmed. Check Reports before retrying.",
-    "changed": "Report inputs changed or could not be loaded. Review the full selection before generating.",
-    "refreshInputs": "Reload updates",
-    "sample": "Showing {{shown}} of {{total}}",
-    "less": "Show first eight",
-    "all": "Show all updates",
-    "fixedCount": "{{count}} selected updates",
-    "coverage": "Article text available {{text}} · Summary only {{summaries}} · No text {{missing}} · Missing URL {{origin}}",
-    "unverified": "Check the evidence snapshot after generation. Claims have not been verified.",
-    "basicChecks": "Basic checks passed",
-    "otherUpdates": "{{count}} outside selection"
+    "templateMissing": "Vorlage nicht verfügbar. Wähle eine andere oder stelle die ausgewählte Version wieder her.",
+    "uncertain": "Erstellung konnte nicht bestätigt werden. Prüfe „Berichte“ vor einem erneuten Versuch.",
+    "changed": "Berichtsdaten haben sich geändert oder konnten nicht geladen werden. Prüfe vor dem Erstellen die gesamte Auswahl.",
+    "refreshInputs": "Updates neu laden",
+    "sample": "{{shown}} von {{total}} angezeigt",
+    "less": "Erste acht anzeigen",
+    "all": "Alle Updates anzeigen",
+    "fixedCount": "{{count}} ausgewählte Updates",
+    "coverage": "Artikeltext verfügbar {{text}} · Nur Zusammenfassung {{summaries}} · Kein Text {{missing}} · URL fehlt {{origin}}",
+    "unverified": "Prüfe nach der Erstellung die gespeicherten Belege. Aussagen wurden nicht verifiziert.",
+    "basicChecks": "Grundprüfungen bestanden",
+    "otherUpdates": "{{count}} außerhalb der Auswahl",
+    "reviewSelection": "Auswahl unter „Updates“ prüfen",
+    "combined": "{{count}} Durchläufe ({{runs}}). Gespeichert unter Durchlauf Nr. {{primary}}. Nur markierte Artikel werden einbezogen.",
+    "itemRun": "Durchlauf Nr. {{id}}",
+    "combined_one": "{{count}} Durchlauf ({{runs}}). Gespeichert unter Durchlauf Nr. {{primary}}. Nur markierte Artikel werden einbezogen."
   },
   "outputs": {
     "title": "Berichte",
@@ -2697,13 +2718,13 @@
     "deliveryIssuesBannerTitle_one": "Zustellungsprobleme bei {{count}} Bericht erkannt.",
     "deliveryIssuesBannerTitle_other": "Zustellungsprobleme bei {{count}} Berichten erkannt.",
     "chatAbout": "Darüber chatten",
-    "audioRetry": "Open Activity to inspect the original audio stage and retry it when available.",
-    "openActivity": "Open Activity",
-    "loadingOriginals": "Checking original inputs…",
-    "missingOriginals": "Original inputs unavailable. Select updates again to create a new report.",
-    "reselect": "Select updates",
-    "sameInputs": "{{count}} original updates · No additions or removals · {{format}} · Template version {{version}}",
-    "latest": "latest/default"
+    "audioRetry": "Öffne „Aktivität“, um den ursprünglichen Audioschritt zu prüfen und ihn erneut zu versuchen, sobald er verfügbar ist.",
+    "openActivity": "Aktivität öffnen",
+    "loadingOriginals": "Ursprüngliche Eingaben werden geprüft…",
+    "missingOriginals": "Ursprüngliche Eingaben nicht verfügbar. Wähle die Updates erneut aus, um einen neuen Bericht zu erstellen.",
+    "reselect": "Updates auswählen",
+    "sameInputs": "{{count}} ursprüngliche Updates · Keine hinzugefügt oder entfernt · {{format}} · Vorlagenversion {{version}}",
+    "latest": "neueste/Standard"
   },
   "templates": {
     "title": "Vorlagen",
@@ -3096,7 +3117,37 @@
     "discoverMoreWithAi": "Mehr mit KI entdecken"
   },
   "setup": {
-    "scheduledSuccess": "Briefing scheduled. Edit feeds, filters or delivery in Monitors.",
-    "savedSuccess": "Monitor saved. Run or edit it in Monitors."
+    "scheduledSuccess": "Briefing geplant. Feeds, Filter und Zustellung kannst du unter „Monitore“ bearbeiten.",
+    "savedSuccess": "Monitor gespeichert. Unter „Monitore“ kannst du ihn ausführen oder bearbeiten."
+  },
+  "assist": {
+    "loading": "Konfigurierte Modelle werden geprüft…",
+    "unavailable": "Kein konfiguriertes Modell verfügbar. Gib einen Ausdruck ein oder prüfe die Modelleinstellungen.",
+    "retry": "Erneut versuchen",
+    "privacy": "Nur die folgende Frage wird an das ausgewählte Modell gesendet. Der Anbieter kann extern sein und Gebühren erheben. Lass private Angaben weg.",
+    "model": "Anbieter und Modell",
+    "choose": "Modell auswählen",
+    "question": "Was möchtest du verfolgen?",
+    "send": "Frage senden",
+    "failed": "Kein brauchbarer Vorschlag. Vereinfache die Frage oder gib selbst einen Ausdruck ein.",
+    "review": "Wähle einen Ausdruck, um das Muster durch „Schlüsselwort“ und „Enthält“ zu ersetzen. Ausschlüsse, Zeitvorgaben und kombinierte Bedingungen werden nicht unterstützt. Teste die Regel vor dem Speichern.",
+    "phrase": "Vorgeschlagener Ausdruck {{number}}",
+    "use": "Ausdruck verwenden",
+    "remove": "Entfernen",
+    "close": "Vorschläge schließen",
+    "open": "Ausdruck mit KI vorschlagen"
+  },
+  "draft": {
+    "unavailable": "Entwurfsspeicher nicht verfügbar. Lass den Editor geöffnet, um Änderungen zu behalten.",
+    "unsafe": "Entferne Zugangsdaten oder private Links, bevor du einen Entwurf speicherst.",
+    "invalid": "Dieser Entwurf ist abgelaufen oder ungültig.",
+    "restored": "Entwurf wiederhergestellt. Prüfe die Änderungen vor dem Absenden.",
+    "notice": "Entwürfe bleiben bis zu 24 Stunden in diesem Browser-Tab gespeichert. Lass vertrauliche Daten weg.",
+    "save": "Entwurf in diesem Tab speichern",
+    "resume": "Entwurf fortsetzen",
+    "discard": "Entwurf verwerfen",
+    "saved": "Entwurf gespeichert am {{date}}.",
+    "reportFields": "Speichert Titel und Berichtseinstellungen. Öffne diesen Durchlauf erneut oder markiere dieselben Artikel, um fortzufahren. Prüfe vor dem Erstellen die aktuellen Eingaben.",
+    "briefingFields": "Speichert die Auswahl bestehender Feeds, den Zeitplan und die Texteinstellungen. Prüfe die Feeds nach dem Wiederherstellen. URLs, Zustellung, Stimmen, Anbieter und Testergebnisse werden ausgelassen. Prüfe unter „Monitore“, welche Entwürfe bereits getestet wurden, bevor du einen weiteren erstellst."
   }
 }

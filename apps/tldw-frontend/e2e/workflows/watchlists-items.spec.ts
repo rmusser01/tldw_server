@@ -125,7 +125,7 @@ const jsonResponse = async (route: Route, payload: unknown) => {
   })
 }
 
-const setupWatchlistsItemsRoutes = async (page: Page) => {
+const setupWatchlistsItemsRoutes = async (page: Page, splitRuns = false) => {
   let items = buildMockItems()
   const runs: MockWatchlistRun[] = [
     {
@@ -136,6 +136,10 @@ const setupWatchlistsItemsRoutes = async (page: Page) => {
       finished_at: "2026-01-27T09:10:00Z"
     }
   ]
+  if (splitRuns) {
+    items[1].run_id = 501
+    runs.push({ ...runs[0], id: 501 })
+  }
   const jobs = [
     {
       id: 300,
@@ -453,6 +457,33 @@ test.describe("Watchlists Items Reader", () => {
     await expect(reader).toContainText("Benchmarking reports an extremely high sustained draw")
 
     await assertNoCriticalErrors(diagnostics)
+  })
+
+  test("reviews two runs and submits only the checked articles as a private report", async ({ authedPage: page }) => {
+    const counters = await setupWatchlistsItemsRoutes(page, true)
+    await page.route(/\/api\/v1\/watchlists(?:\?.*)?$/, route => jsonResponse(route, {
+      items: [{ id: 42, name: "Reader demo", status: "active", domain: "news", tags: [] }],
+      total: 1, page: 1, size: 100
+    }))
+    await page.goto("/watchlists?tab=items&watchlist=42")
+    await waitForConnection(page)
+    await page.getByTestId("watchlists-item-select-9001").check()
+    await page.getByTestId("watchlists-item-select-9002").check()
+    await expect(page.getByTestId("watchlists-items-report-selected")).toBeInViewport()
+    await page.getByTestId("watchlists-items-report-selected").click()
+    const builder = page.getByRole("dialog", { name: "Create report" })
+    await expect(builder).toContainText("2 runs")
+    await expect(builder).toContainText("500")
+    await expect(builder).toContainText("501")
+    expect(counters.outputCreates).toEqual([])
+    await builder.getByRole("button", { name: /Proceed with warnings|Generate report/ }).click()
+    await expect.poll(() => counters.outputCreates.length).toBe(1)
+    expect(counters.outputCreates[0]).toMatchObject({
+      selection_watchlist_id: 42, include_excluded_items: false,
+      deliveries: { email: { enabled: false }, chatbook: { enabled: false } },
+      generate_audio: false, generate_tts: false
+    })
+    expect(counters.outputCreates[0].item_ids?.slice().sort()).toEqual([9001, 9002])
   })
 
   test("queues an item and generates a run-specific report from queue", async ({

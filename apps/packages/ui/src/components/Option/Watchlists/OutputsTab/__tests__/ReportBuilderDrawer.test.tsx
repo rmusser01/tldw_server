@@ -433,3 +433,26 @@ describe("ReportBuilderDrawer", () => {
     expect(screen.getByTestId("report-builder-title")).toHaveValue("My title")
   })
 })
+
+vi.mock("@/services/recipe-persistence-uncertainty", () => ({
+  resolveRecipePersistenceOwnerView: async () => ({ ownerId: "report-draft-test" })
+}))
+
+it("recovers report options for the same IDs without storing article bodies", async () => {
+  setupQueueMocks()
+  const drawer = (ids: number[]) => <ReportBuilderDrawer open selectedWatchlist={ctiWatchlist}
+    fixedItemIds={ids} defaultRunId={queuedItem.run_id} onClose={vi.fn()} onCreated={vi.fn()} />
+  const first = render(drawer([queuedItem.id]))
+  fireEvent.change(screen.getByTestId("report-builder-title"), { target: { value: "First edition" } })
+  fireEvent.click(await screen.findByText("Save draft in this tab"))
+  expect(JSON.stringify(sessionStorage)).not.toContain("Vendor advisory")
+  first.unmount()
+  const other = render(drawer([excludedItem.id]))
+  await screen.findByText("Save draft in this tab")
+  expect(screen.queryByText("Resume draft")).toBeNull()
+  other.unmount()
+  render(drawer([queuedItem.id]))
+  fireEvent.click(await screen.findByText("Resume draft"))
+  expect(screen.getByTestId("report-builder-title")).toHaveValue("First edition")
+  fireEvent.click(screen.getByText("Discard draft"))
+})

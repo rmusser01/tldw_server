@@ -1043,6 +1043,7 @@ export const OverviewTab: React.FC = () => {
 
       <PipelineWizard
         open={pipelineSetupOpen}
+        watchlistId={selectedWatchlistId}
         sessionKey={pipelineSessionKey}
         initialDraft={pipelineInitialDraft}
         sources={pipelineSources}

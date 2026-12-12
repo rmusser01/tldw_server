@@ -9,12 +9,14 @@ from typing import Any, Protocol
 import regex as regex_engine
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import (
     ScrapedItemRow,
     SourceRow,
     WatchlistContentAlertRow,
     WatchlistContentAlertRuleRow,
     WatchlistsDatabase,
+    parse_alert_expiry,
 )
 from tldw_Server_API.app.core.Monitoring.notification_service import get_notification_service
 from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
@@ -22,6 +24,7 @@ from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_id
 CONTENT_ALERT_REGEX_TIMEOUT_SECONDS = 0.05
 
 _CONTENT_ALERT_NONCRITICAL_EXCEPTIONS = (
+    DatabaseError,
     OSError,
     RuntimeError,
     ValueError,
@@ -181,9 +184,9 @@ def preview_content_alert_rule(
     return {"checked": len(items), "eligible": eligible, "matched": matched, "examples": examples}
 
 
-def _notifications_snoozed(rule: WatchlistContentAlertRuleRow) -> bool:
+def _notifications_snoozed(metadata: dict[str, Any]) -> bool:
     """Honor timezone-aware snoozes while preserving notifications for legacy metadata."""
-    value = _loads_object(rule.metadata_json).get("notification_snooze_until")
+    value = metadata.get("notification_snooze_until")
     if not isinstance(value, str):
         return False
     try:
@@ -260,6 +263,10 @@ def evaluate_content_alert_rules_for_item(
     active_notifier = notifier
     for rule in rules:
         try:
+            metadata = _loads_object(rule.metadata_json)
+            expiry = parse_alert_expiry(metadata)
+            if expiry is not None and expiry <= datetime.now(timezone.utc):
+                continue
             if not _source_constraints_match(rule, source):
                 continue
             match = _match_rule(rule, text)
@@ -284,14 +291,22 @@ def evaluate_content_alert_rules_for_item(
                 dedupe_key=dedupe_key,
             )
             created.append(alert)
-            if _notifications_snoozed(rule):
-                continue
+            if _notifications_snoozed(metadata):
+                outcome = "snoozed"
+            else:
+                try:
+                    if active_notifier is None:
+                        active_notifier = get_notification_service()
+                    outcome = active_notifier.notify_or_batch(_notification_payload(alert, rule))
+                except _CONTENT_ALERT_NONCRITICAL_EXCEPTIONS as exc:
+                    outcome = "error"
+                    logger.debug("watchlist content alert notification failed: {}", type(exc).__name__)
             try:
-                if active_notifier is None:
-                    active_notifier = get_notification_service()
-                active_notifier.notify_or_batch(_notification_payload(alert, rule))
+                created[-1] = db.record_content_alert_notification(
+                    alert.id, watchlist_id=watchlist_id, outcome=outcome
+                )
             except _CONTENT_ALERT_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug("watchlist content alert notification skipped: {}", type(exc).__name__)
+                logger.warning("Could not record alert notification outcome: {}", type(exc).__name__)
         except _CONTENT_ALERT_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug(
                 "watchlist content alert rule {} skipped: {}",

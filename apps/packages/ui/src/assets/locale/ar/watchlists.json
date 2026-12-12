@@ -910,12 +910,12 @@
       "unread": "غير مقروء: {{count}}",
       "running": "قيد التشغيل: {{count}}"
     },
-    "manualSaved": "Saved for manual use. No automatic checks. Choose Run now in Monitors to create a report.",
-    "scheduledNext": "Briefing scheduled. Next local check {{date}}. Find editions in Reports.",
-    "scheduledSaved": "Briefing scheduled. Check Monitors for the next run and Reports for editions.",
-    "editFuture": "Edit future briefings",
-    "openMonitors": "Open Monitors",
-    "dismissReceipt": "Dismiss"
+    "manualSaved": "حُفظ للتشغيل اليدوي دون فحص تلقائي. اختر «تشغيل الآن» من المراقبات لإنشاء تقرير.",
+    "scheduledNext": "تمت جدولة الموجز. الفحص المحلي التالي {{date}}. الإصدارات متاحة في التقارير.",
+    "scheduledSaved": "تمت جدولة الموجز. راجع المراقبات للتشغيل التالي والتقارير للإصدارات.",
+    "editFuture": "تعديل الموجزات القادمة",
+    "openMonitors": "فتح المراقبات",
+    "dismissReceipt": "إغلاق"
   },
   "guide": {
     "title": "جولة إرشادية في قوائم المراقبة",
@@ -1187,27 +1187,42 @@
     "totalItems_other": "التنبيهات: {{total}}",
     "trial": {
       "action": "اختبار على عناصر حديثة",
-      "limit": "Tests up to 50 recently collected items. No rule, inbox entry or notification is created.",
-      "error": "Could not run the test. Check the pattern, simplify any regex and retry.",
-      "counts": "{{checked}} checked · {{eligible}} in scope · {{matched}} matched",
-      "empty": "No recent input. Check monitor runs in Activity.",
-      "scope": "No sampled feeds meet these restrictions. Check tags and feed IDs.",
-      "quiet": "No matches in this sample. Try a shorter phrase or Contains."
+      "limit": "يختبر حتى 50 عنصرًا جُمعت حديثًا دون إنشاء قاعدة أو إدخال في الوارد أو إشعار.",
+      "error": "تعذر الاختبار. راجع النمط وبسّط التعبير النمطي وأعد المحاولة.",
+      "counts": "فُحص {{checked}} · ضمن النطاق {{eligible}} · تطابق {{matched}}",
+      "empty": "لا مدخلات حديثة. راجع تشغيل المراقبات في النشاط.",
+      "scope": "لا يفي أي مصدر في العينة بالقيود. راجع الوسوم ومعرّفات المصادر.",
+      "quiet": "لا تطابقات في العينة. جرّب عبارة أقصر أو «يحتوي على»."
     },
-    "feedIds": "Feed IDs",
-    "feedTypes": "Feed types",
-    "urlContains": "Feed URL contains",
-    "fixedScope": "Feed restrictions (read-only)",
-    "monitoringDescription": "Rules check new items as they are collected. Severity indicates importance and does not change the schedule. An inbox match does not confirm delivery. Pausing stops new matches until you enable the rule again.",
-    "checkMonitors": "Check monitor schedules",
-    "checkActivity": "Review Activity",
-    "matchHelp": "Entity and Classification are text labels. Regex in either field activates regular expressions. Contains and Regex ignore case by default. Matching joins title, summary, content, URL and item tags with line breaks. Separate feed tags with commas to allow any one of them.",
+    "feedIds": "معرّفات المصادر",
+    "feedTypes": "أنواع المصادر",
+    "urlContains": "رابط المصدر يحتوي على",
+    "fixedScope": "قيود المصادر (للقراءة فقط)",
+    "monitoringDescription": "تُفحص العناصر الجديدة عند جمعها. توضح الخطورة مدى الأهمية دون تغيير الجدول. ظهور تطابق في الوارد لا يؤكد التسليم. يتوقف تسجيل التطابقات الجديدة حتى تعيد تمكين القاعدة.",
+    "checkMonitors": "مراجعة جداول المراقبات",
+    "checkActivity": "مراجعة النشاط",
+    "matchHelp": "الكيان والتصنيف تسميتان نصيتان. اختيار Regex في أحد الحقلين يفعّل التعبيرات النمطية. تتجاهل مطابقتا «يحتوي على» وRegex حالة الأحرف افتراضيًا. تُجمع العناوين والملخصات والمحتوى والروابط ووسوم العناصر بفواصل أسطر للمطابقة. افصل وسوم المصادر بفواصل لقبول أي منها.",
     "resume": "استئناف الإشعارات",
     "snooze": "كتم لمدة ٢٤ ساعة",
-    "until": "Notifications muted until {{time}}",
-    "muteHint": "Save to apply. Matches still appear in the inbox during snooze.",
-    "history": "Match history",
-    "ruleSaved": "تم حفظ القاعدة · {{name}}"
+    "until": "الإشعارات مكتومة حتى {{time}}",
+    "muteHint": "احفظ للتطبيق. تستمر التطابقات بالظهور في الوارد أثناء الكتم.",
+    "history": "سجل التطابقات",
+    "ruleSaved": "تم حفظ القاعدة · {{name}}",
+    "expired": "انتهت الصلاحية · {{time}}",
+    "expires": "تنتهي الصلاحية · {{time}}",
+    "stopMatching": "إيقاف المطابقة (UTC)",
+    "stopHint": "اتركه فارغًا للاستمرار بلا نهاية. يتوقف تسجيل التطابقات وإرسال الإشعارات عند انتهاء الصلاحية.",
+    "notifier": {
+      "logged": "سُجّل محليًا",
+      "failed": "تعذر التسجيل المحلي",
+      "skipped": "تم التخطي لعدم بلوغ حد الخطورة",
+      "batched": "في انتظار الملخص",
+      "error": "خطأ في خدمة الإشعارات",
+      "snoozed": "كان مكتومًا عند المطابقة",
+      "unknown": "النتيجة غير معروفة",
+      "label": "إشعار"
+    },
+    "invalidExpiry": "اختر وقتًا مستقبليًا بالتوقيت العالمي أو امسح تاريخ الانتهاء."
   },
   "healthBar": {
     "toggleLabel": "تبديل شريط الحالة",
@@ -1980,7 +1995,7 @@
         "outputs": "قالب التقارير"
       },
       "updateOutputPreset": "تحديث المحدد",
-      "templateResolution": "Scheduled reports load the template by name. Changes to that template affect future reports, even if a version was previously saved."
+      "templateResolution": "تُحمّل التقارير المجدولة القالب بالاسم. تؤثر تعديلاته في التقارير القادمة حتى لو حُفظ إصدار سابق."
     },
     "noFeeds": "لم تُحدَّد أي خلاصات",
     "scope": {
@@ -2013,7 +2028,7 @@
         "tagCount_many": "{{count}} وسماً",
         "tagCount_other": "{{count}} وسم"
       },
-      "incomplete": "Some feeds could not be loaded. The list may be incomplete."
+      "incomplete": "تعذر تحميل بعض المصادر. قد تكون القائمة ناقصة."
     },
     "preview": {
       "button": "معاينة",
@@ -2072,7 +2087,7 @@
       }
     },
     "tableAria": "جدول المراقبين",
-    "cloneReview": "Paused copy created with the same scope, filters, schedule and output. Email recipients were cleared and email and Chatbook delivery are off. Review before enabling."
+    "cloneReview": "أُنشئت نسخة متوقفة بالنطاق والفلاتر والجدول والمخرجات نفسها. أُزيل مستلمو البريد وعُطّل التسليم بالبريد وChatbook. راجع قبل التمكين."
   },
   "filters": {
     "noFilters": "لا توجد مرشحات مضبوطة. ستُضمَّن كل العناصر.",
@@ -2131,14 +2146,14 @@
     "presets": "الإعدادات المسبقة",
     "priority": "الأولوية",
     "selectPreset": "اختر إعداداً مسبقاً",
-    "conditionalSummary": "{{ingestable}} to collect, {{filtered}} filtered, {{count}} depend on the inherited include policy.",
-    "noMatch": "No matching rule",
-    "dependent": "{{count}} samples depend on the inherited include policy. Choose a policy in Filters to resolve them.",
-    "includePolicy": "When include rules exist",
-    "inherit": "Inherit organization or server policy",
-    "require": "Require an include match",
-    "optional": "Allow unmatched items",
-    "policyHelp": "First match wins in priority order. A flag does not count as an include. Disabled include rules still trigger the policy. This local estimate uses sample fields only. Server regex and date matching may differ."
+    "conditionalSummary": "للجمع {{ingestable}}، مستبعد {{filtered}}، يعتمد {{count}} على سياسة التضمين الموروثة.",
+    "noMatch": "لا قاعدة مطابقة",
+    "dependent": "تعتمد {{count}} عينة على سياسة التضمين الموروثة. اختر سياسة في الفلاتر لتحديد النتيجة.",
+    "includePolicy": "عند وجود قواعد تضمين",
+    "inherit": "وراثة سياسة المؤسسة أو الخادم",
+    "require": "اشتراط مطابقة قاعدة تضمين",
+    "optional": "السماح بالعناصر غير المطابقة",
+    "policyHelp": "تُطبّق أول مطابقة حسب الأولوية. لا تُعد العلامة تضمينًا. تظل قواعد التضمين المعطلة مفعّلة للسياسة. يستند التقدير المحلي إلى حقول العينة فقط. قد تختلف مطابقة التواريخ والتعبيرات النمطية على الخادم."
   },
   "schedule": {
     "presets": "جداول معدّة مسبقاً",
@@ -2587,9 +2602,10 @@
       "confirmDescriptionScoped_one": "النطاق: {{scope}}. سيُميَّز تحديث واحد كمقروء.",
       "chatSelected": "الدردشة حول المحدد ({{count}})",
       "watchlistRequired": "اختر قائمة مراقبة أولاً.",
-      "report": "Report from {{count}}",
-      "pageOnly": "Changing page or filters clears checks. Your report queue stays saved.",
-      "singleRun": "Select updates from a single run to create a report."
+      "report": "تقرير من {{count}}",
+      "pageOnly": "يُمسح التحديد عند تغيير الصفحة أو الفلاتر. تبقى قائمة انتظار التقرير محفوظة.",
+      "singleRun": "اختر تحديثات من تشغيل واحد لإنشاء تقرير.",
+      "chooseScope": "اختر قائمة مراقبة قبل دمج التحديثات من عمليات تشغيل مختلفة."
     },
     "savedViews": {
       "label": "العروض المحفوظة",
@@ -2694,13 +2710,13 @@
     "feedListAria": "قائمة الخلاصات",
     "readerRegionAria": "قارئ التحديثات",
     "sourceCapHint": "تُعرض أول {{limit}} من الخلاصات فقط. استخدم مرشحات علامة التبويب «الخلاصات» لتضييق القائمة.",
-    "reportIncluded": "Added to the report queue.",
-    "reportRemoved": "Removed from the report queue.",
-    "reportQueueError": "Failed to update report queue.",
-    "reportQueue": "Report queue",
-    "removeFromReportQueue": "Remove from report queue",
-    "addToReportQueue": "Add to report queue",
-    "seedAlert": "Create alert from article",
+    "reportIncluded": "أُضيف إلى قائمة انتظار التقرير.",
+    "reportRemoved": "أُزيل من قائمة انتظار التقرير.",
+    "reportQueueError": "تعذر تحديث قائمة انتظار التقرير.",
+    "reportQueue": "قائمة انتظار التقرير",
+    "removeFromReportQueue": "إزالة من قائمة انتظار التقرير",
+    "addToReportQueue": "إضافة إلى قائمة انتظار التقرير",
+    "seedAlert": "إنشاء تنبيه من المقال",
     "descriptionRows": "صفوف الوصف"
   },
   "reports": {
@@ -2749,9 +2765,9 @@
       "excludedCount_few": "{{count}} تحديثات خارج قائمة الانتظار",
       "excludedCount_many": "{{count}} تحديثاً خارج قائمة الانتظار",
       "excludedCount_other": "{{count}} تحديث خارج قائمة الانتظار",
-      "queuedCount": "{{count}} queued updates",
-      "sourceCount": "{{count}} sources",
-      "excludedCount": "{{count}} updates not queued"
+      "queuedCount": "تحديثات في الانتظار {{count}}",
+      "sourceCount": "عدد المصادر {{count}}",
+      "excludedCount": "تحديثات خارج الانتظار {{count}}"
     },
     "presets": {
       "cti": "استخبارات التهديدات / OSINT",
@@ -2807,21 +2823,26 @@
         "alerts": "أدلة التنبيه",
         "state": "القراءة وقائمة الانتظار",
         "link": "الرابط"
-      }
+      },
+      "origin": "{{source}} · التشغيل رقم {{run}} · المراقبة رقم {{job}}"
     },
     "only": "الحفظ في التقارير فقط. البريد وChatbook والصوت معطّلة.",
-    "templateMissing": "Template unavailable. Choose another template or restore the selected version.",
-    "uncertain": "Generation could not be confirmed. Check Reports before retrying.",
-    "changed": "Report inputs changed or could not be loaded. Review the full selection before generating.",
-    "refreshInputs": "Reload updates",
-    "sample": "Showing {{shown}} of {{total}}",
-    "less": "Show first eight",
-    "all": "Show all updates",
-    "fixedCount": "{{count}} selected updates",
-    "coverage": "Article text available {{text}} · Summary only {{summaries}} · No text {{missing}} · Missing URL {{origin}}",
-    "unverified": "Check the evidence snapshot after generation. Claims have not been verified.",
-    "basicChecks": "Basic checks passed",
-    "otherUpdates": "{{count}} outside selection"
+    "templateMissing": "القالب غير متاح. اختر قالبًا آخر أو استعد الإصدار المحدد.",
+    "uncertain": "تعذر تأكيد الإنشاء. راجع التقارير قبل إعادة المحاولة.",
+    "changed": "تغيّرت المدخلات أو تعذر تحميلها. راجع التحديد كاملًا قبل إنشاء التقرير.",
+    "refreshInputs": "إعادة تحميل التحديثات",
+    "sample": "عرض {{shown}} من {{total}}",
+    "less": "عرض أول ثمانية",
+    "all": "عرض كل التحديثات",
+    "fixedCount": "التحديثات المحددة {{count}}",
+    "coverage": "النص متاح {{text}} · ملخص فقط {{summaries}} · بلا نص {{missing}} · بلا رابط {{origin}}",
+    "unverified": "راجع لقطة الأدلة بعد الإنشاء. لم يتم التحقق من الادعاءات.",
+    "basicChecks": "نجحت الفحوص الأساسية",
+    "otherUpdates": "خارج التحديد {{count}}",
+    "reviewSelection": "مراجعة التحديد في التحديثات",
+    "combined": "عدد عمليات التشغيل {{count}} ({{runs}}). يُحفظ التقرير ضمن التشغيل رقم {{primary}} ويشمل المقالات المحددة فقط.",
+    "itemRun": "التشغيل رقم {{id}}",
+    "combined_one": "عدد عمليات التشغيل {{count}} ({{runs}}). يُحفظ التقرير ضمن التشغيل رقم {{primary}} ويشمل المقالات المحددة فقط."
   },
   "outputs": {
     "title": "التقارير",
@@ -2949,13 +2970,13 @@
     "deliveryIssuesBannerTitle_many": "اكتُشفت مشكلات تسليم في {{count}} تقريراً.",
     "deliveryIssuesBannerTitle_other": "اكتُشفت مشكلات تسليم في {{count}} تقرير.",
     "chatAbout": "الدردشة حول هذا",
-    "audioRetry": "Open Activity to inspect the original audio stage and retry it when available.",
-    "openActivity": "Open Activity",
-    "loadingOriginals": "Checking original inputs…",
-    "missingOriginals": "Original inputs unavailable. Select updates again to create a new report.",
-    "reselect": "Select updates",
-    "sameInputs": "{{count}} original updates · No additions or removals · {{format}} · Template version {{version}}",
-    "latest": "latest/default"
+    "audioRetry": "افتح النشاط لفحص مرحلة الصوت الأصلية وإعادة المحاولة عند توفرها.",
+    "openActivity": "فتح النشاط",
+    "loadingOriginals": "جارٍ فحص المدخلات الأصلية…",
+    "missingOriginals": "المدخلات الأصلية غير متاحة. أعد تحديد التحديثات لإنشاء تقرير جديد.",
+    "reselect": "تحديد التحديثات",
+    "sameInputs": "التحديثات الأصلية {{count}} · بلا إضافة أو حذف · {{format}} · إصدار القالب {{version}}",
+    "latest": "الأحدث/الافتراضي"
   },
   "templates": {
     "title": "القوالب",
@@ -3380,7 +3401,37 @@
     "discoverMoreWithAi": "اكتشف المزيد بالذكاء الاصطناعي"
   },
   "setup": {
-    "scheduledSuccess": "Briefing scheduled. Edit feeds, filters or delivery in Monitors.",
-    "savedSuccess": "Monitor saved. Run or edit it in Monitors."
+    "scheduledSuccess": "تمت جدولة الموجز. عدّل المصادر أو الفلاتر أو التسليم في المراقبات.",
+    "savedSuccess": "حُفظت المراقبة. شغّلها أو عدّلها في المراقبات."
+  },
+  "assist": {
+    "loading": "جارٍ التحقق من النماذج المهيأة…",
+    "unavailable": "لا يوجد نموذج مهيأ متاح. أدخل عبارة يدويًا أو راجع إعدادات النماذج.",
+    "retry": "إعادة المحاولة",
+    "privacy": "أرسل السؤال أدناه فقط إلى النموذج المحدد. قد يكون المزوّد خارجيًا وقد يفرض رسومًا. تجنّب التفاصيل الخاصة.",
+    "model": "المزوّد والنموذج",
+    "choose": "اختر نموذجًا",
+    "question": "ماذا تريد أن تتابع؟",
+    "send": "إرسال السؤال",
+    "failed": "لا يوجد اقتراح مناسب. بسّط السؤال أو اكتب عبارة بنفسك.",
+    "review": "اختر عبارة لاستبدال النمط بكلمة مفتاحية ومطابقة «يحتوي على». لا تتوفر الاستثناءات والتوقيت والشروط المركبة. اختبر قبل الحفظ.",
+    "phrase": "العبارة المقترحة {{number}}",
+    "use": "استخدام العبارة",
+    "remove": "إزالة",
+    "close": "إغلاق الاقتراحات",
+    "open": "اقتراح عبارة بالذكاء الاصطناعي"
+  },
+  "draft": {
+    "unavailable": "تخزين المسودات غير متاح. أبقِ المحرر مفتوحًا للاحتفاظ بالتغييرات.",
+    "unsafe": "أزل بيانات الاعتماد أو الروابط الخاصة قبل حفظ المسودة.",
+    "invalid": "انتهت صلاحية المسودة أو أصبحت غير صالحة.",
+    "restored": "تمت استعادة المسودة. راجع التغييرات قبل الإرسال.",
+    "notice": "تبقى المسودات المحفوظة في علامة التبويب هذه لمدة تصل إلى 24 ساعة. لا تضع فيها أسرارًا.",
+    "save": "حفظ المسودة في علامة التبويب هذه",
+    "resume": "استئناف المسودة",
+    "discard": "حذف المسودة",
+    "saved": "حُفظت المسودة في {{date}}.",
+    "reportFields": "يُحفظ العنوان وإعدادات التقرير. افتح التشغيل نفسه أو حدّد المقالات نفسها للاستئناف. راجع المدخلات الحالية قبل الإنشاء.",
+    "briefingFields": "يُحفظ اختيار المصادر الحالية والجدول وإعدادات الكتابة. راجع المصادر بعد الاستعادة. لا تُحفظ الروابط أو إعدادات التسليم أو الأصوات أو المزوّدون أو نتائج الاختبار. راجع المسودات المختبرة في المراقبات قبل إنشاء مسودة أخرى."
   }
 }

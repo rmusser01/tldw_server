@@ -7426,5 +7426,140 @@
   },
   "alerts_ruleSaved": {
     "message": "Rule saved · {{name}}"
+  },
+  "alerts_expired": {
+    "message": "Expired · {{time}}"
+  },
+  "alerts_expires": {
+    "message": "Expires · {{time}}"
+  },
+  "alerts_stopMatching": {
+    "message": "Stop matching (UTC)"
+  },
+  "alerts_stopHint": {
+    "message": "Leave blank for no end date. Expiry stops both inbox matches and notifications."
+  },
+  "alerts_notifier_logged": {
+    "message": "Logged locally"
+  },
+  "alerts_notifier_failed": {
+    "message": "Local logging failed"
+  },
+  "alerts_notifier_skipped": {
+    "message": "Skipped by severity threshold"
+  },
+  "alerts_notifier_batched": {
+    "message": "Queued for digest"
+  },
+  "alerts_notifier_error": {
+    "message": "Notification service error"
+  },
+  "alerts_notifier_snoozed": {
+    "message": "Snoozed at match time"
+  },
+  "alerts_notifier_unknown": {
+    "message": "Outcome unknown"
+  },
+  "alerts_notifier_label": {
+    "message": "Notification"
+  },
+  "assist_loading": {
+    "message": "Checking configured models…"
+  },
+  "assist_unavailable": {
+    "message": "No configured model available. Enter a phrase manually or check model settings."
+  },
+  "assist_retry": {
+    "message": "Retry"
+  },
+  "assist_privacy": {
+    "message": "Send only the question below to the selected model. Its provider may be external and may charge for use. Leave private details out."
+  },
+  "assist_model": {
+    "message": "Provider and model"
+  },
+  "assist_choose": {
+    "message": "Choose a model"
+  },
+  "assist_question": {
+    "message": "What do you want to follow?"
+  },
+  "assist_send": {
+    "message": "Send question"
+  },
+  "assist_failed": {
+    "message": "No usable suggestion. Try a simpler question or type a phrase yourself."
+  },
+  "assist_review": {
+    "message": "Choose one phrase to replace the pattern with Keyword and Contains. Exclusions, timing and combined conditions are unsupported. Test before saving."
+  },
+  "assist_phrase": {
+    "message": "Suggested phrase {{number}}"
+  },
+  "assist_use": {
+    "message": "Use phrase"
+  },
+  "assist_remove": {
+    "message": "Remove"
+  },
+  "assist_close": {
+    "message": "Close suggestions"
+  },
+  "assist_open": {
+    "message": "Suggest a phrase with AI"
+  },
+  "draft_unavailable": {
+    "message": "Draft storage unavailable. Keep this editor open to retain changes."
+  },
+  "draft_unsafe": {
+    "message": "Remove credentials or private links before saving a draft."
+  },
+  "draft_invalid": {
+    "message": "This draft expired or is no longer valid."
+  },
+  "draft_restored": {
+    "message": "Draft restored. Review your changes before submitting."
+  },
+  "draft_notice": {
+    "message": "Saved drafts stay in this browser tab for up to 24 hours. Leave out secrets."
+  },
+  "draft_save": {
+    "message": "Save draft in this tab"
+  },
+  "draft_resume": {
+    "message": "Resume draft"
+  },
+  "draft_discard": {
+    "message": "Discard draft"
+  },
+  "draft_saved": {
+    "message": "Draft saved {{date}}."
+  },
+  "alerts_invalidExpiry": {
+    "message": "Choose a future time in UTC or clear the end date."
+  },
+  "items_batch_chooseScope": {
+    "message": "Choose a Watchlist before combining updates across runs."
+  },
+  "draft_reportFields": {
+    "message": "Saves title and report settings. Reopen this run or check the same articles to resume. Review the current inputs before generating."
+  },
+  "reports_reviewSelection": {
+    "message": "Review selection in Updates"
+  },
+  "reports_combined": {
+    "message": "{{count}} runs ({{runs}}). Saved under run #{{primary}}. Only checked articles are included."
+  },
+  "reports_itemRun": {
+    "message": "Run #{{id}}"
+  },
+  "reports_evidence_origin": {
+    "message": "{{source}} · Run #{{run}} · Monitor #{{job}}"
+  },
+  "draft_briefingFields": {
+    "message": "Save existing feed choices, schedule and writing settings. Review feeds after restoring. URLs, delivery, voices, providers and test results are omitted. Check Monitors for previously tested drafts before creating another."
+  },
+  "reports_combined_one": {
+    "message": "{{count}} run ({{runs}}). Saved under run #{{primary}}. Only checked articles are included."
   }
 }

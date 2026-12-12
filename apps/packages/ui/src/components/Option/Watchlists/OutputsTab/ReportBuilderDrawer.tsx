@@ -20,6 +20,7 @@ import { Badge } from "@/components/ui/primitives/Badge"
 import { loadReportInputs, reportFailure, ReportInputsChanged, reportsOnly } from "./reportInputs"
 import { safeExternalUrl } from "@/utils/safe-external-url"
 import { formatRelativeTime } from "@/utils/dateFormatters"
+import { useWatchlistDraft } from "../shared/useWatchlistDraft"
 import { useWatchlistDraftGuard } from "../shared/useWatchlistDraftGuard"
 import { getTemplateDisplay } from "../TemplatesTab/template-display"
 
@@ -27,6 +28,7 @@ interface ReportBuilderDrawerProps {
   open: boolean
   selectedWatchlist: WatchlistContainer | null | undefined
   fixedItemIds?: number[]
+  combinedItems?: ScrapedItem[]
   scopeId?: number
   defaultRunId?: number | null
   onClose: () => void
@@ -121,6 +123,7 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
   open,
   selectedWatchlist,
   fixedItemIds,
+  combinedItems,
   scopeId,
   defaultRunId,
   onClose,
@@ -208,12 +211,14 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
     }
   }, [choiceMatchesScope, defaultRunId, fallbackRunId, open, watchlistId])
 
-  const enabled = open && selectedRunId != null
+  const contributingRuns = [...new Set(combinedItems?.map(item => item.run_id))]
+  const enabled = open && selectedRunId != null && (!combinedItems || watchlistId != null)
   const inputs = useWatchlistsQuery("items", { reportRun: selectedRunId, watchlistId, fixedItemIds },
-    ({ signal }) => loadReportInputs(selectedRunId!, watchlistId, fixedItemIds, signal), { enabled, gcTime: 0 })
+    ({ signal }) => loadReportInputs(selectedRunId!, watchlistId, fixedItemIds, signal),
+    { enabled: enabled && !combinedItems, gcTime: 0 })
   const loadingQueue = inputs.isFetching
-  const queueLoaded = enabled && inputs.isSuccess && !loadingQueue
-  const queuedItems = queueLoaded ? inputs.data.included : EMPTY_ITEMS
+  const queueLoaded = enabled && (!!combinedItems || inputs.isSuccess) && !loadingQueue
+  const queuedItems = queueLoaded ? combinedItems ?? inputs.data.included : EMPTY_ITEMS
   const excludedCount = inputs.data?.excluded ?? 0
   const textCount = queuedItems.filter(item => item.content?.trim()).length
   const summaries = queuedItems.filter(item => !item.content?.trim() && item.summary?.trim()).length
@@ -234,6 +239,30 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
     [queuedItems]
   )
 
+  const selection = combinedItems?.map(item => item.id) ?? fixedItemIds
+  const { controls: reportDraft, discard: discardReportDraft } = useWatchlistDraft({
+    open: open && selectedRunId != null,
+    watchlistId,
+    editor: "reports",
+    recordId: selection ? "checked:" + [...selection].sort((a, b) => a - b).join(",") : "queue:" + selectedRunId,
+    busy: generating,
+    getDraft: () => ({ title, templateName, format, preset, includeEvidenceTable, includeExcludedItems }),
+    restore: saved => {
+      if (typeof saved.title !== "string" ||
+          (saved.templateName !== null && typeof saved.templateName !== "string") ||
+          !["md", "html"].includes(saved.format) ||
+          !["auto", "general_research", "cti_osint", "news_briefing"].includes(saved.preset) ||
+          typeof saved.includeEvidenceTable !== "boolean" || typeof saved.includeExcludedItems !== "boolean") return false
+      setTitle(saved.title)
+      setTemplateName(saved.templateName)
+      setFormat(saved.format)
+      setPreset(saved.preset)
+      setIncludeEvidenceTable(saved.includeEvidenceTable)
+      setIncludeExcludedItems(saved.includeExcludedItems)
+      setFailure(null)
+    }
+  })
+
   const handleGenerate = useCallback(async () => {
     if (selectedRunId == null) {
       message.error(t("watchlists:reports.builder.runRequired", "Select a run to generate a report."))
@@ -243,27 +272,33 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
     setGenerating(true)
     setFailure(null)
     try {
-      const fresh = await loadReportInputs(selectedRunId, watchlistId, fixedItemIds)
-      assertCurrent()
-      const reviewed = new Set(queuedItems.map(item => item.id))
-      if (fresh.included.length !== reviewed.size || fresh.included.some(item => !reviewed.has(item.id))) {
-        throw new ReportInputsChanged()
+      // Combined selections are frozen page records. The server validates the entire
+      // selection in the user's Watchlist before creating an artifact.
+      if (!combinedItems) {
+        const fresh = await loadReportInputs(selectedRunId, watchlistId, fixedItemIds)
+        const reviewed = new Set(queuedItems.map(item => item.id))
+        if (fresh.included.length !== reviewed.size || fresh.included.some(item => !reviewed.has(item.id))) {
+          throw new ReportInputsChanged()
+        }
       }
+      assertCurrent()
       const created = await createWatchlistOutput({
         ...reportsOnly,
+        selection_watchlist_id: combinedItems ? watchlistId : undefined,
         run_id: selectedRunId,
         item_ids: queuedItems.map((item) => item.id),
         title: title.trim() || undefined,
         format,
         report_preset: preset,
         include_evidence_table: includeEvidenceTable,
-        include_excluded_items: includeExcludedItems,
+        include_excluded_items: combinedItems ? false : includeExcludedItems,
         allow_weak_evidence: true,
         require_reviewed_items: false,
         template_name: templateName || undefined
       })
       assertCurrent()
       message.success(t("watchlists:reports.builder.created", "Report generated."))
+      discardReportDraft()
       onCreated(created)
     } catch (err) {
       setFailure(reportFailure(err))
@@ -272,6 +307,8 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
     }
   }, [
     assertCurrent,
+    discardReportDraft,
+    combinedItems,
     generating,
     fixedItemIds,
     watchlistId,
@@ -316,15 +353,21 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
         data-layout={isConstrained ? "stacked" : "wide"}
       >
         <div className="space-y-4">
+          {reportDraft && <div>
+            {reportDraft}
+            <p className="text-xs text-text-muted">{t("watchlists:draft.reportFields", "Saves title and report settings. Reopen this run or check the same articles to resume. Review the current inputs before generating.")}</p>
+          </div>}
           <p role="status">{t("watchlists:reports.only", "Save to Reports only. Email, Chatbook and audio are off.")}</p>
           {failure === "template" && <p role="alert">{t("watchlists:reports.templateMissing", "Template unavailable. Choose another template or restore the selected version.")}</p>}
           {failure === "unknown" && <p role="alert">{t("watchlists:reports.uncertain", "Generation could not be confirmed. Check Reports before retrying.")}</p>}
           {(inputs.isError || failure === "inputs") && (
             <div role="alert">
               {t("watchlists:reports.changed", "Report inputs changed or could not be loaded. Review the full selection before generating.")}
-              <Button onClick={() => { setFailure(null); void inputs.refetch() }}>
+              {combinedItems ? (
+                <Button onClick={onClose}>{t("watchlists:reports.reviewSelection", "Review selection in Updates")}</Button>
+              ) : <Button onClick={() => { setFailure(null); void inputs.refetch() }}>
                 {t("watchlists:reports.refreshInputs", "Reload updates")}
-              </Button>
+              </Button>}
             </div>
           )}
           <div className="grid gap-3">
@@ -344,25 +387,35 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
                 ]}
               />
             </label>
-            <label className="block min-w-0 space-y-1">
-              <span className="text-xs font-medium text-text-muted">
-                {t("watchlists:reports.builder.run", "Run")}
-              </span>
-              <Select
-                disabled={!!fixedItemIds || generating}
-                data-testid="report-builder-run"
-                value={selectedRunId ?? undefined}
-                onChange={(value) => {
-                  setRunSelection({ watchlistId, defaultRunId, runId: value })
-                }}
-                loading={loadingRuns}
-                className="w-full"
-                options={runs.map((run) => ({
-                  value: run.id,
-                  label: describeRun(run)
-                }))}
-              />
-            </label>
+            {combinedItems ? (
+              <p role="status" className="text-sm">
+                {t("watchlists:reports.combined", "{{count}} runs ({{runs}}). Saved under run #{{primary}}. Only checked articles are included.", {
+                  count: contributingRuns.length,
+                  runs: contributingRuns.map(id => `#${id}`).join(", "),
+                  primary: selectedRunId
+                })}
+              </p>
+            ) : (
+              <label className="block min-w-0 space-y-1">
+                <span className="text-xs font-medium text-text-muted">
+                  {t("watchlists:reports.builder.run", "Run")}
+                </span>
+                <Select
+                  disabled={!!fixedItemIds || generating}
+                  data-testid="report-builder-run"
+                  value={selectedRunId ?? undefined}
+                  onChange={(value) => {
+                    setRunSelection({ watchlistId, defaultRunId, runId: value })
+                  }}
+                  loading={loadingRuns}
+                  className="w-full"
+                  options={runs.map((run) => ({
+                    value: run.id,
+                    label: describeRun(run)
+                  }))}
+                />
+              </label>
+            )}
           </div>
 
           <label className="space-y-1 block">
@@ -419,12 +472,12 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
             >
               {t("watchlists:reports.builder.includeEvidence", "Include evidence table")}
             </Checkbox>
-            <Checkbox
+            {!combinedItems && <Checkbox
               checked={includeExcludedItems}
               onChange={(event) => setIncludeExcludedItems(Boolean(event.target.checked))}
             >
               {t("watchlists:reports.builder.includeExcluded", "Include excluded trail")}
-            </Checkbox>
+            </Checkbox>}
           </div>
 
           {inputs.isError ? null : loadingRuns || loadingQueue ? (
@@ -450,6 +503,7 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
                     <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
                       {url ? <a className="underline" href={url} target="_blank" rel="noreferrer">{label}</a> : label}
                       <div className="flex flex-wrap gap-1">
+                        {combinedItems && <Tag>{t("watchlists:reports.itemRun", "Run #{{id}}", { id: item.run_id })}</Tag>}
                         {item.reviewed ? <Tag color="green">Read</Tag> : <Tag color="gold">Unread</Tag>}
                         {item.alert_summary?.total ? <Tag color="red">Alert evidence</Tag> : null}
                       </div>
@@ -514,7 +568,7 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
             )}
           </div>
 
-          {queueLoaded && (
+          {queueLoaded && !combinedItems && (
             <div className="rounded-lg border border-border bg-surface p-3 space-y-2">
               <div className="font-medium text-text">
                 {t("watchlists:reports.builder.excludedTrail", "Excluded trail")}

@@ -140,6 +140,20 @@ The matcher joins nonempty title, summary, content, URL and space-separated item
 
 Omit `source_constraints` and `metadata` on PATCH to preserve them. Sending either replaces that entire object. Set `metadata.notification_snooze_until` to an ISO 8601 timestamp with a timezone to keep recording matches while skipping outbound notification attempts until that time. Clear the value to resume. Already queued messages are unaffected. Disabling the rule stops both matching and notifications for future items.
 
+Set `metadata.alert_expires_at` to a timezone-aware ISO 8601 timestamp such as `2027-06-01T15:00:00Z`. At or after that instant the evaluator stops creating alerts and sending notifications. The enabled flag is preserved. Clear the timestamp to resume an enabled rule or set a later time to extend it. A historical preview still tests the text and feed conditions.
+
+Each newly evaluated match can carry `evidence.notification` with `recorded_at` (UTC) and `outcome`. This describes the local notification service decision for that item. It cannot confirm delivery to a recipient. Older records and interrupted attempts may have no outcome.
+
+| Outcome | Meaning |
+| --- | --- |
+| `logged` | Written to the local notification log |
+| `failed` | Local logging failed. Other routing may still have occurred |
+| `batched` | Accepted into a digest queue |
+| `skipped` | Below the configured severity threshold |
+| `snoozed` | The rule suppressed the attempt |
+| `error` | The notification service raised an error |
+| `unknown` | No recognized result |
+
 ## Minimal payloads
 
 Create a Watchlist:
@@ -531,7 +545,8 @@ Output provenance:
 - `GET /outputs?run_id=<id>` and `GET /outputs?job_id=<id>` remain supported and can be combined with `watchlist_id`.
 
 Stage 5 defensible report fields on `POST /outputs`:
-- `item_ids` selects items from a single run. An empty list or a missing item returns HTTP 400 with `items_not_found`. Items from another run return `items_must_belong_to_run`. Omitting the field keeps the default selection of collected items.
+- `item_ids` selects items from a single run by default. An empty list or a missing item returns HTTP 400 with `items_not_found`. Items from another run return `items_must_belong_to_run`. Omitting the field keeps the default selection of collected items.
+- Set `selection_watchlist_id` to combine updates from multiple runs in one owned Watchlist. Send unique `item_ids` in display order and use a contributing `run_id` for storage and versioning. Each evidence row records its source, run and monitor. The server rejects missing or out-of-scope updates. Combined reports include only selected material and use no inherited processing or delivery settings. They support text rendering only, with no excluded trail, external delivery, audio, enrichment or media ingestion.
 - For a private manual report, send `"deliveries": {"email": {"enabled": false}, "chatbook": {"enabled": false}}`, `"generate_audio": false` and `"generate_tts": false`. The Watchlists editors send these overrides on creation and regeneration. Other API clients that omit them can inherit the monitor’s delivery and audio settings.
 - `report_preset`: `auto`, `cti_osint`, `news_briefing`, or `general_research`. `auto` resolves from the Watchlist domain when available.
 - `include_evidence_table`: include immutable evidence rows in the render context. Default `true`.

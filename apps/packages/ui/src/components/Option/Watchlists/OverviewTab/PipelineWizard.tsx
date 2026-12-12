@@ -42,6 +42,8 @@ import {
   type PipelineWizardSourceMode,
   validatePipelineWizardDraft
 } from "./pipeline-wizard-state"
+import { z } from "zod"
+import { useWatchlistDraft } from "../shared/useWatchlistDraft"
 import { useWatchlistDraftGuard } from "../shared/useWatchlistDraftGuard"
 import type { PipelineWizardSourceTest } from "./pipeline-wizard-sources"
 
@@ -101,7 +103,38 @@ type PipelineWizardSchedulePreviewHandler = (
   options: PipelineWizardSchedulePreviewOptions
 ) => Promise<PipelineWizardSchedulePreviewResult>
 
+// Reuse this allowlist on read and write. URLs, delivery, provider choices,
+// server IDs from test runs and consent must never travel through recovery.
+const briefingSnapshot = z.object({
+  sourceMode: z.enum(["existing", "new"]),
+  sourceIds: z.array(z.number().int().positive()),
+  sourceType: z.enum(["rss", "site", "forum"]),
+  monitorName: z.string(),
+  scheduleMode: z.enum(["manual", "interval", "daily", "weekdays", "weekly", "advanced"]),
+  scheduleIntervalValue: z.number(),
+  scheduleIntervalUnit: z.enum(["minutes", "hours"]),
+  scheduleHour: z.number(),
+  scheduleMinute: z.number(),
+  scheduleWeekday: z.enum(["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"]),
+  scheduleAdvancedCron: z.string(),
+  timezone: z.string(),
+  programFormat: z.enum(["concise_briefing", "solo_update", "host_discussion", "sportscast", "culture_roundtable", "custom"]),
+  outcomeNoun: z.enum(["briefing", "episode"]),
+  showName: z.string(),
+  premise: z.string(),
+  audience: z.string(),
+  tone: z.string(),
+  episodeTitlePattern: z.string(),
+  customInstructions: z.string(),
+  templateName: z.string(),
+  templateFormat: z.enum(["md", "html"]).optional(),
+  showNotes: z.boolean(),
+  audioEnabled: z.boolean(),
+  targetAudioMinutes: z.number()
+})
+
 interface PipelineWizardProps {
+  watchlistId?: number | null
   open: boolean
   sources?: WatchlistSource[]
   sourcesLoading?: boolean
@@ -197,6 +230,7 @@ const isAbortError = (error: unknown): boolean =>
 
 export const PipelineWizard: React.FC<PipelineWizardProps> = ({
   open,
+  watchlistId,
   sources = [],
   sourcesLoading = false,
   submitting = false,
@@ -442,6 +476,32 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
       if (!stale) setActionError(getErrorMessage(error))
     })
   }
+
+  const recovery = useWatchlistDraft({
+    open,
+    watchlistId,
+    editor: "briefing",
+    busy: submitting || actionBusy || sourcesLoading,
+    getDraft: () => briefingSnapshot.parse(draftRef.current),
+    restore: (saved) => {
+      const parsed = briefingSnapshot.safeParse(saved)
+      if (!parsed.success) return false
+      const settings = parsed.data
+      const available = new Set(sources.map((source) => source.id))
+      updateDraft({
+        ...mergePipelineWizardDraft(settings),
+        sourceIds: settings.sourceIds.filter((id) => available.has(id)),
+        createScheduledOutput: settings.scheduleMode !== "manual",
+        runNow: false,
+        nextRunAt: undefined,
+        followingRunAt: undefined,
+        preservedOutputPrefs: undefined
+      })
+      setCurrentStep(0)
+      setFeedSearch("")
+      return true
+    }
+  })
 
   const getSpeakerLabel = (index: number) =>
     t("watchlists:overview.pipelineSetup.speaker.defaultLabel", "Speaker {{index}}", { index })
@@ -696,6 +756,7 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
     setActionMessage(null)
     try {
       const result = await onActivate?.(draftRef.current, { jobId: inactiveJobId })
+      if (onActivate) recovery.discard()
       if (generation !== requestGenerationRef.current) return
       if (result && result.jobId) setInactiveJobId(result.jobId)
       setActionMessage(draft.scheduleMode === "manual"
@@ -1055,6 +1116,15 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
             ))}
           </ol>
         </nav>
+
+        {recovery.controls && (
+          <div className="rounded border border-border p-2">
+            <p className="text-sm text-text-muted">
+              {t("watchlists:draft.briefingFields", "Save existing feed choices, schedule and writing settings. Review feeds after restoring. URLs, delivery, voices, providers and test results are omitted. Check Monitors for previously tested drafts before creating another.")}
+            </p>
+            {recovery.controls}
+          </div>
+        )}
 
         {stepErrors.length > 0 && (
           <div ref={validationRef} tabIndex={-1} data-testid="watchlists-pipeline-validation-summary">

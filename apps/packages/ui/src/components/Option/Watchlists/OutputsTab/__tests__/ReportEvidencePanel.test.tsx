@@ -90,6 +90,8 @@ const evidenceResponse: WatchlistOutputEvidenceResponse = {
       {
         id: 101,
         title: "Vendor advisory",
+        run_id: 88,
+        job_id: 6,
         url: "https://vendor.example/cve",
         source_id: 11,
         source_name: "Vendor feed",
@@ -165,7 +167,7 @@ describe("ReportEvidencePanel", () => {
     expect(screen.getByText("Immutable snapshot captured at 2026-05-15T12:00:00Z")).toBeInTheDocument()
     expect(screen.getByText("Unique sources: 2")).toBeInTheDocument()
     expect(screen.getByText("Vendor advisory")).toBeInTheDocument()
-    expect(screen.getByText("Vendor feed")).toBeInTheDocument()
+    expect(screen.getByText("Vendor feed · Run #88 · Monitor #6")).toBeInTheDocument()
     expect(screen.getByText("critical")).toBeInTheDocument()
     expect(screen.getByText("Reviewed")).toBeInTheDocument()
     expect(screen.getByText("Queued")).toBeInTheDocument()

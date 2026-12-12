@@ -8,6 +8,10 @@ const i18nMocks = vi.hoisted(() => ({
   translations: {} as Record<string, string>
 }))
 
+vi.mock("@/services/recipe-persistence-uncertainty", () => ({
+  resolveRecipePersistenceOwnerView: async () => ({ ownerId: "current-owner" })
+}))
+
 vi.mock("../../shared/AudioProviderNotice", () => ({
   AudioProviderNotice: () => <div data-testid="audio-provider-notice" />
 }))
@@ -115,6 +119,37 @@ describe("PipelineWizard", () => {
   beforeEach(() => {
     i18nMocks.language = "en-US"
     i18nMocks.translations = {}
+  })
+
+  it("restores settings without delivery, feed credentials, tests or activation", async () => {
+    sessionStorage.clear()
+    renderWizard({
+      watchlistId: 4,
+      initialDraft: {
+        ...sportscastDraft,
+        sourceUrl: "https://user:secret@example.com",
+        emailDeliveryEnabled: true,
+        emailRecipients: ["private@example.com"],
+        audioProvider: "private-provider"
+      }
+    })
+    fireEvent.click(await screen.findByText("Save draft in this tab"))
+    const stored = JSON.stringify(sessionStorage)
+    expect(stored).toContain("Purple and Gold Weekly")
+    expect(stored).not.toMatch(/secret|private/)
+    cleanup()
+    const props = renderWizard({ watchlistId: 4 })
+    fireEvent.click(await screen.findByText("Resume draft"))
+    expect(props.onSaveDraft).toHaveBeenCalledWith(expect.objectContaining({
+      monitorName: "Purple and Gold Weekly",
+      sourceIds: sportscastDraft.sourceIds,
+      emailDeliveryEnabled: false,
+      emailRecipients: [],
+      sourceUrl: ""
+    }))
+    expect(props.onActivate).not.toHaveBeenCalled()
+    expect(props.onTest).not.toHaveBeenCalled()
+    sessionStorage.clear()
   })
 
   it("saves manual briefings without promising a scheduled check or an LLM call", async () => {

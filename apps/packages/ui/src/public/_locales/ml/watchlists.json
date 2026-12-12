@@ -7083,67 +7083,67 @@
     "message": "മാനുവലായി സംരക്ഷിക്കുക"
   },
   "overview_manualSaved": {
-    "message": "Saved for manual use. No automatic checks. Choose Run now in Monitors to create a report."
+    "message": "നേരിട്ട് പ്രവർത്തിപ്പിക്കാൻ സൂക്ഷിച്ചു. സ്വയമേവ പരിശോധിക്കില്ല. റിപ്പോർട്ടിന് മോണിറ്ററുകളിൽ ഇപ്പോൾ പ്രവർത്തിപ്പിക്കുക തിരഞ്ഞെടുക്കുക."
   },
   "overview_scheduledNext": {
-    "message": "Briefing scheduled. Next local check {{date}}. Find editions in Reports."
+    "message": "ബ്രീഫിങ്ങിന് സമയം നിശ്ചയിച്ചു. അടുത്ത പരിശോധന പ്രാദേശിക സമയം {{date}}. പതിപ്പുകൾ റിപ്പോർട്ടുകളിൽ കാണാം."
   },
   "overview_scheduledSaved": {
-    "message": "Briefing scheduled. Check Monitors for the next run and Reports for editions."
+    "message": "ബ്രീഫിങ്ങിന് സമയം നിശ്ചയിച്ചു. അടുത്ത റൺ മോണിറ്ററുകളിലും പതിപ്പുകൾ റിപ്പോർട്ടുകളിലും കാണാം."
   },
   "overview_editFuture": {
-    "message": "Edit future briefings"
+    "message": "വരാനിരിക്കുന്ന ബ്രീഫിങ്ങുകൾ തിരുത്തുക"
   },
   "overview_openMonitors": {
-    "message": "Open Monitors"
+    "message": "മോണിറ്ററുകൾ തുറക്കുക"
   },
   "overview_dismissReceipt": {
-    "message": "Dismiss"
+    "message": "അടയ്ക്കുക"
   },
   "alerts_trial_action": {
     "message": "സമീപകാല ഇനങ്ങളിൽ പരീക്ഷിക്കുക"
   },
   "alerts_trial_limit": {
-    "message": "Tests up to 50 recently collected items. No rule, inbox entry or notification is created."
+    "message": "അടുത്തിടെ ശേഖരിച്ച 50 ഇനങ്ങൾ വരെ പരിശോധിക്കും. നിയമമോ ഇൻബോക്സ് ഇനമോ അറിയിപ്പോ സൃഷ്ടിക്കില്ല."
   },
   "alerts_trial_error": {
-    "message": "Could not run the test. Check the pattern, simplify any regex and retry."
+    "message": "പരീക്ഷിക്കാനായില്ല. പാറ്റേൺ പരിശോധിച്ച് റെഗെക്സ് ലളിതമാക്കി വീണ്ടും ശ്രമിക്കുക."
   },
   "alerts_trial_counts": {
-    "message": "{{checked}} checked · {{eligible}} in scope · {{matched}} matched"
+    "message": "പരിശോധിച്ചത് {{checked}} · പരിധിയിൽ {{eligible}} · പൊരുത്തം {{matched}}"
   },
   "alerts_trial_empty": {
-    "message": "No recent input. Check monitor runs in Activity."
+    "message": "അടുത്തിടെ വിവരങ്ങൾ ലഭിച്ചിട്ടില്ല. പ്രവർത്തനത്തിൽ മോണിറ്റർ റണ്ണുകൾ പരിശോധിക്കുക."
   },
   "alerts_trial_scope": {
-    "message": "No sampled feeds meet these restrictions. Check tags and feed IDs."
+    "message": "സാമ്പിളിലെ ഫീഡുകളൊന്നും ഈ വ്യവസ്ഥകൾ പാലിക്കുന്നില്ല. ടാഗുകളും ഫീഡ് ഐഡികളും പരിശോധിക്കുക."
   },
   "alerts_trial_quiet": {
-    "message": "No matches in this sample. Try a shorter phrase or Contains."
+    "message": "സാമ്പിളിൽ പൊരുത്തമില്ല. ചെറിയ വാചകമോ അടങ്ങിയിരിക്കുന്നു എന്ന ഓപ്ഷനോ പരീക്ഷിക്കുക."
   },
   "alerts_feedIds": {
-    "message": "Feed IDs"
+    "message": "ഫീഡ് ഐഡികൾ"
   },
   "alerts_feedTypes": {
-    "message": "Feed types"
+    "message": "ഫീഡ് തരങ്ങൾ"
   },
   "alerts_urlContains": {
-    "message": "Feed URL contains"
+    "message": "ഫീഡ് URL-ൽ അടങ്ങുന്നത്"
   },
   "alerts_fixedScope": {
-    "message": "Feed restrictions (read-only)"
+    "message": "ഫീഡ് നിയന്ത്രണങ്ങൾ (വായിക്കാൻ മാത്രം)"
   },
   "alerts_monitoringDescription": {
-    "message": "Rules check new items as they are collected. Severity indicates importance and does not change the schedule. An inbox match does not confirm delivery. Pausing stops new matches until you enable the rule again."
+    "message": "ഇനങ്ങൾ ശേഖരിക്കുമ്പോൾ നിയമങ്ങൾ പരിശോധിക്കും. പ്രാധാന്യം സമയക്രമത്തെ ബാധിക്കില്ല. ഇൻബോക്സിൽ പൊരുത്തം കണ്ടാലും അറിയിപ്പ് ലഭിച്ചതായി ഉറപ്പില്ല. നിയമം നിർത്തിയാൽ വീണ്ടും സജീവമാക്കും വരെ പുതിയ പൊരുത്തങ്ങൾ ഉണ്ടാകില്ല."
   },
   "alerts_checkMonitors": {
-    "message": "Check monitor schedules"
+    "message": "മോണിറ്റർ സമയക്രമം പരിശോധിക്കുക"
   },
   "alerts_checkActivity": {
-    "message": "Review Activity"
+    "message": "പ്രവർത്തനം പരിശോധിക്കുക"
   },
   "alerts_matchHelp": {
-    "message": "Entity and Classification are text labels. Regex in either field activates regular expressions. Contains and Regex ignore case by default. Matching joins title, summary, content, URL and item tags with line breaks. Separate feed tags with commas to allow any one of them."
+    "message": "എന്റിറ്റിയും വർഗീകരണവും ടെക്സ്റ്റ് ലേബലുകളാണ്. രണ്ടിലേതിലും റെഗെക്സ് തിരഞ്ഞെടുത്താൽ റെഗുലർ എക്സ്പ്രഷൻ ഉപയോഗിക്കും. അടങ്ങിയിരിക്കുന്നു, റെഗെക്സ് എന്നിവയിൽ സാധാരണയായി അക്ഷരവലുപ്പം പരിഗണിക്കില്ല. തലക്കെട്ട്, സംഗ്രഹം, ഉള്ളടക്കം, URL, ടാഗുകൾ എന്നിവ ഓരോ വരിയിലായി ചേർത്താണ് പരിശോധിക്കുന്നത്. ഏതെങ്കിലും ടാഗ് അനുവദിക്കാൻ ഫീഡ് ടാഗുകൾ കോമ കൊണ്ട് വേർതിരിക്കുക."
   },
   "alerts_resume": {
     "message": "അറിയിപ്പുകൾ പുനരാരംഭിക്കുക"
@@ -7152,156 +7152,291 @@
     "message": "24 മണിക്കൂർ നിശ്ശബ്ദമാക്കുക"
   },
   "alerts_until": {
-    "message": "Notifications muted until {{time}}"
+    "message": "{{time}} വരെ അറിയിപ്പുകൾ നിശ്ശബ്ദമാക്കി"
   },
   "alerts_muteHint": {
-    "message": "Save to apply. Matches still appear in the inbox during snooze."
+    "message": "പ്രയോഗിക്കാൻ സൂക്ഷിക്കുക. അറിയിപ്പുകൾ നിർത്തിയാലും പൊരുത്തങ്ങൾ ഇൻബോക്സിൽ കാണും."
   },
   "alerts_history": {
-    "message": "Match history"
+    "message": "പൊരുത്തങ്ങളുടെ ചരിത്രം"
   },
   "jobs_form_templateResolution": {
-    "message": "Scheduled reports load the template by name. Changes to that template affect future reports, even if a version was previously saved."
+    "message": "സമയക്രമമുള്ള റിപ്പോർട്ടുകൾ പേര് ഉപയോഗിച്ചാണ് ടെംപ്ലേറ്റ് എടുക്കുന്നത്. പതിപ്പ് സൂക്ഷിച്ചിട്ടുണ്ടെങ്കിലും ടെംപ്ലേറ്റിലെ മാറ്റം തുടർന്നുള്ള റിപ്പോർട്ടുകളെ ബാധിക്കും."
   },
   "jobs_scope_incomplete": {
-    "message": "Some feeds could not be loaded. The list may be incomplete."
+    "message": "ചില ഫീഡുകൾ ലഭിച്ചില്ല. പട്ടിക അപൂർണമാകാം."
   },
   "jobs_cloneReview": {
-    "message": "Paused copy created with the same scope, filters, schedule and output. Email recipients were cleared and email and Chatbook delivery are off. Review before enabling."
+    "message": "അതേ പരിധി, ഫിൽട്ടറുകൾ, സമയക്രമം, ഔട്ട്പുട്ട് എന്നിവയോടെ നിർത്തിവച്ച പകർപ്പ് സൃഷ്ടിച്ചു. ഇമെയിൽ വിലാസങ്ങൾ നീക്കി. ഇമെയിൽ, ചാറ്റ്ബുക്ക് വിതരണം ഓഫാണ്. സജീവമാക്കും മുമ്പ് പരിശോധിക്കുക."
   },
   "filters_conditionalSummary": {
-    "message": "{{ingestable}} to collect, {{filtered}} filtered, {{count}} depend on the inherited include policy."
+    "message": "ശേഖരിക്കാൻ {{ingestable}}, ഒഴിവാക്കിയത് {{filtered}}, നിലവിലെ ഉൾപ്പെടുത്തൽ നയത്തെ ആശ്രയിക്കുന്നത് {{count}}."
   },
   "filters_noMatch": {
-    "message": "No matching rule"
+    "message": "പൊരുത്തപ്പെടുന്ന നിയമമില്ല"
   },
   "filters_dependent": {
-    "message": "{{count}} samples depend on the inherited include policy. Choose a policy in Filters to resolve them."
+    "message": "{{count}} സാമ്പിളുകൾ നിലവിലെ ഉൾപ്പെടുത്തൽ നയത്തെ ആശ്രയിക്കുന്നു. തീരുമാനിക്കാൻ ഫിൽട്ടറുകളിൽ നയം തിരഞ്ഞെടുക്കുക."
   },
   "filters_includePolicy": {
-    "message": "When include rules exist"
+    "message": "ഉൾപ്പെടുത്തൽ നിയമങ്ങൾ ഉള്ളപ്പോൾ"
   },
   "filters_inherit": {
-    "message": "Inherit organization or server policy"
+    "message": "സ്ഥാപനത്തിന്റെയോ സെർവറിന്റെയോ നയം ഉപയോഗിക്കുക"
   },
   "filters_require": {
-    "message": "Require an include match"
+    "message": "ഉൾപ്പെടുത്തൽ നിയമവുമായി പൊരുത്തം വേണം"
   },
   "filters_optional": {
-    "message": "Allow unmatched items"
+    "message": "പൊരുത്തമില്ലാത്ത ഇനങ്ങൾ അനുവദിക്കുക"
   },
   "filters_policyHelp": {
-    "message": "First match wins in priority order. A flag does not count as an include. Disabled include rules still trigger the policy. This local estimate uses sample fields only. Server regex and date matching may differ."
+    "message": "മുൻഗണനാക്രമത്തിലെ ആദ്യ പൊരുത്തം പരിഗണിക്കും. ഫ്ലാഗ് ഉൾപ്പെടുത്തലായി കണക്കാക്കില്ല. പ്രവർത്തനരഹിതമായ ഉൾപ്പെടുത്തൽ നിയമങ്ങളും നയം പ്രാബല്യത്തിലാക്കും. പ്രാദേശിക കണക്കിൽ സാമ്പിൾ ഫീൽഡുകൾ മാത്രമേ ഉപയോഗിക്കൂ. സെർവറിൽ റെഗെക്സും തീയതിയും പരിശോധിക്കുന്നത് വ്യത്യാസപ്പെടാം."
   },
   "items_batch_report": {
-    "message": "Report from {{count}}"
+    "message": "{{count}} ഇനങ്ങളിൽ നിന്ന് റിപ്പോർട്ട്"
   },
   "items_batch_pageOnly": {
-    "message": "Changing page or filters clears checks. Your report queue stays saved."
+    "message": "പേജോ ഫിൽട്ടറുകളോ മാറ്റിയാൽ തിരഞ്ഞെടുപ്പ് നീങ്ങും. റിപ്പോർട്ട് നിര നിലനിൽക്കും."
   },
   "items_batch_singleRun": {
-    "message": "Select updates from a single run to create a report."
+    "message": "റിപ്പോർട്ടിന് ഒരേ റണ്ണിലെ അപ്‌ഡേറ്റുകൾ തിരഞ്ഞെടുക്കുക."
   },
   "items_reportIncluded": {
-    "message": "Added to the report queue."
+    "message": "റിപ്പോർട്ട് നിരയിൽ ചേർത്തു."
   },
   "items_reportRemoved": {
-    "message": "Removed from the report queue."
+    "message": "റിപ്പോർട്ട് നിരയിൽ നിന്ന് നീക്കി."
   },
   "items_reportQueueError": {
-    "message": "Failed to update report queue."
+    "message": "റിപ്പോർട്ട് നിര പുതുക്കാനായില്ല."
   },
   "items_reportQueue": {
-    "message": "Report queue"
+    "message": "റിപ്പോർട്ട് നിര"
   },
   "items_removeFromReportQueue": {
-    "message": "Remove from report queue"
+    "message": "റിപ്പോർട്ട് നിരയിൽ നിന്ന് നീക്കുക"
   },
   "items_addToReportQueue": {
-    "message": "Add to report queue"
+    "message": "റിപ്പോർട്ട് നിരയിൽ ചേർക്കുക"
   },
   "items_seedAlert": {
-    "message": "Create alert from article"
+    "message": "ലേഖനത്തിൽ നിന്ന് അലർട്ട് സൃഷ്ടിക്കുക"
   },
   "reports_builder_queuedCount": {
-    "message": "{{count}} queued updates"
+    "message": "നിരയിൽ {{count}} അപ്‌ഡേറ്റുകൾ"
   },
   "reports_builder_sourceCount": {
-    "message": "{{count}} sources"
+    "message": "{{count}} ഉറവിടങ്ങൾ"
   },
   "reports_builder_excludedCount": {
-    "message": "{{count}} updates not queued"
+    "message": "നിരയിൽ ഇല്ലാത്ത അപ്‌ഡേറ്റുകൾ {{count}}"
   },
   "reports_only": {
     "message": "റിപ്പോർട്ടുകളിൽ മാത്രം സംരക്ഷിക്കുക. ഇമെയിൽ, Chatbook, ഓഡിയോ എന്നിവ ഓഫാണ്."
   },
   "reports_templateMissing": {
-    "message": "Template unavailable. Choose another template or restore the selected version."
+    "message": "ടെംപ്ലേറ്റ് ലഭ്യമല്ല. മറ്റൊന്ന് തിരഞ്ഞെടുക്കുക അല്ലെങ്കിൽ തിരഞ്ഞെടുത്ത പതിപ്പ് വീണ്ടെടുക്കുക."
   },
   "reports_uncertain": {
-    "message": "Generation could not be confirmed. Check Reports before retrying."
+    "message": "റിപ്പോർട്ട് തയ്യാറായെന്ന് ഉറപ്പില്ല. വീണ്ടും ശ്രമിക്കും മുമ്പ് റിപ്പോർട്ടുകൾ പരിശോധിക്കുക."
   },
   "reports_changed": {
-    "message": "Report inputs changed or could not be loaded. Review the full selection before generating."
+    "message": "റിപ്പോർട്ടിനുള്ള വിവരങ്ങൾ മാറി അല്ലെങ്കിൽ ലഭിച്ചില്ല. തയ്യാറാക്കും മുമ്പ് തിരഞ്ഞെടുപ്പ് മുഴുവൻ പരിശോധിക്കുക."
   },
   "reports_refreshInputs": {
-    "message": "Reload updates"
+    "message": "അപ്‌ഡേറ്റുകൾ വീണ്ടും ലഭ്യമാക്കുക"
   },
   "reports_sample": {
-    "message": "Showing {{shown}} of {{total}}"
+    "message": "ആകെ {{total}}, കാണിക്കുന്നത് {{shown}}"
   },
   "reports_less": {
-    "message": "Show first eight"
+    "message": "ആദ്യ എട്ടെണ്ണം കാണിക്കുക"
   },
   "reports_all": {
-    "message": "Show all updates"
+    "message": "എല്ലാ അപ്‌ഡേറ്റുകളും കാണിക്കുക"
   },
   "reports_fixedCount": {
-    "message": "{{count}} selected updates"
+    "message": "തിരഞ്ഞെടുത്ത അപ്‌ഡേറ്റുകൾ {{count}}"
   },
   "reports_coverage": {
-    "message": "Article text available {{text}} · Summary only {{summaries}} · No text {{missing}} · Missing URL {{origin}}"
+    "message": "ലേഖനം ലഭ്യം {{text}} · സംഗ്രഹം മാത്രം {{summaries}} · ടെക്സ്റ്റ് ഇല്ല {{missing}} · URL ഇല്ല {{origin}}"
   },
   "reports_unverified": {
-    "message": "Check the evidence snapshot after generation. Claims have not been verified."
+    "message": "തയ്യാറാക്കിയശേഷം തെളിവുകളുടെ പകർപ്പ് പരിശോധിക്കുക. അവകാശവാദങ്ങൾ സ്ഥിരീകരിച്ചിട്ടില്ല."
   },
   "reports_basicChecks": {
-    "message": "Basic checks passed"
+    "message": "അടിസ്ഥാന പരിശോധനകൾ വിജയിച്ചു"
   },
   "reports_otherUpdates": {
-    "message": "{{count}} outside selection"
+    "message": "തിരഞ്ഞെടുപ്പിന് പുറത്ത് {{count}}"
   },
   "outputs_audioRetry": {
-    "message": "Open Activity to inspect the original audio stage and retry it when available."
+    "message": "ആദ്യ ഓഡിയോ ഘട്ടം പരിശോധിക്കാനും ലഭ്യമാകുമ്പോൾ വീണ്ടും ശ്രമിക്കാനും പ്രവർത്തനം തുറക്കുക."
   },
   "outputs_openActivity": {
-    "message": "Open Activity"
+    "message": "പ്രവർത്തനം തുറക്കുക"
   },
   "outputs_loadingOriginals": {
-    "message": "Checking original inputs…"
+    "message": "ആദ്യ വിവരങ്ങൾ പരിശോധിക്കുന്നു…"
   },
   "outputs_missingOriginals": {
-    "message": "Original inputs unavailable. Select updates again to create a new report."
+    "message": "ആദ്യ വിവരങ്ങൾ ലഭ്യമല്ല. പുതിയ റിപ്പോർട്ടിന് അപ്‌ഡേറ്റുകൾ വീണ്ടും തിരഞ്ഞെടുക്കുക."
   },
   "outputs_reselect": {
-    "message": "Select updates"
+    "message": "അപ്‌ഡേറ്റുകൾ തിരഞ്ഞെടുക്കുക"
   },
   "outputs_sameInputs": {
-    "message": "{{count}} original updates · No additions or removals · {{format}} · Template version {{version}}"
+    "message": "ആദ്യത്തെ {{count}} അപ്‌ഡേറ്റുകൾ · ഒന്നും ചേർത്തിട്ടില്ല, നീക്കിയിട്ടില്ല · {{format}} · ടെംപ്ലേറ്റ് പതിപ്പ് {{version}}"
   },
   "outputs_latest": {
-    "message": "latest/default"
+    "message": "ഏറ്റവും പുതിയത്/ഡിഫോൾട്ട്"
   },
   "setup_scheduledSuccess": {
-    "message": "Briefing scheduled. Edit feeds, filters or delivery in Monitors."
+    "message": "ബ്രീഫിങ്ങിന് സമയം നിശ്ചയിച്ചു. മോണിറ്ററുകളിൽ ഫീഡുകളോ ഫിൽട്ടറുകളോ വിതരണമോ തിരുത്തുക."
   },
   "setup_savedSuccess": {
-    "message": "Monitor saved. Run or edit it in Monitors."
+    "message": "മോണിറ്റർ സൂക്ഷിച്ചു. മോണിറ്ററുകളിൽ പ്രവർത്തിപ്പിക്കുകയോ തിരുത്തുകയോ ചെയ്യുക."
   },
   "items_descriptionRows": {
     "message": "വിവരണ വരികൾ"
   },
   "alerts_ruleSaved": {
     "message": "നിയമം സംരക്ഷിച്ചു · {{name}}"
+  },
+  "alerts_expired": {
+    "message": "കാലാവധി കഴിഞ്ഞു · {{time}}"
+  },
+  "alerts_expires": {
+    "message": "കാലാവധി അവസാനിക്കും · {{time}}"
+  },
+  "alerts_stopMatching": {
+    "message": "പൊരുത്തം പരിശോധിക്കുന്നത് നിർത്തുക (UTC)"
+  },
+  "alerts_stopHint": {
+    "message": "അവസാന തീയതി വേണ്ടെങ്കിൽ ഒഴിച്ചിടുക. കാലാവധി കഴിഞ്ഞാൽ ഇൻബോക്സിലെ പുതിയ പൊരുത്തങ്ങളും അറിയിപ്പുകളും നിൽക്കും."
+  },
+  "alerts_notifier_logged": {
+    "message": "പ്രാദേശികമായി രേഖപ്പെടുത്തി"
+  },
+  "alerts_notifier_failed": {
+    "message": "പ്രാദേശികമായി രേഖപ്പെടുത്താനായില്ല"
+  },
+  "alerts_notifier_skipped": {
+    "message": "പ്രാധാന്യം പരിധിയിൽ താഴെയായതിനാൽ ഒഴിവാക്കി"
+  },
+  "alerts_notifier_batched": {
+    "message": "സംഗ്രഹത്തിനുള്ള നിരയിൽ ചേർത്തു"
+  },
+  "alerts_notifier_error": {
+    "message": "അറിയിപ്പ് സേവനത്തിൽ പിശക്"
+  },
+  "alerts_notifier_snoozed": {
+    "message": "പൊരുത്തം കണ്ടെത്തുമ്പോൾ അറിയിപ്പുകൾ നിർത്തിവച്ചിരുന്നു"
+  },
+  "alerts_notifier_unknown": {
+    "message": "ഫലം അറിയില്ല"
+  },
+  "alerts_notifier_label": {
+    "message": "അറിയിപ്പ്"
+  },
+  "alerts_invalidExpiry": {
+    "message": "UTC പ്രകാരം ഭാവിയിലെ സമയം തിരഞ്ഞെടുക്കുക അല്ലെങ്കിൽ അവസാന തീയതി നീക്കുക."
+  },
+  "items_batch_chooseScope": {
+    "message": "പല റണ്ണുകളിലെ അപ്‌ഡേറ്റുകൾ ചേർക്കാൻ ആദ്യം ഒരു വാച്ച്‌ലിസ്റ്റ് തിരഞ്ഞെടുക്കുക."
+  },
+  "reports_evidence_origin": {
+    "message": "{{source}} · റൺ #{{run}} · മോണിറ്റർ #{{job}}"
+  },
+  "reports_reviewSelection": {
+    "message": "അപ്‌ഡേറ്റുകളിൽ തിരഞ്ഞെടുത്തവ പരിശോധിക്കുക"
+  },
+  "reports_combined": {
+    "message": "{{count}} റണ്ണുകൾ ({{runs}}). റൺ #{{primary}} എന്നതിൽ സൂക്ഷിക്കും. തിരഞ്ഞെടുത്ത ലേഖനങ്ങൾ മാത്രം ഉൾപ്പെടും."
+  },
+  "reports_itemRun": {
+    "message": "റൺ #{{id}}"
+  },
+  "assist_loading": {
+    "message": "ക്രമീകരിച്ച മോഡലുകൾ പരിശോധിക്കുന്നു…"
+  },
+  "assist_unavailable": {
+    "message": "ലഭ്യമായ മോഡലില്ല. വാചകം നേരിട്ട് നൽകുക അല്ലെങ്കിൽ മോഡൽ ക്രമീകരണങ്ങൾ പരിശോധിക്കുക."
+  },
+  "assist_retry": {
+    "message": "വീണ്ടും ശ്രമിക്കുക"
+  },
+  "assist_privacy": {
+    "message": "താഴെയുള്ള ചോദ്യം മാത്രം തിരഞ്ഞെടുത്ത മോഡലിന് അയയ്ക്കും. സേവനദാതാവ് പുറത്തുള്ള സ്ഥാപനമാകാം. നിരക്ക് ഈടാക്കിയേക്കാം. സ്വകാര്യ വിവരങ്ങൾ ഒഴിവാക്കുക."
+  },
+  "assist_model": {
+    "message": "സേവനദാതാവും മോഡലും"
+  },
+  "assist_choose": {
+    "message": "മോഡൽ തിരഞ്ഞെടുക്കുക"
+  },
+  "assist_question": {
+    "message": "എന്താണ് പിന്തുടരേണ്ടത്?"
+  },
+  "assist_send": {
+    "message": "ചോദ്യം അയയ്ക്കുക"
+  },
+  "assist_failed": {
+    "message": "ഉപയോഗിക്കാവുന്ന നിർദേശമില്ല. ലളിതമായ ചോദ്യം ചോദിക്കുക അല്ലെങ്കിൽ വാചകം നേരിട്ട് നൽകുക."
+  },
+  "assist_review": {
+    "message": "പാറ്റേൺ മാറ്റാൻ ഒരു വാചകം തിരഞ്ഞെടുക്കുക. കീവേഡ്, അടങ്ങിയിരിക്കുന്നു എന്നീ ക്രമീകരണങ്ങൾ ഉപയോഗിക്കും. ഒഴിവാക്കലുകളും സമയവും സംയുക്ത വ്യവസ്ഥകളും പിന്തുണയ്ക്കുന്നില്ല. സൂക്ഷിക്കുന്നതിന് മുമ്പ് പരീക്ഷിക്കുക."
+  },
+  "assist_phrase": {
+    "message": "നിർദേശിച്ച വാചകം {{number}}"
+  },
+  "assist_use": {
+    "message": "വാചകം ഉപയോഗിക്കുക"
+  },
+  "assist_remove": {
+    "message": "നീക്കുക"
+  },
+  "assist_close": {
+    "message": "നിർദേശങ്ങൾ അടയ്ക്കുക"
+  },
+  "assist_open": {
+    "message": "AI ഉപയോഗിച്ച് വാചകം നിർദേശിക്കുക"
+  },
+  "draft_unavailable": {
+    "message": "കരട് സൂക്ഷിക്കാൻ കഴിയില്ല. മാറ്റങ്ങൾ നിലനിർത്താൻ എഡിറ്റർ തുറന്നിടുക."
+  },
+  "draft_unsafe": {
+    "message": "കരട് സൂക്ഷിക്കുന്നതിന് മുമ്പ് പ്രവേശന വിവരങ്ങളും സ്വകാര്യ ലിങ്കുകളും നീക്കുക."
+  },
+  "draft_invalid": {
+    "message": "കരടിന്റെ കാലാവധി കഴിഞ്ഞു അല്ലെങ്കിൽ ഇനി സാധുവല്ല."
+  },
+  "draft_restored": {
+    "message": "കരട് വീണ്ടെടുത്തു. സമർപ്പിക്കുന്നതിന് മുമ്പ് മാറ്റങ്ങൾ പരിശോധിക്കുക."
+  },
+  "draft_notice": {
+    "message": "കരടുകൾ ഈ ബ്രൗസർ ടാബിൽ 24 മണിക്കൂർ വരെ ലഭിക്കും. രഹസ്യ വിവരങ്ങൾ ഒഴിവാക്കുക."
+  },
+  "draft_save": {
+    "message": "കരട് ഈ ടാബിൽ സൂക്ഷിക്കുക"
+  },
+  "draft_resume": {
+    "message": "കരട് തുടരുക"
+  },
+  "draft_discard": {
+    "message": "കരട് ഉപേക്ഷിക്കുക"
+  },
+  "draft_saved": {
+    "message": "കരട് സൂക്ഷിച്ചു {{date}}."
+  },
+  "draft_reportFields": {
+    "message": "തലക്കെട്ടും റിപ്പോർട്ട് ക്രമീകരണങ്ങളും സൂക്ഷിക്കും. തുടരാൻ ഈ റൺ തുറക്കുക അല്ലെങ്കിൽ അതേ ലേഖനങ്ങൾ തിരഞ്ഞെടുക്കുക. റിപ്പോർട്ട് തയ്യാറാക്കും മുമ്പ് വിവരങ്ങൾ പരിശോധിക്കുക."
+  },
+  "draft_briefingFields": {
+    "message": "നിലവിലെ ഫീഡ് തിരഞ്ഞെടുപ്പുകളും സമയക്രമവും എഴുത്തു ക്രമീകരണങ്ങളും സൂക്ഷിക്കുക. വീണ്ടെടുത്തശേഷം ഫീഡുകൾ പരിശോധിക്കുക. URL, വിതരണം, ശബ്ദങ്ങൾ, സേവനദാതാക്കൾ, പരീക്ഷണഫലങ്ങൾ എന്നിവ ഒഴിവാക്കും. പുതിയത് സൃഷ്ടിക്കും മുമ്പ് പരീക്ഷിച്ച കരടുകൾ മോണിറ്ററുകളിൽ പരിശോധിക്കുക."
+  },
+  "reports_combined_one": {
+    "message": "{{count}} റൺ ({{runs}}). റൺ #{{primary}} എന്നതിൽ സൂക്ഷിക്കും. തിരഞ്ഞെടുത്ത ലേഖനങ്ങൾ മാത്രം ഉൾപ്പെടും."
   }
 }

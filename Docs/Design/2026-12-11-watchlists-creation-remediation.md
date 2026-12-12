@@ -2,7 +2,18 @@
 
 [Original review and acceptance criteria](../Reviews/WATCHLISTS_CREATION_UX_HCI_REVIEW_2026_12_11.md) · [API behavior](../API-related/Watchlists_API.md)
 
-## What users can do
+## Follow-up · TASK-16348
+
+The table below records the first implementation. These changes extend it under [proposed ADR-155](../ADR/155-watchlists-creation-boundaries.md). An ADR is warranted because draft ownership and cross-run provenance affect the contract between editors, storage and the API. ADR-069 still governs generated API types.
+
+- **F04, F16 and F18**. In Updates, check articles on the current page from multiple runs in one Watchlist. Review the contributing runs before creating a private text report. The first checked article in display order determines the storage run. Every evidence row retains its own run and monitor. Regeneration revalidates the original IDs. Changing pages clears the checks. The queue still works one run at a time.
+- **F10 and F12**. Each new match can show the time and outcome of the local notification attempt. Unknown means no usable record. Logging and digest queueing cannot establish receipt. The optional end time uses UTC with a local preview. Expiry stops future matching and notifications. Snooze suppresses notifications alone. Neither recalls queued work.
+- **F14**. Use **Save draft in this tab** to preserve settings for an existing Watchlist. Reopen the same editor under the same account and choose **Resume draft**. Recovery requires the same run or checked articles for reports. Briefings omit new feed URLs, delivery, voices, providers and test results. Check Monitors for previously tested drafts. Alert drafts omit notification state and preserve the current rule’s scope. Verify all settings before submitting. Discarding a snapshot leaves the current form alone.
+- **F21**. Choose **Suggest a phrase with AI**, select a configured model, and send a question. The request contains the question and formatting instructions. No collected articles or Watchlist settings are attached. The provider may be external and may charge. Review or edit a literal phrase, apply it, test recent matches and save separately. The assistant cannot change delivery, activate a rule or combine conditions.
+
+Session storage is readable in the browser. Avoid private details in free text. The editor refuses to restore snapshots at least 24 hours old and removes them when accessed. Closing a tab normally clears them, subject to browser session restoration. Storage failure leaves the editor usable. There is no cross-device sync. Translations in the 17 non-English catalogs still need native review.
+
+## First implementation · TASK-16346
 
 - In **Updates**, check articles from one run and create a report directly. To collect items across pages, add them to the report queue. The checked set and queue stay separate. Review the count, expand the list and check the origin links before generating.
 - In **Alerts**, start from an article or a phrase, adjust the pattern and test recent items before saving. A trial has no side effects. Snoozing silences new notifications for 24 hours while matches still enter the inbox.

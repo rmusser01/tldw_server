@@ -898,12 +898,12 @@
       "unread": "{{count}} خوانده‌نشده",
       "running": "{{count}} در حال اجرا"
     },
-    "manualSaved": "Saved for manual use. No automatic checks. Choose Run now in Monitors to create a report.",
-    "scheduledNext": "Briefing scheduled. Next local check {{date}}. Find editions in Reports.",
-    "scheduledSaved": "Briefing scheduled. Check Monitors for the next run and Reports for editions.",
-    "editFuture": "Edit future briefings",
-    "openMonitors": "Open Monitors",
-    "dismissReceipt": "Dismiss"
+    "manualSaved": "برای اجرای دستی ذخیره شد. بررسی خودکار ندارد. برای ساخت گزارش در پایشگرها اجرای فوری را انتخاب کنید.",
+    "scheduledNext": "خلاصه زمان‌بندی شد. بررسی بعدی به وقت محلی {{date}}. نسخه‌ها در گزارش‌ها هستند.",
+    "scheduledSaved": "خلاصه زمان‌بندی شد. اجرای بعدی را در پایشگرها و نسخه‌ها را در گزارش‌ها ببینید.",
+    "editFuture": "ویرایش خلاصه‌های آینده",
+    "openMonitors": "باز کردن پایشگرها",
+    "dismissReceipt": "بستن"
   },
   "guide": {
     "title": "تور راهنمای فهرست‌های پایش",
@@ -1155,27 +1155,42 @@
     "totalItems_other": "{{total}} هشدار",
     "trial": {
       "action": "آزمون روی موارد اخیر",
-      "limit": "Tests up to 50 recently collected items. No rule, inbox entry or notification is created.",
-      "error": "Could not run the test. Check the pattern, simplify any regex and retry.",
-      "counts": "{{checked}} checked · {{eligible}} in scope · {{matched}} matched",
-      "empty": "No recent input. Check monitor runs in Activity.",
-      "scope": "No sampled feeds meet these restrictions. Check tags and feed IDs.",
-      "quiet": "No matches in this sample. Try a shorter phrase or Contains."
+      "limit": "حداکثر ۵۰ مورد تازه را بدون ایجاد قانون، پیام در صندوق یا اعلان آزمایش می‌کند.",
+      "error": "آزمون انجام نشد. الگو را بررسی و عبارت منظم را ساده‌تر کنید و دوباره تلاش کنید.",
+      "counts": "بررسی‌شده {{checked}} · در محدوده {{eligible}} · مطابق {{matched}}",
+      "empty": "ورودی تازه‌ای نیست. اجرای پایشگرها را در فعالیت بررسی کنید.",
+      "scope": "هیچ خوراک نمونه‌ای با این محدودیت‌ها سازگار نیست. برچسب‌ها و شناسه‌ها را بررسی کنید.",
+      "quiet": "در این نمونه تطبیقی نیست. عبارت کوتاه‌تر یا «شامل» را امتحان کنید."
     },
-    "feedIds": "Feed IDs",
-    "feedTypes": "Feed types",
-    "urlContains": "Feed URL contains",
-    "fixedScope": "Feed restrictions (read-only)",
-    "monitoringDescription": "Rules check new items as they are collected. Severity indicates importance and does not change the schedule. An inbox match does not confirm delivery. Pausing stops new matches until you enable the rule again.",
-    "checkMonitors": "Check monitor schedules",
-    "checkActivity": "Review Activity",
-    "matchHelp": "Entity and Classification are text labels. Regex in either field activates regular expressions. Contains and Regex ignore case by default. Matching joins title, summary, content, URL and item tags with line breaks. Separate feed tags with commas to allow any one of them.",
+    "feedIds": "شناسه خوراک‌ها",
+    "feedTypes": "نوع خوراک‌ها",
+    "urlContains": "نشانی خوراک شامل",
+    "fixedScope": "محدودیت خوراک‌ها (فقط خواندنی)",
+    "monitoringDescription": "قوانین هنگام گردآوری موارد جدید را بررسی می‌کنند. شدت، اهمیت را مشخص می‌کند و زمان‌بندی را تغییر نمی‌دهد. تطبیق در صندوق به معنای تأیید تحویل نیست. توقف تا فعال‌سازی دوباره مانع تطبیق‌های تازه می‌شود.",
+    "checkMonitors": "بررسی زمان‌بندی پایشگرها",
+    "checkActivity": "بررسی فعالیت",
+    "matchHelp": "موجودیت و طبقه‌بندی برچسب متنی هستند. انتخاب Regex در هر یک از فیلدها عبارت منظم را فعال می‌کند. «شامل» و Regex به‌طور پیش‌فرض به بزرگی حروف حساس نیستند. عنوان، خلاصه، محتوا، نشانی و برچسب‌ها با سطر جدید به هم متصل می‌شوند. برچسب‌های خوراک را با ویرگول انگلیسی جدا کنید تا هر یک پذیرفته شود.",
     "resume": "ادامه اعلان‌ها",
     "snooze": "بی‌صدا برای ۲۴ ساعت",
-    "until": "Notifications muted until {{time}}",
-    "muteHint": "Save to apply. Matches still appear in the inbox during snooze.",
-    "history": "Match history",
-    "ruleSaved": "قانون ذخیره شد · {{name}}"
+    "until": "اعلان‌ها تا {{time}} بی‌صدا هستند",
+    "muteHint": "برای اعمال ذخیره کنید. هنگام سکوت هم تطبیق‌ها در صندوق نمایش داده می‌شوند.",
+    "history": "تاریخچه تطبیق",
+    "ruleSaved": "قانون ذخیره شد · {{name}}",
+    "expired": "منقضی شده · {{time}}",
+    "expires": "انقضا · {{time}}",
+    "stopMatching": "پایان تطبیق (UTC)",
+    "stopHint": "برای ادامه بدون محدودیت خالی بگذارید. انقضا هم ثبت تطبیق در صندوق و هم اعلان‌ها را متوقف می‌کند.",
+    "notifier": {
+      "logged": "ثبت محلی انجام شد",
+      "failed": "ثبت محلی ناموفق بود",
+      "skipped": "به دلیل آستانه شدت رد شد",
+      "batched": "در صف خلاصه",
+      "error": "خطای سرویس اعلان",
+      "snoozed": "هنگام تطبیق بی‌صدا بود",
+      "unknown": "نتیجه نامعلوم",
+      "label": "اعلان"
+    },
+    "invalidExpiry": "زمانی در آینده بر حسب UTC انتخاب کنید یا تاریخ پایان را پاک کنید."
   },
   "healthBar": {
     "toggleLabel": "نمایش/پنهان کردن نوار وضعیت",
@@ -1820,7 +1835,7 @@
         "outputs": "الگوی گزارش‌ها"
       },
       "updateOutputPreset": "به‌روزرسانی انتخاب‌شده",
-      "templateResolution": "Scheduled reports load the template by name. Changes to that template affect future reports, even if a version was previously saved."
+      "templateResolution": "گزارش‌های زمان‌بندی‌شده قالب را با نام می‌خوانند. تغییرات آن حتی در صورت ذخیره نسخه قبلی بر گزارش‌های بعدی اثر دارند."
     },
     "noFeeds": "خوراکی انتخاب نشده",
     "scope": {
@@ -1841,7 +1856,7 @@
         "tagCount_one": "{{count}} برچسب",
         "tagCount_other": "{{count}} برچسب"
       },
-      "incomplete": "Some feeds could not be loaded. The list may be incomplete."
+      "incomplete": "برخی خوراک‌ها بارگیری نشدند. ممکن است فهرست ناقص باشد."
     },
     "preview": {
       "button": "پیش‌نمایش",
@@ -1892,7 +1907,7 @@
       }
     },
     "tableAria": "جدول پایشگرها",
-    "cloneReview": "Paused copy created with the same scope, filters, schedule and output. Email recipients were cleared and email and Chatbook delivery are off. Review before enabling."
+    "cloneReview": "رونوشت متوقف با همان محدوده، فیلترها، زمان‌بندی و خروجی ساخته شد. گیرندگان ایمیل حذف و تحویل با ایمیل و Chatbook غیرفعال شد. پیش از فعال‌سازی بررسی کنید."
   },
   "filters": {
     "noFilters": "هیچ پالایه‌ای تنظیم نشده است. همهٔ موارد گنجانده می‌شوند.",
@@ -1951,14 +1966,14 @@
     "presets": "پیش‌تنظیم‌ها",
     "priority": "اولویت",
     "selectPreset": "یک پیش‌تنظیم انتخاب کنید",
-    "conditionalSummary": "{{ingestable}} to collect, {{filtered}} filtered, {{count}} depend on the inherited include policy.",
-    "noMatch": "No matching rule",
-    "dependent": "{{count}} samples depend on the inherited include policy. Choose a policy in Filters to resolve them.",
-    "includePolicy": "When include rules exist",
-    "inherit": "Inherit organization or server policy",
-    "require": "Require an include match",
-    "optional": "Allow unmatched items",
-    "policyHelp": "First match wins in priority order. A flag does not count as an include. Disabled include rules still trigger the policy. This local estimate uses sample fields only. Server regex and date matching may differ."
+    "conditionalSummary": "برای گردآوری {{ingestable}}، فیلترشده {{filtered}}، وابسته به سیاست شمول ارثی {{count}}.",
+    "noMatch": "قانون مطابقی نیست",
+    "dependent": "{{count}} نمونه به سیاست شمول ارثی وابسته‌اند. در فیلترها سیاست را تعیین کنید.",
+    "includePolicy": "در صورت وجود قانون شمول",
+    "inherit": "پیروی از سیاست سازمان یا سرور",
+    "require": "الزام تطبیق با قانون شمول",
+    "optional": "پذیرش موارد بدون تطبیق",
+    "policyHelp": "اولین تطبیق به ترتیب اولویت اعمال می‌شود. پرچم به معنی شمول نیست. قوانین غیرفعال هم سیاست شمول را فعال می‌کنند. این برآورد محلی فقط از فیلدهای نمونه استفاده می‌کند. تطبیق تاریخ و عبارت منظم در سرور ممکن است فرق کند."
   },
   "schedule": {
     "presets": "پیش‌تنظیم‌های زمان‌بندی",
@@ -2379,9 +2394,10 @@
       "confirmDescriptionScoped_one": "دامنه: {{scope}}. {{count}} به‌روزرسانی خوانده‌شده علامت می‌خورد.",
       "chatSelected": "گفت‌وگو دربارهٔ موارد انتخاب‌شده ({{count}})",
       "watchlistRequired": "ابتدا یک فهرست پایش انتخاب کنید.",
-      "report": "Report from {{count}}",
-      "pageOnly": "Changing page or filters clears checks. Your report queue stays saved.",
-      "singleRun": "Select updates from a single run to create a report."
+      "report": "گزارش از {{count}} مورد",
+      "pageOnly": "تغییر صفحه یا فیلترها انتخاب را پاک می‌کند. صف گزارش حفظ می‌شود.",
+      "singleRun": "برای ساخت گزارش به‌روزرسانی‌های یک اجرا را انتخاب کنید.",
+      "chooseScope": "پیش از ترکیب به‌روزرسانی‌های چند اجرا، یک فهرست پایش انتخاب کنید."
     },
     "savedViews": {
       "label": "نماهای ذخیره‌شده",
@@ -2470,13 +2486,13 @@
     "feedListAria": "فهرست خوراک‌ها",
     "readerRegionAria": "خوانندهٔ به‌روزرسانی",
     "sourceCapHint": "فقط {{limit}} خوراک نخست نمایش داده می‌شود. برای محدود کردن فهرست، از پالایه‌های زبانهٔ خوراک‌ها استفاده کنید.",
-    "reportIncluded": "Added to the report queue.",
-    "reportRemoved": "Removed from the report queue.",
-    "reportQueueError": "Failed to update report queue.",
-    "reportQueue": "Report queue",
-    "removeFromReportQueue": "Remove from report queue",
-    "addToReportQueue": "Add to report queue",
-    "seedAlert": "Create alert from article",
+    "reportIncluded": "به صف گزارش افزوده شد.",
+    "reportRemoved": "از صف گزارش حذف شد.",
+    "reportQueueError": "به‌روزرسانی صف گزارش ناموفق بود.",
+    "reportQueue": "صف گزارش",
+    "removeFromReportQueue": "حذف از صف گزارش",
+    "addToReportQueue": "افزودن به صف گزارش",
+    "seedAlert": "ساخت هشدار از مقاله",
     "descriptionRows": "ردیف‌های توضیح"
   },
   "reports": {
@@ -2513,9 +2529,9 @@
       "sourceCount_other": "{{count}} منبع",
       "excludedCount_one": "{{count}} به‌روزرسانی خارج از صف",
       "excludedCount_other": "{{count}} به‌روزرسانی خارج از صف",
-      "queuedCount": "{{count}} queued updates",
-      "sourceCount": "{{count}} sources",
-      "excludedCount": "{{count}} updates not queued"
+      "queuedCount": "{{count}} به‌روزرسانی در صف",
+      "sourceCount": "{{count}} منبع",
+      "excludedCount": "{{count}} به‌روزرسانی خارج از صف"
     },
     "presets": {
       "cti": "گزارش CTI / OSINT",
@@ -2563,21 +2579,26 @@
         "alerts": "شواهد هشدار",
         "state": "وضعیت خواندن و صف",
         "link": "پیوند"
-      }
+      },
+      "origin": "{{source}} · اجرای شماره {{run}} · پایشگر شماره {{job}}"
     },
     "only": "فقط در گزارش‌ها ذخیره شود. ایمیل، Chatbook و صدا خاموش‌اند.",
-    "templateMissing": "Template unavailable. Choose another template or restore the selected version.",
-    "uncertain": "Generation could not be confirmed. Check Reports before retrying.",
-    "changed": "Report inputs changed or could not be loaded. Review the full selection before generating.",
-    "refreshInputs": "Reload updates",
-    "sample": "Showing {{shown}} of {{total}}",
-    "less": "Show first eight",
-    "all": "Show all updates",
-    "fixedCount": "{{count}} selected updates",
-    "coverage": "Article text available {{text}} · Summary only {{summaries}} · No text {{missing}} · Missing URL {{origin}}",
-    "unverified": "Check the evidence snapshot after generation. Claims have not been verified.",
-    "basicChecks": "Basic checks passed",
-    "otherUpdates": "{{count}} outside selection"
+    "templateMissing": "قالب در دسترس نیست. قالب دیگری انتخاب کنید یا نسخه انتخابی را بازیابی کنید.",
+    "uncertain": "ساخت تأیید نشد. پیش از تلاش مجدد گزارش‌ها را بررسی کنید.",
+    "changed": "ورودی‌های گزارش تغییر کردند یا بارگیری نشدند. پیش از ساخت همه موارد انتخابی را بررسی کنید.",
+    "refreshInputs": "بارگیری دوباره به‌روزرسانی‌ها",
+    "sample": "نمایش {{shown}} از {{total}}",
+    "less": "نمایش هشت مورد اول",
+    "all": "نمایش همه به‌روزرسانی‌ها",
+    "fixedCount": "{{count}} به‌روزرسانی انتخابی",
+    "coverage": "متن مقاله {{text}} · فقط خلاصه {{summaries}} · بدون متن {{missing}} · بدون نشانی {{origin}}",
+    "unverified": "پس از ساخت تصویر شواهد را بررسی کنید. ادعاها تأیید نشده‌اند.",
+    "basicChecks": "بررسی اولیه موفق بود",
+    "otherUpdates": "{{count}} خارج از انتخاب",
+    "reviewSelection": "بررسی انتخاب در به‌روزرسانی‌ها",
+    "combined": "{{count}} اجرا ({{runs}}). زیر اجرای شماره {{primary}} ذخیره می‌شود. فقط مقاله‌های انتخابی در گزارش می‌آیند.",
+    "itemRun": "اجرای شماره {{id}}",
+    "combined_one": "{{count}} اجرا ({{runs}}). زیر اجرای شماره {{primary}} ذخیره می‌شود. فقط مقاله‌های انتخابی در گزارش می‌آیند."
   },
   "outputs": {
     "title": "گزارش‌ها",
@@ -2697,13 +2718,13 @@
     "deliveryIssuesBannerTitle_one": "در {{count}} گزارش مشکل تحویل یافت شد.",
     "deliveryIssuesBannerTitle_other": "در {{count}} گزارش مشکل تحویل یافت شد.",
     "chatAbout": "گفت‌وگو دربارهٔ این",
-    "audioRetry": "Open Activity to inspect the original audio stage and retry it when available.",
-    "openActivity": "Open Activity",
-    "loadingOriginals": "Checking original inputs…",
-    "missingOriginals": "Original inputs unavailable. Select updates again to create a new report.",
-    "reselect": "Select updates",
-    "sameInputs": "{{count}} original updates · No additions or removals · {{format}} · Template version {{version}}",
-    "latest": "latest/default"
+    "audioRetry": "برای بررسی مرحله اصلی صدا و تلاش مجدد در صورت امکان، فعالیت را باز کنید.",
+    "openActivity": "باز کردن فعالیت",
+    "loadingOriginals": "در حال بررسی ورودی‌های اصلی…",
+    "missingOriginals": "ورودی‌های اصلی در دسترس نیستند. برای ساخت گزارش تازه به‌روزرسانی‌ها را دوباره انتخاب کنید.",
+    "reselect": "انتخاب به‌روزرسانی‌ها",
+    "sameInputs": "{{count}} به‌روزرسانی اصلی · بدون حذف یا افزودن · {{format}} · نسخه قالب {{version}}",
+    "latest": "آخرین/پیش‌فرض"
   },
   "templates": {
     "title": "الگوها",
@@ -3096,7 +3117,37 @@
     "discoverMoreWithAi": "کشف موارد بیشتر با هوش مصنوعی"
   },
   "setup": {
-    "scheduledSuccess": "Briefing scheduled. Edit feeds, filters or delivery in Monitors.",
-    "savedSuccess": "Monitor saved. Run or edit it in Monitors."
+    "scheduledSuccess": "خلاصه زمان‌بندی شد. خوراک‌ها، فیلترها یا تحویل را در پایشگرها ویرایش کنید.",
+    "savedSuccess": "پایشگر ذخیره شد. در پایشگرها آن را اجرا یا ویرایش کنید."
+  },
+  "assist": {
+    "loading": "در حال بررسی مدل‌های تنظیم‌شده…",
+    "unavailable": "مدل تنظیم‌شده‌ای در دسترس نیست. عبارتی وارد کنید یا تنظیمات مدل را بررسی کنید.",
+    "retry": "تلاش مجدد",
+    "privacy": "فقط پرسش زیر به مدل انتخابی فرستاده می‌شود. ارائه‌دهنده ممکن است خارجی باشد و هزینه دریافت کند. اطلاعات خصوصی را وارد نکنید.",
+    "model": "ارائه‌دهنده و مدل",
+    "choose": "انتخاب مدل",
+    "question": "چه چیزی را می‌خواهید دنبال کنید؟",
+    "send": "ارسال پرسش",
+    "failed": "پیشنهاد مناسبی یافت نشد. پرسش ساده‌تری بپرسید یا عبارتی بنویسید.",
+    "review": "یک عبارت برای جایگزینی الگو با کلیدواژه و «شامل» انتخاب کنید. استثنا، زمان‌بندی و شرط ترکیبی پشتیبانی نمی‌شود. پیش از ذخیره آزمایش کنید.",
+    "phrase": "عبارت پیشنهادی {{number}}",
+    "use": "استفاده از عبارت",
+    "remove": "حذف",
+    "close": "بستن پیشنهادها",
+    "open": "پیشنهاد عبارت با هوش مصنوعی"
+  },
+  "draft": {
+    "unavailable": "ذخیره پیش‌نویس در دسترس نیست. برای حفظ تغییرات ویرایشگر را باز نگه دارید.",
+    "unsafe": "پیش از ذخیره پیش‌نویس اطلاعات ورود و پیوندهای خصوصی را حذف کنید.",
+    "invalid": "این پیش‌نویس منقضی یا نامعتبر است.",
+    "restored": "پیش‌نویس بازیابی شد. پیش از ارسال تغییرات را بررسی کنید.",
+    "notice": "پیش‌نویس‌ها تا ۲۴ ساعت در این برگه مرورگر می‌مانند. اطلاعات محرمانه را وارد نکنید.",
+    "save": "ذخیره پیش‌نویس در این برگه",
+    "resume": "ادامه پیش‌نویس",
+    "discard": "حذف پیش‌نویس",
+    "saved": "پیش‌نویس در {{date}} ذخیره شد.",
+    "reportFields": "عنوان و تنظیمات گزارش ذخیره می‌شوند. برای ادامه همین اجرا را باز کنید یا همان مقاله‌ها را انتخاب کنید. پیش از ساخت ورودی‌ها را بررسی کنید.",
+    "briefingFields": "انتخاب خوراک‌های موجود، زمان‌بندی و تنظیمات نگارش ذخیره می‌شوند. پس از بازیابی خوراک‌ها را بررسی کنید. نشانی‌ها، تحویل، صداها، ارائه‌دهندگان و نتایج آزمون ذخیره نمی‌شوند. پیش از ایجاد پیش‌نویس دیگر، موارد آزمایش‌شده را در پایشگرها ببینید."
   }
 }

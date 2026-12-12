@@ -898,12 +898,12 @@
       "unread": "{{count}} വായിക്കാത്തത്",
       "running": "{{count}} പ്രവർത്തിക്കുന്നു"
     },
-    "manualSaved": "Saved for manual use. No automatic checks. Choose Run now in Monitors to create a report.",
-    "scheduledNext": "Briefing scheduled. Next local check {{date}}. Find editions in Reports.",
-    "scheduledSaved": "Briefing scheduled. Check Monitors for the next run and Reports for editions.",
-    "editFuture": "Edit future briefings",
-    "openMonitors": "Open Monitors",
-    "dismissReceipt": "Dismiss"
+    "manualSaved": "നേരിട്ട് പ്രവർത്തിപ്പിക്കാൻ സൂക്ഷിച്ചു. സ്വയമേവ പരിശോധിക്കില്ല. റിപ്പോർട്ടിന് മോണിറ്ററുകളിൽ ഇപ്പോൾ പ്രവർത്തിപ്പിക്കുക തിരഞ്ഞെടുക്കുക.",
+    "scheduledNext": "ബ്രീഫിങ്ങിന് സമയം നിശ്ചയിച്ചു. അടുത്ത പരിശോധന പ്രാദേശിക സമയം {{date}}. പതിപ്പുകൾ റിപ്പോർട്ടുകളിൽ കാണാം.",
+    "scheduledSaved": "ബ്രീഫിങ്ങിന് സമയം നിശ്ചയിച്ചു. അടുത്ത റൺ മോണിറ്ററുകളിലും പതിപ്പുകൾ റിപ്പോർട്ടുകളിലും കാണാം.",
+    "editFuture": "വരാനിരിക്കുന്ന ബ്രീഫിങ്ങുകൾ തിരുത്തുക",
+    "openMonitors": "മോണിറ്ററുകൾ തുറക്കുക",
+    "dismissReceipt": "അടയ്ക്കുക"
   },
   "guide": {
     "title": "നിരീക്ഷണപ്പട്ടികകൾ: മാർഗ്ഗനിർദ്ദേശ പര്യടനം",
@@ -1155,27 +1155,42 @@
     "totalItems_other": "{{total}} അറിയിപ്പുകൾ",
     "trial": {
       "action": "സമീപകാല ഇനങ്ങളിൽ പരീക്ഷിക്കുക",
-      "limit": "Tests up to 50 recently collected items. No rule, inbox entry or notification is created.",
-      "error": "Could not run the test. Check the pattern, simplify any regex and retry.",
-      "counts": "{{checked}} checked · {{eligible}} in scope · {{matched}} matched",
-      "empty": "No recent input. Check monitor runs in Activity.",
-      "scope": "No sampled feeds meet these restrictions. Check tags and feed IDs.",
-      "quiet": "No matches in this sample. Try a shorter phrase or Contains."
+      "limit": "അടുത്തിടെ ശേഖരിച്ച 50 ഇനങ്ങൾ വരെ പരിശോധിക്കും. നിയമമോ ഇൻബോക്സ് ഇനമോ അറിയിപ്പോ സൃഷ്ടിക്കില്ല.",
+      "error": "പരീക്ഷിക്കാനായില്ല. പാറ്റേൺ പരിശോധിച്ച് റെഗെക്സ് ലളിതമാക്കി വീണ്ടും ശ്രമിക്കുക.",
+      "counts": "പരിശോധിച്ചത് {{checked}} · പരിധിയിൽ {{eligible}} · പൊരുത്തം {{matched}}",
+      "empty": "അടുത്തിടെ വിവരങ്ങൾ ലഭിച്ചിട്ടില്ല. പ്രവർത്തനത്തിൽ മോണിറ്റർ റണ്ണുകൾ പരിശോധിക്കുക.",
+      "scope": "സാമ്പിളിലെ ഫീഡുകളൊന്നും ഈ വ്യവസ്ഥകൾ പാലിക്കുന്നില്ല. ടാഗുകളും ഫീഡ് ഐഡികളും പരിശോധിക്കുക.",
+      "quiet": "സാമ്പിളിൽ പൊരുത്തമില്ല. ചെറിയ വാചകമോ അടങ്ങിയിരിക്കുന്നു എന്ന ഓപ്ഷനോ പരീക്ഷിക്കുക."
     },
-    "feedIds": "Feed IDs",
-    "feedTypes": "Feed types",
-    "urlContains": "Feed URL contains",
-    "fixedScope": "Feed restrictions (read-only)",
-    "monitoringDescription": "Rules check new items as they are collected. Severity indicates importance and does not change the schedule. An inbox match does not confirm delivery. Pausing stops new matches until you enable the rule again.",
-    "checkMonitors": "Check monitor schedules",
-    "checkActivity": "Review Activity",
-    "matchHelp": "Entity and Classification are text labels. Regex in either field activates regular expressions. Contains and Regex ignore case by default. Matching joins title, summary, content, URL and item tags with line breaks. Separate feed tags with commas to allow any one of them.",
+    "feedIds": "ഫീഡ് ഐഡികൾ",
+    "feedTypes": "ഫീഡ് തരങ്ങൾ",
+    "urlContains": "ഫീഡ് URL-ൽ അടങ്ങുന്നത്",
+    "fixedScope": "ഫീഡ് നിയന്ത്രണങ്ങൾ (വായിക്കാൻ മാത്രം)",
+    "monitoringDescription": "ഇനങ്ങൾ ശേഖരിക്കുമ്പോൾ നിയമങ്ങൾ പരിശോധിക്കും. പ്രാധാന്യം സമയക്രമത്തെ ബാധിക്കില്ല. ഇൻബോക്സിൽ പൊരുത്തം കണ്ടാലും അറിയിപ്പ് ലഭിച്ചതായി ഉറപ്പില്ല. നിയമം നിർത്തിയാൽ വീണ്ടും സജീവമാക്കും വരെ പുതിയ പൊരുത്തങ്ങൾ ഉണ്ടാകില്ല.",
+    "checkMonitors": "മോണിറ്റർ സമയക്രമം പരിശോധിക്കുക",
+    "checkActivity": "പ്രവർത്തനം പരിശോധിക്കുക",
+    "matchHelp": "എന്റിറ്റിയും വർഗീകരണവും ടെക്സ്റ്റ് ലേബലുകളാണ്. രണ്ടിലേതിലും റെഗെക്സ് തിരഞ്ഞെടുത്താൽ റെഗുലർ എക്സ്പ്രഷൻ ഉപയോഗിക്കും. അടങ്ങിയിരിക്കുന്നു, റെഗെക്സ് എന്നിവയിൽ സാധാരണയായി അക്ഷരവലുപ്പം പരിഗണിക്കില്ല. തലക്കെട്ട്, സംഗ്രഹം, ഉള്ളടക്കം, URL, ടാഗുകൾ എന്നിവ ഓരോ വരിയിലായി ചേർത്താണ് പരിശോധിക്കുന്നത്. ഏതെങ്കിലും ടാഗ് അനുവദിക്കാൻ ഫീഡ് ടാഗുകൾ കോമ കൊണ്ട് വേർതിരിക്കുക.",
     "resume": "അറിയിപ്പുകൾ പുനരാരംഭിക്കുക",
     "snooze": "24 മണിക്കൂർ നിശ്ശബ്ദമാക്കുക",
-    "until": "Notifications muted until {{time}}",
-    "muteHint": "Save to apply. Matches still appear in the inbox during snooze.",
-    "history": "Match history",
-    "ruleSaved": "നിയമം സംരക്ഷിച്ചു · {{name}}"
+    "until": "{{time}} വരെ അറിയിപ്പുകൾ നിശ്ശബ്ദമാക്കി",
+    "muteHint": "പ്രയോഗിക്കാൻ സൂക്ഷിക്കുക. അറിയിപ്പുകൾ നിർത്തിയാലും പൊരുത്തങ്ങൾ ഇൻബോക്സിൽ കാണും.",
+    "history": "പൊരുത്തങ്ങളുടെ ചരിത്രം",
+    "ruleSaved": "നിയമം സംരക്ഷിച്ചു · {{name}}",
+    "expired": "കാലാവധി കഴിഞ്ഞു · {{time}}",
+    "expires": "കാലാവധി അവസാനിക്കും · {{time}}",
+    "stopMatching": "പൊരുത്തം പരിശോധിക്കുന്നത് നിർത്തുക (UTC)",
+    "stopHint": "അവസാന തീയതി വേണ്ടെങ്കിൽ ഒഴിച്ചിടുക. കാലാവധി കഴിഞ്ഞാൽ ഇൻബോക്സിലെ പുതിയ പൊരുത്തങ്ങളും അറിയിപ്പുകളും നിൽക്കും.",
+    "notifier": {
+      "logged": "പ്രാദേശികമായി രേഖപ്പെടുത്തി",
+      "failed": "പ്രാദേശികമായി രേഖപ്പെടുത്താനായില്ല",
+      "skipped": "പ്രാധാന്യം പരിധിയിൽ താഴെയായതിനാൽ ഒഴിവാക്കി",
+      "batched": "സംഗ്രഹത്തിനുള്ള നിരയിൽ ചേർത്തു",
+      "error": "അറിയിപ്പ് സേവനത്തിൽ പിശക്",
+      "snoozed": "പൊരുത്തം കണ്ടെത്തുമ്പോൾ അറിയിപ്പുകൾ നിർത്തിവച്ചിരുന്നു",
+      "unknown": "ഫലം അറിയില്ല",
+      "label": "അറിയിപ്പ്"
+    },
+    "invalidExpiry": "UTC പ്രകാരം ഭാവിയിലെ സമയം തിരഞ്ഞെടുക്കുക അല്ലെങ്കിൽ അവസാന തീയതി നീക്കുക."
   },
   "healthBar": {
     "toggleLabel": "നില ബാർ കാണിക്കുക/മറയ്ക്കുക",
@@ -1820,7 +1835,7 @@
         "outputs": "റിപ്പോർട്ട് ടെംപ്ലേറ്റ്"
       },
       "updateOutputPreset": "തിരഞ്ഞെടുത്തത് പുതുക്കുക",
-      "templateResolution": "Scheduled reports load the template by name. Changes to that template affect future reports, even if a version was previously saved."
+      "templateResolution": "സമയക്രമമുള്ള റിപ്പോർട്ടുകൾ പേര് ഉപയോഗിച്ചാണ് ടെംപ്ലേറ്റ് എടുക്കുന്നത്. പതിപ്പ് സൂക്ഷിച്ചിട്ടുണ്ടെങ്കിലും ടെംപ്ലേറ്റിലെ മാറ്റം തുടർന്നുള്ള റിപ്പോർട്ടുകളെ ബാധിക്കും."
     },
     "noFeeds": "ഫീഡുകളൊന്നും തിരഞ്ഞെടുത്തിട്ടില്ല",
     "scope": {
@@ -1841,7 +1856,7 @@
         "tagCount_one": "{{count}} ടാഗ്",
         "tagCount_other": "{{count}} ടാഗുകൾ"
       },
-      "incomplete": "Some feeds could not be loaded. The list may be incomplete."
+      "incomplete": "ചില ഫീഡുകൾ ലഭിച്ചില്ല. പട്ടിക അപൂർണമാകാം."
     },
     "preview": {
       "button": "പ്രിവ്യൂ",
@@ -1892,7 +1907,7 @@
       }
     },
     "tableAria": "മോണിറ്ററുകളുടെ പട്ടിക",
-    "cloneReview": "Paused copy created with the same scope, filters, schedule and output. Email recipients were cleared and email and Chatbook delivery are off. Review before enabling."
+    "cloneReview": "അതേ പരിധി, ഫിൽട്ടറുകൾ, സമയക്രമം, ഔട്ട്പുട്ട് എന്നിവയോടെ നിർത്തിവച്ച പകർപ്പ് സൃഷ്ടിച്ചു. ഇമെയിൽ വിലാസങ്ങൾ നീക്കി. ഇമെയിൽ, ചാറ്റ്ബുക്ക് വിതരണം ഓഫാണ്. സജീവമാക്കും മുമ്പ് പരിശോധിക്കുക."
   },
   "filters": {
     "noFilters": "ഫിൽട്ടറുകളൊന്നും ക്രമീകരിച്ചിട്ടില്ല. എല്ലാ ഇനങ്ങളും ഉൾപ്പെടുത്തും.",
@@ -1951,14 +1966,14 @@
     "presets": "മുൻക്രമീകരണങ്ങൾ",
     "priority": "മുൻഗണന",
     "selectPreset": "ഒരു മുൻക്രമീകരണം തിരഞ്ഞെടുക്കുക",
-    "conditionalSummary": "{{ingestable}} to collect, {{filtered}} filtered, {{count}} depend on the inherited include policy.",
-    "noMatch": "No matching rule",
-    "dependent": "{{count}} samples depend on the inherited include policy. Choose a policy in Filters to resolve them.",
-    "includePolicy": "When include rules exist",
-    "inherit": "Inherit organization or server policy",
-    "require": "Require an include match",
-    "optional": "Allow unmatched items",
-    "policyHelp": "First match wins in priority order. A flag does not count as an include. Disabled include rules still trigger the policy. This local estimate uses sample fields only. Server regex and date matching may differ."
+    "conditionalSummary": "ശേഖരിക്കാൻ {{ingestable}}, ഒഴിവാക്കിയത് {{filtered}}, നിലവിലെ ഉൾപ്പെടുത്തൽ നയത്തെ ആശ്രയിക്കുന്നത് {{count}}.",
+    "noMatch": "പൊരുത്തപ്പെടുന്ന നിയമമില്ല",
+    "dependent": "{{count}} സാമ്പിളുകൾ നിലവിലെ ഉൾപ്പെടുത്തൽ നയത്തെ ആശ്രയിക്കുന്നു. തീരുമാനിക്കാൻ ഫിൽട്ടറുകളിൽ നയം തിരഞ്ഞെടുക്കുക.",
+    "includePolicy": "ഉൾപ്പെടുത്തൽ നിയമങ്ങൾ ഉള്ളപ്പോൾ",
+    "inherit": "സ്ഥാപനത്തിന്റെയോ സെർവറിന്റെയോ നയം ഉപയോഗിക്കുക",
+    "require": "ഉൾപ്പെടുത്തൽ നിയമവുമായി പൊരുത്തം വേണം",
+    "optional": "പൊരുത്തമില്ലാത്ത ഇനങ്ങൾ അനുവദിക്കുക",
+    "policyHelp": "മുൻഗണനാക്രമത്തിലെ ആദ്യ പൊരുത്തം പരിഗണിക്കും. ഫ്ലാഗ് ഉൾപ്പെടുത്തലായി കണക്കാക്കില്ല. പ്രവർത്തനരഹിതമായ ഉൾപ്പെടുത്തൽ നിയമങ്ങളും നയം പ്രാബല്യത്തിലാക്കും. പ്രാദേശിക കണക്കിൽ സാമ്പിൾ ഫീൽഡുകൾ മാത്രമേ ഉപയോഗിക്കൂ. സെർവറിൽ റെഗെക്സും തീയതിയും പരിശോധിക്കുന്നത് വ്യത്യാസപ്പെടാം."
   },
   "schedule": {
     "presets": "സമയക്രമ മുൻക്രമീകരണങ്ങൾ",
@@ -2379,9 +2394,10 @@
       "confirmDescriptionScoped_one": "പരിധി: {{scope}}. {{count}} അപ്‌ഡേറ്റ് വായിച്ചതായി അടയാളപ്പെടുത്തും.",
       "chatSelected": "തിരഞ്ഞെടുത്തവയെക്കുറിച്ച് ചാറ്റ് ചെയ്യുക ({{count}})",
       "watchlistRequired": "ആദ്യം ഒരു നിരീക്ഷണപ്പട്ടിക തിരഞ്ഞെടുക്കുക.",
-      "report": "Report from {{count}}",
-      "pageOnly": "Changing page or filters clears checks. Your report queue stays saved.",
-      "singleRun": "Select updates from a single run to create a report."
+      "report": "{{count}} ഇനങ്ങളിൽ നിന്ന് റിപ്പോർട്ട്",
+      "pageOnly": "പേജോ ഫിൽട്ടറുകളോ മാറ്റിയാൽ തിരഞ്ഞെടുപ്പ് നീങ്ങും. റിപ്പോർട്ട് നിര നിലനിൽക്കും.",
+      "singleRun": "റിപ്പോർട്ടിന് ഒരേ റണ്ണിലെ അപ്‌ഡേറ്റുകൾ തിരഞ്ഞെടുക്കുക.",
+      "chooseScope": "പല റണ്ണുകളിലെ അപ്‌ഡേറ്റുകൾ ചേർക്കാൻ ആദ്യം ഒരു വാച്ച്‌ലിസ്റ്റ് തിരഞ്ഞെടുക്കുക."
     },
     "savedViews": {
       "label": "സംരക്ഷിച്ച കാഴ്ചകൾ",
@@ -2470,13 +2486,13 @@
     "feedListAria": "ഫീഡുകളുടെ പട്ടിക",
     "readerRegionAria": "അപ്‌ഡേറ്റ് റീഡർ",
     "sourceCapHint": "ആദ്യ {{limit}} ഫീഡുകൾ കാണിക്കുന്നു. പട്ടിക ചുരുക്കാൻ ഫീഡുകൾ ടാബിലെ ഫിൽട്ടറുകൾ ഉപയോഗിക്കുക.",
-    "reportIncluded": "Added to the report queue.",
-    "reportRemoved": "Removed from the report queue.",
-    "reportQueueError": "Failed to update report queue.",
-    "reportQueue": "Report queue",
-    "removeFromReportQueue": "Remove from report queue",
-    "addToReportQueue": "Add to report queue",
-    "seedAlert": "Create alert from article",
+    "reportIncluded": "റിപ്പോർട്ട് നിരയിൽ ചേർത്തു.",
+    "reportRemoved": "റിപ്പോർട്ട് നിരയിൽ നിന്ന് നീക്കി.",
+    "reportQueueError": "റിപ്പോർട്ട് നിര പുതുക്കാനായില്ല.",
+    "reportQueue": "റിപ്പോർട്ട് നിര",
+    "removeFromReportQueue": "റിപ്പോർട്ട് നിരയിൽ നിന്ന് നീക്കുക",
+    "addToReportQueue": "റിപ്പോർട്ട് നിരയിൽ ചേർക്കുക",
+    "seedAlert": "ലേഖനത്തിൽ നിന്ന് അലർട്ട് സൃഷ്ടിക്കുക",
     "descriptionRows": "വിവരണ വരികൾ"
   },
   "reports": {
@@ -2513,9 +2529,9 @@
       "sourceCount_other": "{{count}} ഉറവിടങ്ങൾ",
       "excludedCount_one": "{{count}} അപ്‌ഡേറ്റ് ക്യൂവിലില്ല",
       "excludedCount_other": "{{count}} അപ്‌ഡേറ്റുകൾ ക്യൂവിലില്ല",
-      "queuedCount": "{{count}} queued updates",
-      "sourceCount": "{{count}} sources",
-      "excludedCount": "{{count}} updates not queued"
+      "queuedCount": "നിരയിൽ {{count}} അപ്‌ഡേറ്റുകൾ",
+      "sourceCount": "{{count}} ഉറവിടങ്ങൾ",
+      "excludedCount": "നിരയിൽ ഇല്ലാത്ത അപ്‌ഡേറ്റുകൾ {{count}}"
     },
     "presets": {
       "cti": "CTI / OSINT (ഭീഷണി ഇന്റലിജൻസ്)",
@@ -2563,21 +2579,26 @@
         "alerts": "അറിയിപ്പ് തെളിവ്",
         "state": "വായിച്ചതും ക്യൂവിലുള്ളതും",
         "link": "ലിങ്ക്"
-      }
+      },
+      "origin": "{{source}} · റൺ #{{run}} · മോണിറ്റർ #{{job}}"
     },
     "only": "റിപ്പോർട്ടുകളിൽ മാത്രം സംരക്ഷിക്കുക. ഇമെയിൽ, Chatbook, ഓഡിയോ എന്നിവ ഓഫാണ്.",
-    "templateMissing": "Template unavailable. Choose another template or restore the selected version.",
-    "uncertain": "Generation could not be confirmed. Check Reports before retrying.",
-    "changed": "Report inputs changed or could not be loaded. Review the full selection before generating.",
-    "refreshInputs": "Reload updates",
-    "sample": "Showing {{shown}} of {{total}}",
-    "less": "Show first eight",
-    "all": "Show all updates",
-    "fixedCount": "{{count}} selected updates",
-    "coverage": "Article text available {{text}} · Summary only {{summaries}} · No text {{missing}} · Missing URL {{origin}}",
-    "unverified": "Check the evidence snapshot after generation. Claims have not been verified.",
-    "basicChecks": "Basic checks passed",
-    "otherUpdates": "{{count}} outside selection"
+    "templateMissing": "ടെംപ്ലേറ്റ് ലഭ്യമല്ല. മറ്റൊന്ന് തിരഞ്ഞെടുക്കുക അല്ലെങ്കിൽ തിരഞ്ഞെടുത്ത പതിപ്പ് വീണ്ടെടുക്കുക.",
+    "uncertain": "റിപ്പോർട്ട് തയ്യാറായെന്ന് ഉറപ്പില്ല. വീണ്ടും ശ്രമിക്കും മുമ്പ് റിപ്പോർട്ടുകൾ പരിശോധിക്കുക.",
+    "changed": "റിപ്പോർട്ടിനുള്ള വിവരങ്ങൾ മാറി അല്ലെങ്കിൽ ലഭിച്ചില്ല. തയ്യാറാക്കും മുമ്പ് തിരഞ്ഞെടുപ്പ് മുഴുവൻ പരിശോധിക്കുക.",
+    "refreshInputs": "അപ്‌ഡേറ്റുകൾ വീണ്ടും ലഭ്യമാക്കുക",
+    "sample": "ആകെ {{total}}, കാണിക്കുന്നത് {{shown}}",
+    "less": "ആദ്യ എട്ടെണ്ണം കാണിക്കുക",
+    "all": "എല്ലാ അപ്‌ഡേറ്റുകളും കാണിക്കുക",
+    "fixedCount": "തിരഞ്ഞെടുത്ത അപ്‌ഡേറ്റുകൾ {{count}}",
+    "coverage": "ലേഖനം ലഭ്യം {{text}} · സംഗ്രഹം മാത്രം {{summaries}} · ടെക്സ്റ്റ് ഇല്ല {{missing}} · URL ഇല്ല {{origin}}",
+    "unverified": "തയ്യാറാക്കിയശേഷം തെളിവുകളുടെ പകർപ്പ് പരിശോധിക്കുക. അവകാശവാദങ്ങൾ സ്ഥിരീകരിച്ചിട്ടില്ല.",
+    "basicChecks": "അടിസ്ഥാന പരിശോധനകൾ വിജയിച്ചു",
+    "otherUpdates": "തിരഞ്ഞെടുപ്പിന് പുറത്ത് {{count}}",
+    "reviewSelection": "അപ്‌ഡേറ്റുകളിൽ തിരഞ്ഞെടുത്തവ പരിശോധിക്കുക",
+    "combined": "{{count}} റണ്ണുകൾ ({{runs}}). റൺ #{{primary}} എന്നതിൽ സൂക്ഷിക്കും. തിരഞ്ഞെടുത്ത ലേഖനങ്ങൾ മാത്രം ഉൾപ്പെടും.",
+    "itemRun": "റൺ #{{id}}",
+    "combined_one": "{{count}} റൺ ({{runs}}). റൺ #{{primary}} എന്നതിൽ സൂക്ഷിക്കും. തിരഞ്ഞെടുത്ത ലേഖനങ്ങൾ മാത്രം ഉൾപ്പെടും."
   },
   "outputs": {
     "title": "റിപ്പോർട്ടുകൾ",
@@ -2697,13 +2718,13 @@
     "deliveryIssuesBannerTitle_one": "{{count}} റിപ്പോർട്ടിൽ ഡെലിവറി പ്രശ്നങ്ങൾ കണ്ടെത്തി.",
     "deliveryIssuesBannerTitle_other": "{{count}} റിപ്പോർട്ടുകളിൽ ഡെലിവറി പ്രശ്നങ്ങൾ കണ്ടെത്തി.",
     "chatAbout": "ഇതിനെക്കുറിച്ച് ചാറ്റ് ചെയ്യുക",
-    "audioRetry": "Open Activity to inspect the original audio stage and retry it when available.",
-    "openActivity": "Open Activity",
-    "loadingOriginals": "Checking original inputs…",
-    "missingOriginals": "Original inputs unavailable. Select updates again to create a new report.",
-    "reselect": "Select updates",
-    "sameInputs": "{{count}} original updates · No additions or removals · {{format}} · Template version {{version}}",
-    "latest": "latest/default"
+    "audioRetry": "ആദ്യ ഓഡിയോ ഘട്ടം പരിശോധിക്കാനും ലഭ്യമാകുമ്പോൾ വീണ്ടും ശ്രമിക്കാനും പ്രവർത്തനം തുറക്കുക.",
+    "openActivity": "പ്രവർത്തനം തുറക്കുക",
+    "loadingOriginals": "ആദ്യ വിവരങ്ങൾ പരിശോധിക്കുന്നു…",
+    "missingOriginals": "ആദ്യ വിവരങ്ങൾ ലഭ്യമല്ല. പുതിയ റിപ്പോർട്ടിന് അപ്‌ഡേറ്റുകൾ വീണ്ടും തിരഞ്ഞെടുക്കുക.",
+    "reselect": "അപ്‌ഡേറ്റുകൾ തിരഞ്ഞെടുക്കുക",
+    "sameInputs": "ആദ്യത്തെ {{count}} അപ്‌ഡേറ്റുകൾ · ഒന്നും ചേർത്തിട്ടില്ല, നീക്കിയിട്ടില്ല · {{format}} · ടെംപ്ലേറ്റ് പതിപ്പ് {{version}}",
+    "latest": "ഏറ്റവും പുതിയത്/ഡിഫോൾട്ട്"
   },
   "templates": {
     "title": "ടെംപ്ലേറ്റുകൾ",
@@ -3096,7 +3117,37 @@
     "discoverMoreWithAi": "AI ഉപയോഗിച്ച് കൂടുതൽ കണ്ടെത്തുക"
   },
   "setup": {
-    "scheduledSuccess": "Briefing scheduled. Edit feeds, filters or delivery in Monitors.",
-    "savedSuccess": "Monitor saved. Run or edit it in Monitors."
+    "scheduledSuccess": "ബ്രീഫിങ്ങിന് സമയം നിശ്ചയിച്ചു. മോണിറ്ററുകളിൽ ഫീഡുകളോ ഫിൽട്ടറുകളോ വിതരണമോ തിരുത്തുക.",
+    "savedSuccess": "മോണിറ്റർ സൂക്ഷിച്ചു. മോണിറ്ററുകളിൽ പ്രവർത്തിപ്പിക്കുകയോ തിരുത്തുകയോ ചെയ്യുക."
+  },
+  "assist": {
+    "loading": "ക്രമീകരിച്ച മോഡലുകൾ പരിശോധിക്കുന്നു…",
+    "unavailable": "ലഭ്യമായ മോഡലില്ല. വാചകം നേരിട്ട് നൽകുക അല്ലെങ്കിൽ മോഡൽ ക്രമീകരണങ്ങൾ പരിശോധിക്കുക.",
+    "retry": "വീണ്ടും ശ്രമിക്കുക",
+    "privacy": "താഴെയുള്ള ചോദ്യം മാത്രം തിരഞ്ഞെടുത്ത മോഡലിന് അയയ്ക്കും. സേവനദാതാവ് പുറത്തുള്ള സ്ഥാപനമാകാം. നിരക്ക് ഈടാക്കിയേക്കാം. സ്വകാര്യ വിവരങ്ങൾ ഒഴിവാക്കുക.",
+    "model": "സേവനദാതാവും മോഡലും",
+    "choose": "മോഡൽ തിരഞ്ഞെടുക്കുക",
+    "question": "എന്താണ് പിന്തുടരേണ്ടത്?",
+    "send": "ചോദ്യം അയയ്ക്കുക",
+    "failed": "ഉപയോഗിക്കാവുന്ന നിർദേശമില്ല. ലളിതമായ ചോദ്യം ചോദിക്കുക അല്ലെങ്കിൽ വാചകം നേരിട്ട് നൽകുക.",
+    "review": "പാറ്റേൺ മാറ്റാൻ ഒരു വാചകം തിരഞ്ഞെടുക്കുക. കീവേഡ്, അടങ്ങിയിരിക്കുന്നു എന്നീ ക്രമീകരണങ്ങൾ ഉപയോഗിക്കും. ഒഴിവാക്കലുകളും സമയവും സംയുക്ത വ്യവസ്ഥകളും പിന്തുണയ്ക്കുന്നില്ല. സൂക്ഷിക്കുന്നതിന് മുമ്പ് പരീക്ഷിക്കുക.",
+    "phrase": "നിർദേശിച്ച വാചകം {{number}}",
+    "use": "വാചകം ഉപയോഗിക്കുക",
+    "remove": "നീക്കുക",
+    "close": "നിർദേശങ്ങൾ അടയ്ക്കുക",
+    "open": "AI ഉപയോഗിച്ച് വാചകം നിർദേശിക്കുക"
+  },
+  "draft": {
+    "unavailable": "കരട് സൂക്ഷിക്കാൻ കഴിയില്ല. മാറ്റങ്ങൾ നിലനിർത്താൻ എഡിറ്റർ തുറന്നിടുക.",
+    "unsafe": "കരട് സൂക്ഷിക്കുന്നതിന് മുമ്പ് പ്രവേശന വിവരങ്ങളും സ്വകാര്യ ലിങ്കുകളും നീക്കുക.",
+    "invalid": "കരടിന്റെ കാലാവധി കഴിഞ്ഞു അല്ലെങ്കിൽ ഇനി സാധുവല്ല.",
+    "restored": "കരട് വീണ്ടെടുത്തു. സമർപ്പിക്കുന്നതിന് മുമ്പ് മാറ്റങ്ങൾ പരിശോധിക്കുക.",
+    "notice": "കരടുകൾ ഈ ബ്രൗസർ ടാബിൽ 24 മണിക്കൂർ വരെ ലഭിക്കും. രഹസ്യ വിവരങ്ങൾ ഒഴിവാക്കുക.",
+    "save": "കരട് ഈ ടാബിൽ സൂക്ഷിക്കുക",
+    "resume": "കരട് തുടരുക",
+    "discard": "കരട് ഉപേക്ഷിക്കുക",
+    "saved": "കരട് സൂക്ഷിച്ചു {{date}}.",
+    "reportFields": "തലക്കെട്ടും റിപ്പോർട്ട് ക്രമീകരണങ്ങളും സൂക്ഷിക്കും. തുടരാൻ ഈ റൺ തുറക്കുക അല്ലെങ്കിൽ അതേ ലേഖനങ്ങൾ തിരഞ്ഞെടുക്കുക. റിപ്പോർട്ട് തയ്യാറാക്കും മുമ്പ് വിവരങ്ങൾ പരിശോധിക്കുക.",
+    "briefingFields": "നിലവിലെ ഫീഡ് തിരഞ്ഞെടുപ്പുകളും സമയക്രമവും എഴുത്തു ക്രമീകരണങ്ങളും സൂക്ഷിക്കുക. വീണ്ടെടുത്തശേഷം ഫീഡുകൾ പരിശോധിക്കുക. URL, വിതരണം, ശബ്ദങ്ങൾ, സേവനദാതാക്കൾ, പരീക്ഷണഫലങ്ങൾ എന്നിവ ഒഴിവാക്കും. പുതിയത് സൃഷ്ടിക്കും മുമ്പ് പരീക്ഷിച്ച കരടുകൾ മോണിറ്ററുകളിൽ പരിശോധിക്കുക."
   }
 }
