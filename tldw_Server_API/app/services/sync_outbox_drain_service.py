@@ -30,6 +30,7 @@ it (``core/Sync/v2/outbox_drainer.py``).
 from __future__ import annotations
 
 import asyncio
+import random
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -59,6 +60,10 @@ from tldw_Server_API.app.services.chacha_owner_sweep import wait_for_next_pass a
 ResolveSyncService = Callable[[str], Any]
 
 _OWNER_PAGE_SIZE = OWNER_PAGE_SIZE
+
+# Every process runs the sweep. Started together, their drains of each owner would queue on
+# the owner's projection fence, so each waits a random part of the interval before its first pass.
+START_JITTER_FRACTION = 0.25
 
 
 @dataclass(frozen=True)
@@ -232,7 +237,11 @@ def _log_owner_skipped(owner_id: str, exc: Exception) -> None:
 
 
 async def run_sync_outbox_drain_loop(stop_event: asyncio.Event) -> None:
-    """Run a sweep now and then every ``SYNC_V2_OUTBOX_DRAIN_INTERVAL_SEC`` until stopped."""
+    """Run a sweep soon and then every ``SYNC_V2_OUTBOX_DRAIN_INTERVAL_SEC`` until stopped.
+
+    The first pass waits a random part (up to ``START_JITTER_FRACTION``) of the
+    interval, so processes started together do not sweep together.
+    """
     from tldw_Server_API.app.core.Sync.v2.server_origin import get_active_server_origin_sync_service_for_user
 
     config = load_sync_outbox_drain_config()
@@ -244,6 +253,7 @@ async def run_sync_outbox_drain_loop(stop_event: asyncio.Event) -> None:
     )
     list_owner_page: OwnerPage | None = None
     stale_warned: set[tuple[str, int]] = set()
+    await _wait_for_next_pass(stop_event, random.uniform(0, config.interval_sec * START_JITTER_FRACTION))  # noqa: S311 - spreading load, not security
     while not stop_event.is_set():
         try:
             if list_owner_page is None:
@@ -276,6 +286,7 @@ async def run_sync_outbox_drain_loop(stop_event: asyncio.Event) -> None:
 
 
 __all__ = [
+    "START_JITTER_FRACTION",
     "SyncOutboxDrainPassResult",
     "run_sync_outbox_drain_loop",
     "run_sync_outbox_drain_pass",

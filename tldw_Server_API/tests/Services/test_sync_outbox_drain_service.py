@@ -532,7 +532,63 @@ async def test_the_loop_wires_authnz_owners_the_owner_open_and_the_profile_looku
     assert options["open_owner_db"] is chacha_owner_sweep.open_owner_chacha_database
     assert options["resolve_sync_service"] is get_active_server_origin_sync_service_for_user
     assert (options["batch_size"], options["stale_warn_sec"], options["stop_event"]) == (50, 600, stop)
-    assert waits == [45]
+    assert waits[1:] == [45]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("attempt", range(5))
+async def test_the_loop_waits_a_random_part_of_the_interval_before_its_first_pass(
+    monkeypatch: pytest.MonkeyPatch, attempt: int
+) -> None:
+    """Every process runs the sweep; started together, their drains of each owner would queue on one fence."""
+    monkeypatch.setenv("SYNC_V2_OUTBOX_DRAIN_INTERVAL_SEC", "400")
+    stop = asyncio.Event()
+    events: list[Any] = []
+
+    async def owner_page_source() -> Any:
+        return _owner_pages([])
+
+    async def fake_pass(**_kwargs: Any) -> drain_service.SyncOutboxDrainPassResult:
+        events.append("pass")
+        stop.set()
+        return drain_service.SyncOutboxDrainPassResult()
+
+    async def record_wait(_stop: asyncio.Event, seconds: float) -> None:
+        events.append(seconds)
+
+    monkeypatch.setattr(drain_service, "_authnz_owner_page", owner_page_source)
+    monkeypatch.setattr(drain_service, "run_sync_outbox_drain_pass", fake_pass)
+    monkeypatch.setattr(drain_service, "_wait_for_next_pass", record_wait)
+
+    await asyncio.wait_for(drain_service.run_sync_outbox_drain_loop(stop), timeout=5)
+
+    first_wait, *rest = events
+    assert 0 <= first_wait <= 400 * drain_service.START_JITTER_FRACTION
+    assert rest == ["pass", 400]
+
+
+@pytest.mark.asyncio
+async def test_a_stop_during_the_start_jitter_runs_no_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    stop = asyncio.Event()
+    passes: list[dict[str, Any]] = []
+
+    async def fake_pass(**kwargs: Any) -> drain_service.SyncOutboxDrainPassResult:
+        passes.append(kwargs)
+        return drain_service.SyncOutboxDrainPassResult()
+
+    async def stopped_while_waiting(stop_event: asyncio.Event, _seconds: float) -> None:
+        stop_event.set()
+
+    async def owner_page_source() -> Any:
+        return _owner_pages([])
+
+    monkeypatch.setattr(drain_service, "_authnz_owner_page", owner_page_source)
+    monkeypatch.setattr(drain_service, "run_sync_outbox_drain_pass", fake_pass)
+    monkeypatch.setattr(drain_service, "_wait_for_next_pass", stopped_while_waiting)
+
+    await asyncio.wait_for(drain_service.run_sync_outbox_drain_loop(stop), timeout=5)
+
+    assert passes == []
 
 
 @pytest.mark.asyncio

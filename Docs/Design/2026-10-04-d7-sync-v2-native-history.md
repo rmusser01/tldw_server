@@ -198,7 +198,7 @@ Unchanged. With no active profile the same code path runs the owner write direct
 
 - **Inline, after a completion's last save:** after the non-streamed reply (and its tool loop), and at the end of the stream's finalizer, after the tool rows. It does not run after a provider failure, or when the profile lookup failed; those rows wait.
 - **At the start of a device's push or pull,** for the owner's default personal dataset, so the device receives those rows in the same exchange (`SyncV2Service`, with the drainer the Sync factory injects).
-- **By a periodic sweep** over every owner with an active profile (`services/sync_outbox_drain_service.py`), for what neither published: a blocked dataset, a busy fence, a Sync outage. It is on by default and off under pytest (`SYNC_V2_OUTBOX_DRAIN_ENABLED`), runs every 300 seconds, and warns once about a row pending for a day.
+- **By a periodic sweep** over every owner with an active profile (`services/sync_outbox_drain_service.py`), for what neither published: a blocked dataset, a busy fence, a Sync outage. It is on by default and off under pytest (`SYNC_V2_OUTBOX_DRAIN_ENABLED`), runs every 300 seconds (each process's first pass after a random wait of up to a quarter of that), and warns once about a row pending for a day.
 
 The inline drain and the push/pull drain are the same drainer (`api/core/Sync/v2/outbox_drainer.py`):
 
