@@ -511,6 +511,7 @@ def delete_unenrolled_server_origin_objects(
     source: str = "server_api",
     published_out: list[tuple[SyncDomain, str]] | None = None,
     refuse_while_blocked: bool = False,
+    held_elsewhere_out: list[tuple[SyncDomain, str]] | None = None,
 ) -> list[tuple[SyncDomain, str]]:
     """Delete, outside the log, the objects the dataset has never held, publish them by id, and return the rest.
 
@@ -562,6 +563,9 @@ def delete_unenrolled_server_origin_objects(
             Trash retention job): while an unresolved conflict blocks the
             dataset, objects without Sync history are refused too, before
             any delete, instead of deleted directly with nothing published.
+        held_elsewhere_out: When given, receives the ``(domain, object_id)`` of
+            each object ``delete`` removed whose tombstone is not published
+            because another dataset of the owner holds it, now or later (Q9).
 
     Returns:
         The objects that have Sync history, in the given order. The caller
@@ -628,18 +632,21 @@ def delete_unenrolled_server_origin_objects(
                 # this dataset as not its own to apply, and record a conflict, so none is sent.
                 deleted_now = set(unenrolled)
                 others = other_datasets_of_owner(guarded, dataset.dataset_id)
-                to_publish = [
-                    item
-                    for item in tombstones
-                    if (item.domain, item.object_id) in deleted_now
-                    and not held_by_another_dataset(
+                to_publish: list[AppliedServerOriginObject] = []
+                for item in tombstones:
+                    if (item.domain, item.object_id) not in deleted_now:
+                        continue
+                    if held_by_another_dataset(
                         guarded,
                         dataset_id=dataset.dataset_id,
                         domain=item.domain,
                         object_id=item.object_id,
                         others=others,
-                    )
-                ]
+                    ):
+                        if held_elsewhere_out is not None:
+                            held_elsewhere_out.append((item.domain, item.object_id))
+                        continue
+                    to_publish.append(item)
                 if to_publish and blocker is not None:
                     logger.info(
                         "Sync deleted objects without Sync history while the dataset is blocked; "

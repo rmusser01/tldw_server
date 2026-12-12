@@ -822,6 +822,8 @@ def test_a_note_another_dataset_holds_is_purged_and_not_published(
 
     assert purged.status_code == 200, purged.text
     assert purged.json()["sync_tombstone_published"] is False
+    # Nothing will be published for it (Q9), so the message does not say the deletion is queued.
+    assert purged.json()["message"] == "Note permanently deleted."
     assert chacha_db.get_note_by_id("from-elsewhere", include_deleted=True) is None
     assert _note_entries(sync_service, "from-elsewhere") == []
     assert _state(sync_service, NOTE, "from-elsewhere") is None

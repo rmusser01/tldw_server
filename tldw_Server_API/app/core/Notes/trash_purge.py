@@ -82,9 +82,9 @@ class NotePurgeResult:
         deferred: The note needs a tombstone Sync cannot take now, and the
             caller asked to wait (``defer_unpublished``); it stays in Trash.
         tombstone_queued: The purge went ahead unpublished and recorded its
-            tombstone in the Sync outbox. The drain publishes it once Sync can
-            take it (decision 35), or drops it when the dataset does not hold
-            the note (another dataset of the owner does).
+            tombstone in the Sync outbox, which the drain publishes once Sync
+            can take it (decision 35). Not set for a note another dataset of
+            the owner holds (Q9): the drain drops that record.
     """
 
     purged: bool
@@ -379,6 +379,7 @@ def _purge_with_sync(
     outbox = _OutboxTombstone(owner_id=user_id, payload=payload)
     direct = _GuardedPurge(db, note_id, expected_version, outbox)
     published: list[tuple[str, str]] = []
+    held_elsewhere: list[tuple[str, str]] = []
     unpublishable: Exception | None = None
     try:
         enrolled = _server_origin.delete_unenrolled_server_origin_objects(
@@ -397,6 +398,7 @@ def _purge_with_sync(
             source=source,
             published_out=published,
             refuse_while_blocked=defer_unpublished,
+            held_elsewhere_out=held_elsewhere,
         )
     except _NoteGone:
         return NotePurgeResult(purged=False, tombstone_published=False)
@@ -409,8 +411,10 @@ def _purge_with_sync(
     else:
         if not enrolled:
             # Sync never saw the note: it is purged, and published by id unless that was not possible.
-            # Its outbox record was written with the purge; unpublished, it waits for the drain.
-            return NotePurgeResult(purged=True, tombstone_published=bool(published), tombstone_queued=not published)
+            # Its outbox record was written with the purge; unpublished, it waits for the drain, which
+            # drops it for a note another dataset holds (Q9): nothing is queued for that one.
+            queued = not published and not held_elsewhere
+            return NotePurgeResult(purged=True, tombstone_published=bool(published), tombstone_queued=queued)
 
     try:
         state = _server_origin.default_dataset_object_state(
