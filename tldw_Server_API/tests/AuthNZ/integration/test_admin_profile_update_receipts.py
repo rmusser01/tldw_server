@@ -15,11 +15,22 @@ import pytest_asyncio
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.initialize import setup_database
+from tldw_Server_API.app.core.AuthNZ.membership_writer import (
+    TrustedMembershipReason,
+    TrustedMembershipWriteContext,
+)
+from tldw_Server_API.app.core.AuthNZ.orgs_teams import (
+    add_org_member,
+    add_team_member,
+    create_organization,
+    create_team,
+)
 from tldw_Server_API.app.core.AuthNZ.password_service import get_password_service
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 from tldw_Server_API.app.core.DB_Management.Users_DB import UsersDB
 from tldw_Server_API.app.main import app
+from tldw_Server_API.app.services.storage_quota_service import reset_storage_service
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 EMAIL = "identity.email"
@@ -73,6 +84,7 @@ async def profiles(
     monkeypatch.setenv("JWT_SECRET_KEY", secrets.token_hex(32))
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "user_databases"))
     reset_settings()
+    await reset_storage_service()
     assert await setup_database()  # nosec B101
     pool = await get_db_pool()
     assert pool.backend_type == backend  # nosec B101
@@ -107,7 +119,11 @@ async def profiles(
                 assert int(identity.json()["id"]) == ids[name]  # nosec B101
                 headers_by_name[name] = headers
         client.cookies.clear()
-        yield Profiles(client, pool, headers_by_name["actor"], ids["target"], ids["other"])
+        try:
+            yield Profiles(client, pool, headers_by_name["actor"], ids["target"], ids["other"])
+        finally:
+            # The profile routes cache a storage service bound to this fixture's database.
+            await reset_storage_service()
 
 
 def revision(payload: dict) -> datetime:
@@ -195,3 +211,70 @@ async def test_two_identity_writes_in_one_sqlite_second(profiles: Profiles, monk
     rejected = await profiles.update(EMAIL, "stale@example.com", initial["profile_version"])
     assert rejected.status_code == 409  # nosec B101
     assert (await profiles.get(profiles.target))["user"]["email"] == "second@example.com"  # nosec B101
+
+
+@pytest.mark.parametrize("dry_run", [True, False], ids=["preview", "confirmed-apply"])
+async def test_empty_bulk_profile_selection_does_not_enumerate_or_write(
+    profiles: Profiles, monkeypatch: pytest.MonkeyPatch, dry_run: bool
+) -> None:
+    before = await profiles.get(profiles.target)
+    list_calls = []
+    list_users = AuthnzUsersRepo.list_users
+
+    async def track_directory_read(repo, **kwargs):
+        list_calls.append(kwargs)
+        return await list_users(repo, **kwargs)
+
+    monkeypatch.setattr(AuthnzUsersRepo, "list_users", track_directory_read)
+    response = await profiles.client.post(
+        "/api/v1/admin/users/profile/bulk",
+        headers=profiles.admin,
+        json={
+            "search": "target",
+            "user_ids": [],
+            "dry_run": dry_run,
+            "confirm": True,
+            "updates": [{"key": PREFERENCE, "value": "reader"}],
+        },
+    )
+    response.raise_for_status()
+    assert response.json() == {  # nosec B101
+        "dry_run": dry_run,
+        "total_targets": 0,
+        "updated": 0,
+        "skipped": 0,
+        "failed": 0,
+        "results": [],
+    }
+    assert await profiles.get(profiles.target) == before  # nosec B101
+    assert list_calls == []  # nosec B101
+
+
+async def test_bulk_profile_selection_intersects_organization_and_team(profiles: Profiles) -> None:
+    bootstrap = TrustedMembershipWriteContext(trusted_reason=TrustedMembershipReason.BOOTSTRAP)
+    org = await create_organization(name="Profile targets", owner_user_id=None)
+    for user_id in (profiles.target, profiles.other):
+        await add_org_member(org_id=org["id"], user_id=user_id, role="member", context=bootstrap)
+    team = await create_team(org_id=org["id"], name="Selected team")
+    await add_team_member(team_id=team["id"], user_id=profiles.target, role="member", context=bootstrap)
+
+    async def bulk(**selection):
+        response = await profiles.client.post(
+            "/api/v1/admin/users/profile/bulk",
+            headers=profiles.admin,
+            json={
+                "org_id": org["id"],
+                "dry_run": True,
+                "updates": [{"key": PREFERENCE, "value": "reader"}],
+                **selection,
+            },
+        )
+        response.raise_for_status()
+        return [row["user_id"] for row in response.json()["results"]]
+
+    before = await profiles.get(profiles.target)
+    assert await bulk() == sorted([profiles.target, profiles.other])  # nosec B101
+    assert await bulk(team_id=team["id"], user_ids=[profiles.other, profiles.target]) == [profiles.target]  # nosec B101
+    assert await bulk(user_ids=[profiles.other], dry_run=False, confirm=True) == [profiles.other]  # nosec B101
+    assert await profiles.get(profiles.target) == before  # nosec B101
+    assert (await profiles.get(profiles.other))["preferences"][PREFERENCE] == "reader"  # nosec B101
