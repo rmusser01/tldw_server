@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import asyncio
+import threading
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -221,6 +224,44 @@ def test_admin_macos_diagnostics_returns_structured_payload(monkeypatch) -> None
         "blocking": False,
         "codes": ["vz_stale_session_controls_detected"],
     }
+
+
+@pytest.mark.asyncio
+async def test_slow_macos_diagnostics_allows_concurrent_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unrelated request can finish while a helper probe is still waiting."""
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+
+    def slow_diagnostics() -> dict[str, Any]:
+        loop.call_soon_threadsafe(started.set)
+        if not release.wait(timeout=5):
+            raise TimeoutError("The event loop could not serve the concurrent request")
+        return _diagnostics_payload()
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Sandbox.default_service.sandbox_service",
+        SimpleNamespace(macos_diagnostics=slow_diagnostics),
+    )
+    app = _build_app_with_overrides(_make_principal(is_admin=True))
+
+    @app.get("/ping")
+    async def ping() -> str:
+        return "pong"
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        pending = asyncio.create_task(client.get("/api/v1/sandbox/admin/macos-diagnostics"))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            response = await client.get("/ping")
+            assert response.json() == "pong"
+            assert not pending.done()
+        finally:
+            release.set()
+            diagnostics = await pending
+
+    assert diagnostics.status_code == 200
+    assert diagnostics.json()["helper"]["reasons"] == ["macos_helper_missing"]
 
 
 def test_admin_runtime_diagnostics_returns_structured_payload(
