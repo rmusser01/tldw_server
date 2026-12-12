@@ -51,6 +51,7 @@ import {
 } from "antd"
 import { useMobile } from "@/hooks/useMediaQuery"
 import { persistWorkspaceArtifact, hasCanonicalArtifactWorkspace } from "@/services/workspace-artifact-persistence"
+import { canEditStudioProject } from "@/services/workspace-artifact-project"
 import { loadServicePromptSnapshot, type ServicePromptSnapshot } from "@/services/service-prompts"
 import { getStoredWorkspaceFileRef, hasWorkspaceArtifactOrigin, sameWorkspaceArtifactPayload, workspaceArtifactDraftPayload } from "@/store/workspace-artifact-codec"
 import { hasResearchWorkspaceMigrationTombstone, useWorkspaceStore } from "@/store/workspace"
@@ -133,6 +134,7 @@ export { estimateGenerationSeconds, estimateGenerationTokens, estimateGeneration
 
 // Icon mapping for artifact types
 const StoredMediaArtifactViewer = React.lazy(() => import("./StoredAudioArtifactViewer"))
+const StudioProjectEditor = React.lazy(() => import("./StudioProjectEditor"))
 
 const ARTIFACT_TYPE_ICONS: Record<ArtifactType, React.ElementType> = {
   audio_overview: Headphones,
@@ -1517,6 +1519,12 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
   }, [generatedArtifacts.length, outputListViewportHeight, useVirtualizedOutputs])
 
   const openEditors = useRef(new Set<() => void>())
+  const [projectEditor, setProjectEditor] = useState<{
+    workspaceId: string
+    artifact: GeneratedArtifact | null
+    isCurrent: () => boolean
+    onClose: () => void
+  } | null>(null)
   useEffect(() => () => {
     for (const close of [...openEditors.current]) close()
   }, [workspaceId])
@@ -1535,6 +1543,7 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     })
     return {
       isCurrent: () => open && useWorkspaceStore.getState().workspaceId === workspaceId,
+      close,
       afterClose: retire,
       attach: (modal: { destroy: () => void }) => {
         destroy = () => modal.destroy()
@@ -1542,6 +1551,20 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
         else destroy()
       },
     }
+  }
+
+  const editPresentation = (artifact: GeneratedArtifact | null) => {
+    if (!workspaceId || projectEditor) return
+    const guard = createEditorGuard()
+    setProjectEditor({ workspaceId, artifact, isCurrent: guard.isCurrent, onClose: guard.close })
+    // React can batch a switch away and back into one render.
+    const stopWorkspace = useWorkspaceStore.subscribe(() => {
+      if (!guard.isCurrent()) guard.close()
+    })
+    guard.attach({ destroy: () => {
+      stopWorkspace()
+      setProjectEditor(null)
+    } })
   }
 
   const saveEditedArtifact = async (
@@ -1910,6 +1933,18 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     >
       {contextHolder}
       {artifactModalContextHolder}
+      {projectEditor && projectEditor.workspaceId === workspaceId && (
+        <Suspense fallback={<p role="status">{t("playground:studio.openingProject", "Opening presentation…")}</p>}>
+          <StudioProjectEditor
+            {...projectEditor}
+            isMobile={isMobile}
+            onSaved={() => {
+              setOutputsExpanded(true)
+              messageApi.success(t("playground:studio.presentationSaved", "Presentation saved"))
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Header */}
       <div className="flex shrink-0 items-center justify-between border-b border-border px-3 py-2.5">
@@ -2921,6 +2956,13 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
             <ChevronDown className="h-4 w-4 text-text-muted" />
           )}
         </button>
+        {outputsExpanded && workspaceId && hasCanonicalArtifactWorkspace(workspaceId) && (
+          <div className="px-4 pb-2">
+            <Button block icon={<Plus className="h-4 w-4" />} onClick={() => editPresentation(null)}>
+              {t("playground:studio.newPresentation", "New presentation")}
+            </Button>
+          </div>
+        )}
         <div
           id="studio-generated-outputs-section"
           ref={outputListContainerRef}
@@ -3156,6 +3198,17 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
                                 <Eye className="h-4 w-4" />
                               </button>
                             </Tooltip>
+                          )}
+                          {workspaceId && artifact.type === "slides" && canEditStudioProject(artifact) && (
+                            <button
+                              type="button"
+                              onClick={() => editPresentation(artifact)}
+                              onKeyDown={handleIconButtonKeyDown}
+                              className="flex items-center gap-1 rounded p-1 text-xs font-medium text-primary hover:bg-surface2"
+                            >
+                              <Pencil className="h-4 w-4" />
+                              {t("playground:studio.editPresentation", "Edit presentation")}
+                            </button>
                           )}
                           {(artifact.type === "flashcards" || artifact.type === "quiz") && (
                             <Tooltip title={t("common:edit", "Edit")}>

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import BookmarkConflict, BookmarkSelectionError
 from tldw_Server_API.app.core.DB_Management import owned_workspace_exchange as parents
@@ -21,7 +21,12 @@ from tldw_Server_API.app.core.Sync_Contracts.research_studio import (
 from tldw_Server_API.app.core.Sync_Contracts.research_studio_files import (
     FEATURE as FILE_FEATURE,
 )
-from tldw_Server_API.app.core.Sync_Contracts.research_studio_files import FILE_TYPES, describe_file, validate_file
+from tldw_Server_API.app.core.Sync_Contracts.research_studio_files import (
+    FILE_TYPES,
+    describe_file,
+    describe_project,
+    validate_file,
+)
 
 _PERSONAL = """a.owner_scope='user' AND (a.owner_id IS NULL OR a.owner_id=i.owner_id)"""
 _LINKS = """SELECT i.*,f.portable_id IS NOT NULL AS is_file FROM research_studio_items i
@@ -480,12 +485,54 @@ def _current_file(db, conn, workspace, artifact, version):
     return row
 
 
+def _create_presentation(db: CharactersRAGDB, workspace: str, artifact: str, filename: str, data: bytes) -> dict:
+    """A fresh UUID publishes a complete workspace draft without creating a Slides record."""
+    key = UUID(artifact)
+    if key.version != 4 or str(key) != artifact:
+        raise ValueError("A new project requires a fresh UUID")
+    title, descriptor = describe_project(filename, data)
+    with parents._transaction(db) as conn:
+        postgres = db.backend_type == BackendType.POSTGRESQL
+        owner_lock = " AND w.client_id=? FOR UPDATE" if postgres else ""
+        params = (workspace, db.owner_user_id) if postgres else (workspace,)
+        parent = conn.execute(
+            f"SELECT w.id FROM workspaces w WHERE w.id=? AND {parents._ELIGIBLE}{owner_lock}",  # nosec B608 - fixed predicates
+            params,
+        ).fetchone()
+        if parent is None:
+            raise BookmarkSelectionError
+        if conn.execute("SELECT 1 FROM workspace_artifacts WHERE id=?", (artifact,)).fetchone():
+            raise BookmarkConflict
+        result = db.workspace_store.add_workspace_artifact(
+            workspace,
+            {
+                "id": artifact,
+                "artifact_type": "slides",
+                "title": title,
+                "content": "",
+                "content_type": "application/json",
+                "status": "completed",
+                "owner_id": db.owner_user_id,
+                "version_metadata": {
+                    "workspaceClient": {"schemaVersion": 1, "id": artifact, "data": {}},
+                    "studioFile": descriptor,
+                },
+            },
+        )
+        transfer.install(conn, db.owner_user_id, workspace, artifact, descriptor, data)
+        return result
+
+
 def save_native_file(
     db: CharactersRAGDB, workspace: str, artifact: str, version: int, filename: str, data: bytes
 ) -> dict:
     """Attach or replace the original under optimistic locking, preserving authored metadata."""
     from .research_studio_projection import native_file_updates
 
+    if type(version) is not int or version < 0:
+        raise ValueError("Invalid project version")
+    if version == 0:
+        return _create_presentation(db, workspace, artifact, filename, data)
     with parents._transaction(db) as conn:
         row = _current_file(db, conn, workspace, artifact, version)
         if row["review_state"] != "draft":

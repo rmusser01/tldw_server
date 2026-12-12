@@ -2785,12 +2785,12 @@ async def put_artifact_file(
     workspace_id: str,
     artifact_id: str,
     request: Request,
-    version: int = Query(ge=1),
+    version: int = Query(ge=0),
     filename: str = Query(min_length=1, max_length=255),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
 ) -> WorkspaceArtifactResponse:
-    """Save the verified original of a completed Studio draft as a new native version."""
+    """Create a JSON presentation at version zero or replace the current Studio draft file."""
     _require_artifact_owner(db, current_user)
     body = bytearray()
     async for chunk in request.stream():

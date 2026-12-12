@@ -220,6 +220,14 @@ A saved JSON presentation can include [linked slide media](../ADR/162-studio-lin
 
 Each slide can carry up to ten ordered `metadata.images` entries with `asset_ref`, optional `alt`, `width` and `height`, and a single `metadata.studio.audio` with `asset_ref` and optional `duration_ms`. The studio object can preserve `timing_mode`, `manual_duration_ms` and `transition`. PNG, JPEG, WebP and GIF images can use up to 5 MiB each. Narration accepts the audio overview formats up to 50 MiB. The [deck validator](../../tldw_Server_API/app/core/Sync_Contracts/research_studio_deck.py) checks all links and original bytes as one revision. Missing, mismatched or unused media fails validation. The Studio viewer verifies the saved file and media before preview. Replacing it updates the saved workspace artifact and leaves the source Slides project alone.
 
+#### Editable workspace presentations
+
+The [workspace project](../ADR/163-editable-studio-presentations.md) uses the same Studio file selection and JSON representation. In the web workspace use **Studio → Saved outputs → New presentation** or choose **Edit presentation** on a saved structured draft. Choose **Save presentation** after editing slides, notes, images or narration.
+
+* To create, choose a fresh lowercase UUID v4 for the artifact. Send the complete JSON bytes as `application/octet-stream` to **PUT** `/api/v1/workspaces/{workspace_id}/artifacts/{artifact_id}/file?version=0&filename=Presentation.json`. The nonblank deck title (up to 1024 characters) becomes the initial card label. The owner commits the draft, manifest and bytes together at version 1. Version zero cannot replace an existing artifact.
+* Open a current draft with **GET** on the file path with its positive workspace artifact version. A generated card yields its pinned structured Slides version. Save the edited deck with **PUT** using the same positive version and a JSON filename. The workspace retains its card identity, independent label and associated sources. The first edit detaches the card from the specialist export. Earlier verification results do not apply to new slide text.
+* Check the returned workspace, artifact, version, length and digest before replacing the open copy. A stale write returns 409. If the reply was lost, check the current version and descriptor before retrying. Competing synced edits require a whole-project review. The separate Slides original, its versions and other cards remain unchanged.
+
 [Decision](../ADR/161-research-studio-files.md) · [Supported formats and limits](../../tldw_Server_API/app/core/Sync_Contracts/research_studio_files.py) · [Native reads](../../tldw_Server_API/app/core/DB_Management/research_studio_native.py)
 
 ### Research workspace Quick Notes
