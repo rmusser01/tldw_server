@@ -9,6 +9,7 @@ import pytest_asyncio
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.tests.helpers.authnz_seed import ensure_test_user, unmanaged_authnz_pg_connection
 from tldw_Server_API.tests.helpers.usage_day_ranges import (
+    is_daily_query,
     pin_session,
     run_day_queries,
     verify_boundaries,
@@ -59,6 +60,7 @@ async def test_postgres_historical_day_plans(test_db_pool: DatabasePool, usage_s
         await run_day_queries(test_db_pool, owner, key)
     # The driver schedules its query logger callbacks on the event loop.
     await conn.fetchval("SELECT 1")
+    statements = [entry for entry in statements if is_daily_query(entry.query)]
     for entry in statements:
         records = await conn.fetch("EXPLAIN " + entry.query, *entry.args)
         plan = [r[0] for r in records]

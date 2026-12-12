@@ -24,7 +24,7 @@ from tldw_Server_API.app.core.AuthNZ.repos.provider_usage_reservations_repo impo
     ProviderUsageReservation,
     ReservationActuals,
 )
-from tldw_Server_API.app.core.AuthNZ.repos.usage_day_ranges import usage_day_filter
+from tldw_Server_API.app.core.AuthNZ.repos.usage_day_ranges import SQLITE_UTC_DAY, usage_day_filter
 
 ROLLUP_STORAGE_ERRORS = (sqlite3.Error, asyncpg.PostgresError, asyncpg.InterfaceError, DatabaseError, OSError)
 _CLOSED_ROLLUP_BATCH = 7
@@ -1035,12 +1035,13 @@ class AuthnzUsageRepo:
         else:
             raw, daily = "usage_log", "usage_daily"
             dimensions = groups = join = ""
+        utc_day = "DATE(ts)" if self._is_postgres_backend() else SQLITE_UTC_DAY
         # All SQL fragments select between the two fixed usage schemas.
         rows = await self.db_pool.fetchall(
             f"""WITH src AS (
-                    SELECT DATE(ts) AS day, user_id{dimensions}, COUNT(*) AS requests
+                    SELECT {utc_day} AS day, user_id{dimensions}, COUNT(*) AS requests
                     FROM {raw}
-                    WHERE user_id IS NOT NULL AND ts BETWEEN ? AND ? AND DATE(ts) BETWEEN ? AND ?
+                    WHERE user_id IS NOT NULL AND ts BETWEEN ? AND ? AND {utc_day} BETWEEN ? AND ?
                     GROUP BY 1, 2{groups}
                 )
                 SELECT DISTINCT src.day FROM src
@@ -1066,19 +1067,20 @@ class AuthnzUsageRepo:
         """Rebuild available groups, protecting earlier snapshots on partially retained days."""
         pg = self._is_postgres_backend()
         raw = "llm_usage_log" if llm else "usage_log"
+        utc_day = "DATE(ts)" if pg else SQLITE_UTC_DAY
         params = (*self._rollup_window(start, end), preserve_larger_counts, raw)
 
         if llm:
-            sql = """INSERT INTO llm_usage_daily (
+            sql = f"""INSERT INTO llm_usage_daily (
                        day, user_id, operation, provider, model, requests, errors,
                        input_tokens, output_tokens, total_tokens, total_cost_usd, latency_avg_ms
                    )
-                   SELECT DATE(ts), user_id, COALESCE(operation, ''), COALESCE(provider, ''),
+                   SELECT {utc_day}, user_id, COALESCE(operation, ''), COALESCE(provider, ''),
                           COALESCE(model, ''), COUNT(*), SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),
                           COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(completion_tokens), 0),
                           COALESCE(SUM(total_tokens), 0), COALESCE(SUM(total_cost_usd), 0), AVG(latency_ms)
                    FROM llm_usage_log
-                   WHERE user_id IS NOT NULL AND ts BETWEEN ? AND ? AND DATE(ts) BETWEEN ? AND ?
+                   WHERE user_id IS NOT NULL AND ts BETWEEN ? AND ? AND {utc_day} BETWEEN ? AND ?
                    GROUP BY 1, 2, 3, 4, 5
                    ON CONFLICT (day, user_id, operation, provider, model) DO UPDATE SET
                        requests = excluded.requests, errors = excluded.errors,
@@ -1087,7 +1089,7 @@ class AuthnzUsageRepo:
                        latency_avg_ms = excluded.latency_avg_ms
                    WHERE (NOT ? OR excluded.requests >= COALESCE(llm_usage_daily.requests, 0))
                      AND excluded.day > (SELECT partial_through FROM usage_rollup_retention WHERE stream = ?)
-                """
+                """  # nosec B608 - only the fixed UTC date expression varies
             await execute(conn, pg, sql, params)
             return
 
@@ -1097,11 +1099,11 @@ class AuthnzUsageRepo:
             update = ", bytes_in_total = excluded.bytes_in_total" if bytes_in else ""
             sql = f"""INSERT INTO usage_daily
                     (user_id, day, requests, errors, bytes_total, latency_avg_ms{column})
-                    SELECT user_id, DATE(ts), COUNT(*), SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),
+                    SELECT user_id, {utc_day}, COUNT(*), SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),
                            COALESCE(SUM(bytes), 0), AVG(latency_ms){total}
                     FROM usage_log
-                    WHERE user_id IS NOT NULL AND ts BETWEEN ? AND ? AND DATE(ts) BETWEEN ? AND ?
-                    GROUP BY user_id, DATE(ts)
+                    WHERE user_id IS NOT NULL AND ts BETWEEN ? AND ? AND {utc_day} BETWEEN ? AND ?
+                    GROUP BY user_id, {utc_day}
                     ON CONFLICT (user_id, day) DO UPDATE SET
                         requests = excluded.requests, errors = excluded.errors,
                         bytes_total = excluded.bytes_total, latency_avg_ms = excluded.latency_avg_ms{update}

@@ -10,6 +10,7 @@ import pytest_asyncio
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.settings import Settings
 from tldw_Server_API.tests.helpers.usage_day_ranges import (
+    is_daily_query,
     pin_session,
     run_day_queries,
     verify_boundaries,
@@ -49,7 +50,7 @@ async def test_sqlite_historical_day_plans(usage_pool: DatabasePool, monkeypatch
         await conn.set_trace_callback(statements.append)
         await run_day_queries(usage_pool, owner=1, key=9)
         await conn.set_trace_callback(None)
-        queries = [sql for sql in statements if sql.strip().upper().startswith(("SELECT", "INSERT"))]
+        queries = [sql for sql in statements if is_daily_query(sql)]
         for query in queries:
             plan = await conn.execute_fetchall("EXPLAIN QUERY PLAN " + query)
             details = [row["detail"] for row in plan]

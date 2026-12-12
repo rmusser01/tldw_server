@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, _GuardedSQLiteConnection
 from tldw_Server_API.app.core.AuthNZ.repos.usage_repo import AuthnzUsageRepo
 
 DAY = date(2024, 2, 29)
@@ -19,7 +19,26 @@ def pin_session(pool: DatabasePool, conn: Any, monkeypatch: pytest.MonkeyPatch) 
     async def acquire() -> AsyncIterator[Any]:
         yield conn
 
+    @asynccontextmanager
+    async def transaction(*, repeatable_read: bool = False) -> AsyncIterator[Any]:
+        """Keep rollup writes on the same session as the temporary tables and plan capture."""
+        if pool.pool is not None:
+            async with conn.transaction(isolation="repeatable_read" if repeatable_read else None):
+                yield conn
+        else:
+            guarded = _GuardedSQLiteConnection(conn)
+            async with guarded.transaction():
+                yield guarded
+
     monkeypatch.setattr(pool, "acquire", acquire)
+    monkeypatch.setattr(pool, "transaction", transaction)
+
+
+def is_daily_query(sql: str) -> bool:
+    """Trace the two summaries and two upserts, excluding transaction and retention bookkeeping."""
+    return sql.lstrip().upper().startswith((
+        "SELECT COALESCE(SUM(TOTAL_TOKENS)", "INSERT INTO USAGE_DAILY", "INSERT INTO LLM_USAGE_DAILY",
+    ))
 
 
 async def verify_boundaries(pool: DatabasePool, owner: int, other: int, key: int) -> None:
