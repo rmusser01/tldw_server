@@ -1,7 +1,7 @@
 ---
 id: TASK-16200
 title: Notes round 2 remaining backlog (P2/P3)
-status: To Do
+status: Done
 labels:
 - notes
 - ux
@@ -22,7 +22,7 @@ ADR check: per item.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each item is either shipped with its finding ID in the commit, or split into its own task
+- [x] #1 Each item is either shipped with its finding ID in the commit, or split into its own task
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -91,12 +91,38 @@ ADR check: per item.
     - Groups present: Scope, View, Go to.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Shipped with the finding ID in the commit:
+- R2-ORG-04 (`9b76fcf640`)
+- R2-ORG-05 (`dd6ecf3a9d`)
+- R2-SAF-03 (`84daf348b5`)
+- R2-TSK-03 (`a3da200b59`)
+- R2-WRI-03 (`5369d81d44`)
+- R2-ORG-03 (`22ab215a45`)
+- R2-ORG-02 (`81b3dc63ee`, partial: the rest is in TASK-16202)
+
+R2-TSK-06 shipped earlier as TASK-16201.
+
+Split into their own tasks:
+- R2-ORG-01 and the R2-ORG-02 remainder: TASK-16202
+- R2-LNK-03: TASK-16203
+- R2-LNK-04: TASK-16204
+- R2-TSK-04: TASK-16205
+- R2-XS-02: TASK-16206
+- P3s (R2-WRI-05, R2-WRI-08, R2-SAF-04, R2-SAF-05, R2-TSK-05, R2-VIS-04, R2-VIS-05): TASK-16207
+- R2-WRI-06 (conflicts with AX-03): owner decision, TASK-16208
+
+Bandit: no Python touched.
+<!-- SECTION:FINAL_SUMMARY:END -->
+
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
