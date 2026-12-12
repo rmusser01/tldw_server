@@ -1,4 +1,6 @@
 import React from "react"
+import { GuideArtwork } from "./GuideArtwork"
+import { useGuideSlot } from "./guide-slot"
 import { Button, Modal } from "antd"
 import { Settings, Move, RotateCcw, Unplug } from "lucide-react"
 import { useTranslation } from "react-i18next"
@@ -52,6 +54,7 @@ export const IndependentBuddySession = ({
   const label = (key: string, text: string) =>
     t(`buddyManagement.${key}`, { defaultValue: text })
   const management = useBuddyManagementStore()
+  const guide = useGuideSlot((state) => state.slot)
   const setAttached = useBuddyManagementStore((state) => state.setAttached)
   const [profiles, setProfiles] = React.useState<BuddyProfile[]>([])
   const [attachment, setAttachment] = React.useState(emptyAttachment)
@@ -324,9 +327,22 @@ export const IndependentBuddySession = ({
       {profile && binding ? (
         <div
           className="fixed z-40 flex w-32 flex-col items-center"
-          style={{ left: clamped.x, top: clamped.y }}
+          style={{
+            left: clamped.x,
+            top: clamped.y,
+            visibility: guide ? "hidden" : undefined
+          }}
           data-testid="independent-buddy"
         >
+          {guide && (
+            <GuideArtwork
+              slot={guide}
+              manifest={profile.manifest}
+              assets={assets}
+              state={visualState}
+              animate={profile.display_mode === "dynamic" && !reducedMotion}
+            />
+          )}
           <button
             type="button"
             onClick={() => setOpen(true)}

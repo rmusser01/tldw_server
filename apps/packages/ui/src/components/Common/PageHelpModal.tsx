@@ -71,6 +71,8 @@ const TutorialList: React.FC<TutorialListProps> = ({
 }) => {
   const { t } = useTranslation(["tutorials", "common"])
   const completedSet = new Set(completedTutorials)
+  const guideEnabled = useTutorialStore((state) => state.guideEnabled)
+  const setGuideEnabled = useTutorialStore((state) => state.setGuideEnabled)
 
   if (tutorials.length === 0) {
     return (
@@ -85,6 +87,14 @@ const TutorialList: React.FC<TutorialListProps> = ({
 
   return (
     <div className="space-y-2">
+      <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-text">
+        <input
+          type="checkbox"
+          checked={guideEnabled}
+          onChange={(event) => setGuideEnabled(event.target.checked)}
+        />
+        {t("tutorials:controls.avatarGuide", "Guide tours with an avatar")}
+      </label>
       {tutorials.map((tutorial) => {
         const isCompleted = completedSet.has(tutorial.id)
         const Icon = tutorial.icon || GraduationCap

@@ -83,6 +83,21 @@ const retainedClick = (button: HTMLElement) => {
     .onClick
 }
 
+it("remembers the avatar choice across Help sessions and progress resets", async () => {
+  render(<MemoryRouter initialEntries={["/chat"]}><PageHelpModalHost /></MemoryRouter>)
+  act(() => useTutorialStore.getState().openHelpModal())
+  const toggle = await screen.findByRole("checkbox", { name: "Guide tours with an avatar" })
+  expect(toggle).toBeChecked()
+  fireEvent.click(toggle)
+  expect(JSON.parse(localStorage.getItem("tldw-tutorials")!).state.guideEnabled).toBe(false)
+  act(() => {
+    useTutorialStore.getState().resetProgress()
+    useTutorialStore.getState().openHelpModal()
+  })
+  expect(await screen.findByRole("checkbox", { name: "Guide tours with an avatar" })).not.toBeChecked()
+  fireEvent.click(screen.getByRole("checkbox", { name: "Guide tours with an avatar" }))
+})
+
 it.each(["Close", "reopen", "unmount"])(
   "retained actual Help Start refuses %s",
   async (boundary) => {

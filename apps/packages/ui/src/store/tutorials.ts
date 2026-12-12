@@ -47,6 +47,7 @@ const createTutorialStorage = (): StateStorage => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 interface TutorialPersistedState {
+  guideEnabled: boolean
   /** IDs of tutorials that the user has completed */
   completedTutorials: string[]
   /** Page paths where the user has seen the first-visit tutorial prompt */
@@ -74,6 +75,7 @@ interface TutorialRuntimeState {
 }
 
 interface TutorialActions {
+  setGuideEnabled: (enabled: boolean) => void
   // Completion tracking (persisted)
   /** Mark a tutorial as completed */
   markComplete: (tutorialId: string, expectedRun?: TutorialRun) => void
@@ -116,6 +118,7 @@ export type TutorialState = TutorialPersistedState &
 // ─────────────────────────────────────────────────────────────────────────────
 
 const initialPersistedState: TutorialPersistedState = {
+  guideEnabled: true,
   completedTutorials: [],
   seenPromptPages: []
 }
@@ -136,6 +139,7 @@ export const useTutorialStore = createWithEqualityFn<TutorialState>()(
     (set, get) => ({
       ...initialPersistedState,
       ...initialRuntimeState,
+      setGuideEnabled: (guideEnabled) => set({ guideEnabled }),
 
       // ─────────────────────────────────────────────────────────────────────
       // Completion Tracking Actions
@@ -230,14 +234,15 @@ export const useTutorialStore = createWithEqualityFn<TutorialState>()(
 
       resetProgress: () => {
         get().activeRun?.focusReturn?.dispose?.()
-        set({ ...initialPersistedState, ...initialRuntimeState })
+        set({ completedTutorials: [], seenPromptPages: [], ...initialRuntimeState })
       }
     }),
     {
       name: STORAGE_KEY,
       storage: createJSONStorage(() => createTutorialStorage()),
-      // Only persist completion and seen prompt state, not runtime state
+      // Never persist runtime state or DOM references.
       partialize: (state): TutorialPersistedState => ({
+        guideEnabled: state.guideEnabled,
         completedTutorials: state.completedTutorials,
         seenPromptPages: state.seenPromptPages
       })
@@ -254,6 +259,7 @@ export const useTutorialStore = createWithEqualityFn<TutorialState>()(
  */
 export const useActiveTutorial = () => {
   return useTutorialStore((state) => ({
+    guideEnabled: state.guideEnabled,
     activeTutorialId: state.activeTutorialId,
     activeRun: state.activeRun,
     activeStepIndex: state.activeStepIndex,

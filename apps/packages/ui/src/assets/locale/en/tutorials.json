@@ -1,5 +1,11 @@
 {
+  "guide": {
+    "chat": "Let's start in Chat. Ask a question here. If the model list is empty, set up a provider in Settings first.",
+    "knowledge": "Looking for something you saved? Open Knowledge to ask questions about your sources and check the citations.",
+    "analysis": "Have two sources to compare? Open Analysis to read their transcripts or summaries side by side."
+  },
   "controls": {
+    "avatarGuide": "Guide tours with an avatar",
     "back": "Back",
     "close": "Close",
     "finish": "Finish",

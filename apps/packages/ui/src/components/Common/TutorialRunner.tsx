@@ -24,6 +24,7 @@ import {
 } from "@/tutorials"
 import { VIEWPORT_CONSTRAINED_PATHS } from "@/routes/route-paths"
 import { isHiddenBySelfOrAncestor } from "@/utils/focus-return"
+import { TutorialGuide, type GuideOrigin } from "./TutorialGuide"
 
 const TARGET_RETRY_DELAY_MS = 350
 const MAX_TARGET_RETRY_ATTEMPTS = 4
@@ -135,6 +136,7 @@ export const TutorialRunner: React.FC = () => {
   const {
     activeTutorialId,
     activeRun,
+    guideEnabled,
     activeStepIndex,
     endTutorial,
     setStepIndex,
@@ -241,6 +243,11 @@ export const TutorialRunner: React.FC = () => {
   // stops Joyride from reporting a missing target again (NO-N1).
   const [, setTargetRefresh] = React.useState(0)
   const shownRunIdRef = React.useRef<number | null>(null)
+  const [shownStep, setShownStep] = React.useState<string | null>(null)
+  const guideOrigin: GuideOrigin = React.useRef(null)
+  React.useLayoutEffect(() => {
+    guideOrigin.current = null
+  }, [activeRun])
   const scrollOriginRef = React.useRef<{
     runId: number
     x: number
@@ -315,15 +322,29 @@ export const TutorialRunner: React.FC = () => {
   /**
    * Convert tutorial steps to Joyride format with i18n
    */
-  const joyrideSteps: Step[] = runSteps.map((step) => ({
-    target: resolveTargetElement(step.target) ?? step.target,
-    title: t(step.titleKey, step.titleFallback),
-    content: t(step.contentKey, step.contentFallback),
-    placement: step.placement || "auto",
-    disableBeacon: step.disableBeacon ?? false,
-    spotlightClicks: step.spotlightClicks ?? false,
-    isFixed: step.isFixed ?? false
-  }))
+  const joyrideSteps: Step[] = runSteps.map((step, index) => {
+    const target = resolveTargetElement(step.target)
+    const title = t(step.titleKey, step.titleFallback)
+    const key = `${activeRun?.id}:${index}`
+    const guide = guideEnabled && step.guide
+    return {
+      target: target ?? step.target,
+      title:
+        guideEnabled && target && index === activeStepIndex && shownStep === key ? (
+          <span>
+            <TutorialGuide key={key} target={target} origin={guideOrigin} />
+            {title}
+          </span>
+        ) : title,
+      content: guide
+        ? t(guide.key, guide.fallback)
+        : t(step.contentKey, step.contentFallback),
+      placement: step.placement || "auto",
+      disableBeacon: step.disableBeacon ?? false,
+      spotlightClicks: step.spotlightClicks ?? false,
+      isFixed: step.isFixed ?? false
+    }
+  })
 
   /**
    * Joyride locale strings
@@ -362,6 +383,7 @@ export const TutorialRunner: React.FC = () => {
 
       if (type === EVENTS.TOOLTIP) {
         shownRunIdRef.current = activeRun!.id
+        if (guideEnabled) setShownStep(`${activeRun!.id}:${index}`)
       }
 
       // Tutorial finished or skipped
@@ -450,6 +472,7 @@ export const TutorialRunner: React.FC = () => {
     },
     [
       activeTutorialId,
+      guideEnabled,
       activeRun,
       returnTourFocus,
       restoreScrollOrigin,
