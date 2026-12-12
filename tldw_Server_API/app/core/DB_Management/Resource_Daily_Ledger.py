@@ -55,7 +55,7 @@ class ResourceDailyLedger:
         try:
             await self.db_pool.initialize()
         except Exception as exc:
-            logger.debug("ResourceDailyLedger: db_pool initialization failed; assuming SQLite: {}", exc)
+            logger.debug("ResourceDailyLedger pool initialization failed ({}), assuming SQLite", type(exc).__name__)
             return False
         return getattr(self.db_pool, "pool", None) is not None
 
@@ -155,7 +155,7 @@ class ResourceDailyLedger:
             self._initialized = True
             logger.info("ResourceDailyLedger initialized (table ensured)")
         except Exception as e:
-            logger.error(f"ResourceDailyLedger initialize failed: {e}")
+            logger.error("ResourceDailyLedger initialize failed ({})", type(e).__name__)
             raise
 
     @staticmethod
@@ -399,7 +399,7 @@ class ResourceDailyLedger:
                 )
                 return self._affected_rows(result) == 1
         except Exception as e:
-            logger.error(f"ResourceDailyLedger.add failed: {e}")
+            logger.error("ResourceDailyLedger.add failed ({})", type(e).__name__)
             raise
 
     async def consume_if_available(self, entry: LedgerEntry, daily_cap: int) -> tuple[bool, int]:
