@@ -128,6 +128,29 @@ class DummyRealtimeService:
         )
 
 
+def _install_realtime_service(monkeypatch, service):
+    releases = []
+
+    async def _auth_stub(*_args, **_kwargs):
+        return True, 1
+
+    async def _can_start_stream_stub(_user_id):
+        return True, None
+
+    async def _finish_stream_stub(_user_id):
+        releases.append(_user_id)
+
+    async def _get_tts_service_stub():
+        return service
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Audio.streaming_service._audio_ws_authenticate", _auth_stub)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.can_start_stream", _can_start_stream_stub)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.finish_stream", _finish_stream_stub)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service", _get_tts_service_stub)
+
+    return releases
+
+
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_websocket_tts_realtime_streams_audio(monkeypatch: pytest.MonkeyPatch):
@@ -139,23 +162,7 @@ async def test_websocket_tts_realtime_streams_audio(monkeypatch: pytest.MonkeyPa
     ]
     ws = DummyWebSocket(payloads)
 
-    async def _auth_stub(*_args, **_kwargs):
-        return True, 1
-
-    async def _can_start_stream_stub(_user_id):
-        return True, None
-
-    async def _finish_stream_stub(_user_id):
-        return None
-
-    async def _get_tts_service_stub():
-        return DummyRealtimeService()
-
-    monkeypatch.setattr("tldw_Server_API.app.core.Audio.streaming_service._audio_ws_authenticate", _auth_stub)
-    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.can_start_stream", _can_start_stream_stub)
-    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.finish_stream", _finish_stream_stub)
-    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.get_tts_service", _get_tts_service_stub)
-
+    _install_realtime_service(monkeypatch, DummyRealtimeService())
     await audio.websocket_tts_realtime(ws, token=None)
 
     assert ws.sent_bytes == [b"aa", b"bb"]
@@ -582,3 +589,125 @@ def test_a_cancelled_cleanup_reraises_the_hosts_own_cancellation(monkeypatch: py
 
     assert (error["code"], closed["code"]) == ("bad_request", 4400)
     assert cancelled_in_cleanup == [True]  # the cancellation did land in cleanup, and left quietly
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["interrupt", "disconnect", "final_disconnect", "send_failed", "send_stalled", "cancel"])
+async def test_realtime_listener_departure_joins_real_worker(monkeypatch, stop):
+    from fastapi import WebSocketDisconnect
+
+    from tldw_Server_API.app.core.TTS.realtime_session import BufferedRealtimeSession
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+    sending = asyncio.Event()
+    stopped = asyncio.Event()
+    sessions = []
+    spoken = []
+
+    class Service:
+        async def open_realtime_session(self, **kwargs):
+            if sessions:
+                assert sessions[-1]._worker_task.done() and stopped.is_set()
+            session = BufferedRealtimeSession(tts_service=self, config=kwargs["config"])
+            sessions.append(session)
+            return RealtimeSessionHandle(session=session, provider="vibevoice_realtime")
+
+        async def generate_speech(self, request, **kwargs):
+            spoken.append(request.input)
+            if request.input == "replacement":
+                yield b"new"
+                return
+            try:
+                started.set()
+                if stop.startswith("send"):
+                    yield b"first"
+                await release.wait()
+                yield b"stale"
+            finally:
+                stopped.set()
+
+    class Socket(DummyWebSocket):
+        async def receive_text(self):
+            if self._messages:
+                return await super().receive_text()
+            await started.wait()
+            if stop in ("send_failed", "cancel"):
+                await release.wait()
+            if stop == "send_stalled":
+                await sending.wait()
+            if stop == "interrupt":
+                self._messages.extend([
+                    json.dumps({"type": "text", "delta": "replacement"}),
+                    json.dumps({"type": "final"}),
+                ])
+                return json.dumps({"type": "interrupt"})
+            raise WebSocketDisconnect()
+
+        async def receive(self):
+            if stop == "final_disconnect":
+                await started.wait()
+                return {"type": "websocket.disconnect", "code": 1001}
+            await asyncio.Event().wait()
+
+        async def send_bytes(self, data):
+            sending.set()
+            if stop == "send_failed":
+                raise ConnectionResetError
+            if stop == "send_stalled":
+                await release.wait()
+            await super().send_bytes(data)
+
+    frames = [
+        {"type": "config", "format": "pcm"},
+        {"type": "text", "delta": "first"},
+        {"type": "commit"},
+        {"type": "text", "delta": "queued"},
+        {"type": "commit"},
+    ]
+    if stop == "final_disconnect":
+        frames.append({"type": "final"})
+    socket = Socket(frames)
+    releases = _install_realtime_service(monkeypatch, Service())
+    task = asyncio.create_task(audio.websocket_tts_realtime(socket, token=None))
+    try:
+        await asyncio.wait_for(started.wait(), 1)
+        if stop == "cancel":
+            task.cancel("host")
+        done, _ = await asyncio.wait({task}, timeout=0.5)
+        assert done == {task}
+        if stop == "cancel":
+            with pytest.raises(asyncio.CancelledError, match="host"):
+                await task
+        else:
+            await task
+        assert stopped.is_set() and all(session._worker_task.done() for session in sessions)
+        assert len(releases) == 1
+        assert spoken == (["first", "replacement"] if stop == "interrupt" else ["first"])
+        assert socket.sent_bytes == ([b"new"] if stop == "interrupt" else [])
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_realtime_text_overload_releases_worker_and_slot(monkeypatch):
+    from tldw_Server_API.app.core.TTS.realtime_session import BufferedRealtimeSession
+
+    sessions = []
+
+    class Service:
+        async def open_realtime_session(self, **kwargs):
+            session = BufferedRealtimeSession(tts_service=self, config=kwargs["config"])
+            sessions.append(session)
+            return RealtimeSessionHandle(session=session, provider="vibevoice_realtime")
+
+    socket = DummyWebSocket([{"type": "config", "format": "pcm", "text": "🌊" * 16385}])
+    releases = _install_realtime_service(monkeypatch, Service())
+    await asyncio.wait_for(audio.websocket_tts_realtime(socket, token=None), 1)
+    errors = [frame for frame in socket.sent_json if frame["type"] == "error"]
+    assert [error["code"] for error in errors] == ["overloaded"]
+    assert socket.close_code == 1013 and not socket.sent_bytes
+    assert sessions[0]._worker_task.done() and len(releases) == 1
