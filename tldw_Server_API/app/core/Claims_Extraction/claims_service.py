@@ -3946,7 +3946,9 @@ def admit_claim_cluster_rebuild(
             except ValueError:
                 raise HTTPException(status_code=422, detail="Invalid clustering settings") from None
     try:
-        effective = ClusterRebuildSettings(1, cluster_method, min_size, threshold, 1)
+        effective = ClusterRebuildSettings(
+            1, cluster_method, min_size, threshold, ClusterRebuildSettings.current_algorithm(cluster_method)
+        )
         # Validate at the public service boundary, before backend admission.
         ResourceAdmissionRequest(
             ResourceScope("claims", owner, "cluster-rebuild"), canonical_cluster_settings(effective), request_key

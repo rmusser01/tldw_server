@@ -69,60 +69,59 @@ def _load_claim_embeddings(
     if not claim_rows:
         return [], 0
 
-    id_to_claim: dict[str, dict[str, Any]] = {}
-    embed_ids: list[str] = []
+    id_to_claims: dict[str, list[dict[str, Any]]] = {}
     for row in claim_rows:
         embed_id = claim_embedding_id(
             int(row.get("media_id") or 0),
             int(row.get("chunk_index") or 0),
             str(row.get("claim_text") or ""),
         )
-        embed_ids.append(embed_id)
-        id_to_claim[embed_id] = row
+        id_to_claims.setdefault(embed_id, []).append(row)
 
     embedding_config = dict(settings.get("EMBEDDING_CONFIG") or {})
     embedding_config["USER_DB_BASE_DIR"] = settings.get("USER_DB_BASE_DIR")
     if not embedding_config.get("USER_DB_BASE_DIR"):
         logger.debug("Claims clustering: USER_DB_BASE_DIR missing; skipping embedding load.")
-        return [], len(embed_ids)
+        return [], len(claim_rows)
 
     try:
         manager = ChromaDBManager(user_id=str(user_id), user_embedding_config=embedding_config)
     except Exception as exc:
         logger.debug(f"Claims clustering: unable to initialize ChromaDBManager: {exc}")
-        return [], len(embed_ids)
+        return [], len(claim_rows)
 
     collection_name = f"claims_for_{user_id}"
     try:
         collection = manager.get_or_create_collection(collection_name)
     except Exception as exc:
         logger.debug(f"Claims clustering: unable to access claims collection '{collection_name}': {exc}")
-        return [], len(embed_ids)
+        return [], len(claim_rows)
 
     embeddings: list[ClaimEmbedding] = []
-    missing = 0
-    for batch in _batched_ids(embed_ids, batch_size):
+    for batch in _batched_ids(list(id_to_claims), batch_size):
         try:
             result = collection.get(ids=batch, include=["embeddings"])
         except Exception as exc:
             logger.debug(f"Claims clustering: collection.get failed: {exc}")
-            return [], len(embed_ids)
+            return [], len(claim_rows)
         result_ids = result.get("ids") or []
-        result_embeddings = result.get("embeddings") or []
+        result_embeddings = result.get("embeddings")
+        if result_embeddings is None:
+            continue
         for embed_id, embedding in zip(result_ids, result_embeddings):
             if embedding is None:
                 continue
-            row = id_to_claim.get(embed_id)
-            if not row:
+            rows = id_to_claims.pop(embed_id, None)
+            if not rows:
                 continue
             try:
                 vec = [float(x) for x in embedding]
             except (TypeError, ValueError):
                 continue
             norm = _vector_norm(vec)
-            if norm <= 0:
+            if not math.isfinite(norm) or norm <= 0:
                 continue
-            embeddings.append(
+            embeddings.extend(
                 ClaimEmbedding(
                     claim_id=int(row.get("id") or 0),
                     media_id=int(row.get("media_id") or 0),
@@ -131,9 +130,9 @@ def _load_claim_embeddings(
                     embedding=vec,
                     norm=norm,
                 )
+                for row in rows
             )
-        missing += max(0, len(batch) - len(result_ids))
-    return embeddings, missing
+    return embeddings, len(claim_rows) - len(embeddings)
 
 
 def _cluster_embeddings(
@@ -152,7 +151,7 @@ def _cluster_embeddings(
                 cluster["centroid"],
                 cluster["centroid_norm"],
             )
-            if sim >= similarity_threshold and sim > best_sim:
+            if sim >= similarity_threshold and (best_idx is None or sim > best_sim):
                 best_idx = idx
                 best_sim = sim
         if best_idx is None:
