@@ -1654,7 +1654,7 @@ export const CharacterSelect: React.FC<Props> = ({
                 className={`w-full rounded-md border px-3 py-2 text-left text-sm transition ${
                   isActive
                     ? "border-primary bg-primary/10 text-text"
-                    : "border-border bg-background text-text hover:bg-surface2"
+                    : "border-border bg-bg text-text hover:bg-surface2"
                 }`}
                 onClick={() => {
                   void handlePersonaSelect(persona)
