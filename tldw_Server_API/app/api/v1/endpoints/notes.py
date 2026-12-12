@@ -2075,11 +2075,11 @@ def _relink_one_note_keyword(
     """Link or unlink one tag; when the link set changed, advance the note's version.
 
     A tag change is an edit, so other clients' expected-version must see it, as with a
-    tags-only PATCH (#3157, W5-6). These routes take no expected-version, so the bump
-    starts from the current version in the relink's transaction, and a lost race rolls
-    the relink back. Only the routes' non-Sync path calls this: under Sync v2 a note's
-    version is its ``notes.note`` revision, and those routes capture a
-    ``notes.keyword_link`` relationship instead.
+    tags-only PATCH (#3157, W5-6). These routes take no expected-version, so the version
+    is incremented in place, in the relink's transaction: an edit that lands at the same
+    time moves it on too, and neither fails. Only the routes' non-Sync path calls this:
+    under Sync v2 a note's version is its ``notes.note`` revision, and those routes
+    capture a ``notes.keyword_link`` relationship instead.
     """
     with db.transaction():
         if link:
@@ -2087,9 +2087,7 @@ def _relink_one_note_keyword(
         else:
             changed = db.unlink_note_from_keyword(note_id=note_id, keyword_id=keyword_id)
         if changed:
-            note = db.note_store.get_note_by_id(note_id)
-            if note is not None:
-                db.note_store.bump_note_version(note_id, int(note["version"]))
+            db.note_store.advance_note_version(note_id)
     return changed
 
 

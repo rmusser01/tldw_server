@@ -2898,20 +2898,13 @@ class NoteStore:
                     entity_id=note_id,
                 )
             note = transaction_conn.execute("SELECT title, content FROM notes WHERE id = ?", (note_id,)).fetchone()
-            # Graph and semantic state are only current while they match the note's version.
-            self._ctx.db.note_graph_projection_store.replace_projection(
-                note_id=note_id,
-                source_version=next_version,
-                projection=parse_wikilinks(str(note["content"] or ""), source_note_id=note_id),
-                conn=transaction_conn,
-            )
-            self._mark_note_semantic_changed(
+            self._follow_note_version(
                 transaction_conn,
-                dataset_id=semantic_dataset_id,
                 note_id=note_id,
-                title=str(note["title"]),
-                content=str(note["content"]),
-                content_version=next_version,
+                title=note["title"],
+                content=note["content"],
+                version=next_version,
+                semantic_dataset_id=semantic_dataset_id,
             )
             return next_version
 
@@ -2919,6 +2912,75 @@ class NoteStore:
             return _execute(conn)
         with self._ctx.transaction() as transaction_conn:
             return _execute(transaction_conn)
+
+    def advance_note_version(
+        self,
+        note_id: str,
+        conn: sqlite3.Connection | BackendConnectionWrapper | None = None,
+        semantic_dataset_id: str | None = None,
+    ) -> int | None:
+        """Advance a live note's version by one from whatever it is now, for a change kept outside the row.
+
+        For writers that take no expected-version, such as the single-tag link and unlink
+        routes (W5-6). The increment happens in the UPDATE, so an edit that lands at the
+        same time is ordered by the row lock rather than failing a compare against an
+        earlier read. Returns the new version, or ``None`` when no live note has the id.
+        """
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
+        query = (
+            "UPDATE notes SET last_modified = ?, version = version + 1, client_id = ? "
+            f"WHERE id = ? AND deleted = 0{owner_clause}"  # nosec B608 - fixed owner SQL fragment; values stay bound.
+        )
+        params = (self._ctx.utc_now_iso(), self._ctx.client_id, note_id) + owner_params
+
+        def _execute(transaction_conn: sqlite3.Connection | BackendConnectionWrapper) -> int | None:
+            if transaction_conn.execute(query, params).rowcount == 0:
+                return None
+            note = transaction_conn.execute(
+                "SELECT version, title, content FROM notes WHERE id = ?", (note_id,)
+            ).fetchone()
+            version = int(note["version"])
+            self._follow_note_version(
+                transaction_conn,
+                note_id=note_id,
+                title=note["title"],
+                content=note["content"],
+                version=version,
+                semantic_dataset_id=semantic_dataset_id,
+            )
+            return version
+
+        if conn is not None:
+            return _execute(conn)
+        with self._ctx.transaction() as transaction_conn:
+            return _execute(transaction_conn)
+
+    def _follow_note_version(
+        self,
+        transaction_conn: sqlite3.Connection | BackendConnectionWrapper,
+        *,
+        note_id: str,
+        title: Any,
+        content: Any,
+        version: int,
+        semantic_dataset_id: str | None,
+    ) -> None:
+        """Move graph and semantic state to a version change that left the text alone."""
+        # Graph and semantic state are only current while they match the note's version.
+        self._ctx.db.note_graph_projection_store.replace_projection(
+            note_id=note_id,
+            source_version=version,
+            projection=parse_wikilinks(str(content or ""), source_note_id=note_id),
+            conn=transaction_conn,
+        )
+        self._mark_note_semantic_changed(
+            transaction_conn,
+            dataset_id=semantic_dataset_id,
+            note_id=note_id,
+            title=str(title),
+            content=str(content),
+            content_version=version,
+        )
 
     # ------------------------------------------------------------------
     # Server-side pins (NL-10, decision 29)
