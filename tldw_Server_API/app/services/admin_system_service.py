@@ -26,6 +26,7 @@ from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
 )
 from tldw_Server_API.app.core.AuthNZ.alerting import get_security_alert_dispatcher
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+from tldw_Server_API.app.core.DB_Management.admin_audit_queries import error_action_counts
 from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import NativeQuotaUnavailableError, native_storage_system_stats
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.rbac import get_effective_permissions
@@ -807,75 +808,18 @@ async def get_error_breakdown(
     db,
     hours: int = 24,
 ) -> ErrorBreakdownResponse:
-    """Aggregate recent audit-log entries that look like errors (failed/denied/error actions).
-
-    Groups by action (used as endpoint proxy) and a synthetic status_code derived
-    from the action name. This is lightweight in-memory processing over the
-    existing audit_log table.
-    """
+    """Return up to fifty action groups and the total across the full scoped window."""
     try:
-        is_pg = _is_postgres_connection(db)
-        org_ids = await admin_scope_service.get_admin_org_ids(principal)
-
-        # Build time constraint
-        if is_pg:
-            time_clause = f"a.created_at > CURRENT_TIMESTAMP - INTERVAL '{hours} hours'"
-            time_params: list[Any] = []
-        else:
-            time_clause = "datetime(a.created_at) > datetime('now', ? || ' hours')"
-            time_params = [f"-{hours}"]
-
-        # Filter actions that indicate errors
-        error_actions_clause = (
-            "(LOWER(a.action) LIKE '%error%'"
-            " OR LOWER(a.action) LIKE '%fail%'"
-            " OR LOWER(a.action) LIKE '%denied%'"
-            " OR LOWER(a.action) LIKE '%reject%'"
-            " OR LOWER(a.action) LIKE '%unauthorized%')"
+        org_ids = await admin_scope_service.get_admin_org_ids(principal, conn=db)
+        rows = await error_action_counts(
+            db, postgres=_is_postgres_connection(db), org_ids=org_ids, hours=hours
         )
-
-        # Org scoping join
-        join_clause = ""
-        org_params: list[Any] = []
-        org_condition = ""
-        if org_ids is not None:
-            if len(org_ids) == 0:
-                return ErrorBreakdownResponse(items=[], total_errors=0, period=f"{hours}h")
-            join_clause = " LEFT JOIN org_members om ON om.user_id = a.user_id"
-            if is_pg:
-                org_condition = f" AND om.org_id = ANY(${len(time_params) + 1})"
-                org_params = [org_ids]
-            else:
-                placeholders = ",".join("?" for _ in org_ids)
-                org_condition = f" AND om.org_id IN ({placeholders})"
-                org_params = list(org_ids)
-
-        # Clauses are server-defined fragments; org values remain bound parameters.
-        query = (
-            f"SELECT a.action, COUNT(*) as cnt, MAX(a.created_at) as last_at"  # nosec B608
-            f" FROM audit_log a{join_clause}"  # nosec B608
-            f" WHERE {time_clause} AND {error_actions_clause}{org_condition}"  # nosec B608
-            f" GROUP BY a.action ORDER BY cnt DESC LIMIT 50"  # nosec B608
-        )
-        params = time_params + org_params
-
-        if is_pg:
-            rows = await db.fetch(query, *params)
-        else:
-            cursor = await db.execute(query, params)
-            rows = await cursor.fetchall()
-
         items: list[ErrorBreakdownItem] = []
-        total_errors = 0
+        total_errors = int(rows[0]["total_errors"]) if rows else 0
         for row in rows:
-            if isinstance(row, dict):
-                action = row.get("action", "unknown")
-                count = int(row.get("cnt", 0))
-                last_at = row.get("last_at")
-            else:
-                action = row[0] if len(row) > 0 else "unknown"
-                count = int(row[1]) if len(row) > 1 else 0
-                last_at = row[2] if len(row) > 2 else None
+            action = row["action"]
+            count = int(row["cnt"])
+            last_at = row["last_at"]
 
             # Derive a synthetic status code from the action name
             action_lower = str(action).lower()
@@ -901,7 +845,6 @@ async def get_error_breakdown(
                 except (ValueError, TypeError):
                     pass
 
-            total_errors += count
             items.append(ErrorBreakdownItem(
                 endpoint=str(action),
                 status_code=status_code,
@@ -914,9 +857,11 @@ async def get_error_breakdown(
             total_errors=total_errors,
             period=f"{hours}h",
         )
+    except HTTPException:
+        raise
     except Exception as exc:
-        logger.warning("Error breakdown aggregation failed: {}", exc)
-        return ErrorBreakdownResponse(items=[], total_errors=0, period=f"{hours}h")
+        logger.warning("Error breakdown aggregation failed ({})", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Error breakdown unavailable") from exc
 
 
 # ── Rate limit summary aggregation (10.5) ───────────────────────────────────
