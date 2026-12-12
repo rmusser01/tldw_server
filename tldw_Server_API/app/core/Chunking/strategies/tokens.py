@@ -14,6 +14,7 @@ from loguru import logger
 
 from ..base import BaseChunkingStrategy, ChunkMetadata, ChunkResult
 from ..exceptions import TokenizerError
+from ._windows import window_starts
 
 _TOKENS_NONCRITICAL_EXCEPTIONS = (
     OSError,
@@ -517,9 +518,9 @@ class TokenChunkingStrategy(BaseChunkingStrategy):
             return self._chunk_with_metadata_fallback(text, max_size, overlap, preserve_source=True)
 
         results: list[ChunkResult] = []
-        step = max(1, max_size - overlap)
         boundary_options = {"strict_grapheme_end_expansion": self._strict_grapheme_mode(options)}
-        for i in range(0, len(token_ids), step):
+        previous_stop = 0
+        for i in window_starts(len(token_ids), max_size, overlap):
             stop = min(i + max_size, len(token_ids))
             # Special tokens can be zero-width. Only inspect this window.
             left, right = i, stop - 1
@@ -529,6 +530,8 @@ class TokenChunkingStrategy(BaseChunkingStrategy):
                 continue
             while right > left and offsets[right][0] == offsets[right][1]:
                 right -= 1
+            if right < previous_stop:  # Only the overlap and zero-width tokens remain.
+                continue
             start_char = offsets[left][0]
             end_char = self._expand_end_to_grapheme_boundary(text, offsets[right][1], options=boundary_options)
             chunk_text = text[start_char:end_char]
@@ -544,12 +547,14 @@ class TokenChunkingStrategy(BaseChunkingStrategy):
                 word_count=len(chunk_text.split()) if chunk_text else 0,
                 token_count=stop - i,
                 language=self.language,
-                overlap_with_previous=overlap if i > 0 else 0,
-                overlap_with_next=overlap if (i + step) < len(token_ids) else 0,
+                overlap_with_previous=max(0, previous_stop - i),
                 method='tokens',
                 options={'add_special_tokens': add_special},
             )
+            if results:
+                results[-1].metadata.overlap_with_next = md.overlap_with_previous
             results.append(ChunkResult(text=chunk_text, metadata=md))
+            previous_stop = stop
 
         logger.debug(f"Created {len(results)} token-based chunks with metadata")
         return results
@@ -626,9 +631,7 @@ class TokenChunkingStrategy(BaseChunkingStrategy):
             return []
 
         results: list[ChunkResult] = []
-        step = max(1, max_words - overlap_words)
-        wi = 0
-        while wi < len(words):
+        for wi in window_starts(len(words), max_words, overlap_words):
             j = min(len(words), wi + max_words)
             if j <= wi:
                 break
@@ -653,7 +656,6 @@ class TokenChunkingStrategy(BaseChunkingStrategy):
                 options={'approximate': True},
             )
             results.append(ChunkResult(text=chunk_text, metadata=md))
-            wi += step
         return results
     def chunk_generator(self,
                        text: str,

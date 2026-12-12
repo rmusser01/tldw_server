@@ -40,6 +40,7 @@ class SourceChunkStream:
         self._pending_bytes = 0
         self._units: deque[str] = deque()
         self._window_bytes = 0
+        self._new_units = False
         self._joiner = "\n\n" if method == "paragraphs" else " "
         self._newline = False
         self._new_characters = False
@@ -61,6 +62,7 @@ class SourceChunkStream:
         return text
 
     def _window(self) -> str:
+        self._new_units = False
         chunk = self._joiner.join(self._units)
         for _ in range(min(self.size - self.overlap, len(self._units))):
             unit = self._units.popleft()
@@ -93,6 +95,7 @@ class SourceChunkStream:
                 self._window_bytes += len(self._joiner)
             self._check_size(self._window_bytes)
             self._units.append(unit)
+            self._new_units = True
             if len(self._units) == self.size:
                 yield self._window()
 
@@ -154,5 +157,5 @@ class SourceChunkStream:
         if self.needs_context:
             yield self._take()
             return
-        while self._units:
+        if self._new_units:
             yield self._window()

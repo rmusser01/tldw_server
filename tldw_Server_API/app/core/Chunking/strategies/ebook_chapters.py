@@ -17,6 +17,7 @@ from tldw_Server_API.app.core.testing import is_truthy
 
 from ..base import BaseChunkingStrategy, ChunkMetadata, ChunkResult
 from ..exceptions import InvalidInputError, ProcessingError
+from ._windows import window_starts
 
 _EBOOK_CHUNKING_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -524,8 +525,7 @@ class EbookChapterChunkingStrategy(BaseChunkingStrategy):
         chunks: list[str] = []
 
         # Ensure positive progress per iteration
-        step = max(1, (max_size - overlap) if overlap > 0 else max_size)
-        for i in range(0, len(words), step):
+        for i in window_starts(len(words), max_size, overlap):
             end_idx = min(i + max_size, len(words))
             chunk_words = words[i:end_idx]
             chunk_text = ' '.join(chunk_words)
@@ -596,6 +596,8 @@ class EbookChapterChunkingStrategy(BaseChunkingStrategy):
                     end_char=chunk_end,
                     word_count=end_idx - start_idx,
                     language=self.language,
+                    overlap_with_previous=overlap if start_idx else 0,
+                    overlap_with_next=overlap if end_idx < len(spans) else 0,
                     method='ebook_chapters',
                     options=dict(meta_opts),
                 )
@@ -630,8 +632,7 @@ class EbookChapterChunkingStrategy(BaseChunkingStrategy):
                 spans = _word_spans(text[seg_start:seg_end])
                 if not spans:
                     return []
-                step = max(1, (max_size - overlap) if overlap > 0 else max_size)
-                for i in range(0, len(spans), step):
+                for i in window_starts(len(spans), max_size, overlap):
                     end_idx = min(i + max_size, len(spans))
                     _append_chunk(seg_start, spans, i, end_idx, {'fallback': 'size_split'})
                 return chunks
@@ -645,8 +646,7 @@ class EbookChapterChunkingStrategy(BaseChunkingStrategy):
                 spans = _word_spans(text[seg_start:seg_end])
                 if not spans:
                     return []
-                step = max(1, (max_size - overlap) if overlap > 0 else max_size)
-                for i in range(0, len(spans), step):
+                for i in window_starts(len(spans), max_size, overlap):
                     end_idx = min(i + max_size, len(spans))
                     _append_chunk(seg_start, spans, i, end_idx, {'no_chapters': True})
                 return chunks
@@ -666,9 +666,8 @@ class EbookChapterChunkingStrategy(BaseChunkingStrategy):
                 # Check if chapter needs to be split
                 if word_count > max_size:
                     # Split large chapter
-                    step = max(1, (max_size - overlap) if overlap > 0 else max_size)
                     part = 1
-                    for j in range(0, len(spans), step):
+                    for j in window_starts(len(spans), max_size, overlap):
                         end_idx = min(j + max_size, len(spans))
                         _append_chunk(
                             seg_start,
