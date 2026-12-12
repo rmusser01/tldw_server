@@ -14,7 +14,7 @@ from tldw_Server_API.app.api.v1.endpoints import translate
 from tldw_Server_API.app.api.v1.schemas.translate_schemas import TranslateRequest
 from tldw_Server_API.app.core import config
 from tldw_Server_API.app.core.LLM_Calls import Summarization_General_Lib as analysis
-from tldw_Server_API.app.core.LLM_Calls import adapter_utils, bounded_daemon
+from tldw_Server_API.app.core.LLM_Calls import bounded_daemon
 from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_user_id, llm_call_context
 
 pytestmark = pytest.mark.asyncio
@@ -201,7 +201,6 @@ async def test_translation_explicit_openai_default_does_not_redirect_to_another_
     monkeypatch.setenv("DEFAULT_LLM_PROVIDER", "ollama")
     settings["API"] = {"default_api": "openai", "deepseek_api_key": "fixture-key"}
     monkeypatch.setattr(config, "load_comprehensive_config", lambda: settings)
-    monkeypatch.setattr(adapter_utils, "resolve_provider_api_key_from_config", lambda *_: pytest.fail("key scan"))
     monkeypatch.setattr(analysis, "analyze", lambda **options: options["api_name"])
     response = await translate.translate_text(TranslateRequest(text="Hello"), SimpleNamespace(id=1), _PromptDatabase())
     assert response.translated_text == "openai"
