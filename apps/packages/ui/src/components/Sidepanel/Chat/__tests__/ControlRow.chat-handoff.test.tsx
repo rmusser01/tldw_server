@@ -363,4 +363,17 @@ describe("ControlRow vocabulary matches the full page (XP-12)", () => {
     expect(menu).not.toContain("Quick actions")
     expect(menu).not.toContain("Knowledge Search")
   })
+
+  it("uses shared typography for tool status and advanced help", () => {
+    render(<ControlRow {...defaultProps()} fullPage={fullPage()} />)
+
+    expect(screen.getByText(/^Tool run:/)).toHaveClass("text-caption")
+    const advanced = screen.getByRole("button", { name: "Advanced" })
+    expect(advanced).toHaveClass("text-label")
+
+    fireEvent.click(advanced)
+    expect(
+      screen.getByText("When off, external image URLs are blocked and shown as links.")
+    ).toHaveClass("text-caption")
+  })
 })
