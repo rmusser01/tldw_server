@@ -189,14 +189,17 @@ class DiaAdapter(TTSAdapter):
             await self._load_dia_model()
 
             # Register model with resource manager
-            if self.model:
+            engine = self.model
+            if engine:
                 await self._register_managed_model(
                     resource_manager,
                     provider=self.provider_name.lower(),
-                    model_instance=self.model,
+                    model_instance=engine,
                     cleanup_callback=self._model_slot_cleanup("model", self._release_evicted_model),
                     model_key=str(self.model_path),
                 )
+                if self.model is not engine:
+                    return False
 
             logger.info(
                 f"{self.provider_name}: Initialized successfully "
@@ -334,7 +337,9 @@ class DiaAdapter(TTSAdapter):
             if request.stream:
                 # Return streaming response
                 return TTSResponse(
-                    audio_stream=self._stream_audio_dia(dialogue_parts, request),
+                    audio_stream=self._stream_audio_dia(
+                        dialogue_parts, request, models=(self.model, self.processor),
+                    ),
                     format=request.format,
                     sample_rate=self.sample_rate,
                     channels=1,
@@ -363,10 +368,13 @@ class DiaAdapter(TTSAdapter):
     async def _stream_audio_dia(
         self,
         dialogue_parts: list[dict[str, Any]],
-        request: TTSRequest
+        request: TTSRequest,
+        *,
+        models: tuple[Any, Any] | None = None,
     ) -> AsyncGenerator[bytes, None]:
-        """Stream audio from Dia model"""
-        if not self.model or not self.processor:
+        """Stream audio from the model and matching processor selected together."""
+        model, processor = models if models is not None else (self.model, self.processor)
+        if not model or not processor:
             raise ValueError("Dia model not initialized")
 
         # Import StreamingAudioWriter for format conversion
@@ -384,7 +392,7 @@ class DiaAdapter(TTSAdapter):
             input_text = self._format_dia_input(dialogue_parts, request)
 
             # Process with Dia
-            inputs = self.processor(
+            inputs = processor(
                 text=input_text,
                 return_tensors="pt",
                 padding=True
@@ -399,7 +407,7 @@ class DiaAdapter(TTSAdapter):
                 "temperature": extras.get("temperature", 0.8),
                 "do_sample": True,
                 "top_p": extras.get("top_p", 0.95),
-                "pad_token_id": self.processor.tokenizer.eos_token_id,
+                "pad_token_id": processor.tokenizer.eos_token_id,
             }
             if extras.get("min_new_tokens") is not None:
                 with contextlib.suppress(Exception):
@@ -422,7 +430,7 @@ class DiaAdapter(TTSAdapter):
             def _generate_outputs():
                 """Run Dia model generation without blocking the event loop."""
                 with torch_mod.no_grad():
-                    return self.model.generate(**inputs, **gen_kwargs)
+                    return model.generate(**inputs, **gen_kwargs)
 
             outputs = await run_tts_blocking_call(_generate_outputs)
 
