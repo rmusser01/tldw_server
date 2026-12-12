@@ -27,6 +27,7 @@ import ssl  # noqa: E402
 import sys  # noqa: E402
 import threading  # noqa: E402
 import time  # noqa: E402
+import zlib  # noqa: E402
 from collections.abc import (  # noqa: E402
     AsyncGenerator,
     AsyncIterator,
@@ -47,7 +48,7 @@ from contextlib import (  # noqa: E402
     suppress,
 )
 from dataclasses import dataclass  # noqa: E402
-from functools import wraps  # noqa: E402
+from functools import partial, wraps  # noqa: E402
 from pathlib import Path  # noqa: E402
 from types import SimpleNamespace  # noqa: E402
 from typing import TYPE_CHECKING, Any, Literal, ParamSpec, Protocol, TypedDict, TypeVar, overload  # noqa: E402
@@ -663,24 +664,85 @@ def _is_bounded_httpx_response(response: httpx.Response) -> bool:
     )
 
 
-def _capture_error_body_hook(response: httpx.Response) -> None:
-    try:
-        if response.status_code >= 400 and not _is_bounded_httpx_response(response):
-            response.read()
-    except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
-        pass
+# Cap both the wire prefix and decoded diagnostics. Zero disables error samples.
+DEFAULT_ERROR_BODY_MAX_BYTES = 2048
 
 
-async def _capture_error_body_hook_async(response: httpx.Response) -> None:
+def _bind_error_sample_limit(hooks: dict[str, list[Callable[..., Any]]], max_bytes: int) -> None:
+    """Validate and bind a client-local cap before any response can arrive."""
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or not 0 <= max_bytes <= sys.maxsize:
+        raise ValueError("error_body_max_bytes must be a non-negative integer no larger than sys.maxsize")
+    if max_bytes != DEFAULT_ERROR_BODY_MAX_BYTES:
+        hooks["response"] = [partial(hook, max_bytes=max_bytes) for hook in hooks["response"]]
+
+
+def _error_sample_limit(response: httpx.Response, max_bytes: int) -> int | None:
+    """Leave successful streams and callers that own body limits untouched."""
+    if response.status_code < 400 or _is_bounded_httpx_response(response):
+        return None
+    if hasattr(response, "_content"):
+        # Some transports supply an already decoded, closed response.
+        if len(response.content) > max_bytes:
+            response._content = response.content[:max_bytes]
+            if hasattr(response, "_text"):
+                del response._text
+        return None
+    encoding = response.headers.get("content-encoding", "").strip().lower()
+    if encoding not in {"", "identity", "gzip", "deflate"}:
+        return 0
+    return max_bytes
+
+
+def _cache_error_sample(response: httpx.Response, body: bytearray, max_bytes: int) -> None:
+    """Populate HTTPX's read cache so automatic reads cannot drain the rest."""
+    encoding = response.headers.get("content-encoding", "").strip().lower()
+    if body and encoding in {"gzip", "deflate"}:
+        # HTTPX's iter_bytes can expand an entire compressed chunk before yielding.
+        try:
+            decoder = zlib.decompressobj(16 + zlib.MAX_WBITS if encoding == "gzip" else zlib.MAX_WBITS)
+            response._content = decoder.decompress(body, max_bytes)
+        except zlib.error:
+            response._content = b""
+    else:
+        response._content = bytes(body)
+
+
+def _capture_error_body_hook(response: httpx.Response, *, max_bytes: int = DEFAULT_ERROR_BODY_MAX_BYTES) -> None:
+    """Keep a diagnostic prefix without replacing an HTTP status on read failure."""
+    limit = _error_sample_limit(response, max_bytes)
+    if limit is None:
+        return
+    body = bytearray()
     try:
-        if response.status_code >= 400 and not _is_bounded_httpx_response(response):
-            try:
-                await response.aread()
-            except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
-                with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
-                    response.read()
-    except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
-        pass
+        if limit:
+            with suppress(*_STREAM_CLEANUP_TRANSPORT_EXCEPTIONS):
+                for chunk in response.iter_raw():
+                    body.extend(chunk[: limit - len(body)])
+                    if len(body) == limit:
+                        break
+        _cache_error_sample(response, body, limit)
+    finally:
+        with suppress(*_STREAM_CLEANUP_TRANSPORT_EXCEPTIONS):
+            response.close()
+
+
+async def _capture_error_body_hook_async(response: httpx.Response, *, max_bytes: int = DEFAULT_ERROR_BODY_MAX_BYTES) -> None:
+    """Keep the same prefix asynchronously and release the stream on cancellation."""
+    limit = _error_sample_limit(response, max_bytes)
+    if limit is None:
+        return
+    body = bytearray()
+    try:
+        if limit:
+            with suppress(*_STREAM_CLEANUP_TRANSPORT_EXCEPTIONS):
+                async for chunk in response.aiter_raw():
+                    body.extend(chunk[: limit - len(body)])
+                    if len(body) == limit:
+                        break
+        _cache_error_sample(response, body, limit)
+    finally:
+        with suppress(*_STREAM_CLEANUP_TRANSPORT_EXCEPTIONS):
+            await response.aclose()
 
 
 class _NoObservability:
@@ -1977,7 +2039,7 @@ def _enter_pinned_httpx_stream(
     ) -> httpx.Response:
         stream_options = dict(options, headers=transport_headers)
         if sni_hostname:
-            stream_options["extensions"] = {"sni_hostname": sni_hostname}
+            stream_options["extensions"] = {**(options.get("extensions") or {}), "sni_hostname": sni_hostname}
         if not final:
             stream_options["timeout"] = _httpx_fallback_timeout(
                 options.get("timeout", httpx.USE_CLIENT_DEFAULT), client
@@ -2933,6 +2995,7 @@ def create_async_client(
     enforce_tls_min_version: bool = ENFORCE_TLS_MIN,
     tls_min_version: str = TLS_MIN_VERSION,
     cert_pinning: dict[str, set[str]] | None = None,
+    error_body_max_bytes: int = DEFAULT_ERROR_BODY_MAX_BYTES,
     verify: bool | str | ssl.SSLContext | None = None,
 ) -> httpx.AsyncClient:
     _hx = _resolve_httpx()
@@ -2985,6 +3048,7 @@ def create_async_client(
         client_factory = httpx.AsyncClient
     else:
         client_factory = getattr(_hx, "AsyncClient", object)
+    _bind_error_sample_limit(kwargs["event_hooks"], error_body_max_bytes)
     client = _instantiate_client(client_factory, kwargs)
     try:
         if cert_pinning:
@@ -3013,6 +3077,7 @@ def create_client(
     enforce_tls_min_version: bool = ENFORCE_TLS_MIN,
     tls_min_version: str = TLS_MIN_VERSION,
     cert_pinning: dict[str, set[str]] | None = None,
+    error_body_max_bytes: int = DEFAULT_ERROR_BODY_MAX_BYTES,
     verify: bool | str | ssl.SSLContext | None = None,
 ) -> httpx.Client:
     _hx = _resolve_httpx()
@@ -3072,6 +3137,7 @@ def create_client(
         client_factory = httpx.Client
     else:
         client_factory = getattr(_hx, "Client", object)
+    _bind_error_sample_limit(kwargs["event_hooks"], error_body_max_bytes)
     client = _instantiate_client(client_factory, kwargs)
     try:
         if cert_pinning:
@@ -7142,6 +7208,7 @@ def download(
                         _accepted_ips_for_url(dns_pin_cache, url),
                         params=params,
                         timeout=timeout,
+                        extensions={"tldw_stream_response": True},
                     )
                     if resp.status_code in (200, 206):
                         # Optional content-type enforcement
@@ -7187,6 +7254,9 @@ def download(
                         )
                         return dest_path
                     else:
+                        # Downloads only need the status. Release the stream before backoff.
+                        with suppress(*_STREAM_CLEANUP_TRANSPORT_EXCEPTIONS):
+                            stack.close()
                         should, rsn = _should_retry("GET", resp.status_code, None, retry)
                         if not should or attempt == attempts:
                             # terminal error response
