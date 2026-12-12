@@ -9,7 +9,7 @@ import json
 import os
 import shutil
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
@@ -33,8 +33,10 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     _normalize_user_db_base_dir,
 )
 from tldw_Server_API.app.core.DB_Management.Voice_Registry_DB import VoiceRegistryDB
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Storage.generated_file_helpers import AUDIO_MIME_TYPES
 from tldw_Server_API.app.core.testing import is_test_mode
+from tldw_Server_API.app.core.TTS.voice_upload_admission import UploadRejected, VoiceUploadAdmission
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
 from tldw_Server_API.app.services.storage_quota_service import get_storage_service
 
@@ -360,7 +362,6 @@ class VoiceManager:
         self.registry = VoiceRegistry()
         self.processing_queue = asyncio.Queue()
         self.cleanup_interval = 3600  # 1 hour
-        self.user_upload_counts: dict[int, list[datetime]] = {}
         self._registry_store_cache: dict[str, VoiceRegistryDB] = {}
         self._voice_registry_disable_warning_emitted = False
         self._processing_tasks: dict[str, asyncio.Task] = {}
@@ -930,67 +931,14 @@ class VoiceManager:
             raise VoiceProcessingError(f"Failed to read voice audio for {voice_id}") from e
 
     async def check_rate_limits(self, user_id: int) -> tuple[bool, str]:
-        """Check if user is within rate limits"""
-        now = datetime.utcnow()
-        hour_ago = now - timedelta(hours=1)
-
-        # Clean old entries and count recent uploads
-        if user_id not in self.user_upload_counts:
-            self.user_upload_counts[user_id] = []
-
-        self.user_upload_counts[user_id] = [
-            dt for dt in self.user_upload_counts[user_id]
-            if dt > hour_ago
-        ]
-        memory_recent_upload_count = len(self.user_upload_counts[user_id])
-        fs_recent_upload_count = 0
-        # Cross-instance consistency: also inspect upload artifacts on disk.
-        voices_path = self.get_user_voices_path(user_id)
-        uploads_dir = voices_path / "uploads"
-        if uploads_dir.exists():
-            for upload_file in uploads_dir.glob("*"):
-                if not upload_file.is_file():
-                    continue
-                try:
-                    mtime = datetime.utcfromtimestamp(upload_file.stat().st_mtime)
-                except _VOICE_IO_EXCEPTIONS:
-                    continue
-                if mtime > hour_ago:
-                    fs_recent_upload_count += 1
-
-        recent_upload_count = max(memory_recent_upload_count, fs_recent_upload_count)
-
-        if recent_upload_count >= VOICE_RATE_LIMITS["upload_per_hour"]:
-            return False, f"Rate limit exceeded: {VOICE_RATE_LIMITS['upload_per_hour']} uploads per hour"
-
-        # Check total storage
-        provider_cache_root = (voices_path / "providers").resolve()
-        total_size = 0
-        for file_path in voices_path.rglob("*"):
-            if not file_path.is_file():
-                continue
-            try:
-                resolved = file_path.resolve()
-                resolved.relative_to(provider_cache_root)
-                continue
-            except ValueError:
-                pass
-            except _VOICE_IO_EXCEPTIONS:
-                continue
-            try:
-                total_size += file_path.stat().st_size
-            except _VOICE_IO_EXCEPTIONS:
-                continue
-
-        max_storage = VOICE_RATE_LIMITS["total_storage_mb"] * 1024 * 1024
-        if total_size > max_storage:
-            return False, f"Storage quota exceeded: {total_size / 1024 / 1024:.1f}MB / {VOICE_RATE_LIMITS['total_storage_mb']}MB"
-
-        # Check voice count from filesystem (cross-instance safe).
-        voice_count, _ = self._get_processed_snapshot(user_id)
-        if voice_count >= VOICE_RATE_LIMITS["max_voices_per_user"]:
-            return False, f"Maximum voice limit reached: {VOICE_RATE_LIMITS['max_voices_per_user']} voices"
-
+        """Inspect shared library capacity. Only upload_voice reserves it."""
+        admission = VoiceUploadAdmission(
+            self.get_user_voices_path(user_id), VOICE_RATE_LIMITS, VoiceFileValidator.ALLOWED_EXTENSIONS
+        )
+        try:
+            await asyncio.to_thread(admission.check)
+        except UploadRejected as exc:
+            return False, str(exc)
         return True, ""
 
     async def upload_voice(
@@ -1001,11 +949,6 @@ class VoiceManager:
         request: VoiceUploadRequest
     ) -> VoiceUploadResponse:
         """Process a voice upload"""
-
-        # Check rate limits
-        can_upload, error_msg = await self.check_rate_limits(user_id)
-        if not can_upload:
-            raise VoiceQuotaExceededError(error_msg)
 
         # Validate filename
         is_valid, safe_filename = VoiceFileValidator.validate_filename(filename)
@@ -1022,13 +965,15 @@ class VoiceManager:
 
         # Save original file
         voices_path = self.get_user_voices_path(user_id)
-        uploads_dir = voices_path / "uploads"
-        upload_path = VoiceFileValidator.sanitize_path(
-            uploads_dir,
-            f"{voice_id}_{safe_filename}"
-        )
-
+        admission = VoiceUploadAdmission(voices_path, VOICE_RATE_LIMITS, VoiceFileValidator.ALLOWED_EXTENSIONS)
+        success = False
+        registered = False
         try:
+            size = len(file_content) if isinstance(file_content, bytes) else getattr(file_content, "size", None)
+            staging = await await_owned_worker(
+                asyncio.to_thread(admission.reserve, voice_id, size or VoiceFileValidator.MAX_FILE_SIZE)
+            )
+            upload_path = VoiceFileValidator.sanitize_path(staging, f"{voice_id}_{safe_filename}")
             async with aiofiles.open(upload_path, 'wb') as f:
                 await f.write(file_content)
 
@@ -1063,8 +1008,11 @@ class VoiceManager:
             # Process for provider (convert format if needed)
             processed_path = await self._process_for_provider(
                 upload_path,
-                voices_path / "processed" / f"{voice_id}.wav",
+                staging / f"{voice_id}.wav",
                 request.provider
+            )
+            processed_path = await await_owned_worker(
+                asyncio.to_thread(admission.publish, upload_path, processed_path)
             )
 
             # Register voice clone with storage tracking (quota + generated files)
@@ -1088,6 +1036,7 @@ class VoiceManager:
                     tags=tags,
                     check_quota=True,
                 )
+                registered = True
             except QuotaExceededError as exc:
                 raise VoiceQuotaExceededError(str(exc)) from exc
             except StorageError as exc:
@@ -1132,10 +1081,7 @@ class VoiceManager:
                     except VoiceProcessingError as e:
                         warnings.append(f"NeuTTS auto-encode failed: {e}")
 
-            # Update upload count
-            self.user_upload_counts[user_id].append(datetime.utcnow())
-
-            return VoiceUploadResponse(
+            response = VoiceUploadResponse(
                 voice_id=voice_id,
                 name=request.name,
                 file_path=str(processed_path),
@@ -1146,23 +1092,23 @@ class VoiceManager:
                 info=f"Voice '{request.name}' uploaded successfully for {request.provider}"
             )
 
+            await await_owned_worker(asyncio.to_thread(admission.complete))
+            success = True
+            return response
+        except UploadRejected as exc:
+            raise VoiceQuotaExceededError(str(exc)) from exc
         except VoiceProcessingError:
-            # Clean up on error but preserve the specific voice processing
-            # exception type (e.g., VoiceDurationError) so API layers can
-            # distinguish between validation and generic failures.
-            if upload_path.exists():
-                upload_path.unlink()
-            if "processed_path" in locals() and processed_path.exists():
-                processed_path.unlink()
             raise
         except _VOICE_NONCRITICAL_EXCEPTIONS as e:
-            # Clean up on error
-            if upload_path.exists():
-                upload_path.unlink()
-            if "processed_path" in locals() and processed_path.exists():
-                processed_path.unlink()
             logger.error(f"Failed to upload voice: {e}")
             raise VoiceProcessingError(f"Failed to process voice upload: {str(e)}") from e
+        finally:
+            await await_owned_worker(asyncio.to_thread(admission.release, success))
+            if registered and not success:
+                await self._unregister_voice_clone_generated_files(user_id=user_id, storage_path=storage_path)
+                await self.registry.remove_voice(user_id, voice_id)
+                await self._delete_persisted_voice(user_id, voice_id)
+                self.get_user_voice_metadata_path(user_id, voice_id).unlink(missing_ok=True)
 
     async def encode_voice_reference(
         self,
