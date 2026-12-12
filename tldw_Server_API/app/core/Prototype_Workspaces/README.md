@@ -14,6 +14,15 @@ Prototype_Workspaces coordinates collaborative prototype workspace sessions, pre
 - Related schemas: `tldw_Server_API/app/api/v1/schemas/prototype_workspace_schemas.py`.
 - Related tests: `tldw_Server_API/tests/PrototypeWorkspaces/`.
 
+## Database setup
+
+SQLite migration 086 and PostgreSQL AuthNZ setup provision the six prototype
+metadata tables. Run `python -m tldw_Server_API.app.core.AuthNZ.initialize` as the
+database owner before serving requests with a restricted PostgreSQL role.
+Owner startup also installs missing tables and indexes. Repeating setup keeps
+existing workspace data. PostgreSQL uses JSONB, time zone aware timestamps and
+a boolean active flag. The HTTP API returns timestamps as strings on both backends.
+
 ## Responsibilities
 
 - Seed new owner workspaces with a canonical snapshot.

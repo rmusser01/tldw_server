@@ -1,9 +1,18 @@
 """Pydantic schemas for prototype workspace collaboration endpoints."""
 from __future__ import annotations
 
-from typing import Any, Literal
+from datetime import datetime
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+
+
+def _timestamp_text(value: Any) -> Any:
+    """Serialize native PostgreSQL instants without rewriting SQLite timestamp strings."""
+    return value.isoformat() if isinstance(value, datetime) else value
+
+
+_Timestamp = Annotated[str, BeforeValidator(_timestamp_text)]
 
 
 PrototypeErrorCategory = Literal[
@@ -97,9 +106,9 @@ class PrototypeWorkspaceResponse(BaseModel):
     share_policy: dict[str, Any] = Field(default_factory=dict)
     runtime_policy: dict[str, Any] = Field(default_factory=dict)
     designated_promoter_ids: list[int] = Field(default_factory=list)
-    created_at: str
-    updated_at: str
-    archived_at: str | None = None
+    created_at: _Timestamp
+    updated_at: _Timestamp
+    archived_at: _Timestamp | None = None
     is_archived: bool = False
 
 
@@ -118,11 +127,11 @@ class PrototypeWorkspaceSessionSummaryResponse(BaseModel):
     preview_handle: str | None = None
     preview_status: str
     last_saved_snapshot_id: str | None = None
-    last_activity_at: str | None = None
-    expires_at: str | None = None
-    revoked_at: str | None = None
-    created_at: str
-    updated_at: str
+    last_activity_at: _Timestamp | None = None
+    expires_at: _Timestamp | None = None
+    revoked_at: _Timestamp | None = None
+    created_at: _Timestamp
+    updated_at: _Timestamp
     is_revoked: bool = False
 
 
@@ -137,7 +146,7 @@ class PrototypeWorkspaceSnapshotSummaryResponse(BaseModel):
     diff_summary: dict[str, Any] = Field(default_factory=dict)
     prompt_summary: str | None = None
     preview_health: dict[str, Any] = Field(default_factory=dict)
-    created_at: str
+    created_at: _Timestamp
     is_canonical: bool = False
     is_last_known_good: bool = False
 
@@ -154,8 +163,8 @@ class PrototypePromotionRequestSummaryResponse(BaseModel):
     status: str
     reviewed_by_user_id: int | None = None
     review_notes: str | None = None
-    created_at: str
-    updated_at: str
+    created_at: _Timestamp
+    updated_at: _Timestamp
 
 
 class PrototypeWorkspaceDetailResponse(PrototypeWorkspaceResponse):
@@ -204,8 +213,8 @@ class PrototypePromotionRequestResponse(BaseModel):
     status: str
     reviewed_by_user_id: int | None = None
     review_notes: str | None = None
-    created_at: str
-    updated_at: str
+    created_at: _Timestamp
+    updated_at: _Timestamp
 
 
 class PrototypePromotionReviewRequest(BaseModel):
@@ -235,6 +244,6 @@ class PrototypePreviewGrantResponse(BaseModel):
     prototype_session_id: str | None = None
     snapshot_id: str | None = None
     preview_url: str
-    expires_at: str
+    expires_at: _Timestamp
     token: str
     runtime_policy_profile: str
