@@ -38,6 +38,18 @@ Trust-level rules:
 - `worktree` supports `trusted` and `standard`, not `untrusted`.
 - `vz_linux` can admit `untrusted` when its effective preflight passes; `vz_macos` is not eligible.
 
+## Redis stream fan-out
+
+Set `SANDBOX_WS_REDIS_FANOUT=true` to relay run frames between workers.
+When enabled, `/api/v1/sandbox/health` and `/api/v1/sandbox/health/public`
+require a confirmed channel subscription and a successful Redis ping.
+The `redis.connected` field reflects the listener. The `redis.ping_ok` and
+`redis.ping_ms` fields report the separate probe when connected.
+
+Local delivery continues during a Redis outage. The worker retries with
+backoff up to ten seconds between attempts. Redis Pub/Sub does not replay
+frames missed while disconnected.
+
 ## Technical Notes
 
 Security correction (TASK-15411): real Firecracker preflight reports

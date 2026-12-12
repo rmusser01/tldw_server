@@ -37,6 +37,7 @@ from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import get_audit_service_
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequireRole, User, get_request_user
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.Sandbox import default_service as _sandbox_default
+from tldw_Server_API.app.core.Sandbox import streams as sandbox_streams
 from tldw_Server_API.app.api.v1.schemas.sandbox_schemas import (
     ArtifactListResponse,
     CancelResponse,
@@ -212,6 +213,7 @@ def _status_reason_details(
 
 @router.on_event("startup")
 async def _sandbox_startup() -> None:
+    get_hub().start_redis_fanout()
     with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
         _sandbox_default.sandbox_service.start_background_tasks()
 
@@ -220,6 +222,9 @@ async def _sandbox_startup() -> None:
 async def _sandbox_shutdown() -> None:
     with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
         _sandbox_default.sandbox_service.shutdown()
+    hub = get_hub()
+    if hub.get_redis_status()["enabled"]:
+        await asyncio.to_thread(hub.stop_redis_fanout)
 
 _SANDBOX_WS_QUOTA_LOCK = threading.Lock()
 _SANDBOX_WS_ACTIVE_TOTAL = 0
@@ -582,16 +587,8 @@ async def sandbox_health(current_user: User = Depends(get_request_user)) -> dict
         store_info["healthy"] = False
         store_info["code"] = "internal_error"
     # Redis status via hub
-    try:
-        hub = get_hub()  # type: ignore[attr-defined]
-        redis_status = hub.get_redis_status()
-        if redis_status.get("enabled") and redis_status.get("connected"):
-            pong = hub.ping_redis()
-            redis_status["ping_ms"] = pong.get("ms")
-            timings["redis_ping_ms"] = pong.get("ms")
-    except _SANDBOX_NONCRITICAL_EXCEPTIONS:
-        redis_status = {"enabled": False}
-    ok = bool(store_info.get("healthy", True)) and (True if not redis_status.get("enabled") else bool(redis_status.get("connected")))
+    redis_status, redis_ok = await sandbox_streams.redis_fanout_health(timings)
+    ok = bool(store_info.get("healthy", True)) and redis_ok
     return {"ok": ok, "store": store_info, "redis": redis_status, "timings": timings}
 
 
@@ -628,16 +625,8 @@ async def sandbox_health_public() -> dict:
         store_info["healthy"] = False
         store_info["code"] = "internal_error"
     # Redis status via hub (no auth required)
-    try:
-        hub = get_hub()  # type: ignore[attr-defined]
-        redis_status = hub.get_redis_status()
-        if redis_status.get("enabled") and redis_status.get("connected"):
-            pong = hub.ping_redis()
-            redis_status["ping_ms"] = pong.get("ms")
-            timings["redis_ping_ms"] = pong.get("ms")
-    except _SANDBOX_NONCRITICAL_EXCEPTIONS:
-        redis_status = {"enabled": False}
-    ok = bool(store_info.get("healthy", True)) and (True if not redis_status.get("enabled") else bool(redis_status.get("connected")))
+    redis_status, redis_ok = await sandbox_streams.redis_fanout_health(timings)
+    ok = bool(store_info.get("healthy", True)) and redis_ok
     return {"ok": ok, "store": store_info, "redis": redis_status, "timings": timings}
 
 

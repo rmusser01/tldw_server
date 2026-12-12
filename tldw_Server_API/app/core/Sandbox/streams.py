@@ -61,6 +61,8 @@ class RunStreamHub:
         self._stdin_queues: dict[str, _queue.Queue] = {}
         # Optional Redis fan-out (cross-worker broadcast)
         self._redis_enabled: bool = False
+        self._redis_stop = threading.Event()
+        self._redis_ready = threading.Event()
         self._redis_client = None
         self._redis_thread: threading.Thread | None = None
         self._redis_channel: str = str(os.getenv("SANDBOX_WS_REDIS_CHANNEL") or "tldw:sandbox:streams:v1")
@@ -193,13 +195,14 @@ class RunStreamHub:
         self._publish_local(run_id, frame)
         # Redis relay for cross-worker subscribers if enabled
         try:
-            if self._redis_enabled and self._redis_client is not None:
+            client = self._redis_client
+            if client is not None and not self._redis_stop.is_set():
                 payload = {"origin": self._instance_id, "run_id": run_id, "frame": frame}
                 data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
                 # fire-and-forget; swallow errors
-                self._redis_client.publish(self._redis_channel, data)
+                client.publish(self._redis_channel, data)
         except _SANDBOX_STREAMS_NONCRITICAL_EXCEPTIONS as e:
-            logger.debug(f"redis publish failed: {e}")
+            logger.debug("Sandbox Redis publish failed ({})", type(e).__name__)
 
     def _publish_local(self, run_id: str, frame: dict) -> None:
         with self._lock:
@@ -603,97 +606,143 @@ class RunStreamHub:
     # Redis fan-out (optional)
     # -----------------
     def _maybe_enable_redis_fanout(self) -> None:
-        try:
-            # Redis fan-out must be explicitly enabled for sandbox streams.
-            toggle_env = str(os.getenv("SANDBOX_WS_REDIS_FANOUT") or "").strip().lower()
-            if not is_truthy(toggle_env):
+        """Keep fan-out opt-in even when the application uses Redis elsewhere."""
+        self._redis_enabled = is_truthy(os.getenv("SANDBOX_WS_REDIS_FANOUT"))
+        self.start_redis_fanout()
+
+    def start_redis_fanout(self) -> None:
+        """Start a single listener per enabled hub, including after a lifespan restart."""
+        with self._lock:
+            if not self._redis_enabled or (self._redis_thread and self._redis_thread.is_alive()):
                 return
-            # Resolve URL
-            url = os.getenv("SANDBOX_REDIS_URL") or redis_url_env()
-            if not url:
-                # Try host/port/db
-                try:
-                    host = str(os.getenv("REDIS_HOST", "127.0.0.1"))
-                    port = int(os.getenv("REDIS_PORT", "6379"))
-                    db = int(os.getenv("REDIS_DB", "0"))
-                    url = f"redis://{host}:{port}/{db}"
-                except _SANDBOX_STREAMS_NONCRITICAL_EXCEPTIONS:
-                    url = None
-            if not url:
-                return
+            self._redis_stop.clear()
+            self._redis_thread = threading.Thread(
+                target=self._redis_listen_loop, name="sandbox-redis-fanout", daemon=True
+            )
             try:
-                client = create_sync_redis_client(
-                    preferred_url=url,
-                    context="sandbox_streams",
-                    fallback_to_fake=False,
-                    decode_responses=True,
-                )
-                self._redis_client = client
-                self._redis_enabled = True
-                # Start background subscriber
-                th = threading.Thread(target=self._redis_listen_loop, name="sandbox-redis-fanout", daemon=True)
-                th.start()
-                self._redis_thread = th
-                logger.debug("Sandbox WS Redis fan-out enabled")
-            except _SANDBOX_STREAMS_NONCRITICAL_EXCEPTIONS as e:
-                self._redis_enabled = False
-                self._redis_client = None
-                logger.debug(f"Sandbox WS Redis fan-out unavailable: {e}")
-        except _SANDBOX_STREAMS_NONCRITICAL_EXCEPTIONS:
-            # Never break hub init on redis issues
-            self._redis_enabled = False
-            self._redis_client = None
+                self._redis_thread.start()
+            except RuntimeError:
+                self._redis_thread = None
+                logger.warning("Sandbox Redis listener could not start")
+
+    def stop_redis_fanout(self) -> None:
+        """Interrupt retry waits and let the listener close its own Redis resources."""
+        with self._lock:
+            self._redis_stop.set()
+            self._redis_ready.clear()
+            thread = self._redis_thread
+        if thread and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
+            if thread.is_alive():
+                logger.warning("Sandbox Redis listener is still stopping")
+
+    @staticmethod
+    def _connect_redis():
+        """Set finite socket deadlines so failed connections can be retried."""
+        url = os.getenv("SANDBOX_REDIS_URL") or redis_url_env()
+        if not url:
+            host = os.getenv("REDIS_HOST", "127.0.0.1")
+            port = int(os.getenv("REDIS_PORT", "6379"))
+            db = int(os.getenv("REDIS_DB", "0"))
+            url = f"redis://{host}:{port}/{db}"
+        return create_sync_redis_client(
+            preferred_url=url,
+            context="sandbox_streams",
+            fallback_to_fake=False,
+            decode_responses=True,
+            redis_kwargs={"socket_connect_timeout": 1.0, "socket_timeout": 1.0},
+        )
 
     def _redis_listen_loop(self) -> None:
+        """Retry connection and subscription failures with interruptible capped backoff."""
+        delay = 0.25
         try:
-            if not (self._redis_enabled and self._redis_client is not None):
-                return
-            pubsub = self._redis_client.pubsub(ignore_subscribe_messages=True)
-            pubsub.subscribe(self._redis_channel)
-            for msg in pubsub.listen():
+            while not self._redis_stop.is_set():
+                started = time.monotonic()
                 try:
-                    if msg is None:
-                        continue
-                    if msg.get("type") != "message":
-                        continue
-                    data = msg.get("data")
-                    if isinstance(data, (bytes, bytearray)):
-                        data = data.decode("utf-8", "ignore")
-                    payload = json.loads(data)
-                    if payload.get("origin") == self._instance_id:
-                        continue
-                    run_id = payload.get("run_id")
-                    frame = payload.get("frame")
-                    if isinstance(run_id, str) and isinstance(frame, dict):
-                        self._publish_local(run_id, frame)
-                except _SANDBOX_STREAMS_NONCRITICAL_EXCEPTIONS:
-                    # Keep listening on individual message errors
-                    continue
-        except _SANDBOX_STREAMS_NONCRITICAL_EXCEPTIONS as e:
-            logger.debug(f"redis listen loop ended: {e}")
+                    if self._redis_client is None:
+                        self._redis_client = self._connect_redis()
+                    if self._redis_stop.is_set():
+                        break
+                    self._listen_to_subscription()
+                except _SANDBOX_STREAMS_NONCRITICAL_EXCEPTIONS as exc:
+                    logger.debug("Sandbox Redis fan-out unavailable ({})", type(exc).__name__)
+                if time.monotonic() - started >= 10.0:
+                    delay = 0.25
+                if self._redis_stop.wait(delay):
+                    break
+                delay = min(10.0, delay * 2)
+        finally:
+            self._redis_ready.clear()
+            client, self._redis_client = self._redis_client, None
+            if client is not None:
+                self._close_redis_resource(client)
+
+    @staticmethod
+    def _close_redis_resource(resource: object) -> None:
+        """A cleanup error must not prevent another subscription attempt."""
+        try:
+            close = getattr(resource, "close", None)
+            if close is not None:
+                close()
+        except _SANDBOX_STREAMS_NONCRITICAL_EXCEPTIONS as exc:
+            logger.debug("Sandbox Redis close failed ({})", type(exc).__name__)
+
+    def _listen_to_subscription(self) -> None:
+        """Only advertise readiness after the server confirms SUBSCRIBE."""
+        pubsub = self._redis_client.pubsub(ignore_subscribe_messages=False)
+        try:
+            pubsub.subscribe(self._redis_channel)
+            ack = pubsub.get_message(timeout=1.0)
+            channel = (ack or {}).get("channel")
+            if isinstance(channel, bytes):
+                channel = channel.decode("utf-8")
+            if not ack or ack.get("type") != "subscribe" or channel != self._redis_channel:
+                raise ConnectionError("Missing Redis subscription acknowledgement")
+            self._redis_ready.set()
+            while not self._redis_stop.is_set():
+                msg = pubsub.get_message(timeout=0.25)
+                if msg and msg.get("type") == "unsubscribe":
+                    raise ConnectionError("Redis subscription ended")
+                if msg and msg.get("type") == "message" and not self._redis_stop.is_set():
+                    self._receive_redis_frame(msg)
+        finally:
+            self._redis_ready.clear()
+            self._close_redis_resource(pubsub)
+
+    def _receive_redis_frame(self, msg: dict) -> None:
+        """Ignore echoes and malformed messages without restarting the listener."""
+        try:
+            payload = json.loads(msg.get("data"))
+            if payload.get("origin") == self._instance_id:
+                return
+            run_id = payload.get("run_id")
+            frame = payload.get("frame")
+            if isinstance(run_id, str) and isinstance(frame, dict):
+                self._publish_local(run_id, frame)
+        except _SANDBOX_STREAMS_NONCRITICAL_EXCEPTIONS:
+            logger.debug("Discarding invalid Sandbox Redis frame")
 
     def get_redis_status(self) -> dict:
+        """Report listener readiness independently of the publishing client."""
         return {
-            "enabled": bool(self._redis_enabled),
+            "enabled": self._redis_enabled,
             "channel": self._redis_channel,
-            "connected": bool(self._redis_enabled and self._redis_client is not None),
+            "connected": self._redis_ready.is_set() and not self._redis_stop.is_set(),
         }
 
     def ping_redis(self) -> dict:
-        """Ping Redis and return timing information.
-
-        Returns a dict with keys: ok (bool), ms (float|None), error (str|None).
-        If Redis is disabled or no client is present, returns ok=False.
-        """
-        if not (self._redis_enabled and self._redis_client is not None):
+        """Return the affirmative PING result and timing, without transport details."""
+        client = self._redis_client
+        if client is None or self._redis_stop.is_set():
             return {"ok": False, "ms": None, "error": None}
         try:
             t0 = time.perf_counter()
-            self._redis_client.ping()
+            ok = client.ping() is True
             dt = (time.perf_counter() - t0) * 1000.0
-            return {"ok": True, "ms": float(dt), "error": None}
-        except _SANDBOX_STREAMS_NONCRITICAL_EXCEPTIONS as e:  # pragma: no cover (network flake)
-            return {"ok": False, "ms": None, "error": str(e)}
+            return {"ok": ok, "ms": float(dt), "error": None}
+        except _SANDBOX_STREAMS_NONCRITICAL_EXCEPTIONS:
+            return {"ok": False, "ms": None, "error": "ping_failed"}
 
 
 _HUB = RunStreamHub()
@@ -701,3 +750,22 @@ _HUB = RunStreamHub()
 
 def get_hub() -> RunStreamHub:
     return _HUB
+
+
+async def redis_fanout_health(timings: dict) -> tuple[dict, bool]:
+    """Enabled fan-out requires both a confirmed listener and a successful ping."""
+    status = {"enabled": True, "connected": False}
+    try:
+        hub = get_hub()
+        status = hub.get_redis_status()
+        if not status.get("enabled"):
+            return status, True
+        if not status.get("connected"):
+            return status, False
+        pong = await asyncio.to_thread(hub.ping_redis)
+        status = hub.get_redis_status()
+        status["ping_ms"] = timings["redis_ping_ms"] = pong.get("ms")
+        status["ping_ok"] = pong.get("ok") is True
+        return status, bool(status.get("connected") and status["ping_ok"])
+    except _SANDBOX_STREAMS_NONCRITICAL_EXCEPTIONS:
+        return status, False
