@@ -3,6 +3,8 @@ import hmac
 import json
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from tldw_Server_API.app.core.TTS.utils import (
     build_tts_segments_payload,
@@ -160,3 +162,46 @@ def test_build_tts_segments_payload_adds_most_recent_successes_after_failed() ->
     assert kept_successes
     assert kept_successes[-1] == 299
     assert kept_successes == list(range(300 - len(kept_successes), 300))
+
+
+@given(
+    st.lists(
+        st.tuples(st.sampled_from(["failed", "success"]), st.text(alphabet='a"\\\n\x00é界🎧', max_size=32)),
+        min_size=1,
+        max_size=20,
+    )
+)
+def test_segment_budget_distinguishes_exact_fit_from_one_byte_short(entries: list[tuple[str, str]]) -> None:
+    """Changing false to true frees exactly one byte even for escaped metadata."""
+    segments = [{"status": status, "detail": detail} for status, detail in entries]
+    failed = sum(status == "failed" for status, _ in entries)
+    expected = {
+        "segments": segments,
+        "summary": {
+            "total": len(entries),
+            "success": len(entries) - failed,
+            "failed": failed,
+            "total_duration_ms": None,
+            "max_attempts": None,
+        },
+        "truncated": False,
+    }
+    limit = _json_size_bytes(expected)
+    assert build_tts_segments_payload(segments, max_bytes=limit) == expected
+    assert build_tts_segments_payload(segments, max_bytes=limit - 1) == {**expected, "truncated": True}
+
+
+@pytest.mark.parametrize("oversized", ["x" * 65536, object()], ids=["huge", "unencodable"])
+def test_overflowing_failures_keep_only_the_newest_fitting_suffix(oversized: object) -> None:
+    """A failed segment that cannot fit excludes older failures and even small successes."""
+    segments = [
+        {"status": "failed", "attempts": 9},
+        {"status": "failed", "detail": oversized},
+        {"status": "success", "duration_ms": 500},
+        {"status": "failed", "attempts": 2},
+    ]
+    assert build_tts_segments_payload(segments) == {
+        "segments": segments[-1:],
+        "summary": {"total": 4, "success": 1, "failed": 3, "total_duration_ms": 500, "max_attempts": 9},
+        "truncated": True,
+    }

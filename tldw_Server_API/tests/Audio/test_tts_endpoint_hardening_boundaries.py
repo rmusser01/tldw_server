@@ -1365,3 +1365,87 @@ async def test_metadata_only_completion_mapping_touches_credentials_once(
     assert response.status_code == 200
     assert json.loads(response.body) == {"alignment": alignment}
     assert resolution.touch_calls == 1
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["http", "jobs"])
+async def test_tts_history_bounds_segment_encoding_at_persistence(path: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both history writers must size each segment once and keep the same exact-fit payload."""
+    from collections import Counter
+    from collections.abc import AsyncIterator
+    from unittest.mock import AsyncMock, Mock
+
+    from tldw_Server_API.app.core.TTS import tts_jobs_worker, utils
+
+    segments: list[dict[str, Any]] = [
+        {
+            "index": i,
+            "status": "failed" if i % 2 == 0 else "success",
+            "detail": '🎤\n"\\',
+            "duration_ms": 3,
+            "attempts": 5 if i == 0 else 1,
+        }
+        for i in range(520)
+    ]
+    segments[-1]["detail"] = "x" * 65536
+    expected = {
+        "segments": [s for s in segments[:-1] if s["index"] not in (0, 2, 4, 6)],
+        "summary": {"total": 520, "success": 260, "failed": 260, "total_duration_ms": 1560, "max_attempts": 5},
+        "truncated": True,
+    }
+    # Fill the remaining bytes with the oldest success, including all JSON escapes and commas.
+    padding = 65536 - len(json.dumps(expected, separators=(",", ":"), ensure_ascii=True))
+    segments[1]["detail"] += "y" * padding
+    encodings: Counter[int] = Counter()
+
+    def counted_dumps(value: dict[str, Any], **kwargs: Any) -> str:
+        entries = value.get("segments", [value])
+        encodings.update(entry["index"] for entry in entries if "index" in entry)
+        return json.dumps(value, **kwargs)
+
+    async def generate(request: OpenAISpeechRequest, **_kwargs: Any) -> AsyncIterator[bytes]:
+        request._tts_metadata = {"segments": segments}
+        yield b"partial audio"
+        raise TTSNetworkError("provider failed")
+
+    service = SimpleNamespace(generate_speech=generate)
+    db = Mock()
+    config = {"enabled": True, "store_failed": True, "store_text": False, "hash_key": "history-fixture"}
+    resolve = AsyncMock(return_value=(1, {}, None))
+    monkeypatch.setattr(utils, "json", SimpleNamespace(dumps=counted_dumps))
+    if path == "http":
+        _patch_tts_collaborators(monkeypatch, resolve)
+        monkeypatch.setattr(audio_tts, "_tts_history_config", lambda: config)
+        with pytest.raises(HTTPException) as failure:
+            await audio_tts.create_speech(
+                _speech_request(),
+                _make_request(),
+                tts_service=service,
+                current_user=SimpleNamespace(id=1),
+                media_db=db,
+                usage_log=_UsageLog(),
+            )
+        assert failure.value.status_code == 502
+    else:
+        monkeypatch.setattr(tts_jobs_worker, "_resolve_tts_byok", resolve)
+        monkeypatch.setattr(tts_jobs_worker, "get_tts_service_v2", AsyncMock(return_value=service))
+        monkeypatch.setattr(tts_jobs_worker, "_open_media_db_for_history", lambda user_id: db)
+        monkeypatch.setattr(tts_jobs_worker, "_tts_history_config", lambda: config)
+        monkeypatch.setattr(tts_jobs_worker, "JobManager", Mock())
+        monkeypatch.setattr(tts_jobs_worker, "emit_job_event", Mock())
+        with pytest.raises(tts_jobs_worker.TTSJobError, match="TTS provider request failed"):
+            await tts_jobs_worker._handle_tts_job(
+                {
+                    "id": 42,
+                    "owner_user_id": "1",
+                    "payload": {"speech_request": {"model": "tts-1", "voice": "alloy", "input": "hello"}},
+                }
+            )
+
+    db.create_tts_history_entry.assert_called_once()
+    stored = db.create_tts_history_entry.call_args.kwargs["segments_json"]
+    assert stored == expected
+    assert len(json.dumps(stored, separators=(",", ":"), ensure_ascii=True)) == 65536
+    assert set(encodings) == set(range(len(segments)))
+    assert max(encodings.values()) == 1
