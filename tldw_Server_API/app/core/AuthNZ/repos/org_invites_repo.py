@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import secrets
 import string
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, cast
@@ -21,6 +22,21 @@ from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 INVITE_CODE_LENGTH = 20
 INVITE_CODE_PREFIX = "INV-"
 INVITE_CODE_ALPHABET = string.ascii_uppercase + string.digits
+
+
+async def _postgres_expiry(conn: Any, instant: datetime) -> datetime:
+    """Bind UTC to both the original timestamp and timezone-aware invite schemas."""
+    aware = await conn.fetchval(
+        "SELECT atttypid = 'timestamptz'::regtype FROM pg_attribute "
+        "WHERE attrelid = 'org_invites'::regclass AND attname = 'expires_at'"
+    )
+    utc = _strip_tzinfo(instant)
+    return utc.replace(tzinfo=timezone.utc) if aware else utc
+
+
+def _utc_iso(value: datetime) -> str:
+    """Historical naive timestamps represent UTC, including upgraded rows."""
+    return _strip_tzinfo(value).replace(tzinfo=timezone.utc).isoformat()
 
 
 def generate_invite_code() -> str:
@@ -77,6 +93,7 @@ class AuthnzOrgInvitesRepo:
         """
         import json
 
+        metadata_json = json.dumps(metadata) if metadata is not None else None
         code = generate_invite_code()
         expires_at = datetime.now(timezone.utc) + timedelta(days=expiry_days)
 
@@ -93,14 +110,14 @@ class AuthnzOrgInvitesRepo:
                                   created_at, expires_at, max_uses, uses_count, is_active, description,
                                   allowed_email_domain
                         """,
-                        code, org_id, team_id, role_to_grant, created_by, _strip_tzinfo(expires_at),
-                        max_uses, description, allowed_email_domain, metadata
+                        code, org_id, team_id, role_to_grant, created_by, await _postgres_expiry(conn, expires_at),
+                        max_uses, description, allowed_email_domain, metadata_json
                     )
                     result = dict(row)
                     # Normalize datetime fields
                     for key in ("created_at", "expires_at"):
                         if isinstance(result.get(key), datetime):
-                            result[key] = result[key].isoformat()
+                            result[key] = _utc_iso(result[key])
                     return result
                 else:
                     # SQLite path
@@ -113,7 +130,7 @@ class AuthnzOrgInvitesRepo:
                         """,
                         (code, org_id, team_id, role_to_grant, created_by,
                          expires_at.isoformat(), max_uses, description, allowed_email_domain,
-                         json.dumps(metadata) if metadata else None)
+                         metadata_json)
                     )
                     invite_id = cur.lastrowid
                     cur2 = await conn.execute(
@@ -145,17 +162,17 @@ class AuthnzOrgInvitesRepo:
             logger.error(f"AuthnzOrgInvitesRepo.create_invite failed: {exc}")
             raise
 
-    async def get_invite_by_code(self, code: str) -> dict[str, Any] | None:
+    async def get_invite_by_code(self, code: str, *, conn: Any | None = None) -> dict[str, Any] | None:
         """
         Get invite details by code.
 
         Returns None if invite doesn't exist.
         """
+        lock_invite = conn is not None
         try:
-            async with self.db_pool.transaction() as conn:
+            async with (nullcontext(conn) if conn is not None else self.db_pool.transaction()) as conn:
                 if self._is_postgres(conn):
-                    row = await conn.fetchrow(
-                        """
+                    sql = """
                         SELECT i.id, i.code, i.org_id, i.team_id, i.role_to_grant, i.created_by,
                                i.created_at, i.expires_at, i.max_uses, i.uses_count, i.is_active,
                                i.description, i.allowed_email_domain, o.name as org_name, o.slug as org_slug,
@@ -164,15 +181,16 @@ class AuthnzOrgInvitesRepo:
                         JOIN organizations o ON o.id = i.org_id
                         LEFT JOIN teams t ON t.id = i.team_id
                         WHERE i.code = $1
-                        """,
-                        code
-                    )
+                        """
+                    if lock_invite:
+                        sql += " FOR UPDATE OF i"
+                    row = await conn.fetchrow(sql, code)
                     if not row:
                         return None
                     result = dict(row)
                     for key in ("created_at", "expires_at"):
                         if isinstance(result.get(key), datetime):
-                            result[key] = result[key].isoformat()
+                            result[key] = _utc_iso(result[key])
                     return result
                 else:
                     cur = await conn.execute(
@@ -232,7 +250,7 @@ class AuthnzOrgInvitesRepo:
                     result = dict(row)
                     for key in ("created_at", "expires_at"):
                         if isinstance(result.get(key), datetime):
-                            result[key] = result[key].isoformat()
+                            result[key] = _utc_iso(result[key])
                     return result
                 else:
                     cur = await conn.execute(
@@ -295,9 +313,9 @@ class AuthnzOrgInvitesRepo:
                 if not include_expired:
                     if self._is_postgres(conn):
                         conditions.append(f"expires_at > ${len(params) + 1}")
-                        params.append(_strip_tzinfo(datetime.now(timezone.utc)))
+                        params.append(await _postgres_expiry(conn, datetime.now(timezone.utc)))
                     else:
-                        conditions.append("expires_at > ?")
+                        conditions.append("julianday(i.expires_at) > julianday(?)")
                         params.append(datetime.now(timezone.utc).isoformat())
 
                 where_clause = " AND ".join(conditions)
@@ -335,7 +353,7 @@ class AuthnzOrgInvitesRepo:
                         d = dict(row)
                         for key in ("created_at", "expires_at"):
                             if isinstance(d.get(key), datetime):
-                                d[key] = d[key].isoformat()
+                                d[key] = _utc_iso(d[key])
                         results.append(d)
                     return results, total
                 else:
@@ -388,29 +406,24 @@ class AuthnzOrgInvitesRepo:
             logger.error(f"AuthnzOrgInvitesRepo.list_org_invites failed: {exc}")
             raise
 
-    async def increment_uses_count(self, invite_id: int) -> bool:
-        """
-        Increment the uses_count for an invite.
-
-        Returns True if successful, False if invite not found.
-        """
-        try:
-            async with self.db_pool.transaction() as conn:
-                if self._is_postgres(conn):
-                    result = await conn.execute(
-                        "UPDATE org_invites SET uses_count = uses_count + 1 WHERE id = $1",
-                        invite_id
-                    )
-                    return "UPDATE 1" in result
-                else:
-                    cur = await conn.execute(
-                        "UPDATE org_invites SET uses_count = uses_count + 1 WHERE id = ?",
-                        (invite_id,)
-                    )
-                    return cast(int, cur.rowcount) > 0
-        except Exception as exc:
-            logger.error(f"AuthnzOrgInvitesRepo.increment_uses_count failed: {exc}")
-            raise
+    async def increment_uses_count(self, invite_id: int, *, conn: Any | None = None) -> bool:
+        """Reserve a use only while the invite remains active, unexpired and below capacity."""
+        async with (nullcontext(conn) if conn is not None else self.db_pool.transaction()) as conn:
+            now = datetime.now(timezone.utc)
+            if self._is_postgres(conn):
+                result = await conn.execute(
+                    """UPDATE org_invites SET uses_count = uses_count + 1
+                       WHERE id = $1 AND is_active AND uses_count < max_uses AND expires_at > $2""",
+                    invite_id, await _postgres_expiry(conn, now),
+                )
+                return result == "UPDATE 1"
+            cur = await conn.execute(
+                """UPDATE org_invites SET uses_count = uses_count + 1
+                   WHERE id = ? AND is_active = 1 AND uses_count < max_uses
+                     AND julianday(expires_at) > julianday(?)""",
+                (invite_id, now.isoformat()),
+            )
+            return cur.rowcount == 1
 
     async def deactivate_invite(self, invite_id: int, org_id: int) -> bool:
         """
@@ -443,6 +456,7 @@ class AuthnzOrgInvitesRepo:
         user_id: int,
         ip_address: str | None = None,
         user_agent: str | None = None,
+        conn: Any | None = None,
     ) -> dict[str, Any]:
         """
         Record that a user redeemed an invite.
@@ -451,7 +465,7 @@ class AuthnzOrgInvitesRepo:
         Raises if user already redeemed this invite (UNIQUE constraint).
         """
         try:
-            async with self.db_pool.transaction() as conn:
+            async with (nullcontext(conn) if conn is not None else self.db_pool.transaction()) as conn:
                 if self._is_postgres(conn):
                     row = await conn.fetchrow(
                         """
@@ -521,10 +535,10 @@ class AuthnzOrgInvitesRepo:
             logger.error(f"AuthnzOrgInvitesRepo.record_redemption failed: {exc}")
             raise
 
-    async def has_user_redeemed(self, invite_id: int, user_id: int) -> bool:
+    async def has_user_redeemed(self, invite_id: int, user_id: int, *, conn: Any | None = None) -> bool:
         """Check if a user has already redeemed a specific invite."""
         try:
-            async with self.db_pool.transaction() as conn:
+            async with (nullcontext(conn) if conn is not None else self.db_pool.transaction()) as conn:
                 if self._is_postgres(conn):
                     row = await conn.fetchrow(
                         "SELECT 1 FROM org_invite_redemptions WHERE invite_id = $1 AND user_id = $2",
@@ -557,13 +571,13 @@ class AuthnzOrgInvitesRepo:
                 if self._is_postgres(conn):
                     if deactivate_only:
                         result = await conn.execute(
-                            "UPDATE org_invites SET is_active = FALSE WHERE expires_at < $1 AND is_active = TRUE",
-                            _strip_tzinfo(now)
+                            "UPDATE org_invites SET is_active = FALSE WHERE expires_at <= $1 AND is_active = TRUE",
+                            await _postgres_expiry(conn, now)
                         )
                     else:
                         result = await conn.execute(
-                            "DELETE FROM org_invites WHERE expires_at < $1",
-                            _strip_tzinfo(now)
+                            "DELETE FROM org_invites WHERE expires_at <= $1",
+                            await _postgres_expiry(conn, now)
                         )
                     # Parse affected rows from result string
                     import re
@@ -573,12 +587,12 @@ class AuthnzOrgInvitesRepo:
                     now_str = now.isoformat()
                     if deactivate_only:
                         cur = await conn.execute(
-                            "UPDATE org_invites SET is_active = 0 WHERE expires_at < ? AND is_active = 1",
+                            "UPDATE org_invites SET is_active = 0 WHERE julianday(expires_at) <= julianday(?) AND is_active = 1",
                             (now_str,)
                         )
                     else:
                         cur = await conn.execute(
-                            "DELETE FROM org_invites WHERE expires_at < ?",
+                            "DELETE FROM org_invites WHERE julianday(expires_at) <= julianday(?)",
                             (now_str,)
                         )
                     return cast(int, cur.rowcount)
