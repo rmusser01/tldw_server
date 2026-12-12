@@ -7323,10 +7323,8 @@ async def create_output(
         own_key = await enforce_llm_quota_on_own_key(current_user.id, llm_provider, model=payload.llm_model)
         items_for_summary = [
             {
-                "id": getattr(it, "id", None),
-                "title": getattr(it, "title", None),
-                "summary": getattr(it, "summary", None),
-                "content": getattr(it, "content", None),
+                field: getattr(it, field, None)
+                for field in ("id", "title", "summary", "content")
             }
             for it in items
         ]
@@ -7335,6 +7333,8 @@ async def create_output(
                 items_for_summary, api_name=llm_provider, provider_credentials=own_key,
                 model_override=payload.llm_model,
                 custom_prompt=payload.summarize_prompt,
+                db=db,
+                template_revision=_outputs_service.summary_template_revision(output_template or template_record),
             )
             for entry in items_for_summary:
                 item_id = entry.get("id")

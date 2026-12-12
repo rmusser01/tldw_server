@@ -21,7 +21,8 @@ Tables (per-user, colocated with Media DB):
 - scrape_run_items(run_id, media_id, source_id)
 - scraped_items(id, run_id, job_id, source_id, media_id, media_uuid, url, title,
                 summary, content, published_at, tags_json, status, reviewed,
-                queued_for_briefing, created_at)
+                queued_for_briefing, created_at, article_summary_fingerprint, article_summary_text,
+                article_summary_user_id, article_summary_job_created_at)
 - watchlist_ia_experiment_events(id, user_id, variant, session_id, previous_tab,
                 current_tab, transitions, visited_tabs_json, first_seen_at,
                 last_seen_at, elapsed_ms, reached_target, created_at)
@@ -51,6 +52,7 @@ from collections.abc import Generator, Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+from itertools import batched
 from typing import Any, NoReturn
 
 from loguru import logger
@@ -590,6 +592,8 @@ _WATCHLISTS_REQUIRED_TABLES = (
     "feed_websub_subscriptions",
     "deleted_jobs",
 )
+# Bind two values per lookup and one owner, below SQLite's legacy 999-parameter limit.
+_ARTICLE_SUMMARY_BATCH_SIZE = 400
 _SAVED_VIEW_DEFAULT_INDEX = "ux_watchlist_item_saved_views_default"
 _OUTPUT_PRESET_DEFAULT_INDEX = "ux_watchlist_output_presets_default"
 
@@ -745,15 +749,18 @@ class WatchlistsDatabase:
         table, so a database holding only part of the schema is rebuilt instead
         of being accepted. ``deleted_jobs`` is the last table the routine
         creates, which makes it the strongest single signal that a previous run
-        got all the way through. The default indexes distinguish older databases
-        that already contained all the tables.
+        got all the way through. The default indexes and generated summary
+        columns distinguish older databases that already contained all the tables.
 
         Failures propagate to :func:`ensure_once`, which logs them and rebuilds.
         """
         required_names = (*_WATCHLISTS_REQUIRED_TABLES, _SAVED_VIEW_DEFAULT_INDEX, _OUTPUT_PRESET_DEFAULT_INDEX)
         rows = self._backend.execute(
-            "SELECT name FROM sqlite_master WHERE (type='table' AND name IN "
-            "(?, ?, ?, ?, ?, ?)) OR (type='index' AND name IN (?, ?))",
+            "SELECT name FROM sqlite_master WHERE ((type='table' AND name IN "
+            "(?, ?, ?, ?, ?, ?)) OR (type='index' AND name IN (?, ?))) "
+            "AND 4 = (SELECT COUNT(*) FROM pragma_table_info('scraped_items') "
+            "WHERE name IN ('article_summary_fingerprint', 'article_summary_text', "
+            "'article_summary_user_id', 'article_summary_job_created_at'))",
             required_names,
         )
         # QueryResult yields dict rows, so the column has to be named:
@@ -1121,7 +1128,11 @@ class WatchlistsDatabase:
                 status TEXT NOT NULL,
                 reviewed INTEGER NOT NULL DEFAULT 0,
                 queued_for_briefing INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                article_summary_fingerprint TEXT,
+                article_summary_text TEXT,
+                article_summary_user_id TEXT,
+                article_summary_job_created_at TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_scraped_items_run ON scraped_items(run_id);
             CREATE INDEX IF NOT EXISTS idx_scraped_items_job ON scraped_items(job_id);
@@ -1485,7 +1496,11 @@ class WatchlistsDatabase:
                 status TEXT NOT NULL,
                 reviewed INTEGER NOT NULL DEFAULT 0,
                 queued_for_briefing INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                article_summary_fingerprint TEXT,
+                article_summary_text TEXT,
+                article_summary_user_id TEXT,
+                article_summary_job_created_at TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_scraped_items_run ON scraped_items(run_id);
             CREATE INDEX IF NOT EXISTS idx_scraped_items_job ON scraped_items(job_id);
@@ -1661,8 +1676,7 @@ class WatchlistsDatabase:
         def _col_exists(table: str, col: str) -> bool:
             try:
                 info = self.backend.get_table_info(table)
-                names = {str(c.get("name")) for c in info if c.get("name") is not None}
-                return col in names
+                return any(c.get("name") == col for c in info)
             except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
                 return False
 
@@ -1691,16 +1705,29 @@ class WatchlistsDatabase:
         if not _col_exists("scrape_run_items", "source_id"):
             with contextlib.suppress(_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
                 self.backend.execute("ALTER TABLE scrape_run_items ADD COLUMN source_id INTEGER", ())
-        if not _col_exists("scraped_items", "content"):
-            with contextlib.suppress(_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
-                self.backend.execute("ALTER TABLE scraped_items ADD COLUMN content TEXT", ())
-        if not _col_exists("scraped_items", "queued_for_briefing"):
-            with contextlib.suppress(_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
-                self.backend.execute(
-                    "ALTER TABLE scraped_items ADD COLUMN queued_for_briefing INTEGER NOT NULL DEFAULT 0",
-                    (),
-                )
+        self._ensure_scraped_item_columns()
         self._ensure_preference_default_indexes()
+
+    def _ensure_scraped_item_columns(self) -> None:
+        """Upgrade existing rows in place, leaving generated summaries empty until first use."""
+        backend = self.backend
+        columns = {column["name"] for column in backend.get_table_info("scraped_items")}
+        for name, definition in (
+            ("content", "TEXT"),
+            ("queued_for_briefing", "INTEGER NOT NULL DEFAULT 0"),
+            ("article_summary_fingerprint", "TEXT"),
+            ("article_summary_text", "TEXT"),
+            ("article_summary_user_id", "TEXT"),
+            ("article_summary_job_created_at", "TEXT"),
+        ):
+            if name in columns:
+                continue
+            try:
+                backend.execute(f"ALTER TABLE scraped_items ADD COLUMN {name} {definition}")
+            except _DatabaseError:
+                # A concurrent startup may already have added this column.
+                if name not in {column["name"] for column in backend.get_table_info("scraped_items")}:
+                    raise
 
     def _ensure_preference_default_indexes(self) -> None:
         """Keep the first listed historical default per scope and enforce that choice on future writes."""
@@ -6172,6 +6199,54 @@ class WatchlistsDatabase:
             "reviewed": int((row or {}).get("reviewed_count") or 0),
             "queued": int((row or {}).get("queued_count") or 0),
         }
+
+    def get_article_summaries(self, keys: dict[int, str]) -> dict[int, str]:
+        """Fetch only generated text matching this owner's requested item and fingerprint pairs."""
+        # Job deletion can leave items behind, and SQLite can reuse the job ID.
+        hits: dict[int, str] = {}
+        query = """
+            WITH requested(item_id, fingerprint) AS (VALUES {pairs})
+            SELECT si.id, si.article_summary_text
+            FROM requested r
+            JOIN scraped_items si ON si.id = r.item_id AND si.article_summary_fingerprint = r.fingerprint
+            JOIN scrape_jobs sj ON sj.id = si.job_id
+            WHERE sj.user_id = ? AND si.article_summary_user_id = sj.user_id
+              AND si.article_summary_job_created_at = sj.created_at
+        """
+        for batch in batched(keys.items(), _ARTICLE_SUMMARY_BATCH_SIZE):
+            placeholders = ", ".join("(?, ?)" for _ in batch)
+            params = tuple(value for pair in batch for value in pair) + (self.user_id,)
+            rows = self.backend.execute(query.replace("{pairs}", placeholders), params).rows
+            for row in rows:
+                text = row["article_summary_text"]
+                if text and text.strip():
+                    hits[int(row["id"])] = text
+        return hits
+
+    def save_article_summaries(self, entries: dict[int, tuple[str, str]]) -> None:
+        """Replace only generated text and its identity, checking current job ownership at write time."""
+        if not entries:
+            return
+        # Acquire item locks in stable order when two outputs cover overlapping articles.
+        updates = (
+            (fingerprint, text, item_id, self.user_id)
+            for item_id, (fingerprint, text) in sorted(entries.items())
+            if fingerprint.strip() and text.strip()
+        )
+        backend = self.backend
+        with backend.transaction() as connection:
+            for batch in batched(updates, _ARTICLE_SUMMARY_BATCH_SIZE):
+                backend.execute_many(
+                    """
+                    UPDATE scraped_items AS si
+                    SET article_summary_fingerprint = ?, article_summary_text = ?,
+                        article_summary_user_id = sj.user_id, article_summary_job_created_at = sj.created_at
+                    FROM scrape_jobs sj
+                    WHERE si.id = ? AND sj.id = si.job_id AND sj.user_id = ?
+                    """,
+                    batch,
+                    connection=connection,
+                )
 
     def get_items_by_ids(self, item_ids: list[int]) -> list[ScrapedItemRow]:
         if not item_ids:
