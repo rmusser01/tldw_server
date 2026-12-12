@@ -1629,8 +1629,16 @@ class ChromaDBManager:
         """Performs a vector search in the specified collection.
 
         ``embedding_timeout`` bounds the query embedding (the embeddings bridge's deadline); None keeps its default.
+        Resolve the live collection after inference. A missing collection returns no hits
+        without recreating a store another manager deleted while the provider was busy.
         """
-        target_collection = self.get_or_create_collection(collection_name)
+        if self.existing_only:
+            raise ChromaStorageError("vector_read_only", retryable=False)
+        if isinstance(self._lock, StorageSession):
+            self._lock.check_process()
+        if self.client is None:
+            raise ChromaStorageError("vector_closed", retryable=True)
+        name = collection_name or self.get_user_default_collection_name()
 
         query_embedding_model_id = embedding_model_id_override or self.default_embedding_model_id
         if not query_embedding_model_id:
@@ -1645,38 +1653,36 @@ class ChromaDBManager:
         else:
             effective_include_fields = include_fields  # Assume caller provides a correctly typed list
 
+        # Provider calls may retry. Never hold the per-store session across inference.
+        logger.info(
+            f"User '{self.user_id}': Vector search in '{name}' "
+            f"using model_id '{query_embedding_model_id}'. k={k}, Filter: {where_filter is not None}."
+        )
+        embedding_kwargs = {} if embedding_timeout is None else {"timeout": embedding_timeout}
+        try:
+            query_embedding = create_embedding(
+                text=query,
+                user_app_config=self.user_embedding_config,
+                model_id_override=query_embedding_model_id,
+                **embedding_kwargs,
+            )
+            if not query_embedding:
+                raise ValueError("Failed to generate query embedding")
+            if not isinstance(query_embedding, list) or not all(isinstance(x, (float, int)) for x in query_embedding):
+                raise TypeError("Query embedding is malformed")
+        except ValueError:
+            raise
+        except _CHROMA_NONCRITICAL_EXCEPTIONS as exc:
+            raise RuntimeError("Failed to generate query embedding") from exc
+
         with self._lock:
+            # close() may have run while the provider was working.
+            if self.client is None:
+                raise ChromaStorageError("vector_closed", retryable=True)
             try:
-                logger.info(
-                    f"User '{self.user_id}': Vector search in '{target_collection.name}' "
-                    f"using model_id '{query_embedding_model_id}'. k={k}, Filter: {where_filter is not None}."
-                )
-
-                embedding_kwargs = {} if embedding_timeout is None else {"timeout": embedding_timeout}
-                query_embedding_single: list[float] = create_embedding(
-                    text=query,
-                    user_app_config=self.user_embedding_config,  # Pass the main app_config
-                    model_id_override=query_embedding_model_id,
-                    **embedding_kwargs,
-                )
-
-                if not query_embedding_single or not isinstance(query_embedding_single, list) or \
-                        not all(isinstance(x, (float, int)) for x in query_embedding_single):
-                    logger.error(
-                        f"User '{self.user_id}': create_embedding did not return a valid List[float] for query '{query[:50]}...'. Got: {type(query_embedding_single)}")
-                    if not query_embedding_single:
-                        raise ValueError(f"Failed to generate query embedding for query: {query[:50]}...")
-                    raise TypeError(f"Query embedding is malformed: {query_embedding_single}")
-
-                query_embedding_list_for_chroma: list[list[float]] = [query_embedding_single]
-
-                if not query_embedding_list_for_chroma or not query_embedding_list_for_chroma[0]:
-                    logger.error(
-                        f"User '{self.user_id}': Failed to prepare a valid query embedding list for '{query[:50]}...'.")
-                    return []
-
+                target_collection = self.get_existing_collection_strict(name)
                 results: QueryResult = target_collection.query(
-                    query_embeddings=query_embedding_list_for_chroma,
+                    query_embeddings=[query_embedding],
                     n_results=k,
                     where=self._clean_metadata(where_filter) if where_filter else None,
                     include=effective_include_fields  # Pass the correctly typed list
@@ -1734,36 +1740,15 @@ class ChromaDBManager:
                     f"User '{self.user_id}': Found {len(output)} results for query in '{target_collection.name}'.")
                 return output
 
-            except ValueError as ve:
-                logger.error(
-                    f"User '{self.user_id}': Value error during vector search in '{target_collection.name}': {ve}",
-                    exc_info=True)
+            except NotFoundError:
+                logger.info(f"User '{self.user_id}': Collection '{name}' not found during search")
+                return []
+            except (ValueError, ChromaStorageError):
                 raise
-            # Use specific ChromaError imports if they work
-            except _CHROMA_NONCRITICAL_EXCEPTIONS as e:  # More general catch
-                error_str = str(e).lower()
-                # Try to identify if it's a Chroma-related "collection not found"
-                # This is more heuristic and less reliable than specific exception types
-                is_chroma_not_found = (
-                        type(e).__module__.startswith('chromadb.') and  # Check if error originates from chromadb
-                        "collection" in error_str and
-                        ("not found" in error_str or "does not exist" in error_str)
-                )
-
-                if is_chroma_not_found:
-                    # For vector_search:
-                    logger.warning(
-                        f"User '{self.user_id}': Collection '{target_collection.name}' not found during search: {e}")
-                    return []
-                    # For delete_collection:
-                    # logger.warning(f"User '{self.user_id}': Collection '{collection_name}' not found for deletion: {e}")
-                    # # Potentially do not raise
-                elif type(e).__module__.startswith('chromadb.'):  # Other Chroma-originated error
-                    logger.error(f"User '{self.user_id}': ChromaDB-related error: {e}", exc_info=True)
-                    raise RuntimeError(f"ChromaDB operation failed: {e}") from e
-                else:  # Other unexpected error
-                    logger.error(f"User '{self.user_id}': Unexpected error: {e}", exc_info=True)
-                    raise RuntimeError(f"Unexpected error during operation: {e}") from e
+            except ChromaError as exc:
+                raise RuntimeError(f"ChromaDB operation failed: {exc}") from exc
+            except _CHROMA_NONCRITICAL_EXCEPTIONS as exc:
+                raise RuntimeError(f"Unexpected error during operation: {exc}") from exc
 
     def reset_chroma_collection(self, collection_name: Optional[str] = None):
         """Resets (deletes and recreates) a ChromaDB collection."""
