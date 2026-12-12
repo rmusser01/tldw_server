@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import asdict
+from functools import partial
 from pathlib import Path
 from typing import Any
 
+import anyio
 from fastapi import APIRouter, Depends, File, Response, UploadFile, status
 from loguru import logger
 from starlette.responses import JSONResponse
@@ -19,10 +20,6 @@ from tldw_Server_API.app.api.v1.API_Deps.storage_quota_guard import guard_storag
 from tldw_Server_API.app.api.v1.endpoints import media as media_mod
 from tldw_Server_API.app.api.v1.schemas.media_request_models import ProcessCodeForm
 from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
-from tldw_Server_API.app.core.Ingestion_Media_Processing.code_utils import (
-    chunk_code_lines,
-    detect_code_language,
-)
 from tldw_Server_API.app.core.Ingestion_Media_Processing.input_sourcing import (
     TempDirManager,
     save_uploaded_files,
@@ -34,11 +31,62 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.pipeline import (
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink import (
     CODE_FILE_EXTENSIONS,
 )
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.testing import is_test_mode
 import tldw_Server_API.app.core.Ingestion_Media_Processing.code_utils as _code_utils
 import tldw_Server_API.app.core.Ingestion_Media_Processing.download_utils as _download_utils
 
 router = APIRouter()
+
+
+def _process_code_item(item: ProcessItem, form: ProcessCodeForm) -> dict[str, Any]:
+    """Read and chunk one staged item synchronously in a worker."""
+    result: dict[str, Any] = {
+        "status": "Success",
+        "input_ref": item.input_ref,
+        "processing_source": str(item.local_path),
+        "media_type": "code",
+        "metadata": {},
+        "content": None,
+        "chunks": None,
+        "analysis": None,
+        "keywords": None,
+        "warnings": None,
+        "analysis_details": {},
+        "db_id": None,
+        "db_message": "Processing only endpoint.",
+    }
+    try:
+        text = _code_utils.read_text_safe(item.local_path)
+    except Exception:
+        try:
+            if is_test_mode():
+                logger.warning("TEST_MODE: process-code read error")
+        except Exception:
+            logger.debug("Failed to emit TEST_MODE read-error diagnostics")
+        result.update(status="Error", error="Failed to read code file")
+        return result
+
+    filename = item.local_path.name
+    language = _code_utils.detect_code_language(filename)
+    chunks = []
+    if form.perform_chunking:
+        try:
+            chunks, warning = _code_utils.chunk_code(
+                text, form.chunk_method, form.chunk_size, form.chunk_overlap, language
+            )
+            if warning:
+                result.update(status="Warning", warnings=[warning])
+        except _code_utils.CodeChunkLimitError as exc:
+            result.update(status="Error", error=str(exc))
+            return result
+
+    result.update(
+        content=text,
+        chunks=chunks,
+        metadata={"language": language, "filename": filename, "lines": text.count("\n") + 1},
+    )
+    return result
 
 
 @router.post(
@@ -216,139 +264,12 @@ async def process_code_endpoint(
         async def _code_batch_processor(
             process_items: list[ProcessItem],
         ) -> list[dict[str, Any]]:
-            results: list[dict[str, Any]] = []
+            # Submit one item at a time to AnyIO's bounded pool. Drain the
+            # active worker before cancellation can release the staging directory.
+            results = []
             for item in process_items:
-                local_path = item.local_path
-                input_ref = item.input_ref
-                filename = local_path.name
-                language = detect_code_language(filename)
-                try:
-                    text = _code_utils.read_text_safe(local_path)
-                except Exception as exc:
-                    # TEST_MODE diagnostics for read errors after successful save
-                    try:
-                        if is_test_mode():
-                            logger.warning("TEST_MODE: process-code read error")
-                    except Exception:
-                        logger.debug("Failed to emit TEST_MODE read-error diagnostics")
-                    results.append(
-                        {
-                            "status": "Error",
-                            "input_ref": input_ref,
-                            "processing_source": str(local_path),
-                            "media_type": "code",
-                            "error": "Failed to read code file",
-                            "metadata": {},
-                            "content": None,
-                            "chunks": None,
-                            "analysis": None,
-                            "keywords": None,
-                            "warnings": None,
-                            "analysis_details": {},
-                            "db_id": None,
-                            "db_message": "Processing only endpoint.",
-                        }
-                    )
-                    continue
-
-                chunks = []
-                op_status = "Success"
-                op_warnings: list[str] | None = None
-
-                if form_data.perform_chunking:
-                    if str(form_data.chunk_method or "code").lower() == "lines":
-                        chunks = chunk_code_lines(
-                            text,
-                            form_data.chunk_size,
-                            form_data.chunk_overlap,
-                            language,
-                        )
-                    else:
-                        from tldw_Server_API.app.core.Chunking.chunker import (  # noqa: WPS433
-                            Chunker,
-                            ChunkerConfig,
-                        )
-
-                        try:
-                            chunker = Chunker(
-                                config=ChunkerConfig(
-                                    default_method="code",
-                                    default_max_size=form_data.chunk_size,
-                                    default_overlap=form_data.chunk_overlap,
-                                )
-                            )
-                            crs = chunker.chunk_text_with_metadata(
-                                text,
-                                method="code",
-                                max_size=form_data.chunk_size,
-                                overlap=form_data.chunk_overlap,
-                                language=language,
-                            )
-                            total = len(crs)
-                            chunks = []
-                            for idx, cr in enumerate(crs):
-                                md = asdict(cr.metadata)
-                                opts = md.pop("options", {}) or {}
-                                md.update(opts)
-                                md.setdefault("chunk_method", "code")
-                                md.setdefault("language", language)
-                                if md.get("start_line") is None or md.get("end_line") is None:
-                                    try:
-                                        blocks = md.get("blocks") or []
-                                        starts = [
-                                            b.get("start_line")
-                                            for b in blocks
-                                            if isinstance(b, dict) and b.get("start_line") is not None
-                                        ]
-                                        ends = [
-                                            b.get("end_line")
-                                            for b in blocks
-                                            if isinstance(b, dict) and b.get("end_line") is not None
-                                        ]
-                                        if starts:
-                                            md["start_line"] = int(min(starts))
-                                        if ends:
-                                            md["end_line"] = int(max(ends))
-                                    except Exception:
-                                        logger.debug("Failed to derive code chunk line bounds")
-                                md["chunk_index"] = idx + 1
-                                md["total_chunks"] = total
-                                chunks.append({"text": cr.text, "metadata": md})
-                        except Exception as code_chunk_err:  # pragma: no cover - rare fallback
-                            chunks = chunk_code_lines(
-                                text,
-                                form_data.chunk_size,
-                                form_data.chunk_overlap,
-                                language,
-                            )
-                            op_status = "Warning"
-                            op_warnings = [
-                                "Structure-aware code chunker failed; "
-                                f"fell back to line chunking: {code_chunk_err}"
-                            ]
-
-                results.append(
-                    {
-                        "status": op_status,
-                        "input_ref": input_ref,
-                        "processing_source": str(local_path),
-                        "media_type": "code",
-                        "content": text,
-                        "metadata": {
-                            "language": language,
-                            "filename": filename,
-                            "lines": text.count("\n") + 1,
-                        },
-                        "chunks": chunks,
-                        "analysis": None,
-                        "keywords": None,
-                        "warnings": op_warnings,
-                        "analysis_details": {},
-                        "db_id": None,
-                        "db_message": "Processing only endpoint.",
-                    }
-                )
-
+                work = anyio.to_thread.run_sync(_process_code_item, item, form_data)
+                results.append(await await_owned_worker(work))
             return results
 
         # Use shared batch processor to compute counts and ordering while the
@@ -366,7 +287,8 @@ async def process_code_endpoint(
             status.HTTP_207_MULTI_STATUS if batch["results"] else status.HTTP_400_BAD_REQUEST
         )
     )
-    resp = JSONResponse(status_code=final_status, content=batch)
+    # Encoding a large successful batch also belongs off the event loop.
+    resp = await anyio.to_thread.run_sync(partial(JSONResponse, status_code=final_status, content=batch))
     propagate_billing_headers(injected_response, resp)
     return resp
 
