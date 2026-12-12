@@ -263,6 +263,23 @@ describe("NotesManagerPage NL-15 Trash polish", { timeout: 60_000 }, () => {
     expect(content).not.toMatch(/cloud backup|retention policy/)
   })
 
+  it("keeps Restore primary and says how many notes Empty Trash deletes (R2-SAF-04)", async () => {
+    mockConfirmDanger.mockResolvedValue(false)
+    renderPage()
+
+    fireEvent.click(await screen.findByTestId("notes-mode-trash"))
+    const purge = await screen.findByTestId("notes-trash-purge-n-trash", undefined, { timeout: 10_000 })
+    expect(purge.className).toMatch(/ant-btn-variant-text/)
+    expect(screen.getByTestId("notes-restore-n-trash").className).toMatch(/ant-btn-variant-solid/)
+
+    const emptyTrash = screen.getByTestId("notes-trash-empty-button")
+    expect(emptyTrash).toHaveTextContent("Empty Trash (1)")
+    fireEvent.click(emptyTrash)
+    await waitFor(() => expect(mockConfirmDanger).toHaveBeenCalled())
+    const { content } = mockConfirmDanger.mock.calls[0][0] as { content: string }
+    expect(content).toContain("All 1 notes in Trash are permanently deleted.")
+  })
+
   it("goes back to the notes from the Trash guidance", async () => {
     renderPage()
 

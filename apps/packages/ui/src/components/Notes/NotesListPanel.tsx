@@ -939,6 +939,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                         {onPurgeNote && (
                           <Button
                             size="small"
+                            type="text"
                             danger
                             disabled={restoreDisabled}
                             onClick={() => onPurgeNote(item.id, item.version)}

@@ -1622,10 +1622,19 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       title: t('option:notesSearch.emptyTrashConfirmTitle', {
         defaultValue: 'Empty Trash permanently?'
       }),
-      content: t('option:notesSearch.emptyTrashConfirmBody', {
-        defaultValue:
-          "Every note in Trash is permanently deleted. Synced devices remove their copies too. This can't be undone."
-      }),
+      // A Trash search narrows the list, not what Empty Trash deletes, so give a count only without one.
+      content: list.trashQuery
+        ? t('option:notesSearch.emptyTrashConfirmBody', {
+            defaultValue:
+              "Every note in Trash is permanently deleted. Synced devices remove their copies too. This can't be undone."
+          })
+        : t('option:notesSearch.emptyTrashConfirmBodyCount', {
+            defaultValue:
+              "All {{count}} notes in Trash are permanently deleted. Synced devices remove their copies too. This can't be undone.",
+            defaultValue_one:
+              "The note in Trash is permanently deleted. Synced devices remove their copies too. This can't be undone.",
+            count: list.total
+          }),
       okText: t('option:notesSearch.emptyTrashAction', {
         defaultValue: 'Empty Trash'
       }),

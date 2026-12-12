@@ -675,9 +675,12 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         }}
                         data-testid="notes-trash-empty-button"
                       >
-                        {t('option:notesSearch.emptyTrashAction', {
-                          defaultValue: 'Empty Trash'
-                        })}
+                        {trashQuery
+                          ? t('option:notesSearch.emptyTrashAction', { defaultValue: 'Empty Trash' })
+                          : t('option:notesSearch.emptyTrashActionCount', {
+                              defaultValue: 'Empty Trash ({{count}})',
+                              count: total
+                            })}
                       </Button>
                     </div>
                   )}
