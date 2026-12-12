@@ -7,9 +7,9 @@ from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.auth_governor import get_auth_governor
 from tldw_Server_API.app.core.AuthNZ.key_resolution import resolve_api_key_by_hash
-from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.testing import env_flag_enabled
+from tldw_Server_API.app.core.Usage.llm_budget_admission import budget_already_admitted, budget_principal
 
 
 async def enforce_llm_budget(request: Request) -> None:
@@ -76,44 +76,9 @@ async def enforce_llm_budget(request: Request) -> None:
             logger.debug("LLM guard: skipping budget enforcement (no api_key_id)")
         return
 
-    # Construct an AuthPrincipal for governance decisions. Prefer an existing
-    # AuthContext when available; otherwise derive a minimal principal from
-    # request.state.
-    principal: AuthPrincipal | None = None
-    existing_ctx = getattr(request.state, "auth", None)
-    if isinstance(existing_ctx, AuthContext):
-        principal = existing_ctx.principal
-    if principal is None:
-        # Best-effort principal derived from request.state attributes
-        user_id_value = getattr(request.state, "user_id", None)
-        try:
-            user_id_int = int(user_id_value) if user_id_value is not None else None
-        except (TypeError, ValueError):
-            user_id_int = None
-
-        def _coerce_int_list(raw):
-            try:
-                if isinstance(raw, (list, tuple)):
-                    return [int(x) for x in raw if x is not None]
-            except (TypeError, ValueError):
-                pass
-            return []
-
-        org_ids = _coerce_int_list(getattr(request.state, "org_ids", None))
-        team_ids = _coerce_int_list(getattr(request.state, "team_ids", None))
-        principal = AuthPrincipal(
-            kind="api_key",
-            user_id=user_id_int,
-            api_key_id=key_id,
-            subject=None,
-            token_type="api_key",
-            jti=None,
-            roles=[],
-            permissions=[],
-            is_admin=False,
-            org_ids=org_ids,
-            team_ids=team_ids,
-        )
+    principal = budget_principal(request, key_id)
+    if budget_already_admitted(request, principal, key_id):
+        return
 
     auth_gov = await get_auth_governor()
     result = await auth_gov.check_llm_budget_for_api_key(principal, key_id)

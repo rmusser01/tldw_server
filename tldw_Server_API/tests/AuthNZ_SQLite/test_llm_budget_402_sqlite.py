@@ -107,6 +107,28 @@ async def test_llm_budget_middleware_returns_402_on_overage(tmp_path, monkeypatc
         assert principal.get("user_id") == user_id
 
 
+def _record_budget_reads(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int]]:
+    """Count the real repository calls without replacing queries or their results."""
+    from tldw_Server_API.app.core.AuthNZ.repos.api_keys_repo import AuthnzApiKeysRepo
+    from tldw_Server_API.app.core.AuthNZ.repos.usage_repo import AuthnzUsageRepo
+
+    reads = []
+
+    def track(repo, name):
+        original = getattr(repo, name)
+
+        async def counted(self, *args, **kwargs):
+            reads.append((name, args[0] if args else kwargs["key_id"]))
+            return await original(self, *args, **kwargs)
+
+        monkeypatch.setattr(repo, name, counted)
+
+    track(AuthnzApiKeysRepo, "fetch_key_limits")
+    track(AuthnzUsageRepo, "summarize_key_day")
+    track(AuthnzUsageRepo, "summarize_key_rolling_window")
+    return reads
+
+
 @pytest.mark.asyncio
 async def test_llm_budget_allows_under_budget_chat_sqlite(tmp_path, monkeypatch, fresh_services):
     monkeypatch.setenv("AUTH_MODE", "multi_user")
@@ -145,6 +167,7 @@ async def test_llm_budget_allows_under_budget_chat_sqlite(tmp_path, monkeypatch,
 
     app_settings["CSRF_ENABLED"] = False
     _override_chat_deps(app, monkeypatch, tmp_path / "chacha_under_budget.db")
+    reads = _record_budget_reads(monkeypatch)
 
     try:
         with TestClient(app) as client:
@@ -155,6 +178,11 @@ async def test_llm_budget_allows_under_budget_chat_sqlite(tmp_path, monkeypatch,
             )
             assert r.status_code == 200, r.text
             assert r.json().get("choices")
+            assert reads == [
+                ("fetch_key_limits", vk["id"]),
+                ("summarize_key_day", vk["id"]),
+                ("summarize_key_rolling_window", vk["id"]),
+            ]
     finally:
         app.dependency_overrides.pop(chacha_deps.get_chacha_db_for_user, None)
 
