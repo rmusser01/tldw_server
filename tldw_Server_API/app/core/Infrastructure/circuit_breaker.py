@@ -502,9 +502,16 @@ class CircuitBreaker:
         row = self._state_store.load(self.name)
         self._last_store_sync = now
         if row is None:
+            self._state_store_version = 0
             return
         stored, version = row
-        if version > self._state_store_version:
+        # Unlike a bulk listing, this is a fresh read under our lock. A peer
+        # can delete and re-create the row, restarting its version at one.
+        if (
+            version != self._state_store_version
+            or stored.state != self._state
+            or stored.last_state_change_time != self._last_state_change_time
+        ):
             self._apply_stored_state_locked(stored, version=version)
 
     @staticmethod
@@ -1128,6 +1135,12 @@ class CircuitBreaker:
             return True, None
 
         try:
+            if self._state_store_version == 0:
+                # A deleted row cannot grant leases. Restore the probe limit
+                # only on admission, without overwriting a peer's replacement.
+                self._state_store_version = self._state_store.upsert(
+                    self.name, self._to_stored_state_locked(), expected_version=0
+                )
             lease = self._state_store.acquire_probe_lease(
                 self.name,
                 max_calls=self.config.half_open_max_calls,
@@ -1135,6 +1148,9 @@ class CircuitBreaker:
                 owner_id=self._lease_owner_id,
                 required_state=CircuitState.HALF_OPEN,
             )
+        except _StoreOptimisticLockError:
+            # The peer won the insert. Use the same fresh guard as a rejected lease.
+            lease = None
         except Exception as exc:  # noqa: BLE001
             logger.warning("Circuit breaker '{}' failed to acquire distributed probe lease: {}", self.name, exc)
             return False, None

@@ -1181,6 +1181,68 @@ class TestPersistentStore:
         assert detached_active == 0
         assert second.is_closed and first.is_closed
 
+    def test_peer_wins_recreation_before_probe(self, tmp_path, monkeypatch) -> None:
+        """A concurrent OPEN replacement wins even after observing a missing row."""
+        path = tmp_path / "race.db"
+        db = CircuitBreakerRegistryDB(path)
+        local = CircuitBreaker("shared", state_store=db)
+        local.force_half_open()
+        peer_db = CircuitBreakerRegistryDB(path)
+        peer_db.delete("shared")
+        assert local.can_attempt()
+        assert db.load("shared") is None
+        upsert = db.upsert
+
+        def recreate(name, state, **kwargs):
+            peer = CircuitBreaker(name, state_store=peer_db)
+            peer.force_open()
+            return upsert(name, state, **kwargs)
+
+        monkeypatch.setattr(db, "upsert", recreate)
+        with pytest.raises(CircuitBreakerOpenError, match="is OPEN"):
+            local.call(_succeed)
+        assert local.is_open
+        assert db.count_active_probe_leases("shared") == 0
+
+    @pytest.mark.parametrize("replacement", ["deleted", "closed", "reset", "open"])
+    @pytest.mark.parametrize("async_call", [False, True], ids=["sync", "async"])
+    @pytest.mark.asyncio
+    async def test_live_worker_after_peer_removal(self, tmp_path, replacement: str, async_call: bool) -> None:
+        """Removing a row cannot strand a worker or let it bypass a fresh OPEN row."""
+        path = str(tmp_path / "replacement.db")
+        local = CircuitBreakerRegistry(persistence_enabled=True, db_path=path)
+        peer = CircuitBreakerRegistry(persistence_enabled=True, db_path=path)
+        breaker = local.get_or_create("shared")
+        breaker.force_half_open()
+        peer.remove("shared")
+        if replacement != "deleted":
+            other = peer.get_or_create("shared")
+            if replacement == "reset":
+                other.reset()  # The replacement has the old row's version.
+            if replacement == "open":
+                other.force_open()
+
+        if replacement == "open":
+            assert not breaker.can_attempt()
+            with pytest.raises(CircuitBreakerOpenError):
+                if async_call:
+                    await breaker.call_async(_async_succeed)
+                else:
+                    breaker.call(_succeed)
+            assert other.is_open
+        else:
+            assert breaker.can_attempt()
+            result = await breaker.call_async(_async_succeed) if async_call else breaker.call(_succeed)
+            assert result == "ok"
+            if replacement == "deleted":
+                # Re-creation must preserve the default two-probe recovery threshold.
+                assert breaker.is_half_open
+                assert breaker.success_count == 1
+                result = await breaker.call_async(_async_succeed) if async_call else breaker.call(_succeed)
+                assert result == "ok"
+            assert breaker.is_closed
+        assert CircuitBreakerRegistryDB(path).count_active_probe_leases("shared") == 0
+
     @pytest.mark.asyncio
     async def test_cancelled_probe_releases_live_slot_without_recording_outcome(self, tmp_path):
         path = tmp_path / "cancel.db"
