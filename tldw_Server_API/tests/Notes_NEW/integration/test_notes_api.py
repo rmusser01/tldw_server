@@ -567,6 +567,16 @@ def test_each_listed_note_says_whether_its_body_was_cut(client_with_notes_db: Te
     ) == {"Short": False}
 
 
+def test_the_contract_lists_content_truncated_as_always_present(client_with_notes_db: TestClient):
+    """Every listed note carries content_truncated, so generated clients see a required
+    field and never treat a missing flag as a whole body."""
+    schemas = client_with_notes_db.app.openapi()["components"]["schemas"]
+
+    assert "content_truncated" in schemas["NoteListItem"]["required"]
+    assert "content_truncated" in schemas["NoteSearchResult"]["required"]
+    assert "content_truncated" not in schemas["NoteResponse"]["properties"]
+
+
 def test_create_note_invalid_links_404(client_with_notes_db: TestClient):
     client = client_with_notes_db
 
