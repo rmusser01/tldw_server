@@ -499,7 +499,7 @@ class TestSearchOperations:
             "distances": [[0.1, 0.2]],
             "metadatas": [[{"key": "value1"}, {"key": "value2"}]]
         }
-        mock_chroma_client.get_or_create_collection.return_value = mock_collection
+        mock_chroma_client.get_collection.return_value = mock_collection
 
         # Mock embedding creation
         with patch('tldw_Server_API.app.core.Embeddings.ChromaDB_Library.create_embedding', return_value=[0.1, 0.2, 0.3]):
@@ -528,7 +528,7 @@ class TestSearchOperations:
             "distances": [[0.1]],
             "metadatas": [[{"category": "test"}]]
         }
-        mock_chroma_client.get_or_create_collection.return_value = mock_collection
+        mock_chroma_client.get_collection.return_value = mock_collection
 
         with patch('tldw_Server_API.app.core.Embeddings.ChromaDB_Library.create_embedding', return_value=[0.1, 0.2, 0.3]):
             results = chromadb_manager.vector_search(
@@ -553,7 +553,7 @@ class TestSearchOperations:
             "metadatas": None,
             "distances": [[0.1]]
         }
-        mock_chroma_client.get_or_create_collection.return_value = mock_collection
+        mock_chroma_client.get_collection.return_value = mock_collection
 
         with patch('tldw_Server_API.app.core.Embeddings.ChromaDB_Library.create_embedding', return_value=[0.1, 0.2, 0.3]):
             results = chromadb_manager.vector_search(
@@ -604,7 +604,7 @@ class TestSearchOperations:
             "distances": [[]],
             "metadatas": [[]]
         }
-        mock_chroma_client.get_or_create_collection.return_value = mock_collection
+        mock_chroma_client.get_collection.return_value = mock_collection
 
         with patch('tldw_Server_API.app.core.Embeddings.ChromaDB_Library.create_embedding', return_value=[0.1, 0.2, 0.3]):
             results = chromadb_manager.vector_search("test", "test", k=5, embedding_model_id_override="text-embedding-ada-002")

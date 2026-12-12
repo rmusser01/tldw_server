@@ -445,7 +445,7 @@ def test_vector_search_log_omits_query_text(mock_chroma_client, tmp_path, monkey
         "metadatas": [[{"source": "unit"}]],
         "distances": [[0.1]],
     }
-    mock_chroma_client.get_or_create_collection.return_value = mock_coll
+    mock_chroma_client.get_collection.return_value = mock_coll
 
     monkeypatch.setattr(cdl, "logger", _Logger())
     monkeypatch.setattr(cdl, "create_embedding", lambda text, user_app_config, model_id_override: [0.1, 0.2, 0.3])
