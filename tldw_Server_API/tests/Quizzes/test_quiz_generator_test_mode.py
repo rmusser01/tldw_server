@@ -4,6 +4,7 @@ from unittest.mock import Mock
 import pytest
 
 from tldw_Server_API.app.core.Claims_Extraction.artifact_verification import ArtifactVerificationResult
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, ConstraintViolationError
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
@@ -1543,8 +1544,14 @@ def generated_quiz_store(request, tmp_path):
 
 def test_generated_quiz_rolls_back_failed_second_question_and_can_retry(generated_quiz_store):
     db = generated_quiz_store
-    with pytest.raises(CharactersRAGDBError, match="question_text"):
+    with pytest.raises(CharactersRAGDBError, match="Failed to create generated quiz") as rejected:
         _persist_numbered_questions(db, 3, fail_second=True)
+    if db.backend_type == BackendType.POSTGRESQL:
+        # PostgreSQL keeps the constraint class and redacts the driver's detail.
+        assert isinstance(rejected.value.__cause__, ConstraintViolationError)  # nosec B101
+    else:
+        assert "quiz_questions.question_text" in str(rejected.value.__cause__)  # nosec B101
+
     assert db.list_quizzes()["count"] == 0
     with db.transaction() as conn:
         assert conn.execute("SELECT count(*) AS total FROM quiz_questions").fetchone()["total"] == 0
