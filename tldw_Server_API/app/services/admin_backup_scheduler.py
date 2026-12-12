@@ -13,6 +13,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
+from apscheduler.jobstores.base import JobLookupError
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.date import DateTrigger
 from loguru import logger
@@ -86,7 +87,6 @@ class _AdminBackupScheduler:
 
         pool = await get_db_pool()
         repo = AuthnzBackupSchedulesRepo(pool)
-        await repo.ensure_schema()
         self._repo = repo
         self._service = AdminBackupSchedulesService(repo=repo)
         return repo
@@ -96,9 +96,17 @@ class _AdminBackupScheduler:
             if self._started:
                 return
             tz = os.getenv("ADMIN_BACKUP_SCHEDULER_TZ", "UTC")
+            repo = await self._ensure_repo()
+            await repo.ensure_execution_schema()
             self._aps = AsyncIOScheduler(timezone=tz)
-            self._aps.start()
-            await self._load_all()
+            self._aps.start(paused=True)
+            try:
+                await self._load_all()
+                self._aps.resume()
+            except BaseException:
+                self._aps.shutdown(wait=False)
+                self._aps = None
+                raise
             try:
                 interval = int(os.getenv("ADMIN_BACKUP_SCHEDULER_RESCAN_SEC", "300") or 300)
             except _NONCRITICAL_EXCEPTIONS:
@@ -112,8 +120,8 @@ class _AdminBackupScheduler:
                         await self._rescan_once()
                     except asyncio.CancelledError:
                         break
-                    except _NONCRITICAL_EXCEPTIONS:
-                        logger.debug("Admin backup scheduler rescan error")
+                    except Exception as exc:  # noqa: BLE001 - retry transient database failures at the next scan
+                        logger.warning("Admin backup scheduler rescan failed ({})", type(exc).__name__)
 
             self._rescan_task = asyncio.create_task(_rescan_loop(), name="admin_backup_scheduler_rescan")
             self._started = True
@@ -138,43 +146,23 @@ class _AdminBackupScheduler:
             self._started = False
             logger.info("Admin backup scheduler stopped")
 
-    async def _list_all_schedules(self) -> list[dict[str, Any]]:
-        repo = await self._ensure_repo()
-        items: list[dict[str, Any]] = []
-        offset = 0
-        page_size = 200
-        while True:
-            page, total = await repo.list_schedules(limit=page_size, offset=offset, include_deleted=False)
-            items.extend(page)
-            offset += len(page)
-            if not page or offset >= int(total):
-                break
-        return items
-
     async def _load_all(self) -> None:
-        loaded = 0
-        for item in await self._list_all_schedules():
-            if item.get("deleted_at") is None and not bool(item.get("is_paused")):
-                self._add_job(item)
-                loaded += 1
-        if loaded:
-            logger.info("Admin backup scheduler registered {} schedule(s)", loaded)
-
-    async def _rescan_once(self) -> None:
+        """Reconcile from stable pages while holding the scheduler lifecycle lock."""
         if not self._aps:
             return
-        desired: set[str] = set()
-        for item in await self._list_all_schedules():
-            if item.get("deleted_at") is None and not bool(item.get("is_paused")):
-                desired.add(str(item["id"]))
-                self._add_job(item)
-        try:
-            current_ids = {job.id for job in (self._aps.get_jobs() or [])}
-            for stale_id in list(current_ids - desired):
-                with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
-                    self._aps.remove_job(stale_id)
-        except _NONCRITICAL_EXCEPTIONS:
-            pass
+        repo = await self._ensure_repo()
+        stale = {job.id for job in self._aps.get_jobs()}
+        async for item in repo.iter_active_timers():
+            stale.discard(item["id"])
+            self._add_job(item)
+        # An interrupted page must never cause unvisited timers to be dropped.
+        for schedule_id in stale:
+            with contextlib.suppress(JobLookupError):
+                self._aps.remove_job(schedule_id)
+
+    async def _rescan_once(self) -> None:
+        async with self._lock:
+            await self._load_all()
 
     async def reconcile_schedule(self, *, schedule_id: str) -> None:
         async with self._lock:
@@ -206,11 +194,13 @@ class _AdminBackupScheduler:
             logger.warning("Admin backup scheduler invalid next_run_at for {}", item.get("id"))
             return
         try:
-            with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
-                self._aps.remove_job(str(item["id"]))
+            current = self._aps.get_job(str(item["id"]))
+            if current is not None and current.next_run_time == run_dt:
+                return
             self._aps.add_job(
                 self._run_schedule,
                 trigger=DateTrigger(run_date=run_dt),
+                replace_existing=True,
                 id=str(item["id"]),
                 args=[str(item["id"]), run_dt],
                 max_instances=1,
@@ -309,9 +299,10 @@ class _AdminBackupScheduler:
                 next_run_at=next_run_at,
                 last_run_at=run_slot_utc,
             )
-        updated = await repo.get_schedule(schedule_id, include_deleted=True)
-        if updated and updated.get("deleted_at") is None and not bool(updated.get("is_paused")):
-            self._add_job(updated)
+        async with self._lock:
+            updated = await repo.get_schedule(schedule_id, include_deleted=True)
+            if updated and updated.get("deleted_at") is None and not bool(updated.get("is_paused")):
+                self._add_job(updated)
 
     async def _published_job_id(
         self, repo: AuthnzBackupSchedulesRepo, key: str, owner: int | None, run_id: str, schedule_id: str

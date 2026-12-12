@@ -10,62 +10,9 @@ from uuid import uuid4
 
 from loguru import logger
 
-from tldw_Server_API.app.core.AuthNZ.backup_run_execution import BACKUP_RUN_STATE_DDL
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
-from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import execute, fetch_one, fetch_value, row_dict
+from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import execute, fetch_one, row_dict
 
-
-_SQLITE_BACKUP_SCHEDULES_DDL = (
-    """
-    CREATE TABLE IF NOT EXISTS backup_schedules (
-        id TEXT PRIMARY KEY,
-        dataset TEXT NOT NULL,
-        target_user_id INTEGER,
-        target_scope_key TEXT NOT NULL,
-        frequency TEXT NOT NULL,
-        time_of_day TEXT NOT NULL,
-        timezone TEXT NOT NULL,
-        anchor_day_of_week INTEGER,
-        anchor_day_of_month INTEGER,
-        retention_count INTEGER NOT NULL,
-        is_paused INTEGER NOT NULL DEFAULT 0,
-        created_by_user_id INTEGER,
-        updated_by_user_id INTEGER,
-        created_at TIMESTAMP NOT NULL,
-        updated_at TIMESTAMP NOT NULL,
-        next_run_at TIMESTAMP,
-        last_run_at TIMESTAMP,
-        last_status TEXT,
-        last_job_id TEXT,
-        last_error TEXT,
-        deleted_at TIMESTAMP
-    )
-    """,
-    """
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_backup_schedules_target_scope_active
-    ON backup_schedules(target_scope_key)
-    WHERE deleted_at IS NULL
-    """,
-    "CREATE INDEX IF NOT EXISTS idx_backup_schedules_next_run_at ON backup_schedules(next_run_at)",
-    "CREATE INDEX IF NOT EXISTS idx_backup_schedules_deleted_at ON backup_schedules(deleted_at)",
-    """
-    CREATE TABLE IF NOT EXISTS backup_schedule_runs (
-        id TEXT PRIMARY KEY,
-        schedule_id TEXT NOT NULL,
-        scheduled_for TIMESTAMP NOT NULL,
-        run_slot_key TEXT NOT NULL UNIQUE,
-        status TEXT NOT NULL,
-        job_id TEXT,
-        error TEXT,
-        enqueued_at TIMESTAMP,
-        started_at TIMESTAMP,
-        completed_at TIMESTAMP,
-        FOREIGN KEY (schedule_id) REFERENCES backup_schedules(id) ON DELETE CASCADE
-    )
-    """,
-    "CREATE INDEX IF NOT EXISTS idx_backup_schedule_runs_schedule_id ON backup_schedule_runs(schedule_id)",
-    "CREATE INDEX IF NOT EXISTS idx_backup_schedule_runs_scheduled_for ON backup_schedule_runs(scheduled_for)",
-)
 
 
 @dataclass
@@ -79,23 +26,8 @@ class AuthnzBackupSchedulesRepo:
         return bool(getattr(self.db_pool, "pool", None))
 
     async def ensure_schema(self) -> None:
-        """Ensure backup schedule tables exist for the active backend."""
-        try:
-            if self._is_postgres_backend():
-                from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import (
-                    ensure_backup_schedules_tables_pg,
-                )
-
-                ok = await ensure_backup_schedules_tables_pg(self.db_pool)
-                if not ok:
-                    raise RuntimeError("PostgreSQL backup schedule schema ensure failed")
-                return
-
-            for statement in _SQLITE_BACKUP_SCHEDULES_DDL:
-                await self.db_pool.execute(statement)
-        except Exception:
-            logger.error("AuthnzBackupSchedulesRepo.ensure_schema failed")
-            raise
+        """Compatibility entry point for callers initializing a new pool."""
+        await self.db_pool.initialize()
 
     @staticmethod
     def _target_scope_key(dataset: str, target_user_id: int | None) -> str:
@@ -256,6 +188,26 @@ class AuthnzBackupSchedulesRepo:
         except Exception:
             logger.error("AuthnzBackupSchedulesRepo.get_schedule failed")
             raise
+
+    async def iter_active_timers(self, *, page_size: int = 200) -> AsyncIterator[dict[str, Any]]:
+        """Stream the minimal timer projection by immutable ID, independent of mutable timestamps."""
+        if page_size < 1:
+            raise ValueError("page_size must be positive")
+        after = ""
+        while True:
+            rows = await self.db_pool.fetchall(
+                """
+                SELECT id, next_run_at FROM backup_schedules
+                WHERE deleted_at IS NULL AND NOT is_paused AND next_run_at IS NOT NULL AND id > ?
+                ORDER BY id LIMIT ?
+                """,
+                after, page_size,
+            )
+            for row in rows:
+                yield self._row_to_dict(row)
+            if len(rows) < page_size:
+                return
+            after = rows[-1]["id"]
 
     async def list_schedules(
         self,
@@ -538,16 +490,8 @@ class AuthnzBackupSchedulesRepo:
         return self._row_to_dict(row) if row else None
 
     async def ensure_execution_schema(self) -> None:
-        """Upgrade execution metadata only when a scheduler or backup worker uses it."""
-        pg = self._is_postgres_backend()
-        async with self.db_pool.transaction() as conn:
-            if pg:
-                # Concurrent CREATE TABLE IF NOT EXISTS can race in pg_type before
-                # either transaction has committed the new relation.
-                await fetch_value(
-                    conn, pg, "SELECT pg_advisory_xact_lock(hashtextextended('backup_schedule_run_state', 0))"
-                )
-            await execute(conn, pg, BACKUP_RUN_STATE_DDL)
+        """Prepare receipts once per executing pool, never during collection reads."""
+        await self.db_pool.ensure_backup_execution_schema()
 
     async def reserve_dispatch_queue(self, run_id: str, queue: str) -> str:
         """Persist one Jobs queue for every dispatcher recovering the same fire slot."""
