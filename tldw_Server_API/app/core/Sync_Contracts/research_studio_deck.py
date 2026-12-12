@@ -120,15 +120,46 @@ def read_deck(data: bytes) -> dict:
         deck = json.loads(data.decode("utf-8"), object_pairs_hook=_unique)
     except RecursionError:
         raise ValueError("Invalid Studio presentation") from None
-    _require(isinstance(deck, dict) and deck.keys() <= {"title", "description", "theme", "slides", "assets"})
+    _require(isinstance(deck, dict))
+    assets = _verified_assets(deck)
+    current = _structure(deck)
+    _require(_check_version(current, assets) == assets.keys())
+    if "history" in deck:
+        history = deck["history"]
+        _require(isinstance(history, dict) and history.keys() <= {"versions", "assets"})
+        versions = history.get("versions")
+        _require(isinstance(versions, list) and versions)
+        retired = _verified_assets(history)
+        _require(not assets.keys() & retired.keys())
+        available = {**assets, **retired}
+        used: set[str] = set()
+        previous = None
+        for version in versions:
+            used.update(_check_version(version, available))
+            _require(previous != version)
+            previous = version
+        _require(previous != current and retired.keys() <= used)
+    return deck
+
+
+def _verified_assets(container: dict) -> dict:
+    assets = container.get("assets", {})
+    _require(isinstance(assets, dict) and ("assets" not in container or assets))
+    for ref, asset in assets.items():
+        asset_bytes(ref, asset)
+    return assets
+
+
+def _structure(deck: dict) -> dict:
+    return {key: value for key, value in deck.items() if key not in ("history", "assets")}
+
+
+def _check_version(deck: dict, assets: dict) -> set[str]:
+    _require(isinstance(deck, dict) and deck.keys() <= {"title", "description", "theme", "slides"})
     _require(isinstance(deck.get("title"), str))
     _require(all(deck.get(k) is None or isinstance(deck[k], str) for k in ("description", "theme")))
     slides = deck.get("slides")
     _require(isinstance(slides, list) and slides)
-    assets = deck.get("assets", {})
-    _require(isinstance(assets, dict) and ("assets" not in deck or assets))
-    for ref, asset in assets.items():
-        asset_bytes(ref, asset)
     used: set[str] = set()
     for slide in slides:
         _require(
@@ -138,8 +169,42 @@ def read_deck(data: bytes) -> dict:
         _require(isinstance(slide.get("content"), str) and type(slide.get("order", 0)) is int)
         _require(all(slide.get(k) is None or isinstance(slide[k], str) for k in ("layout", "title", "speaker_notes")))
         _check_metadata(slide.get("metadata", {}), assets, used)
-    _require(assets.keys() == used)
-    return deck
+    return used
+
+
+def _encode(deck: dict) -> bytes:
+    return json.dumps(deck, ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(",", ":")).encode("utf-8")
+
+
+def revise_deck(previous: bytes, submitted: bytes) -> bytes:
+    """Extend a verified owner revision with a verified save, never a sync replay.
+
+    Accept a plain deck, an edit retaining its loaded history, or the exact
+    extension assembled by the web editor. Preserve the latter's byte receipt.
+    Both inputs have already passed file verification in the owner transaction.
+    """
+    old = json.loads(previous)
+    new = json.loads(submitted)
+    prior = old.get("history", {})
+    versions = prior.get("versions", [])
+    snapshot = _structure(old)
+    if snapshot != _structure(new):
+        versions = [*versions, snapshot]
+    retired = {**prior.get("assets", {}), **old.get("assets", {})}
+    for ref, asset in new.get("assets", {}).items():
+        if ref in retired:
+            _require(retired.pop(ref) == asset)
+    expected = {"versions": versions} if versions else {}
+    if retired:
+        expected["assets"] = retired
+    if new.get("history", {}) == expected:
+        return submitted
+    _require("history" not in new or new["history"] == prior)
+    new["history"] = expected
+    result = _encode(new)
+    # The union can exceed either limit even when its inputs fit separately.
+    read_deck(result)
+    return result
 
 
 class DeckAssets:

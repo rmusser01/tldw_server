@@ -1,6 +1,7 @@
 import { getStoredWorkspaceFileRef, hasWorkspaceArtifactOriginEvidence } from "@/store/workspace-artifact-codec"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import { loadServicePromptSnapshot } from "@/services/service-prompts"
+import { studioPresentationCopy } from "@/services/workspace-artifact-deck"
 import { persistWorkspaceArtifact } from "@/services/workspace-artifact-persistence"
 import { useWorkspaceStore } from "@/store/workspace"
 import React from "react"
@@ -384,7 +385,10 @@ export function useArtifactExport(deps: UseArtifactExportDeps) {
           const { readStoredWorkspaceFile } = await import("@/services/workspace-artifact-audio")
           if (!workspaceId || !isCurrent()) throw controller.signal.reason ?? timeoutError()
           const ref = getStoredWorkspaceFileRef(artifact)
-          const blob = await readStoredWorkspaceFile(artifact, { workspaceId, isCurrent, signal: controller.signal })
+          const file = await readStoredWorkspaceFile(artifact, { workspaceId, isCurrent, signal: controller.signal })
+          const blob = artifact.type === "slides" && ref.format === "json"
+            ? await studioPresentationCopy(file, controller.signal)
+            : file
           if (!isCurrent()) throw controller.signal.reason ?? timeoutError()
           downloadBlobFile(blob, "name" in ref ? ref.name : artifact.title + "." + ref.format)
           messageApi.success(t("common:downloadSuccess", "Downloaded successfully"))

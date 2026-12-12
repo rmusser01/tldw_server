@@ -120,3 +120,25 @@ def test_large_media_remains_separate_from_the_plain_deck_text_limit():
     }
     original = assets.encode(deck)
     assert describe_file("slides", "large.json", original)["size_bytes"] == len(original) > 4 * 1024 * 1024
+
+
+def test_history_requires_the_exact_prior_only_asset_set():
+    prior = fixture_deck()
+    assets = prior.pop("assets")
+    current = {"title": "Closing", "slides": [prior["slides"][1]], "assets": {IMAGE: assets[IMAGE]}}
+    history = {"versions": [prior], "assets": {AUDIO: assets[AUDIO]}}
+
+    def describe(value):
+        return describe_file("slides", "field.json", json.dumps(dict(current, history=value)).encode())
+
+    assert describe(history)["mime_type"] == "application/json"
+    for bad in (
+        {"versions": [prior]},
+        {**history, "assets": assets},
+        {**history, "assets": {AUDIO: {**assets[AUDIO], "data_b64": base64.b64encode(WAV + b"tampered").decode()}}},
+        {**history, "versions": [prior, prior]},
+        {**history, "versions": [prior, {"title": current["title"], "slides": current["slides"]}]},
+        {**history, "versions": [{"title": "No media", "slides": [{"content": "Earlier"}]}]},
+    ):
+        with pytest.raises(ValueError):
+            describe(bad)

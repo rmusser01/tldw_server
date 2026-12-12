@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react"
 import { Button, Input, Modal } from "antd"
-import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Plus, Trash2 } from "lucide-react"
+import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, History, Plus, Trash2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import {
   changeStudioSlideMedia,
@@ -13,9 +13,12 @@ import {
 import {
   loadWorkspaceArtifactProject,
   saveWorkspaceArtifactProject,
+  studioProjectVersion,
+  studioProjectVersions,
   STUDIO_PROJECT_TITLE_LIMIT
 } from "@/services/workspace-artifact-project"
 import type { GeneratedArtifact } from "@/types/workspace"
+import { StoredSlides } from "./StoredAudioArtifactViewer"
 import { getResponsiveArtifactModalProps } from "./hooks/useArtifactExport"
 
 interface ProjectEditorProps {
@@ -34,12 +37,21 @@ export default function StudioProjectEditor({
   workspaceId, artifact, isCurrent, isMobile, onClose, onSaved
 }: ProjectEditorProps) {
   const { t } = useTranslation(["playground", "common"])
-  const [project, setProject] = useState<StudioProject | null>(() => artifact ? null : newStudioProject())
+  const [loaded, setLoaded] = useState<StudioProject | null>(null)
+  const [draft, setDraft] = useState<StudioProject | null>(() => artifact ? null : newStudioProject())
+  const project = draft ?? loaded
+  const [version, setVersion] = useState<number | null>(null)
+  const versions = React.useMemo(() => loaded ? studioProjectVersions(loaded).reverse() : [], [loaded])
+  const currentVersion = versions[0]?.number
+  const preview = React.useMemo(
+    () => loaded && version !== null ? studioProjectVersion(loaded, version) : null,
+    [loaded, version]
+  )
   const [index, setIndex] = useState(0)
   const [dirty, setDirty] = useState(false)
   const [discarding, setDiscarding] = useState(false)
   const [busy, setBusy] = useState<"media" | "save" | null>(null)
-  const [error, setError] = useState<"load" | "save" | MediaKind | null>(null)
+  const [error, setError] = useState<"load" | "save" | "restore" | MediaKind | null>(null)
   const [attempt, retry] = React.useReducer(value => value + 1, 0)
   const request = useRef<AbortController | null>(null)
   useEffect(() => {
@@ -48,8 +60,8 @@ export default function StudioProjectEditor({
     if (artifact && isCurrent()) {
       setError(null)
       void loadWorkspaceArtifactProject(workspaceId, artifact, controller.signal).then(
-        loaded => {
-          if (!controller.signal.aborted && isCurrent()) setProject(loaded)
+        saved => {
+          if (!controller.signal.aborted && isCurrent()) setLoaded(saved)
         },
         () => {
           if (!controller.signal.aborted && isCurrent())
@@ -60,29 +72,37 @@ export default function StudioProjectEditor({
     return () => controller.abort()
   }, [artifact, attempt, isCurrent, workspaceId])
 
+  const selectVersion = (next: number | null) => {
+    if (busy || (next !== null && !versions.some(item => item.number === next))) return
+    setError(null)
+    setVersion(next)
+  }
   const cancel = () => {
     if (busy) return
+    if (preview) return selectVersion(null)
     if (dirty) setDiscarding(!discarding)
     else onClose()
   }
   const update = (next: StudioProject) => {
-    setProject(next)
+    setDraft(next)
     setDirty(true)
     setError(null)
   }
+  const canRestore = preview !== null && !dirty && version !== currentVersion
   const save = async () => {
     const signal = request.current?.signal
     if (!project || !signal || signal.aborted || busy || !isCurrent()) return
+    if (preview && !canRestore) return
     setBusy("save")
     setError(null)
     try {
-      await saveWorkspaceArtifactProject(workspaceId, artifact, project, signal)
+      await saveWorkspaceArtifactProject(workspaceId, artifact, preview ?? project, signal)
       if (signal.aborted || !isCurrent()) return
       onSaved()
       onClose()
     } catch {
       if (signal.aborted || !isCurrent()) return
-      setError("save")
+      setError(preview ? "restore" : "save")
       setBusy(null)
     }
   }
@@ -108,7 +128,30 @@ export default function StudioProjectEditor({
           limit: STUDIO_PROJECT_TITLE_LIMIT.toLocaleString()
         })
       : null
-  const footer = discarding ? (
+  const historyLabel = t("playground:studio.presentationHistory", "Version history")
+  const editorLabel = artifact
+    ? t("playground:studio.editPresentation", "Edit presentation")
+    : t("playground:studio.newPresentation", "New presentation")
+  const restoreLabel = version !== null
+    ? t("playground:studio.restoreVersion", "Restore version {{version}}", { version })
+    : undefined
+  const footer = preview ? (
+    <div className="flex flex-wrap items-center justify-end gap-2">
+      <Button disabled={disabled} onClick={cancel}>
+        {t("playground:studio.backToEditor", "Back to editor")}
+      </Button>
+      <Button
+        type="primary"
+        aria-label={restoreLabel}
+        aria-busy={busy === "save"}
+        loading={busy === "save"}
+        disabled={disabled || !canRestore}
+        onClick={save}
+      >
+        {restoreLabel}
+      </Button>
+    </div>
+  ) : discarding ? (
     <div className="flex flex-wrap items-center justify-end gap-2">
       <span role="alert" className="me-auto">{t("playground:studio.discardPrompt", "Discard unsaved changes?")}</span>
       <Button autoFocus onClick={() => setDiscarding(false)}>{t("playground:studio.keepEditing", "Keep editing")}</Button>
@@ -116,6 +159,16 @@ export default function StudioProjectEditor({
     </div>
   ) : (
     <div className="flex flex-wrap items-center justify-end gap-2">
+      {currentVersion && (
+        <Button
+          className="me-auto"
+          icon={<History size={16} />}
+          disabled={disabled}
+          onClick={() => selectVersion(currentVersion)}
+        >
+          {historyLabel}
+        </Button>
+      )}
       {dirty && <span className="me-auto text-sm text-text-muted">{t("playground:studio.unsavedChanges", "Unsaved changes")}</span>}
       <Button disabled={disabled} onClick={cancel}>{t("common:cancel", "Cancel")}</Button>
       {project && (
@@ -131,13 +184,42 @@ export default function StudioProjectEditor({
       {...getResponsiveArtifactModalProps(isMobile, 820)}
       open
       centered={!isMobile}
-      title={artifact ? t("playground:studio.editPresentation", "Edit presentation") : t("playground:studio.newPresentation", "New presentation")}
+      title={preview ? historyLabel : editorLabel}
       closable={!busy}
       onCancel={cancel}
       footer={footer}
     >
       {!project && !error && <p role="status">{t("playground:studio.openingProject", "Opening presentation…")}</p>}
-      {project && (
+      {preview ? (
+        <div className="max-h-[66dvh] min-w-0 space-y-3 overflow-y-auto break-words p-1">
+          <label className="block space-y-1 text-sm text-text">
+            <span>{t("playground:studio.savedVersion", "Saved version")}</span>
+            <select
+              autoFocus
+              className="w-full rounded border border-border bg-surface p-2 text-text"
+              disabled={disabled}
+              value={version ?? ""}
+              onChange={event => selectVersion(Number(event.currentTarget.value))}
+            >
+              {versions.map(item => (
+                <option key={item.number} value={item.number}>
+                  {item.number === currentVersion
+                    ? t("playground:studio.currentVersion", "Version {{number}} (current)", { number: item.number })
+                    : t("playground:studio.previousVersion", "Version {{number}}", { number: item.number })}
+                  {" · "}{item.title}{item.firstSlide && " · " + item.firstSlide}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p className="text-sm text-text-muted">
+            {dirty
+              ? t("playground:studio.unsavedBeforeRestore", "Save or discard your edits before restoring a version.")
+              : t("playground:studio.restoreScope",
+                  "Restoring saves the selected slides as a new version. All later versions stay available.")}
+          </p>
+          <StoredSlides key={version} deck={preview} />
+        </div>
+      ) : project && (
         <ProjectFields project={project} index={index} select={setIndex} update={update}
           attach={attach} disabled={disabled} titleError={titleError} />
       )}
@@ -147,6 +229,8 @@ export default function StudioProjectEditor({
           {error === "load" && <p>{t("playground:studio.loadProjectError", "Couldn’t open this presentation. Retry or reopen it from Saved outputs.")}</p>}
           {error === "save" && <p>{t("playground:studio.saveProjectError",
             "Couldn’t save this presentation. Your edits are still here. Retry, or reopen the project to check for a newer revision.")}</p>}
+          {error === "restore" && <p>{t("playground:studio.restoreProjectError",
+            "Couldn’t restore this version. Reopen the presentation to check for a newer revision.")}</p>}
           {error === "image" && <p>{t("playground:studio.imageError", "Choose a PNG, JPEG, GIF or WebP image up to 5 MiB.")}</p>}
           {error === "audio" && <p>{t("playground:studio.narrationError", "Choose valid audio up to 50 MiB, such as an MP3 or WAV file.")}</p>}
           {!project && <Button onClick={retry}>{t("common:retry", "Retry")}</Button>}
@@ -225,6 +309,7 @@ function ProjectFields({ project, index, select, update, attach, disabled, title
       {titleError && <p role="alert" id={titleErrorId} className="text-error">{titleError}</p>}
       <p className="text-xs text-text-muted">
         {t("playground:studio.projectScope", "Edits stay in this workspace. The original in Slides stays unchanged.")}
+        {" "}{t("playground:studio.historyRetention", "Earlier versions keep removed slides and media.")}
       </p>
       <div className="flex flex-wrap items-center gap-2 border-y border-border py-2">
         <Button aria-label={t("playground:studio.previousSlide", "Previous slide")} icon={<ChevronLeft size={16} />}

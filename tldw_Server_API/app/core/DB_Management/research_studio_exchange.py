@@ -18,6 +18,7 @@ from tldw_Server_API.app.core.Sync_Contracts.research_studio import (
     fingerprint,
     validate_record,
 )
+from tldw_Server_API.app.core.Sync_Contracts.research_studio_deck import revise_deck
 from tldw_Server_API.app.core.Sync_Contracts.research_studio_files import (
     FEATURE as FILE_FEATURE,
 )
@@ -538,6 +539,20 @@ def save_native_file(
         if row["review_state"] != "draft":
             raise BookmarkConflict
         descriptor = describe_file(row["artifact_type"], filename, data)
+        if row["artifact_type"] == "slides":
+            metadata = row["version_metadata"]
+            client = metadata.get("workspaceClient", {})
+            # A card can also be awaiting its very first file. Only resolve
+            # a prior project when it has an original or a pinned Slides source.
+            if "studioFile" in metadata or "presentationId" in client or "presentationVersion" in client:
+                original, previous = transfer.resolve(db, conn, row)
+                if original["mime_type"] == "application/json":
+                    if descriptor["mime_type"] != "application/json":
+                        raise ValueError("Keep the presentation history on its own card")
+                    revised = revise_deck(previous, data)
+                    if revised is not data:
+                        data = revised
+                        descriptor = describe_file("slides", filename, data)
         transfer.install(conn, db.owner_user_id, workspace, artifact, descriptor, data)
         updates = native_file_updates(db, row, descriptor)
         return db.workspace_store.update_workspace_artifact(workspace, artifact, updates, expected_version=version)

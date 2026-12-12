@@ -1,7 +1,12 @@
 import React from "react";
 import { Button } from "antd";
 import { readStoredWorkspaceFile } from "@/services/workspace-artifact-audio";
-import { readStoredDeck, type StoredSlide } from "@/services/workspace-artifact-deck";
+import {
+  readStoredDeck,
+  studioMediaUrl,
+  type StoredSlide,
+  type StudioProject,
+} from "@/services/workspace-artifact-deck";
 import { watchChatAccountChanges } from "@/services/chat-account-boundary";
 import { getStoredWorkspaceFileRef, sameWorkspaceArtifactPayload } from "@/store/workspace-artifact-codec";
 import { useWorkspaceStore } from "@/store/workspace";
@@ -10,11 +15,12 @@ import type { GeneratedArtifact } from "@/types/workspace";
 type SlidePreview = {
   slides: StoredSlide[];
   title?: string;
-  description?: string;
+  description?: string | null;
   urls: ReadonlyMap<string, string>;
 };
 
-function StoredSlides({ slides, title, description, urls }: SlidePreview) {
+export function StoredSlides({ deck }: { deck: SlidePreview | StudioProject }) {
+  const { slides, title, description } = deck;
   const [index, setIndex] = React.useState(0);
   const player = React.useRef<HTMLAudioElement>(null);
   const slide = slides[index];
@@ -39,7 +45,11 @@ function StoredSlides({ slides, title, description, urls }: SlidePreview) {
         {slide.metadata?.images?.map((image, position) => (
           <img
             key={position}
-            src={urls.get(image.asset_ref)}
+            src={
+              "urls" in deck
+                ? deck.urls.get(image.asset_ref)
+                : (studioMediaUrl(deck, index, "image", position) ?? undefined)
+            }
             alt={image.alt ?? `Slide ${index + 1} image ${position + 1}`}
             width={image.width ?? undefined}
             height={image.height ?? undefined}
@@ -53,7 +63,11 @@ function StoredSlides({ slides, title, description, urls }: SlidePreview) {
             preload="metadata"
             aria-label={`Slide ${index + 1} narration`}
             className="w-full"
-            src={urls.get(narration.asset_ref)}
+            src={
+              "urls" in deck
+                ? deck.urls.get(narration.asset_ref)
+                : (studioMediaUrl(deck, index, "audio") ?? undefined)
+            }
           />
         )}
         {slide.speaker_notes && (
@@ -186,7 +200,7 @@ export default function StoredMediaArtifactViewer({
   const label = artifact.type === "audio_overview" ? "audio" : "file";
   return (
     <div className="flex flex-col gap-4">
-      {state.deck && <StoredSlides {...state.deck} />}
+      {state.deck && <StoredSlides deck={state.deck} />}
       {state.url && (artifact.type === "infographic" ? (
         <img src={state.url} alt={artifact.title} className="mx-auto max-h-[64vh] max-w-full rounded" />
       ) : artifact.type === "video_overview" ? (
