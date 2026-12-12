@@ -1573,6 +1573,83 @@ describe("AssistantSelect behavior", () => {
     expect(mocks.updateSettings).not.toHaveBeenCalled()
   })
 
+  describe("Character & scene options", () => {
+    const characters = [{ id: "7", name: "Mira" }, { id: "8", name: "Captain Reyes" }]
+    const openPicker = async (user: ReturnType<typeof userEvent.setup>) => {
+      await user.click(await screen.findByRole("button", { name: /Select character or persona|Mira/ }))
+      return screen.findByRole("tabpanel")
+    }
+
+    it("lists No character first and picks it", async () => {
+      mocks.listAllCharacters.mockResolvedValue(characters)
+      const onSelect = vi.fn()
+      const user = userEvent.setup()
+      renderAssistantSelect({
+        selection: { kind: "character", id: "7", name: "Mira" },
+        onSelectionChange: vi.fn(),
+        noneOption: { label: "No character", selected: false, onSelect }
+      })
+      const panel = await openPicker(user)
+      await within(panel).findByRole("button", { name: "Captain Reyes" })
+      expect(within(panel).getAllByRole("button")[0]).toHaveAccessibleName("No character")
+      await user.click(within(panel).getByRole("button", { name: "No character" }))
+      expect(onSelect).toHaveBeenCalledOnce()
+      await waitFor(() => expect(screen.queryByRole("tabpanel")).not.toBeInTheDocument())
+    })
+
+    it("labels each row with the note for the selection it would apply", async () => {
+      mocks.listAllCharacters.mockResolvedValue(characters)
+      const entryNote = vi.fn((candidate: { id: string }) =>
+        candidate.id === "8" ? "Starts a new chat" : null
+      )
+      const user = userEvent.setup()
+      renderAssistantSelect({ selection: null, onSelectionChange: vi.fn(), entryNote })
+      const panel = await openPicker(user)
+      const row = await within(panel).findByRole("button", { name: "Captain Reyes" })
+      expect(row).toHaveTextContent("Starts a new chat")
+      expect(row).toHaveAccessibleDescription("Starts a new chat")
+      expect(within(panel).getByRole("button", { name: "Mira" })).not.toHaveTextContent("Starts a new chat")
+      expect(entryNote).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "8", metadata: expect.objectContaining({ selectionMode: "tracked" }) })
+      )
+    })
+
+    it("never labels the selected row", async () => {
+      mocks.listAllCharacters.mockResolvedValue(characters)
+      const user = userEvent.setup()
+      renderAssistantSelect({
+        selection: { kind: "character", id: "8", name: "Captain Reyes" },
+        onSelectionChange: vi.fn(),
+        entryNote: () => "Starts a new chat"
+      })
+      await user.click(await screen.findByRole("button", { name: /Captain Reyes|Select character or persona/ }))
+      const panel = await screen.findByRole("tabpanel")
+      const selected = await within(panel).findByRole("button", { name: "Captain Reyes" })
+      expect(selected).not.toHaveTextContent("Starts a new chat")
+      expect(within(panel).getByRole("button", { name: "Mira" })).toHaveTextContent("Starts a new chat")
+    })
+
+    it("adds nothing without the new props", async () => {
+      mocks.listAllCharacters.mockResolvedValue(characters)
+      const user = userEvent.setup()
+      renderAssistantSelect({ selection: null, onSelectionChange: vi.fn() })
+      const panel = await openPicker(user)
+      await within(panel).findByRole("button", { name: "Mira" })
+      expect(within(panel).queryByRole("button", { name: "No character" })).not.toBeInTheDocument()
+      expect(panel).not.toHaveTextContent("Starts a new chat")
+      expect(screen.getByRole("button", { name: "Optional scene context" })).toBeInTheDocument()
+    })
+
+    it("leaves out its scene button when the host has its own", async () => {
+      mocks.listAllCharacters.mockResolvedValue(characters)
+      const user = userEvent.setup()
+      renderAssistantSelect({ selection: null, onSelectionChange: vi.fn(), hideActorSettings: true })
+      const panel = await openPicker(user)
+      await within(panel).findByRole("button", { name: "Mira" })
+      expect(screen.queryByRole("button", { name: "Optional scene context" })).not.toBeInTheDocument()
+    })
+  })
+
   it("clears the active server chat when selecting a different tracked character", async () => {
     const user = userEvent.setup()
     state.option = {
