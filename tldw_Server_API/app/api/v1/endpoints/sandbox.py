@@ -2621,13 +2621,15 @@ async def admin_usage(
     principal: AuthPrincipal = Depends(RequireRole("admin")),
     current_user: User = Depends(get_request_user),
 ) -> SandboxAdminUsageResponse:
-    items_raw = _sandbox_default.sandbox_service._orch._store.list_usage(  # type: ignore[attr-defined]
+    store = _sandbox_default.sandbox_service._orch._store
+    items_raw = await asyncio.to_thread(
+        store.list_usage,
         user_id=user_id,
         limit=limit,
         offset=offset,
         sort_desc=(str(sort).lower() != "asc"),
     )
-    total = _sandbox_default.sandbox_service._orch._store.count_usage(user_id=user_id)  # type: ignore[attr-defined]
+    total = await asyncio.to_thread(store.count_usage, user_id=user_id)
     items: list[SandboxAdminUsageItem] = []
     for r in items_raw:
         items.append(
