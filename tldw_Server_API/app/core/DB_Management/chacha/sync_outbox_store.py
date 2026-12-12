@@ -33,10 +33,15 @@ filters on ``owner_id``.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping
+import sqlite3
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import InputError
+from loguru import logger
+
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError, InputError
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.chacha.context import ChaChaContext
@@ -50,6 +55,8 @@ SYNC_OUTBOX_DOMAINS: tuple[str, ...] = ("chat.conversation", "chat.message", "no
 _KINDS: tuple[str, ...] = ("create", "tombstone")
 # Keeps each DELETE well under SQLite's bound-parameter limit.
 _DELETE_CHUNK = 500
+# The last_error_code of a row whose stored tombstone payload is not a JSON object.
+SYNC_OUTBOX_PAYLOAD_UNREADABLE = "sync_outbox_payload_unreadable"
 
 _ENQUEUE = """
     INSERT INTO sync_outbox (owner_id, object_domain, object_id, conversation_id, kind, tombstone_payload_json, created_at)
@@ -123,8 +130,26 @@ def _require_seq(seq: object) -> int:
     return seq
 
 
+@contextmanager
+def _driver_errors(action: str) -> Iterator[None]:
+    """Raise the driver's own errors as ``CharactersRAGDBError``, which callers already handle."""
+    try:
+        yield
+    except (sqlite3.Error, BackendDatabaseError) as exc:
+        raise CharactersRAGDBError(f"Sync outbox {action} failed: {exc}") from exc  # noqa: TRY003
+
+
+def _decode_payload(payload_json: str | None) -> dict[str, Any] | None:
+    """Decode a stored tombstone payload; raise ``ValueError`` when it is not a JSON object."""
+    if payload_json is None:
+        return None
+    payload = json.loads(payload_json)
+    if not isinstance(payload, dict):
+        raise ValueError("Sync outbox tombstone payload is not a JSON object.")  # noqa: TRY003, TRY004
+    return payload
+
+
 def _decode_row(row: Any) -> SyncOutboxRow:
-    payload_json = row["tombstone_payload_json"]
     return SyncOutboxRow(
         seq=int(row["seq"]),
         owner_id=row["owner_id"],
@@ -132,7 +157,7 @@ def _decode_row(row: Any) -> SyncOutboxRow:
         object_id=row["object_id"],
         conversation_id=row["conversation_id"],
         kind=row["kind"],
-        tombstone_payload=None if payload_json is None else json.loads(payload_json),
+        tombstone_payload=_decode_payload(row["tombstone_payload_json"]),
         state=row["state"],
         attempts=int(row["attempts"]),
         last_attempt_at=row["last_attempt_at"],
@@ -182,27 +207,63 @@ class SyncOutboxStore:
             if tombstone_payload is None
             else json.dumps(dict(tombstone_payload), sort_keys=True, separators=(",", ":"))
         )
-        cursor = conn.execute(
-            _ENQUEUE,
-            (
-                owner_id,
-                domain,
-                object_id,
-                conversation_id,
-                "create" if payload_json is None else "tombstone",
-                payload_json,
-                self._ctx.utc_now_iso(),
-            ),
-        )
+        with _driver_errors("enqueue"):
+            cursor = conn.execute(
+                _ENQUEUE,
+                (
+                    owner_id,
+                    domain,
+                    object_id,
+                    conversation_id,
+                    "create" if payload_json is None else "tombstone",
+                    payload_json,
+                    self._ctx.utc_now_iso(),
+                ),
+            )
         return cursor.rowcount > 0
 
     def list_pending(self, owner_id: str, limit: int) -> list[SyncOutboxRow]:
-        """Return up to ``limit`` of the owner's pending rows in sequence order; failed rows are skipped."""
+        """Return up to ``limit`` of the owner's pending rows in sequence order; failed rows are skipped.
+
+        A row whose stored tombstone payload cannot be read (not a JSON
+        object) is marked ``failed`` with ``sync_outbox_payload_unreadable``
+        and a warning, and left out, so it never holds up the owner's queue.
+        If that mark cannot be written, the row is still left out and is
+        tried again by the next listing. Either way fewer than ``limit``
+        rows may come back while more are pending.
+        """
         _require_text("owner_id", owner_id)
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             raise InputError("Sync outbox limit must be a positive integer.")  # noqa: TRY003
         rows = self._ctx.execute_query(_LIST_PENDING, (owner_id, limit), read_only=True).fetchall()
-        return [_decode_row(row) for row in rows]
+        listed: list[SyncOutboxRow] = []
+        for row in rows:
+            try:
+                listed.append(_decode_row(row))
+            except ValueError:
+                self._fail_unreadable(owner_id, row)
+        return listed
+
+    def _fail_unreadable(self, owner_id: str, row: Any) -> None:
+        logger.warning(
+            "Sync outbox: owner {} row {} ({} {}) has a tombstone payload that cannot be read; "
+            "it is marked failed and not published.",
+            owner_id,
+            row["seq"],
+            row["object_domain"],
+            row["object_id"],
+        )
+        try:
+            self.record_attempt(
+                owner_id, int(row["seq"]), error_code=SYNC_OUTBOX_PAYLOAD_UNREADABLE, failed=True, kind=row["kind"]
+            )
+        except CharactersRAGDBError as exc:
+            logger.warning(
+                "Sync outbox: owner {} row {} could not be marked failed ({}); the next listing tries again.",
+                owner_id,
+                row["seq"],
+                type(exc).__name__,
+            )
 
     def has_pending(self, owner_id: str) -> bool:
         """Return whether the owner has any pending row."""
@@ -222,7 +283,7 @@ class SyncOutboxStore:
             return 0
         deleted = 0
         # Not preserve_existing: commit even over a driver-open read (see the module docstring).
-        with self._ctx.transaction() as conn:
+        with _driver_errors("delete"), self._ctx.transaction() as conn:
             for chunk in self._ctx.chunk_list(wanted, _DELETE_CHUNK):
                 marks = ", ".join("?" for _ in chunk)
                 query = f"DELETE FROM sync_outbox WHERE owner_id = ? AND seq IN ({marks})"  # nosec B608 - placeholders only
@@ -251,5 +312,5 @@ class SyncOutboxStore:
         if kind is not None:
             query += " AND kind = ?"
             params += (kind,)
-        with self._ctx.transaction() as conn:
+        with _driver_errors("attempt record"), self._ctx.transaction() as conn:
             return conn.execute(query, params).rowcount > 0

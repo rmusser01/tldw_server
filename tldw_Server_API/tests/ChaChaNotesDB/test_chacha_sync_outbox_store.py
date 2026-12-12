@@ -17,7 +17,12 @@ import pytest
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseBackend
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.chacha.sync_outbox_store import SYNC_OUTBOX_DOMAINS
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, InputError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    BackendType,
+    CharactersRAGDB,
+    CharactersRAGDBError,
+    InputError,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -287,6 +292,81 @@ def test_one_owners_seq_cannot_settle_another_owners_row(db_factory: Callable[..
     assert db.sync_outbox.delete(OWNER, [theirs["seq"]], kind="create") == 0
 
     assert other.sync_outbox.list_pending(OTHER, 10) == [theirs]
+
+
+def _refuse_every_outbox_write(db: CharactersRAGDB) -> None:
+    """Make the database itself refuse each write to the outbox, so the driver raises its own error."""
+    if db.backend_type == BackendType.POSTGRESQL:
+        statements = [
+            "CREATE FUNCTION sync_outbox_fault() RETURNS trigger LANGUAGE plpgsql AS "
+            "$$ BEGIN RAISE EXCEPTION 'injected driver fault'; END $$",
+            "CREATE TRIGGER sync_outbox_fault BEFORE INSERT OR UPDATE OR DELETE ON sync_outbox "
+            "FOR EACH ROW EXECUTE FUNCTION sync_outbox_fault()",
+        ]
+    else:
+        statements = [
+            f"CREATE TRIGGER sync_outbox_fault_{event.lower()} BEFORE {event} ON sync_outbox "
+            "BEGIN SELECT RAISE(ABORT, 'injected driver fault'); END"
+            for event in ("INSERT", "UPDATE", "DELETE")
+        ]
+    with db.transaction() as conn:
+        for statement in statements:
+            conn.execute(statement)
+
+
+def test_a_driver_error_reaches_the_caller_as_a_chachanotes_error(db_factory: Callable[..., CharactersRAGDB]) -> None:
+    """Callers handle ``CharactersRAGDBError``; a raw ``sqlite3`` or backend error used to escape them.
+
+    The completion save, for one, answers 200 without the row for a
+    ``CharactersRAGDBError``, but a raw driver error became a 500 after the
+    provider had already run.
+    """
+    db = db_factory()
+    _enqueue(db, domain="notes.note", object_id="note-1", tombstone_payload={"deleted_at": "then"})
+    [row] = db.sync_outbox.list_pending(OWNER, 10)
+    _refuse_every_outbox_write(db)
+
+    with pytest.raises(CharactersRAGDBError, match="Sync outbox"):
+        _enqueue(db, domain="notes.note", object_id="note-2", tombstone_payload={"deleted_at": "now"})
+    with pytest.raises(CharactersRAGDBError, match="Sync outbox"):
+        db.sync_outbox.delete(OWNER, [row["seq"]])
+    with pytest.raises(CharactersRAGDBError, match="Sync outbox"):
+        db.sync_outbox.record_attempt(OWNER, row["seq"], error_code="fence_busy", failed=False)
+
+    assert db.sync_outbox.list_pending(OWNER, 10) == [row]
+
+
+def test_a_row_whose_payload_cannot_be_read_is_failed_and_does_not_hold_up_the_rest(
+    db_factory: Callable[..., CharactersRAGDB],
+) -> None:
+    """A corrupt row is marked failed, with a warning, and the rows after it still list.
+
+    Skipping it instead would leave it pending forever: every listing would
+    warn again, and ``has_pending`` would keep sending drains to an owner
+    with nothing they can publish.
+    """
+    db = db_factory()
+    _enqueue(db, domain="chat.conversation", object_id="chat-1")
+    _enqueue(db, domain="notes.note", object_id="note-1", tombstone_payload={"deleted_at": "then"})
+    _enqueue(db, domain="notes.note", object_id="note-2", tombstone_payload={"deleted_at": "then"})
+    _enqueue(db, domain="notes.note", object_id="note-3", tombstone_payload={"deleted_at": "then"})
+    with db.transaction() as conn:
+        for object_id, stored in (("note-1", "{not json"), ("note-2", "[1, 2]")):
+            conn.execute(
+                "UPDATE sync_outbox SET tombstone_payload_json = ? WHERE owner_id = ? AND object_id = ?",
+                (stored, OWNER, object_id),
+            )
+
+    assert _ids(db) == ["chat-1", "note-3"]
+
+    for object_id in ("note-1", "note-2"):
+        row = _row(db, object_id)
+        assert (row["state"], row["attempts"], row["last_error_code"]) == (
+            "failed",
+            1,
+            "sync_outbox_payload_unreadable",
+        )
+    assert _ids(db) == ["chat-1", "note-3"]
 
 
 @pytest.mark.parametrize(
