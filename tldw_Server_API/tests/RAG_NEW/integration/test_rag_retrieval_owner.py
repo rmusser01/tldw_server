@@ -101,7 +101,7 @@ async def test_agentic_search_builds_storage_plan_from_principal(monkeypatch):
     )
     ((owner, feedback, plan),) = observed
     assert owner == "42"
-    assert feedback == "feedback-label"
+    assert feedback == "42"
     assert plan.collection_names["media_db"] == "user_42_media_embeddings"
     assert plan.index_namespace == "approved-index"
 
@@ -124,7 +124,7 @@ def test_standard_request_bundle_binds_authenticated_owner_for_both_strategies(s
         chacha_db=None,
     )
     assert bundle.resolved_request.user_id == "42"
-    assert bundle.resolved_request.feedback_user_id == "feedback-label"
+    assert bundle.resolved_request.feedback_user_id == "42"
     assert bundle.retrieval_plan.collection_names["media_db"] == "user_42_media_embeddings"
     assert bundle.retrieval_plan.index_namespace == "approved-index"
 
