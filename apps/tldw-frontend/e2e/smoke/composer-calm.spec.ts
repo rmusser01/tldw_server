@@ -111,7 +111,6 @@ for (const viewport of [
       await expect(input).toHaveValue('Keep this draft while I choose a tool.');
       const relatedRows = [
         [model, page.getByTestId('dictation-button')],
-        [page.getByTestId('chat-prompt-select'), panel.getByRole('button', { name: 'Instructions', exact: true })],
         [panel.getByRole('button', { name: 'Chat settings', exact: true }), panel.getByRole('button', { name: 'Generation style', exact: true })],
         [panel.getByTestId('composer-formatting-guide-toggle'), panel.getByTestId('openui-request-mode-toggle')],
         [panel.getByTestId('knowledge-search-toggle'), panel.getByTestId('web-search-toggle')],

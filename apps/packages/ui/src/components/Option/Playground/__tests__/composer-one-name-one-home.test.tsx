@@ -302,6 +302,33 @@ describe("CC-08: one name and one home per composer feature", () => {
     expect(playground.cockpit.prompt).toBe("Instructions")
   })
 
+  it("inserts saved prompts from the attach menu, not from Tools", () => {
+    const onInsertSavedPrompt = vi.fn()
+    render(
+      <PlaygroundAttachmentButton
+        isProMode={false}
+        chatMode="normal"
+        onImageUpload={vi.fn()}
+        onDocumentUpload={vi.fn()}
+        onOpenKnowledgePanel={vi.fn()}
+        onInsertSavedPrompt={onInsertSavedPrompt}
+        attachmentMenuOpen
+        onAttachmentMenuChange={vi.fn()}
+        t={t}
+      />
+    )
+
+    const insert = screen.getByRole("button", { name: /Insert saved prompt…/ })
+    expect(insert).toHaveTextContent("/prompt")
+    fireEvent.click(insert)
+    expect(onInsertSavedPrompt).toHaveBeenCalledOnce()
+    const toolbar = readFileSync(
+      path.resolve(srcRoot, "components/Option/Playground/ComposerToolbar.tsx"),
+      "utf8"
+    )
+    expect(toolbar).not.toMatch(/<PromptSelect\b/)
+  })
+
   it("keeps Character / Scene in Modes and announces it", () => {
     const props = modeLauncherProps(false)
     render(<PlaygroundModeLauncher {...props} />)

@@ -1253,7 +1253,6 @@ vi.mock("../ComposerToolbar", async importOriginal => {
     sendControl,
     rolePlayActions,
     contextItems,
-    setSelectedSystemPrompt,
     onOpenModelSettings,
     onOpenInstructions
   }: {
@@ -1267,7 +1266,6 @@ vi.mock("../ComposerToolbar", async importOriginal => {
     sendControl?: React.ReactNode
     contextItems?: { label?: React.ReactNode; value?: React.ReactNode }[]
     rolePlayActions?: { onOpenRolePlaySetup?: () => void }
-    setSelectedSystemPrompt?: (id: string | undefined) => void
   }) => (
     <div data-testid="composer-toolbar">
       <span data-testid="composer-context-items">{JSON.stringify(contextItems?.map(item => ({label: item.label, value: item.value})))}</span>
@@ -1284,21 +1282,6 @@ vi.mock("../ComposerToolbar", async importOriginal => {
         <BuddyManagementButton target={serverChatId ? { scope_type: "conversation", scope_id: serverChatId } : null} onConversationSettings={rolePlayActions?.onOpenRolePlaySetup} />
       </div>
       <button type="button" onClick={rolePlayActions?.onOpenRolePlaySetup}>Open role-play setup</button>
-      <button
-        type="button"
-        onClick={() => setSelectedSystemPrompt?.("prompt-1")}>
-        Reselect system prompt
-      </button>
-      <button
-        type="button"
-        onClick={() => setSelectedSystemPrompt?.("prompt-2")}>
-        Change system prompt
-      </button>
-      <button
-        type="button"
-        onClick={() => setSelectedSystemPrompt?.(undefined)}>
-        Clear selected system prompt
-      </button>
     </div>
   )
 
@@ -7466,40 +7449,48 @@ describe("PlaygroundForm role-play starter", () => {
     expect(screen.getByTestId("setup-character")).toHaveTextContent("None")
   })
 
+  // The sheet's Save runs the composer's selection setter, which clears the
+  // override and template id only when the selected library prompt changes.
   it("clears a custom override only when the selected system template identity changes", async () => {
     const user = userEvent.setup()
-    playgroundFormMessageOptionState.value = {
-      ...createMessageOptionState(),
-      selectedSystemPrompt: "prompt-1"
-    }
+    instructionsFixture.getPromptById = async (id) =>
+      id === "prompt-1" ? { id, title: "House", content: "House rules.", is_system: true, system_prompt: "House rules.", createdAt: 0 } : null
+    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), selectedSystemPrompt: "prompt-1" }
     chatModelSettingsState.systemPrompt = "Conversation override"
-
     render(<PlaygroundForm droppedFiles={[]} />)
 
-    await user.click(screen.getByRole("button", { name: "Reselect system prompt" }))
-
+    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    let sheet = await screen.findByRole("dialog", { name: "Instructions" })
+    await waitFor(() => expect(within(sheet).getByRole("button", { name: "Save" })).toBeEnabled())
+    await user.click(within(sheet).getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Instructions" })).toBeNull())
     expect(chatModelSettingsState.updateSetting).not.toHaveBeenCalled()
 
-    await user.click(screen.getByRole("button", { name: "Change system prompt" }))
+    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    sheet = await screen.findByRole("dialog", { name: "Instructions" })
+    await user.click(within(sheet).getByRole("tab", { name: /Templates/ }))
+    const template = PROMPT_TEMPLATES[0]
+    await user.click(within(within(sheet).getByText(template.title).closest("li") as HTMLElement).getByRole("button", { name: "Use" }))
+    await user.click(within(sheet).getByRole("button", { name: "Save" }))
 
-    expect(chatModelSettingsState.updateSetting.mock.calls).toEqual([
+    await waitFor(() => expect(chatModelSettingsState.updateSetting.mock.calls).toEqual([
       ["systemPromptTemplateId", undefined],
       ["systemPrompt", undefined]
-    ])
+    ]))
   })
 
   it("keeps typed instructions when no library prompt was selected", async () => {
     const user = userEvent.setup()
-    playgroundFormMessageOptionState.value = {
-      ...createMessageOptionState(),
-      selectedSystemPrompt: null
-    }
+    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), selectedSystemPrompt: null }
     chatModelSettingsState.systemPrompt = "Typed instructions"
-
     render(<PlaygroundForm droppedFiles={[]} />)
 
-    await user.click(screen.getByRole("button", { name: "Clear selected system prompt" }))
+    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    const sheet = await screen.findByRole("dialog", { name: "Instructions" })
+    await waitFor(() => expect(within(sheet).getByRole("button", { name: "Save" })).toBeEnabled())
+    await user.click(within(sheet).getByRole("button", { name: "Save" }))
 
+    await waitFor(() => expect(chatModelSettingsState.setSystemPrompt).toHaveBeenCalledWith("Typed instructions"))
     expect(chatModelSettingsState.updateSetting).not.toHaveBeenCalled()
   })
 

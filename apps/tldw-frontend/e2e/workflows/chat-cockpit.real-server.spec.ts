@@ -928,7 +928,7 @@ const assertCoreComposerControls = async (
   const response = tools.getByRole('region', { name: 'Response & tools', exact: true });
   for (const group of [context, prompts, response]) await expect(group).toBeVisible();
   await expect(prompts.getByTestId('character-select')).toBeVisible();
-  await expect(prompts.getByTestId('chat-prompt-select')).toBeVisible();
+  await expect(prompts.getByTestId('composer-instructions-button')).toBeVisible();
   await expect(context.getByTestId('mcp-tools-toggle')).toBeVisible();
   await expect(page.getByTestId('composer-bottom-bar').getByTestId('tools-button')).toBeVisible();
 };

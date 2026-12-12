@@ -292,6 +292,8 @@ import { deriveRolePlayState, type RolePlayIdentity } from "./role-play-state";
 import { summarizeRolePlayScene } from "./role-play-scene";
 import { getPromptTemplateById } from "./SystemPromptTemplates";
 import { PlaygroundInstructions, openInstructionsFromComposer } from "./PlaygroundInstructions";
+import { PromptSelect } from "@/components/Common/PromptSelect";
+import { dispatchOpenPromptSelect } from "@/utils/prompt-select-events";
 // buildImagePromptRefineMessages, extractImagePromptRefineCandidate moved to usePlaygroundImageGen
 import { blockQueuedRequest } from "@/utils/chat-request-queue";
 // WeightedImagePromptContextEntry moved to usePlaygroundImageGen
@@ -3020,13 +3022,6 @@ export const PlaygroundForm = ({
       setSelectedSystemPrompt,
       updateChatModelSetting,
     ],
-  );
-  const setSelectedQuickPromptForComposer = React.useCallback(
-    (prompt: string | undefined) => {
-      clearBehaviorTemplateIdentity();
-      setSelectedQuickPrompt(prompt);
-    },
-    [clearBehaviorTemplateIdentity, setSelectedQuickPrompt],
   );
   const clearRolePlayIdentity = React.useCallback(() => {
     void applyAssistantSelection(null);
@@ -6036,18 +6031,19 @@ export const PlaygroundForm = ({
     />
   );
 
-  const attachmentButton = (
-    <PlaygroundAttachmentButton
-      isProMode={isProMode}
-      chatMode={chatMode}
-      onImageUpload={handleImageUpload}
-      onDocumentUpload={handleDocumentUpload}
-      onOpenKnowledgePanel={openKnowledgePanel}
-      attachmentMenuOpen={attachmentMenuOpen}
-      onAttachmentMenuChange={handleAttachmentMenuChange}
-      t={t}
-    />
-  );
+  // The message-only picker sits beside the paperclip, so it shows and hides with it.
+  const attachmentButton = (<>
+    <PlaygroundAttachmentButton isProMode={isProMode} chatMode={chatMode} onImageUpload={handleImageUpload}
+      onDocumentUpload={handleDocumentUpload} onOpenKnowledgePanel={openKnowledgePanel}
+      onInsertSavedPrompt={() => {
+        setAttachmentMenuOpen(false);
+        dispatchOpenPromptSelect({ source: "attachment-menu", returnFocusSelector: "#textarea-message" });
+      }}
+      attachmentMenuOpen={attachmentMenuOpen} onAttachmentMenuChange={handleAttachmentMenuChange} t={t} />
+    <PromptSelect variant="message" hiddenTrigger selectedSystemPrompt={selectedSystemPrompt}
+      systemPrompt={systemPrompt} setSystemPrompt={setSystemPrompt}
+      setSelectedSystemPrompt={setSelectedSystemPrompt} setSelectedQuickPrompt={setSelectedQuickPrompt} />
+  </>);
   const modelCatalogSubmitDisabledReason = composerModelsLoading && !activeImageCommand &&
     !isSavedRoleplayConversation(historySelection)
     ? toText(t("playground:composer.modelsLoading", "Loading models…")) : null;
@@ -7302,15 +7298,6 @@ export const PlaygroundForm = ({
                                 toolsButton={toolsButton}
                                 voiceChatButton={voiceChatButton}
                                 modelUsageBadge={modelUsageBadge}
-                                selectedSystemPrompt={selectedSystemPrompt}
-                                systemPrompt={systemPrompt}
-                                setSystemPrompt={setSystemPrompt}
-                                setSelectedSystemPrompt={
-                                  setSelectedSystemPromptForComposer
-                                }
-                                setSelectedQuickPrompt={
-                                  setSelectedQuickPromptForComposer
-                                }
                                 temporaryChat={temporaryChat}
                                 onToggleTemporaryChat={
                                   handleToggleTemporaryChat
@@ -7342,9 +7329,6 @@ export const PlaygroundForm = ({
                                 onDictationToggle={handleDictationToggle}
                                 onOpenInstructions={openInstructionsFromComposer}
                                 selectedModel={selectedModel}
-                                currentProvider={
-                                  currentChatModelSettings.apiProvider
-                                }
                                 resolvedProviderKey={resolvedProviderKey}
                                 messages={messages}
                                 selectedDocumentsCount={
@@ -7352,11 +7336,6 @@ export const PlaygroundForm = ({
                                 }
                                 uploadedFilesCount={uploadedFiles.length}
                                 serverChatId={serverChatId}
-                                promptAssistContextKey={promptAssistContextKey}
-                                promptAssistBackendKey={promptAssistBackendKey}
-                                promptAssistAuthorizationRevision={
-                                  promptAssistAuthorizationRevision
-                                }
                                 showServerPersistenceHint={
                                   showServerPersistenceHint
                                 }

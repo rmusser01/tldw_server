@@ -493,7 +493,9 @@
     "ingestHint": "Upload URLs or files with advanced options.",
     "ingestSub": "Use URLs/files; download or store.",
     "streamErrorTitle": "Live captions unavailable",
-    "workspacePlayground": "Multi-model compare"
+    "workspacePlayground": "Multi-model compare",
+    "insertSavedPrompt": "Insert saved prompt…",
+    "insertSavedPromptHint": "/prompt"
   },
   "composer": {
     "webSearchFailedTitle": "Web search failed",
@@ -547,8 +549,8 @@
     "slashModelDesc": "Choose the model for this chat",
     "slashNew": "New chat",
     "slashNewDesc": "Start a new saved chat",
-    "slashPrompt": "Use a prompt",
-    "slashPromptDesc": "Pick a saved prompt for this chat",
+    "slashPrompt": "Insert saved prompt",
+    "slashPromptDesc": "Add a saved prompt to your message",
     "captureTools": "Capture and assist tools",
     "actions": "Send options",
     "moreTools": "More tools",

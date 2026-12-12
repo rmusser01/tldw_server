@@ -92,11 +92,6 @@ const createProps = (
   toolsButton: <button type="button">More tools</button>,
   voiceChatButton: null,
   modelUsageBadge: null,
-  selectedSystemPrompt: undefined,
-  systemPrompt: "",
-  setSystemPrompt: vi.fn(),
-  setSelectedSystemPrompt: vi.fn(),
-  setSelectedQuickPrompt: vi.fn(),
   temporaryChat: false,
   onToggleTemporaryChat: vi.fn(),
   privateChatLocked: false,
@@ -122,7 +117,6 @@ const createProps = (
   onDictationToggle: vi.fn(),
   onOpenInstructions: vi.fn(),
   selectedModel: null,
-  currentProvider: "openai",
   resolvedProviderKey: "openai",
   messages: [],
   selectedDocumentsCount: 0,
@@ -433,6 +427,25 @@ describe("calm composer", () => {
     );
   });
 
+  it("keeps the paperclip reachable on short viewports", () => {
+    const onToggleOptions = vi.fn();
+    render(<ComposerToolbar {...createProps({ onToggleOptions })} />);
+    const toggle = screen.getByTestId("composer-short-options-toggle");
+
+    act(() => {
+      window.dispatchEvent(new Event(OPEN_PROMPT_SELECT_EVENT));
+    });
+
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(
+      screen
+        .getByRole("button", { name: "Attach" })
+        .closest('[class*="[@media(max-height:500px)]:hidden"]'),
+    ).toBeNull();
+    // Saved prompts open from the paperclip, so Tools stays closed.
+    expect(onToggleOptions).not.toHaveBeenCalled();
+  });
+
   it("controls the whole toolbar it collapses", () => {
     render(<ToolbarHarness />);
     const toggle = screen.getByTestId("composer-short-options-toggle");
@@ -471,36 +484,6 @@ describe("calm composer", () => {
     expect(toggle).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-pressed", "true");
-  });
-
-  it("uses the active conversation route for prompt assistance", () => {
-    render(
-      <ToolbarHarness
-        optionsExpanded
-        selectedModel="gpt-5-mini"
-        currentProvider="custom-openai"
-        promptAssistContextKey="local:history-42"
-      />,
-    );
-    expect(promptSelectMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        selectedModel: "gpt-5-mini",
-        currentProvider: "custom-openai",
-        promptAssistContextKey: "local:history-42",
-      }),
-    );
-  });
-
-  it("reuses the model recovery event from prompt selection", () => {
-    const listener = vi.fn();
-    window.addEventListener("tldw:open-model-selector", listener);
-    render(<ToolbarHarness optionsExpanded />);
-    const props = promptSelectMock.mock.calls.at(-1)?.[0] as {
-      onSelectModel?: () => void;
-    };
-    props.onSelectModel?.();
-    expect(listener).toHaveBeenCalledOnce();
-    window.removeEventListener("tldw:open-model-selector", listener);
   });
 
   it("keeps the existing web-search handler behind Tools", () => {
@@ -547,7 +530,7 @@ describe("calm composer", () => {
 });
 
 describe("composer starter events", () => {
-  it.each(["tldw:open-assistant-select", "tldw:open-prompt-select"])(
+  it.each(["tldw:open-assistant-select"])(
     "reveals a hidden selector for %s",
     (name) => {
       render(<ToolbarHarness />);

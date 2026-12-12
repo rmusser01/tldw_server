@@ -459,17 +459,13 @@ test.describe('WebUI single-text structured recipes', () => {
     );
     await page.reload({ waitUntil: 'domcontentloaded' });
 
-    const promptTrigger = page.getByTestId('chat-prompt-select').first();
-    await expect(promptTrigger).toContainText('Recipe E2E System Template');
-    await promptTrigger.click();
-    await page
-      .getByRole('menuitem', { name: /Edit system prompt/i })
-      .last()
-      .click();
-    const editor = page.getByPlaceholder('Enter system prompt');
+    await page.getByTestId('composer-instructions-button').first().click();
+    const sheet = page.getByRole('dialog', { name: 'Instructions' });
+    const source = sheet.getByTestId('instructions-source');
+    const editor = sheet.getByRole('textbox', { name: 'Instructions text' });
+    await expect(source).toContainText('Library · Recipe E2E System Template');
     await expect(editor).toHaveValue(ORIGINAL_SYSTEM_DRAFT);
-    const dialog = page.getByRole('dialog', { name: 'Edit system prompt' });
-    await dialog.getByRole('button', { name: 'Improve prompt' }).click();
+    await sheet.getByRole('button', { name: 'Improve instructions' }).click();
     await page.getByRole('button', { name: /Build from recipe/ }).click();
     const builder = page.getByRole('region', {
       name: 'Structured recipe builder',
@@ -480,10 +476,10 @@ test.describe('WebUI single-text structured recipes', () => {
       .inputValue();
     await builder.getByRole('button', { name: 'Apply to system prompt' }).click();
     await expect(editor).toHaveValue(compiled);
-    await expect(promptTrigger).toContainText('Recipe E2E System Template');
-    await page.getByRole('button', { name: 'Undo recipe' }).click();
+    await expect(source).toContainText('Recipe E2E System Template');
+    await sheet.getByRole('button', { name: 'Undo recipe' }).click();
     await expect(editor).toHaveValue(ORIGINAL_SYSTEM_DRAFT);
-    await expect(promptTrigger).toContainText('Recipe E2E System Template');
+    await expect(source).not.toContainText('(edited)');
   });
 
   test('groups, badges, searches, and safely quarantines an unknown v3 record', async ({
