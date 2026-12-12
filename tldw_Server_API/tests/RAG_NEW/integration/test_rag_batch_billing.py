@@ -8,8 +8,15 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.app.api.v1.API_Deps import auth_deps, billing_deps
+from tldw_Server_API.app.api.v1.API_Deps import (
+    ChaCha_Notes_DB_Deps,
+    DB_Deps,
+    Prompts_DB_Deps,
+    auth_deps,
+    billing_deps,
+)
 from tldw_Server_API.app.api.v1.endpoints import rag_unified as endpoint
+from tldw_Server_API.app.core.AuthNZ import orgs_teams
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.Billing.enforcement import EnforcementAction, LimitCheckResult
@@ -42,11 +49,11 @@ def billing(monkeypatch, tmp_path):
         app.dependency_overrides[dep] = lambda: None
     monkeypatch.setattr(auth_deps, "enforce_rbac_rate_limit", AsyncMock(return_value=None))
     monkeypatch.setattr(checkpoint.CheckpointManager, "DEFAULT_CHECKPOINT_DIR", str(tmp_path))
-    monkeypatch.setattr(endpoint._DB_Deps, "managed_media_db_for_owner", lambda uid: nullcontext(None))
-    monkeypatch.setattr(endpoint._ChaCha_Notes_DB_Deps, "get_chacha_db_for_owner", AsyncMock(return_value=None))
-    monkeypatch.setattr(endpoint._Prompts_DB_Deps, "get_prompts_db_for_user", AsyncMock(return_value=None))
+    monkeypatch.setattr(DB_Deps, "managed_media_db_for_owner", lambda uid: nullcontext(None))
+    monkeypatch.setattr(ChaCha_Notes_DB_Deps, "get_chacha_db_for_owner", AsyncMock(return_value=None))
+    monkeypatch.setattr(Prompts_DB_Deps, "get_prompts_db_for_user", AsyncMock(return_value=None))
     rows = [{"org_id": org, "status": "active"} for org in principal.org_ids]
-    monkeypatch.setattr(endpoint.orgs_teams, "list_org_memberships_for_user", AsyncMock(return_value=rows))
+    monkeypatch.setattr(orgs_teams, "list_org_memberships_for_user", AsyncMock(return_value=rows))
 
     async def active():
         return state.active
@@ -73,7 +80,12 @@ def billing(monkeypatch, tmp_path):
     monkeypatch.setattr(billing_deps, "get_billing_enforcer", lambda: SimpleNamespace(check_limit=check))
     monkeypatch.setattr(ledger.ResourceDailyLedger, "initialize", AsyncMock(return_value=None))
     monkeypatch.setattr(ledger.ResourceDailyLedger, "add", add)
-    monkeypatch.setattr(endpoint, "simple_search", AsyncMock(return_value=[]))
+
+    # Exercise the real simple_search wrapper and stop at the retrieval boundary.
+    async def retrieve(config):
+        return unified_pipeline.UnifiedSearchResult(query=config.request.query, documents=[], errors=[])
+
+    monkeypatch.setattr(unified_pipeline, "run_rag_pipeline", retrieve)
 
     async def run(*, queries, on_query_done=None, query_indices=None, **kwargs):
         indices = list(range(len(queries))) if query_indices is None else query_indices
