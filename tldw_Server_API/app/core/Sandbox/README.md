@@ -25,6 +25,12 @@
 - `docker`: general-purpose default runtime with existing interactive support.
 - `firecracker`: VM-oriented Linux scaffold; real execution is blocked until host containment is implemented.
 - `lima`: VM path with strict networking unavailable; empty additional networks do not disable Lima’s default network.
+  For real Lima sessions and runs, omit `base_image` or request `ubuntu:24.04`,
+  `ubuntu-24.04`, or the native Ubuntu 24.04 cloud image URL returned by Lima
+  admission. Other sources return HTTP 422 with `unsupported_lima_image`.
+  The reported `base_image` is the selected architecture-specific URL.
+  `image_digest` stays unset because this mutable source has no verified digest.
+  Explicit fake execution still accepts arbitrary image labels.
 - `vz_linux`: Apple `Virtualization.framework` Linux guest runtime on prepared Apple silicon macOS hosts, with real helper-backed boot, guest command execution, and session VM reuse when helper/template readiness passes.
 - `vz_macos`: Apple `Virtualization.framework` macOS guest scaffold on Apple silicon macOS hosts.
 - `seatbelt`: host-local process isolation runtime for conservative trusted macOS workflows, compatibility-gated by deprecated `sandbox-exec`.

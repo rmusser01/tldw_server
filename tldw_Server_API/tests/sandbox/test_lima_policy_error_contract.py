@@ -100,3 +100,48 @@ def test_lima_runtime_unavailable_includes_permission_denied_reason(monkeypatch)
         assert details["available"] is False
         assert details["suggested"] == []
         assert "permission_denied_host_enforcement" in details["reasons"]
+
+
+def test_lima_unsupported_image_admission_rejects_runs_and_sessions(monkeypatch) -> None:
+    monkeypatch.delenv("TLDW_SANDBOX_LIMA_FAKE_EXEC", raising=False)
+    with _client(monkeypatch) as client:
+        for endpoint, extras in (("runs", {"command": ["echo", "ok"]}), ("sessions", {})):
+            response = client.post(
+                f"/api/v1/sandbox/{endpoint}",
+                json={"runtime": "lima", "base_image": "alpine:3", **extras},
+            )
+            assert response.status_code == 422
+            error = response.json()["error"]
+            assert error["code"] == "policy_unsupported"
+            assert error["details"] == {
+                "runtime": "lima",
+                "requirement": "base_image",
+                "reasons": ["unsupported_lima_image"],
+            }
+
+
+def test_lima_session_and_run_roundtrip_the_resolved_source(monkeypatch) -> None:
+    """Exercise admission and persisted status independently of the host networking gate."""
+    import platform
+
+    from tldw_Server_API.app.core.Sandbox import policy
+
+    monkeypatch.setenv("SANDBOX_ENABLE_EXECUTION", "0")
+    monkeypatch.delenv("TLDW_SANDBOX_LIMA_FAKE_EXEC", raising=False)
+    monkeypatch.setattr(platform, "machine", lambda: "arm64")
+    _stub_lima_preflight(monkeypatch, available=True)
+    monkeypatch.setattr(policy, "runtime_network_policy_effective_support", lambda runtime, ready: ready)
+    expected = "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-arm64.img"
+
+    with _client(monkeypatch) as client:
+        session = client.post("/api/v1/sandbox/sessions", json={"runtime": "lima", "base_image": "ubuntu:24.04"})
+        assert session.status_code == 200
+        assert session.json()["base_image"] == expected
+        for image in ({"session_id": session.json()["id"]}, {"base_image": "ubuntu:24.04"}, {"base_image": expected}):
+            run = client.post("/api/v1/sandbox/runs", json={"runtime": "lima", "command": ["echo", "ok"], **image})
+            assert run.status_code == 200
+            assert run.json()["base_image"] == expected
+            stored = client.get(f"/api/v1/sandbox/runs/{run.json()['id']}")
+            assert stored.status_code == 200
+            assert stored.json()["base_image"] == expected
+            assert stored.json().get("image_digest") is None

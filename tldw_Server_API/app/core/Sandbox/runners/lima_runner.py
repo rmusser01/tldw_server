@@ -16,8 +16,10 @@ from pathlib import Path
 
 from loguru import logger
 
+from tldw_Server_API.app.core.config_sections.sandbox import lima_fake_execution
 from tldw_Server_API.app.core.testing import is_truthy
 
+from ..lima_image import resolve_lima_image
 from ..models import RunPhase, RunSpec, RunStatus, RuntimeType
 from ..runtime_capabilities import RuntimePreflightResult
 from ..streams import get_hub
@@ -97,23 +99,16 @@ def _generate_lima_config(
     memory_mb: int,
     env: dict[str, str],
     network_policy: str,
+    base_image: str | None = None,
 ) -> dict:
     """Generate Lima YAML configuration as a dictionary."""
     vm_type = _vm_type()
+    image = resolve_lima_image(base_image)
 
     config = {
         "vmType": vm_type,
-        "arch": "default",
-        "images": [
-            {
-                "location": "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-amd64.img",
-                "arch": "x86_64",
-            },
-            {
-                "location": "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-arm64.img",
-                "arch": "aarch64",
-            },
-        ],
+        "arch": image["arch"],
+        "images": [image],
         "cpus": max(1, cpu),
         "memory": f"{max(512, memory_mb)}MiB",
         "disk": "10GiB",
@@ -252,7 +247,7 @@ class LimaRunner:
         logger.debug(f"LimaRunner.start_run called with spec: {spec}")
 
         # Fake mode for tests/CI without Lima
-        if _truthy(os.getenv("TLDW_SANDBOX_LIMA_FAKE_EXEC")):
+        if lima_fake_execution():
             return self._run_fake(run_id, spec)
 
         if not lima_available():
@@ -383,6 +378,7 @@ class LimaRunner:
                 memory_mb=memory_mb,
                 env=spec.env or {},
                 network_policy=net_policy,
+                base_image=spec.base_image,
             )
 
             # Write Lima config to YAML file
@@ -413,7 +409,6 @@ class LimaRunner:
             raise
 
         exit_code: int | None = None
-        image_digest: str | None = None
         artifacts_map: dict[str, bytes] = {}
         artifact_counters: dict[str, int] = {}
         message = "Lima execution"
@@ -489,13 +484,6 @@ class LimaRunner:
             )
             artifacts_map = artifact_result.artifacts
             artifact_counters = artifact_result.counters
-
-            # Compute image digest based on Lima config hash
-            try:
-                config_str = json.dumps(lima_config, sort_keys=True)
-                image_digest = f"sha256:{hashlib.sha256(config_str.encode()).hexdigest()}"
-            except _LIMA_RUNNER_NONCRITICAL_EXCEPTIONS:
-                image_digest = None
 
             phase = RunPhase.completed if exit_code == 0 else RunPhase.failed
             message = (
@@ -573,7 +561,8 @@ class LimaRunner:
             finished_at=finished,
             exit_code=exit_code,
             message=message,
-            image_digest=image_digest,
+            # Lima uses a mutable URL and supplies no verified content digest.
+            base_image=lima_config["images"][0]["location"],
             runtime_version=lima_version(),
             resource_usage=usage,
             artifacts=(artifacts_map or None),
