@@ -5,7 +5,12 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import affected_rows, dollar, fetch_all, fetch_one
+from tldw_Server_API.app.core.DB_Management.transaction_queries import (
+    affected_rows,
+    dollar,
+    fetch_all,
+    fetch_one,
+)
 
 
 async def ownership_table_exists(pool: Any) -> bool:
