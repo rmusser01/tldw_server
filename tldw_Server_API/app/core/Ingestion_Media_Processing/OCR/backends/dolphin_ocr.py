@@ -172,7 +172,8 @@ class DolphinOCRBackend(OCRBackend):
         raw_json_text = ""
         parsed_json = None
         if json_prompt:
-            raw_json_text = _run_prompt(image_bytes, json_prompt)
+            # The primary pass may already be the JSON pass for this page.
+            raw_json_text = raw_markdown if json_prompt == prompt else _run_prompt(image_bytes, json_prompt)
             parsed_json = _try_parse_json(raw_json_text)
 
         warnings = []
