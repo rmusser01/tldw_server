@@ -38,15 +38,14 @@ vi.mock("@/services/api-send", () => ({
   apiSend: vi.fn()
 }))
 
-const client = vi.hoisted(() => ({
+const configService = vi.hoisted(() => ({
   getConfig: vi.fn(),
   initialize: vi.fn(),
-  ragHealth: vi.fn(),
   updateConfig: vi.fn(),
   clearManualSingleUserCredentials: vi.fn()
 }))
 
-vi.mock("@/services/tldw/TldwApiClient", () => ({ tldwClient: client }))
+vi.mock("@/services/tldw/config-service", () => ({ tldwConfigService: configService }))
 
 vi.mock("@/services/tldw/runtime-auth-override", () => ({
   getRuntimeSingleUserApiKeyOverride: vi.fn(() => null),
@@ -89,7 +88,7 @@ describe("EmptySidePanel retry (XS-11)", { timeout: 30_000 }, () => {
     localStorage.removeItem("__tldw_allow_offline")
     localStorage.removeItem("__tldw_force_unconfigured")
     localStorage.setItem("__tldw_first_run_complete", "true")
-    client.getConfig.mockResolvedValue({
+    configService.getConfig.mockResolvedValue({
       serverUrl: "http://127.0.0.1:8000",
       authMode: "single-user",
       apiKey: "test-key"
@@ -103,7 +102,7 @@ describe("EmptySidePanel retry (XS-11)", { timeout: 30_000 }, () => {
 
   it("keeps the offline card and a busy Retry button while the retry runs, then returns focus", async () => {
     const check = deferred()
-    client.initialize.mockReturnValueOnce(check.promise)
+    configService.initialize.mockReturnValueOnce(check.promise)
     const user = userEvent.setup()
     render(<EmptySidePanel />)
 

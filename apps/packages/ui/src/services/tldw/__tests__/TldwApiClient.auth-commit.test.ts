@@ -142,7 +142,8 @@ it("allows a current same-target guarded credential commit", async () => {
 
 it("does not publish Alice after Bob replaces config during storage resolution", async () => {
   const client = new TldwApiClient();
-  const internal = client as unknown as {
+  // The config cache and its storage handles live on the client's config service (ADR-160).
+  const internal = client.configService as unknown as {
     storage: { set: (key: string, value: unknown) => Promise<void> };
     config: unknown;
   };
@@ -211,7 +212,7 @@ it("review: rejects stale cached sign-in before transmitting credentials", async
   const { tldwClient } = await import("../TldwApiClient");
   const { TldwAuthService } = await import("../TldwAuth");
   const { bgRequest } = await import("@/services/background-proxy");
-  (tldwClient as unknown as { config: unknown }).config = target;
+  (tldwClient.configService as unknown as { config: unknown }).config = target;
   mocks.storage.set("tldwConfig", {
     ...target,
     serverUrl: "https://auth.example.test/other",
@@ -231,7 +232,7 @@ it("accepts its own successful storage account event without cancelling login", 
   const { tldwClient } = await import("../TldwApiClient");
   const { TldwAuthService } = await import("../TldwAuth");
   const { bgRequest } = await import("@/services/background-proxy");
-  (tldwClient as unknown as { config: unknown }).config = null;
+  (tldwClient.configService as unknown as { config: unknown }).config = null;
   vi.mocked(bgRequest).mockResolvedValue({
     access_token: "own-new-token",
     token_type: "bearer",
@@ -261,7 +262,7 @@ it("does not publish login after its view unmounts during the storage write", as
   const { tldwClient } = await import("../TldwApiClient");
   const { TldwAuthService } = await import("../TldwAuth");
   const { bgRequest } = await import("@/services/background-proxy");
-  (tldwClient as unknown as { config: unknown }).config = null;
+  (tldwClient.configService as unknown as { config: unknown }).config = null;
   vi.mocked(bgRequest).mockResolvedValue({
     access_token: "own-new-token",
     token_type: "bearer",
@@ -289,7 +290,7 @@ it("adopts a same-principal token refresh that finishes before the login write p
     `header.${btoa(JSON.stringify({ sub: "42", nonce }))}.signature`;
   const written = { ...target, accessToken: jwt(1) };
   const refreshed = { ...target, accessToken: jwt(2) };
-  const internal = client as unknown as {
+  const internal = client.configService as unknown as {
     storage: { set: (key: string, value: unknown) => Promise<void> };
     config: unknown;
   };
@@ -319,7 +320,7 @@ it("adopts a same-principal token refresh that finishes before the login write p
 
 it("does not publish an obsolete storage-read snapshot after Bob commits", async () => {
   const client = new TldwApiClient();
-  const internal = client as unknown as {
+  const internal = client.configService as unknown as {
     storage: {
       get: (key: string) => Promise<unknown>;
       set: (key: string, value: unknown) => Promise<void>;
@@ -395,7 +396,7 @@ it.each(["own", "refresh", "foreign", "ABA"] as const)(
     const alice = { ...target, accessToken: jwt("2", 1) };
     const refreshed = { ...target, accessToken: jwt("2", 2) };
     const bob = { ...target, accessToken: jwt("3", 1) };
-    const internal = client as unknown as {
+    const internal = client.configService as unknown as {
       storage: { get: (key: string) => Promise<unknown> };
       config: unknown;
     };
@@ -465,12 +466,12 @@ it("review: rejects an account ABA while the completed storage write promise is 
   const { bgRequest } = await import("@/services/background-proxy");
   const jwt = (sub: string) =>
     `header.${btoa(JSON.stringify({ sub }))}.signature`;
-  (tldwClient as unknown as { config: unknown }).config = null;
+  (tldwClient.configService as unknown as { config: unknown }).config = null;
   vi.mocked(bgRequest).mockResolvedValue({
     access_token: jwt("alice"),
     token_type: "bearer",
   });
-  const internal = tldwClient as unknown as {
+  const internal = tldwClient.configService as unknown as {
     storage: { set: (key: string, value: unknown) => Promise<void> };
   };
   const originalSet = internal.storage.set.bind(internal.storage);
@@ -523,7 +524,7 @@ it("review: keeps a newer verified storage value over a delayed own event", asyn
     `header.${btoa(JSON.stringify({ sub: "42", nonce }))}.signature`;
   const alice = { ...target, accessToken: jwt(1) };
   const refreshed = { ...target, accessToken: jwt(2) };
-  const internal = client as unknown as {
+  const internal = client.configService as unknown as {
     storage: { get: (key: string) => Promise<unknown> };
     config: unknown;
   };
@@ -553,7 +554,7 @@ it("review: rejects a verified foreign account despite a delayed own storage eve
     `header.${btoa(JSON.stringify({ sub }))}.signature`;
   const alice = { ...target, accessToken: jwt("alice") };
   const bob = { ...target, accessToken: jwt("bob") };
-  const internal = client as unknown as {
+  const internal = client.configService as unknown as {
     storage: { get: (key: string) => Promise<unknown> };
     config: unknown;
   };
