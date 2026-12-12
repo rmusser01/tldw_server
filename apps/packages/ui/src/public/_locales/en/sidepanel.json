@@ -471,19 +471,19 @@
     "message": "Close chat tab"
   },
   "controlRow_toolChoiceLabel": {
-    "message": "Tool choice"
+    "message": "When to use tools"
   },
   "controlRow_toolChoiceAuto": {
     "message": "Auto"
   },
   "controlRow_toolChoiceRequired": {
-    "message": "Required"
+    "message": "Always"
   },
   "controlRow_toolChoiceNone": {
-    "message": "None"
+    "message": "Off"
   },
   "controlRow_mcpToolsLabel": {
-    "message": "MCP tools"
+    "message": "Tools on your server"
   },
   "controlRow_mcpToolsLoading": {
     "message": "Loading tools..."
