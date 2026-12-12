@@ -32,10 +32,13 @@ def docs_config(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Pat
     monkeypatch.setenv("TLDW_CONFIG_PATH", str(path))
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "db"))
     monkeypatch.setattr(config, "_load_env_files_early", lambda: None)
+    # The capabilities suite reloads config. AuthNZ keeps the earlier cached loader.
     config.clear_config_cache()
+    auth_settings.load_comprehensive_config.cache_clear()
     auth_settings.reset_settings()
     yield path
     config.clear_config_cache()
+    auth_settings.load_comprehensive_config.cache_clear()
     auth_settings.reset_settings()
 
 
