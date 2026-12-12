@@ -11,6 +11,8 @@ from tldw_Server_API.app.core.DB_Management.synthetic_eval_schemas import (
     SyntheticEvalProvenance,
 )
 
+MAX_SYNTHETIC_DRAFTS = 500
+
 _DEFAULT_SOURCES: tuple[str, ...] = ("media_db", "notes")
 _DEFAULT_QUERY_INTENTS: tuple[str, ...] = (
     "lookup",
@@ -24,6 +26,12 @@ _DEFAULT_DIFFICULTIES: tuple[str, ...] = (
     "multi-source",
     "abstention-worthy",
 )
+
+
+def validate_generation_size(*, example_count: int, target_sample_count: int) -> None:
+    """The target includes submitted examples and only the shortfall is generated."""
+    if example_count > MAX_SYNTHETIC_DRAFTS or not 0 <= target_sample_count <= MAX_SYNTHETIC_DRAFTS:
+        raise ValueError(f"Synthetic generation accepts up to {MAX_SYNTHETIC_DRAFTS} drafts per batch.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -484,6 +492,7 @@ def _stable_unique(values: Sequence[str] | Sequence[Any]) -> list[str]:
 
 
 __all__ = [
+    "MAX_SYNTHETIC_DRAFTS",
     "SyntheticEvalCorpusScope",
     "SyntheticEvalCoverageSummary",
     "SyntheticEvalGenerationPlan",
@@ -494,4 +503,5 @@ __all__ = [
     "ingest_examples",
     "resolve_corpus_scope",
     "summarize_coverage",
+    "validate_generation_size",
 ]
