@@ -59,7 +59,7 @@ Environment notes:
 | 8 | Aesthetic and minimalist design | 2 | **1** | −1 | The default view is a filter wall with zero visible results. Four columns leave about 360 px for reading (F14). Indexing status is shown twice. |
 | 9 | Error recognition and recovery | 2 | 2 | 0 | The offline dialog and item Retry are good. The list misdiagnoses failure as emptiness (F3). |
 | 10 | Help and documentation | 2 | 2 | 0 | Search syntax help, shortcuts overlay, tour, "Review a batch" hint. The tour prompt does not fit an empty library. |
-| | **Total** | **22** | **19/40** | **−3** | The decline comes almost entirely from one layout regression (F1) plus status errors (F2, F3). Fixing F1–F5 should return about **25/40**; re-score after the fixes. |
+| | **Total** | **22** | **19/40** | **−3** | The decline comes almost entirely from one layout regression (F1) plus status errors (F2, F3). Fixing F1–F5 should return about **25/40**; re-scored at **29/40** after all fixes (section G). |
 
 ---
 
@@ -132,6 +132,66 @@ Dropped after re-test: "Chat with this media" once seemed to stay on `/media` af
 - **F16 (optional):** include `word_count` in list items, or keep the stat as "—".
 - **Compare view convergence:** its separate filter rail and selection store (F9's root) belong to ADR-143's Horizon work. This review does not redesign `/media-multi` or Compare.
 - **App-shell duplicate fetches** (not `/media`): `/persona/profiles` ×2, `/buddies` ×2, `/buddies/attachment` ×2 and `/notifications/unread-count` ×2 on every load.
+
+---
+
+## G. After the fixes: status and re-score
+
+Every finding has a fix PR against `dev`, armed for the merge queue. Each PR has a test that failed before its fix and passes after, and was checked live on its own branch. The last check ran on a local integration branch: `origin/dev` plus all fix branches merged, on the live dev build at 1440 × 900 and 390 × 844, against the same 951-item library. Screenshots are in [`after/`](assets/media-ux-2026-12-11/after/).
+
+| Finding | PR | Evidence after the fix |
+|---|---|---|
+| F1 Results list 0 px | #4658 | The results scroller went from 0 to 325 px at 1440 × 900 and 390 × 844, and to at least 200 px in Bulk mode. On the integration build the first of 20 rows is visible and hittable on load. [f1-1440](assets/media-ux-2026-12-11/after/f1-1440-load.png), [f1-390](assets/media-ux-2026-12-11/after/f1-390-load.png) |
+| F2 Metadata saves but never shows | #4699 | `GET /media/{id}` now returns `author` and `safe_metadata`. Author and DOI show after a reload, after opening from the list, and after Save (before: "—"). [f2](assets/media-ux-2026-12-11/after/f2-metadata-after-save.png) |
+| F3 Server loss shown as an empty library | #4672 | "Couldn't load media … Retry". Retry restores 20 / 951 (before: "No media found…"). [f3](assets/media-ux-2026-12-11/after/f3-offline-after-dismiss.png) |
+| F4 Flashcards handoff drops the source | #4667 | Lands on Create with the media content as the generate text (before: Transfer → CSV import). [f4](assets/media-ux-2026-12-11/after/f4-flashcards-handoff.png) |
+| F5 Query-only no-match uses the empty-library copy | #4672 | "No results for “…”". Clear search and Open Quick Ingest are unchanged. [f5](assets/media-ux-2026-12-11/after/f5-no-match-query-only.png) |
+| F6 Phone permalink opens on Results | #4682 | `?id=` at 390 px opens on Content. [f6](assets/media-ux-2026-12-11/after/f6-mobile-permalink.png) |
+| F7 Find shows no highlight | #4706 | 103 of 103 matches are highlighted (before: 0), the find bar stays pinned, and the count is in a polite live region. [f7](assets/media-ux-2026-12-11/after/f7-find-highlight.png) |
+| F8 Back leaves `/media` | #4682 | `/chat` → `/media?id=109` → `j` → Back returns to `/media?id=109` (before: `/chat`). |
+| F9 Selection lost between views | #4688 | Select 2 → Open selection → Inspector keeps 2 selected. Compare is now `?view=compare` on the same page. [f9](assets/media-ux-2026-12-11/after/f9-selection-after-compare.png) |
+| F10 Names and roles | #4713, #4718 | No `role="tree"`, the Cancel button has a name, and the Open-items strip follows the preview. Compare rows are no longer buttons that wrap checkboxes (13 → 0 `nested-interactive`). [f10](assets/media-ux-2026-12-11/after/f10-compare-row-button.png) |
+| F11 Contrast and target size | #4713, #4759 | Dark `text-primaryStrong` is now 4.7:1, and the S/M/L and clear-search targets are 24 px. #4759 fixes the two Compare nodes from the original scan (3.36:1 and 4.04:1) and makes a card's capped content box keyboard-scrollable. |
+| F12 Status not announced; long Tab path | #4713 | "Showing 20 of 951 items" is in a polite live region. From the search box, 3 Tabs, Enter on "Skip to results", then 3 Tabs reach the first result (before: 29 Tabs). [f12](assets/media-ux-2026-12-11/after/f12-skip-link.png) |
+| F13 Redundant requests | #4730 | Typing, Search and Enter send 1 search request (before: 3). A permalink sends 1 status request. |
+| F14 Reading pane squeezed | #4751 | The content column is 712 px at 1440 (before: 392). The inspector starts closed below 1600 px. A 30-minute transcript lists 25 minute blocks (before: 500 sentences). [f14](assets/media-ux-2026-12-11/after/f14-reading-width-1440.png) |
+| F15 "1/20" counter for an off-page item | #4682 | The counter stays blank until the item is in the result list (before: "1/20"). |
+| F16 "Words (visible) 0" | #4738 | Shows "—" (Unavailable) when no item reports a count. |
+| F17 Stale labels | #4738 | "Open in Compare" everywhere, and "Open item to generate analysis". The h1 default is "Media Inspector". [f17](assets/media-ux-2026-12-11/after/f17-actions-open-in-compare.png) |
+| F18 Tour prompt in an empty library | #4738 | The prompt waits for a result row (`promptTarget`). Evidence is the red-to-green test. A live empty-library capture was abandoned after three harness failures. |
+| F19 Metadata mode ignores the query | #4742 | The box reads "Narrow metadata matches by title/content", and a hint asks for a metadata filter first. [f19](assets/media-ux-2026-12-11/after/f19-metadata-mode-hint.png) |
+| F20 Unhandled rejection when the server drops | #4672 | Opening an item offline logs 0 runtime errors. The inline "Unable to load this item… Retry" is unchanged. |
+
+**axe (WCAG 2.0/2.1/2.2 A and AA rules), integration build, dark theme**
+
+| State | Before | After |
+|---|---|---|
+| `/media` load | 0 | 0 |
+| `/media?id=1` item open | 2 nodes (critical `aria-required-children`, contrast) | **0** |
+| Compare (`/media?view=compare`), 2 items selected | 15 nodes (13 `nested-interactive`, 2 contrast) | 3 on the integration build (the 2 contrast nodes plus 1 `scrollable-region-focusable`, which is newly visible once a card shows long content) → **0** with #4759 (its Playwright spec is red on `dev` with those 3 nodes and green with the fix) |
+
+### Re-scored heuristics
+
+| # | Heuristic | Oct | Dec 11 | After | Why |
+|---|---|---:|---:|---:|---|
+| 1 | Visibility of system status | 2 | 1 | **3** | Results visible (F1). Server loss reads as an error (F3). Saved metadata shows (F2). The count is announced (F12). Indexing status is still shown twice. |
+| 2 | Match with users' language | 2 | 2 | **3** | One name for each view (F17). Distinct no-match copy (F5). Time-labelled transcript sections (F14). "RAG context" and the "Chunking/Vector" badges remain. |
+| 3 | User control and freedom | 3 | 2 | **3** | Back stays on `/media` (F8). The selection survives Compare (F9). Find media no longer has to be collapsed to see results. |
+| 4 | Consistency and standards | 2 | 2 | 2 | Roles now match behaviour (F10), but Inspector and Compare still keep separate filter rails and selection stores. |
+| 5 | Error prevention | 2 | 2 | **3** | No invisible saves that invite re-entry (F2). Metadata mode says the query needs a filter (F19). |
+| 6 | Recognition rather than recall | 2 | 2 | **3** | Results are visible by default. The metadata hint and the time labels show what to do. The shortcuts overlay still lists only 7 keys. |
+| 7 | Flexibility and efficiency | 3 | 3 | 3 | Skip link (29 Tabs → 6 + Enter). One request per search (F13). Bulk writes still send N requests (section F). |
+| 8 | Aesthetic and minimalist design | 2 | 1 | **3** | The default view shows results, the text gets 712 px at 1440, and Sections lists 25 entries, not 500. |
+| 9 | Error recognition and recovery | 2 | 2 | **3** | Error state with Retry (F3). No-match offers Clear search (F5). No unhandled rejection (F20). |
+| 10 | Help and documentation | 2 | 2 | **3** | The tour waits for a result (F18). An inline hint in metadata mode (F19). |
+| | **Total** | **22** | **19** | **29/40** | Up 10 on December 11 and 7 on October. Remaining gaps: the separate Compare filter rail and selection store (ADR-143 Horizon), bulk endpoints (section F), duplicate indexing status, and a 7-key shortcuts overlay. |
+
+**Merge order.** Three pairs of these PRs edit the same lines, so whichever lands second will conflict once the first is on `dev`:
+- #4658 / #4713: the results `<div>`. Keep #4713's region attributes without `data-sidebar-target-list-height`.
+- #4682 / #4713: appended tests. Keep both.
+- #4713 / #4742: `review.json` keys. Keep both.
+
+Each is resolved on the integration branch, and the Review and Media suites pass there.
 
 ## Reproduction
 
