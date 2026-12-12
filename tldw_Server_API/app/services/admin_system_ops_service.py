@@ -950,6 +950,67 @@ def delete_feature_flag(
         store["feature_flags"] = remaining
 
 
+def _incident_durations(incident: dict[str, Any]) -> tuple[float | None, float | None]:
+    """Return unrounded minutes for each valid outcome independently."""
+    created = incident.get("created_at")
+    if not created or not (incident.get("acknowledged_at") or incident.get("resolved_at")):
+        return None, None
+    try:
+        start = datetime.fromisoformat(str(created))
+    except ValueError:
+        return None, None
+
+    def minutes(end: object) -> float | None:
+        if not end:
+            return None
+        try:
+            elapsed = datetime.fromisoformat(str(end)) - start
+        except (ValueError, TypeError):
+            # Legacy records can mix offset-aware and naive timestamps.
+            return None
+        return elapsed.total_seconds() / 60 if elapsed >= timedelta(0) else None
+
+    return minutes(incident.get("acknowledged_at")), minutes(incident.get("resolved_at"))
+
+
+def get_incident_sla_metrics() -> dict[str, int | float | None]:
+    """Aggregate the full snapshot without sorting or normalizing incident details."""
+    with _locked_store() as store:
+        incidents = store.get("incidents", [])
+
+    acknowledged_count = resolved_count = 0
+    mtta_values: list[float] = []
+    mttr_values: list[float] = []
+    for incident in incidents:
+        acknowledged_count += bool(incident.get("acknowledged_at"))
+        resolved_count += bool(incident.get("resolved_at"))
+        mtta, mttr = _incident_durations(incident)
+        if mtta is not None:
+            mtta_values.append(mtta)
+        if mttr is not None:
+            mttr_values.append(mttr)
+
+    def average(values: list[float]) -> float | None:
+        return round(sum(values) / len(values), 1) if values else None
+
+    def p95(values: list[float]) -> float | None:
+        if not values:
+            return None
+        # Preserve the endpoint's zero-based index and round only the reported value.
+        values.sort()
+        return round(values[int(len(values) * 0.95)], 1)
+
+    return {
+        "total_incidents": len(incidents),
+        "resolved_count": resolved_count,
+        "acknowledged_count": acknowledged_count,
+        "avg_mtta_minutes": average(mtta_values),
+        "avg_mttr_minutes": average(mttr_values),
+        "p95_mtta_minutes": p95(mtta_values),
+        "p95_mttr_minutes": p95(mttr_values),
+    }
+
+
 def list_incidents(
     *,
     status: str | None,
@@ -975,29 +1036,9 @@ def list_incidents(
     safe_limit = max(1, limit)
     items = [_normalize_incident_record(item) for item in incidents[safe_offset : safe_offset + safe_limit]]
     for inc in items:
-        inc["mtta_minutes"] = None
-        inc["mttr_minutes"] = None
-        created = inc.get("created_at")
-        acknowledged = inc.get("acknowledged_at")
-        resolved = inc.get("resolved_at")
-        if created and acknowledged:
-            try:
-                c = datetime.fromisoformat(str(created))
-                a = datetime.fromisoformat(str(acknowledged))
-                val = (a - c).total_seconds() / 60
-                if val >= 0:
-                    inc["mtta_minutes"] = round(val, 1)
-            except (ValueError, TypeError):
-                pass
-        if created and resolved:
-            try:
-                c = datetime.fromisoformat(str(created))
-                r = datetime.fromisoformat(str(resolved))
-                val = (r - c).total_seconds() / 60
-                if val >= 0:
-                    inc["mttr_minutes"] = round(val, 1)
-            except (ValueError, TypeError):
-                pass
+        mtta, mttr = _incident_durations(inc)
+        inc["mtta_minutes"] = round(mtta, 1) if mtta is not None else None
+        inc["mttr_minutes"] = round(mttr, 1) if mttr is not None else None
     return items, total
 
 
