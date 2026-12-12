@@ -369,7 +369,11 @@ def test_pg_tools_follow_decoded_target_and_required_ssl(storage_scope, monkeypa
     monkeypatch.setattr(DB_Backups.shutil, "which", lambda tool: "/fixture/bin/" + tool)
     commands = []
 
-    def tool_boundary(command, *, env, capture_output, text):
+    def tool_boundary(command, *, env, timeout_seconds, **kwargs):
+        if "--list" in command:
+            return SimpleNamespace(returncode=0, stdout="1; 1259 1 TABLE public ordinary owner\n", stderr="")
+        if command[0].endswith("psql"):
+            return SimpleNamespace(returncode=0, stdout="f\n", stderr="")
         matches = (env.get("PGSSLMODE"), env.get("PGSSLROOTCERT"), env.get("PGCONNECT_TIMEOUT"),
                    env.get("PGPASSWORD")) == ("verify-full", "/certs/root CA.pem", "4", "fixture/password")
         commands.append((command, matches))
@@ -377,7 +381,7 @@ def test_pg_tools_follow_decoded_target_and_required_ssl(storage_scope, monkeypa
             Path(command[command.index("-f") + 1]).write_bytes(b"PGDMP synthetic tool boundary")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(DB_Backups.subprocess, "run", tool_boundary)
+    monkeypatch.setattr(DB_Backups, "_run_postgres_tool", tool_boundary)
     snapshot = data_ops.create_backup_snapshot(dataset="authnz", user_id=None, backup_type="full", max_backups=None)
     data_ops.restore_backup_file(dataset="authnz", user_id=None, backup_path=snapshot.path)
     correct = len(commands) == 2 and all(
@@ -401,18 +405,21 @@ def test_duplicate_export_scope_is_refused_before_artifacts(storage_scope, monke
     assert not (root / "backups").exists()  # nosec B101 -- reject duplicate scope before creating or pruning backups.
 
 
-@pytest.mark.parametrize("override_field", ["database", "password"])
-def test_content_pg_fields_use_effective_libpq_database_identity(storage_scope, monkeypatch, override_field):
-    monkeypatch.setenv("DATABASE_URL", "postgresql://auth_user@127.0.0.1:15492/c09_shared")
+@pytest.mark.parametrize("database", ["c09_shared ", "nominally_separate", "c09_shared"])
+def test_content_pg_fields_use_effective_libpq_database_identity(storage_scope, monkeypatch, database):
+    """Backup admission must use the same literal component values as the runtime."""
+    auth_dsn = "postgresql://auth_user@127.0.0.1:15492/c09_shared"
+    monkeypatch.setenv("DATABASE_URL", auth_dsn)
     monkeypatch.delenv("TLDW_CONTENT_PG_DSN")
-    monkeypatch.setenv(
-        "TLDW_CONTENT_PG_DATABASE", "c09_shared " if override_field == "database" else "nominally_separate"
-    )
-    if override_field == "password":
-        monkeypatch.setenv("TLDW_CONTENT_PG_PASSWORD", "fixture dbname=c09_shared")
+    monkeypatch.setenv("TLDW_CONTENT_PG_DATABASE", database)
+    monkeypatch.setenv("TLDW_CONTENT_PG_PASSWORD", "fixture dbname=c09_shared")
     reset_settings()
-    with pytest.raises(AdminDataOpsError, match="unsupported_backup_backend:authnz:"):
-        data_ops._resolve_dataset_db_path("authnz", None)
+    if database == "c09_shared":
+        with pytest.raises(AdminDataOpsError, match="unsupported_backup_backend:authnz:"):
+            data_ops._resolve_dataset_db_path("authnz", None)
+    else:
+        # The password cannot override dbname and a trailing space belongs to the identifier.
+        assert data_ops._resolve_dataset_db_path("authnz", None) == (auth_dsn, None)
 
 
 @pytest.mark.parametrize("explicit", [None, "postgresql://explicit_user@localhost:15492/explicit_db"])

@@ -155,15 +155,27 @@ class DatabaseConfig:
         """Return the conninfo used by both PostgreSQL connection paths."""
         if self.connection_string:
             return str(self.connection_string)
-        return (
-            f"host={self.pg_host or 'localhost'} "
-            f"port={self.pg_port or 5432} "
-            f"dbname={self.pg_database or 'tldw'} "
-            f"user={self.pg_user or 'tldw_user'} "
-            f"password={self.pg_password or ''} "
-            f"sslmode={self.pg_sslmode or 'prefer'} "
-            f"connect_timeout={self.connect_timeout or 10}"
-        )
+        from psycopg import Error
+        from psycopg.conninfo import make_conninfo
+
+        # libpq uses its own quoting rules. In particular, password= followed
+        # by whitespace would consume the next option as the password.
+        try:
+            conninfo = make_conninfo(
+                host=self.pg_host or "localhost",
+                port=self.pg_port or 5432,
+                dbname=self.pg_database or "tldw",
+                user=self.pg_user or "tldw_user",
+                password=self.pg_password or "",
+                sslmode=self.pg_sslmode or "prefer",
+                connect_timeout=self.connect_timeout or 10,
+            )
+        except (Error, TypeError, ValueError):
+            raise DatabaseError("Invalid PostgreSQL connection parameters") from None
+        # libpq's C-string parser silently ignores bytes beyond a NUL.
+        if "\x00" in conninfo:
+            raise DatabaseError("Invalid PostgreSQL connection parameters")
+        return conninfo
 
     def to_dict(self) -> dict[str, Any]:
         """Convert config to dictionary."""
