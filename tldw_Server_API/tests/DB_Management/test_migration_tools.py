@@ -71,6 +71,68 @@ def sqlite_db(tmp_path: Path) -> Path:
     return db_path
 
 
+@pytest.mark.parametrize("runtime", [(3, 35, 5), sqlite3.sqlite_version_info])
+def test_external_fts_content_table_remains_application_data(monkeypatch, runtime):
+    monkeypatch.setattr(sqlite3, "sqlite_version_info", runtime)
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("CREATE TABLE Articles_FTS_Content(id INTEGER PRIMARY KEY, body)")
+        conn.execute("CREATE VIRTUAL TABLE articles_fts USING fts5(body, content='articles_fts_content')")
+        conn.execute("CREATE VIRTUAL TABLE managed_fts USING fts5(body)")
+        tables = migration_tools._introspect_sqlite_schema(conn)
+        assert set(tables) == {"articles_fts_content"}
+    finally:
+        conn.close()
+
+
+def test_pre_337_catalog_keeps_ordinary_fts_lookalikes(monkeypatch):
+    class LegacySQLite(sqlite3.Connection):
+        def execute(self, sql, parameters=(), /):
+            if "table_list" in sql.lower():
+                raise sqlite3.OperationalError("no such table: pragma_table_list")
+            return super().execute(sql, parameters)
+
+    monkeypatch.setattr(sqlite3, "sqlite_version_info", (3, 35, 5))
+    conn = sqlite3.connect(":memory:", factory=LegacySQLite)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute('CREATE VIRTUAL TABLE "lookup USING rtree" /* search */ USING "fts5"(body)')
+        conn.execute('CREATE TABLE "lookup USING rtree_node"(payload TEXT)')
+        conn.execute("CREATE TABLE editorial_fts_content(payload TEXT)")
+        conn.execute("CREATE TABLE editorial_fts_data(payload TEXT)")
+        tables = migration_tools._introspect_sqlite_schema(conn, skip_tables=["editorial_fts_data"])
+        assert set(tables) == {"lookup using rtree_node", "editorial_fts_content"}
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("runtime", [(3, 35, 5), sqlite3.sqlite_version_info])
+@pytest.mark.parametrize(
+    "ddl",
+    [
+        "CREATE VIRTUAL TABLE lookup USING fts5(body, columnsize=0, content='lookup_docsize')",
+        'CREATE VIRTUAL TABLE lookup USING fts5(body, columnsize = "0")',
+        "CREATE VIRTUAL TABLE lookup USING fts4(body, matchinfo=fts3, content='lookup_docsize')",
+        "CREATE VIRTUAL TABLE lookup USING fts3(body)",
+    ],
+)
+def test_disabled_docsize_keeps_application_table(monkeypatch, runtime, ddl: str) -> None:
+    """SQLite can tag user data as a shadow even if the index never owns it."""
+    monkeypatch.setattr(sqlite3, "sqlite_version_info", runtime)
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("CREATE TABLE Lookup_Docsize(id INTEGER PRIMARY KEY, body)")
+        conn.execute("INSERT INTO Lookup_Docsize VALUES (1, 'keep this row')")
+        conn.execute(ddl)
+        conn.execute("CREATE VIRTUAL TABLE managed USING fts5(body /* columnsize=0 */)")
+        tables = migration_tools._introspect_sqlite_schema(conn)
+        assert set(tables) == {"lookup_docsize"}
+    finally:
+        conn.close()
+
+
 def test_migrate_sqlite_to_postgres_uses_backend(monkeypatch: pytest.MonkeyPatch, sqlite_db: Path) -> None:
     stub_backend = _StubBackend()
 

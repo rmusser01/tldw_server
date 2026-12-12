@@ -375,8 +375,8 @@ _LEGACY_SHADOW_SUFFIXES = {
 }
 
 
-def _sqlite_virtual_storage(ddl: str) -> tuple[str, bool]:
-    """Identify the module and an FTS content option outside quoted SQL or comments."""
+def _sqlite_virtual_storage(ddl: str) -> tuple[str, set[str]]:
+    """Return the virtual module and any shadow suffixes disabled by its options."""
     tokens = [
         m[0]
         for m in re.finditer(
@@ -390,11 +390,22 @@ def _sqlite_virtual_storage(ddl: str) -> tuple[str, bool]:
         if token.upper() == "USING":
             module = tokens[index + 1].strip("\"`'[]").lower()
             options = tokens[index + 2 :]
-            external_content = module in ("fts4", "fts5") and any(
-                key.lower() == "content" and value == "=" for key, value in zip(options, options[1:])
-            )
-            return module, external_content
-    return '', False
+            settings = {
+                key.lower(): value.strip("\"`'[]").lower()
+                for key, separator, value in zip(options, options[1:], options[2:])
+                if separator == "="
+            }
+            disabled = set()
+            if module in ("fts4", "fts5") and "content" in settings:
+                disabled.add("content")
+            if (
+                module == "fts3"
+                or (module == "fts4" and settings.get("matchinfo") == "fts3")
+                or (module == "fts5" and settings.get("columnsize") == "0")
+            ):
+                disabled.add("docsize")
+            return module, disabled
+    return "", set()
 
 
 def _sqlite_application_tables(conn: sqlite3.Connection) -> list[str]:
@@ -411,13 +422,12 @@ def _sqlite_application_tables(conn: sqlite3.Connection) -> list[str]:
         shadows = set()
     for _, identity, rootpage, ddl in catalog:
         if not rootpage and ddl:
-            module, external_content = _sqlite_virtual_storage(ddl)
+            module, disabled = _sqlite_virtual_storage(ddl)
             if sqlite3.sqlite_version_info < (3, 37):
                 shadows.update(f"{identity}_{suffix}" for suffix in _LEGACY_SHADOW_SUFFIXES.get(module, ()))
-            # table_list marks this reserved name as a shadow even when the FTS
-            # declaration specifies external content and owns no such table.
-            if external_content:
-                shadows.discard(f"{identity}_content")
+            # SQLite also labels ordinary tables with reserved names as shadows
+            # when the virtual module has disabled that storage.
+            shadows.difference_update(f"{identity}_{suffix}" for suffix in disabled)
     return [name for name, identity, rootpage, _ in catalog if rootpage and identity not in shadows]
 
 
