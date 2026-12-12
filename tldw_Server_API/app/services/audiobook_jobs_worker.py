@@ -54,9 +54,6 @@ from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.TTS.adapter_registry import TTSProvider
 from tldw_Server_API.app.core.TTS.audio_converter import AudioConverter
 from tldw_Server_API.app.core.TTS.gateway_preflight import gateway_route_provenance
-from tldw_Server_API.app.core.TTS.tts_request_resolution import (
-    infer_tts_provider_from_model as _infer_tts_provider_from_model,
-)
 from tldw_Server_API.app.core.TTS.tts_request_resolution import normalize_tts_provider as normalize_tts_provider_name
 from tldw_Server_API.app.core.TTS.tts_service_v2 import get_tts_service_v2
 from tldw_Server_API.app.core.TTS.tts_validation import TTSInputValidator
@@ -262,6 +259,13 @@ def _resolve_tts_voice(provider: str | None, voice: str | None) -> str:
     if provider_norm in {"pocket_tts_cpp", "pocket_tts"}:
         return CLONE_REQUIRED_TTS_VOICE
     return DEFAULT_KITTEN_TTS_VOICE
+
+
+def _infer_tts_provider_from_model(model: str | None) -> str | None:
+    """Keep the audiobook worker entry point while sharing transport routing."""
+    from tldw_Server_API.app.core.TTS.tts_request_resolution import infer_tts_provider_from_model
+
+    return infer_tts_provider_from_model(model)
 
 
 def _sanitize_filename(value: str) -> str:
