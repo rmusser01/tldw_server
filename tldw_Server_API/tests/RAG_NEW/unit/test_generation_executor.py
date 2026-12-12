@@ -723,6 +723,7 @@ async def _run_unified_bound_sgl_stage(
     monkeypatch: pytest.MonkeyPatch,
     stage: str,
     runtime: _RecordingCredentialRuntime | None,
+    contexts: list[str] | None = None,
 ) -> Any:
     document = Document(
         id=f"doc-{stage}",
@@ -744,6 +745,8 @@ async def _run_unified_bound_sgl_stage(
             pass
 
         async def generate(self, **kwargs: Any) -> dict[str, str]:
+            if contexts is not None:
+                contexts.append(kwargs["context"])
             return {"answer": "A grounded generated answer."}
 
     import tldw_Server_API.app.core.config as core_config
@@ -767,7 +770,9 @@ async def _run_unified_bound_sgl_stage(
         "enable_generation": False,
         "enable_pre_retrieval_clarification": False,
     }
-    if stage == "gap":
+    if stage == "hyde":
+        options.update(enable_hyde=True, hyde_provider="openai", hyde_model="test-hyde")
+    elif stage == "gap":
         options["enable_gap_analysis"] = True
     elif stage == "reranker":
         options.update(enable_reranking=True, reranking_strategy="llm_scoring")
@@ -914,7 +919,7 @@ async def test_grader_error_result_preserves_runtime_trust_state(
         }
     elif stage == "document":
         assert result.method == "score_fallback"  # nosec B101
-        assert result.metadata == {"error": "invalid_verdict", "verification_available": False}  # nosec B101
+        assert result.metadata == {"error": "provider_unavailable", "verification_available": False}  # nosec B101
     else:
         assert result.method == "error_fallback"  # nosec B101
         expected_metadata = {"parse_error": True}
@@ -1096,14 +1101,10 @@ async def test_unified_legacy_sgl_error_result_preserves_fallback(
         "faithfulness": "faithfulness",
     }[stage]
     metadata = result.metadata.get(metadata_key, {})
-    if stage == "faithfulness":
-        # The legacy provider returns its error as text, which supplies no claim judgment.
-        assert metadata["failure_code"] == "invalid_model_output"
-        assert metadata["verification_available"] is False
-        assert metadata["faithfulness_score"] is None
-        return
-    assert "failure_code" not in metadata  # nosec B101
-    assert "verification_available" not in metadata  # nosec B101
+    assert metadata["failure_code"] == "provider_unavailable"
+    assert metadata["verification_available"] is False
+    assert not result.metadata.get("followups")
+    assert "legacy provider failure" not in str(result)
 
 
 @pytest.mark.parametrize("stage", ["gap", "reranker", "critique", "faithfulness"])
@@ -4424,3 +4425,131 @@ async def test_unified_optional_stage_degrades_when_llm_quota_refuses(
     assert result.metadata[metadata_key]["failure_code"] == "provider_unavailable"  # nosec B101
     assert result.metadata[metadata_key]["verification_available"] is False  # nosec B101
     assert runtime.marked == []  # nosec B101 - a refused call is not credential use
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize(
+    ("stage", "answer"),
+    [
+        ("hyde", "Credentials are scoped to this specific request."),
+        ("gap", '["a second question"]'),
+        ("reranker", "0.93"),
+        ("critique", "- clarify credential scope"),
+        ("faithfulness", "[]"),
+        ("document", '{"is_relevant": true, "relevance_score": 0.93, "reasoning": "yes"}'),
+    ],
+)
+async def test_auxiliary_adapter_dispatch(
+    monkeypatch: pytest.MonkeyPatch, stage: str, answer: str, failed: bool
+) -> None:
+    """Exercise prompt construction and real summary dispatch through a recording adapter."""
+    import tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib as sgl
+
+    scores = []
+    if stage == "reranker":
+        # The pipeline exposes the sorted documents, not the intermediate scoring objects.
+        reranker = advanced_reranking_module.LLMReranker
+        original = reranker.rerank
+
+        async def record_scores(*args: Any, **kwargs: Any) -> list[Any]:
+            ranked = await original(*args, **kwargs)
+            scores.extend(item.rerank_score for item in ranked)
+            return ranked
+
+        monkeypatch.setattr(reranker, "rerank", record_scores)
+
+    prompts = []
+    contexts = []
+    embedded = []
+    main_thread = threading.get_ident()
+    failure = "Error: provider rejected this request with score 0.99 " + answer
+
+    def chat(request: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        prompts.append((request["messages"], threading.get_ident()))
+        return {"choices": [{"message": {"content": failure if failed else answer}}]}
+
+    async def embed(text: str) -> list[float]:
+        embedded.append(text)
+        return [0.1, 0.2]
+
+    adapter = SimpleNamespace(chat=chat)
+    monkeypatch.setattr(sgl, "get_registry", lambda: SimpleNamespace(get_adapter=lambda _: adapter))
+    monkeypatch.setattr(sgl, "load_and_log_configs", lambda: {})
+    monkeypatch.setattr(sgl, "resolve_provider_api_key_from_config", lambda *_: "test")
+    monkeypatch.setattr(sgl, "resolve_provider_model", lambda *_: "test-model")
+    monkeypatch.setattr(unified_pipeline_module, "hyde_embed_text", embed)
+    marker = "Credential-scoped evidence"
+    if stage == "document":
+        doc = Document(id="d", content=marker, source=DataSource.MEDIA_DB, score=0.1, metadata={})
+        grader = DocumentGrader(config=GradingConfig(provider="openai", model="test-model"))
+        result = await grader.grade_document("is this relevant?", doc)
+    else:
+        result = await _run_unified_bound_sgl_stage(monkeypatch, stage, None, contexts)
+
+    assert len(prompts) == 1
+    messages, thread_id = prompts[0]
+    assert thread_id != main_thread
+    assert len(messages) == 1
+    prompt = messages[0]["content"]
+    assert prompt.strip()
+    if stage == "hyde":
+        assert prompt.count("How are request credentials applied?") == 1
+        assert result.metadata["hyde_generation"] == ("heuristic" if failed else "llm")
+        assert len(embedded) == 1
+        if failed:
+            assert embedded[0].startswith("Summary:")
+        else:
+            assert embedded == [answer]
+    elif stage == "document":
+        assert prompt.count(marker) == 1
+        assert result.method == ("score_fallback" if failed else "llm")
+        assert result.is_relevant is not failed
+    else:
+        if stage != "faithfulness":
+            assert prompt.count(marker) == 1
+        key = {
+            "gap": "gap_analysis",
+            "reranker": "reranking",
+            "critique": "synthesis",
+            "faithfulness": "faithfulness",
+        }[stage]
+        if failed:
+            assert result.metadata[key]["failure_code"] == "provider_unavailable"
+            assert result.metadata[key]["verification_available"] is False
+        if stage == "gap":
+            assert result.metadata.get("followups", []) == ([] if failed else ["a second question"])
+        elif stage == "critique":
+            assert (answer in contexts[-1]) is not failed
+            assert "provider rejected" not in contexts[-1]
+        elif stage == "faithfulness":
+            assert result.metadata[key].get("faithfulness_score") == (None if failed else 1.0)
+        elif stage == "reranker":
+            assert scores == pytest.approx([0.8 if failed else 0.93])
+    assert "provider rejected" not in str(result)
+
+
+def test_auxiliary_adapter_empty_summary_still_fails() -> None:
+    """Legacy empty summaries must continue to reject missing source text."""
+    import tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib as sgl
+
+    assert sgl.analyze("openai", "", "instructions").startswith("Error:")
+
+
+@pytest.mark.asyncio
+async def test_auxiliary_adapter_hyde_refusal_is_never_embedded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refusing a prompt must also stop the scoped path before fallback or credential accounting."""
+    from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
+    from tldw_Server_API.app.core.LLM_Calls import gateway
+    from tldw_Server_API.app.core.RAG.rag_service.hyde import generate_hypothetical_answer_async
+
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
+        raise LLMPolicyRefusal("Refused")
+
+    runtime = _RecordingCredentialRuntime()
+    monkeypatch.setattr(gateway, "run_policy_pre_hooks", refuse)
+    with pytest.raises(LLMPolicyRefusal):
+        await generate_hypothetical_answer_async(
+            "scoped question", provider="anthropic", model="test", credential_runtime=runtime
+        )
+    assert runtime.marked == []
