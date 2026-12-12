@@ -615,6 +615,7 @@ async def test_batch_passes_one_runtime_and_closes_after_all_queries(
     monkeypatch.setattr(rag_endpoint, "_log_rag_queries_for_org", no_usage_log)
 
     await rag_endpoint.unified_batch_endpoint(
+        settings=rag_endpoint.get_settings(),
         request_raw=_request("/api/v1/rag/batch"),
         response=Response(),
         request=rag_endpoint.UnifiedBatchRequest(queries=["one", "two"]),
@@ -713,6 +714,7 @@ async def test_resume_batch_passes_ephemeral_runtime_without_checkpoint_storage(
     monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.unified_batch_pipeline", fake_batch_pipeline)
 
     await rag_endpoint.resume_batch_endpoint(
+        settings=get_settings(),
         checkpoint_id=checkpoint.checkpoint_id,
         request_raw=_request("/api/v1/rag/batch/resume/checkpoint-1"),
         response=Response(),

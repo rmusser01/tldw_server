@@ -170,6 +170,7 @@ async def test_cancelled_resume_drains_inflight_save_before_releasing_claim(mana
     task = asyncio.create_task(
         rag_unified.resume_batch_endpoint(
             checkpoint_id=cp.checkpoint_id,
+            settings=cfg,
             request_raw=Request({"type": "http", "headers": [], "query_string": b""}),
             response=Response(),
             background_tasks=BackgroundTasks(),
