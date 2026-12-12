@@ -20,10 +20,10 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.runtime_support imp
     get_managed_process_record,
     is_profile_available,
     load_ocr_runtime_profiles,
+    managed_process_generation,
     managed_process_running,
-    register_managed_process,
     render_argv_template,
-    terminate_process,
+    start_managed_process,
     wait_for_managed_http_ready,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.types import (
@@ -316,6 +316,7 @@ def _managed_start_configured() -> bool:
 
 
 def _ensure_managed_runtime() -> tuple[str, int]:
+    generation = managed_process_generation()
     with _MANAGED_LIFECYCLE_LOCK:
         timeout_total = _startup_timeout_seconds()
         record = get_managed_process_record(LlamaCppOCRBackend.name)
@@ -341,26 +342,14 @@ def _ensure_managed_runtime() -> tuple[str, int]:
             host=host,
             port=port,
         )
-        process = subprocess.Popen(  # nosec B603
+        return start_managed_process(
+            LlamaCppOCRBackend.name,
             command,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            stdin=subprocess.DEVNULL,
-            start_new_session=True,
+            host=host,
+            port=port,
+            generation=generation,
+            ready=lambda: _wait_for_managed_http_ready(host, port, timeout_total),
         )
-
-        if _wait_for_managed_http_ready(host, port, timeout_total):
-            register_managed_process(
-                LlamaCppOCRBackend.name,
-                process,
-                host=host,
-                port=port,
-                argv=command,
-            )
-            return host, port
-
-        terminate_process(process)
-        raise RuntimeError(f"managed OCR runtime did not become ready at {host}:{port}")
 
 
 def _ocr_via_managed(image_bytes: bytes, prompt: str) -> str:

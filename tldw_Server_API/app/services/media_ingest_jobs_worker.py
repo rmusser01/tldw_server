@@ -972,13 +972,35 @@ async def main(heavy: bool = False) -> None:
 
     from tldw_Server_API.app.core.Moderation.gateway_hooks import register_moderation_gateway_hooks
 
+    from tldw_Server_API.app.services.shutdown_post_worker_services import shutdown_owned_ocr
+
     register_moderation_gateway_hooks()
-    async with standalone_llm_provider_overrides():
-        await (run_media_ingest_heavy_jobs_worker() if heavy else run_media_ingest_jobs_worker())
+    try:
+        async with standalone_llm_provider_overrides():
+            await (run_media_ingest_heavy_jobs_worker() if heavy else run_media_ingest_jobs_worker())
+    finally:
+        # Embedded workers share the app's registry. Only the standalone pool owns this drain.
+        await shutdown_owned_ocr()
+
+
+async def _run_cli(heavy: bool) -> None:
+    """Let a POSIX supervisor's SIGTERM unwind the standalone worker's cleanup."""
+    import signal
+
+    if os.name != "posix":
+        await main(heavy=heavy)
+        return
+    loop = asyncio.get_running_loop()
+    worker = asyncio.create_task(main(heavy=heavy))
+    loop.add_signal_handler(signal.SIGTERM, worker.cancel)
+    try:
+        await worker
+    finally:
+        loop.remove_signal_handler(signal.SIGTERM)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run a media ingest Jobs worker")
     parser.add_argument("--heavy", action="store_true", help="Run the heavy ingest worker pool")
-    with contextlib.suppress(KeyboardInterrupt):
-        asyncio.run(main(heavy=parser.parse_args().heavy))
+    with contextlib.suppress(KeyboardInterrupt, asyncio.CancelledError):
+        asyncio.run(_run_cli(heavy=parser.parse_args().heavy))
