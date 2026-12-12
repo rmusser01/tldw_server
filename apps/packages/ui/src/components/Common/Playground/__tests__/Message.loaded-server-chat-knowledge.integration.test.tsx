@@ -32,6 +32,7 @@ import { PlaygroundChat } from "@/components/Option/Playground/PlaygroundChat"
 import { PlaygroundMessage } from "../Message"
 import { SidePanelBody } from "@/components/Sidepanel/Chat/body"
 import { FeedbackButtons } from "@/components/Sidepanel/Chat/FeedbackButtons"
+import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 
 const saveChatKnowledgeMock = vi.hoisted(() => vi.fn(async () => undefined))
 const createNoteMock = vi.hoisted(() => vi.fn(async (_content: string, _metadata: unknown): Promise<{ id: number }> => ({ id: 41 })))
@@ -459,7 +460,7 @@ describe.each(surfaces)("$surface Save to Notes in a temporary chat (XP-01)", { 
   })
 
   it("offers Save to Notes and saves the answer as a tagged note", async () => {
-    renderChat()
+    renderChat(LiveAnnouncer)
     const assistant = messageCard("assistant")
     openMoreActions(assistant)
     expect(within(assistant).queryByRole("menuitem", { name: "Save to Flashcards" })).toBeNull()
@@ -474,6 +475,7 @@ describe.each(surfaces)("$surface Save to Notes in a temporary chat (XP-01)", { 
     expect(saveChatKnowledgeMock).not.toHaveBeenCalled()
     // The toast offers the new note (review fix): its id is what createNote returned.
     await waitFor(() => expect(messageApiMock.success).toHaveBeenCalledOnce())
+    expect(screen.getByTestId("live-announcer-polite")).toHaveTextContent("Saved to Notes. Open note")
     const toast = (messageApiMock.success.mock.calls[0] as unknown as [{ content: React.ReactNode }])[0]
     const rendered = render(<>{toast.content}</>)
     expect(within(rendered.container).getByText(/Saved to Notes/)).toBeInTheDocument()
@@ -482,11 +484,12 @@ describe.each(surfaces)("$surface Save to Notes in a temporary chat (XP-01)", { 
 
   it("says why a save failed and keeps the answer", async () => {
     createNoteMock.mockRejectedValueOnce(new Error("Notes storage is full"))
-    renderChat()
+    renderChat(LiveAnnouncer)
     const assistant = messageCard("assistant")
     openMoreActions(assistant)
     fireEvent.click(within(assistant).getByRole("menuitem", { name: "Save to Notes" }))
     await waitFor(() => expect(messageApiMock.error).toHaveBeenCalledWith("Notes storage is full"))
+    expect(screen.getByTestId("live-announcer-assertive")).toHaveTextContent("Notes storage is full")
     expect(messageApiMock.success).not.toHaveBeenCalled()
     expect(assistant).toHaveTextContent(ANSWER)
   })

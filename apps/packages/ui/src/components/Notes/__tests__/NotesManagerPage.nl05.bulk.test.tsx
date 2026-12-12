@@ -471,8 +471,8 @@ describe("NotesManagerPage NL-05 bulk delete Undo", () => {
 
     const failures = await screen.findByTestId("notes-bulk-failures")
     expect(failures).toHaveTextContent("Restore failed for 1:")
-    // The offer announces what actually came back, not "Restored 2 notes".
-    await waitFor(() => expect(within(offer).getByRole("status")).toHaveTextContent("Restored 1 of 2 notes."))
+    expect(mockMessageSuccess).toHaveBeenCalledWith({ content: "Restored 1 note", announcement: "Restored 1 of 2 notes." })
+    await waitFor(() => expect(within(offer).getByRole("status")).toBeEmptyDOMElement())
     expect(within(failures).getByText("Beta")).toBeInTheDocument()
 
     fireEvent.click(within(failures).getByTestId("notes-bulk-retry"))

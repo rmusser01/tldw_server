@@ -5,6 +5,8 @@ import type { SaveIndicatorState } from './notes-manager-types'
 
 interface NotesSaveStatusProps {
   state: SaveIndicatorState
+  /** A shared toast may announce the saved outcome instead. */
+  announceSaved?: boolean
   lastSavedAt?: string | null
   onRetry?: () => void
   /** Hide inline Retry when the save-issue banner already shows Retry. */
@@ -22,6 +24,7 @@ type Translate = (key: string, opts?: Record<string, unknown>) => string
  */
 const NotesSaveStatus: React.FC<NotesSaveStatusProps> = ({
   state,
+  announceSaved = true,
   lastSavedAt,
   onRetry,
   hideInlineRetry = false,
@@ -37,7 +40,8 @@ const NotesSaveStatus: React.FC<NotesSaveStatusProps> = ({
     return () => window.clearInterval(interval)
   }, [state, lastSavedAt])
   const config = statusConfig(state, lastSavedAt, t)
-  const announcement = ANNOUNCED_STATES.has(state) && config ? config.text : ''
+  const announcesOutcome = ANNOUNCED_STATES.has(state) && (state !== 'saved' || announceSaved)
+  const announcement = announcesOutcome && config ? config.text : ''
   const showRetry = !hideInlineRetry && (state === 'error' || state === 'retrying') && Boolean(onRetry)
 
   return (

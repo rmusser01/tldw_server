@@ -332,6 +332,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
   // and the status pill. Async code reads the ref; renders read the state.
   const [saveState, setSaveStateValue] =
     useNotesAuthorityState<NoteSaveState>(authorityScope, INITIAL_NOTE_SAVE_STATE)
+  const [announceSavedStatus, setAnnounceSavedStatus] = useNotesAuthorityState(authorityScope, true)
   const saveStateRef = React.useRef(saveState)
   saveStateRef.current = saveState
   const dispatchSave = React.useCallback((event: NoteSaveEvent) => {
@@ -920,6 +921,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       const documentContent = stripKnowledgeNoteProvenance(String(d?.content || ''))
       const documentKeywords = extractKeywords(d)
       savedTitleRef.current = { noteId: String(id), title: String(d?.title || '') }
+      if (String(selectedIdRef.current) !== String(id)) setAnnounceSavedStatus(true)
       selectedIdRef.current = id
       setSelectedId(id)
       setTitle(documentTitle)
@@ -978,7 +980,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       if (pendingSelectionEpochRef.current === noteEpoch) pendingSelectionEpochRef.current = null
       if (isCurrent()) setLoadingDetail(false)
     }
-  }, [applyOfflineDraftToEditor, assignSelectedVersion, authorityScope, clearAssistUndoState, clearTaskState, dispatchSave, isOnline, message, refreshTaskStateForNote, rememberRecentNote, replaceWysiwygHtml, setDirtyFlag, setEditorKeywords, setLoadingDetail, setMonitoringNotice, setOriginalMetadata])
+  }, [applyOfflineDraftToEditor, assignSelectedVersion, authorityScope, clearAssistUndoState, clearTaskState, dispatchSave, isOnline, message, refreshTaskStateForNote, rememberRecentNote, replaceWysiwygHtml, setAnnounceSavedStatus, setDirtyFlag, setEditorKeywords, setLoadingDetail, setMonitoringNotice, setOriginalMetadata])
 
   const dismissTaskActivity = React.useCallback(async (eventId: string) => {
     const normalizedEventId = String(eventId || '').trim()
@@ -1449,6 +1451,8 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
             : t('option:notesSearch.loadedTheirVersion', { defaultValue: 'Loaded the latest version from the server.' }),
           duration: 8
         })
+      } else {
+        setAnnounceSavedStatus(true)
       }
       return true
     } catch {
@@ -1457,7 +1461,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       if (authorityEpochRef.current === requestEpoch && authorityScopeRef.current === requestAuthorityScope && noteSelectionEpochRef.current === selectionEpoch) setLoadingDetail(false)
       authorityRequestsRef.current.delete(controller)
     }
-  }, [authorityScope, clearAutosaveTimeout, confirmDanger, connectionConfig, dropOfflineDraftNow, loadDetail, message, refetch, setLoadingDetail, t])
+  }, [authorityScope, clearAutosaveTimeout, confirmDanger, connectionConfig, dropOfflineDraftNow, loadDetail, message, refetch, setAnnounceSavedStatus, setLoadingDetail, t])
 
   const reloadSelectedNoteAfterConflict = takeTheirVersion
 
@@ -1833,13 +1837,16 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       const controller = new AbortController()
       activeSaveRef.current = controller
       authorityRequestsRef.current.add(controller)
-      const acknowledge = () => {
+      const acknowledge = (content: string) => {
         const newer = hasNewerEdits()
         setDirtyFlag(newer)
         if (newer) dirtySinceRef.current = Date.now()
         setRemoteVersionInfo(null)
+        // A toast can announce the result even after the editor is gone.
+        setAnnounceSavedStatus(!showSuccessMessage)
         dispatchSave({ type: 'save-succeeded', hasNewerEdits: newer })
         settled = true
+        if (showSuccessMessage) message.success(content)
       }
       let result = false
       let ownedSaveRequest: NotesOwnedRequestOptions | undefined
@@ -1924,6 +1931,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
           assignSelectedVersion(Math.max(selectedVersionRef.current || 0, toNoteVersion(restored) || 0))
           setOriginalMetadata(current => ({ ...current, ...knowledgeNoteHead(restored) }))
           acknowledgeOfflineDraft(noteId, toNoteVersion(restored), knowledgeNoteHead(restored))
+          setAnnounceSavedStatus(!showSuccessMessage)
           dispatchSave({ type: 'save-succeeded', hasNewerEdits: isDirtyRef.current || hasNewerEdits() })
           settled = true
           result = true
@@ -1969,10 +1977,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
           }
           if (createdVersion != null) assignSelectedVersion(createdVersion)
           if (createdLastSaved) setSelectedLastSavedAt(createdLastSaved)
-          acknowledge()
-          if (showSuccessMessage) {
-            message.success('Note created')
-          }
+          acknowledge('Note created')
           if (createdKeywordWarning) {
             showKeywordSyncWarning(createdKeywordWarning, 'created')
           }
@@ -2040,10 +2045,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
           if (updatedVersion != null) assignSelectedVersion(updatedVersion)
           setSelectedLastSavedAt(updatedLastSaved || new Date().toISOString())
           acknowledgeOfflineDraft(noteId, updatedVersion, knowledgeNoteHead(updated))
-          acknowledge()
-          if (showSuccessMessage) {
-            message.success('Note updated')
-          }
+          acknowledge('Note updated')
           if (updatedKeywordWarning) {
             showKeywordSyncWarning(updatedKeywordWarning, 'updated')
           }
@@ -2161,6 +2163,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       refreshTaskStateForNote,
       remoteVersionInfo,
       syncSavedNoteToList,
+      setAnnounceSavedStatus,
       setDirtyFlag,
       setMonitoringNotice,
       setOfflineDraftQueue,
@@ -2365,6 +2368,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
             setOriginalMetadata(current => ({ ...current, ...syncResult.head }))
             setSelectedLastSavedAt(syncResult.lastSavedAt || new Date().toISOString())
             setDirtyFlag(dirty)
+            setAnnounceSavedStatus(false)
             dispatchSave({ type: 'save-succeeded', hasNewerEdits: dirty })
             let loaded = false
             let readbackSelectionEpoch = editorSelectionEpoch
@@ -2447,6 +2451,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     dispatchSave,
     dropOfflineDraftNow,
     offlineDraftQueueHydrated,
+    setAnnounceSavedStatus,
     setDirtyFlag,
     setOfflineDraftQueue,
     isOnline,
@@ -3369,6 +3374,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     loadingSelection: loadingDetail && pendingSelectionEpochRef.current != null,
     saving,
     saveIndicator, setSaveIndicator,
+    announceSavedStatus,
     saveStatus: saveState.status,
     saveIssue,
     saveStatusDetail,

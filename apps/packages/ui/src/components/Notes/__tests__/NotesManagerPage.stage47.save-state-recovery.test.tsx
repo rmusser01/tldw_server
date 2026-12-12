@@ -2,6 +2,7 @@ import React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 import NotesManagerPage from "../NotesManagerPage"
 
 const {
@@ -73,14 +74,19 @@ vi.mock("@/components/Common/confirm-danger", () => ({
   useConfirmDanger: () => mockConfirmDanger
 }))
 
-vi.mock("@/hooks/useAntdMessage", () => ({
-  useAntdMessage: () => ({
+vi.mock("@/hooks/useAntdMessage", async (importOriginal) => {
+  const { useAnnouncingMessage } = await importOriginal<typeof import("@/hooks/useAntdMessage")>()
+  const messages = {
     success: mockMessageSuccess,
     error: mockMessageError,
     warning: mockMessageWarning,
-    info: mockMessageInfo
-  })
-}))
+    info: mockMessageInfo,
+    loading: vi.fn(),
+    open: vi.fn(),
+    destroy: vi.fn()
+  }
+  return { useAntdMessage: () => useAnnouncingMessage(messages) }
+})
 
 vi.mock("@/services/note-keywords", () => ({
   getAllNoteKeywordStats: vi.fn(async () => []),
@@ -158,9 +164,11 @@ const renderPage = () => {
     }
   })
   const page = () => (
-    <QueryClientProvider client={queryClient}>
-      <NotesManagerPage />
-    </QueryClientProvider>
+    <LiveAnnouncer>
+      <QueryClientProvider client={queryClient}>
+        <NotesManagerPage />
+      </QueryClientProvider>
+    </LiveAnnouncer>
   )
   const view = render(page())
   return { ...view, rerenderPage: () => view.rerender(page()) }
@@ -287,7 +295,12 @@ describe("NotesManagerPage stage 47 save state and recovery", () => {
     expect(screen.getByTestId("notes-save-status")).toHaveTextContent("Unsaved changes")
   })
 
-  it("announces dirty and saving states and blocks duplicate saves while one is pending", async () => {
+  it.each([
+    { action: "Save", status: "saved" },
+    { action: "Edit during save", status: "dirty" },
+    { action: "Open graph during save", status: null },
+    { action: "Save & new", status: "idle" }
+  ])("announces a completed save once after $action", async ({ action, status }) => {
     let resolveCreate: (value: unknown) => void = () => undefined
     const pendingCreate = new Promise((resolve) => {
       resolveCreate = resolve
@@ -335,7 +348,7 @@ describe("NotesManagerPage stage 47 save state and recovery", () => {
     expect(screen.getByTestId("notes-save-status")).toHaveTextContent("Unsaved changes")
     expect(screen.queryByTestId("notes-save-feedback")).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByTestId("notes-save-button"))
+    fireEvent.click(screen.getByTestId(action === "Save & new" ? "notes-save-and-new-button" : "notes-save-button"))
 
     await waitFor(() => {
       expect(screen.getByTestId("notes-save-status")).toHaveTextContent("Saving...")
@@ -344,6 +357,15 @@ describe("NotesManagerPage stage 47 save state and recovery", () => {
 
     fireEvent.click(screen.getByTestId("notes-save-button"))
     expect(createCalls()).toHaveLength(1)
+    if (action === "Edit during save") {
+      fireEvent.change(screen.getByPlaceholderText("Write your note here... (Markdown supported)"), {
+        target: { value: "Newer edit while save is pending" }
+      })
+    }
+    if (action === "Open graph during save") {
+      fireEvent.click(screen.getByTestId("notes-view-mode-graph"))
+      expect(screen.queryByTestId("notes-save-status-announcement")).not.toBeInTheDocument()
+    }
 
     resolveCreate({
       id: 11,
@@ -351,9 +373,13 @@ describe("NotesManagerPage stage 47 save state and recovery", () => {
       last_modified: "2026-02-18T11:00:00.000Z"
     })
 
-    await waitFor(() => {
-      expect(screen.getByTestId("notes-save-status")).toHaveAttribute("data-state", "saved")
-    })
+    const appStatus = screen.getByTestId("live-announcer-polite")
+    await waitFor(() => expect(appStatus).toHaveTextContent("Note created"))
+    expect(appStatus.children).toHaveLength(1)
+    if (status !== null) {
+      await waitFor(() => expect(screen.getByTestId("notes-save-status")).toHaveAttribute("data-state", status))
+      expect(screen.getByTestId("notes-save-status-announcement")).toBeEmptyDOMElement()
+    }
   })
 
   it("keeps failed-save drafts editable and exposes a retry action", async () => {
