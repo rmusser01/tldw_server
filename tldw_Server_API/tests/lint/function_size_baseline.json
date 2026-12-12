@@ -715,9 +715,9 @@
     "reason": null
   },
   "tldw_Server_API.app.core.Resource_Governance.governor_redis:RedisResourceGovernor._reserve_once": {
-    "lines": 836,
-    "params": 3,
-    "reason": "moved from tldw_Server_API.app.core.Resource_Governance.governor_redis:RedisResourceGovernor.reserve (TASK-15721.1246)"
+    "lines": 768,
+    "params": 4,
+    "reason": "moved from tldw_Server_API.app.core.Resource_Governance.governor_redis:RedisResourceGovernor.reserve (#5032)"
   },
   "tldw_Server_API.app.core.Sandbox.operator_status:build_operator_status": {
     "lines": 306,

@@ -18,7 +18,7 @@ and Redis governors replay the first decision and handle within the record lifet
 for the same entity and policy, even after settlement. Changing categories, units,
 service, endpoint or operation with the same ID raises `ValueError`. Commit and
 refund replay independently per handle. Redis workers coordinate concurrent
-reservations with a bounded lock. During an outage the configured failure mode
+reservations with a renewable, operation-scoped claim. During an outage the configured failure mode
 still applies, and local fallback cannot deduplicate across workers.
 
 The token ledger charges each `log_llm_usage` call independently by default.
@@ -146,6 +146,8 @@ Notes
   - `X-Forwarded-For` is parsed as a complete chain from the trusted edge inward (right-to-left); a malformed chain falls back to the physical peer. Any other header must be one plain IP literal.
   - Invalid physical peers resolve to the safe `unknown` sentinel. If AuthNZ forwarding is also enabled, use equivalent trusted-proxy sets and compatible headers so login lockouts and RG derive the same client identity.
 - Metrics cardinality (env): `RG_METRICS_ENTITY_LABEL`: `true|false` (default `false`)
+
+A reservation acquires all configured request and token windows and stream and job slots together across the caller’s active scopes. A live capacity denial leaves the caller’s other limits available. Retries of an explicit operation on a functioning Redis backend return the published handle or denial while its receipt lives. If Redis loses the receipt, the daily ledger still recognizes that operation’s completed charge. A cancelled, unpublished admission releases its own charges so a later retry can spend normally.
 
 ## Simple Middleware (default‑on)
 
