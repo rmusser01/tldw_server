@@ -115,6 +115,16 @@ Notes
 - `chatllm` supports the existing OCR presets and structured output contract.
 - Managed mode should be used only in single-API-process deployments in v1.
 
+## Tesseract (backend `tesseract`)
+
+Install the `tesseract` executable on `PATH` and the required language data.
+`TESSERACT_OCR_TIMEOUT_SEC` sets the per-page deadline in seconds (default 60).
+A timed-out page returns empty text with a warning in the structured result.
+The worker continues processing other pages. Tesseract reports plain text even
+when a caller requests JSON, HTML or Markdown. The structured result records
+the requested format in `meta.output_format` and explains the fallback in
+`warnings`.
+
 ## dots.ocr (backend: `dots`)
 
 Quick setup
@@ -126,12 +136,14 @@ Quick setup
 
 Manual install
 - `dots.ocr` is not installed by a `tldw-server` package extra because PyPI rejects direct Git dependencies in package metadata.
-- Install it from the upstream repo before using `ocr_backend=dots`:
+- For Python module mode, install it from the upstream repository:
   - `git clone https://github.com/rednote-hilab/dots.ocr.git && cd dots.ocr`
   - `pip install -e .`
 
 Backend specifics
-- CLI mode: shells out to `python -m dots_ocr.parser <image.png>` per page (or use `DOTS_OCR_CMD` to specify an explicit command).
+- Dots tries configured vLLM first, then a valid `DOTS_OCR_CMD`, then the installed Python module. An external command works without installing `dots_ocr`. Discovery checks the executable without running it. An invalid override logs a warning and leaves the module fallback available.
+- The worker splits the override into arguments without a shell and appends the page path as one final argument. Quote paths containing spaces, for example `DOTS_OCR_CMD='"/opt/ocr tools/parser" --format json'`. Module mode runs `python -m dots_ocr.parser <image.png> --prompt <prompt>`.
+- `DOTS_OCR_TIMEOUT_SEC` sets the command deadline per page in seconds (default 60). A timed-out page yields empty text and a warning in the structured result.
 - vLLM mode: if `DOTS_VLLM_URL` is set, calls an OpenAI-compatible endpoint (`/v1/chat/completions`). Use `DOTS_VLLM_MODEL` (served-model-name), `DOTS_VLLM_TIMEOUT`, and `DOTS_VLLM_USE_DATA_URL` (default true) to control behavior.
 - Env: `DOTS_OCR_PROMPT` (default `prompt_ocr`); `DOTS_OCR_CMD` can point to a script for custom setups.
 
