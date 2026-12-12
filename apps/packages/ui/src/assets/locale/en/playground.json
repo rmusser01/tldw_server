@@ -721,6 +721,7 @@
     "modeCharacterActive": "Active: {{name}}",
     "rolePlaySetup": "Role-play setup",
     "characterScene": "Character & scene",
+    "openSceneDirector": "Open Scene Director",
     "noCharacter": "No character",
     "startsNewChat": "Starts a new chat",
     "switchStartsNewChat": "Switching character starts a new chat. This one stays in History, and your draft comes with you.",

@@ -27,6 +27,7 @@ import {
 import type { RolePlayState } from "./role-play-state"
 import { SavedRolePlaySetupsPanel } from "./SavedRolePlaySetupsPanel"
 import { assistantSwitchStartsNewChat, type SwitchChat } from "./character-switch"
+import { openActorSettings } from "./playground-cockpit-actions"
 import { PRESETS, type PresetKey } from "./playground-features"
 import {
   clearRolePlayScene,
@@ -144,8 +145,12 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
   const personaGuidanceId = React.useId()
   const savedSetupsId = React.useId()
   const [savedSetupsOpen, setSavedSetupsOpen] = React.useState(false)
+  // False when the sheet closes so another surface (the Scene Director) can take focus.
+  const returnFocusOnCloseRef = React.useRef(true)
   React.useEffect(() => {
-    if (open) setSavedSetupsOpen(false)
+    if (!open) return
+    setSavedSetupsOpen(false)
+    returnFocusOnCloseRef.current = true
   }, [open])
   const applyScene = useActorStore(state => state.applyScene)
   const [modal, modalContextHolder] = Modal.useModal()
@@ -275,15 +280,18 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     change()
   }, [isDraftCurrent])
 
-  const closeAndReturnFocus = React.useCallback(() => {
+  const closeAndReturnFocus = React.useCallback((returnFocus = true) => {
     if (applyingRef.current) return
+    returnFocusOnCloseRef.current = returnFocus
     onClose()
     // The parent can unmount the drawer immediately; restore after its portal
     // has released background focus suppression.
-    window.requestAnimationFrame(() => returnFocusRef?.current?.focus())
+    if (returnFocus)
+      window.requestAnimationFrame(() => returnFocusRef?.current?.focus())
   }, [onClose, returnFocusRef])
 
-  const requestClose = React.useCallback(() => {
+  /** `then` runs after the sheet closes (never on "Keep editing"), and takes focus instead of the opener. */
+  const requestClose = React.useCallback((then?: () => void) => {
     if (
       !mountedRef.current ||
       !scopeRef.current.open ||
@@ -298,7 +306,11 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
       clearIdentity ||
       (baselineSceneRef.current !== undefined &&
         JSON.stringify(sceneDraft) !== baselineSceneRef.current)
-    if (!dirty) return closeAndReturnFocus()
+    if (!dirty) {
+      closeAndReturnFocus(!then)
+      then?.()
+      return
+    }
     const revision = editRevisionRef.current
     const lifetimeRevision = lifetimeRef.current.revision
     const canDismiss = () =>
@@ -322,7 +334,9 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
       okText: t("common:discard", "Discard"),
       cancelText: t("common:keepEditing", "Keep editing"),
       onOk: () => {
-        if (canDismiss()) closeAndReturnFocus()
+        if (!canDismiss()) return
+        closeAndReturnFocus(!then)
+        then?.()
       }
     })
   }, [
@@ -548,21 +562,6 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     (event: React.ChangeEvent<HTMLTextAreaElement>) => {
       const value = event.target.value
       stage(() => setSceneDraft((current) => ({ ...getDraft(current), notes: value })))
-    },
-    [stage]
-  )
-
-  const updateAspectValue = React.useCallback(
-    (aspectId: string, value: string) => {
-      stage(() => setSceneDraft((current) => {
-        const base = getDraft(current)
-        return {
-          ...base,
-          aspects: (base.aspects || []).map((aspect) =>
-            aspect.id === aspectId ? { ...aspect, value } : aspect
-          )
-        }
-      }))
     },
     [stage]
   )
@@ -1067,17 +1066,18 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
             }
           : null
       )
-  const visibleAspects = (draft.aspects ?? []).slice(0, 4)
 
   return (
     <Modal
       closeIcon={<X className="h-4 w-4 text-text-muted" aria-hidden="true" />}
       width={600}
       open={open}
-      onCancel={requestClose}
+      onCancel={() => requestClose()}
       maskClosable={false}
       keyboard={!saving}
-      afterClose={() => returnFocusRef?.current?.focus()}
+      afterClose={() => {
+        if (returnFocusOnCloseRef.current) returnFocusRef?.current?.focus()
+      }}
       footer={
         <div className="space-y-2">
           {personaIdentityUnavailable && (
@@ -1130,7 +1130,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
                 {t("common:retry", "Retry")}
               </Button>
             ) : null}
-            <Button disabled={saving} onClick={closeAndReturnFocus}>
+            <Button disabled={saving} onClick={() => closeAndReturnFocus()}>
               {t("common:cancel", "Cancel")}
             </Button>
             <Button
@@ -1199,6 +1199,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
                   })
                 }}
                 entryNote={(candidate) => (startsNewChat(candidate) ? newChatNote : null)}
+                hideActorSettings
                 showLabel
                 className="inline-flex min-h-9 w-full items-center justify-start gap-2 rounded-md border border-border bg-surface2 px-3 py-2 text-text"
                 iconClassName="h-4 w-4"
@@ -1265,27 +1266,15 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
               )}
             />
 
-            <div className="grid gap-2 sm:grid-cols-2">
-              {visibleAspects.map((aspect) => (
-                <label key={aspect.id} className="space-y-1 text-xs text-text-muted">
-                  <span>{aspect.name}</span>
-                  <Input
-                    aria-label={aspect.name}
-                    value={aspect.value}
-                    onChange={(event) =>
-                      updateAspectValue(aspect.id, event.target.value)
-                    }
-                  />
-                </label>
-              ))}
-            </div>
-
             <div className="flex flex-wrap gap-2">
               <Button onClick={() => stage(() => setSceneDraft(clearRolePlayScene(sceneDraft)))}>
                 {t("playground:composer.clearScene", "Clear scene")}
               </Button>
               <Button onClick={() => stage(() => setSceneDraft(resetRolePlayScene()))}>
                 {t("playground:composer.resetScene", "Reset scene")}
+              </Button>
+              <Button type="link" onClick={() => requestClose(openActorSettings)}>
+                {t("playground:composer.openSceneDirector", "Open Scene Director")}
               </Button>
             </div>
         </section>
