@@ -16,8 +16,13 @@ result (``None`` when it is not). The writers read it:
 - ``history_context``, for the conversation create (passed explicitly to
   ``chat_helpers.get_or_create_conversation``) and the retry instruction block.
 
-Only a conversation the save creates is enqueued: an existing chat already has
-its own history, so only its new messages go in.
+A conversation the save creates is enqueued in the transaction that creates
+it. A conversation the save finds is enqueued once per request, in a
+transaction of its own, before the save's first message
+(:func:`record_existing_conversation`): it may never have been published (it
+was saved before the profile, or by a writer outside Sync), and devices would
+otherwise receive messages for a chat they never had. The drain drops it when
+Sync already has it, and withholds it when another dataset holds it.
 
 A save is armed when it persists, is in the global scope (workspace chats are
 never routed to Sync), is neither a saved-media analysis nor a versioned
@@ -126,6 +131,34 @@ class SyncOutboxArming:
 
 
 current_sync_outbox_arming: ContextVar[SyncOutboxArming | None] = ContextVar("sync_outbox_arming", default=None)
+
+
+async def record_existing_conversation(db: Any, conversation_id: str | None, *, created: bool, persists: bool) -> None:
+    """Enqueue the chat an armed save writes into but did not create; once per request, before its first message.
+
+    The row has a transaction of its own, so it takes a lower outbox sequence
+    than the messages saved after it, and the drain publishes the chat first.
+    It is idempotent: a chat with a pending row keeps that row. Bookkeeping
+    only: when it cannot be written, the save goes on and its messages are
+    still enqueued.
+    """
+    arming = current_sync_outbox_arming.get()
+    if arming is None or db is None or not conversation_id or created or not persists:
+        return
+
+    def record() -> None:
+        with db.transaction() as conn:
+            arming.enqueue_conversation(db, conn, conversation_id)
+
+    try:
+        await asyncio.to_thread(record)
+    except Exception as exc:  # noqa: BLE001 - the outbox row never fails the save (decision 20)
+        logger.warning(
+            "Sync outbox: chat {} of owner {} could not be recorded ({}); its new messages still are.",
+            conversation_id,
+            arming.owner_id,
+            type(exc).__name__,
+        )
 
 
 async def arm_completion_save(

@@ -207,6 +207,30 @@ def test_the_inline_drain_brings_the_turn_to_another_device(
 
 
 @pytest.mark.parametrize("stream", [False, True])
+def test_a_chat_saved_before_the_profile_reaches_the_device_before_its_messages(
+    client: TestClient, chat_db: CharactersRAGDB, sync_service: SyncV2Service, device: CharactersRAGDB, stream: bool
+) -> None:
+    """A chat Sync never published (saved before the profile, or by a writer outside Sync) is published with the turn.
+
+    Without it the device would get messages for a chat it never received.
+    """
+    conversation_id = chat_db.add_conversation({"title": "Saved before Sync", "client_id": OWNER})
+    assert _outbox(chat_db) == []
+
+    assert _send(client, stream=stream, conversation_id=conversation_id) == conversation_id
+
+    assert _outbox(chat_db) == []
+    other = _Device(sync_service, device)
+    other.pull()
+    _assert_the_device_holds_the_turn(other, chat_db, conversation_id)
+    # The next turn in the same chat publishes only its messages: the chat is already in the log.
+    _send(client, stream=stream, content="and again", conversation_id=conversation_id)
+    second = other.pull()
+    assert second and {item.domain for item in second} == {"chat.message"}
+    assert _server_turn(device, conversation_id) == _server_turn(chat_db, conversation_id)
+
+
+@pytest.mark.parametrize("stream", [False, True])
 def test_a_turn_whose_inline_drain_was_lost_is_published_by_the_next_drain(
     client: TestClient,
     chat_db: CharactersRAGDB,
@@ -303,10 +327,12 @@ def test_a_provider_failure_leaves_the_question_for_the_next_drain(
     provider.replies = [HTTPException(502, "Provider failed")]
     failed = _complete(client, "still there?", stream=stream, conversation_id=conversation_id)
     assert failed.status_code == 502, failed.text
-    [(domain, question_id, attempts, _)] = _outbox(chat_db)
+    # The chat is recorded again before the question; the drain finds it published and drops that row.
+    [(chat_domain, chat_id, _, _), (domain, question_id, attempts, _)] = _outbox(chat_db)
+    assert (chat_domain, chat_id) == ("chat.conversation", conversation_id)
     assert (domain, attempts) == ("chat.message", 0)
     assert other.pull() == []
 
-    assert _later_drain(chat_db, sync_service) == SyncOutboxDrainResult(published=1)
+    assert _later_drain(chat_db, sync_service) == SyncOutboxDrainResult(published=1, dropped=1)
     assert [item.object_id for item in other.pull()] == [question_id]
     assert _server_turn(device, conversation_id) == _server_turn(chat_db, conversation_id)

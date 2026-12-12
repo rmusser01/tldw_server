@@ -11,6 +11,7 @@ the reply never waits for it. The end-to-end behaviour is in
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import sqlite3
 import threading
 import time
@@ -27,6 +28,7 @@ from tldw_Server_API.app.core.Chat.sync_outbox_arming import (
     arm_completion_save,
     current_sync_outbox_arming,
     drain_after_completion_save,
+    record_existing_conversation,
 )
 from tldw_Server_API.app.core.config_sections.sync_outbox import load_sync_outbox_drain_config
 from tldw_Server_API.app.core.DB_Management.backends.base import (
@@ -232,6 +234,50 @@ class _RecordingOutbox:
 class _Db:
     def __init__(self) -> None:
         self.sync_outbox = _RecordingOutbox()
+        self.transactions: list[object] = []
+
+    @contextlib.contextmanager
+    def transaction(self) -> Iterator[object]:
+        conn = object()
+        self.transactions.append(conn)
+        yield conn
+
+
+async def test_an_existing_chat_is_recorded_once_in_a_transaction_of_its_own() -> None:
+    """A chat the save writes into but did not create may never have been published; it goes in before its messages."""
+    db = _Db()
+    current_sync_outbox_arming.set(SyncOutboxArming("7"))
+
+    await record_existing_conversation(db, "chat-1", created=False, persists=True)
+
+    [conn] = db.transactions
+    assert db.sync_outbox.calls == [(conn, {"owner_id": "7", "domain": "chat.conversation", "object_id": "chat-1"})]
+
+
+@pytest.mark.parametrize(
+    ("armed", "created", "persists"),
+    [(False, False, True), (True, True, True), (True, False, False)],
+    ids=["unarmed", "created-by-this-save", "not-saved"],
+)
+async def test_a_chat_is_recorded_only_for_an_armed_save_into_a_chat_it_found(
+    armed: bool, created: bool, persists: bool
+) -> None:
+    """A chat this save created is recorded in its create transaction already."""
+    db = _Db()
+    current_sync_outbox_arming.set(SyncOutboxArming("7") if armed else None)
+    await record_existing_conversation(db, "chat-1", created=created, persists=persists)
+    assert db.sync_outbox.calls == []
+
+
+async def test_a_chat_that_cannot_be_recorded_never_fails_the_save() -> None:
+    class _Refusing(_RecordingOutbox):
+        def enqueue(self, conn: Any, **kwargs: Any) -> bool:
+            raise CharactersRAGDBError("outbox refused")
+
+    db = _Db()
+    db.sync_outbox = _Refusing()
+    current_sync_outbox_arming.set(SyncOutboxArming("7"))
+    await record_existing_conversation(db, "chat-1", created=False, persists=True)
 
 
 def test_the_arming_enqueues_in_the_callers_transaction() -> None:

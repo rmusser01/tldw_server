@@ -769,6 +769,8 @@ async def build_context_and_messages(
             metrics.track_conversation(conv_id, conversation_created)
     if not conv_id:
         raise _fastapi.HTTPException(status_code=_fastapi.status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to establish conversation context.")
+    # An existing chat may never have been published: record it before the save's first message (#3182).
+    await _sync_outbox_arming.record_existing_conversation(chat_db, conv_id, created=conversation_created, persists=should_persist)
 
     continuation_spec = _extract_tldw_continuation_spec(request_data)
     continuation_metadata: dict[str, Any] | None = None

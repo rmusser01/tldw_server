@@ -241,19 +241,20 @@ def _rows(db: CharactersRAGDB, conversation_id: str) -> list[dict[str, Any]]:
     return db.get_messages_for_conversation(conversation_id, limit=100)
 
 
-def _assert_every_row_enqueued(db: CharactersRAGDB, conversation_id: str, *, chat_created: bool = True) -> list[dict]:
-    """The #3182 inversion: one outbox row per stored row, the chat first, each message naming its chat."""
+def _assert_every_row_enqueued(db: CharactersRAGDB, conversation_id: str) -> list[dict]:
+    """The #3182 inversion: one outbox row per stored row, the chat once and first, each message naming its chat.
+
+    The chat is enqueued whether the save created it or found it: a chat that
+    existed may never have been published, and the drain drops one Sync has.
+    """
     rows = _rows(db, conversation_id)
     outbox = _outbox(db)
     messages = [entry for entry in outbox if entry[0] == "chat.message"]
     assert sorted(object_id for _, object_id, _ in messages) == sorted(row["id"] for row in rows)
     assert {chat for _, _, chat in messages} == {conversation_id}
     chats = [entry for entry in outbox if entry[0] == "chat.conversation"]
-    if chat_created:
-        assert outbox[0] == ("chat.conversation", conversation_id, None)
-        assert chats == [outbox[0]]
-    else:
-        assert chats == []
+    assert outbox[0] == ("chat.conversation", conversation_id, None)
+    assert chats == [outbox[0]]
     return rows
 
 
@@ -300,7 +301,7 @@ def test_a_user_row_saved_before_a_provider_failure_stays_enqueued(client, chat_
     provider.replies = [HTTPException(502, "Provider failed")]
     response = _complete(client, "still here?", stream=stream, conversation_id=conversation_id)
     assert response.status_code == 502, response.text
-    rows = _assert_every_row_enqueued(chat_db, conversation_id, chat_created=False)
+    rows = _assert_every_row_enqueued(chat_db, conversation_id)
     assert [row["content"] for row in rows if row["sender"] == "user"] == ["still here?"]
     assert all(row["sender"] != "assistant" for row in rows)
 
@@ -322,7 +323,7 @@ def test_the_retry_instruction_block_is_enqueued(client, chat_db, provider) -> N
                   {"role": "user", "content": "Original question"}],
     )
     assert retried.status_code == 200, retried.text
-    rows = _assert_every_row_enqueued(chat_db, conversation_id, chat_created=False)
+    rows = _assert_every_row_enqueued(chat_db, conversation_id)
     block = [row["content"] for row in rows if row["id"] not in before and row["sender"] == "system"]
     assert block == ["Plain", "Be concise"]
     assert [row["sender"] for row in rows].count("user") == 1
@@ -361,13 +362,36 @@ def test_a_row_whose_transaction_rolls_back_leaves_no_outbox_row(client, chat_db
         assert failed[0] != conversation_id
 
 
-def test_a_chat_that_already_exists_enqueues_its_messages_but_not_the_chat(client, chat_db) -> None:
-    """Only a chat this save creates is enqueued; an existing chat already has its own history."""
-    conversation_id = chat_db.add_conversation({"title": "Published chat", "client_id": OWNER})
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_chat_that_already_exists_is_enqueued_once_before_its_messages(client, chat_db, stream: bool) -> None:
+    """A chat saved before the profile, or by a writer outside Sync, was never published: it goes before its messages.
+
+    Once per request, not per row; a second request finds its row and adds none.
+    """
+    conversation_id = chat_db.add_conversation({"title": "Saved before Sync", "client_id": OWNER})
+    for content in ("hello", "and again"):
+        response = _complete(client, content, stream=stream, conversation_id=conversation_id)
+        assert response.status_code == 200, response.text
+    rows = _assert_every_row_enqueued(chat_db, conversation_id)
+    assert [row["sender"] for row in rows].count("assistant") == 2
+
+
+def test_a_chat_whose_outbox_row_cannot_be_written_still_saves_the_turn(client, chat_db, monkeypatch) -> None:
+    """Recording the existing chat is bookkeeping in a transaction of its own: its failure never fails the save."""
+    conversation_id = chat_db.add_conversation({"title": "Saved before Sync", "client_id": OWNER})
+    enqueue = chat_db.sync_outbox.enqueue
+
+    def refuse_chats(conn: Any, **kwargs: Any) -> bool:
+        if kwargs["domain"] == "chat.conversation":
+            raise CharactersRAGDBError("the outbox refused the chat row")
+        return enqueue(conn, **kwargs)
+
+    monkeypatch.setattr(chat_db.sync_outbox, "enqueue", refuse_chats)
     response = _complete(client, conversation_id=conversation_id)
     assert response.status_code == 200, response.text
-    rows = _assert_every_row_enqueued(chat_db, conversation_id, chat_created=False)
+    rows = _rows(chat_db, conversation_id)
     assert any(row["sender"] == "assistant" for row in rows)
+    assert sorted(object_id for _, object_id, _ in _outbox(chat_db)) == sorted(row["id"] for row in rows)
 
 
 def test_a_workspace_chat_enqueues_nothing(client, chat_db, sync_profile) -> None:
@@ -548,7 +572,7 @@ def test_a_provider_failure_leaves_the_rows_for_a_later_drain(client, chat_db, p
     response = _complete(client, "still here?", stream=stream, conversation_id=conversation_id)
     assert response.status_code == 502, response.text
     assert inline_drains == []
-    _assert_every_row_enqueued(chat_db, conversation_id, chat_created=False)
+    _assert_every_row_enqueued(chat_db, conversation_id)
 
 
 @pytest.mark.parametrize("stream", [False, True])

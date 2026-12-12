@@ -216,6 +216,8 @@ The settings are in `Docs/Operations/Env_Vars.md`.
 
 **Problem.** Nothing publishes chats that existed before the profile was activated. Their new messages are published with a parent and a conversation the other device has never seen. This is also true of ordinary Sync-routed writes on the base branch.
 
+The completion save (§4.2) covers its own case: a save into a chat it did not create also enqueues the chat, once per request and before its first message, so the drain publishes the chat ahead of the turn, or drops it when Sync already has it. The chat's older messages are still not published; that remains enrollment.
+
 **Options**
 
 - **A. Leave it.** New turns in an old chat reach the other device without their history.
