@@ -17,7 +17,7 @@ from typing import Any, Optional
 # Third-party Imports
 import aiofiles
 from loguru import logger
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
 from tldw_Server_API.app.core.AuthNZ.exceptions import QuotaExceededError, StorageError
 from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import (
@@ -40,6 +40,13 @@ from tldw_Server_API.app.services.storage_quota_service import get_storage_servi
 
 from .tts_exceptions import TTSError
 from .utils import parse_bool
+from .voice_reference_store import (
+    VoiceReferenceMetadata,
+    delete_metadata,
+    file_identity,
+    read_metadata,
+    write_metadata,
+)
 
 #
 #######################################################################################################################
@@ -191,6 +198,7 @@ class VoiceInfo(BaseModel):
     provider: str
     created_at: datetime
     file_hash: str
+    _file_identity: Optional[str] = PrivateAttr(default=None)
 
 
 class VoiceUploadResponse(BaseModel):
@@ -203,20 +211,6 @@ class VoiceUploadResponse(BaseModel):
     provider_compatible: bool
     warnings: list[str] = []
     info: str = ""
-
-
-class VoiceReferenceMetadata(BaseModel):
-    """Stored metadata and provider artifacts for a voice reference."""
-    voice_id: str
-    reference_text: Optional[str] = None
-    voice_clone_prompt_b64: Optional[str] = None
-    voice_clone_prompt_format: Optional[str] = None
-    provider_artifacts: dict[str, dict[str, Any]] = Field(default_factory=dict)
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
-
-    def touch(self) -> None:
-        self.updated_at = datetime.utcnow()
 
 
 class VoiceEncodeResult(BaseModel):
@@ -345,6 +339,24 @@ class VoiceRegistry:
                 return True
             return False
 
+    async def reconcile_voice(
+        self,
+        user_id: int,
+        voice_id: str,
+        previous: Optional[VoiceInfo],
+        discovered: Optional[VoiceInfo],
+    ) -> Optional[VoiceInfo]:
+        """Apply a compatibility-mode probe only if no upload or delete intervened."""
+        async with self._lock:
+            rows = self.user_voices.setdefault(user_id, {})
+            if rows.get(voice_id) is not previous:
+                return rows.get(voice_id)
+            if discovered is None:
+                rows.pop(voice_id, None)
+            else:
+                rows[voice_id] = discovered
+            return discovered
+
     async def clear_user_voices(self, user_id: int):
         """Clear all voices for a user"""
         async with self._lock:
@@ -366,13 +378,6 @@ class VoiceManager:
         self._processing_tasks: dict[str, asyncio.Task] = {}
         self._cleanup_task: Optional[asyncio.Task] = None
         self._cleanup_stop_event: Optional[asyncio.Event] = None
-        # Tracks filesystem snapshot for fast cross-process registry invalidation.
-        # Format: {user_id: (voice_file_count, newest_mtime_ns)}
-        self._registry_snapshots: dict[int, tuple[int, int]] = {}
-
-    def _invalidate_registry_snapshot(self, user_id: int) -> None:
-        """Mark a user's cached registry snapshot stale."""
-        self._registry_snapshots.pop(user_id, None)
 
     def _get_processed_snapshot(self, user_id: int) -> tuple[int, int]:
         """Return a lightweight snapshot of processed voice files for a user."""
@@ -455,6 +460,7 @@ class VoiceManager:
             "provider": voice.provider,
             "created_at": voice.created_at.isoformat(),
             "file_hash": voice.file_hash,
+            "file_identity": voice._file_identity,
         }
 
     @staticmethod
@@ -473,7 +479,7 @@ class VoiceManager:
             logger.warning("Ignoring persisted voice with unsafe file_path: {}", raw_file_path)
             raw_file_path = ""
 
-        return VoiceInfo(
+        voice = VoiceInfo(
             voice_id=str(record.get("voice_id") or ""),
             name=str(record.get("name") or ""),
             description=record.get("description"),
@@ -486,6 +492,8 @@ class VoiceManager:
             created_at=created_at,
             file_hash=str(record.get("file_hash") or ""),
         )
+        voice._file_identity = record.get("file_identity")
+        return voice
 
     async def _list_persisted_voices(self, user_id: int) -> list[VoiceInfo]:
         store = self._get_registry_store_safe(user_id)
@@ -517,6 +525,7 @@ class VoiceManager:
             return None
 
     async def _upsert_persisted_voice(self, user_id: int, voice: VoiceInfo) -> None:
+        voice._file_identity = file_identity(self.get_user_voices_path(user_id) / voice.file_path)
         store = self._get_registry_store_safe(user_id)
         if store is None:
             return
@@ -524,16 +533,6 @@ class VoiceManager:
             await asyncio.to_thread(store.upsert_voice, user_id, self._to_registry_record(voice))
         except Exception as e:
             logger.warning("Failed to upsert persisted voice {} for user {}: {}", voice.voice_id, user_id, e)
-
-    async def _replace_persisted_voices(self, user_id: int, voices: list[VoiceInfo]) -> None:
-        store = self._get_registry_store_safe(user_id)
-        if store is None:
-            return
-        records = [self._to_registry_record(voice) for voice in voices]
-        try:
-            await asyncio.to_thread(store.replace_user_voices, user_id, records)
-        except Exception as e:
-            logger.warning("Failed to replace persisted voices for user {}: {}", user_id, e)
 
     async def _delete_persisted_voice(self, user_id: int, voice_id: str) -> bool:
         store = self._get_registry_store_safe(user_id)
@@ -550,83 +549,98 @@ class VoiceManager:
             )
             return False
 
-    async def _refresh_runtime_registry(self, user_id: int, voices: list[VoiceInfo]) -> None:
-        await self.registry.clear_user_voices(user_id)
-        for voice in voices:
-            await self.registry.register_voice(user_id, voice)
-
-    def _merge_with_persisted_metadata(
-        self,
-        scanned_voices: list[VoiceInfo],
-        persisted_voices: list[VoiceInfo],
-    ) -> list[VoiceInfo]:
-        persisted_by_id = {voice.voice_id: voice for voice in persisted_voices}
-        merged: list[VoiceInfo] = []
-        for scanned in scanned_voices:
-            persisted = persisted_by_id.get(scanned.voice_id)
-            if persisted is None:
-                merged.append(scanned)
-                continue
-            merged.append(
-                scanned.model_copy(
-                    update={
-                        "name": persisted.name or scanned.name,
-                        "description": (
-                            persisted.description
-                            if persisted.description is not None
-                            else scanned.description
-                        ),
-                        "provider": persisted.provider or scanned.provider,
-                        "sample_rate": (
-                            persisted.sample_rate
-                            if persisted.sample_rate is not None
-                            else scanned.sample_rate
-                        ),
-                        "created_at": persisted.created_at,
-                        "file_hash": persisted.file_hash or scanned.file_hash,
-                    }
-                )
+    async def _reconcile_recording(
+        self, user_id: int, voice_id: str, path: Path, previous: Optional[VoiceInfo]
+    ) -> Optional[VoiceInfo]:
+        """Probe only on a cache miss and recheck after yielding to a slow probe."""
+        identity = file_identity(path)
+        relative = str(Path("processed") / path.name)
+        if identity and previous and previous.file_path == relative and previous._file_identity == identity:
+            return previous
+        discovered = None
+        if identity:
+            duration = await self._get_audio_duration(path)
+            if file_identity(path) != identity:
+                return None
+            info = path.stat()
+            default = voice_id == DEFAULT_NEUTTS_VOICE_ID
+            provider = path.stem.partition("__")[0].lower() if "__" in path.stem else ""
+            discovered = VoiceInfo(
+                voice_id=voice_id,
+                name=previous.name if previous else ("Default" if default else voice_id),
+                description=previous.description if previous else ("Bundled NeuTTS default voice" if default else None),
+                file_path=relative,
+                format=path.suffix[1:].lower(),
+                duration=duration,
+                size_bytes=info.st_size,
+                provider=provider or (previous.provider if previous else ("neutts" if default else "vibevoice")),
+                created_at=previous.created_at if previous else datetime.fromtimestamp(info.st_ctime),
+                file_hash="",
             )
-        return merged
+            # A legacy row's first observation may still have valid uploaded metadata.
+            if previous and previous._file_identity is None and previous.file_path == relative:
+                discovered.sample_rate = previous.sample_rate
+                discovered.file_hash = previous.file_hash
+            discovered._file_identity = identity
+
+        store = self._get_registry_store_safe(user_id)
+        if store:
+            committed = await asyncio.to_thread(
+                store.reconcile_voice,
+                user_id,
+                voice_id,
+                self._to_registry_record(previous) if previous else None,
+                self._to_registry_record(discovered) if discovered else None,
+                lambda: file_identity(path) == identity,
+            )
+            if not committed:
+                return await self._get_persisted_voice(user_id, voice_id)
+        else:
+            return await self.registry.reconcile_voice(user_id, voice_id, previous, discovered)
+        if discovered:
+            await self.registry.register_voice(user_id, discovered)
+        else:
+            await self.registry.remove_voice(user_id, voice_id)
+        return discovered
+
+    @staticmethod
+    def _recordings(processed: Path, only: Optional[str] = None) -> dict[str, Path]:
+        """Discover both plain and provider-prefixed files without decoding audio."""
+        files = {}
+        if not processed.is_dir():
+            return files
+        for path in processed.iterdir():
+            if path.suffix.lower() not in VoiceFileValidator.ALLOWED_EXTENSIONS:
+                continue
+            voice_id = path.stem.partition("__")[2] or path.stem
+            if only is not None and voice_id != only:
+                continue
+            if not voice_id or "/" in voice_id or "\\" in voice_id or ".." in voice_id:
+                continue
+            if not path.is_symlink() and path.is_file():
+                files[voice_id] = path
+        return files
 
     async def _sync_registry_from_filesystem(self, user_id: int, *, force: bool = False) -> list[VoiceInfo]:
-        """Refresh runtime and persistent registries when filesystem state changes."""
-        current_snapshot = self._get_processed_snapshot(user_id)
-        cached_snapshot = self._registry_snapshots.get(user_id)
-        if not self._is_persistent_registry_enabled():
-            current_registry = await self.registry.list_voices(user_id)
-            if not force and cached_snapshot == current_snapshot and current_registry:
-                return current_registry
-            voices = await self._scan_user_voices(user_id)
-            await self._refresh_runtime_registry(user_id, voices)
-            self._registry_snapshots[user_id] = self._get_processed_snapshot(user_id)
-            return voices
-
-        persisted_voices = await self._list_persisted_voices(user_id)
-        should_reconcile = force or cached_snapshot != current_snapshot or not persisted_voices
-
-        if should_reconcile:
-            scanned_voices = await self._scan_user_voices(user_id)
-            voices = self._merge_with_persisted_metadata(scanned_voices, persisted_voices)
-            await self._replace_persisted_voices(user_id, voices)
+        """Validate all file identities even on ordinary reads. Refresh never forces decoding."""
+        if self._get_registry_store_safe(user_id):
+            rows = await self._list_persisted_voices(user_id)
         else:
-            stale_ids = [
-                voice.voice_id
-                for voice in persisted_voices
-                if not self._voice_file_exists(user_id, voice)
-            ]
-            if stale_ids:
-                for stale_id in stale_ids:
-                    await self._delete_persisted_voice(user_id, stale_id)
-                stale_set = set(stale_ids)
-                voices = [
-                    voice for voice in persisted_voices if voice.voice_id not in stale_set
-                ]
-            else:
-                voices = persisted_voices
-
-        await self._refresh_runtime_registry(user_id, voices)
-        self._registry_snapshots[user_id] = self._get_processed_snapshot(user_id)
+            rows = await self.registry.list_voices(user_id)
+        previous = {row.voice_id: row for row in rows}
+        processed = self.get_user_voices_path(user_id) / "processed"
+        files = await asyncio.to_thread(self._recordings, processed)
+        for row in rows:
+            if row.file_path:
+                files.setdefault(row.voice_id, processed / Path(row.file_path).name)
+        voices = []
+        for voice_id, path in files.items():
+            try:
+                voice = await self._reconcile_recording(user_id, voice_id, path, previous.get(voice_id))
+            except FileNotFoundError:
+                continue
+            if voice:
+                voices.append(voice)
         return voices
 
     def _voice_file_exists(self, user_id: int, voice: VoiceInfo) -> bool:
@@ -747,31 +761,26 @@ class VoiceManager:
     async def load_reference_metadata(
         self, user_id: int, voice_id: str
     ) -> Optional[VoiceReferenceMetadata]:
-        """Load stored reference metadata if it exists."""
-        path = self.get_user_voice_metadata_path(user_id, voice_id)
-        if not path.exists():
-            return None
+        """Read a complete sidecar or report a bounded error for corrupt metadata."""
         try:
-            async with aiofiles.open(path) as f:
-                raw = await f.read()
-            data = json.loads(raw)
-            return VoiceReferenceMetadata(**data)
-        except _VOICE_METADATA_EXCEPTIONS as e:
-            logger.warning(f"Failed to read voice metadata {path}: {e}")
-            return None
+            path = self.get_user_voice_metadata_path(user_id, voice_id)
+            return await asyncio.to_thread(read_metadata, path)
+        except _VOICE_METADATA_EXCEPTIONS as exc:
+            raise VoiceProcessingError("Could not read voice reference metadata") from exc
 
     async def save_reference_metadata(
         self, user_id: int, metadata: VoiceReferenceMetadata
     ) -> None:
-        """Persist reference metadata for a voice."""
-        metadata.touch()
-        path = self.get_user_voice_metadata_path(user_id, metadata.voice_id)
+        """Commit edits to the latest provider map before reporting success."""
         try:
-            payload = model_dump_compat(metadata)
-            async with aiofiles.open(path, "w") as f:
-                await f.write(json.dumps(payload, ensure_ascii=True, indent=2, default=str))
-        except _VOICE_METADATA_EXCEPTIONS as e:
-            logger.warning(f"Failed to write voice metadata {path}: {e}")
+            path = self.get_user_voice_metadata_path(user_id, metadata.voice_id)
+            if not metadata.audio_identity:
+                recordings = await asyncio.to_thread(self._recordings, path.parent.parent / "processed", metadata.voice_id)
+                if metadata.voice_id in recordings:
+                    metadata.bind_audio(recordings[metadata.voice_id])
+            await asyncio.to_thread(write_metadata, path, metadata)
+        except _VOICE_METADATA_EXCEPTIONS as exc:
+            raise VoiceProcessingError("Could not save voice reference metadata") from exc
 
     async def ensure_default_voice(self, user_id: int) -> Optional[VoiceInfo]:
         """Ensure the bundled default NeuTTS voice exists for a user."""
@@ -801,7 +810,6 @@ class VoiceManager:
                 )
                 await self.registry.register_voice(user_id, voice_info)
                 await self._upsert_persisted_voice(user_id, voice_info)
-                self._invalidate_registry_snapshot(user_id)
                 return voice_info
 
         if not DEFAULT_NEUTTS_VOICE_PATH.exists():
@@ -826,7 +834,6 @@ class VoiceManager:
             )
             await self.registry.register_voice(user_id, voice_info)
             await self._upsert_persisted_voice(user_id, voice_info)
-            self._invalidate_registry_snapshot(user_id)
 
             reference_text = None
             if DEFAULT_NEUTTS_VOICE_TEXT_PATH.exists():
@@ -893,15 +900,25 @@ class VoiceManager:
         return await self.get_voice(user_id, voice_id)
 
     async def get_voice(self, user_id: int, voice_id: str, *, refresh: bool = False) -> Optional[VoiceInfo]:
-        """Get a voice with automatic filesystem-backed registry synchronization."""
+        """Look up one recording by key, discovering imports when its path is unknown."""
         if voice_id == DEFAULT_NEUTTS_VOICE_ID:
             await self.ensure_default_voice(user_id)
-        await self._sync_registry_from_filesystem(user_id, force=refresh)
-        voice = await self.registry.get_voice(user_id, voice_id)
-        if voice and not self._voice_file_exists(user_id, voice):
-            await self._sync_registry_from_filesystem(user_id, force=True)
-            return await self.registry.get_voice(user_id, voice_id)
-        return voice
+        if self._get_registry_store_safe(user_id):
+            previous = await self._get_persisted_voice(user_id, voice_id)
+        else:
+            previous = await self.registry.get_voice(user_id, voice_id)
+        processed = self.get_user_voices_path(user_id) / "processed"
+        known = processed / Path(previous.file_path).name if previous and previous.file_path else None
+        path = known
+        if not path or not file_identity(path):
+            candidates = await asyncio.to_thread(self._recordings, processed, voice_id)
+            path = candidates.get(voice_id, known)
+        if path:
+            try:
+                return await self._reconcile_recording(user_id, voice_id, path, previous)
+            except FileNotFoundError:
+                return None
+        return None
 
     async def _get_voice_audio_path(self, user_id: int, voice_id: str) -> Path:
         voice_info = await self._get_voice_info(user_id, voice_id)
@@ -1067,7 +1084,15 @@ class VoiceManager:
                 request.provider
             )
 
+            # Persist the transcript before registering a successful upload.
+            metadata = None
+            if request.reference_text:
+                metadata = VoiceReferenceMetadata(voice_id=voice_id, reference_text=request.reference_text.strip() or None)
+                metadata.bind_audio(processed_path)
+                await self.save_reference_metadata(user_id, metadata)
+
             # Register voice clone with storage tracking (quota + generated files)
+            registered = False
             try:
                 storage_service = await get_storage_service()
                 storage_path = str(processed_path.relative_to(voices_path))
@@ -1088,10 +1113,15 @@ class VoiceManager:
                     tags=tags,
                     check_quota=True,
                 )
+                registered = True
             except QuotaExceededError as exc:
                 raise VoiceQuotaExceededError(str(exc)) from exc
             except StorageError as exc:
                 raise VoiceProcessingError(f"Failed to register voice with storage: {exc}") from exc
+            finally:
+                if metadata and not registered:
+                    metadata_path = self.get_user_voice_metadata_path(user_id, voice_id)
+                    await asyncio.to_thread(delete_metadata, metadata_path)
 
             # Create voice info
             voice_info = VoiceInfo(
@@ -1111,26 +1141,18 @@ class VoiceManager:
             # Register voice
             await self.registry.register_voice(user_id, voice_info)
             await self._upsert_persisted_voice(user_id, voice_info)
-            self._invalidate_registry_snapshot(user_id)
 
-            # Store optional reference metadata
-            if request.reference_text:
-                metadata = VoiceReferenceMetadata(
-                    voice_id=voice_id,
-                    reference_text=request.reference_text.strip() or None,
-                )
-                await self.save_reference_metadata(user_id, metadata)
-                if (request.provider or "").strip().lower() == "neutts":
-                    try:
-                        await self.encode_voice_reference(
-                            user_id=user_id,
-                            voice_id=voice_id,
-                            provider="neutts",
-                            reference_text=metadata.reference_text,
-                            force=False,
-                        )
-                    except VoiceProcessingError as e:
-                        warnings.append(f"NeuTTS auto-encode failed: {e}")
+            if metadata and (request.provider or "").strip().lower() == "neutts":
+                try:
+                    await self.encode_voice_reference(
+                        user_id=user_id,
+                        voice_id=voice_id,
+                        provider="neutts",
+                        reference_text=metadata.reference_text,
+                        force=False,
+                    )
+                except VoiceProcessingError as e:
+                    warnings.append(f"NeuTTS auto-encode failed: {e}")
 
             # Update upload count
             self.user_upload_counts[user_id].append(datetime.utcnow())
@@ -1177,61 +1199,48 @@ class VoiceManager:
         if not provider_key:
             raise VoiceProcessingError("Provider is required for voice encoding")
 
+        if provider_key not in {"neutts", "omnivoice"}:
+            raise VoiceProcessingError(f"Provider not supported for encoding: {provider_key}")
+
+        audio_path = await self._get_voice_audio_path(user_id, voice_id)
         metadata = await self.load_reference_metadata(user_id, voice_id)
         if metadata is None:
             metadata = VoiceReferenceMetadata(voice_id=voice_id)
+        existing = metadata.provider_artifacts.get(provider_key, {})
+        ref_text = (
+            reference_text.strip() if reference_text is not None
+            else existing.get("reference_text") or metadata.reference_text
+        )
+        if not ref_text:
+            raise VoiceProcessingError("reference_text is required to encode voice references")
 
-        if reference_text:
-            metadata.reference_text = reference_text.strip() or None
+        codes = existing.get("ref_codes")
+        cached = bool(existing and not force and metadata.audio_identity)
+        if provider_key == "neutts" and not isinstance(codes, list):
+            cached = False
+        try:
+            metadata.bind_audio(audio_path)
+        except _VOICE_IO_EXCEPTIONS as exc:
+            raise VoiceProcessingError("Voice recording changed during encoding") from exc
 
-        existing = metadata.provider_artifacts.get(provider_key)
-        if existing and not force:
-            ref_codes = existing.get("ref_codes")
-            return VoiceEncodeResult(
-                voice_id=voice_id,
-                provider=provider_key,
-                cached=True,
-                ref_codes_len=len(ref_codes) if isinstance(ref_codes, list) else None,
-                reference_text=existing.get("reference_text") or metadata.reference_text,
-            )
-
-        audio_path = await self._get_voice_audio_path(user_id, voice_id)
-
-        if provider_key == "neutts":
-            ref_text = metadata.reference_text
-            if not ref_text:
-                raise VoiceProcessingError("reference_text is required to encode NeuTTS ref_codes")
-            ref_codes = await self._encode_neutts_reference(audio_path)
-            metadata.provider_artifacts[provider_key] = {
-                "ref_codes": ref_codes,
-                "reference_text": ref_text,
-            }
+        if not cached or ref_text != existing.get("reference_text"):
+            artifact: dict[str, Any] = {"reference_text": ref_text}
+            if provider_key == "neutts":
+                if not cached:
+                    codes = await self._encode_neutts_reference(audio_path)
+                artifact["ref_codes"] = codes
+            if reference_text is not None:
+                metadata.reference_text = ref_text
+            metadata.provider_artifacts[provider_key] = artifact
             await self.save_reference_metadata(user_id, metadata)
-            return VoiceEncodeResult(
-                voice_id=voice_id,
-                provider=provider_key,
-                cached=False,
-                ref_codes_len=len(ref_codes),
-                reference_text=ref_text,
-            )
 
-        if provider_key == "omnivoice":
-            ref_text = metadata.reference_text
-            if not ref_text:
-                raise VoiceProcessingError("reference_text is required to encode OmniVoice references")
-            metadata.provider_artifacts[provider_key] = {
-                "reference_text": ref_text,
-            }
-            await self.save_reference_metadata(user_id, metadata)
-            return VoiceEncodeResult(
-                voice_id=voice_id,
-                provider=provider_key,
-                cached=False,
-                ref_codes_len=None,
-                reference_text=ref_text,
-            )
-
-        raise VoiceProcessingError(f"Provider not supported for encoding: {provider_key}")
+        return VoiceEncodeResult(
+            voice_id=voice_id,
+            provider=provider_key,
+            cached=cached,
+            ref_codes_len=len(codes) if isinstance(codes, list) else None,
+            reference_text=ref_text,
+        )
 
     async def _encode_neutts_reference(self, audio_path: Path) -> list[int]:
         """Encode NeuTTS reference codes from a stored audio file."""
@@ -1406,62 +1415,6 @@ class VoiceManager:
         await self.ensure_default_voice(user_id)
         return await self._sync_registry_from_filesystem(user_id, force=refresh)
 
-    async def _scan_user_voices(self, user_id: int) -> list[VoiceInfo]:
-        """Scan filesystem for user's voices"""
-        voices = []
-        voices_path = self.get_user_voices_path(user_id)
-        processed_path = voices_path / "processed"
-
-        if processed_path.exists():
-            for voice_file in processed_path.glob("*"):
-                if voice_file.is_file() and voice_file.suffix in VoiceFileValidator.ALLOWED_EXTENSIONS:
-                    try:
-                        # Extract provider and voice ID from filename. By default, files are
-                        # named `<voice_id>.<ext>`. For future multi-provider layouts we
-                        # also support an optional `provider__voice_id.ext` pattern.
-                        stem = voice_file.stem
-                        provider_name = "vibevoice"
-                        voice_id = stem
-                        if "__" in stem:
-                            maybe_provider, maybe_id = stem.split("__", 1)
-                            if maybe_provider:
-                                provider_name = maybe_provider.lower()
-                            if maybe_id:
-                                voice_id = maybe_id
-                        elif stem == DEFAULT_NEUTTS_VOICE_ID:
-                            provider_name = "neutts"
-
-                        # Defense-in-depth: reject voice_id values derived from
-                        # filenames that contain path separators or traversal sequences.
-                        if not voice_id or "/" in voice_id or "\\" in voice_id or ".." in voice_id:
-                            logger.warning("Skipping voice file with unsafe stem: {}", voice_file.name)
-                            continue
-
-                        # Get file info
-                        stat = voice_file.stat()
-                        duration = await self._get_audio_duration(voice_file)
-
-                        # Create voice info
-                        voice_info = VoiceInfo(
-                            voice_id=voice_id,
-                            name="Default" if voice_id == DEFAULT_NEUTTS_VOICE_ID else voice_id,
-                            description="Bundled NeuTTS default voice" if voice_id == DEFAULT_NEUTTS_VOICE_ID else None,
-                            file_path=str(voice_file.relative_to(voices_path)),
-                            format=voice_file.suffix[1:],
-                            duration=duration,
-                            size_bytes=stat.st_size,
-                            provider=provider_name,
-                            created_at=datetime.fromtimestamp(stat.st_ctime),
-                            file_hash=""  # Would need to calculate
-                        )
-
-                        voices.append(voice_info)
-
-                    except _VOICE_NONCRITICAL_EXCEPTIONS as e:
-                        logger.error(f"Error scanning voice file {voice_file}: {e}")
-
-        return voices
-
     async def delete_voice(self, user_id: int, voice_id: str) -> bool:
         """Delete a voice"""
         # Get voice info
@@ -1509,15 +1462,13 @@ class VoiceManager:
         # Delete reference metadata json if present
         try:
             metadata_path = self.get_user_voice_metadata_path(user_id, voice_id)
-            if metadata_path.exists():
-                metadata_path.unlink()
+            await asyncio.to_thread(delete_metadata, metadata_path)
         except _VOICE_NONCRITICAL_EXCEPTIONS as e:
             logger.warning(f"Failed to delete metadata for voice {voice_id}: {e}")
 
         # Remove from registry
         await self.registry.remove_voice(user_id, voice_id)
         await self._delete_persisted_voice(user_id, voice_id)
-        self._invalidate_registry_snapshot(user_id)
 
         logger.info(f"Deleted voice {voice_id} for user {user_id}")
         return True
