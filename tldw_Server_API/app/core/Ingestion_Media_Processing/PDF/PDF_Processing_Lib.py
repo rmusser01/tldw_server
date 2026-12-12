@@ -18,15 +18,18 @@ import importlib.util
 import re
 import sys
 from datetime import datetime
+from functools import partial
 from typing import Any, Callable, Optional, Union
 
 #
 # Import External Libs
+import anyio
 import pymupdf
 import pymupdf4llm
 
 #
 # Import Local
+from tldw_Server_API.app.core.Chunking.exceptions import ChunkingError
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.config import loaded_config_data
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.registry import get_backend as _get_ocr_backend
@@ -38,6 +41,8 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.job_progress import
     PDFProcessingCancelled,
     check_pdf_job,
 )
+from tldw_Server_API.app.core.Ingestion_Media_Processing.result_chunking import BatchResultChunker
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
 from tldw_Server_API.app.core.Utils.Utils import logging
@@ -654,7 +659,7 @@ def process_pdf(
     author_override: Optional[str] = None,
     keywords: Optional[list[str]] = None,
     perform_chunking: bool = True,
-    chunk_options: Optional[dict[str, Any]] = None,
+    chunk_options: dict[str, Any] | BatchResultChunker | None = None,
     perform_analysis: bool = False,
     api_name: Optional[str] = None,
     api_key: Optional[str] = None,
@@ -676,7 +681,6 @@ def process_pdf(
     vlm_detect_tables_only: bool = True,
     vlm_max_pages: Optional[int] = None,
     base_dir: Optional[Path] = None,
-    # write_to_temp_file: bool = False # This param seems unused/obsolete now
 ) -> dict[str, Any] | None:
     """
     Processes a single PDF (from path or bytes): extracts text & metadata, chunks, summarizes.
@@ -690,7 +694,7 @@ def process_pdf(
       - author_override (str, optional): User-provided author.
       - keywords (List[str], optional): Keywords.
       - perform_chunking (bool): Whether to chunk the content.
-      - chunk_options (dict, optional): Options for chunking.
+      - chunk_options: Static options or a request-owned batch planner for prepared PDFs.
       - perform_analysis (bool): Whether to perform summarization.
       - api_name (str, optional): API name for summarization.
       - api_key (str, optional): API key for summarization.
@@ -752,6 +756,9 @@ def process_pdf(
             result["status"] = "Error"
             result["error"] = err_msg
             result["warnings"] = [err_msg]
+            return result
+        if not safe_path.is_file():
+            result.update(status="Error", error="Failed to read prepared file")
             return result
         file_input = safe_path
 
@@ -1167,16 +1174,8 @@ def process_pdf(
         # Only proceed if text extraction was successful
         if content and perform_chunking:
             check_pdf_job(40, "Chunking PDF text")
-            if chunk_options is None:
-                # Provide sensible defaults if none are passed
-                chunk_options = {'method': 'sentences', 'max_size': 500, 'overlap': 100}
-            # Ensure a method is set, default to 'sentences' if missing
-            chunk_options.setdefault('method', 'sentences')
-
-            logging.info(f"Attempting chunking for {filename} with options: {chunk_options}")
             try:
-                from tldw_Server_API.app.core.Chunking import improved_chunking_process
-                processed_chunks = improved_chunking_process(content, chunk_options)
+                processed_chunks = _chunk_pdf_content(content, result, chunk_options)
 
                 if not processed_chunks:
                      logging.warning(f"Chunking produced no chunks for {filename}. Using full text as one chunk.")
@@ -1189,7 +1188,7 @@ def process_pdf(
 
                 result["chunks"] = processed_chunks # Store the list of chunks
 
-            except _PDF_NONCRITICAL_EXCEPTIONS as chunk_err:
+            except (*_PDF_NONCRITICAL_EXCEPTIONS, ChunkingError) as chunk_err:
                  logging.error(f"Chunking failed for {filename}: {chunk_err}", exc_info=True)
                  result["warnings"].append(f"Chunking failed: {str(chunk_err)}")
                  processed_chunks = [{'text': content, 'metadata': {'chunk_num': 0, 'error': f"Chunking failed: {chunk_err}"}}]
@@ -1505,8 +1504,28 @@ def process_pdf(
     return result
 
 
+def _chunk_pdf_content(
+    content: str,
+    result: dict[str, Any],
+    chunk_options: dict[str, Any] | BatchResultChunker | None,
+) -> list[dict[str, Any]]:
+    """Choose boundaries once, after extraction and before any analysis calls."""
+    if isinstance(chunk_options, BatchResultChunker):
+        # Await the optional assistant on its owning loop. Chunking itself
+        # stays on the worker so it never blocks the HTTP event loop.
+        options = anyio.from_thread.run(chunk_options.resolve, result)
+        return chunk_options.chunk(content, options) if options else []
+
+    from tldw_Server_API.app.core.Chunking import improved_chunking_process
+
+    if chunk_options is None:
+        chunk_options = {"method": "sentences", "max_size": 500, "overlap": 100}
+    chunk_options.setdefault("method", "sentences")
+    return improved_chunking_process(content, chunk_options)
+
+
 async def process_pdf_task(
-    file_bytes: bytes,
+    file_bytes: bytes | None,
     filename: str,
     parser: str = "pymupdf4llm",
     title_override: Optional[str] = None,
@@ -1536,37 +1555,34 @@ async def process_pdf_task(
     vlm_backend: Optional[str] = None,
     vlm_detect_tables_only: bool = True,
     vlm_max_pages: Optional[int] = None,
+    *,
+    prepared_path: Path | None = None,
+    base_dir: Path | None = None,
+    batch_chunker: BatchResultChunker | None = None,
 ) -> dict[str, Any]:
-    """
-    Async wrapper task to process a single PDF (provided as bytes)
-    using the core `process_pdf` function. Returns its result dictionary.
-    *No DB interaction.*
-    """
+    """Process legacy bytes or borrow one prepared file under the caller's directory."""
     try:
-        logging.info(f"process_pdf_task started for {filename} using {parser}")
+        if prepared_path is None:
+            if not isinstance(file_bytes, bytes):
+                raise ValueError("PDF bytes or a scoped prepared path are required.")
+        elif file_bytes is not None or base_dir is None or not isinstance(prepared_path, Path):
+            raise ValueError("Prepared PDFs require a path and base directory without bytes.")
 
-        # Prepare chunk options dictionary for process_pdf
         chunk_options_dict = None
-        if perform_chunking:
-            chunk_options_dict = {
-                'method': chunk_method,
-                'max_size': max_chunk_size,
-                'overlap': chunk_overlap
-                # Add other chunk params if needed by process_pdf's chunk_options
-            }
+        if perform_chunking and batch_chunker is None:
+            chunk_options_dict = {"method": chunk_method, "max_size": max_chunk_size, "overlap": chunk_overlap}
 
-        # Call the synchronous core processing function
-        # process_pdf now handles the byte input correctly by creating a temp file
-        result_dict = await asyncio.to_thread(
+        worker = partial(
             process_pdf,
-            file_input=file_bytes,  # Pass bytes directly
+            file_input=prepared_path if prepared_path is not None else file_bytes,
+            base_dir=base_dir,
             filename=filename,
             parser=parser,
             title_override=title_override,
             author_override=author_override,
             keywords=keywords,
             perform_chunking=perform_chunking,
-            chunk_options=chunk_options_dict,
+            chunk_options=batch_chunker or chunk_options_dict,
             perform_analysis=perform_analysis,
             api_name=api_name,
             api_key=api_key,
@@ -1585,11 +1601,15 @@ async def process_pdf_task(
             vlm_backend=vlm_backend,
             vlm_detect_tables_only=vlm_detect_tables_only,
             vlm_max_pages=vlm_max_pages,
-            # No need to pass write_to_temp_file
         )
-
-        logging.info(f"process_pdf_task completed for {filename} with status: {result_dict.get('status')}")
-        return result_dict
+        if prepared_path is not None or batch_chunker is not None:
+            # The request owns both the temp directory and the planning context.
+            # Do not let cancellation tear either down while the worker uses it.
+            result = await await_owned_worker(anyio.to_thread.run_sync(worker))
+            if prepared_path is not None and isinstance(result, dict):
+                result["processing_source"] = filename
+            return result
+        return await asyncio.to_thread(worker)
 
     except _PDF_NONCRITICAL_EXCEPTIONS as e:
         logging.error(f"Error within process_pdf_task for {filename}: {str(e)}", exc_info=True)
@@ -1597,7 +1617,7 @@ async def process_pdf_task(
         return {
             "status": "Error",
             "input_ref": filename,
-            "processing_source": "bytes_input_task_error",
+            "processing_source": filename if prepared_path is not None else "bytes_input_task_error",
             "media_type": "pdf",
             "parser_used": parser,
             "error": f"Task-level error: {str(e)}",

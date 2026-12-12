@@ -104,11 +104,6 @@
     "params": 9,
     "reason": null
   },
-  "tldw_Server_API.app.api.v1.endpoints.media.process_audios:process_audios_endpoint": {
-    "lines": 357,
-    "params": 8,
-    "reason": null
-  },
   "tldw_Server_API.app.api.v1.endpoints.media.process_code:process_code_endpoint": {
     "lines": 317,
     "params": 4,
@@ -132,11 +127,6 @@
   "tldw_Server_API.app.api.v1.endpoints.media.process_pdfs:process_pdfs_endpoint": {
     "lines": 428,
     "params": 12,
-    "reason": null
-  },
-  "tldw_Server_API.app.api.v1.endpoints.media.process_videos:process_videos_endpoint": {
-    "lines": 329,
-    "params": 8,
     "reason": null
   },
   "tldw_Server_API.app.api.v1.endpoints.notes:import_notes": {
