@@ -21,13 +21,14 @@ pytestmark = pytest.mark.integration
 @pytest.mark.parametrize("column_state", ["present", "legacy"])
 def test_job_table_bootstrap_retains_rows(storage, column_state, request, tmp_path, monkeypatch):
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
-    monkeypatch.setenv("JOBS_DB_URL", "sqlite:///" + str(tmp_path / "core-jobs.db"))
-    monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "core-jobs.db"))
     backend = (
         request.getfixturevalue("pg_restricted_backend")
         if storage == "postgres"
         else SQLiteBackend(DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(tmp_path / "chacha.db")))
     )
+    # Resolve the session PostgreSQL DSN before isolating the application Jobs store.
+    monkeypatch.setenv("JOBS_DB_URL", "sqlite:///" + str(tmp_path / "core-jobs.db"))
+    monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "core-jobs.db"))
     with ExitStack() as cleanup, scoped_context(user_id=101, is_admin=False):
         if storage == "sqlite":
             cleanup.callback(backend.get_pool().close_all)

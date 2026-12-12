@@ -800,6 +800,7 @@ async def import_chatbook(
         ImportChatbookResponse with job ID (async) or import results (sync)
     """
     temp_file: Optional[Path] = None  # Initialize for proper cleanup in finally
+    queue_owns_upload = False
     try:
         source_format_value = source_format or import_request.source_format
         import_request.source_format = source_format_value
@@ -937,6 +938,7 @@ async def import_chatbook(
             selected_openwebui_user_id=import_request.selected_openwebui_user_id,
         )
 
+        queue_owns_upload = bool(success and import_request.async_mode and result)
         if success:
             if import_request.async_mode:
                 # Async mode - return job ID
@@ -1010,21 +1012,6 @@ async def import_chatbook(
         else:
             # For async jobs, return a failure response with job_id so clients can inspect status.
             if import_request.async_mode and result:
-                # Enqueue failed; cleanup temp file since no worker will consume it.
-                # lgtm[py/path-injection]: temp_file is resolved by _resolve_chatbook_temp_file.
-                if temp_file is not None and temp_file.exists():
-                    try:
-                        # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file.
-                        temp_file.unlink()
-                    except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as e:
-                        logger.warning(
-                            f"Cleanup of temp import file failed after enqueue failure: path={temp_file}, user={user.id}, error={e}"
-                        )
-                        _safe_increment_metric(
-                            "app_warning_events_total",
-                            labels={"component": "chatbooks", "event": "import_cleanup_failed"},
-                            error_context="chatbooks import_cleanup_failed",
-                        )
                 return ImportChatbookResponse(
                     success=False,
                     message=message,
@@ -1046,9 +1033,9 @@ async def import_chatbook(
         ).exception(f"Error importing chatbook for user {user.id}")
         raise HTTPException(status_code=500, detail="An error occurred while importing the chatbook") from None
     finally:
-        # Cleanup uploaded file if not async
+        # The endpoint owns every temporary upload until a durable Job accepts it.
         # lgtm[py/path-injection]: temp_file is resolved by _resolve_chatbook_temp_file.
-        if temp_file is not None and not import_request.async_mode and temp_file.exists():
+        if temp_file is not None and not queue_owns_upload and temp_file.exists():
             try:
                 # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file.
                 temp_file.unlink()

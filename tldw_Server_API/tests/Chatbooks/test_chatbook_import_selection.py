@@ -201,3 +201,21 @@ async def test_legacy_queued_archive_selection(
     await _consume_job(worker, queued["id"])
     _assert_job(destination, job.job_id, counts)
     _assert_rows(destination, notes, conversations)
+
+
+@pytest.mark.parametrize("interrupt_copy", [False, True])
+def test_async_upload_without_queue_owner_removes_partial_file(client, destination, monkeypatch, interrupt_copy):
+    if interrupt_copy:
+        def interrupt(source, target):
+            target.write(source.read(1))
+            raise OSError("interrupted test upload")
+        monkeypatch.setattr(chatbooks.shutil, "copyfileobj", interrupt)
+    response = client.post(
+        "/chatbooks/import",
+        files={"file": ("chats.json", b"[]", "application/json")},
+        data={"async_mode": "true", "source_format": "openwebui_json",
+              "content_selections": json.dumps({"conversation": ["existing"]})},
+    )
+    assert response.status_code == (500 if interrupt_copy else 400)
+    assert JobManager().list_jobs(domain="chatbooks", job_type="import") == []
+    assert not list(destination.temp_dir.glob("import_*"))
