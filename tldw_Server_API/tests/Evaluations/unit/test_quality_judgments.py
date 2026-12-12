@@ -18,7 +18,7 @@ from tldw_Server_API.app.core.Evaluations.circuit_breaker import LLMCircuitBreak
 from tldw_Server_API.app.core.Evaluations.eval_runner import EvaluationRunner
 from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import BoundedDaemonPool, DaemonCapacityError
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import SummaryProviderError
-from tldw_Server_API.app.core.Provider_Credentials import provider_credential_runtime
+from tldw_Server_API.app.core.Provider_Credentials import byok_helpers, provider_credential_runtime
 
 pytestmark = pytest.mark.unit
 
@@ -49,7 +49,7 @@ def admission(monkeypatch, judge):
         api_key="test", app_config={}, provider="openai", credentials_resolved=True
     )
     monkeypatch.setattr(provider_credential_runtime, "ProviderCredentialRuntime", lambda **kw: runtime)
-    monkeypatch.setattr(routes._byok_helpers, "derive_trusted_credential_scope", lambda *args: (27, [], [], None))
+    monkeypatch.setattr(byok_helpers, "derive_trusted_credential_scope", lambda *args: (27, [], [], None))
     monkeypatch.setitem(routes._webhook_managers, 27, AsyncMock())
     service = object.__new__(services.UnifiedEvaluationService)
     service.enable_webhooks = False
