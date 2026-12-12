@@ -277,24 +277,25 @@ class Tracer:
         self,
         operation: str,
         attributes: Optional[dict[str, Any]] = None,
-        parent: Optional[TraceSpan] = None
+        parent: Optional[TraceSpan] = None,
+        *,
+        trace_id: Optional[str] = None,
     ) -> TraceSpan:
         """Start a new trace span."""
         import uuid
 
         # Generate IDs
-        trace_id = str(uuid.uuid4())
         span_id = str(uuid.uuid4())[:8]
 
-        # Get parent from context if not provided
-        if not parent and self.active_spans:
+        # An explicit trace ID starts an independent trace, even during another async request.
+        if not trace_id and not parent and self.active_spans:
             parent = self.active_spans[-1]
 
         parent_span_id = parent.span_id if parent else None
 
         # Create span
         span = TraceSpan(
-            trace_id=trace_id if not parent else parent.trace_id,
+            trace_id=parent.trace_id if parent else trace_id or str(uuid.uuid4()),
             span_id=span_id,
             parent_span_id=parent_span_id,
             operation=operation,
@@ -326,7 +327,8 @@ class Tracer:
         if span in self.active_spans:
             self.active_spans.remove(span)
 
-        # Move to completed
+        # Keep completed spans only in the bounded history.
+        self.spans.pop(span.span_id, None)
         self.completed_spans.append(span)
 
         # End OpenTelemetry span if present

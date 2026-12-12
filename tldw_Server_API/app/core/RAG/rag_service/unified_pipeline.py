@@ -490,12 +490,12 @@ _apply_content_policy: Any = None
 _gate_docs_by_ocr_confidence: Any = None
 _UnifiedFeedbackSystem: Any = None
 _UserPersonalizationStore: Any = None
-_Tracer: Any = None
+_get_observability: Any = None
 _get_coordinator: Any = None
 _CircuitBreakerConfig: Any = None
 _RetryConfig: Any = None
 _RetryPolicy: Any = None
-_PerformanceMonitor: Any = None
+_get_monitor: Any = None
 _ClaimsEngine: Any = None
 _ClaimsJobContext: Any = None
 _resolve_claims_job_budget: Any = None
@@ -536,7 +536,7 @@ def otel_span(name: str, *args, **kwargs):
 import contextlib  # noqa: F401 - kept for verify's unchanged-top-level rule; prepare.py binds its own
 
 from .evidence_models import RetrievedEvidence
-from .metrics_collector import MetricsCollector, QueryMetrics  # noqa: F401 - patched here; pipeline/post_processing.py reads up.MetricsCollector
+from .metrics_collector import QueryMetrics, get_metrics_collector  # noqa: F401 - pipeline stages read through up
 from .post_retrieval_coordinator import coordinate_standard_result_evidence
 from .profiles import (
     SLIDES_SOURCE_PROFILE,
@@ -566,6 +566,7 @@ from .pipeline import scope as _scope
 from .pipeline import query_prep as _query_prep
 from .pipeline import research as _research
 from .pipeline import prepare as _prepare
+from .pipeline import telemetry as _telemetry
 
 if TYPE_CHECKING:
     from .database_retrievers import (
@@ -1243,11 +1244,11 @@ except ImportError:
 UserPersonalizationStore = _UserPersonalizationStore
 
 try:
-    from .observability import Tracer as _Tracer
+    from .observability import get_observability as _get_observability
 except ImportError:
-    _Tracer = None
+    _get_observability = None
 
-Tracer = _Tracer
+get_observability = _get_observability
 
 # Resilience helpers
 try:
@@ -1269,11 +1270,11 @@ RetryConfig = _RetryConfig
 RetryPolicy = _RetryPolicy
 
 try:
-    from .performance_monitor import PerformanceMonitor as _PerformanceMonitor
+    from .performance_monitor import get_monitor as _get_monitor
 except ImportError:
-    _PerformanceMonitor = None
+    _get_monitor = None
 
-PerformanceMonitor = _PerformanceMonitor
+get_monitor = _get_monitor
 
 # Claims extraction/verification
 try:
@@ -2423,6 +2424,8 @@ async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
         _prepare.apply_search_depth_presets(rcfg, state)
 
         _prepare.init_run(rcfg, state)
+        trace = _telemetry.start_diagnostics(state)
+        failure: str | None = "pipeline_failed"
 
         try:
             _scope.resolve_sources(rcfg, state)
@@ -2560,11 +2563,12 @@ async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
 
             await _post_processing.finish_answer(rcfg, state)
 
-            await _post_processing.store_and_observe(rcfg, state)
+            await _post_processing.store_retrieval_cache(rcfg, state)
 
         except _run_state.EarlyReturn:
-            pass
+            failure = None
         except _RAG_PROVIDER_FAILURES:
+            failure = "provider_failed"
             raise
         except (
             AttributeError,
@@ -2592,8 +2596,13 @@ async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
                     "timings": state.result.timings,
                 }
 
+        else:
+            failure = None
         finally:
-            await _post_processing.finalize_run(rcfg, state)
+            try:
+                await _post_processing.finalize_run(rcfg, state)
+            finally:
+                _telemetry.finish_diagnostics(state, trace, failure)
 
         if not state.standard_evidence_coordinated:
             state.result = coordinate_standard_result_evidence(

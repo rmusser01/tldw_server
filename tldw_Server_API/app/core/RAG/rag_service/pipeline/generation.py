@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
 
+from . import telemetry
 from .run_config import RagRunConfig
 
 if TYPE_CHECKING:
@@ -222,6 +223,7 @@ async def synthesize_multi_turn(rcfg: RagRunConfig, state: "PipelineState") -> N
     # Check budget
     if budget is not None and (time.time() - t0) >= budget:
         aborted = True  # noqa: F841 - moved from unified_pipeline.py (TASK-13950.24)
+        await telemetry.record_generation_cost(state, draft_out)
         state.result.generated_answer = d_ans_text
         state.result.metadata.setdefault("synthesis", {})
         state.result.metadata["synthesis"].update(
@@ -244,6 +246,7 @@ async def synthesize_multi_turn(rcfg: RagRunConfig, state: "PipelineState") -> N
         )
         r_ans = r_out.get("answer") if isinstance(r_out, dict) else r_out
         r_dt = time.time() - r_start
+        await telemetry.record_generation_cost(state, r_out)
         state.result.generated_answer = r_ans
         state.result.metadata.setdefault("synthesis", {})
         state.result.metadata["synthesis"].update(
@@ -264,7 +267,7 @@ async def generate_standard_answer(rcfg: RagRunConfig, state: "PipelineState") -
         generation_prompt: Optional[str] = None,
         max_generation_tokens: Optional[int] = None,
     ) -> Any:
-        return await state.resilient_call(
+        payload = await state.resilient_call(
             "generation",
             state.generator.generate,
             query=query,
@@ -272,6 +275,8 @@ async def generate_standard_answer(rcfg: RagRunConfig, state: "PipelineState") -
             prompt_template=generation_prompt,
             max_tokens=max_generation_tokens,
         )
+        await telemetry.record_generation_cost(state, payload)
+        return payload
 
     state.resolved_request.payload["generation_prompt"] = state.generation_prompt
     state.resolved_request.payload["max_generation_tokens"] = rcfg.generation.max_generation_tokens

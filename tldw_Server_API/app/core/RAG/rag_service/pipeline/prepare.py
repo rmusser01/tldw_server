@@ -2,7 +2,6 @@
 
 import contextlib
 import time
-import uuid
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal, Optional, cast
 
@@ -181,7 +180,7 @@ def apply_search_depth_presets(rcfg: RagRunConfig, state: "PipelineState") -> No
 
 
 def init_run(rcfg: RagRunConfig, state: "PipelineState") -> None:
-    """Result, timing, retrieval-cache eligibility and monitoring setup."""
+    """Result, timing and retrieval-cache eligibility."""
     # Initialize result and timing
     state.start_time = time.time()
     state.result = up.UnifiedSearchResult(
@@ -250,15 +249,5 @@ def init_run(rcfg: RagRunConfig, state: "PipelineState") -> None:
         state.cache_max_size = int((cfg.get("cache") or {}).get("max_cache_size", state.cache_max_size))
     except (ImportError, TypeError, ValueError):
         pass
-    # --- Internal helpers (defined early so downstream phases can use them) ---
-    # Initialize monitoring if requested
-    state.metrics = None
-    if rcfg.observability.enable_monitoring:
-        state.metrics = up.QueryMetrics(
-            query_id=str(uuid.uuid4()),
-            query=state.query,
-            timestamp=state.start_time,
-            total_duration=0.0,
-        )
 
     state.resolved_data_sources: list[up.DataSource] = []

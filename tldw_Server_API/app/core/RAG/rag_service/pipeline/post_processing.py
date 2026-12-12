@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 
 async def finish_answer(rcfg: RagRunConfig, state: "PipelineState") -> None:
-    """Evidence-chain refresh, utility grading, user feedback, result highlighting, cost tracking, workspace filtering."""
+    """Evidence-chain refresh, utility grading, user feedback, result highlighting and workspace filtering."""
     # ========== POST-GENERATION EVIDENCE CHAINS UPDATE ==========
     # Now that we have the generated answer, rebuild evidence chains with claim extraction
     if rcfg.citations.enable_evidence_chains and state.result.generated_answer and state.result.documents and up.EvidenceChainBuilder:
@@ -200,28 +200,11 @@ async def finish_answer(rcfg: RagRunConfig, state: "PipelineState") -> None:
             state.result.errors.append("Highlighting module not available")
             up.logger.warning("Highlighting requested but module not available")
 
-    # ========== COST TRACKING ==========
-    if rcfg.observability.track_cost:
-        try:
-            if up.track_llm_cost:
-                # Calculate estimated cost
-                total_tokens = sum(len(doc.content.split()) for doc in state.result.documents)
-                cost = await up.track_llm_cost(
-                    model=rcfg.generation.generation_model or "gpt-3.5-turbo",
-                    input_tokens=total_tokens,
-                    output_tokens=len(state.result.generated_answer.split()) if state.result.generated_answer else 0,
-                )
-
-                state.result.metadata["estimated_cost"] = cost
-
-        except ImportError:
-            state.result.errors.append("Cost tracking module not available")
-
     state.apply_workspace_filtering_to_result()
 
 
-async def store_and_observe(rcfg: RagRunConfig, state: "PipelineState") -> None:
-    """Cache storage, observability (retrieval metrics, faithfulness) and performance analysis."""
+async def store_retrieval_cache(rcfg: RagRunConfig, state: "PipelineState") -> None:
+    """Store eligible retrieval snapshots in the cache."""
     # ========== CACHE STORAGE ==========
     if (
         state.retrieval_cache_eligible
@@ -275,55 +258,12 @@ async def store_and_observe(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 type(exc).__name__,
             )
 
-    # ========== OBSERVABILITY ==========
-    if rcfg.observability.enable_observability:
-        try:
-            if up.Tracer:
-                tracer = up.Tracer()
-                await tracer.trace(
-                    trace_id=rcfg.observability.trace_id or str(uuid.uuid4()),
-                    operation="unified_rag_pipeline",
-                    query=state.query,
-                    timings=state.result.timings,
-                    metadata=state.result.metadata,
-                )
-
-        except ImportError:
-            state.result.errors.append("Observability module not available")
-
-    # ========== PERFORMANCE ANALYSIS ==========
-    if rcfg.observability.enable_performance_analysis:
-        try:
-            if up.PerformanceMonitor:
-                monitor = up.PerformanceMonitor()
-                state.analysis = await monitor.analyze(
-                    timings=state.result.timings, document_count=len(state.result.documents), cache_hit=state.result.cache_hit
-                )
-
-                state.result.metadata["performance_analysis"] = state.analysis
-
-        except ImportError:
-            state.result.errors.append("Performance monitor not available")
-
 
 async def finalize_run(rcfg: RagRunConfig, state: "PipelineState") -> None:
     """The pipeline's `finally` body: total time, metrics, observability and debug logging."""
     # Calculate total time
     state.result.total_time = time.time() - state.start_time
     state.result.timings["total"] = state.result.total_time
-
-    # Finalize metrics if monitoring
-    if state.metrics:
-        state.metrics.total_duration = state.result.total_time
-        state.metrics.cache_hit = state.result.cache_hit
-        state.metrics.documents_retrieved = len(state.result.documents)
-
-        if rcfg.observability.enable_monitoring:
-            try:
-                collector = up.MetricsCollector()
-                collector.end_query(state.metrics)
-            except (RuntimeError, TypeError, ValueError) as e:
-                up.logger.error(f"Metrics recording error: {e}")
 
     # ---- Retrieval quality metrics (optional) ----
     if rcfg.observability.ground_truth_doc_ids and state.result.documents:
