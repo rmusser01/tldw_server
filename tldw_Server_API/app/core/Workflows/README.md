@@ -30,6 +30,14 @@ Define, run, and monitor multi‑step workflows. Includes definition/versioning,
 - For `media_ingest`, supply one of `url`, `file_uri`, or inline `content`. Existing workflows may supply a `sources` list instead. HTTP(S) uses the tenant's download policy. Local UTF-8 text and inline content support chunking and optional persistence to the run owner's media database with `indexing.index_in_rag`. Title, author, keywords, tags and overwrite apply to those writes. Use the separate STT and embedding steps for transcription and vector generation.
 - `pdf_extract` accepts `file_uri` or legacy `pdf_uri` and returns the parser's text for the entire document. Choose a PDF `parser` and set `ocr_enabled` for scanned pages. Use `document_table_extract` for structured tables. `ocr` accepts an image's `file_uri` or legacy `image_uri`. Its `engine` (legacy `backend`) must be installed and support the requested output format. File-based steps resolve inputs under the server's workflow file-access policy.
 
+### Academic search and paper downloads
+
+- [PubMed](https://pubmed.ncbi.nlm.nih.gov/help/) receives inclusive publication years (for example, `2020:2024`), publication types and sort order. Google Scholar forwards year bounds and date ordering to the [scholarly SDK](https://scholarly.readthedocs.io/en/stable/scholarly_user.html).
+- arXiv checks UTC publication dates and accepts any selected category. Semantic Scholar checks inclusive years, case-insensitive venue and open access, including an explicit `false`. Patent search checks publication year and authority (US, EP or WO). These filters examine only the first `max_results` candidates. The filtered count covers this page. Missing evidence excludes the record.
+- Invalid values return `invalid_search_filter`. Unknown options and patent classification restrictions return `unsupported_search_filter` before dispatch. The patent adapter lacks reliable classification data.
+- Up to four academic SDK calls run concurrently per process. A cancelled call holds its slot until its worker exits. SDK calls have a 300-second ceiling and downloads a 60-second ceiling. A shorter step timeout takes precedence.
+- Both arXiv IDs and direct paper URLs use guarded streaming. Each redirect is checked. Downloads require an identity-encoded PDF, a version header and a final EOF marker, and are limited to 50 MiB or the lower ingestion limit. These checks do not parse the full document.
+
 Related Endpoints (file:line)
 - Router (prefix `/api/v1/workflows`): tldw_Server_API/app/api/v1/endpoints/workflows.py:46
   - Create definition: 104
