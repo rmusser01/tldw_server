@@ -79,6 +79,7 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
     reject_provider_call_credentials,
 )
 from tldw_Server_API.app.core.RAG.exceptions import RAGDatabaseError
+from tldw_Server_API.app.core.RAG.rag_service import batch_activity
 from tldw_Server_API.app.core.RAG.rag_service import transport as rag_transport
 from tldw_Server_API.app.core.RAG.rag_service.agentic_chunker import (
     AgenticConfig,
@@ -1824,7 +1825,8 @@ async def unified_batch_endpoint(
 
             on_query_done = _on_query_done
 
-        results = await _unified_pipeline.unified_batch_pipeline(
+        execution_id, results = await batch_activity.run_observed_batch(
+            _unified_pipeline.unified_batch_pipeline,
             queries=request.queries,
             max_concurrent=request.max_concurrent,
             media_db=media_db,
@@ -1833,6 +1835,7 @@ async def unified_batch_endpoint(
             on_query_done=on_query_done,
             **kwargs
         )
+        response.headers["X-RAG-Batch-ID"] = execution_id
 
         # Convert results
         responses = [_response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r)) for r in results]
@@ -2210,7 +2213,8 @@ async def resume_batch_endpoint(
             except Exception as _cp_err:  # noqa: BLE001 - checkpoint should not fail request
                 logger.warning(f"Checkpoint incremental save failed: {_cp_err}")
 
-        results = await _unified_pipeline.unified_batch_pipeline(
+        execution_id, results = await batch_activity.run_observed_batch(
+            _unified_pipeline.unified_batch_pipeline,
             queries=remaining_queries,
             max_concurrent=max_concurrent,
             on_query_done=_on_query_done,
@@ -2220,6 +2224,7 @@ async def resume_batch_endpoint(
             prompts_db=execution_prompts_db,
             **kwargs,
         )
+        response.headers["X-RAG-Batch-ID"] = execution_id
 
         responses = [_response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r)) for r in results]
         successful = sum(1 for r in results if not r.errors)
