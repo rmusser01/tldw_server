@@ -48,6 +48,12 @@ Operational notes:
 ## OCR (PDF pipeline)
 - `OCR_PAGE_CONCURRENCY`: Global per-page OCR concurrency cap (default `1`). The PDF pipeline applies `min(OCR_PAGE_CONCURRENCY, backend profile max_page_concurrency)` before dispatching page OCR work.
 
+### Local OCR commands
+- `TESSERACT_OCR_TIMEOUT_SEC` sets the Tesseract command deadline per page.
+- `DOTS_OCR_TIMEOUT_SEC` sets the Dots parser deadline per page, including external overrides.
+- `CHATLLM_OCR_TIMEOUT_SEC` sets the ChatLLM CLI page deadline. Its existing HTTP modes use the same variable as an integer request timeout.
+- CLI deadlines default to 60 seconds. Fractional seconds are accepted. Invalid values, nonpositive values and values above 86400 seconds use the default. A timeout produces empty text and a provider warning for the affected page.
+
 ### Llama.cpp OCR
 - `LLAMACPP_OCR_MODE`: `auto|remote|managed|cli`.
 - `LLAMACPP_OCR_ALLOW_MANAGED_START`: `true|false`. Managed mode is single-process only in v1.
