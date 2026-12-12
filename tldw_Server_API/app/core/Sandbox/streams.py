@@ -750,3 +750,22 @@ _HUB = RunStreamHub()
 
 def get_hub() -> RunStreamHub:
     return _HUB
+
+
+async def redis_fanout_health(timings: dict) -> tuple[dict, bool]:
+    """Enabled fan-out requires both a confirmed listener and a successful ping."""
+    status = {"enabled": True, "connected": False}
+    try:
+        hub = get_hub()
+        status = hub.get_redis_status()
+        if not status.get("enabled"):
+            return status, True
+        if not status.get("connected"):
+            return status, False
+        pong = await asyncio.to_thread(hub.ping_redis)
+        status = hub.get_redis_status()
+        status["ping_ms"] = timings["redis_ping_ms"] = pong.get("ms")
+        status["ping_ok"] = pong.get("ok") is True
+        return status, bool(status.get("connected") and status["ping_ok"])
+    except _SANDBOX_STREAMS_NONCRITICAL_EXCEPTIONS:
+        return status, False
