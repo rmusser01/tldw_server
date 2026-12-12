@@ -465,3 +465,21 @@ async def test_cap_evicted_session_gets_session_replaced_over_http_postgres(
 
     rr = client.post("/api/v1/auth/refresh", json={"refresh_token": first["refresh_token"]})
     assert rr.status_code == 401 and rr.json()["detail"]["code"] == "session_replaced"
+
+
+@pytest.mark.asyncio
+async def test_scheduled_cleanup_keeps_refreshable_login(isolated_test_environment, monkeypatch) -> None:
+    import secrets
+
+    from tldw_Server_API.tests.helpers.session_cleanup import verify_refresh_after_cleanup
+
+    client, _db_name = isolated_test_environment
+    username = "pgretention"
+    password = secrets.token_urlsafe(18) + "Aa9!"
+    registration = client.post(
+        "/api/v1/auth/register",
+        json={"username": username, "email": "pgretention@example.com", "password": password},
+    )
+    assert registration.status_code == 200
+    assert registration.json()["user_id"] > 0
+    verify_refresh_after_cleanup(client, username, password, monkeypatch)

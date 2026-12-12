@@ -179,3 +179,10 @@ async def test_forged_token_for_an_evicted_session_keeps_generic_401(multi_user_
     assert r.status_code == 401 and r.json()["detail"] == "Invalid or expired refresh token"
     r = client.get("/api/v1/auth/sessions", headers={"Authorization": f"Bearer {_forge(first['access_token'])}"})
     assert r.status_code == 401 and r.json()["detail"] == "Could not validate credentials"
+
+
+async def test_scheduled_cleanup_keeps_refreshable_login(multi_user_client, monkeypatch):
+    from tldw_Server_API.tests.helpers.session_cleanup import verify_refresh_after_cleanup
+
+    client, _uid, password = multi_user_client
+    verify_refresh_after_cleanup(client, "cap-user", password, monkeypatch)
