@@ -60,6 +60,9 @@ class _FakeStorage:
         )
         return f"storage/{media_id}/{filename}"
 
+    async def get_size(self, path: str) -> int:
+        return len(self.calls[-1]["data"])
+
     async def delete(self, path: str) -> bool:
         """Record attempted compensating deletion and simulate its configured outcome."""
         self.delete_calls.append(path)
@@ -96,20 +99,10 @@ class _FailingMediaFileDB(_FakeDB):
         raise self.error
 
 
-class _FakeQuotaService:
-    async def initialize(self) -> None:
-        return None
-
-    async def check_quota(
-        self,
-        user_id: int,
-        new_bytes: int,
-        raise_on_exceed: bool = False,
-    ) -> tuple[bool, Dict[str, Any]]:
-        return True, {"current_usage_mb": 0, "new_size_mb": 0, "quota_mb": 1, "available_mb": 1}
-
-
 class _FakeUploadQuotaService:
+    async def register_media_original(self, user_id: int, db: Any, **metadata: Any) -> None:
+        db.insert_media_file(file_type="original", replace_original=True, **metadata)
+
     async def check_quota(
         self,
         user_id: int,
@@ -251,7 +244,6 @@ async def test_original_storage_uses_processing_source(monkeypatch, fake_db, fak
     monkeypatch.setattr(input_sourcing, "save_uploaded_files", fake_save_uploaded_files)
     monkeypatch.setattr(ingestion_persistence, "process_document_like_item", fake_process_doc_item_fn)
     monkeypatch.setattr(Storage, "get_storage_backend", lambda: storage)
-    monkeypatch.setattr(storage_quota_service, "StorageQuotaService", _FakeQuotaService)
 
     form_data = SimpleNamespace(
         media_type="pdf",
@@ -315,7 +307,6 @@ async def test_original_storage_deletes_blob_when_media_file_registration_fails(
     monkeypatch.setattr(input_sourcing, "save_uploaded_files", fake_save_uploaded_files)
     monkeypatch.setattr(ingestion_persistence, "process_document_like_item", fake_process_doc_item_fn)
     monkeypatch.setattr(Storage, "get_storage_backend", lambda: storage)
-    monkeypatch.setattr(storage_quota_service, "StorageQuotaService", _FakeQuotaService)
 
     form_data = SimpleNamespace(
         media_type="pdf",
@@ -391,7 +382,6 @@ async def test_original_storage_preserves_registration_errors_and_cancellation(
     monkeypatch.setattr(input_sourcing, "save_uploaded_files", fake_save_uploaded_files)
     monkeypatch.setattr(ingestion_persistence, "process_document_like_item", fake_process_doc_item_fn)
     monkeypatch.setattr(Storage, "get_storage_backend", lambda: storage)
-    monkeypatch.setattr(storage_quota_service, "StorageQuotaService", _FakeQuotaService)
 
     form_data = SimpleNamespace(
         media_type="pdf",
@@ -490,7 +480,6 @@ async def test_original_storage_cleanup_failure_is_logged_without_masking_regist
     monkeypatch.setattr(input_sourcing, "save_uploaded_files", fake_save_uploaded_files)
     monkeypatch.setattr(ingestion_persistence, "process_document_like_item", fake_process_doc_item_fn)
     monkeypatch.setattr(Storage, "get_storage_backend", lambda: storage)
-    monkeypatch.setattr(storage_quota_service, "StorageQuotaService", _FakeQuotaService)
 
     form_data = SimpleNamespace(
         media_type="pdf",
@@ -586,7 +575,6 @@ async def test_original_storage_replaces_binary_and_preserves_plaintext_history(
         monkeypatch.setattr(input_sourcing, "save_uploaded_files", save_uploads)
         monkeypatch.setattr(ingestion_persistence, "process_document_like_item", process_document)
         monkeypatch.setattr(Storage, "get_storage_backend", lambda: storage)
-        monkeypatch.setattr(storage_quota_service, "StorageQuotaService", _FakeQuotaService)
         if failure_stage == "registration":
             db.get_connection().execute("CREATE TRIGGER reject_file BEFORE INSERT ON MediaFiles "
                                         "BEGIN SELECT RAISE(ABORT, 'registration unavailable'); END")
