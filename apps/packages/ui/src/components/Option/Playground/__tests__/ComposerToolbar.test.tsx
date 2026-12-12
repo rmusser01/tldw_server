@@ -69,13 +69,9 @@ vi.mock("../playground-features", () => ({
   ParameterPresetsDropdown: () => (
     <div data-testid="parameter-presets-dropdown" />
   ),
-  SystemPromptTemplatesButton: () => <button type="button">Templates</button>,
   SessionCostEstimation: () => <div data-testid="session-cost" />,
 }));
 
-vi.mock("../ComposerToolbarOverflow", () => ({
-  ComposerToolbarOverflow: () => <div data-testid="toolbar-overflow" />,
-}));
 
 const createProps = (
   overrides: Partial<React.ComponentProps<typeof ComposerToolbar>> = {},

@@ -2331,7 +2331,6 @@ export const PlaygroundForm = ({
     setSelectedModel,
     beginSelectedModelSave,
     setSelectedSystemPrompt,
-    setSelectedQuickPrompt,
     setSystemPrompt,
     applyAssistantSelection,
     setRagPinnedResults,

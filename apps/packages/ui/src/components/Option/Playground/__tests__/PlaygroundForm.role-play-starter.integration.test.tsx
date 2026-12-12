@@ -1283,10 +1283,6 @@ vi.mock("../ComposerToolbar", async importOriginal => {
 
 vi.mock("@/components/Common/PromptSelect", () => ({ PromptSelect: () => <button>System prompt selector</button> }))
 vi.mock("@/components/Layouts/ConnectionStatus", () => ({ ConnectionStatus: () => <span>Connection status</span> }))
-vi.mock("../SystemPromptTemplates", async importOriginal => ({
-  ...await importOriginal<typeof import("../SystemPromptTemplates")>(),
-  SystemPromptTemplatesModal: () => null
-}))
 
 vi.mock("../CompareToggle", () => ({
   CompareToggle: () => null

@@ -62,7 +62,6 @@ const createDeps = (
   currentChatModelSettings: {},
   setSelectedModel: vi.fn(),
   setSelectedSystemPrompt: vi.fn(),
-  setSelectedQuickPrompt: vi.fn(),
   setSystemPrompt: vi.fn(),
   applyAssistantSelection: vi.fn(async () => true),
   setRagPinnedResults: vi.fn(),
