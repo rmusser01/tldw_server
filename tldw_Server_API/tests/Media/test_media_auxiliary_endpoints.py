@@ -811,6 +811,7 @@ def test_search_endpoint_diagnostics_omit_exception_and_response_data(
     monkeypatch: pytest.MonkeyPatch, stage: str, error: type[Exception], status: int
 ) -> None:
     from tldw_Server_API.app.api.v1.endpoints.media import listing
+    from tldw_Server_API.app.api.v1.schemas.media_response_models import MediaListResponse
     from tldw_Server_API.app.core.DB_Management.media_db import api
 
     def fail(*args, **kwargs):
@@ -819,7 +820,7 @@ def test_search_endpoint_diagnostics_omit_exception_and_response_data(
     if stage == "response":
         rows = [{"id": 11, "title": "privatecanarytitle", "type": "document"}]
         monkeypatch.setattr(api, "search_media", lambda *args, **kwargs: (rows, 1))
-        monkeypatch.setattr(listing, "generate_etag", fail)
+        monkeypatch.setattr(MediaListResponse, "model_dump", fail)
     else:
         monkeypatch.setattr(api, "search_media", fail)
 
