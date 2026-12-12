@@ -40,42 +40,43 @@ class Redirects:
             return httpx.Response(200, text="data: ok\n\n")
         return httpx.Response(200, json={"ok": True})
 
-    async def run(self, adapter: str, method: str = "POST", **kwargs: Any) -> None:
-        options = dict(method=method, url=START, retry=hc.RetryPolicy(attempts=1), **kwargs)
-        defaults = {"X-Api-Key": "client-key"}
-        cookies = {"ambient": "shared-cookie"}
-        if adapter == "sync":
-            with httpx.Client(
-                transport=httpx.MockTransport(self.respond),
-                headers=defaults,
-                cookies=cookies,
-                params={"default": "old"},
-            ) as client:
-                assert hc.fetch(client=client, **options).status_code == 200
-                assert client.cookies["ambient"] == "shared-cookie"
-            return
-        if adapter.startswith("aio"):
-            transport = aiohttp.ClientSession(headers=defaults, cookies=cookies)
-            transport._tldw_cert_pinning = self.pins
+
+async def run_redirect(hops: Redirects, adapter: str, method: str = "POST", **kwargs: Any) -> None:
+    options = dict(method=method, url=START, retry=hc.RetryPolicy(attempts=1), **kwargs)
+    defaults = {"X-Api-Key": "client-key"}
+    cookies = {"ambient": "shared-cookie"}
+    if adapter == "sync":
+        with httpx.Client(
+            transport=httpx.MockTransport(hops.respond),
+            headers=defaults,
+            cookies=cookies,
+            params={"default": "old"},
+        ) as client:
+            assert hc.fetch(client=client, **options).status_code == 200
+            assert client.cookies["ambient"] == "shared-cookie"
+        return
+    if adapter.startswith("aio"):
+        transport = aiohttp.ClientSession(headers=defaults, cookies=cookies)
+        transport._tldw_cert_pinning = hops.pins
+    else:
+        transport = httpx.AsyncClient(
+            transport=httpx.MockTransport(hops.respond),
+            headers=defaults,
+            cookies=cookies,
+            params={"default": "old"},
+        )
+    async with transport as client:
+        if adapter.endswith("sse"):
+            events = [event.data async for event in hc.astream_sse(client=client, **options)]
+            assert events == ["ok"]
+        elif adapter.endswith("json"):
+            assert await hc.afetch_json(client=client, max_bytes=100, **options) == {"ok": True}
         else:
-            transport = httpx.AsyncClient(
-                transport=httpx.MockTransport(self.respond),
-                headers=defaults,
-                cookies=cookies,
-                params={"default": "old"},
-            )
-        async with transport as client:
-            if adapter.endswith("sse"):
-                events = [event.data async for event in hc.astream_sse(client=client, **options)]
-                assert events == ["ok"]
-            elif adapter.endswith("json"):
-                assert await hc.afetch_json(client=client, max_bytes=100, **options) == {"ok": True}
-            else:
-                assert (await hc.afetch(client=client, **options)).status_code == 200
-            if adapter.startswith("aio"):
-                assert len(client.cookie_jar) == 1
-            else:
-                assert client.cookies["ambient"] == "shared-cookie"
+            assert (await hc.afetch(client=client, **options)).status_code == 200
+        if adapter.startswith("aio"):
+            assert len(client.cookie_jar) == 1
+        else:
+            assert client.cookies["ambient"] == "shared-cookie"
 
 
 @pytest.fixture
@@ -115,7 +116,8 @@ async def test_crossing_and_return_do_not_restore_origin_state(
 ) -> None:
     monkeypatch.setenv("HTTP_ALLOW_SCHEME_DOWNGRADE", "true")
     hops.locations = [(303, origin + "/next?new=1"), (307, ORIGIN + "/return")]
-    await hops.run(
+    await run_redirect(
+        hops,
         adapter,
         params={"q": "private"},
         headers={
@@ -156,7 +158,7 @@ async def test_same_origin_preserves_credentials_and_obeys_method(
     hops: Redirects, adapter: str, status: int, method: str, expected: str
 ) -> None:
     hops.locations = [(status, "/next")]
-    await hops.run(adapter, method, headers={"Authorization": "token"}, json={"a": 1})
+    await run_redirect(hops, adapter, method, headers={"Authorization": "token"}, json={"a": 1})
     first, second = hops.seen
     assert second.method == expected
     assert second.content == (first.content if expected == method else b"")
@@ -168,7 +170,7 @@ async def test_same_origin_preserves_credentials_and_obeys_method(
 async def test_refuse_cross_origin_body_replay(hops: Redirects, adapter: str) -> None:
     hops.locations = [(307, OTHER + "/next")]
     with pytest.raises(hc.EgressPolicyError):
-        await hops.run(adapter, json={"private": True})
+        await run_redirect(hops, adapter, json={"private": True})
     assert len(hops.seen) == 1
 
 
@@ -177,7 +179,7 @@ async def test_denied_destination_not_requested(hops: Redirects, adapter: str) -
     hops.denied = OTHER + "/denied"
     hops.locations = [(302, hops.denied)]
     with pytest.raises(hc.EgressPolicyError):
-        await hops.run(adapter, "GET")
+        await run_redirect(hops, adapter, "GET")
     assert len(hops.seen) == 1
 
 
@@ -186,7 +188,7 @@ async def test_hop_cap(hops: Redirects, adapter: str, monkeypatch: pytest.Monkey
     monkeypatch.setattr(hc, "DEFAULT_MAX_REDIRECTS", 1)
     hops.locations = [(302, "/next"), (302, START)]
     with pytest.raises(hc.NetworkError, match="Too many redirects"):
-        await hops.run(adapter, "GET")
+        await run_redirect(hops, adapter, "GET")
     assert len(hops.seen) == 2
 
 
@@ -194,14 +196,14 @@ async def test_hop_cap(hops: Redirects, adapter: str, monkeypatch: pytest.Monkey
 async def test_https_downgrade_blocked_by_default(hops: Redirects, adapter: str) -> None:
     hops.locations = [(302, "https://one.example/next"), (302, START)]
     with pytest.raises(hc.EgressPolicyError):
-        await hops.run(adapter, "GET")
+        await run_redirect(hops, adapter, "GET")
     assert len(hops.seen) == 2
 
 
 @pytest.mark.parametrize("adapter", ["sync", "async", "sse", "json"])
 async def test_client_defaults_do_not_reappear_after_redirect(hops: Redirects, adapter: str) -> None:
     hops.locations = [(302, OTHER + "/next?new=1")]
-    await hops.run(adapter, "GET", headers={"X-Provider-Token": "value"})
+    await run_redirect(hops, adapter, "GET", headers={"X-Provider-Token": "value"})
     first, second = hops.seen
     assert first.url.params["default"] == "old"
     assert second.url.query == b"new=1"
@@ -220,7 +222,7 @@ async def test_isolating_ambient_headers_preserves_certificate_pins(
     monkeypatch.setattr(hc, "_check_cert_pinning", check)
     hops.pins = {"two.example": {"hash"}}
     hops.locations = [(302, "https://two.example/next")]
-    await hops.run(adapter, "GET")
+    await run_redirect(hops, adapter, "GET")
     assert "two.example" in checked
 
 
@@ -231,7 +233,7 @@ async def test_invalid_location_stops_before_second_request(hops: Redirects, ada
     # adapter preserves the original protocol error for provider callers.
     expected = httpx.RemoteProtocolError if adapter == "sse" else hc.NetworkError
     with pytest.raises(expected):
-        await hops.run(adapter, "GET")
+        await run_redirect(hops, adapter, "GET")
     assert len(hops.seen) == 1
 
 
@@ -242,7 +244,7 @@ async def test_rewriting_to_get_discards_all_body_inputs_and_explicit_cookies(
     hops: Redirects, payload: dict[str, Any]
 ) -> None:
     hops.locations = [(302, OTHER + "/next")]
-    await hops.run("async", cookies={"request": "value"}, **payload)
+    await run_redirect(hops, "async", cookies={"request": "value"}, **payload)
     first, second = hops.seen
     assert first.content and "request=value" in first.headers["cookie"]
     assert second.method == "GET"
@@ -253,5 +255,5 @@ async def test_rewriting_to_get_discards_all_body_inputs_and_explicit_cookies(
 @pytest.mark.parametrize("adapter", ADAPTERS)
 async def test_see_other_keeps_head(hops: Redirects, adapter: str) -> None:
     hops.locations = [(303, "/next")]
-    await hops.run(adapter, "HEAD")
+    await run_redirect(hops, adapter, "HEAD")
     assert [request.method for request in hops.seen] == ["HEAD", "HEAD"]
