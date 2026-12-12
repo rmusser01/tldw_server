@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
@@ -61,6 +62,11 @@ async def rule_case(tmp_path, monkeypatch):
         team_ids=[],
     )
     app = FastAPI()
+
+    @app.get("/health")
+    async def health() -> dict[str, bool]:
+        return {"ok": True}
+
     app.include_router(moderation.router, prefix="/api/v1")
 
     async def principal(request: Request):
@@ -268,8 +274,8 @@ async def test_rules_response_waits_for_its_real_audit_commit(rule_case, monkeyp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["cancel", "failed_spill"])
-async def test_rules_write_never_acknowledges_a_lost_overflow_event(rule_case, monkeypatch, outcome):
+@pytest.mark.parametrize("outcome", ["cancel", "failed_spill", "spilled"])
+async def test_rules_write_requires_its_committed_event_after_overflow(rule_case, monkeypatch, outcome):
     case = rule_case
     assert case.audit._inline_io  # nosec B101 -- Use the service's configured synchronous flushing.
     case.audit.buffer_size = 1
@@ -288,7 +294,7 @@ async def test_rules_write_never_acknowledges_a_lost_overflow_event(rule_case, m
             if first:
                 entered.set()
                 await release.wait()
-                if outcome == "failed_spill":
+                if outcome != "cancel":
                     raise OSError("controlled transaction failure")
             yield
 
@@ -313,7 +319,8 @@ async def test_rules_write_never_acknowledges_a_lost_overflow_event(rule_case, m
     try:
         with monkeypatch.context() as injection:
             injection.setattr(case.audit, "_immediate_write_transaction", held_first_transaction)
-            injection.setattr(case.audit, "_append_events_to_fallback", failed_spill)
+            if outcome == "failed_spill":
+                injection.setattr(case.audit, "_append_events_to_fallback", failed_spill)
             first = asyncio.create_task(
                 case.audit.log_event(
                     AuditEventType.CONFIG_CHANGED, context=AuditContext(user_id="41"), action="controlled.first"
@@ -340,11 +347,96 @@ async def test_rules_write_never_acknowledges_a_lost_overflow_event(rule_case, m
                 first.cancel()
             release.set()
             response = await asyncio.wait_for(request, 5)
-            assert response.status_code == 503  # nosec B101 -- Missing mandatory event cannot be acknowledged.
             async with case.audit._read_db() as db:
-                assert await case.audit._fetch_existing_event_ids(db, request_event_ids) == set()  # nosec B101 -- Exact request event really is missing, without auto-flush.
-            assert case.service.get_blocklist_lines() == [PRIVATE_PATTERN]  # nosec B101 -- Do not falsely roll back the applied change.
-            assert "read the current rules/settings before retrying" in response.json()["detail"].lower()  # nosec B101 -- Truthful uncertain-write recovery.
+                committed = await case.audit._fetch_existing_event_ids(db, request_event_ids)
+            assert case.service.get_blocklist_lines() == [PRIVATE_PATTERN]
+            if outcome == "spilled":
+                # A fallback receipt is not a committed audit event.
+                assert not committed
+                assert request_event_ids[0] in case.audit._fallback_queue_path().read_text(encoding="utf-8")
+                assert response.status_code == 503
+                assert "read the current rules/settings before retrying" in response.json()["detail"].lower()
+            else:
+                # Cancelled flushes and failed spills retain the entire buffer for retry.
+                assert committed == set(request_event_ids)
+                assert response.status_code == 200
     finally:
         release.set()
         await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 10)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_policy_write_keeps_loop_responsive_and_drains_audit(rule_case, monkeypatch, cancel):
+    """Release a slow publish only after an independent request completes."""
+    case = rule_case
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    replace = moderation_service.os.replace
+
+    def held_replace(src, dest):
+        if str(dest) == case.service._blocklist_path:
+            loop.call_soon_threadsafe(entered.set)
+            if not release.wait(timeout=5):
+                raise TimeoutError("event loop stalled")
+        replace(src, dest)
+
+    monkeypatch.setattr(moderation_service.os, "replace", held_replace)
+    url = "/api/v1/moderation/blocklist/append"
+    headers = {"If-Match": '"' + case.service.get_blocklist_state()["version"] + '"'}
+    first = asyncio.create_task(case.client.post(url, headers=headers, json={"line": "first"}))
+    pending = [first]
+    try:
+        await asyncio.wait_for(entered.wait(), 6)
+        second = asyncio.create_task(case.client.post(url, headers=headers, json={"line": "second"}))
+        pending.append(second)
+        if cancel:
+            queued = asyncio.create_task(case.client.put("/api/v1/moderation/users/9", json={"enabled": False}))
+            pending.append(queued)
+            await asyncio.sleep(0)
+            queued.cancel()
+            first.cancel()
+        response = await asyncio.wait_for(case.client.get("/health"), 1)
+        await asyncio.sleep(0)
+        assert response.json() == {"ok": True}
+        assert not first.done()
+        if cancel:
+            assert queued.cancelled()
+        release.set()
+        if cancel:
+            with pytest.raises(asyncio.CancelledError):
+                await first
+        else:
+            assert (await first).status_code == 200
+        assert (await second).status_code == 412
+        assert case.service.get_blocklist_lines() == ["first"]
+        assert not case.service.list_user_overrides()
+        events = await case.audit.query_events(user_id="41", event_types=[AuditEventType.CONFIG_CHANGED])
+        assert [event["action"] for event in events] == ["moderation.blocklist.append"]
+    finally:
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=True), 10)
+
+
+@pytest.mark.asyncio
+async def test_rules_policy_reads_and_lazy_initialization_run_off_loop(rule_case, monkeypatch):
+    """Even the first service lookup may open and compile files."""
+    loop_thread = threading.get_ident()
+    lookups = []
+    reads = []
+    read = rule_case.service.list_user_overrides
+
+    def service():
+        lookups.append(threading.get_ident())
+        return rule_case.service
+
+    def read_overrides():
+        reads.append(threading.get_ident())
+        return read()
+
+    monkeypatch.setattr(moderation, "get_moderation_service", service)
+    monkeypatch.setattr(rule_case.service, "list_user_overrides", read_overrides)
+    response = await rule_case.client.get("/api/v1/moderation/users")
+    assert response.status_code == 200
+    assert lookups and reads and loop_thread not in lookups + reads

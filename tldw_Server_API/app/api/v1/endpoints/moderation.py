@@ -8,9 +8,11 @@ import asyncio
 import copy
 import hashlib
 import json
+from collections.abc import Callable
 from functools import partial
-from typing import Any
+from typing import Any, TypeVar
 
+from anyio.lowlevel import RunVar
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from loguru import logger
 
@@ -70,7 +72,7 @@ from tldw_Server_API.app.core.Moderation.classification import (
 from tldw_Server_API.app.core.exception_types import ModerationExecutionError
 from tldw_Server_API.app.core.Moderation.async_execution import run_moderation_async
 from tldw_Server_API.app.core.Moderation.execution_models import FailureMetadata, execution_scope
-from tldw_Server_API.app.core.Moderation.moderation_service import get_moderation_service
+from tldw_Server_API.app.core.Moderation.moderation_service import ModerationService, get_moderation_service
 from tldw_Server_API.app.core.Moderation.review_service import ModerationReviewService, get_moderation_review_service
 from tldw_Server_API.app.core.Moderation.supervised_policy import (
     GuardianModerationProxy,
@@ -172,11 +174,51 @@ async def _run_review_store_call(func: Any, /, *args: Any, **kwargs: Any) -> Any
     return await asyncio.to_thread(partial(func, *args, **kwargs))
 
 
-@rules_router.get("/moderation/users", response_model=ModerationUserOverridesResponse, summary="List all per-user moderation overrides", tags=["moderation"])
+_T = TypeVar("_T")
+_policy_slots: RunVar[asyncio.Lock] = RunVar("moderation_policy_slot")
+
+
+def _policy_slot() -> asyncio.Lock:
+    """Queue before offload so bursts cannot tie up executor threads waiting for the service lock."""
+    slot = _policy_slots.get(None)
+    if slot is None:
+        slot = asyncio.Lock()
+        _policy_slots.set(slot)
+    return slot
+
+
+async def _read_policy(call: Callable[[], _T]) -> _T:
+    """Offload the complete read, including lazy service initialization and compilation."""
+    async with _policy_slot():
+        return await await_owned_worker(asyncio.to_thread(call))
+
+
+async def _edit_policy(
+    request: Request,
+    principal: CurrentPrincipal,
+    action: str,
+    edit: Callable[[], tuple[_T, dict[str, Any]]],
+) -> _T:
+    """Allow cancellation in the queue, then own an admitted write through its audit."""
+
+    async def commit() -> _T:
+        result, metadata = await asyncio.to_thread(edit)
+        await _audit_rules_action(request, principal, action, metadata)
+        return result
+
+    async with _policy_slot():
+        return await await_owned_worker(commit())
+
+
+@rules_router.get(
+    "/moderation/users",
+    response_model=ModerationUserOverridesResponse,
+    summary="List all per-user moderation overrides",
+    tags=["moderation"],
+)
 async def list_user_overrides() -> ModerationUserOverridesResponse:
     """List all per-user moderation override entries."""
-    svc = get_moderation_service()
-    return {"overrides": svc.list_user_overrides()}
+    return {"overrides": await _read_policy(lambda: get_moderation_service().list_user_overrides())}
 
 
 @rules_router.get(
@@ -187,18 +229,24 @@ async def list_user_overrides() -> ModerationUserOverridesResponse:
 )
 async def get_user_override(user_id: str) -> ModerationUserOverrideLookupResponse:
     """Return the per-user moderation override for the given user id."""
-    svc = get_moderation_service()
-    data = svc.list_user_overrides().get(str(user_id))
+    data = await _read_policy(lambda: get_moderation_service().list_user_overrides().get(str(user_id)))
     if data is None:
         return ModerationUserOverrideLookupResponse(exists=False, override={})
     return ModerationUserOverrideLookupResponse(exists=True, override=data)
 
 
-@rules_router.put("/moderation/users/{user_id}", response_model=dict, summary="Set per-user moderation override", tags=["moderation"])
+@rules_router.put(
+    "/moderation/users/{user_id}", response_model=dict, summary="Set per-user moderation override", tags=["moderation"]
+)
 async def set_user_override(
     user_id: str, override: ModerationUserOverride, request: Request, principal: CurrentPrincipal
 ) -> dict[str, Any]:
     """Set or replace a per-user moderation override entry."""
+    return await _edit_policy(request, principal, "moderation.override.set", partial(_set_override, user_id, override))
+
+
+def _set_override(user_id: str, override: ModerationUserOverride) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Validate and persist one override and report the exact saved values."""
     svc = get_moderation_service()
     status_info = svc.set_user_override(user_id, override.model_dump(exclude_none=True))
     status_dict = status_info if isinstance(status_info, dict) else {}
@@ -219,22 +267,23 @@ async def set_user_override(
             status_code=status_code,
             detail=error_detail if status_code == status.HTTP_400_BAD_REQUEST else "Failed to persist override",
         )
-    data = svc.list_user_overrides().get(str(user_id), {})
+    data = status_dict.get("override")
+    if data is None:
+        data = svc.list_user_overrides().get(str(user_id), {})
     # Surface whether the change was persisted
     if isinstance(data, dict):
         data = {**data, "persisted": bool(status_dict.get("persisted", False))}
-    await _audit_rules_action(
-        request,
-        principal,
-        "moderation.override.set",
-        {"target_user_id": user_id, "persisted": bool(status_dict.get("persisted", False))},
-    )
-    return data
+    return data, {"target_user_id": user_id, "persisted": bool(status_dict.get("persisted", False))}
 
 
 @rules_router.delete("/moderation/users/{user_id}", summary="Delete per-user moderation override", tags=["moderation"])
 async def delete_user_override(user_id: str, request: Request, principal: CurrentPrincipal) -> dict[str, Any]:
     """Delete a per-user moderation override entry."""
+    return await _edit_policy(request, principal, "moderation.override.delete", partial(_delete_override, user_id))
+
+
+def _delete_override(user_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Map missing entries and persistence failures to the existing HTTP errors."""
     svc = get_moderation_service()
     status_info = svc.delete_user_override(user_id)
     status_dict = status_info if isinstance(status_info, dict) else {}
@@ -246,20 +295,16 @@ async def delete_user_override(user_id: str, request: Request, principal: Curren
             else status.HTTP_500_INTERNAL_SERVER_ERROR
         )
         raise HTTPException(status_code=code, detail=detail)
-    await _audit_rules_action(
-        request,
-        principal,
-        "moderation.override.delete",
-        {"target_user_id": user_id, "persisted": bool(status_dict.get("persisted", False))},
-    )
-    return {"status": "deleted", "persisted": bool(status_dict.get("persisted", False))}
+    persisted = bool(status_dict.get("persisted", False))
+    return {"status": "deleted", "persisted": persisted}, {"target_user_id": user_id, "persisted": persisted}
 
 
-@rules_router.get("/moderation/blocklist", response_model=list, summary="Get current blocklist lines", tags=["moderation"])
+@rules_router.get(
+    "/moderation/blocklist", response_model=list, summary="Get current blocklist lines", tags=["moderation"]
+)
 async def get_blocklist() -> list[str]:
     """Return the current moderation blocklist lines."""
-    svc = get_moderation_service()
-    return svc.get_blocklist_lines()
+    return await _read_policy(lambda: get_moderation_service().get_blocklist_lines())
 
 
 @rules_router.put("/moderation/blocklist", summary="Replace blocklist with provided lines", tags=["moderation"])
@@ -267,6 +312,11 @@ async def update_blocklist(
     data: ModerationBlocklistUpdate, request: Request, principal: CurrentPrincipal
 ) -> dict[str, Any]:
     """Replace the entire blocklist with the provided lines."""
+    return await _edit_policy(request, principal, "moderation.blocklist.replace", partial(_replace_blocklist, data))
+
+
+def _replace_blocklist(data: ModerationBlocklistUpdate) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Lint and publish the list and audit the submitted version even if another writer follows."""
     svc = get_moderation_service()
     lines = data.lines or []
     try:
@@ -286,13 +336,11 @@ async def update_blocklist(
     ok = svc.set_blocklist_lines(lines)
     if not ok:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to persist blocklist")
-    await _audit_rules_action(
-        request,
-        principal,
-        "moderation.blocklist.replace",
-        {"count": len(lines), "version": svc.get_blocklist_state().get("version", ""), "persisted": True},
-    )
-    return {"status": "ok", "count": len(lines)}
+    return {"status": "ok", "count": len(lines)}, {
+        "count": len(lines),
+        "version": ModerationService.replacement_version(lines),
+        "persisted": True,
+    }
 
 
 @rules_router.get(
@@ -300,11 +348,12 @@ async def update_blocklist(
     summary="Inspect effective moderation policy for a user",
     tags=["moderation"],
 )
-async def get_effective_policy(user_id: str | None = Query(None, description="User ID to compute effective policy; optional")) -> dict[str, Any]:
+async def get_effective_policy(
+    user_id: str | None = Query(None, description="User ID to compute effective policy; optional"),
+) -> dict[str, Any]:
     """Return the effective moderation policy snapshot for an optional user."""
-    svc = get_moderation_service()
     try:
-        snapshot = svc.effective_policy_snapshot(user_id)
+        snapshot = await _read_policy(lambda: get_moderation_service().effective_policy_snapshot(user_id))
     except Exception as exc:
         logger.exception("Failed to compute effective moderation policy")
         raise HTTPException(
@@ -322,6 +371,11 @@ async def get_effective_policy(user_id: str | None = Query(None, description="Us
 )
 async def reload_moderation(request: Request, principal: CurrentPrincipal) -> dict[str, Any]:
     """Reload moderation configuration from disk."""
+    return await _edit_policy(request, principal, "moderation.reload", _reload_policy)
+
+
+def _reload_policy() -> tuple[dict[str, Any], dict[str, Any]]:
+    """Reload policy files before recording a successful reload."""
     svc = get_moderation_service()
     try:
         svc.reload()
@@ -332,8 +386,7 @@ async def reload_moderation(request: Request, principal: CurrentPrincipal) -> di
             detail="Failed to reload moderation",
         ) from exc
     else:
-        await _audit_rules_action(request, principal, "moderation.reload", {})
-        return {"status": "ok"}
+        return {"status": "ok"}, {}
 
 
 @rules_router.get(
@@ -344,9 +397,8 @@ async def reload_moderation(request: Request, principal: CurrentPrincipal) -> di
 )
 async def get_moderation_settings() -> ModerationSettingsResponse:
     """Return runtime moderation settings and effective state."""
-    svc = get_moderation_service()
     try:
-        data = svc.get_settings()
+        data = await _read_policy(lambda: get_moderation_service().get_settings())
     except Exception as exc:
         logger.exception("Failed to get moderation settings")
         raise HTTPException(
@@ -367,6 +419,11 @@ async def update_moderation_settings(
     body: ModerationSettingsUpdate, request: Request, principal: CurrentPrincipal
 ) -> ModerationSettingsResponse:
     """Update runtime moderation settings without persisting by default."""
+    return await _edit_policy(request, principal, "moderation.settings.update", partial(_update_settings, body))
+
+
+def _update_settings(body: ModerationSettingsUpdate) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Apply runtime settings, preserving the persistence request for the audit."""
     svc = get_moderation_service()
     try:
         fields_set = getattr(body, "model_fields_set", set())
@@ -400,10 +457,7 @@ async def update_moderation_settings(
             detail="Failed to update moderation settings",
         ) from exc
     else:
-        await _audit_rules_action(
-            request, principal, "moderation.settings.update", {"persist_requested": bool(body.persist)}
-        )
-        return data
+        return data, {"persist_requested": bool(body.persist)}
 
 
 @rules_router.get(
@@ -414,11 +468,10 @@ async def update_moderation_settings(
 )
 async def get_blocklist_managed(response: Response) -> BlocklistManagedResponse:
     """Return the managed blocklist with version metadata for concurrency control."""
-    svc = get_moderation_service()
-    state = svc.get_blocklist_state()
+    state = await _read_policy(lambda: get_moderation_service().get_blocklist_state())
     # Set ETag header for clients to use with If-Match
     version = state.get("version", "")
-    response.headers["ETag"] = f"\"{version}\"" if version else ""
+    response.headers["ETag"] = f'"{version}"' if version else ""
     items = [BlocklistManagedItem(**it) for it in (state.get("items") or [])]
     return BlocklistManagedResponse(version=state.get("version", ""), items=items)
 
@@ -440,6 +493,17 @@ async def append_blocklist_line(
     tokens = _normalize_etag_list(if_match)
     if not tokens:
         raise HTTPException(status_code=428, detail="If-Match header is required")
+    result = await _edit_policy(
+        request, principal, "moderation.blocklist.append", partial(_append_blocklist, payload, tokens)
+    )
+    response.headers["ETag"] = f'"{result.version}"' if result.version else ""
+    return result
+
+
+def _append_blocklist(
+    payload: BlocklistAppendRequest, tokens: list[str]
+) -> tuple[BlocklistAppendResponse, dict[str, Any]]:
+    """Validate the entry and return the version established by the conditional append."""
     svc = get_moderation_service()
     try:
         lint = svc.lint_blocklist_lines([payload.line])
@@ -471,11 +535,11 @@ async def append_blocklist_line(
     items = state.get("items") or []
     # New index is last
     index = len(items) - 1
-    response.headers["ETag"] = f'"{version}"' if version else ""
-    await _audit_rules_action(
-        request, principal, "moderation.blocklist.append", {"version": version, "count": len(items), "persisted": True}
-    )
-    return BlocklistAppendResponse(version=version, index=index, count=len(items))
+    return BlocklistAppendResponse(version=version, index=index, count=len(items)), {
+        "version": version,
+        "count": len(items),
+        "persisted": True,
+    }
 
 
 @rules_router.delete(
@@ -495,6 +559,15 @@ async def delete_blocklist_item(
     tokens = _normalize_etag_list(if_match)
     if not tokens:
         raise HTTPException(status_code=428, detail="If-Match header is required")
+    result = await _edit_policy(
+        request, principal, "moderation.blocklist.delete", partial(_delete_blocklist, item_id, tokens)
+    )
+    response.headers["ETag"] = f'"{result.version}"' if result.version else ""
+    return result
+
+
+def _delete_blocklist(item_id: int, tokens: list[str]) -> tuple[BlocklistDeleteResponse, dict[str, Any]]:
+    """Return the version and count established by the conditional deletion."""
     svc = get_moderation_service()
     expected_version = ""
     if "*" not in tokens:
@@ -514,11 +587,11 @@ async def delete_blocklist_item(
         raise HTTPException(status_code=code, detail=detail)
     version = str(state.get("version", ""))
     items = state.get("items") or []
-    response.headers["ETag"] = f'"{version}"' if version else ""
-    await _audit_rules_action(
-        request, principal, "moderation.blocklist.delete", {"version": version, "count": len(items), "persisted": True}
-    )
-    return BlocklistDeleteResponse(version=version, count=len(items))
+    return BlocklistDeleteResponse(version=version, count=len(items)), {
+        "version": version,
+        "count": len(items),
+        "persisted": True,
+    }
 
 
 @rules_router.post(
@@ -531,7 +604,6 @@ async def lint_blocklist(
     payload: BlocklistLintRequest,
 ) -> BlocklistLintResponse:
     """Validate blocklist lines without persisting changes."""
-    svc = get_moderation_service()
     lines = []
     if payload.lines:
         lines = payload.lines
@@ -540,7 +612,7 @@ async def lint_blocklist(
     else:
         raise HTTPException(status_code=400, detail="Provide 'lines' or 'line'")
     try:
-        res = svc.lint_blocklist_lines(lines)
+        res = await _read_policy(lambda: get_moderation_service().lint_blocklist_lines(lines))
         items = [BlocklistLintItem(**it) for it in (res.get("items") or [])]
     except Exception as exc:
         logger.exception("Failed to lint blocklist lines")
@@ -579,7 +651,7 @@ async def test_moderation(
 async def _test_moderation_scoped(
     payload: ModerationTestRequest, request: Request, principal: CurrentPrincipal
 ) -> ModerationTestResponse:
-    base_service = get_moderation_service()
+    base_service = await _read_policy(get_moderation_service)
     service = base_service
     user_id = _normalize_optional_identifier(payload.user_id)
 
@@ -614,7 +686,7 @@ async def _test_moderation_scoped(
                 chat_type=runtime.chat_type,
             )
 
-    effective_policy = service.get_effective_policy(user_id, surface=None)
+    effective_policy = await _read_policy(lambda: service.get_effective_policy(user_id, surface=None))
     result = await run_moderation_async(
         lambda: service.evaluate_text(payload.text, effective_policy, payload.phase),
         metadata=FailureMetadata("evaluate", payload.phase, len(payload.text)),
@@ -640,7 +712,7 @@ async def _test_moderation_scoped(
         elif supervised_result.action == "notify" and action == "warn":
             # The proxy coerced notify→warn; restore the original action
             # when the base policy itself didn't produce the warn.
-            base_policy = base_service.get_effective_policy(user_id, surface=None)
+            base_policy = await _read_policy(lambda: base_service.get_effective_policy(user_id, surface=None))
             base_result = await run_moderation_async(
                 lambda: base_service.evaluate_text(payload.text, base_policy, payload.phase),
                 metadata=FailureMetadata("evaluate", payload.phase, len(payload.text)),
