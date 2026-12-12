@@ -1059,7 +1059,7 @@ class TestSoftDeleteRestoreCycle:
     ):
         """Permanent delete route hard-deletes files already in trash."""
         mock_files_repo.get_file_by_id = AsyncMock(return_value=sample_deleted_file_record)
-        mock_files_repo.hard_delete_file = AsyncMock(return_value=True)
+        mock_storage_service.purge_generated_files = AsyncMock(return_value=1)
         mock_storage_service.get_generated_files_repo = AsyncMock(return_value=mock_files_repo)
         monkeypatch.setattr(
             storage_endpoints,
@@ -1073,7 +1073,7 @@ class TestSoftDeleteRestoreCycle:
 
         assert response.status_code == 200
         assert response.json() == {"success": True, "file_id": 1}
-        mock_files_repo.hard_delete_file.assert_awaited_once_with(1)
+        mock_storage_service.purge_generated_files.assert_awaited_once_with([sample_deleted_file_record], trash_only=True)
 
 
 class TestAdminQuotaEndpoints:

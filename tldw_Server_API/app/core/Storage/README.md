@@ -92,6 +92,18 @@ tree. Directory traversal requires descriptor-relative filesystem access with
 no-follow support. On platforms without it the service reports degraded and
 preserves the files. The periodic scheduler remains opt-in.
 
+### Permanent deletion
+
+An ordinary soft deletion leaves bytes available for restore. A permanent deletion
+first commits the file to trash with the internal `purge_pending` policy. This
+releases active usage once and blocks restore and retention edits. The service
+then removes bytes under the owner's storage root unless another registration
+still references them. After the row is removed, it updates TTS history.
+
+Retry a failed purge with the same IDs. A retry tolerates missing bytes and skips
+completed bulk items. The trash cleanup job also retries old entries. Each item
+commits independently, so a failed batch may have completed earlier items.
+
 ### State And Operations
 
 - Filesystem storage state and generated-file DB metadata can drift if callers
