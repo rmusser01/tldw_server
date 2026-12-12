@@ -9,6 +9,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import load_json, row_dict
+from tldw_Server_API.app.core.AuthNZ.repository_readiness import ensure_postgres_repository, ensure_repository_ready
 from tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets import (
     normalize_provider_name,
     normalize_secret_owner_scope_type,
@@ -22,15 +23,28 @@ class ManagedSecretRefsRepo:
     db_pool: DatabasePool
 
     async def ensure_tables(self) -> None:
+        """Verify storage once per pool generation."""
+        await ensure_repository_ready(self.db_pool, "managed_secret_refs", self._check_schema)
+
+    async def _check_schema(self) -> None:
         try:
             if getattr(self.db_pool, "pool", None) is not None:
                 from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import (
                     ensure_secret_backend_tables_pg,
                 )
 
-                ok = await ensure_secret_backend_tables_pg(self.db_pool)
-                if not ok:
-                    raise RuntimeError("PostgreSQL secret backend schema ensure failed")
+                await ensure_postgres_repository(
+                    self.db_pool,
+                    ensure_secret_backend_tables_pg,
+                    (
+                        """SELECT name, display_name, status, capabilities_json, metadata_json, created_at, updated_at
+                    FROM public.secret_backends LIMIT 0""",
+                        """SELECT id, backend_name, owner_scope_type, owner_scope_id, provider_key, backend_ref,
+                           display_name, status, metadata_json, last_resolved_at, expires_at, created_by,
+                           updated_by, revoked_by, revoked_at, created_at, updated_at
+                    FROM public.managed_secret_refs LIMIT 0""",
+                    ),
+                )
                 return
 
             for table_name in ("secret_backends", "managed_secret_refs"):

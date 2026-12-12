@@ -183,29 +183,6 @@ def _require_byok_enabled() -> None:
         raise HTTPException(status_code=403, detail="BYOK is disabled in this deployment")
 
 
-async def _touch_shared_last_used_if_match(
-    repo: AuthnzOrgProviderSecretsRepo,
-    *,
-    scope_type: str,
-    scope_id: int,
-    provider: str,
-    api_key: str,
-) -> None:
-    row = await repo.fetch_secret(scope_type, scope_id, provider)
-    if not row:
-        return
-    encrypted_blob = row.get("encrypted_blob")
-    if not encrypted_blob:
-        return
-    try:
-        payload = _user_provider_secrets.decrypt_byok_payload(_user_provider_secrets.loads_envelope(encrypted_blob))
-    except Exception:
-        return
-    if payload.get("api_key") != api_key:
-        return
-    await repo.touch_last_used(scope_type, scope_id, provider, datetime.now(timezone.utc))
-
-
 @router.post(
     "/orgs/{org_id}/keys/shared",
     response_model=SharedProviderKeyResponse,
@@ -443,12 +420,9 @@ async def test_org_shared_key(
         )
 
     try:
-        await _touch_shared_last_used_if_match(
-            repo,
-            scope_type="org",
-            scope_id=org_id,
-            provider=provider_norm,
-            api_key=api_key,
+        await repo.touch_last_used(
+            "org", org_id, str(row.get("provider") or provider_norm),
+            datetime.now(timezone.utc), encrypted_blob,
         )
     except _BUSY_ERRORS as exc:
         raise _authnz_busy_http_exception() from exc
@@ -735,12 +709,9 @@ async def test_team_shared_key(
         )
 
     try:
-        await _touch_shared_last_used_if_match(
-            repo,
-            scope_type="team",
-            scope_id=team_id,
-            provider=provider_norm,
-            api_key=api_key,
+        await repo.touch_last_used(
+            "team", team_id, str(row.get("provider") or provider_norm),
+            datetime.now(timezone.utc), encrypted_blob,
         )
     except _BUSY_ERRORS as exc:
         raise _authnz_busy_http_exception() from exc

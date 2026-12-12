@@ -5,9 +5,9 @@ Repository for user profile config overrides.
 from __future__ import annotations
 
 import json
-from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import partial
 from typing import Any
 
 from loguru import logger
@@ -16,6 +16,7 @@ from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.profile_candidate_schema import (
     validate_postgres_profile_candidate_schema,
 )
+from tldw_Server_API.app.core.AuthNZ.repository_readiness import ensure_repository_ready
 
 
 def _log_override_failure(repository: str, operation: str, exc: Exception) -> None:
@@ -44,43 +45,10 @@ async def _ensure_postgres_override_schema(db_pool: DatabasePool, db_conn: Any |
         raise RuntimeError("PostgreSQL AuthNZ profile override schema readiness failed") from None
 
 
-# Schema readiness already confirmed for a given pool, keyed by table name.
-#
-# ensure_tables() is a readiness assertion, not a migration: on SQLite it reads
-# sqlite_master and raises if the table is absent. The answer cannot change while
-# the process runs, but each call cost a full DatabasePool.acquire() -- ~2.1 ms,
-# because establishing a connection to a WAL database opens the file and maps the
-# -shm index. _build_effective_config called it up to three times per request.
-#
-# The marker lives on the pool object rather than in a module-level dict, so the
-# memo is scoped to exactly that pool's lifetime: replacing the pool (as
-# reset_db_pool does between tests) discards it automatically, and there is no
-# id() reuse hazard.
-_SCHEMA_READY_ATTRIBUTE = "_userprofiles_schema_verified"
-
-
-def _schema_already_verified(db_pool: Any, table: str) -> bool:
-    verified = getattr(db_pool, _SCHEMA_READY_ATTRIBUTE, None)
-    return bool(verified) and table in verified
-
-
-def _mark_schema_verified(db_pool: Any, table: str) -> None:
-    """Remember a successful readiness check for this pool."""
-    verified = getattr(db_pool, _SCHEMA_READY_ATTRIBUTE, None)
-    if verified is None:
-        verified = set()
-        try:
-            setattr(db_pool, _SCHEMA_READY_ATTRIBUTE, verified)
-        except AttributeError:
-            # A pool that rejects attributes simply never memoizes.
-            return
-    verified.add(table)
-
-
 def reset_schema_verification_cache(db_pool: Any) -> None:
-    """Forget readiness for a pool. Intended for tests."""
-    with suppress(AttributeError):
-        delattr(db_pool, _SCHEMA_READY_ATTRIBUTE)
+    """Reset pool-scoped repository checks for tests replacing the profile schema."""
+    if hasattr(db_pool, "_repository_readiness"):
+        db_pool._repository_readiness = None
 
 
 @dataclass
@@ -91,14 +59,20 @@ class UserProfileOverridesRepo:
 
     async def ensure_tables(self, *, db_conn: Any | None = None) -> None:
         """Ensure user_config_overrides schema exists."""
-        try:
-            if getattr(self.db_pool, "pool", None) is not None:
+        if getattr(self.db_pool, "pool", None) is not None:
+            if db_conn is not None:
+                # A caller already holding a connection must not wait on a cold
+                # check that may itself be waiting for a pool slot.
                 await _ensure_postgres_override_schema(self.db_pool, db_conn)
                 return
+            await ensure_repository_ready(
+                self.db_pool, "profile_overrides", partial(_ensure_postgres_override_schema, self.db_pool)
+            )
+            return
+        await ensure_repository_ready(self.db_pool, "user_config_overrides", self._check_sqlite_schema)
 
-            if _schema_already_verified(self.db_pool, "user_config_overrides"):
-                return
-
+    async def _check_sqlite_schema(self) -> None:
+        try:
             row = await self.db_pool.fetchone(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='user_config_overrides'"
             )
@@ -108,7 +82,6 @@ class UserProfileOverridesRepo:
                     "Run the AuthNZ migrations/bootstrap (see "
                     "'python -m tldw_Server_API.app.core.AuthNZ.initialize')."
                 )
-            _mark_schema_verified(self.db_pool, "user_config_overrides")
         except Exception as exc:
             _log_override_failure("user", "ensure_tables", exc)
             raise
@@ -303,14 +276,15 @@ class OrgProfileOverridesRepo:
     db_pool: DatabasePool
 
     async def ensure_tables(self) -> None:
+        if getattr(self.db_pool, "pool", None) is not None:
+            await ensure_repository_ready(
+                self.db_pool, "profile_overrides", partial(_ensure_postgres_override_schema, self.db_pool)
+            )
+            return
+        await ensure_repository_ready(self.db_pool, "org_config_overrides", self._check_sqlite_schema)
+
+    async def _check_sqlite_schema(self) -> None:
         try:
-            if getattr(self.db_pool, "pool", None) is not None:
-                await _ensure_postgres_override_schema(self.db_pool)
-                return
-
-            if _schema_already_verified(self.db_pool, "org_config_overrides"):
-                return
-
             row = await self.db_pool.fetchone(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='org_config_overrides'"
             )
@@ -320,7 +294,6 @@ class OrgProfileOverridesRepo:
                     "Run the AuthNZ migrations/bootstrap (see "
                     "'python -m tldw_Server_API.app.core.AuthNZ.initialize')."
                 )
-            _mark_schema_verified(self.db_pool, "org_config_overrides")
         except Exception as exc:
             _log_override_failure("organization", "ensure_tables", exc)
             raise
@@ -497,14 +470,15 @@ class TeamProfileOverridesRepo:
     db_pool: DatabasePool
 
     async def ensure_tables(self) -> None:
+        if getattr(self.db_pool, "pool", None) is not None:
+            await ensure_repository_ready(
+                self.db_pool, "profile_overrides", partial(_ensure_postgres_override_schema, self.db_pool)
+            )
+            return
+        await ensure_repository_ready(self.db_pool, "team_config_overrides", self._check_sqlite_schema)
+
+    async def _check_sqlite_schema(self) -> None:
         try:
-            if getattr(self.db_pool, "pool", None) is not None:
-                await _ensure_postgres_override_schema(self.db_pool)
-                return
-
-            if _schema_already_verified(self.db_pool, "team_config_overrides"):
-                return
-
             row = await self.db_pool.fetchone(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='team_config_overrides'"
             )
@@ -514,7 +488,6 @@ class TeamProfileOverridesRepo:
                     "Run the AuthNZ migrations/bootstrap (see "
                     "'python -m tldw_Server_API.app.core.AuthNZ.initialize')."
                 )
-            _mark_schema_verified(self.db_pool, "team_config_overrides")
         except Exception as exc:
             _log_override_failure("team", "ensure_tables", exc)
             raise

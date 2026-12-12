@@ -173,7 +173,7 @@ async def test_get_shared_byok_repo_sanitizes_infrastructure_failure_log(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_touch_shared_last_used_sanitizes_decryption_failure_log(monkeypatch) -> None:
+async def test_validate_shared_key_sanitizes_decryption_failure(monkeypatch) -> None:
     sentinel = "shared-decrypt-failure-sk-secret-/private/shared-credential.json"
     logger_stub = _LoggerStub()
 
@@ -184,15 +184,20 @@ async def test_touch_shared_last_used_sanitizes_decryption_failure_log(monkeypat
     monkeypatch.setattr(service, "decrypt_byok_payload", fail_decrypt)
     monkeypatch.setattr(service, "logger", logger_stub)
 
-    await service.touch_shared_last_used_if_match(
-        _SharedRepo(),
-        scope_type="org",
-        scope_id=42,
-        provider="openai",
-        api_key="sk-test",
-    )
+    async def get_repo():
+        return _SharedRepo()
 
-    assert logger_stub.debugs == ["BYOK: failed to decrypt shared secret"]
+    _allow_byok(monkeypatch)
+    monkeypatch.setattr(service, "get_shared_byok_repo", get_repo)
+    with pytest.raises(HTTPException) as exc_info:
+        await service.test_shared_key(
+            _principal(),
+            SharedProviderKeyTestRequest(scope_type="org", scope_id=42, provider="openai"),
+        )
+
+    assert exc_info.value.status_code == 404
+    assert exc_info.value.detail == "Key not found"
+    assert not logger_stub.debugs
     assert sentinel not in repr(logger_stub.debugs)
     assert "/private/" not in repr(logger_stub.debugs)
 

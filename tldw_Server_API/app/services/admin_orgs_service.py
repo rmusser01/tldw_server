@@ -89,6 +89,7 @@ from tldw_Server_API.app.core.AuthNZ.orgs_teams import (
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.org_stt_settings_repo import AuthnzOrgSttSettingsRepo
+from tldw_Server_API.app.core.AuthNZ.repository_readiness import ensure_repository_ready
 from tldw_Server_API.app.core.AuthNZ.transaction_policy import get_authnz_transaction_policy
 from tldw_Server_API.app.core.config import get_stt_config
 from tldw_Server_API.app.core.config_sections.stt import _parse_bool
@@ -513,12 +514,13 @@ async def update_org_stt_settings(
     *,
     principal: AuthPrincipal,
     db,
+    pool: Any = None,
 ) -> OrganizationSTTSettingsResponse:
     try:
         await admin_scope_service.enforce_admin_org_access(principal, org_id, require_admin=True)
         await _ensure_org_exists(db, org_id)
         repo = AuthnzOrgSttSettingsRepo(db)
-        await repo.ensure_tables()
+        await ensure_repository_ready(pool, "org_stt_settings", repo.ensure_tables)
         current = await repo.get_settings(org_id)
         if current is None:
             current = _default_org_stt_settings_payload(org_id).model_dump()
@@ -561,12 +563,13 @@ async def get_org_stt_settings(
     *,
     principal: AuthPrincipal,
     db,
+    pool: Any = None,
 ) -> OrganizationSTTSettingsResponse:
     try:
         await admin_scope_service.enforce_admin_org_access(principal, org_id, require_admin=True)
         await _ensure_org_exists(db, org_id)
         repo = AuthnzOrgSttSettingsRepo(db)
-        await repo.ensure_tables()
+        await ensure_repository_ready(pool, "org_stt_settings", repo.ensure_tables)
         current = await repo.get_settings(org_id)
         if current is None:
             return _default_org_stt_settings_payload(org_id)
