@@ -829,3 +829,15 @@ def test_obligation_heading_cannot_be_silently_dropped():
     message = raw["choices"][0]["message"]
     message["content"] = message["content"].replace("Action", title)
     assert _strict_response(raw, "## " + title + "\n\n" + body)["label"] == "supported"
+
+
+def test_negative_limitations_get_verbatim_proposition_anchors():
+    from tldw_Server_API.app.core.Claims_Extraction.claims_engine import HybridClaimVerifier
+
+    verifier = HybridClaimVerifier(None, strict_citation_support=True)
+    limit = "These are possibilities, not a single required structure."
+    second = "The passage does not imply enactment."
+    text = f"Proposal. Limitations: {limit} {second}. [E1.1.2]"
+    prompt = verifier._judge_prompt(text, "Source proposal.")
+    assert json.dumps([limit, second], ensure_ascii=False) in prompt
+    assert prompt.count("[E1.1.2]") == 1
