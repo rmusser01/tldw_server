@@ -4702,10 +4702,11 @@ class SyncV2Service:
             else None
         )
         device = self._require_registered_device(user_id, device_id)
-        self._drain_outbox_before_exchange(user_id=user_id, dataset=dataset)
         # A stranded tombstone would refuse every envelope below. Settling it here lets a
-        # user who writes only from devices recover without a server write.
+        # user who writes only from devices recover without a server write. It comes before
+        # the drain: a drain still running after its bounded wait keeps the projection fence.
         self.recover_stranded_tombstones(user_id=user_id, dataset_id=dataset.dataset_id)
+        self._drain_outbox_before_exchange(user_id=user_id, dataset=dataset)
 
         accepted: list[SyncPushAccepted] = []
         rejected: list[SyncPushRejected] = []

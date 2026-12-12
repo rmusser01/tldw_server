@@ -48,6 +48,8 @@ from tldw_Server_API.tests.Sync.test_sync_v2_outbox_drain import (
     _save_turn,
 )
 from tldw_Server_API.tests.Sync.test_sync_v2_outbox_drain_postgres_contract import stack as stack
+from tldw_Server_API.tests.Sync.test_sync_v2_satisfied_tombstone import _strand_device_tombstone
+from tldw_Server_API.tests.Sync.test_sync_v2_unenrolled_delete import _blocker
 
 pytestmark = pytest.mark.integration
 
@@ -109,6 +111,40 @@ def test_a_push_first_drains_pending_rows(chacha_db: CharactersRAGDB, drained: S
 
     assert _log(drained) == _published_turn()
     assert _outbox(chacha_db) == []
+
+
+def test_a_push_settles_a_stranded_tombstone_before_its_drain_so_the_rows_publish(
+    chacha_db: CharactersRAGDB, drained: SyncV2Service
+) -> None:
+    """A dataset blocked only by a stranded device tombstone is unblocked first; the drain then publishes."""
+    _save_turn(chacha_db)
+    _strand_device_tombstone(drained)
+
+    _push_nothing(drained)
+
+    assert _blocker(drained) is None
+    assert [entry for entry in _log(drained) if entry[2] in TURN] == _published_turn()
+    assert _outbox(chacha_db) == []
+
+
+def test_a_push_settles_a_stranded_tombstone_before_it_starts_its_drain(sync_service: SyncV2Service) -> None:
+    """Recovery runs first, in the push, so a drain still running after the push's wait cannot hold it up.
+
+    That drain keeps the projection fence; recovery after it would have to
+    wait for the fence, and the push's own envelopes would meet the blocked
+    dataset.
+    """
+    _strand_device_tombstone(sync_service)
+    seen: list[Any] = []
+
+    def drainer(service: SyncV2Service, *, user_id: str) -> None:
+        seen.append(_blocker(service))
+
+    sync_service.outbox_drainer = drainer
+
+    _push_nothing(sync_service)
+
+    assert seen == [None]
 
 
 def test_a_drain_publishes_at_most_a_batch_and_later_pulls_take_the_rest(
