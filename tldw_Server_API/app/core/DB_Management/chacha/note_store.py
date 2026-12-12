@@ -25,7 +25,10 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     logger,
 )
 from tldw_Server_API.app.core.Notes.wikilinks import parse_wikilinks
-from tldw_Server_API.app.core.Notes_Graph.semantic_content import semantic_content_fingerprint
+from tldw_Server_API.app.core.Notes_Graph.semantic_content import (
+    rebind_semantic_chunk,
+    semantic_content_fingerprint,
+)
 from tldw_Server_API.app.core.Sync_Contracts.models import validate_notes_note_upsert_payload
 from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_contract import (
     SYNC_ENVELOPE_MAX_BYTES,
@@ -251,6 +254,127 @@ class NoteStore:
             content_fingerprint=semantic_content_fingerprint(title, content, content_version),
             now=self._semantic_now(),
         )
+
+    def _mark_note_semantic_changed(
+        self,
+        conn: sqlite3.Connection | BackendConnectionWrapper,
+        *,
+        dataset_id: str | None,
+        note_id: str,
+        title: str,
+        content: str,
+        content_version: int,
+    ) -> None:
+        """Move the semantic record to a new note version, re-embedding only changed text.
+
+        A version-only change (a tag or folder relink, a metadata edit) leaves an indexed
+        record's vectors valid, so they are re-bound to the new version (W5-4). Anything
+        else (new text, or a record that is not indexed) is marked dirty, as before. The
+        record has to follow every version: semantic results only admit a note whose
+        version equals its record's (W5-5).
+        """
+        if dataset_id is None:
+            dataset_id = self._ctx.db.note_semantic_store.resolve_enabled_dataset_for_local_mutation(
+                tx=conn
+            )
+        if dataset_id is None:
+            return
+        if self._advance_note_semantic_version(
+            conn,
+            dataset_id=dataset_id,
+            note_id=note_id,
+            title=title,
+            content=content,
+            content_version=content_version,
+        ):
+            return
+        self._mark_note_semantic_dirty(
+            conn,
+            dataset_id=dataset_id,
+            note_id=note_id,
+            title=title,
+            content=content,
+            content_version=content_version,
+        )
+
+    def _advance_note_semantic_version(
+        self,
+        conn: sqlite3.Connection | BackendConnectionWrapper,
+        *,
+        dataset_id: str,
+        note_id: str,
+        title: str,
+        content: str,
+        content_version: int,
+    ) -> bool:
+        """Re-bind indexed records whose text is unchanged; return whether the write target's was.
+
+        Local writes target the staging generation during a rebuild, else the active one.
+        The active generation is the one searched until promotion, so during a rebuild its
+        indexed record is re-bound too, under the same check and in the same transaction;
+        otherwise a relink would hide the note from results until the rebuild is promoted.
+        """
+        generation_ids = self._ctx.db.note_semantic_store.local_mutation_generation_ids(
+            dataset_id=dataset_id, tx=conn
+        )
+        advanced = [
+            self._advance_note_semantic_generation(
+                conn,
+                dataset_id=dataset_id,
+                generation_id=generation_id,
+                note_id=note_id,
+                title=title,
+                content=content,
+                content_version=content_version,
+            )
+            for generation_id in generation_ids
+        ]
+        return bool(advanced) and advanced[0]
+
+    def _advance_note_semantic_generation(
+        self,
+        conn: sqlite3.Connection | BackendConnectionWrapper,
+        *,
+        dataset_id: str,
+        generation_id: str,
+        note_id: str,
+        title: str,
+        content: str,
+        content_version: int,
+    ) -> bool:
+        """Re-bind one generation's indexed record whose text is unchanged; return whether it did."""
+        store = self._ctx.db.note_semantic_store
+        manifest = store.load_indexed_note_manifest(
+            dataset_id=dataset_id, note_id=note_id, tx=conn, generation_id=generation_id
+        )
+        if manifest is None:
+            return False
+        record, chunks = manifest
+        if not chunks or record.content_version >= content_version:
+            return False
+        rebound: list[tuple[str, str]] = []
+        for chunk in chunks:
+            chunk_fingerprint = rebind_semantic_chunk(
+                chunk,
+                content_fingerprint=record.content_fingerprint,
+                title=title,
+                content=content,
+                content_version=content_version,
+            )
+            if chunk_fingerprint is None:
+                return False
+            rebound.append((chunk.chunk_id, chunk_fingerprint))
+        return store.advance_indexed_note(
+            dataset_id=dataset_id,
+            generation_id=record.generation_id,
+            note_id=note_id,
+            from_version=record.content_version,
+            content_version=content_version,
+            content_fingerprint=semantic_content_fingerprint(title, content, content_version),
+            chunk_fingerprints=rebound,
+            now=self._semantic_now(),
+            tx=conn,
+        ) is not None
 
     def _mark_note_semantic_tombstone(
         self,
@@ -2699,18 +2823,19 @@ class NoteStore:
                         note_id=note_id,
                         conn=transaction_conn,
                     )
-                    persisted = transaction_conn.execute(
-                        "SELECT title, content FROM notes WHERE id = ?",
-                        (note_id,),
-                    ).fetchone()
-                    self._mark_note_semantic_dirty(
-                        transaction_conn,
-                        dataset_id=semantic_dataset_id,
-                        note_id=note_id,
-                        title=str(persisted["title"]),
-                        content=str(persisted["content"]),
-                        content_version=next_version_val,
-                    )
+                persisted = transaction_conn.execute(
+                    "SELECT title, content FROM notes WHERE id = ?",
+                    (note_id,),
+                ).fetchone()
+                # A metadata-only update still moves the version, so the record follows it.
+                self._mark_note_semantic_changed(
+                    transaction_conn,
+                    dataset_id=semantic_dataset_id,
+                    note_id=note_id,
+                    title=str(persisted["title"]),
+                    content=str(persisted["content"]),
+                    content_version=next_version_val,
+                )
                 logger.info(f"Updated note ID {note_id} from version {expected_version} to version {next_version_val}.")
                 return True
 
@@ -2773,20 +2898,13 @@ class NoteStore:
                     entity_id=note_id,
                 )
             note = transaction_conn.execute("SELECT title, content FROM notes WHERE id = ?", (note_id,)).fetchone()
-            # Graph and semantic state are only current while they match the note's version.
-            self._ctx.db.note_graph_projection_store.replace_projection(
-                note_id=note_id,
-                source_version=next_version,
-                projection=parse_wikilinks(str(note["content"] or ""), source_note_id=note_id),
-                conn=transaction_conn,
-            )
-            self._mark_note_semantic_dirty(
+            self._follow_note_version(
                 transaction_conn,
-                dataset_id=semantic_dataset_id,
                 note_id=note_id,
-                title=str(note["title"]),
-                content=str(note["content"]),
-                content_version=next_version,
+                title=note["title"],
+                content=note["content"],
+                version=next_version,
+                semantic_dataset_id=semantic_dataset_id,
             )
             return next_version
 
@@ -2794,6 +2912,75 @@ class NoteStore:
             return _execute(conn)
         with self._ctx.transaction() as transaction_conn:
             return _execute(transaction_conn)
+
+    def advance_note_version(
+        self,
+        note_id: str,
+        conn: sqlite3.Connection | BackendConnectionWrapper | None = None,
+        semantic_dataset_id: str | None = None,
+    ) -> int | None:
+        """Advance a live note's version by one from whatever it is now, for a change kept outside the row.
+
+        For writers that take no expected-version, such as the single-tag link and unlink
+        routes (W5-6). The increment happens in the UPDATE, so an edit that lands at the
+        same time is ordered by the row lock rather than failing a compare against an
+        earlier read. Returns the new version, or ``None`` when no live note has the id.
+        """
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
+        query = (
+            "UPDATE notes SET last_modified = ?, version = version + 1, client_id = ? "
+            f"WHERE id = ? AND deleted = 0{owner_clause}"  # nosec B608 - fixed owner SQL fragment; values stay bound.
+        )
+        params = (self._ctx.utc_now_iso(), self._ctx.client_id, note_id) + owner_params
+
+        def _execute(transaction_conn: sqlite3.Connection | BackendConnectionWrapper) -> int | None:
+            if transaction_conn.execute(query, params).rowcount == 0:
+                return None
+            note = transaction_conn.execute(
+                "SELECT version, title, content FROM notes WHERE id = ?", (note_id,)
+            ).fetchone()
+            version = int(note["version"])
+            self._follow_note_version(
+                transaction_conn,
+                note_id=note_id,
+                title=note["title"],
+                content=note["content"],
+                version=version,
+                semantic_dataset_id=semantic_dataset_id,
+            )
+            return version
+
+        if conn is not None:
+            return _execute(conn)
+        with self._ctx.transaction() as transaction_conn:
+            return _execute(transaction_conn)
+
+    def _follow_note_version(
+        self,
+        transaction_conn: sqlite3.Connection | BackendConnectionWrapper,
+        *,
+        note_id: str,
+        title: Any,
+        content: Any,
+        version: int,
+        semantic_dataset_id: str | None,
+    ) -> None:
+        """Move graph and semantic state to a version change that left the text alone."""
+        # Graph and semantic state are only current while they match the note's version.
+        self._ctx.db.note_graph_projection_store.replace_projection(
+            note_id=note_id,
+            source_version=version,
+            projection=parse_wikilinks(str(content or ""), source_note_id=note_id),
+            conn=transaction_conn,
+        )
+        self._mark_note_semantic_changed(
+            transaction_conn,
+            dataset_id=semantic_dataset_id,
+            note_id=note_id,
+            title=str(title),
+            content=str(content),
+            content_version=version,
+        )
 
     # ------------------------------------------------------------------
     # Server-side pins (NL-10, decision 29)

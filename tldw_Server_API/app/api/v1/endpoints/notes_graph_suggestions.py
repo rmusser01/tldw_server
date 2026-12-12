@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Annotated, Any, Callable, TypeVar
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
+from loguru import logger
 from starlette.concurrency import run_in_threadpool
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
@@ -17,7 +18,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
 )
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import try_get_job_manager
-from tldw_Server_API.app.api.v1.endpoints.notes_graph import _normalize_note_id
+from tldw_Server_API.app.api.v1.endpoints.notes_graph import _normalize_note_id, _release_worker_checkout
 from tldw_Server_API.app.api.v1.schemas.notes_graph_suggestions import (
     SuggestionCapabilitiesResponse,
     SuggestionDecisionRequest,
@@ -135,10 +136,10 @@ async def _call_api(
         try:
             return operation(_api(user=user, db=db, jobs=jobs, dataset_id=dataset_id))
         finally:
-            release = getattr(db, "release_context_connection", None)
-            close = release if callable(release) else getattr(db, "close_connection", None)
-            if callable(close):
-                close()
+            try:
+                _release_worker_checkout(db)
+            except Exception:  # noqa: BLE001 - a failed release must not fail a finished call
+                logger.warning("Notes graph suggestion worker database release failed")
 
     return await run_in_threadpool(call)
 

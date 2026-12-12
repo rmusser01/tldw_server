@@ -27,8 +27,10 @@ from tldw_Server_API.app.core.Notes_Graph.graph_models import (
     GraphEdge,
     GraphLimits,
     GraphNode,
+    GraphTimeFilter,
     NoteGraphRequest,
     NoteGraphResponse,
+    as_utc,
 )
 from tldw_Server_API.app.core.Notes_Graph.semantic_settings import (
     DEFAULT_SEMANTIC_INDEX_SETTINGS,
@@ -595,21 +597,32 @@ class NoteGraphService:
         else:
             cache_key = None
 
-        # 3. Determine seed set
-        seed_ids = self._determine_seed_set(req, eff_max_nodes)
+        # 3. Determine seed set. With no focus note, tag or source, a time
+        # window selects its newest notes in the database (#3558).
+        window_note_limit = self._time_window_note_limit(req, eff_max_nodes, all_notes_note_cap)
+        if window_note_limit is None:
+            seed_ids = self._determine_seed_set(req, eff_max_nodes)
+        else:
+            seed_ids = self._time_window_seed_ids(req, window_note_limit)
 
-        # 4. BFS expand — collects note IDs and manual edges. A tag or source
-        # filter with no focus note shows exactly its notes (NL-11 review).
+        # 4. BFS expand — collects note IDs and manual edges. A tag, source or
+        # time-window filter with no focus note shows exactly its notes (NL-11 review).
         note_cap = _NOTE_CAP if req.center_note_id else max(_NOTE_CAP, all_notes_note_cap)
+        bfs_max_nodes = min(eff_max_nodes, note_cap)
+        if window_note_limit is not None:
+            bfs_max_nodes = min(bfs_max_nodes, window_note_limit)
+        filtered_library = req.center_note_id is None and (
+            req.tag or req.source or window_note_limit is not None
+        )
         note_ids, manual_edges, truncated, truncated_by, cursor_info = self._bfs_expand(
             seed_ids,
             req.radius,
-            min(eff_max_nodes, note_cap),
+            bfs_max_nodes,
             eff_max_degree,
             req,
             wanted,
             cursor_binding,
-            admit=set(seed_ids) if req.center_note_id is None and (req.tag or req.source) else None,
+            admit=set(seed_ids) if filtered_library else None,
         )
 
         # 5. Fetch note data
@@ -727,6 +740,7 @@ class NoteGraphService:
             active_note_count=active_note_count,
             all_notes_note_cap=all_notes_note_cap,
             all_notes_eligible=active_note_count <= all_notes_note_cap,
+            time_filter=self._time_filter(req),
         )
 
         # 13. Cache & metrics
@@ -920,6 +934,57 @@ class NoteGraphService:
         raise InputError(  # noqa: TRY003
             f"Too many notes ({total}) for a graph without a focus note: the All-notes cap of {cap} applies. "
             f"Provide center_note_id, tag, or source filter, or request allow_heavy with elevated graph permission."
+        )
+
+    def _window_seed_query(self):
+        """The projection store's window seed query, when this database has one."""
+        query = getattr(self._projection_store(), "list_live_note_ids_in_window", None)
+        return query if callable(query) else None
+
+    def _time_window_note_limit(
+        self,
+        req: NoteGraphRequest,
+        max_nodes: int,
+        all_notes_note_cap: int,
+    ) -> int | None:
+        """How many notes a time window may seed, or None when it seeds nothing.
+
+        A window seeds the graph only when nothing else does: no focus note,
+        tag or source. It shows its newest notes up to the All-notes cap, so a
+        library over the cap can still be graphed by time (#3558). Without the
+        store query, the window filters the ordinary seedless gather.
+        """
+        if req.time_range is None or req.center_note_id or req.tag or req.source:
+            return None
+        if self._window_seed_query() is None:
+            return None
+        return min(max_nodes, all_notes_note_cap)
+
+    def _time_window_seed_ids(self, req: NoteGraphRequest, limit: int) -> list[str]:
+        """The window's newest notes, one past ``limit`` so the graph can report truncation."""
+        window = req.time_range
+        query = self._window_seed_query()
+        if window is None or query is None:
+            return []
+        return list(
+            query(
+                time_field=req.time_range_field,
+                start=as_utc(window.start) if window.start else None,
+                end=as_utc(window.end) if window.end else None,
+                limit=limit + 1,
+            )
+        )
+
+    @staticmethod
+    def _time_filter(req: NoteGraphRequest) -> GraphTimeFilter | None:
+        """The window this graph applied, echoed so a client can tell it was honored."""
+        window = req.time_range
+        if window is None:
+            return None
+        return GraphTimeFilter(
+            field=req.time_range_field,
+            start=as_utc(window.start) if window.start else None,
+            end=as_utc(window.end) if window.end else None,
         )
 
     # ------------------------------------------------------------------
@@ -1250,7 +1315,11 @@ class NoteGraphService:
         note_map: dict[str, dict],
         req: NoteGraphRequest,
     ) -> list[str]:
-        """Filter notes by time range. Maps updated_at → last_modified."""
+        """Filter notes by time range. Maps updated_at → last_modified.
+
+        The focus note stays: a graph without its own center has nothing to
+        hang the remaining notes on.
+        """
         tr = req.time_range
         if not tr:
             return note_ids
@@ -1264,6 +1333,9 @@ class NoteGraphService:
         for nid in note_ids:
             row = note_map.get(nid)
             if not row:
+                continue
+            if nid == req.center_note_id:
+                filtered.append(nid)
                 continue
             val = row.get(field)
             if val is None:

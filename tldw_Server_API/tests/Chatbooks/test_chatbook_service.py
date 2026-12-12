@@ -131,6 +131,8 @@ def test_conversation_pipeline_omits_and_distrusts_local_startup(service: Chatbo
             assert forbidden not in json.dumps(content.conversations).encode()
 
         payload = json.loads(encoded)
+        # Import it as a chat from another device: with its own id it would be a conflict here.
+        payload["id"] = "startup-boundary-from-another-device"
         payload["name"] = "Imported startup boundary"
         payload["assistant_startup"] = {
             "schema_version": 1, "source": "workspace_default",

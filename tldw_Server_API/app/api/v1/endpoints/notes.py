@@ -2065,6 +2065,32 @@ def _sync_note_organization(
     return summary
 
 
+def _relink_one_note_keyword(
+    db: CharactersRAGDB,
+    *,
+    note_id: str,
+    keyword_id: int,
+    link: bool,
+) -> bool:
+    """Link or unlink one tag; when the link set changed, advance the note's version.
+
+    A tag change is an edit, so other clients' expected-version must see it, as with a
+    tags-only PATCH (#3157, W5-6). These routes take no expected-version, so the version
+    is incremented in place, in the relink's transaction: an edit that lands at the same
+    time moves it on too, and neither fails. Only the routes' non-Sync path calls this:
+    under Sync v2 a note's version is its ``notes.note`` revision, and those routes
+    capture a ``notes.keyword_link`` relationship instead.
+    """
+    with db.transaction():
+        if link:
+            changed = db.link_note_to_keyword(note_id=note_id, keyword_id=keyword_id)
+        else:
+            changed = db.unlink_note_from_keyword(note_id=note_id, keyword_id=keyword_id)
+        if changed:
+            db.note_store.advance_note_version(note_id)
+    return changed
+
+
 def _build_import_note_companion_event(
     *,
     db: CharactersRAGDB,
@@ -2686,6 +2712,28 @@ _LEGACY_ALIASES_DESCRIPTION = (
 )
 
 
+_NOTES_CONTENT_PREVIEW_MAX_CHARS = 10_000
+_CONTENT_PREVIEW_DESCRIPTION = (
+    "If set, each note's `content` holds at most this many characters of its body (0: an empty "
+    "string), for lists and pickers that don't need whole bodies. The body is cut, not summarized, "
+    "and each item's `content_truncated` says whether it was: fetch the note to read, edit or save "
+    "all of it, never save a cut body back. Omitted: whole bodies, and `content_truncated` is false."
+)
+
+
+def _cut_note_bodies(notes_data: list[dict[str, Any]], max_chars: int | None) -> None:
+    """Cut each note's ``content`` to ``max_chars`` characters and flag the cut ones (W7-9c).
+
+    ``None`` keeps bodies whole; ``_notes_list_payload`` then marks them not cut.
+    """
+    if max_chars is None:
+        return
+    for note in notes_data:
+        body = str(note.get("content") or "")
+        note["content"] = body[:max_chars]
+        note["content_truncated"] = len(body) > max_chars
+
+
 def _attach_search_snippets(db: CharactersRAGDB, query_term: str, notes_data: list[dict[str, Any]]) -> None:
     """Attach each note's highlighted body excerpt for the query (NL-07); best effort."""
     if not notes_data:
@@ -2710,8 +2758,11 @@ def _notes_list_payload(
     """Build a notes list response (NS-04).
 
     ``items`` always carries the page. ``notes`` and ``results`` repeat it for
-    older clients and are ``null`` when ``legacy_aliases`` is false.
+    older clients and are ``null`` when ``legacy_aliases`` is false. Each note
+    says whether its body was cut; one ``_cut_note_bodies`` left alone is whole.
     """
+    for note in notes_data:
+        note.setdefault("content_truncated", False)
     alias_rows = notes_data if legacy_aliases else None
     return {
         "notes": alias_rows,
@@ -2761,6 +2812,10 @@ async def list_notes(
                 )
             ),
         ] = False,
+        content_preview_chars: Annotated[
+            int | None,
+            Query(ge=0, le=_NOTES_CONTENT_PREVIEW_MAX_CHARS, description=_CONTENT_PREVIEW_DESCRIPTION),
+        ] = None,
         rate_limiter: RateLimiter = Depends(get_rate_limiter_dep),
         current_user: User = Depends(get_request_user),
         _: None = Depends(rbac_rate_limit("notes.list")),
@@ -2795,6 +2850,7 @@ async def list_notes(
             total = db.count_notes()
         except _NOTES_NONCRITICAL_EXCEPTIONS:
             total = None
+        _cut_note_bodies(notes_data, content_preview_chars)
         return _notes_list_payload(
             notes_data, limit=limit, offset=offset, total=total, legacy_aliases=legacy_aliases
         )
@@ -3289,6 +3345,10 @@ async def search_notes_endpoint(  # Renamed to avoid conflict with imported sear
                 ),
             ),
         ] = False,
+        content_preview_chars: Annotated[
+            int | None,
+            Query(ge=0, le=_NOTES_CONTENT_PREVIEW_MAX_CHARS, description=_CONTENT_PREVIEW_DESCRIPTION),
+        ] = None,
         rate_limiter: RateLimiter = Depends(get_rate_limiter_dep),
         current_user: User = Depends(get_request_user),
         _: None = Depends(rbac_rate_limit("notes.search")),
@@ -3367,6 +3427,8 @@ async def search_notes_endpoint(  # Renamed to avoid conflict with imported sear
                 _attach_keywords_bulk(db, notes_data)
             except _NOTES_NONCRITICAL_EXCEPTIONS as outer_err:
                 logger.warning(f"Attaching keywords for notes search failed: {outer_err}")
+        # Snippets above came from whole bodies; only the returned body is cut.
+        _cut_note_bodies(notes_data, content_preview_chars)
         return _notes_list_payload(
             notes_data, limit=limit, offset=offset, total=total, legacy_aliases=legacy_aliases
         )
@@ -9047,7 +9109,7 @@ async def link_note_to_keyword_endpoint(
                 message="Note linked to keyword successfully.",
             )
 
-        success = db.link_note_to_keyword(note_id=note_id, keyword_id=keyword_id)
+        success = _relink_one_note_keyword(db, note_id=note_id, keyword_id=keyword_id, link=True)
         msg = "Note linked to keyword successfully." if success else "Link already exists or was created."
         return NoteKeywordLinkResponse(success=True, message=msg)  # True even if already exists
     except HTTPException:
@@ -9111,7 +9173,7 @@ async def unlink_note_from_keyword_endpoint(
                 success=not bool(present),
                 message="Note unlinked from keyword successfully.",
             )
-        success = db.unlink_note_from_keyword(note_id=note_id, keyword_id=keyword_id)
+        success = _relink_one_note_keyword(db, note_id=note_id, keyword_id=keyword_id, link=False)
         msg = "Note unlinked from keyword successfully." if success else "Link not found or no action taken."
         return NoteKeywordLinkResponse(success=success, message=msg)
     except HTTPException:
