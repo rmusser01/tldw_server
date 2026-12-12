@@ -93,15 +93,24 @@ describe("CodeBlock preview contracts", () => {
     resetArtifactsStore()
     useUiModeStore.setState({ mode: "casual" })
   })
-  it("keeps unequal code lines in one shared column layout", () => {
-    const { container } = render(
+  it("exposes aligned code with decorative line numbers", () => {
+    render(
       <CodeBlock language="python" value={"x = 1\n    longer_value = 2"} />
     )
-    const rows = container.querySelectorAll("pre .table-row")
+    const code = screen.getByRole("code")
+    const rows = code.querySelectorAll(".table-row")
+    expect(code.parentElement?.tagName).toBe("PRE")
     expect(rows).toHaveLength(2)
-    expect(rows[0].parentElement).toBe(rows[1].parentElement)
-    expect(rows[0].parentElement).toHaveClass("table")
+    expect(code).toHaveClass("table")
+    expect(rows[0].firstElementChild).toHaveAttribute("aria-hidden", "true")
+    expect(rows[1].firstElementChild).toHaveAttribute("aria-hidden", "true")
     expect(rows[1].lastElementChild?.textContent).toBe("    longer_value = 2")
+  })
+  it("exposes the collapsed preview as code", () => {
+    const lines = Array.from({ length: 16 }, (_, index) => `sample_${index}()`)
+    render(<CodeBlock language="python" value={lines.join("\n")} />)
+
+    expect(screen.getByRole("code").textContent).toBe(`${lines.slice(0, 3).join("\n")}…`)
   })
   it.each(["python", "mermaid"])(
     "disables manual and pro automatic artifacts for hostless %s",

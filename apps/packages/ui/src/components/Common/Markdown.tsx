@@ -569,55 +569,29 @@ const MARKDOWN_COMPONENTS: Components = {
     }
 
     if (codeBlockVariant === "plain") {
-      return <div className="my-2 rounded-lg border border-border bg-surface2/70 px-3 py-2 text-xs font-mono leading-relaxed text-text whitespace-pre overflow-x-auto">{value}</div>
-    }
-    if (codeBlockVariant === "compact") {
-      const highlightLanguage = rawLanguage ? normalizedLanguage : "plaintext"
       return (
-        <div data-code-block className={`not-prose my-2 rounded-lg border border-border bg-surface2/70 ${CODE_BLOCK_GROUP_CLASS}`}>
-          <CodeBlockToolbar language={highlightLanguage} value={value} />
-          <div className="overflow-x-auto px-3 py-2">
-            <Highlight code={value} language={safeLanguage(highlightLanguage)} theme={codeTheme === "auto" ? autoCodeTheme : resolveTheme(codeTheme || "dracula")}>
-              {({ className: highlightClassName, style, tokens, getLineProps, getTokenProps }) => (
-                <pre
-                  className={`${highlightClassName} m-0 text-xs font-mono leading-relaxed`}
-                  style={{
-                    ...style,
-                    backgroundColor: "transparent",
-                    fontFamily: "var(--font-mono)",
-                  }}
-                >
-                  {tokens.map((line, i) => {
-                    const { key: _lineKey, ...lineProps } = getLineProps({
-                      line,
-                      key: i
-                    })
-                    return (
-                      <div key={i} {...lineProps}>
-                        {line.map((token, key) => {
-                          const { key: _tokenKey, ...tokenProps } =
-                            getTokenProps({ token, key })
-                          return <span key={key} {...tokenProps} />
-                        })}
-                      </div>
-                    )
-                  })}
-                </pre>
-              )}
-            </Highlight>
-          </div>
-        </div>
+        <pre className="not-prose my-2 overflow-x-auto whitespace-pre rounded-lg border border-border bg-surface2/70 px-3 py-2 font-mono text-xs leading-relaxed text-text">
+          <code className="[font:inherit]">{value}</code>
+        </pre>
       )
     }
-    if (codeBlockVariant === "github") {
+    if (codeBlockVariant === "compact" || codeBlockVariant === "github") {
+      const isGithub = codeBlockVariant === "github"
+      const frameClass = isGithub ? "rounded-md border-border/80" : "rounded-lg border-border"
+      const paddingClass = isGithub ? "px-4 py-3" : "px-3 py-2"
+      const theme = isGithub || codeTheme === "auto"
+        ? autoCodeTheme
+        : resolveTheme(codeTheme || "dracula")
       return (
-        <div data-code-block className={`not-prose my-2 rounded-md border border-border/80 bg-surface2/70 ${CODE_BLOCK_GROUP_CLASS}`}>
+        <div
+          data-code-block
+          className={`not-prose my-2 border bg-surface2/70 ${frameClass} ${CODE_BLOCK_GROUP_CLASS}`}>
           <CodeBlockToolbar language={normalizedLanguage} value={value} />
-          <div className="overflow-x-auto px-4 py-3">
+          <div className={`overflow-x-auto ${paddingClass}`}>
             <Highlight
               code={value}
               language={safeLanguage(normalizedLanguage)}
-              theme={autoCodeTheme}
+              theme={theme}
             >
               {({
                 className: highlightClassName,
@@ -634,21 +608,16 @@ const MARKDOWN_COMPONENTS: Components = {
                     fontFamily: "var(--font-mono)"
                   }}
                 >
-                  {tokens.map((line, i) => {
-                    const { key: _lineKey, ...lineProps } = getLineProps({
-                      line,
-                      key: i
-                    })
-                    return (
-                      <div key={i} {...lineProps}>
-                        {line.map((token, key) => {
-                          const { key: _tokenKey, ...tokenProps } =
-                            getTokenProps({ token, key })
-                          return <span key={key} {...tokenProps} />
-                        })}
-                      </div>
-                    )
-                  })}
+                  <code className="[font:inherit]">
+                    {tokens.map((line, lineIndex) => (
+                      <span key={lineIndex} {...getLineProps({ line })}>
+                        {line.map((token, tokenIndex) =>
+                          token.empty ? null : <span key={tokenIndex} {...getTokenProps({ token })} />
+                        )}
+                        {lineIndex + 1 < tokens.length && "\n"}
+                      </span>
+                    ))}
+                  </code>
                 </pre>
               )}
             </Highlight>
