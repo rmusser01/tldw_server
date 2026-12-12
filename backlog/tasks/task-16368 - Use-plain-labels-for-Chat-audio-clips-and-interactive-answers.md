@@ -1,5 +1,5 @@
 ---
-id: TASK-16006
+id: TASK-16368
 title: Use plain labels for Chat audio clips and interactive answers
 status: Done
 labels:
@@ -28,6 +28,8 @@ Apply the #3132 Q14 glossary terms to the Chat Audio clips action and the intera
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 No new ADR. This applies established terminology through the existing locale keys. All 161 focused Chat tests passed and the five extension messages match the shared English locale. Scoped ESLint reproduced the existing warnings and shared typecheck reproduced the 12 existing dev diagnostics. Bandit found no Python in the touched scope. The Chromium smoke run timed out loading /chat before reaching the label assertion.
+Renumbered from TASK-16006 during review of #4214 to avoid a task collision on dev under ADR-084.
+Rebased #4214 onto a5128547dd. Fixed the reproduced browser smoke failure by opening Tools before locating Interactive answer. Chromium verified the button and tooltip. 111 UI tests passed. All five extension and shared locale messages agree. ESLint reported 88 warnings and no errors. No Python files changed. TASK-16006 became TASK-16368.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
