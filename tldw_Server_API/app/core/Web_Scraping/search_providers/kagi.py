@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from tldw_Server_API.app.core.Utils.Utils import logging
 from tldw_Server_API.app.core.Web_Scraping.search_support import (
     _WEBSEARCH_NONCRITICAL_EXCEPTIONS,
     _enforce_provider_outbound_policy,
@@ -33,9 +32,7 @@ def search_web_kagi(query: str, limit: int = 10) -> dict:
     _enforce_provider_outbound_policy(endpoint, source="websearch_kagi")
 
     from tldw_Server_API.app.core.http_client import fetch_json
-    data = fetch_json(method="GET", url=endpoint, headers=headers, params=params, timeout=15.0)
-    logging.debug(data)
-    return data
+    return fetch_json(method="GET", url=endpoint, headers=headers, params=params, timeout=15.0)
 
 
 def parse_kagi_results(raw_results: dict, output_dict: dict) -> None:

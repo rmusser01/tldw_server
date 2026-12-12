@@ -1105,3 +1105,115 @@ async def test_analyze_and_aggregate_runs_aggregation_off_the_event_loop_thread(
     loop_thread = threading.get_ident()
     assert seen["summarize"] != loop_thread
     assert seen["chat"] != loop_thread
+
+
+@pytest.fixture
+def search_messages():
+    """Collect web search logs, including debug records from fallback threads."""
+    messages = []
+    sink = workflow.logging.add(lambda msg: messages.append(msg.record["message"]), level="DEBUG")
+    try:
+        yield messages
+    finally:
+        workflow.logging.remove(sink)
+
+
+def _search_params(engine: str, subqueries: bool = False) -> dict[str, Any]:
+    """Create search options for direct callers."""
+    return {
+        "engine": engine,
+        "result_count": 5,
+        "content_country": "US",
+        "search_lang": "en",
+        "output_lang": "en",
+        "subquery_generation": subqueries,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fallback", [True, False])
+@pytest.mark.parametrize(
+    ("status", "payload", "count"),
+    [
+        ("success", {"results": [{"title": "private-title", "snippet": "private-evidence"}]}, 1),
+        ("provider_error", {"processing_error": "private-payload"}, 0),
+        ("provider_error", {"error": "private-payload"}, 0),
+        ("invalid_response", "private-payload", 0),
+    ],
+)
+async def test_web_search_logs_only_metadata(monkeypatch, search_messages, fallback, status, payload, count):
+    """All subqueries share an opaque identifier, including failed requests."""
+    import re
+
+    from tldw_Server_API.app.core.RAG.rag_service.web_fallback import WebFallbackConfig, web_search_fallback
+
+    monkeypatch.setattr(workflow, "perform_websearch", lambda **kwargs: payload)
+    monkeypatch.setattr(workflow, "_call_adapter_text", lambda **kwargs: '["private-subquery"]')
+    monkeypatch.setattr(workflow, "get_loaded_config", lambda: {})
+    monkeypatch.setattr(workflow, "time", SimpleNamespace(monotonic=workflow.time.monotonic, sleep=lambda _: None))
+    if fallback:
+        result = await web_search_fallback("private-question", WebFallbackConfig(subquery_generation=True))
+        assert result.result_count == 2 * count
+    else:
+        response = web_search.generate_and_search("private-question", _search_params("duckduckgo", True))
+        assert len(response["web_search_results_dict"]["results"]) == 2 * count
+
+    assert "private-" not in "\n".join(search_messages)
+    provider_logs = [msg for msg in search_messages if "provider=duckduckgo" in msg and f"status={status}" in msg]
+    assert len(provider_logs) == 2
+    assert all(f"result_count={count}" in msg and "elapsed_ms=" in msg for msg in provider_logs)
+    ids = re.findall(r"search_id=([0-9a-f]{32})", "\n".join(provider_logs))
+    assert len(ids) == 2 and ids[0] == ids[1]
+
+
+def test_web_search_logs_omit_adapter_exceptions_and_unknown_engine(monkeypatch, search_messages):
+    """Errors raised while generating subqueries or by a provider may echo the question."""
+    def fail(*args, **kwargs):
+        raise RuntimeError("private-exception")
+
+    monkeypatch.setattr(workflow, "_call_adapter_text", fail)
+    monkeypatch.setattr(workflow, "get_loaded_config", lambda: {})
+    monkeypatch.setattr(dispatch, "search_web_duckduckgo", fail)
+    for engine in ("duckduckgo", "private-engine"):
+        web_search.generate_and_search("private-question", _search_params(engine, True))
+
+    assert "private-" not in "\n".join(search_messages)
+    assert any("provider=unknown" in msg and "status=provider_error" in msg for msg in search_messages)
+    assert any("provider=duckduckgo" in msg and "status=provider_error" in msg for msg in search_messages)
+
+
+def test_provider_adapters_omit_query_results_and_exception_text(monkeypatch, search_messages):
+    """Also cover logs below the workflow, including URL and request diagnostics."""
+    from tldw_Server_API.app.core import http_client
+    from tldw_Server_API.app.core.Web_Scraping.search_providers import searx
+
+    config = {
+        "search_engines": {
+            "google_search_api_url": "https://example.com/search",
+            "google_search_api_key": "private-key",
+            "google_search_engine_id": "engine-id",
+            "kagi_search_api_key": "private-key",
+            "searx_search_api_url": "https://example.com/search",
+        }
+    }
+    for module in (google, kagi, dispatch):
+        monkeypatch.setattr(module, "get_loaded_config", lambda: config)
+    for module in (google, kagi, searx):
+        monkeypatch.setattr(module, "_enforce_provider_outbound_policy", lambda *args, **kwargs: None)
+    monkeypatch.setattr(searx, "load_and_log_configs", lambda: config)
+    monkeypatch.setattr(searx, "time", SimpleNamespace(sleep=lambda _: None))
+
+    def fail(**kwargs):
+        raise searx.NetworkError("private-exception")
+
+    monkeypatch.setattr(searx, "fetch", fail)
+    monkeypatch.setattr(http_client, "fetch_json", lambda **kwargs: {"items": [], "trace": "private-payload"})
+    for engine in ("google", "kagi", "searx"):
+        web_search.generate_and_search("private-question", _search_params(engine))
+    monkeypatch.setattr(http_client, "fetch_json", fail)
+    web_search.generate_and_search("private-question", _search_params("google"))
+
+    assert "private-" not in "\n".join(search_messages)
+    assert any("provider=google" in msg and "status=success" in msg for msg in search_messages)
+    for engine in ("google", "searx"):
+        assert any(f"provider={engine}" in msg and "status=provider_error" in msg for msg in search_messages)

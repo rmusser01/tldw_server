@@ -80,7 +80,6 @@ def search_web_searx(
         if json_mode:
             params['format'] = 'json'
         search_url = f"{parsed_url.scheme}://{parsed_url.netloc}{parsed_url.path}?{urlencode(params)}"
-        logging.info(f"Search URL: {search_url}")
     except _WEBSEARCH_NONCRITICAL_EXCEPTIONS:
         logging.error("Invalid URL configuration for Searx search")
         return {"error": "Invalid URL configuration."}
@@ -140,8 +139,8 @@ def search_web_searx(
 
         return {"results": data}
 
-    except (NetworkError, RetryExhaustedError) as e:
-        logging.error(f"Error searching for content: {str(e)}")
+    except (NetworkError, RetryExhaustedError):
+        logging.error("Searx search request failed")
         return {"error": "There was an error searching for content."}
 
 
