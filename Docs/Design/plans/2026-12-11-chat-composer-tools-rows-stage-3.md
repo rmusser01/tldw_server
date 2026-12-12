@@ -73,6 +73,14 @@ Mockup: `Docs/Design/assets/chat-composer-tools-rows/4-character.png`.
 9. **Row labels use the selection a pick would apply,** including its tracked or overlay mode.
    - The row already selected is never labelled.
    - The note under the picker shows when picking another character would start a new chat.
+10. **The spec is wrong about saved character chats; the plan follows the code.**
+    - "Resolved during the builder review" 3 says the Instructions sheet notes "Sent after Ada's character prompt".
+    - In fact, typed instructions are sent as the request's system message, and the server then skips the character card's prompt. So they replace it (call 8).
+    - Making them truly "sent after" would change what every saved character chat sends today, so it is not done here. Task 9 corrects the spec line.
+11. **Saved prompts in a saved character chat.**
+    - Sending refuses a selected saved prompt there (`useChatActions.ts:4285` gives `native_history_explicit_context_unsupported`), so picking one in Instructions makes the chat unsendable.
+    - There, Save writes the saved prompt's text as typed instructions, and the sheet says so. A saved prompt that is already selected shows the same line.
+12. **With nothing typed in a saved character chat, the character's own prompt is what's sent.** Instructions and Behavior say "{{name}}'s own prompt", not "Default" or "None", because the default isn't sent there.
 
 ## Review Focus
 
@@ -90,8 +98,11 @@ Mockup: `Docs/Design/assets/chat-composer-tools-rows/4-character.png`.
    - In a saved character chat it is labelled and starts a new chat.
    - In a plain chat it only clears the character.
    - Task 5: "labels No character in a saved character chat" and "offers No character first and stages clearing the character".
-5. **Saving the current setup with Generation style gone from the sheet** must still record the chat's generation style.
-   - Task 4: "saves the current setup with the chat's generation style".
+5. **Instructions in a saved character chat say what is actually sent:**
+   - the replace note;
+   - "{{name}}'s own prompt" when nothing is typed;
+   - a saved prompt kept as typed text instead of blocking the send.
+   - Task 9: "says the character's own prompt is sent when nothing is typed" and "saves a saved prompt as typed text in a saved character chat".
 
 ---
 
@@ -108,19 +119,19 @@ Mockup: `Docs/Design/assets/chat-composer-tools-rows/4-character.png`.
   import type { State } from "@/store/option/types"
   export type SwitchChat = Pick<State, "serverChatId" | "historyId" | "temporaryChat" |
     "serverChatMetaLoaded" | "serverChatAssistantKind" | "serverChatAssistantId" | "serverChatCharacterId">
-  export type SwitchHistory = { present: boolean; ownerKind: string | null }
+  export type SwitchHistory = { present: boolean; ownerKind: HistoryOwnerV1["kind"] | null }
   export function assistantSelectionMatchesChat(selection: AssistantSelection | null, chat: SwitchChat): boolean
   export function isNativeCharacterSwitch(selection: AssistantSelection | null, history: SwitchHistory, savedSettingsOnly?: boolean): boolean
   export function assistantSwitchStartsNewChat(selection: AssistantSelection | null, chat: SwitchChat, history: SwitchHistory,
     options?: { savedSettingsOnly?: boolean; freshCharacterRoute?: boolean }): boolean
   ```
-  The bodies are today's three expressions moved verbatim. `history.present` stands for `Boolean(historySelection)`, and `history.ownerKind` for `historySelection?.getCurrent().owner?.kind ?? null`; `null` means no owner.
+  The bodies are today's three expressions moved verbatim. `history.present` stands for `Boolean(historySelection)`, and `history.ownerKind` for `historySelection?.getCurrent().owner?.kind ?? null`. Every `HistoryOwnerV1` (`services/chat-history-selection.ts:54`) has a kind, so `null` means no owner, exactly as today's truthiness check does.
 
 - [ ] **Step 1: Write the failing tests.**
   - Fixtures:
     - **`saved`:** `{ serverChatId: "c1", historyId: "h1", temporaryChat: false, serverChatMetaLoaded: true, serverChatAssistantKind: "character", serverChatAssistantId: null, serverChatCharacterId: 7 }`
     - **`fresh`:** every field `null` or `false`, and `serverChatMetaLoaded: false`
-    - **`history`:** `{ present: true, ownerKind: "server" }`
+    - **`history`:** `{ present: true, ownerKind: "native" }`
     - **`pick(id, mode)`:** `{ kind: "character", id, name: id, metadata: { selectionMode: mode } }`
   - Cases:
     - "keeps the chat when the pick is the saved chat's own character": `assistantSwitchStartsNewChat(pick("7","tracked"), saved, history)` is `false`.
@@ -161,7 +172,7 @@ Mockup: `Docs/Design/assets/chat-composer-tools-rows/4-character.png`.
     - on click it calls `onSelect`, then closes the menu and restores focus, exactly like a pick.
   - **A note** renders as `<span className="text-xs text-text-subtle">` before the kind label. The selected row never gets one.
 
-- [ ] **Step 1: Write the failing tests:**
+- [ ] **Step 1: Write the failing tests.** Each one mocks `listAllCharacters.mockResolvedValueOnce([{ id: "7", name: "Mira" }, { id: "8", name: "Captain Reyes" }])`, the way the file's existing tests do.
   - **"lists No character first and picks it":** the first button in `assistant-select-menu` is named "No character". Clicking it calls `onSelect` once, and the menu closes.
   - **"labels each row with the note for the selection it would apply":**
     - `entryNote = vi.fn((c) => c.id === "8" ? "Starts a new chat" : null)`.
@@ -197,7 +208,7 @@ Mockup: `Docs/Design/assets/chat-composer-tools-rows/4-character.png`.
 
 - [ ] **Step 1: Write the failing tests.**
   - **"marks the avatar host ready only while a session runs":** with a connected render, `useBuddyManagementStore.getState().hostReady` is `true`. After unmount it is `false`.
-  - **"keeps the host not ready offline and in demo mode":** with demo mode on, `hostReady` is `false`.
+  - **"keeps the host not ready offline and in demo mode":** with demo mode on, `hostReady` is `false`. With the connection not connected, it is also `false`.
   - **"publishes the attached avatar's name":** an attachment whose `buddy_id` matches a profile named "Clockwork owl" makes `currentName` "Clockwork owl".
 - [ ] **Step 2: Run them and watch them fail.**
   - Run: `bunx vitest run src/components/Common/PersonaBuddy/__tests__/IndependentBuddyHost.test.tsx`
@@ -238,7 +249,7 @@ Mockup: `Docs/Design/assets/chat-composer-tools-rows/4-character.png`.
 - **Removed:**
   - the Generation style section;
   - Clear identity and Reset generation;
-  - Preview changes;
+  - Preview changes. Only the sheet's use goes: `RolePlaySetupPreview` stays, because Saved setups and the startup template window use it;
   - the `<details>`/"Scene details" wrapper.
   The Scene section is finished in Task 6, and Avatar and Behavior in Task 7.
 - **Discard dialog copy:**
@@ -256,7 +267,7 @@ Mockup: `Docs/Design/assets/chat-composer-tools-rows/4-character.png`.
     - `beforeState.generationStyle = { key: "precise", label: "Precise" }`.
     - Save the current setup from the panel.
     - `onSaveRolePlaySetup` receives `rolePlay.generation.presetKey === "precise"`.
-  - **"keeps edits when the backdrop is clicked":** after a scene notes edit, a click on `.ant-modal-wrap` doesn't call `onClose`.
+  - **"keeps edits when the backdrop is clicked":** after a scene notes edit, a backdrop click doesn't call `onClose`. Click the backdrop the way `InstructionsSheet.test.tsx`'s "keeps the draft when the backdrop is clicked" does.
 - [ ] **Step 2: Run them and watch them fail.**
   - Run: `bunx vitest run src/components/Option/Playground/__tests__/RolePlaySetupDrawer.test.tsx`
   - Expected: FAIL, because the dialog is named "Role-play setup".
@@ -277,7 +288,9 @@ Mockup: `Docs/Design/assets/chat-composer-tools-rows/4-character.png`.
 **Files:**
 - Modify: `RolePlaySetupDrawer.tsx` (the Character block, `:1201-1220` today)
 - Modify: both en catalogs
-- Test: `__tests__/RolePlaySetupDrawer.identity.test.tsx`
+- Test:
+  - `__tests__/RolePlaySetupDrawer.identity.test.tsx`. Its picker lists "Ada" (`char-ada`); the current character is "Mira" (`char-mira`).
+  - `__tests__/PlaygroundForm.role-play-starter.integration.test.tsx`
 
 **Interfaces:**
 - Consumes `assistantSwitchStartsNewChat` from Task 1, with:
@@ -297,17 +310,22 @@ Mockup: `Docs/Design/assets/chat-composer-tools-rows/4-character.png`.
   - **"offers No character first and stages clearing the character":** with a character in `beforeState`, pick "No character" and Apply. `onApply` gets `expect.objectContaining({ clearIdentity: true })`.
   - **"labels characters that would start a new chat in a saved chat":**
     - The message store holds Task 1's `saved` fields, and history is present.
-    - The "Captain Reyes" row says "Starts a new chat".
+    - The "Ada" row says "Starts a new chat".
     - The note is shown.
   - **"labels No character in a saved character chat":** the "No character" row says "Starts a new chat".
   - **"labels nothing in a fresh chat":** the store is fresh. There is no "Starts a new chat" and no note.
   - **"applies the same selection it labelled":**
-    - In the saved chat, pick "Captain Reyes" and Apply.
+    - In the saved chat, pick "Ada" and Apply.
     - `payload.identitySelection.metadata.selectionMode` is `"tracked"`.
     - `assistantSwitchStartsNewChat(payload.identitySelection, saved, history)` is `true`.
+  - **Integration, "carries the draft into the new chat when a character switch starts one":**
+    - In a saved chat, type "half a thought" in the composer.
+    - Apply another character through the drawer stub.
+    - The new chat's composer still holds "half a thought".
+    - This pins the note's promise and may pass before any change. If it fails and carrying the draft over isn't a small fix, drop ", and your draft comes with you" from the note and record a ruling. Don't build carry-over in this stage.
 - [ ] **Step 2: Run them and watch them fail.**
-  - Run: `bunx vitest run src/components/Option/Playground/__tests__/RolePlaySetupDrawer.identity.test.tsx`
-  - Expected: FAIL, because there is no "No character" row.
+  - Run: `bunx vitest run src/components/Option/Playground/__tests__/RolePlaySetupDrawer.identity.test.tsx src/components/Option/Playground/__tests__/PlaygroundForm.role-play-starter.integration.test.tsx -t "No character|new chat|labelled|draft into"`
+  - Expected: the drawer cases FAIL, because there is no "No character" row.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run them and watch them pass** (same command). Expected: PASS.
 - [ ] **Step 5: Commit** with `feat(chat): No character, and say a switch starts a new chat before it happens`.
@@ -321,7 +339,9 @@ Mockup: `Docs/Design/assets/chat-composer-tools-rows/4-character.png`.
 
 **Interfaces:**
 - Consumes `openActorSettings` from `playground-cockpit-actions.ts:81`.
-- **`requestClose`** gains an optional `then?: () => void`. It runs after `closeAndReturnFocus` on both the clean path and the confirmed-discard path, and never after "Keep editing".
+- **`requestClose`** gains an optional `then?: () => void`.
+  - It runs after the close on both the clean path and the confirmed-discard path, and never after "Keep editing".
+  - When `then` is given, focus is not returned to the opener, because the Scene Director takes it. `closeAndReturnFocus` gains `returnFocus = true`, and `afterClose` honours the same flag.
 - **The section:**
   - the heading "Scene" with the `Switch` ("Scene enabled");
   - the "Scene notes" text area, always visible;
@@ -331,7 +351,9 @@ Mockup: `Docs/Design/assets/chat-composer-tools-rows/4-character.png`.
 
 - [ ] **Step 1: Write the failing tests:**
   - **"keeps scene aspects in the Scene Director, not the sheet":** with a scene that has an aspect named "Mood", there is no textbox named "Mood".
-  - **"opens the Scene Director after closing":** with no edits, click "Open Scene Director". `onClose` is called, then one `tldw:open-actor-settings` event is dispatched.
+  - **"opens the Scene Director after closing":** with no edits, click "Open Scene Director".
+    - `onClose` is called, then one `tldw:open-actor-settings` event is dispatched.
+    - After animation frames flush, `returnFocusRef.current.focus` was not called.
   - **"asks before discarding when leaving for the Scene Director":**
     - Edit the notes, then click "Open Scene Director".
     - "Discard unsaved changes?" appears.
@@ -368,7 +390,7 @@ Mockup: `Docs/Design/assets/chat-composer-tools-rows/4-character.png`.
   - shows `currentName`, or `composer.avatarNone` "No avatar";
   - note `composer.avatarDecoration` "Decoration only; doesn't change the conversation";
   - button `composer.avatarChange` "Change", which calls `useBuddyManagementStore.getState().show(serverChatId ? { scope_type: "conversation", scope_id: serverChatId } : null, null)`.
-- **Behavior row:** `instructionsSourceLabel(summary, t)` and "Edit in Instructions". It shows nothing while `summary` is `null`.
+- **Behavior row:** `instructionsSourceLabel(summary, t)` and "Edit in Instructions". It shows nothing while `summary` is `null`. Task 9 adds the character argument.
 
 - [ ] **Step 1: Write the failing tests:**
   - **"hides Avatar while the avatar host isn't ready":** with `hostReady: false`, no heading "Avatar" is shown.
@@ -395,7 +417,7 @@ Mockup: `Docs/Design/assets/chat-composer-tools-rows/4-character.png`.
 - Modify: `ComposerToolbar.tsx:715-745`:
   - the label becomes `composer.characterScene`;
   - remove the `BuddyManagementButton` and its capture wrapper;
-  - remove `onRolePlayTriggerCapture` if nothing else uses it.
+  - remove the `onRolePlayTriggerCapture` prop. Its only use is the Avatar wrapper, so also remove the line that passes it in `PlaygroundForm.tsx:7258`. `rolePlaySetupReturnFocusRef` stays; `openRolePlaySetup` uses it.
 - Modify: `ComposerToolbarOverflow.tsx:145` (the label).
 - Modify: `PlaygroundModeLauncher.tsx`: `onOpenActorSettings` becomes `onOpenCharacterScene`.
 - Modify: `PlaygroundForm.tsx:5586-5596`: pass `openRolePlaySetup`.
@@ -428,44 +450,57 @@ Mockup: `Docs/Design/assets/chat-composer-tools-rows/4-character.png`.
   - Expected: PASS.
 - [ ] **Step 5: Commit** with `feat(chat): Character & scene is one name; Avatar leaves Tools`.
 
-### Task 9: The Instructions sheet tells the truth about a character
+### Task 9: Instructions and Behavior tell the truth about a character
 
 **Files:**
-- Modify: `InstructionsSheet.tsx`
-- Modify: `PlaygroundInstructions.tsx`
-- Modify: `PlaygroundForm.tsx`, where `<PlaygroundInstructions>` is mounted
-- Modify: both en catalogs
+- Modify:
+  - `instructions-state.ts` (`resolveInstructionsSave`)
+  - `InstructionsSheet.tsx`
+  - `PlaygroundInstructions.tsx`
+  - `RolePlaySetupDrawer.tsx` (the Behavior row)
+  - `PlaygroundForm.tsx`, where `<PlaygroundInstructions>` and `<LazyRolePlaySetupDrawer>` are mounted
+  - both en catalogs
+  - `Docs/Design/2026-12-11-chat-composer-tools-rows-design.md:136`: replace "In saved character chats the sheet notes "Sent after Ada's character prompt"." with "In saved character chats the instructions replace the character's own prompt, and the sheet says so (Stage 3, plan call 10)."
 - Test:
+  - `__tests__/instructions-state.test.ts`
   - `__tests__/InstructionsSheet.test.tsx`
+  - `__tests__/RolePlaySetupDrawer.test.tsx`
   - `__tests__/PlaygroundForm.role-play-starter.integration.test.tsx`
 
 **Interfaces:**
-- **New props:**
-  - on `PlaygroundInstructions`, `character?: { name: string; saved: boolean } | null`, forwarded as is;
-  - on `InstructionsSheet`, the same shape as `characterNote`.
-- **`PlaygroundForm` passes:**
+- **One value, computed once.** `PlaygroundForm` computes `instructionsCharacter: { name: string; saved: boolean } | null`:
   - `{ name: activeAssistantSelection?.name ?? selectedCharacter?.name ?? "", saved: true }` when `effectiveAssistantState?.mode === "tracked_character"`;
   - `saved: false` when the mode is `"overlay"`;
   - otherwise `null`.
+  It is passed as `character` to `PlaygroundInstructions`, which forwards it to `InstructionsSheet` as `characterNote`, and as `instructionsCharacter` to the drawer.
+- **`instructionsSourceLabel(summary, t, character?)`** gains the optional third argument. When `character?.saved` and `summary.kind` is `"default"` or `"none"`, it returns `instructions.characterOwnPrompt`: "{{name}}'s own prompt". The Behavior row passes `instructionsCharacter`.
+- **`resolveInstructionsSave(draft, library, options?: { savedCharacterChat?: boolean })`.** When `savedCharacterChat` is set and the draft is a library prompt, it returns `{ selectedSystemPrompt: null, systemPrompt: draft.text, systemPromptTemplateId: null }`. The sheet passes `characterNote?.saved`.
 - **The sheet:**
   - **Saved:**
     - The note is `instructions.characterReplaces`: "In a saved character chat, these instructions replace {{name}}'s own prompt. Leave the box empty to keep it."
     - The "Also sent first" line is not rendered.
+    - When the draft's source is a saved prompt, it adds `instructions.savedPromptAsTyped`: "A saved character chat can't send a saved prompt, so Save keeps its text as typed instructions."
   - **Not saved:** the note is `instructions.characterAfter`: "{{name}}'s prompt is sent after these instructions."
 
 - [ ] **Step 1: Write the failing tests:**
+  - **`instructions-state.test.ts`, "keeps a saved prompt as typed text in a saved character chat":** for a library draft with `{ savedCharacterChat: true }`, the result is `selectedSystemPrompt: null` and `systemPrompt` set to the draft text. Without the option the result is unchanged.
   - **"says a saved character chat's prompt is replaced":** with `characterNote = { name: "Ada", saved: true }` and `defaultText: "Be kind."`:
     - the note text is shown;
     - "Also sent first" is absent.
+  - **"says the character's own prompt is sent when nothing is typed":** with the same props and an empty box, the source line reads "Ada's own prompt".
+  - **"saves a saved prompt as typed text in a saved character chat":**
+    - Pick a saved prompt in the sheet. The `savedPromptAsTyped` line is shown.
+    - Save writes `selectedSystemPrompt: null` and the prompt's text as `systemPrompt`.
   - **"says the character's prompt follows in other chats":** `{ name: "Ada", saved: false }` shows "Ada's prompt is sent after these instructions."
   - **"says nothing about a character when there is none":** neither note is shown.
+  - **`RolePlaySetupDrawer.test.tsx`, "names the character's own prompt in a saved character chat":** with `instructionsCharacter = { name: "Mira", saved: true }` and nothing typed, the Behavior row reads "Mira's own prompt".
   - **Integration, "tells Instructions when a saved character chat replaces the character's prompt":** with a tracked character fixture, open Instructions, and the replace note names the character.
 - [ ] **Step 2: Run them and watch them fail.**
-  - Run: `bunx vitest run src/components/Option/Playground/__tests__/InstructionsSheet.test.tsx src/components/Option/Playground/__tests__/PlaygroundForm.role-play-starter.integration.test.tsx -t "character"`
+  - Run: `bunx vitest run src/components/Option/Playground/__tests__/instructions-state.test.ts src/components/Option/Playground/__tests__/InstructionsSheet.test.tsx src/components/Option/Playground/__tests__/RolePlaySetupDrawer.test.tsx src/components/Option/Playground/__tests__/PlaygroundForm.role-play-starter.integration.test.tsx -t "character"`
   - Expected: the new cases FAIL.
-- [ ] **Step 3: Implement.**
+- [ ] **Step 3: Implement,** and correct the spec line.
 - [ ] **Step 4: Run them and watch them pass** (same command, without `-t`). Expected: PASS.
-- [ ] **Step 5: Commit** with `feat(chat): Instructions says how a character's prompt combines with it`.
+- [ ] **Step 5: Commit** with `feat(chat): Instructions and Behavior say what a character chat really sends`.
 
 ### Task 10: Remove the dead System prompts window and enhanced toolbar
 
@@ -502,6 +537,7 @@ Mockup: `Docs/Design/assets/chat-composer-tools-rows/4-character.png`.
 - Modify these e2e specs:
   - `apps/tldw-frontend/e2e/workflows/journeys/character-chat-phase6.spec.ts:36-70`
   - `apps/tldw-frontend/e2e/workflows/chat-cockpit.real-server.spec.ts:3682-3700`
+  - `apps/tldw-frontend/e2e/workflows/journeys/character-chat-phase7-readiness.spec.ts` and `apps/tldw-frontend/e2e/smoke/composer-calm.spec.ts`, which the spec's Constraints name, if the grep finds hits there
 - Modify any other spec that the step 1 grep finds.
 
 - [ ] **Step 1: Find the e2e specs that use the old names.**
