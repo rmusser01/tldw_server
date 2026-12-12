@@ -13,17 +13,36 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
+import re
 import tempfile
+import threading
 import time
+from collections.abc import Callable, Coroutine, Mapping
+from contextlib import aclosing
+from itertools import islice
 from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin
+from uuid import uuid4
 
 from loguru import logger
 
-from tldw_Server_API.app.core.http_client import afetch, create_async_client
+from tldw_Server_API.app.core.http_client import (
+    DEFAULT_MAX_REDIRECTS,
+    RetryPolicy,
+    afetch,
+    astream_bytes,
+    create_async_client,
+)
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import (
+    BoundedDaemonPool,
+    await_bounded_daemon_with_timeout,
+)
 from tldw_Server_API.app.core.testing import is_test_mode as _is_test_mode
 from tldw_Server_API.app.core.Workflows.adapters._common import _resolve_artifacts_dir
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
+from tldw_Server_API.app.core.Workflows.adapters.research import _search_filters as filters
 from tldw_Server_API.app.core.Workflows.adapters.research._config import (
     ArxivDownloadConfig,
     ArxivSearchConfig,
@@ -32,6 +51,131 @@ from tldw_Server_API.app.core.Workflows.adapters.research._config import (
     PubmedSearchConfig,
     SemanticScholarSearchConfig,
 )
+
+_ACADEMIC_POOL = BoundedDaemonPool(4)
+_PDF_LIMIT = 50 * 1024 * 1024
+
+
+class _WorkflowCancelled(Exception):
+    """The workflow requested cancellation while awaiting a paper operation."""
+
+
+async def _wait_for_paper(operation: Coroutine[Any, Any, Any], context: dict[str, Any]) -> Any:
+    """Observe workflow cancellation and drain async cleanup before returning."""
+    cancelled = context.get("is_cancelled")
+    if not callable(cancelled):
+        return await operation
+    task = asyncio.create_task(operation)
+    try:
+        while not task.done():
+            await asyncio.wait({task}, timeout=0.25)
+            if cancelled():
+                raise _WorkflowCancelled
+        return task.result()
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        elif not task.cancelled():
+            task.exception()
+
+
+def _paper_timeout(config: dict[str, Any], ceiling: float) -> float:
+    """Honor a shorter workflow timeout, including the nullable catalog default."""
+    configured = config.get("timeout_seconds")
+    if configured is None:
+        return ceiling
+    timeout = float(configured)
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("Invalid paper operation timeout")
+    return min(timeout, ceiling)
+
+
+async def _academic_call(
+    call: Callable[[threading.Event], Any], config: dict[str, Any], context: dict[str, Any]
+) -> Any:
+    """Bound SDK calls across workflows, including calls abandoned by their caller."""
+    timeout = _paper_timeout(config, 300.0)
+    stopped = threading.Event()
+    try:
+        return await _wait_for_paper(
+            await_bounded_daemon_with_timeout(
+                lambda: call(stopped),
+                pool=_ACADEMIC_POOL,
+                name="workflow-academic",
+                timeout_seconds=timeout,
+                timeout_message="Academic provider timed out",
+            ),
+            context,
+        )
+    finally:
+        # A blocked SDK call keeps its slot until exit. Do not fetch further pages.
+        stopped.set()
+
+
+class _PaperRedirect(Exception):
+    """Stop a redirect before reading its body."""
+
+
+async def _stream_pdf(url: str, directory: Path) -> Path:
+    """Stream an identity-encoded PDF to a private file with per-hop egress checks."""
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.download_utils import (
+        _finish_file_io,
+        _max_bytes_for_media_type,
+        _open_download_destination,
+    )
+
+    limit = min(_PDF_LIMIT, _max_bytes_for_media_type("pdf") or _PDF_LIMIT)
+    expected_size = None
+
+    def check_headers(status: int, headers: Mapping[str, str]) -> None:
+        nonlocal expected_size
+        if status in {301, 302, 303, 307, 308} and headers.get("location"):
+            raise _PaperRedirect(headers["location"])
+        mime = headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        encoding = headers.get("content-encoding", "identity").strip().lower()
+        if status != 200 or mime != "application/pdf" or encoding != "identity":
+            raise ValueError("Unexpected PDF response")
+        if "content-length" in headers:
+            expected_size = int(headers["content-length"])
+            if not 0 < expected_size <= limit:
+                raise ValueError("Invalid PDF size")
+
+    for _ in range(DEFAULT_MAX_REDIRECTS + 1):
+        # A new client for each hop keeps cookies from crossing origins.
+        async with create_async_client(timeout=60, trust_env=False) as client:
+            stream = astream_bytes(
+                client=client,
+                method="GET",
+                url=url,
+                headers={"Accept-Encoding": "identity"},
+                timeout=60,
+                retry=RetryPolicy(attempts=1),
+                chunk_size=65536,
+                max_response_bytes=limit,
+                on_response=check_headers,
+                sensitive_observability=True,
+            )
+            try:
+                async with aclosing(stream), _open_download_destination(directory, "paper.part") as (path, output):
+                    size = 0
+                    prefix = bytearray()
+                    trailer = b""
+                    async for chunk in stream:
+                        size += len(chunk)
+                        if size > limit:
+                            raise ValueError("PDF exceeds size limit")
+                        prefix.extend(chunk[: 8 - len(prefix)])
+                        trailer = (trailer + chunk[-1024:])[-1024:]
+                        await _finish_file_io(output.write, chunk)
+                    if expected_size is not None and expected_size != size:
+                        raise ValueError("PDF length mismatch")
+                    if not re.fullmatch(rb"%PDF-[12]\.[0-9]", prefix) or not trailer.rstrip().endswith(b"%%EOF"):
+                        raise ValueError("Invalid PDF content")
+                return path
+            except _PaperRedirect as redirect:
+                url = urljoin(url, str(redirect))
+    raise ValueError("Too many PDF redirects")
 
 
 async def _managed_afetch(client: Any | None = None, **kwargs: Any) -> Any:
@@ -74,6 +218,14 @@ async def run_arxiv_search_adapter(config: dict[str, Any], context: dict[str, An
     if not query:
         return {"papers": [], "error": "missing_query"}
 
+    try:
+        options = filters.validate(ArxivSearchConfig, config)
+        matches = filters.arxiv_predicate(options)
+    except filters.UnsupportedFilter:
+        return {"papers": [], "error": "unsupported_search_filter"}
+    except ValueError:
+        return {"papers": [], "error": "invalid_search_filter"}
+
     # TEST_MODE: return simulated results without network call
     if _is_test_mode():
         return {
@@ -95,11 +247,11 @@ async def run_arxiv_search_adapter(config: dict[str, Any], context: dict[str, An
             "simulated": True,
         }
 
-    max_results = int(config.get("max_results", 10))
-    sort_by = config.get("sort_by", "relevance")
-    sort_order = config.get("sort_order", "descending")
+    max_results = options.max_results
+    sort_by = options.sort_by
+    sort_order = options.sort_order
 
-    try:
+    def search_papers(stopped: threading.Event) -> list[dict[str, Any]]:
         import arxiv
 
         sort_map = {
@@ -120,7 +272,11 @@ async def run_arxiv_search_adapter(config: dict[str, Any], context: dict[str, An
         )
 
         papers = []
-        for result in search.results():
+        for result in islice(search.results(), max_results):
+            if stopped.is_set():
+                break
+            if not matches(result):
+                continue
             papers.append({
                 "arxiv_id": result.entry_id.split("/")[-1],
                 "title": result.title,
@@ -133,8 +289,13 @@ async def run_arxiv_search_adapter(config: dict[str, Any], context: dict[str, An
                 "doi": result.doi,
             })
 
-        return {"papers": papers, "total_results": len(papers), "query": query}
+        return papers
 
+    try:
+        papers = await _academic_call(search_papers, config, context)
+        return {"papers": papers, "total_results": len(papers), "query": query}
+    except _WorkflowCancelled:
+        return {"__status__": "cancelled"}
     except ImportError:
         return {"papers": [], "error": "arxiv_library_not_installed"}
     except Exception:
@@ -190,33 +351,38 @@ async def run_arxiv_download_adapter(config: dict[str, Any], context: dict[str, 
         }
 
     step_run_id = str(context.get("step_run_id") or f"arxiv_download_{int(time.time() * 1000)}")
-    art_dir = _resolve_artifacts_dir(step_run_id)
-    art_dir.mkdir(parents=True, exist_ok=True)
+
+    def lookup_pdf(_stopped: threading.Event) -> str:
+        import arxiv
+
+        return next(arxiv.Search(id_list=[arxiv_id]).results()).pdf_url
 
     try:
         if arxiv_id:
-            import arxiv
-            paper = next(arxiv.Search(id_list=[arxiv_id]).results())
-            filename = f"{arxiv_id.replace('/', '_')}.pdf"
-            output_path = str(art_dir / filename)
-            paper.download_pdf(dirpath=str(art_dir), filename=filename)
-        else:
-            response = await _managed_afetch(method="GET", url=pdf_url, allow_redirects=True, timeout=60)
-            response.raise_for_status()
-            filename = pdf_url.split("/")[-1] or "paper.pdf"
-            output_path = str(art_dir / filename)
-            # blocking file write must not stall the event loop
-            await asyncio.to_thread(Path(output_path).write_bytes, response.content)
+            pdf_url = await _academic_call(lookup_pdf, config, context)
+
+        art_dir = _resolve_artifacts_dir(step_run_id)
+        art_dir.mkdir(parents=True, exist_ok=True)
+        timeout = _paper_timeout(config, 60.0)
+        with tempfile.TemporaryDirectory(dir=art_dir) as staging:
+            async with asyncio.timeout(timeout):
+                partial = await _wait_for_paper(_stream_pdf(pdf_url, Path(staging)), context)
+            output_path = partial.replace(art_dir / f"paper-{uuid4().hex}.pdf")
 
         if callable(context.get("add_artifact")):
-            context["add_artifact"](
-                type="pdf",
-                uri=f"file://{output_path}",
-                mime_type="application/pdf",
-            )
+            try:
+                context["add_artifact"](
+                    type="pdf",
+                    uri=f"file://{output_path}",
+                    mime_type="application/pdf",
+                )
+            except BaseException:
+                output_path.unlink(missing_ok=True)
+                raise
 
-        return {"pdf_path": output_path, "downloaded": True, "arxiv_id": arxiv_id}
-
+        return {"pdf_path": str(output_path), "downloaded": True, "arxiv_id": arxiv_id}
+    except _WorkflowCancelled:
+        return {"__status__": "cancelled"}
     except ImportError:
         return {"error": "arxiv_library_not_installed", "downloaded": False}
     except Exception:
@@ -254,6 +420,14 @@ async def run_pubmed_search_adapter(config: dict[str, Any], context: dict[str, A
     if not query:
         return {"papers": [], "error": "missing_query"}
 
+    try:
+        options = filters.validate(PubmedSearchConfig, config)
+        restrictions = filters.pubmed_params(options, query)
+    except filters.UnsupportedFilter:
+        return {"papers": [], "error": "unsupported_search_filter"}
+    except ValueError:
+        return {"papers": [], "error": "invalid_search_filter"}
+
     # TEST_MODE: return simulated results without network call
     if _is_test_mode():
         return {
@@ -272,7 +446,7 @@ async def run_pubmed_search_adapter(config: dict[str, Any], context: dict[str, A
             "simulated": True,
         }
 
-    max_results = int(config.get("max_results", 10))
+    max_results = options.max_results
 
     try:
         # Use NCBI E-utilities
@@ -283,7 +457,7 @@ async def run_pubmed_search_adapter(config: dict[str, Any], context: dict[str, A
             search_url = f"{base_url}/esearch.fcgi"
             search_params = {
                 "db": "pubmed",
-                "term": query,
+                **restrictions,
                 "retmax": max_results,
                 "retmode": "json",
             }
@@ -368,6 +542,14 @@ async def run_semantic_scholar_search_adapter(config: dict[str, Any], context: d
     if not query:
         return {"papers": [], "error": "missing_query"}
 
+    try:
+        options = filters.validate(SemanticScholarSearchConfig, config)
+        required, matches = filters.semantic_predicate(options)
+    except filters.UnsupportedFilter:
+        return {"papers": [], "error": "unsupported_search_filter"}
+    except ValueError:
+        return {"papers": [], "error": "invalid_search_filter"}
+
     # TEST_MODE: return simulated results without network call
     if _is_test_mode():
         return {
@@ -387,8 +569,8 @@ async def run_semantic_scholar_search_adapter(config: dict[str, Any], context: d
             "simulated": True,
         }
 
-    max_results = int(config.get("max_results", 10))
-    fields = config.get("fields") or ["title", "authors", "abstract", "year", "citationCount", "url"]
+    max_results = options.max_results
+    fields = options.fields or ["title", "authors", "abstract", "year", "citationCount", "url"]
 
     try:
         response = await _managed_afetch(
@@ -397,7 +579,7 @@ async def run_semantic_scholar_search_adapter(config: dict[str, Any], context: d
             params={
                 "query": query,
                 "limit": max_results,
-                "fields": ",".join(fields),
+                "fields": ",".join(dict.fromkeys([*fields, *required])),
             },
             timeout=30,
         )
@@ -405,7 +587,9 @@ async def run_semantic_scholar_search_adapter(config: dict[str, Any], context: d
         data = response.json()
 
         papers = []
-        for paper in data.get("data", []):
+        for paper in data.get("data", [])[:max_results]:
+            if not matches(paper):
+                continue
             papers.append({
                 "paper_id": paper.get("paperId"),
                 "title": paper.get("title"),
@@ -416,7 +600,8 @@ async def run_semantic_scholar_search_adapter(config: dict[str, Any], context: d
                 "url": paper.get("url"),
             })
 
-        return {"papers": papers, "total_results": data.get("total", len(papers)), "query": query}
+        total = len(papers) if required else data.get("total", len(papers))
+        return {"papers": papers, "total_results": total, "query": query}
 
     except Exception:
         logger.error("Semantic Scholar search error")
@@ -453,6 +638,14 @@ async def run_google_scholar_search_adapter(config: dict[str, Any], context: dic
     if not query:
         return {"papers": [], "error": "missing_query"}
 
+    try:
+        options = filters.validate(GoogleScholarSearchConfig, config)
+        restrictions = filters.scholar_kwargs(options)
+    except filters.UnsupportedFilter:
+        return {"papers": [], "error": "unsupported_search_filter"}
+    except ValueError:
+        return {"papers": [], "error": "invalid_search_filter"}
+
     # TEST_MODE: return simulated results without network call (Google Scholar is rate-limited)
     if _is_test_mode():
         return {
@@ -472,16 +665,16 @@ async def run_google_scholar_search_adapter(config: dict[str, Any], context: dic
             "simulated": True,
         }
 
-    max_results = int(config.get("max_results", 10))
+    max_results = options.max_results
 
-    try:
+    def search_papers(stopped: threading.Event) -> list[dict[str, Any]]:
         from scholarly import scholarly
 
-        search_query = scholarly.search_pubs(query)
+        search_query = scholarly.search_pubs(query, **restrictions)
         papers = []
 
-        for i, result in enumerate(search_query):
-            if i >= max_results:
+        for result in islice(search_query, max_results):
+            if stopped.is_set():
                 break
             papers.append({
                 "title": result.get("bib", {}).get("title", ""),
@@ -493,8 +686,13 @@ async def run_google_scholar_search_adapter(config: dict[str, Any], context: dic
                 "url": result.get("pub_url", ""),
             })
 
-        return {"papers": papers, "total_results": len(papers), "query": query}
+        return papers
 
+    try:
+        papers = await _academic_call(search_papers, config, context)
+        return {"papers": papers, "total_results": len(papers), "query": query}
+    except _WorkflowCancelled:
+        return {"__status__": "cancelled"}
     except ImportError:
         return {"papers": [], "error": "scholarly_library_not_installed"}
     except Exception:
@@ -533,6 +731,14 @@ async def run_patent_search_adapter(config: dict[str, Any], context: dict[str, A
     if not query:
         return {"patents": [], "error": "missing_query"}
 
+    try:
+        options = filters.validate(PatentSearchConfig, config)
+        matches = filters.patent_predicate(options)
+    except filters.UnsupportedFilter:
+        return {"patents": [], "error": "unsupported_search_filter"}
+    except ValueError:
+        return {"patents": [], "error": "invalid_search_filter"}
+
     # TEST_MODE: return simulated results without network call
     if _is_test_mode():
         return {
@@ -553,7 +759,7 @@ async def run_patent_search_adapter(config: dict[str, Any], context: dict[str, A
             "simulated": True,
         }
 
-    max_results = int(config.get("max_results", 10))
+    max_results = options.max_results
 
     # Use Google Patents search via web scraping or API
     try:
@@ -570,6 +776,8 @@ async def run_patent_search_adapter(config: dict[str, Any], context: dict[str, A
                 patents = []
                 for result in data.get("results", {}).get("cluster", [])[:max_results]:
                     patent = result.get("result", {}).get("patent", {})
+                    if not matches(patent):
+                        continue
                     patents.append({
                         "patent_id": patent.get("publication_number", ""),
                         "title": patent.get("title", ""),
