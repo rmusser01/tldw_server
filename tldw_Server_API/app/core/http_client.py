@@ -2434,7 +2434,7 @@ def _normalize_httpx_cache_value(value: Any) -> Any:
             return repr(value)
     if isinstance(value, ssl.SSLContext):
         return ("sslcontext", id(value))
-    return str(value)
+    return value
 
 
 def _httpx_cache_key(
@@ -2878,45 +2878,87 @@ def _check_cert_pins_for_url(
 # --------------------------------------------------------------------------------------
 
 
+def _httpx_proxy_options(
+    parameters: Mapping[str, inspect.Parameter],
+    proxies: str | dict[str, str],
+    options: dict[str, Any],
+    transport_factory: Callable[..., Any] | None,
+) -> dict[str, Any]:
+    """Translate validated proxy settings into one supported HTTPX routing policy."""
+    if options.get("transport") is not None:
+        raise ValueError("HTTPX proxy routes would bypass the supplied transport")
+    if isinstance(proxies, str):
+        if "proxy" in parameters:
+            return {"proxy": proxies}
+        if "proxies" in parameters:
+            return {"proxies": proxies}
+        routes = {"all://": proxies}
+    else:
+        routes = {}
+        for key, value in proxies.items():
+            scheme = key.lower().removesuffix("://")
+            pattern = f"{scheme}://"
+            if scheme not in {"http", "https", "all"} or pattern in routes or not value:
+                raise ValueError("Invalid or duplicate HTTPX proxy scheme")
+            routes[pattern] = value
+        if "proxies" in parameters and "proxy" not in parameters:
+            return {"proxies": routes}
+
+    if "mounts" not in parameters or transport_factory is None:
+        raise TypeError("HTTPX constructor cannot represent the requested proxy routes")
+    settings = {k: options[k] for k in ("verify", "trust_env", "limits", "http2") if k in options}
+    result: dict[str, Any] = {}
+    if settings.get("trust_env", True):
+        # HTTPX otherwise adds environment mounts, including more specific NO_PROXY
+        # routes. Preserve environment CA selection without overriding explicit routes.
+        result["transport"] = transport_factory(**settings)
+    result["mounts"] = {pattern: transport_factory(proxy=url, **settings) for pattern, url in routes.items()}
+    return result
+
+
 def _instantiate_client(factory: Callable[..., _Client], kwargs: dict[str, Any]) -> _Client:
-    """Instantiate httpx client tolerating version differences in kwargs.
-
-    On TypeError mentioning an unexpected keyword argument, remove that kwarg
-    and retry. This also supports tests that stub `httpx.Client` with a minimal
-    constructor accepting only a subset (e.g., just `timeout`).
-    """
-    import re as _re
-
+    """Construct once. Never interpret an internal TypeError as an unsupported option."""
     from tldw_Server_API.app.core.Utils.egress import public_url_policy_active
 
-    while True:
+    parameters = inspect.signature(factory).parameters
+    accepts_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values())
+    # Simple fetch supplies only a subset of these keys. The convenience
+    # factories also request defaults by passing None. Never filter an explicit
+    # option just because a partial constructor does not declare it.
+    supported = set(kwargs if accepts_kwargs else parameters)
+    if public_url_policy_active():
+        supported.update({"headers", "trust_env"})
+    defaults = {key for key, value in kwargs.items() if value is None and key in supported}
+    options = {key: value for key, value in kwargs.items() if value is not None}
+    proxies = options.pop("proxies", None)
+    if "trust_env" in defaults:
+        options["trust_env"] = DEFAULT_TRUST_ENV
+    if "timeout" in defaults:
+        options["timeout"] = (
+            _httpx_timeout_from_defaults() if hasattr(_resolve_httpx(), "Timeout") else DEFAULT_READ_TIMEOUT
+        )
+    if "limits" in defaults and (limits := _httpx_limits_default()) is not None:
+        options["limits"] = limits
+    if "http2" in defaults:
+        options["http2"] = True
+    if "follow_redirects" in defaults:
+        options["follow_redirects"] = False
+    if "headers" in defaults or "headers" in options:
+        options["headers"] = {**_build_default_headers(), **(options.get("headers") or {})}
+    if "event_hooks" not in supported:
+        options.pop("event_hooks", None)
+
+    if options.get("http2"):
         try:
-            return factory(**kwargs)
-        except TypeError as e:
-            msg = str(e)
-            # Look for patterns like: "unexpected keyword argument 'foo'"
-            m = _re.search(r"unexpected keyword argument ['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]", msg)
-            key = m.group(1) if m else None
-            if public_url_policy_active() and (key in {"trust_env", "headers", "transport", "verify"} or key is None):
-                raise
-            if key and key in kwargs:
-                kwargs.pop(key, None)
-                continue
-            # Fallback: remove commonly problematic kwargs if present, then retry once
-            removed_any = False
-            for k in ["limits", "http2", "proxies", "headers", "transport", "trust_env", "base_url", "verify"]:
-                if k in kwargs:
-                    kwargs.pop(k, None)
-                    removed_any = True
-            if removed_any:
-                continue
-            raise
-        except ImportError as e:
-            # Gracefully disable http2 if h2 not installed
-            if "Using http2=True" in str(e) and kwargs.get("http2"):
-                kwargs["http2"] = False
-                continue
-            raise
+            import h2  # noqa: F401
+        except ImportError:
+            options["http2"] = False
+
+    if proxies:
+        hx = _resolve_httpx()
+        transport_name = "AsyncHTTPTransport" if factory is getattr(hx, "AsyncClient", None) else "HTTPTransport"
+        options.update(_httpx_proxy_options(parameters, proxies, options, getattr(hx, transport_name, None)))
+    return factory(**options)
 
 
 def create_async_client(
@@ -2925,56 +2967,36 @@ def create_async_client(
     limits: httpx.Limits | None = None,
     base_url: str | None = None,
     proxies: str | dict[str, str] | None = None,
-    trust_env: bool = DEFAULT_TRUST_ENV,
-    http2: bool = True,
+    trust_env: bool | None = None,
+    http2: bool | None = None,
     http3: bool = False,  # placeholder for future
     headers: dict[str, str] | None = None,
-    transport: httpx.BaseTransport | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
     enforce_tls_min_version: bool = ENFORCE_TLS_MIN,
     tls_min_version: str = TLS_MIN_VERSION,
     cert_pinning: dict[str, set[str]] | None = None,
     verify: bool | str | ssl.SSLContext | None = None,
 ) -> httpx.AsyncClient:
+    """Create a client with optional allowlisted proxy URLs by scheme.
+
+    A proxy and a custom transport are mutually exclusive. Omitted options
+    use the configured environment policy and enable HTTP/2 when available.
+    """
     _hx = _resolve_httpx()
     if _hx is None:  # pragma: no cover
         raise RuntimeError("httpx is not available")  # noqa: TRY003
     _validate_proxies_or_raise(proxies)
-    # Build a timeout value tolerant of stubbed httpx without Timeout class
-    to: float | httpx.Timeout
-    if isinstance(timeout, httpx.Timeout):
-        to = timeout
-    elif hasattr(_hx, "Timeout"):
-        try:
-            to = (
-                timeout
-                if isinstance(timeout, _hx.Timeout)
-                else (timeout if timeout is not None else _httpx_timeout_from_defaults())
-            )
-        except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
-            to = timeout if timeout is not None else DEFAULT_READ_TIMEOUT
-        if not isinstance(to, getattr(_hx, "Timeout", object)):
-            try:
-                to = _hx.Timeout(float(to) if isinstance(to, (int, float)) else DEFAULT_READ_TIMEOUT)
-            except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
-                to = float(timeout) if isinstance(timeout, (int, float)) else DEFAULT_READ_TIMEOUT
-    else:
-        to = float(timeout) if isinstance(timeout, (int, float)) else DEFAULT_READ_TIMEOUT
-    hdrs = _build_default_headers()
-    if headers:
-        hdrs.update(headers)
     verify_ctx = _build_ssl_context(enforce_tls_min_version, tls_min_version)
     kwargs: dict[str, Any] = {
-        "timeout": to,
+        "timeout": timeout,
+        "limits": limits,
         "trust_env": trust_env,
         "http2": http2,
         "proxies": proxies,
-        "headers": hdrs,
+        "headers": headers,
         "transport": transport,
     }
     kwargs["event_hooks"] = {"response": [_capture_error_body_hook_async]}
-    lim = limits or _httpx_limits_default()
-    if lim is not None:
-        kwargs["limits"] = lim
     if verify is not None:
         kwargs["verify"] = verify
     elif verify_ctx is not None:
@@ -3004,58 +3026,38 @@ def create_client(
     limits: httpx.Limits | None = None,
     base_url: str | None = None,
     proxies: str | dict[str, str] | None = None,
-    trust_env: bool = DEFAULT_TRUST_ENV,
-    http2: bool = True,
+    trust_env: bool | None = None,
+    http2: bool | None = None,
     http3: bool = False,  # placeholder for future
     headers: dict[str, str] | None = None,
     transport: httpx.BaseTransport | None = None,
-    follow_redirects: bool = False,
+    follow_redirects: bool | None = None,
     enforce_tls_min_version: bool = ENFORCE_TLS_MIN,
     tls_min_version: str = TLS_MIN_VERSION,
     cert_pinning: dict[str, set[str]] | None = None,
     verify: bool | str | ssl.SSLContext | None = None,
 ) -> httpx.Client:
+    """Create a client with optional allowlisted proxy URLs by scheme.
+
+    A proxy and a custom transport are mutually exclusive. Omitted options
+    use the configured environment policy and enable HTTP/2 when available.
+    """
     _hx = _resolve_httpx()
     if _hx is None:  # pragma: no cover
         raise RuntimeError("httpx is not available")  # noqa: TRY003
     _validate_proxies_or_raise(proxies)
-    # Build a timeout value tolerant of stubbed httpx without Timeout class
-    to: float | httpx.Timeout
-    if isinstance(timeout, httpx.Timeout):
-        to = timeout
-    elif hasattr(_hx, "Timeout"):
-        try:
-            to = (
-                timeout
-                if isinstance(timeout, _hx.Timeout)
-                else (timeout if timeout is not None else _httpx_timeout_from_defaults())
-            )
-        except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
-            to = timeout if timeout is not None else DEFAULT_READ_TIMEOUT
-        if not isinstance(to, getattr(_hx, "Timeout", object)):
-            try:
-                to = _hx.Timeout(float(to) if isinstance(to, (int, float)) else DEFAULT_READ_TIMEOUT)
-            except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
-                to = float(timeout) if isinstance(timeout, (int, float)) else DEFAULT_READ_TIMEOUT
-    else:
-        to = float(timeout) if isinstance(timeout, (int, float)) else DEFAULT_READ_TIMEOUT
-    hdrs = _build_default_headers()
-    if headers:
-        hdrs.update(headers)
     verify_ctx = _build_ssl_context(enforce_tls_min_version, tls_min_version)
     kwargs: dict[str, Any] = {
-        "timeout": to,
+        "timeout": timeout,
+        "limits": limits,
         "trust_env": trust_env,
         "http2": http2,
         "proxies": proxies,
-        "headers": hdrs,
+        "headers": headers,
         "transport": transport,
         "follow_redirects": follow_redirects,
     }
     kwargs["event_hooks"] = {"response": [_capture_error_body_hook]}
-    lim = limits or _httpx_limits_default()
-    if lim is not None:
-        kwargs["limits"] = lim
     if verify is not None:
         kwargs["verify"] = verify
     elif verify_ctx is not None:
