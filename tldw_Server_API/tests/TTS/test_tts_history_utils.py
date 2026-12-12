@@ -1,10 +1,9 @@
 import hashlib
 import hmac
 import json
+from itertools import product
 
 import pytest
-from hypothesis import given
-from hypothesis import strategies as st
 
 from tldw_Server_API.app.core.TTS.utils import (
     build_tts_segments_payload,
@@ -164,34 +163,28 @@ def test_build_tts_segments_payload_adds_most_recent_successes_after_failed() ->
     assert kept_successes == list(range(300 - len(kept_successes), 300))
 
 
-@given(
-    st.lists(
-        st.tuples(
-            st.sampled_from(["failed", "success"]),
-            st.sampled_from(["", "plain", '"\\\n\x00', "é界🎧", "x" * 128]),
-        ),
-        min_size=1,
-        max_size=20,
-    )
-)
-def test_segment_budget_distinguishes_exact_fit_from_one_byte_short(entries: list[tuple[str, str]]) -> None:
-    """Changing false to true frees exactly one byte even for escaped metadata."""
-    segments = [{"status": status, "detail": detail} for status, detail in entries]
-    failed = sum(status == "failed" for status, _ in entries)
-    expected = {
-        "segments": segments,
-        "summary": {
-            "total": len(entries),
-            "success": len(entries) - failed,
-            "failed": failed,
-            "total_duration_ms": None,
-            "max_attempts": None,
-        },
-        "truncated": False,
-    }
-    limit = _json_size_bytes(expected)
-    assert build_tts_segments_payload(segments, max_bytes=limit) == expected
-    assert build_tts_segments_payload(segments, max_bytes=limit - 1) == {**expected, "truncated": True}
+def test_segment_budget_distinguishes_exact_fit_from_one_byte_short() -> None:
+    """Exhaust short sequences of escaped values, failures and successes at both boundaries."""
+    details = ("", "plain", '"\\\n\x00', "é界🎧", "x" * 128)
+    cases = list(product(("failed", "success"), details))
+    for length in (1, 2, 3):
+        for entries in product(cases, repeat=length):
+            segments = [{"status": status, "detail": detail} for status, detail in entries]
+            failed = sum(status == "failed" for status, _ in entries)
+            expected = {
+                "segments": segments,
+                "summary": {
+                    "total": len(entries),
+                    "success": len(entries) - failed,
+                    "failed": failed,
+                    "total_duration_ms": None,
+                    "max_attempts": None,
+                },
+                "truncated": False,
+            }
+            limit = _json_size_bytes(expected)
+            assert build_tts_segments_payload(segments, max_bytes=limit) == expected
+            assert build_tts_segments_payload(segments, max_bytes=limit - 1) == {**expected, "truncated": True}
 
 
 @pytest.mark.parametrize("oversized", ["x" * 65536, object()], ids=["huge", "unencodable"])
