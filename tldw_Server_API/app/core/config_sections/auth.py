@@ -18,6 +18,15 @@ class AuthConfig:
     single_user_fixed_id: int
 
 
+def virtual_key_usage_ttl_seconds(env: Mapping[str, str] | None = None) -> int:
+    """Keep local quota counters for the configured idle time, at least one minute."""
+    value = resolve(("VK_USAGE_TTL_SECONDS",), env=env, default="3600").value
+    try:
+        return max(int(value or "3600"), 60)
+    except ValueError:
+        return 3600
+
+
 def resolve_auth_mode(config_parser: ConfigParserLike | None, env: Mapping[str, str] | None = None) -> Resolved:
     """The AuthNZ overlay's rule: exact-case env, then ``[AuthNZ] auth_mode``, then ``single_user``.
 

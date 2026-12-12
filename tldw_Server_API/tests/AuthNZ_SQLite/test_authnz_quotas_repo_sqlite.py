@@ -1,15 +1,14 @@
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
+
+from tldw_Server_API.tests.helpers.virtual_quota_fallback import verify_quota_recovery
 
 
 @pytest.mark.asyncio
 async def test_authnz_quotas_repo_sqlite_increment_and_check(tmp_path, monkeypatch, fresh_services):
     """AuthnzQuotasRepo increment helpers should work on SQLite."""
     from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
-    from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
     from tldw_Server_API.app.core.AuthNZ.repos.quotas_repo import AuthnzQuotasRepo
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 
@@ -71,3 +70,5 @@ async def test_authnz_quotas_repo_sqlite_increment_and_check(tmp_path, monkeypat
     assert allowed4 is True and count4 == 1
     assert allowed5 is True and count5 == 2
     assert allowed6 is False and count6 == 3
+
+    await verify_quota_recovery(pool, 123)
