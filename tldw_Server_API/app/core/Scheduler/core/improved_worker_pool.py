@@ -20,7 +20,7 @@ from typing import Any, Optional
 from loguru import logger
 
 from ..base import Task, TaskStatus
-from ..base.exceptions import WorkerError
+from ..base.exceptions import PermanentTaskError, WorkerError
 from ..base.queue_backend import QueueBackend
 from ..base.registry import TaskRegistry
 from ..config import SchedulerConfig
@@ -413,6 +413,7 @@ class ImprovedWorker:
                     accepted = await self.backend.nack(
                         task.id,
                         error,
+                        retry=not isinstance(e, PermanentTaskError),
                         lease_id=lease_id,
                         worker_id=self.worker_id,
                     )
