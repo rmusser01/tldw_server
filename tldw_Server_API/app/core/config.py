@@ -11,7 +11,8 @@ import json
 import os
 import platform
 import threading
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Iterator, Mapping, MutableMapping
+from contextvars import ContextVar
 from dataclasses import asdict
 from functools import lru_cache
 from pathlib import Path
@@ -454,6 +455,17 @@ def chat_queued_execution_enabled(config_parser: ConfigParserLike | None = None)
 
 
 ACTUAL_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
+_initialize_storage_directories = ContextVar("initialize_storage_directories", default=True)
+
+
+@contextlib.contextmanager
+def config_without_storage_initialization() -> Iterator[None]:
+    """Load the usual settings without creating configured storage directories."""
+    token = _initialize_storage_directories.set(False)
+    try:
+        yield
+    finally:
+        _initialize_storage_directories.reset(token)
 
 _INGESTION_SOURCE_ALLOWED_ROOT_SECTION = "Files"
 _INGESTION_SOURCE_ALLOWED_ROOT_KEY = "ingestion_source_allowed_roots"
@@ -2355,21 +2367,16 @@ def load_settings():
     if not config_dict["SINGLE_USER_MODE"] and not config_dict["USERS_DB_CONFIGURED"]:
          _log_warning("Multi-user mode enabled (APP_MODE=multi), but USERS_DB_ENABLED is not 'true'. User authentication will likely fail.")
 
-    # Create necessary directories if they don't exist
-    # Ensure main SQLite database directory exists
-    if config_dict["DATABASE_URL"].startswith("sqlite:///"):
-        main_db_file_path_str = config_dict["DATABASE_URL"].replace("sqlite:///", "")
-        # Path() can take a full file path string.
-        main_db_file_path = Path(main_db_file_path_str)
-        # Ensure the path is absolute if it was constructed from env var and relative
-        if not main_db_file_path.is_absolute():
-             main_db_file_path = ACTUAL_PROJECT_ROOT / main_db_file_path
-        main_db_file_path.parent.mkdir(parents=True, exist_ok=True)
-        _log_info(f"Ensured main SQLite database directory exists: {main_db_file_path.parent}")
+    if _initialize_storage_directories.get():
+        if config_dict["DATABASE_URL"].startswith("sqlite:///"):
+            main_db_file_path = Path(config_dict["DATABASE_URL"].removeprefix("sqlite:///"))
+            if not main_db_file_path.is_absolute():
+                main_db_file_path = ACTUAL_PROJECT_ROOT / main_db_file_path
+            main_db_file_path.parent.mkdir(parents=True, exist_ok=True)
+            _log_info(f"Ensured main SQLite database directory exists: {main_db_file_path.parent}")
 
-    # Ensure USER_DB_BASE_DIR exists (base for user-specific SQLite and ChromaDB)
-    config_dict["USER_DB_BASE_DIR"].mkdir(parents=True, exist_ok=True)
-    _log_info(f"Ensured user data base directory exists: {config_dict['USER_DB_BASE_DIR']}")
+        config_dict["USER_DB_BASE_DIR"].mkdir(parents=True, exist_ok=True)
+        _log_info(f"Ensured user data base directory exists: {config_dict['USER_DB_BASE_DIR']}")
 
     return config_dict
 

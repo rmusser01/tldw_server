@@ -65,6 +65,33 @@ def _create_audio_studio_project(
     )
 
 
+def test_missing_section_audio_head_has_version_zero(db_user_1: CollectionsDatabase) -> None:
+    project = _create_audio_studio_project(db_user_1, project_id="old_project", title="Old project")
+    db_user_1.upsert_audio_studio_section(
+        project_row_id=project.id,
+        section_id="chapter",
+        base_revision_id="rev_001",
+        revision_id="rev_chapter",
+        workflow="narration",
+        title="Chapter",
+        body_text="Chapter text",
+        speaker_id=None,
+        order_index=0,
+        settings_json="{}",
+        content_hash="chapter_hash",
+        payload_json="{}",
+    )
+
+    snapshot = db_user_1.get_audio_studio_section_audio_snapshot(project.id, "chapter")
+
+    assert snapshot.project.current_revision_id == "rev_chapter"  # nosec B101
+    assert snapshot.head.audio_state_version == 0  # nosec B101
+    assert snapshot.head.edit_revision_id is None  # nosec B101
+    assert snapshot.head.ready_artifact_id is None  # nosec B101
+    with pytest.raises(KeyError):
+        db_user_1.get_audio_studio_section_audio_snapshot(project.id, "unknown")
+
+
 def test_audio_studio_project_crud_and_owner_isolation(
     db_user_1: CollectionsDatabase,
     isolated_collections_base: Path,

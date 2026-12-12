@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs"
+import { readFileSync, realpathSync } from "node:fs"
 import { createRequire } from "node:module"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
@@ -45,12 +45,9 @@ describe("Next dev watch guard", () => {
   }
 
   it("uses the qualified Turbopack runtime while preserving an explicit webpack fallback", () => {
-    expect(packageJson.scripts?.dev).toBe("next dev")
-    expect(packageJson.scripts?.["dev:webpack"]).toBe("next dev --webpack")
-    expect(packageJson.scripts?.["dev:turbopack"]).toBe("next dev")
-    expect(packageJson.scripts?.["dev:webpack"]).not.toBe(
-      packageJson.scripts?.["dev:turbopack"],
-    )
+    expect(packageJson.scripts?.dev?.split(" && ").at(-1)).toBe("next dev")
+    expect(packageJson.scripts?.["dev:webpack"]?.split(" && ").at(-1)).toBe("next dev --webpack")
+    expect(packageJson.scripts?.["dev:turbopack"]?.split(" && ").at(-1)).toBe("next dev")
   })
 
   it("ignores backend runtime output for webpack dev fallback", () => {
@@ -150,12 +147,14 @@ describe("Next dev watch guard", () => {
   it("deduplicates antd across apps/tldw-frontend and packages/ui in webpack and turbopack", async () => {
     const nextConfig = await loadNextConfig()
     const expectedAntdPath = path.resolve(__dirname, "../node_modules/antd")
-    expect(nextConfig.turbopack?.resolveAlias?.antd).toBe("./node_modules/antd")
+    const turboAlias = nextConfig.turbopack?.resolveAlias?.antd
+    expect(path.isAbsolute(turboAlias)).toBe(false)
+    expect(realpathSync(path.resolve(__dirname, "..", turboAlias))).toBe(realpathSync(expectedAntdPath))
 
     const webpackConfig = nextConfig.webpack({
       resolve: { alias: {} },
       watchOptions: {},
     })
-    expect(webpackConfig.resolve.alias.antd).toBe(expectedAntdPath)
+    expect(realpathSync(webpackConfig.resolve.alias.antd)).toBe(realpathSync(expectedAntdPath))
   })
 })
