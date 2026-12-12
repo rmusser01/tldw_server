@@ -129,6 +129,37 @@ def test_cache_response_and_get_cached_response_roundtrip():
     assert cached_payload == payload
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_cache_fill_serializes_once_and_preserves_wire_format(monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
+    """The ETag covers the exact JSON bytes Redis stores, including escaped Unicode and converted dates."""
+    import hashlib
+    import json
+    from datetime import date
+    from unittest.mock import Mock
+
+    client = _FakeRedis() if enabled else None
+    monkeypatch.setattr(cache, "get_cache_client", lambda: client)
+    payload = {
+        "chapters": [{"title": f"章 {i} | café", "pages": list(range(50))} for i in range(1000)],
+        "published": date(2026, 1, 2),
+    }
+    legacy = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+    expected = hashlib.md5(legacy.encode(), usedforsecurity=False).hexdigest()
+    assert cache.generate_etag(payload) == expected
+
+    serialize = Mock(wraps=cache._serialize_for_etag)
+    monkeypatch.setattr(cache, "_serialize_for_etag", serialize)
+    assert cache.cache_response("outline", payload) == expected
+    if client is None:
+        assert cache.get_cached_response("outline") is None
+    else:
+        assert client.kv["outline"] == f"{expected}|{legacy}"
+        client.kv["existing"] = f"{expected}|{legacy}".encode()
+        for key in ("outline", "existing"):
+            assert cache.get_cached_response(key) == (expected, json.loads(legacy))
+    assert serialize.call_count == 1
+
+
 def test_invalidate_media_cache_uses_index_and_scan():
     class _ScanRedis(_FakeRedis):
         def scan(self, cursor=0, match=None, count=None):
