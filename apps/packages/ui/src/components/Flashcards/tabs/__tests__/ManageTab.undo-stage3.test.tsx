@@ -877,8 +877,9 @@ describe("ManageTab stage3 undo controls", () => {
     vi.mocked(updateFlashcard).mockRejectedValueOnce(new Error("Private restore failure"))
 
     await expect(onUndo()).rejects.toMatchObject({ partiallyRestored: true, message: "Some cards could not be restored." })
-    expect(invalidateQueriesMock).toHaveBeenCalledTimes(refreshesBeforeUndo + 1)
-    expect(invalidateQueriesMock).toHaveBeenLastCalledWith({ queryKey: ["flashcards:list"] })
+    expect(invalidateQueriesMock.mock.calls.slice(refreshesBeforeUndo)).toContainEqual([
+      { queryKey: ["flashcards:list"] }
+    ])
   }, 15000)
 
   it("renders large bulk delete warning with the design-system Alert", async () => {

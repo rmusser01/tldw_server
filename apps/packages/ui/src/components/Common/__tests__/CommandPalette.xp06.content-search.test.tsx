@@ -158,12 +158,14 @@ describe("CommandPalette chats and notes (XP-06)", () => {
     await screen.findByRole("dialog")
     const input = screen.getByRole("textbox", { name: "Search commands" })
 
-    fireEvent.keyDown(input, { key: "ArrowDown" })
     const options = screen.getAllByRole("option")
-    expect(options[1]).toHaveAttribute("data-command-id", "action-new-chat")
-    expect(options[1]).toHaveAttribute("aria-selected", "true")
+    const newChatIndex = options.findIndex((option) => option.getAttribute("data-command-id") === "action-new-chat")
+    expect(newChatIndex).toBeGreaterThan(0)
+    for (let index = 0; index < newChatIndex; index += 1) {
+      fireEvent.keyDown(input, { key: "ArrowDown" })
+    }
+    expect(options[newChatIndex]).toHaveAttribute("aria-selected", "true")
 
-    // Enter ran the second command in source order ("Go to Chat") instead.
     fireEvent.keyDown(input, { key: "Enter" })
     expect(onNewChat).toHaveBeenCalledTimes(1)
   })

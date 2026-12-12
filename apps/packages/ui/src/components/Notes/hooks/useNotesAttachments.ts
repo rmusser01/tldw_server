@@ -71,9 +71,14 @@ export function useNotesAttachments({
     }
   }, [])
 
-  const insertLinks = React.useCallback((target: AttachmentTarget, links: readonly NotesAttachmentLink[]) => {
+  const isTargetCurrent = React.useCallback((target: AttachmentTarget) => {
     const { editor: current, editorDisabled: disabled } = currentRef.current
-    if (disabled || !target.selection.isSelectionCurrent()) return false
+    return !disabled && String(current.selectedId) === target.noteId && target.selection.isSelectionCurrent()
+  }, [])
+
+  const insertLinks = React.useCallback((target: AttachmentTarget, links: readonly NotesAttachmentLink[]) => {
+    if (!isTargetCurrent(target)) return false
+    const { editor: current } = currentRef.current
     const markdown = links.map(link => toAttachmentMarkdown(link.name, link.url, link.contentType)).join('\n')
     const content = current.readContent()
     const textarea = current.contentTextareaRef.current
@@ -90,7 +95,7 @@ export function useNotesAttachments({
       const caret = cursor.start + markdown.length
       window.requestAnimationFrame(() => {
         const latest = currentRef.current.editor
-        if (!target.selection.isSelectionCurrent() || latest.readContent() !== next ||
+        if (!isTargetCurrent(target) || latest.readContent() !== next ||
             latest.contentTextareaRef.current !== cursor.element || document.activeElement !== cursor.element) return
         cursor.element.setSelectionRange(caret, caret)
         latest.setEditorCursorIndex(caret)
@@ -98,7 +103,7 @@ export function useNotesAttachments({
       })
     }
     return true
-  }, [])
+  }, [isTargetCurrent])
 
   const openAttachmentPicker = React.useCallback(() => {
     const { editor: current, editorDisabled: disabled } = currentRef.current
@@ -120,14 +125,14 @@ export function useNotesAttachments({
       try {
         options = await operation.requestOptions()
       } catch (error) {
-        if (target.selection.isSelectionCurrent()) {
+        if (isTargetCurrent(target)) {
           message.error(formatServerRequestErrorToast(error, t('option:notesSearch.attachmentUploadStartFailed', {
             defaultValue: 'Could not start the attachment upload.'
           }), t))
         }
         return
       }
-      if (!target.selection.isSelectionCurrent()) return
+      if (!isTargetCurrent(target)) return
       const uploaded: NotesAttachmentLink[] = []
       const failures: unknown[] = []
       for (const file of files) {
@@ -166,7 +171,7 @@ export function useNotesAttachments({
     } finally {
       operation.release()
     }
-  }, [beginNoteMutation, insertLinks, message, t])
+  }, [beginNoteMutation, insertLinks, isTargetCurrent, message, t])
 
   const handleAttachmentInputChange = React.useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
     const input = event.currentTarget
@@ -174,8 +179,8 @@ export function useNotesAttachments({
     const target = pickerTarget.current
     pickerTarget.current = null
     input.value = ''
-    if (target?.selection.isSelectionCurrent() && files.length) void uploadFiles(target, files)
-  }, [uploadFiles])
+    if (target && files.length && isTargetCurrent(target)) void uploadFiles(target, files)
+  }, [isTargetCurrent, uploadFiles])
 
   const openUploadedAttachments = React.useCallback(() => {
     const target = captureTarget()

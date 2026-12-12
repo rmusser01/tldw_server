@@ -1,11 +1,14 @@
 ---
-id: TASK-16016
+id: TASK-16370
 title: 'GitHub #3132: Explain failed Notes exports and Chat document requests'
 status: In Progress
 labels:
 - frontend
 - accessibility
 - copy
+references:
+- https://github.com/rmusser01/tldw_server/issues/3132
+- https://github.com/rmusser01/tldw_server/pull/4240
 ---
 
 ## Description
@@ -165,6 +168,14 @@ Conversation context recovery preserves the current settings write and ownership
 The side-panel Conversation context popover now uses shared request guidance for failed option loads and unconfirmed saves. It keeps confirmed choices visible, retires notifications when the request owner changes, and shows the inline feedback as an alert. Verified against origin/dev 9eb144821c. The focused run passed 109 tests in 12 suites and the combined run passed 3,535 tests in 158 suites. All 214 updated English values match the extension mirror. Copy lint, targeted ESLint, shared UI lint, import cycles and git diff --check passed. TypeScript reproduced the same 12 dev diagnostics. Bandit found zero production findings and only ordinary pytest asserts in the test file. The two popover files merge cleanly with the typography draft #4102.
 A pending context save follows the chat across an ordinary rerender, even when the settings callback is recreated. The side panel remounts at account changes. A deferred failure can still explain the outcome in the initiating chat and stays hidden after navigating elsewhere.
 Final verification of the same-chat rerender case covered 3,535 tests across 158 suites. One cold Retry account retirement assertion counted an extra storage write in the parallel run. The fixture uses a stub composer, and all 290 cases passed when that ownership suite was rerun in isolation. All other suites passed the parallel run. Final typecheck exactly matched the 12 existing diagnostics, required UI lint had zero failures, and all 214 English mirror values matched.
+Renumbered from TASK-16016 during review of #4240 to avoid a task collision on dev under ADR-084.
+Refreshed PR #4240 against dev 5dc32728de and resolved 18 conflicts. Chat exports preserve the initiating account, scoped cancellation, single live announcement, and separate Full Graph Backup. Both composers use the shared voice stream while retaining localized recovery.
+Notes keeps the canonical attachment inspector and scoped upload and link insertion. The inspector shares the editor disabled state and checks the captured note before dispatch and insertion. The deferred note-read regression failed before the fix and passed after it. A previously inserted filename link may require reinsertion after the attachment is renamed.
+Final verification passed 456 focused frontend tests across nine suites. The wider 90-suite run passed 2,947 tests. Its 19 failures also reproduced on exact dev. Two related command and voice guards pass in the final rerun, leaving 17 inherited frontend failures. The 32 TypeScript diagnostics match dev exactly. Shared UI lint, the import-cycle check, and copy lint passed, and all 217 changed English entries match the extension mirror.
+The two scoped Notes suites passed 72 tests, the regenerated OpenAPI fingerprint and path union passed their checks, and Bandit found no issues in the endpoint. The combined backend test run passed 80 checks and failed the endpoint monkeypatch ceiling test. Notes now meets its existing ceiling, and 30 overages remain in unchanged endpoint tests. The touched tests report only Bandit B101 assertions.
+ADR required: no. This refresh reuses account scope and view ownership from ADR-044 and ADR-049, the frontend API contract from ADR-069, and the Notes workspace and attachment lifecycle from ADR-142.
+Renumbered this draft’s task from TASK-16016 after dev assigned that ID to the Chat workbench consolidation.
+Rebased #4240 onto a826b72b39. Replayed 39 commits and checked the final source against the independent merge, preserving the attachment guard, bound voice handling, scoped exports and reduced lint suppression counts. Regenerated the API fingerprint. Updated Notes tests for the view selector and Trash radio state. Across 89 UI suites and targeted reruns 2,940 passed. The same 17 failures reproduced on untouched dev (13 cockpit controls, two saved Chat actions and two overflow assertions). 72 Notes API cases passed. ESLint reported 1,403 warnings and no errors. No new Ruff or non-assert Bandit findings. The published TASK-16158 became TASK-16370 after replay and retains its references and In Progress status.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

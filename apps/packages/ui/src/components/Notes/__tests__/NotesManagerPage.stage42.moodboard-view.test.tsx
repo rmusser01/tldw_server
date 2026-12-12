@@ -374,6 +374,7 @@ describe("NotesManagerPage stage 42 moodboard view", () => {
 
     renderPage()
     allowMoodboardFetch = true
+    await openNotesViewSelect()
     fireEvent.click(screen.getByTestId("notes-view-mode-moodboard"))
 
     const error = await screen.findByTestId("notes-list-error-state")
@@ -402,6 +403,7 @@ describe("NotesManagerPage stage 42 moodboard view", () => {
 
     renderPage()
     allowMoodboardFetch = true
+    await openNotesViewSelect()
     fireEvent.click(screen.getByTestId("notes-view-mode-moodboard"))
     await screen.findByTestId("notes-moodboard-card-1")
     fireEvent.click(screen.getByTestId("notes-moodboard-create"))

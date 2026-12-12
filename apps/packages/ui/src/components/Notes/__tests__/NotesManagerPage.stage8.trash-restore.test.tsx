@@ -251,7 +251,7 @@ describe("NotesManagerPage stage 8 trash/restore", () => {
         )
       })
       expect(screen.getByText("Trash note")).toBeInTheDocument()
-      expect(screen.getByTestId("notes-mode-trash")).toHaveAttribute("aria-pressed", "true")
+      expect(screen.getByTestId("notes-mode-trash")).toBeChecked()
       expect(mockMessageSuccess).not.toHaveBeenCalled()
       return
     }
