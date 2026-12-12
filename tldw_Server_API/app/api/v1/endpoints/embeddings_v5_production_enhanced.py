@@ -106,13 +106,17 @@ def _dlq_stream_name(stage: str) -> str:
     stage = stage.strip().lower()
     if stage not in {"chunking", "embedding", "storage", "content"}:
         raise HTTPException(status_code=400, detail="Invalid stage; must be one of chunking|embedding|storage|content")
-    return f"embeddings:{stage}:dlq"
+    from tldw_Server_API.app.core.Embeddings.redis_pipeline import load_queues
+
+    return load_queues().dlq_stream(stage)
 
 def _live_stream_name(stage: str) -> str:
     stage = stage.strip().lower()
     if stage not in {"chunking", "embedding", "storage", "content"}:
         raise HTTPException(status_code=400, detail="Invalid stage; must be one of chunking|embedding|storage|content")
-    return f"embeddings:{stage}"
+    from tldw_Server_API.app.core.Embeddings.redis_pipeline import stream_name
+
+    return stream_name(stage)
 
 
 # Provider models configuration
@@ -1317,15 +1321,17 @@ async def get_dlq_stats(
 ):
     client = await _requests._get_redis_client()
     try:
-        queues = ["embeddings:chunking", "embeddings:embedding", "embeddings:storage", "embeddings:content"]
+        from tldw_Server_API.app.core.Embeddings.redis_pipeline import load_queues
+
+        queues = load_queues()
         depths = {}
         dlq_depths = {}
-        for q in queues:
+        for stage, q in queues.streams.items():
             try:
                 depths[q] = await client.xlen(q)
             except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
                 depths[q] = 0
-            dq = f"{q}:dlq"
+            dq = queues.dlq_stream(stage)
             try:
                 dlq_depths[dq] = await client.xlen(dq)
             except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
@@ -1333,9 +1339,7 @@ async def get_dlq_stats(
         total_dlq = sum(dlq_depths.values())
 
         # Aggregate worker metrics to summarize stage processed/failed
-        stages = {"chunking": {"processed": 0, "failed": 0},
-                  "embedding": {"processed": 0, "failed": 0},
-                  "storage": {"processed": 0, "failed": 0}}
+        stages = {stage: {"processed": 0, "failed": 0} for stage in queues.streams}
         try:
             cursor = 0
             processed = 0

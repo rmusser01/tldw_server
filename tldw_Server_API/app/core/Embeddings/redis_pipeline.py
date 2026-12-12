@@ -87,7 +87,7 @@ def group_name(stage: str) -> str:
 
 
 def dlq_prefix() -> str:
-    return (os.getenv("EMBEDDINGS_REDIS_DLQ_PREFIX") or "embeddings:dlq").strip()
+    return (os.getenv("EMBEDDINGS_REDIS_DLQ_PREFIX") or "").strip()
 
 
 def allow_stub() -> bool:
@@ -103,6 +103,9 @@ class RedisEmbeddingsQueues:
     streams: dict[str, str]
     groups: dict[str, str]
     dlq_prefix: str
+
+    def dlq_stream(self, stage: str) -> str:
+        return f"{self.dlq_prefix}:{stage}" if self.dlq_prefix else f"{self.streams[stage]}:dlq"
 
 
 class RedisEnqueueError(RuntimeError):
