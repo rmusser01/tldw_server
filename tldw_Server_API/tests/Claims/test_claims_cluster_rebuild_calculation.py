@@ -20,11 +20,11 @@ from tldw_Server_API.app.core.DB_Management.media_db.claims_cluster_rebuild_type
 LIMITS = ClusterRebuildLimits(50000, 5000, 33554432, 4096, 2000000, 50000000, 50000)
 
 
-def calculate(rows, *, method="exact", vectors=None, limits=LIMITS, threshold=0.85, min_size=2):
+def calculate(rows, *, method="exact", vectors=None, limits=LIMITS, threshold=0.85, min_size=2, version=1):
     module = importlib.import_module("tldw_Server_API.app.core.Claims_Extraction.claims_cluster_rebuild")
     return module.calculate_claim_cluster_rebuild(
         ClusterSourceSnapshot("1", tuple(rows), "digest"),
-        settings=ClusterRebuildSettings(1, method, min_size, threshold, 1),
+        settings=ClusterRebuildSettings(1, method, min_size, threshold, version),
         limits=limits,
         read_vectors=vectors,
     )
@@ -139,3 +139,45 @@ def test_vector_access_error_is_not_missing_embeddings():
         calculate([row(1, "a")], method="embeddings", vectors=broken)
     assert caught.value.retryable
     assert "private" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("vectors", "threshold", "expected"),
+    [
+        ([[1, 0], [1, 0]], 1.0, [[1, 2]]),
+        ([[1, 0], [3, 4]], 0.6, [[1, 2]]),
+        ([[1, 0], [3, 4]], math.nextafter(0.6, 1.0), []),
+        ([[3, 4], [3, -4], [1, 0]], 0.6, [[1, 3]]),
+    ],
+)
+def test_inclusive_threshold_and_first_centroid_wins_ties(vectors, threshold, expected):
+    from tldw_Server_API.app.core.Claims_Extraction.claims_clustering import ClaimEmbedding, _cluster_embeddings
+
+    rows = [row(i, str(i)) for i in range(1, len(vectors) + 1)]
+    sync = _cluster_embeddings(
+        [ClaimEmbedding(r.claim_id, 1, 0, r.claim_text, v, math.hypot(*v)) for r, v in zip(rows, vectors)],
+        threshold,
+        2,
+    )
+    result = calculate(rows, method="embeddings", vectors=vector_reader(rows, vectors), threshold=threshold, version=2)
+    assert [[m["claim_id"] for m in group["members"]] for group in sync] == expected
+    assert [[m.claim_id for m in group.members] for group in result.assignments] == expected
+    assert [group.representative_claim_id for group in result.assignments] == [ids[0] for ids in expected]
+    assert [group["representative_claim_id"] for group in sync] == [ids[0] for ids in expected]
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_v2_reads_shared_vectors_once_and_counts_missing_rows(missing):
+    rows = [row(1, "same"), row(2, "other"), row(3, "same")]
+    shared = claim_embedding_id(1, 0, "same")
+    other = claim_embedding_id(1, 0, "other")
+    fetched = []
+
+    def read_vectors(ids):
+        fetched.extend(ids)
+        return {other: [0, 1]} if missing else {other: [0, 1], shared: [1, 0]}
+
+    result = calculate(rows, method="embeddings", vectors=read_vectors, threshold=1, min_size=1, version=2)
+    assert fetched == [shared, other]
+    assert result.claims_skipped == (2 if missing else 0)
+    assert [[m.claim_id for m in a.members] for a in result.assignments] == ([[2]] if missing else [[1, 3], [2]])

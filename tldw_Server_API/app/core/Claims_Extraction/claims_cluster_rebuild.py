@@ -1,4 +1,4 @@
-"""Bounded, pure version-1 cluster calculation; never publishes domain data."""
+"""Bounded, pure versioned cluster calculation; never publishes domain data."""
 
 from __future__ import annotations
 
@@ -92,14 +92,20 @@ def calculate_claim_cluster_rebuild(
 
     if read_vectors is None:
         return ClusterCalculation((), "skipped", "no_embeddings", len(rows))
-    ids = tuple(claim_embedding_id(row.media_id, row.chunk_index, row.claim_text) for row in rows)
-    # Legacy IDs can collide: the last source row wins, not every matching row.
-    by_id = dict(zip(ids, rows, strict=True))
+    # V1 jobs retain the mapping and threshold behavior admitted before the fix.
+    legacy = settings.algorithm_version == 1
+    by_id: dict[str, list[ClusterSourceRow]] = {}
+    for row in rows:
+        key = claim_embedding_id(row.media_id, row.chunk_index, row.claim_text)
+        if legacy:
+            by_id[key] = [row]
+        else:
+            by_id.setdefault(key, []).append(row)
     ids = tuple(by_id)
     embeddings: list[tuple[ClusterSourceRow, list[float], float]] = []
     components = 0
     width = None
-    missing = len(rows) - len(ids)
+    missing = len(rows)
     for start in range(0, len(ids), 200):
         batch = ids[start : start + 200]
         try:
@@ -110,7 +116,6 @@ def calculate_claim_cluster_rebuild(
             raise ClusterRebuildStorageError("claims_cluster_vector_access", retryable=True) from exc
         if not isinstance(result, Mapping) or len(result) > len(batch) or any(key not in batch for key in result):
             raise _failure()
-        missing += len(batch) - len(result)
         for embed_id, raw in result.items():
             if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)):
                 raise _failure()
@@ -128,7 +133,9 @@ def calculate_claim_cluster_rebuild(
             if width is not None and len(vector) != width:
                 raise _failure()
             width = len(vector)
-            embeddings.append((by_id[embed_id], vector, _norm(vector)))
+            norm = _norm(vector)
+            embeddings.extend((row, vector, norm) for row in by_id[embed_id])
+            missing -= len(by_id[embed_id])
     if not embeddings:
         return ClusterCalculation((), "skipped", "no_embeddings", missing)
 
@@ -154,7 +161,7 @@ def calculate_claim_cluster_rebuild(
         best_sim = settings.similarity_threshold
         for group in clusters:
             sim = similarity(vector, norm, group.centroid, group.norm)
-            if sim > best_sim:
+            if sim > best_sim or (not legacy and best is None and sim == best_sim):
                 best, best_sim = group, sim
         if best is None:
             clusters.append(_Group([entry], list(vector), list(vector), norm))

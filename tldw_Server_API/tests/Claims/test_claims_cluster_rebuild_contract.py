@@ -29,7 +29,7 @@ def test_exact_threshold_is_not_a_semantic_setting():
         ("version", 2),
         ("version", 1.0),
         ("algorithm_version", False),
-        ("algorithm_version", 2),
+        ("algorithm_version", 3),
         ("min_size", True),
         ("min_size", 0),
         ("min_size", 1001),
