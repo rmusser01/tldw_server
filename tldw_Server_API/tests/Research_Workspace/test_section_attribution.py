@@ -571,3 +571,23 @@ def test_inline_note_boundaries_remain_exact_and_disjoint(number, text):
     assert first["end_char"] <= second["start_char"]
     assert source[first["start_char"]:first["end_char"]] == f"{number}. {text}".rstrip()
     assert first["status"] == "linked" and second["status"] == "unresolved"
+
+
+@pytest.mark.parametrize("marker,linked", [
+    ("<sup>53</sup>", True), ("<sup>53]", False), ("[53</sup>", False),
+    ("<sup>053</sup>", False), ("<sup>53</sup> [53]", False),
+])
+def test_superscript_backlink_requires_one_complete_marker(marker, linked):
+    """Only one exact marker in the verified body can identify the contributor."""
+    section, snapshot = footnote_fixture(first_marker=marker)
+    source = snapshot["content"].replace("functions [53]", "functions     ")
+    snapshot["content"] = source
+    contexts = module().build_section_attribution_contexts(section, snapshot)
+    note = contexts[-1]["footnotes"][1]
+    if linked:
+        backlink = note["body_marker"]
+        assert source[backlink["start_char"]:backlink["end_char"]] == backlink["quote"] == marker
+        assert note["contribution_start_char"] == contexts[0]["start_char"]
+    else:
+        assert note["status"] == "unresolved"
+        assert "body_marker" not in note

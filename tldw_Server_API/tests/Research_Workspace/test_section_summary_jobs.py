@@ -2352,6 +2352,8 @@ async def test_large_overview_grounds_each_draft_group_with_its_own_exact_passag
     assert all(sum(item["text"] in prompt for item in evidence.values()) == 1 for prompt in prompts[1:])
     for index, prompt in enumerate(prompts[1:], 1):
         assert "who acts" in prompt and "prerequisites and exceptions" in prompt
+        assert "similar standards into identical ones" in prompt
+        assert "views explicitly attributed to a group" in prompt
         assert f"Author caveat {index}." in prompt
         assert f"Author caveat {3 - index}." not in prompt
         assert f"Agency {index}" in prompt

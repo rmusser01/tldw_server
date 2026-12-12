@@ -45,3 +45,17 @@ Require an explicit comparison for each assertion. Keep heading text and source 
 Replay the frozen document and regression cases through Luna. Report false approvals, rejected positives and unchecked items separately. Run local tests, static checks and PR checks.
 
 [Replay results](../../Reviews/POLITICAL_PDF_PROPOSITIONS_2026_12_11.md). The 419 targeted tests and Ruff passed. Bandit found no production issues.
+
+## Stage 10: Reproduce false rejections (complete)
+
+TASK-15505.6. Check the four rejected controls against their exact passages. ADR required: no. The existing proposed [ADR-152](../../ADR/152-research-citation-bound-claims-verification.md) citation boundary remains unchanged.
+
+## Stage 11: Repair binding and test near misses (complete)
+
+Accept unique literal superscript backlinks. Preserve ambiguity and source offsets. Compare qualified summaries against explicit overreach and retain all original labels.
+
+## Stage 12: Verify the fixed inputs (local checks complete, CI pending)
+
+Replay Luna on the same source, check all 18 original negatives and report changes in rejected positives. Run targeted tests, lint, Bandit and PR gates.
+
+501 tests passed with the Hypothesis plugin. Ruff passed. Bandit flagged only test assertions. [Comparison and remaining disagreements](../../Reviews/POLITICAL_PDF_PROPOSITIONS_2026_12_11.md#follow-up-on-rejected-positives).

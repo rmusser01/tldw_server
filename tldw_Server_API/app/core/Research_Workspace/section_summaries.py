@@ -574,6 +574,8 @@ _OVERVIEW_GROUNDING = (
     "For each factual sentence, cite the exact passage or passages that establish all its details. "
     "For each policy proposal, specify who acts, exactly which activities or recipients are covered, "
     "and any prerequisites and exceptions. Keep distinct actors and competing proposals separate. "
+    "Keep the strength of comparisons exact. Do not turn similar standards into identical ones. "
+    "Separate the author's observations from views explicitly attributed to a group. "
     "To save words, drop a secondary point before dropping a limit on the main point. "
     "If a continuation, opposing position, condition or attribution is missing, narrow the sentence "
     "or choose a supported point from the same chapter. Never use a byline as policy evidence. "

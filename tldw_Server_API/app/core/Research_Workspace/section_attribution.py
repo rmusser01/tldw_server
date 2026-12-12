@@ -15,7 +15,8 @@ _TOTAL_HEADING_CHARS = 8_000
 _RENDER_CHARS = 16_000
 _FOOTNOTE_LIMIT = 128
 _NOTE_LABEL = re.compile(r"(?:^[ \t]*|(?=\[))(?P<label>\[?(?P<number>[1-9]\d{0,3})\.[ \t]+)", re.MULTILINE)
-_BODY_MARKER = re.compile(r"\[(?P<number>[1-9]\d{0,3})\]")
+# Require matching delimiters. Mixed formats share the same ambiguity check.
+_BODY_MARKER = re.compile(r"(?:(?P<sup><sup>)|\[)(?P<number>[1-9]\d{0,3})(?(sup)</sup>|\])")
 _OMITTED_CONTEXT = '{"type":"unresolved","omitted":true,"reason":"context_limit"}'
 _REFERENCE_HEADINGS = frozenset({"endnotes", "references", "bibliography", "works cited", "notes and references"})
 _AUTHOR_NOTE_LABEL = re.compile(

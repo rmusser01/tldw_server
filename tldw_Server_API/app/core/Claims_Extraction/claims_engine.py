@@ -328,6 +328,9 @@ _CLAIMS_VERIFY_RESPONSE_SCHEMA: dict[str, Any] = {
 }
 
 
+PERMISSION_TERM = re.compile(
+    r"\b(?:permission|(?<!advice and )consent(?! decrees?\b))\b", re.IGNORECASE,
+)
 CITATION_CHECKS = ("actors_match", "conditions_preserved", "scope_preserved")
 _CITATION_VERIFY_SCHEMA = {
     "type": "object",
@@ -1156,6 +1159,22 @@ class HybridClaimVerifier:
                 "label: supported if all propositions and checks pass, refuted only for explicit conflict, "
                 "otherwise nei. confidence: number from 0 to 1. Keep the explanation consistent with the label."
             )
+            if re.search(r"\b(?:comparable|similar|equivalent|same|identical)\b", claim_text, re.IGNORECASE):
+                prompt += (
+                    "\nCompare the strength of the stated relationship. Comparable can paraphrase similar, "
+                    "but neither establishes identical requirements. Distinguish a necessary condition "
+                    "from a sufficient one. A concise 'with' does not by itself assert 'whenever' or "
+                    "'regardless of circumstances'. Preserve concrete triggers and explicit exceptions."
+                )
+            if PERMISSION_TERM.search(claim_text):
+                prompt += (
+                    "\nFor consent or permission, copy the complete relevant sentence verbatim from CLAIM "
+                    "into the proposition's claim field. Include the main clause. A modifying phrase "
+                    "inherits the activities named in its own sentence. Compare those activities with "
+                    "the source. If the sentence names only a population or setting, never add specific "
+                    "activities from the evidence. A requirement restricted to particular activities "
+                    "cannot then pass scope_preserved. Evaluate the other claims separately."
+                )
             # Surface a potentially shared subject without changing the submitted claim.
             for match in re.finditer(
                 r"\b([A-Z][A-Za-z-]{1,40} (?:should|must|shall)) [^.!?;\n,]{1,160}, "

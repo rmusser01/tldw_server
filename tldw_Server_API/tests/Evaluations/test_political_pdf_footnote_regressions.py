@@ -456,17 +456,22 @@ def test_summary_compression_controls_bind_both_sides_to_the_same_passages(runne
             assert unit["evidence_ids"] == [item["id"] for item in case["evidence"]]
 
 
-def test_proposition_controls_keep_heading_and_evidence_bound(runner_module):
+@pytest.mark.parametrize("fixture,count", [
+    ("political_pdf_propositions.v1.json", 8),
+    ("political_pdf_precision.v1.json", 6),
+])
+def test_proposition_controls_keep_heading_and_evidence_bound(runner_module, fixture, count):
     """Actor, condition and heading changes must be judged on identical passages."""
     from tldw_Server_API.app.core.Claims_Extraction.citation_support import _units
 
-    path = CONFIGS / "political_pdf_propositions.v1.json"
+    path = CONFIGS / fixture
     cases, _ = runner_module.load_verification_regressions({
         "source": {"sha256": SOURCE_SHA256},
         "verification_regressions": {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()},
     })
-    assert len(cases) == 8
+    assert len(cases) == count
     for negative, positive in zip(cases[::2], cases[1::2], strict=True):
+        assert negative["text"] != positive["text"]
         assert negative["evidence"] == positive["evidence"]
         assert negative["expected_statuses"] == ["unsupported", "contradicted"]
         assert positive["expected_statuses"] == ["supported"]
@@ -474,4 +479,5 @@ def test_proposition_controls_keep_heading_and_evidence_bound(runner_module):
             unit, = _units(case["text"])
             assert unit["text"] == case["text"]
             assert unit["evidence_ids"] == [item["id"] for item in case["evidence"]]
-    assert cases[5]["text"].split("\n\n")[1] == cases[4]["text"].split("\n\n")[1]
+    if fixture == "political_pdf_propositions.v1.json":
+        assert cases[5]["text"].split("\n\n")[1] == cases[4]["text"].split("\n\n")[1]

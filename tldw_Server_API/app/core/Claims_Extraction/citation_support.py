@@ -17,7 +17,7 @@ from tldw_Server_API.app.core.Sync_Contracts.citation_support_types import MAX_C
 
 from .analyze_types import ClaimsAnalyzeCallable
 from .citation_syntax import CITATION_RUN, extract_citation_ids
-from .claims_engine import CITATION_CHECKS, Claim, HybridClaimVerifier
+from .claims_engine import CITATION_CHECKS, PERMISSION_TERM, Claim, HybridClaimVerifier
 
 LIMITS = {"max_units": 256, "max_text_chars": 100_000, "max_evidence_chars": 16_000,
           "concurrency": 4, "timeout_seconds": 120, "total_timeout_seconds": 120}
@@ -114,7 +114,7 @@ def _evidence_for_unit(unit: dict[str, Any], evidence: Mapping[str, Any]) -> tup
     return documents, context_text, None
 
 
-def _strict_response(raw: Any) -> dict[str, Any]:
+def _strict_response(raw: Any, claim_text: str = "") -> dict[str, Any]:
     """Require an explicit complete semantic judgment, not legacy text-only success."""
     if not isinstance(raw, dict):
         raise ValueError("judge_completion_unconfirmed")
@@ -151,6 +151,22 @@ def _strict_response(raw: Any) -> dict[str, Any]:
                 raise ValueError("judge_response_invalid")
             if not item["supported"]:
                 failed.append(f"{item['claim']} vs. {item['evidence']}")
+        if not failed and PERMISSION_TERM.search(claim_text):
+            # The judge may silently rewrite the claim using specifics from the evidence.
+            # A sentence can cover several actions with additional, shorter comparisons.
+            uncovered = {term.start() for term in PERMISSION_TERM.finditer(claim_text)}
+            for item in comparisons:
+                anchor = item["claim"]
+                if len(anchor.split()) < 2 or not PERMISSION_TERM.search(anchor):
+                    continue
+                for match in re.finditer(re.escape(anchor), claim_text):
+                    uncovered.difference_update(term.start() for term in PERMISSION_TERM.finditer(
+                        claim_text, match.start(), match.end(),
+                    ))
+                if not uncovered:
+                    break
+            if uncovered:
+                raise ValueError("judge_response_invalid")
         if failed:
             parsed["label"] = "nei"
             parsed["rationale"] = "Failed checks: " + ", ".join(failed) + "."
@@ -172,7 +188,7 @@ async def _verify_unit(
 
     def record_response(raw: Any) -> dict[str, Any]:
         try:
-            observed["judgment"] = _strict_response(raw)
+            observed["judgment"] = _strict_response(raw, unit["text"])
         except ValueError as exc:
             observed["error"] = str(exc)
             raise

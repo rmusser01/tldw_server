@@ -5,6 +5,8 @@ import hashlib
 import json
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from tldw_Server_API.app.core.Claims_Extraction.citation_support import verify_cited_text
 
@@ -434,32 +436,26 @@ async def test_total_deadline_preserves_completed_checks_and_cancels_remaining(m
     assert observed_outer_timeouts == [0.03]
 
 
-def test_splitter_preserves_every_nonwhitespace_character_and_offsets():
-    from hypothesis import given
-    from hypothesis import strategies as st
-
+@given(
+    st.lists(st.binary(min_size=1, max_size=30), min_size=1, max_size=8),
+    st.sampled_from([None, *range(9)]),
+)
+def test_splitter_preserves_every_nonwhitespace_character_and_offsets(samples, maximum):
     from tldw_Server_API.app.core.Claims_Extraction.citation_support import _units
 
     # Draw a whole part at once so long examples need no per-character draws.
     alphabet = "abc XYZé🌙"
-    part = st.binary(min_size=1, max_size=30).map(
-        lambda data: "".join(alphabet[value % len(alphabet)] for value in data)
-    )
-
-    @given(st.lists(part.filter(str.strip), min_size=1, max_size=8),
-           st.one_of(st.none(), st.integers(min_value=0, max_value=8)))
-    def check(parts, maximum):
-        text = "\n\n".join(part + " [P1]" for part in parts)
-        units = _units(text, maximum)
-        assert maximum is None or len(units) <= maximum + 1
-        covered = set()
-        for unit in units:
-            assert unit["text"] == text[unit["start"]:unit["end"]]
-            assert not covered.intersection(range(unit["start"], unit["end"]))
-            covered.update(range(unit["start"], unit["end"]))
-        assert all(index in covered for index, char in enumerate(text) if not char.isspace())
-
-    check()
+    parts = ["".join(alphabet[value % len(alphabet)] for value in data) for data in samples]
+    parts = [part if part.strip() else "a" for part in parts]
+    text = "\n\n".join(part + " [P1]" for part in parts)
+    units = _units(text, maximum)
+    assert maximum is None or len(units) <= maximum + 1
+    covered = set()
+    for unit in units:
+        assert unit["text"] == text[unit["start"]:unit["end"]]
+        assert not covered.intersection(range(unit["start"], unit["end"]))
+        covered.update(range(unit["start"], unit["end"]))
+    assert all(index in covered for index, char in enumerate(text) if not char.isspace())
 
 
 @pytest.mark.asyncio
@@ -723,3 +719,58 @@ def test_strict_judge_checks_quoted_contribution_and_author_together():
     verifier = HybridClaimVerifier(None, strict_citation_support=True, attribution_context="Chapter A by Jay")
     prompt = verifier._judge_prompt('In “Chapter B,” Jay proposes changes.', "Changes are proposed.")
     assert "quoted contribution title and author" in prompt
+
+
+def test_comparative_summary_keeps_strength_and_sufficiency_distinct():
+    """Comparison language should invite a precision check, never blanket approval."""
+    from tldw_Server_API.app.core.Claims_Extraction.claims_engine import HybridClaimVerifier
+
+    verifier = HybridClaimVerifier(None, strict_citation_support=True)
+    prompt = verifier._judge_prompt("Allow comparable proof with evidence.", "Similar proof when appropriate.")
+    assert "necessary" in prompt and "sufficient" in prompt
+    assert "identical" in prompt
+    for term in ("consent decree", "advice and consent"):
+        assert "complete relevant sentence" not in verifier._judge_prompt(term, term)
+    assert "identical" not in verifier._judge_prompt("Review applications.", "Review applications.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("anchor,expected", [
+    ("Users must consent to collecting location data", "supported"),
+    ("Users must consent to collecting location and health data", "error"),
+    ("Users", "error"),
+])
+async def test_permission_check_cannot_import_scope_from_source(anchor, expected):
+    """An affirmative comparison must preserve a literal claim-side consent clause."""
+    def analyze(*args, **kwargs):
+        assert "verbatim" in args[2]
+        raw = response()
+        message = raw["choices"][0]["message"]
+        judgment = json.loads(message["content"])
+        judgment["propositions"][0]["claim"] = anchor
+        message["content"] = json.dumps(judgment)
+        return raw
+
+    report = await verify_cited_text(
+        "Users must consent to collecting location data. [P1]",
+        {"P1": {"text": "Users must consent to collecting location and health data."}},
+        provider="openai", model="test", analyze_fn=analyze,
+    )
+    assert report["findings"][0]["status"] == expected
+
+
+def test_permission_anchors_cover_every_occurrence_even_with_extra_comparisons():
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _strict_response
+
+    sentence = "Users must consent to storage and give permission to share data."
+    raw = response()
+    message = raw["choices"][0]["message"]
+    judgment = json.loads(message["content"])
+    judgment["propositions"] = [
+        {"claim": sentence, "evidence": sentence, "supported": True},
+        {"claim": "Users give permission to share data.", "evidence": sentence, "supported": True},
+    ]
+    message["content"] = json.dumps(judgment)
+    assert _strict_response(raw, sentence)["label"] == "supported"
+    with pytest.raises(ValueError, match="judge_response_invalid"):
+        _strict_response(raw, sentence + " Consent is also required to read data.")
