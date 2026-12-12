@@ -4,7 +4,6 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user, require_api_key_scope
-from tldw_Server_API.app.api.v1.endpoints.storage_user_files import _purge_owned_files, _require_import_files_published
 from tldw_Server_API.app.api.v1.schemas.storage_schemas import (
     PermanentDeleteResponse,
     RestoreResponse,
@@ -12,6 +11,7 @@ from tldw_Server_API.app.api.v1.schemas.storage_schemas import (
 )
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.utils.storage_helpers import _to_generated_file
+from tldw_Server_API.app.api.v1.utils.storage_mutations import _purge_owned_files, _require_import_files_published
 from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import RETENTION_POLICY_PURGE_PENDING
 from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService
 
