@@ -54,7 +54,7 @@ export const AgentPlanStrip: React.FC<AgentPlanStripProps> = ({
     <div
       data-testid="agent-plan-strip"
       className={cn(
-        "mb-2 rounded-lg border border-border bg-surface text-xs text-text",
+        "mb-2 min-w-0 rounded-lg border border-border bg-surface text-caption text-text",
         className
       )}
     >
@@ -62,20 +62,16 @@ export const AgentPlanStrip: React.FC<AgentPlanStripProps> = ({
         type="button"
         aria-expanded={expanded}
         onClick={() => setExpanded((prev) => !prev)}
-        className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus rounded-lg"
+        className="flex min-h-8 w-full items-center gap-2 rounded-lg px-3 py-1.5 text-left hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
       >
-        <span className="flex min-w-0 items-center gap-2">
+        <span className="flex min-w-0 flex-1 items-center gap-2">
           <ListChecks className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
-          <span className="font-medium text-text">
+          <span className="shrink-0 whitespace-nowrap font-medium tabular-nums text-text">
             Plan: {completedCount}/{tasks.length}
           </span>
-          {activeTask ? (
-            <span className="truncate text-text-muted">
-              {activeTask.title}
-            </span>
-          ) : (
-            <span className="text-text-muted">All steps complete</span>
-          )}
+          <span className="min-w-0 truncate text-text-muted">
+            {activeTask ? activeTask.title : "All steps complete"}
+          </span>
         </span>
         {expanded ? (
           <ChevronDown className="size-3.5 shrink-0 text-text-muted" aria-hidden="true" />
@@ -93,10 +89,10 @@ export const AgentPlanStrip: React.FC<AgentPlanStripProps> = ({
             <li
               key={task.id}
               data-task-status={task.status}
-              className="flex items-start gap-2 text-xs"
+              className="flex items-start gap-2"
             >
-              <span className="mt-0.5">{renderStatusIcon(task.status)}</span>
-              <span className="min-w-0 flex-1">
+              <span className="mt-0.5 shrink-0">{renderStatusIcon(task.status)}</span>
+              <span className="min-w-0 flex-1 break-words">
                 <span
                   className={cn(
                     "block",
@@ -108,7 +104,7 @@ export const AgentPlanStrip: React.FC<AgentPlanStripProps> = ({
                   {task.title}
                 </span>
                 {task.detail ? (
-                  <span className="block text-[11px] text-text-muted">
+                  <span className="block text-text-muted">
                     {task.detail}
                   </span>
                 ) : null}
