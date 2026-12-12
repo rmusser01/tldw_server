@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
+import { SafeRouterLink as Link } from "./SafeRouterLink"
 import { ExternalLink, ShieldAlert, ShieldCheck } from "lucide-react"
 import {
   tldwClient,
@@ -181,8 +182,8 @@ export const WorkspaceSandboxDiagnosticsPanel: React.FC<
                 )}
               </span>
               {hasRuntimeConfigLink && (
-                <a
-                  href={RUNTIME_CONFIG_HREF}
+                <Link
+                  to={RUNTIME_CONFIG_HREF}
                   className="inline-flex shrink-0 items-center gap-1 rounded border border-border px-1.5 py-0.5 text-[11px] font-semibold text-text-muted hover:text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-current"
                 >
                   {t(
@@ -190,7 +191,7 @@ export const WorkspaceSandboxDiagnosticsPanel: React.FC<
                     "Runtime config"
                   )}
                   <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                </a>
+                </Link>
               )}
             </div>
             {state.data.runs.items.length === 0 ? (

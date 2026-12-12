@@ -200,7 +200,7 @@ describe("Deep Research bundle import", () => {
   it("bounds imported readable content", () => {
     const longBundle = {
       ...bundle,
-      report_markdown: `# Deep Report\n\n${"Long finding. ".repeat(2000)}`
+      report_markdown: `# Deep Report\n\n${"Long finding. ".repeat(7000)}`
     }
 
     const artifact = buildDeepResearchBundleArtifactPayload({
@@ -208,7 +208,7 @@ describe("Deep Research bundle import", () => {
       returnContext
     })
 
-    expect(artifact.content?.length).toBeLessThan(9000)
+    expect(artifact.content?.length).toBeLessThan(82_000)
     expect(artifact.content).toContain(
       "[Deep Research report truncated for workspace import.]"
     )

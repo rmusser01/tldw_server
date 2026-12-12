@@ -192,9 +192,21 @@ export function KnowledgeReadyState({
     <div className={cn("space-y-3 text-center", className)}>
       <div className="mx-auto max-w-2xl">
         <BookOpen className="mx-auto mb-1 h-7 w-7 text-primary" />
+        <p className="text-xs font-semibold uppercase tracking-wide text-primary">
+          Quick Library Search &amp; Q&amp;A
+        </p>
         <h1 className="text-2xl font-bold">Ask Your Library</h1>
         <p className="mt-1 text-base font-medium">
           Search selected personal-library sources and get cited answers
+        </p>
+        <p className="mt-1 text-xs text-text-muted">
+          Looking for multi-source synthesis, Studio outputs, or literature reviews?{" "}
+          <Link
+            to="/research-workspace"
+            className="font-medium text-primary hover:underline"
+          >
+            Open Research Workspace
+          </Link>
         </p>
       </div>
 

@@ -13,11 +13,13 @@ export type RetrievalDiagnostics = {
   sourceLabels: string[]
   averageRelevanceScore: number | null
   faithfulnessScore: number | null
+  claimsVerified?: boolean
   promptTokens: number | null
   completionTokens: number | null
   totalTokens: number | null
   costUsd: number | null
   confidenceLevel: "high" | "medium" | "low" | null
+  retrievalMatchLevel?: "high" | "medium" | "low" | null
 }
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -216,16 +218,37 @@ export const buildRetrievalDiagnostics = (
     ["average_relevance_score"],
     ["relevance_score"]
   ])
-  const faithfulnessScore = getNumericField(generationInfo, [
+  const claimFaithfulnessScore = getNumericField(generationInfo, [
     ["faithfulness", "score"],
     ["faithfulness", "faithfulness_score"],
     ["faithfulness", "overall_score"],
     ["faithfulness_score"],
     ["claim_verification", "faithfulness_score"],
-    ["retrieval", "faithfulness_score"],
+    ["retrieval", "faithfulness_score"]
+  ])
+  const genericConfidenceScore = getNumericField(generationInfo, [
     ["confidence"],
     ["confidence_score"]
   ])
+  const faithfulnessScore = claimFaithfulnessScore ?? genericConfidenceScore
+  const generationRecord = isRecord(generationInfo) ? generationInfo : null
+  const metadataRecord =
+    generationRecord && isRecord(generationRecord.metadata)
+      ? generationRecord.metadata
+      : null
+  const hasExplicitClaimMetadata = Boolean(
+    claimFaithfulnessScore !== null ||
+      (generationRecord &&
+        ((Array.isArray(generationRecord.claims) && generationRecord.claims.length > 0) ||
+          isRecord(generationRecord.claim_verification) ||
+          isRecord(generationRecord.factuality) ||
+          isRecord(generationRecord.verification_report))) ||
+      (metadataRecord &&
+        ((Array.isArray(metadataRecord.claims) && metadataRecord.claims.length > 0) ||
+          isRecord(metadataRecord.claim_verification) ||
+          isRecord(metadataRecord.factuality) ||
+          isRecord(metadataRecord.verification_report)))
+  )
   const promptTokensFromGeneration = getNumericField(generationInfo, [
     ["usage", "prompt_tokens"],
     ["usage", "input_tokens"],
@@ -311,6 +334,7 @@ export const buildRetrievalDiagnostics = (
         ? avgScoreFromGeneration
         : averageScoreFromSources,
     faithfulnessScore,
+    claimsVerified: hasExplicitClaimMetadata,
     promptTokens:
       promptTokensFromGeneration !== null
         ? Math.max(0, Math.round(promptTokensFromGeneration))
@@ -336,12 +360,14 @@ export const buildRetrievalDiagnostics = (
       costUsdFromGeneration !== null && costUsdFromGeneration >= 0
         ? costUsdFromGeneration
         : null,
-    confidenceLevel: getConfidenceLevel(
+    confidenceLevel:
       faithfulnessScore !== null
-        ? faithfulnessScore
-        : avgScoreFromGeneration !== null
-          ? avgScoreFromGeneration
-          : averageScoreFromSources
+        ? getConfidenceLevel(faithfulnessScore)
+        : null,
+    retrievalMatchLevel: getConfidenceLevel(
+      avgScoreFromGeneration !== null
+        ? avgScoreFromGeneration
+        : averageScoreFromSources
     )
   }
 
@@ -350,6 +376,7 @@ export const buildRetrievalDiagnostics = (
     diagnostics.sourceCount === null &&
     diagnostics.averageRelevanceScore === null &&
     diagnostics.faithfulnessScore === null &&
+    !diagnostics.claimsVerified &&
     diagnostics.sourceLabels.length === 0 &&
     diagnostics.totalTokens === null &&
     diagnostics.costUsd === null

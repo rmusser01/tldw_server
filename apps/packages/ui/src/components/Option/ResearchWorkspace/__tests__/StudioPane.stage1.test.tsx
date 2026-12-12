@@ -613,15 +613,18 @@ describe("StudioPane Stage 1 generation lifecycle control", () => {
     expect(within(modelRuntime).getByRole("slider", { name: "Top P" })).toBeInTheDocument()
     expect(within(modelRuntime).getByLabelText("Max Tokens")).toBeInTheDocument()
 
-    const ragSettings = screen.getByRole("region", { name: "RAG Settings" })
-    expect(within(ragSettings).getByLabelText("Search Mode")).toBeInTheDocument()
+    // ADR-145: Dead Studio RAG Settings removed so Studio cannot mutate ChatPane retrieval settings.
+    expect(screen.queryByRole("region", { name: "RAG Settings" })).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole("button", { name: /Audio Settings/i }))
     const audioSettings = screen.getByTestId("studio-audio-settings-accordion")
     expect(within(audioSettings).getByLabelText("TTS Provider")).toBeInTheDocument()
     expect(within(audioSettings).getByRole("slider", { name: "Speed" })).toBeInTheDocument()
     expect(within(audioSettings).getByLabelText("Output Format")).toBeInTheDocument()
-    expect(within(audioSettings).getByLabelText("Flashcard Deck")).toBeInTheDocument()
+    // ADR-145: Flashcard Deck lives outside Audio Settings in its own dedicated card.
+    expect(within(audioSettings).queryByLabelText("Flashcard Deck")).not.toBeInTheDocument()
+    const flashcardSettings = screen.getByTestId("studio-flashcard-deck-settings")
+    expect(within(flashcardSettings).getByLabelText("Flashcard Deck")).toBeInTheDocument()
   })
 
   it("shows discovered TTS gateway policy controls only when explicitly supported", async () => {

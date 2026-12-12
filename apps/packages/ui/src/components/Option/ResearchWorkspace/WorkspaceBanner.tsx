@@ -21,45 +21,61 @@ export const WorkspaceBanner: React.FC<WorkspaceBannerProps> = ({
   const hasImage = Boolean(banner.image?.dataUrl)
   const [collapsed, setCollapsed] = React.useState(!hasImage)
 
+  React.useEffect(() => {
+    setCollapsed(!hasImage)
+  }, [hasImage, workspaceName, banner.title, banner.subtitle])
+
   if (!hasBannerContent(banner)) {
     return null
   }
 
   const title = banner.title.trim() || workspaceName || "Research Workspace"
   const subtitle = banner.subtitle.trim()
-  const backgroundImage = banner.image?.dataUrl
-    ? `linear-gradient(120deg, rgba(8, 12, 18, 0.72) 0%, rgba(8, 12, 18, 0.24) 100%), url(${banner.image.dataUrl})`
-    : "linear-gradient(125deg, color-mix(in oklab, var(--primary) 24%, transparent) 0%, color-mix(in oklab, var(--surface-2) 76%, transparent) 100%)"
+  const backgroundImage = hasImage
+    ? `linear-gradient(120deg, rgba(8, 12, 18, 0.78) 0%, rgba(8, 12, 18, 0.34) 100%), url(${banner.image!.dataUrl})`
+    : "linear-gradient(125deg, color-mix(in oklab, var(--primary) 12%, var(--surface-2)) 0%, var(--surface-2) 100%)"
 
+  const titleToneClass = hasImage ? "text-white" : "text-text"
+  const subtitleToneClass = hasImage ? "text-white/90" : "text-text-muted"
+  const iconToneClass = hasImage ? "text-white/80" : "text-text-muted"
   const CollapseIcon = collapsed ? ChevronDown : ChevronUp
 
   if (collapsed) {
     return (
       <section
         data-testid="workspace-banner"
-        className="mx-2 mt-2 flex h-12 cursor-pointer items-center justify-between overflow-hidden rounded-2xl border border-border/70 px-4 shadow-card"
+        aria-label={title}
+        className="mx-2 mt-2 overflow-hidden rounded-xl border border-border/70 shadow-card"
         style={{
           backgroundImage,
           backgroundPosition: "center",
           backgroundSize: "cover"
         }}
-        onClick={() => setCollapsed(false)}
-        role="button"
-        tabIndex={0}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault()
-            setCollapsed(false)
-          }
-        }}
       >
-        <h2
-          data-testid="workspace-banner-title"
-          className="truncate text-sm font-semibold text-white"
+        <button
+          type="button"
+          aria-expanded={false}
+          onClick={() => setCollapsed(false)}
+          className="flex h-11 w-full items-center justify-between px-4 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus"
         >
-          {title}
-        </h2>
-        <CollapseIcon className="h-4 w-4 shrink-0 text-white/70" />
+          <div className="min-w-0 flex-1">
+            <span
+              data-testid="workspace-banner-title"
+              className={`block truncate text-sm font-semibold ${titleToneClass}`}
+            >
+              {title}
+            </span>
+            {subtitle.length > 0 && (
+              <span
+                data-testid="workspace-banner-subtitle"
+                className={`block truncate text-xs ${subtitleToneClass}`}
+              >
+                {subtitle}
+              </span>
+            )}
+          </div>
+          <CollapseIcon className={`h-4 w-4 shrink-0 ${iconToneClass}`} aria-hidden="true" />
+        </button>
       </section>
     )
   }
@@ -67,8 +83,9 @@ export const WorkspaceBanner: React.FC<WorkspaceBannerProps> = ({
   return (
     <section
       data-testid="workspace-banner"
-      className={`group relative mx-2 mt-2 overflow-hidden rounded-2xl border border-border/70 shadow-card ${
-        isMobile ? "min-h-[108px]" : "min-h-[132px]"
+      aria-label={title}
+      className={`group relative mx-2 mt-2 overflow-hidden rounded-xl border border-border/70 shadow-card ${
+        isMobile ? "min-h-[96px]" : "min-h-[120px]"
       }`}
       style={{
         backgroundImage,
@@ -79,21 +96,26 @@ export const WorkspaceBanner: React.FC<WorkspaceBannerProps> = ({
       <button
         type="button"
         data-testid="workspace-banner-collapse"
+        aria-expanded={true}
         onClick={() => setCollapsed(true)}
-        className="absolute right-2 top-2 rounded-full bg-black/30 p-1 text-white/70 opacity-0 transition hover:bg-black/50 hover:text-white group-hover:opacity-100"
+        className={`absolute right-2 top-2 rounded-full p-1.5 opacity-80 transition hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus motion-reduce:transition-none sm:opacity-0 sm:group-hover:opacity-100 ${
+          hasImage
+            ? "bg-black/40 text-white hover:bg-black/60"
+            : "bg-surface/80 text-text-muted hover:bg-surface hover:text-text"
+        }`}
         aria-label="Collapse banner"
       >
-        <CollapseIcon className="h-3.5 w-3.5" />
+        <CollapseIcon className="h-3.5 w-3.5" aria-hidden="true" />
       </button>
       <div
         className={`flex h-full flex-col justify-end px-4 py-3 ${
-          isMobile ? "gap-1.5" : "gap-2"
+          isMobile ? "gap-1" : "gap-1.5"
         }`}
       >
         <h2
           data-testid="workspace-banner-title"
-          className={`line-clamp-2 font-semibold text-white ${
-            isMobile ? "text-lg" : "text-xl"
+          className={`line-clamp-2 font-semibold ${titleToneClass} ${
+            isMobile ? "text-base" : "text-lg"
           }`}
         >
           {title}
@@ -101,7 +123,7 @@ export const WorkspaceBanner: React.FC<WorkspaceBannerProps> = ({
         {subtitle.length > 0 && (
           <p
             data-testid="workspace-banner-subtitle"
-            className="line-clamp-2 max-w-3xl text-sm text-white/90"
+            className={`line-clamp-2 max-w-3xl text-sm ${subtitleToneClass}`}
           >
             {subtitle}
           </p>

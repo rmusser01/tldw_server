@@ -20,7 +20,7 @@ from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import unified_ra
 
 pytestmark = pytest.mark.unit
 
-# R12: parameters per group, and the 13 ``**kwargs`` keys that became typed fields.
+# R12: parameters per group, and the 14 ``**kwargs`` keys that became typed fields.
 PARAMS_PER_GROUP = {
     "request": 3, "scope": 10, "runtime": 11, "retrieval": 24, "processing": 20, "query_prep": 20,
     "cache": 4, "safety": 14, "rerank": 8, "generation": 18, "citations": 6, "verification": 27,
@@ -31,7 +31,7 @@ HIDDEN_KEYS = {
     "query_prep": {"enable_expansion"},
     "scope": {"workspace_id"},
     "runtime": {"prompts_db_path", "world_books_db_path", "chat_dictionaries_db_path", "prompts_db", "faithfulness_llm"},
-    "verification": {"claims_budget_usd", "claims_budget_tokens", "claims_budget_strict"},
+    "verification": {"claims_budget_usd", "claims_budget_tokens", "claims_budget_strict", "answer_override"},
 }
 HIDDEN = {k for ks in HIDDEN_KEYS.values() for k in ks}
 PARAMS = {n: p for n, p in inspect.signature(unified_rag_pipeline).parameters.items() if n != "kwargs"}
@@ -65,7 +65,7 @@ CONFIG_ONLY = frozenset(
         "prf_terms", "prf_top_n", "research_progress_callback", "resolved_request", "retrieval_plan",
         "sql_retriever",
     }
-    | HIDDEN - {"workspace_id"}
+    | HIDDEN - {"workspace_id", "answer_override"}
     | ENTRY_ONLY
 )  # fmt: skip
 
@@ -73,7 +73,7 @@ CONFIG_ONLY = frozenset(
 def test_every_parameter_is_exactly_one_config_field() -> None:
     assert len(PARAMS) == 233
     assert set(FIELD_GROUP) == set(PARAMS) | HIDDEN | ENTRY_ONLY
-    assert len(FIELD_GROUP) == 248 == len(FIELDS)
+    assert len(FIELD_GROUP) == 249 == len(FIELDS)
     sizes = Counter(g for k, g in FIELD_GROUP.items() if k in PARAMS)
     assert dict(sizes) == PARAMS_PER_GROUP
     hidden = {g: {k for k, kg in FIELD_GROUP.items() if kg == g and k in HIDDEN} for g in HIDDEN_KEYS}
@@ -92,10 +92,10 @@ def test_config_defaults_equal_the_signature_defaults() -> None:
         assert str(field.type) == str(param.annotation) or field.type == param.annotation, name
 
 
-def test_hidden_kwarg_values_reads_the_thirteen_keys() -> None:
+def test_hidden_kwarg_values_reads_the_fourteen_keys() -> None:
     want = dict.fromkeys(HIDDEN) | {"include_sources": True, "include_metadata": True, "enable_expansion": False}
     assert hidden_kwarg_values() == want
-    assert len(want) == 13
+    assert len(want) == 14
 
 
 def _sentinel_call_locals() -> tuple[dict[str, object], dict[str, object]]:
@@ -107,7 +107,7 @@ def _sentinel_call_locals() -> tuple[dict[str, object], dict[str, object]]:
 def test_from_call_locals_keeps_every_value_by_identity() -> None:
     values, call_locals = _sentinel_call_locals()
     out = RagRunConfig.from_call_locals(call_locals).as_kwargs()
-    assert set(out) == set(values) and len(out) == 248
+    assert set(out) == set(values) and len(out) == 249
     assert all(out[k] is v for k, v in values.items())
 
 
@@ -145,7 +145,7 @@ def test_config_is_frozen() -> None:
 def test_config_tracks_the_request_schema() -> None:
     model = UnifiedRAGRequest.model_fields
     shared = set(FIELD_GROUP) & set(model)
-    assert len(shared) == 194
+    assert len(shared) == 195
     assert set(model) - set(FIELD_GROUP) == REQUEST_ONLY and len(REQUEST_ONLY) == 36
     assert set(FIELD_GROUP) - set(model) == CONFIG_ONLY and len(CONFIG_ONLY) == 54
 
