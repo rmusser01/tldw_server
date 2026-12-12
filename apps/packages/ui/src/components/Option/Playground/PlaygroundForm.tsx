@@ -172,6 +172,7 @@ import {
   getAssistantSelectionMode,
   type AssistantSelection,
 } from "@/types/assistant-selection";
+import { assistantSwitchStartsNewChat, isNativeCharacterSwitch } from "./character-switch";
 import { ConnectionPhase, deriveConnectionUxState } from "@/types/connection";
 import { PASTED_TEXT_CHAR_LIMIT } from "@/utils/constant";
 import {
@@ -1894,39 +1895,15 @@ export const PlaygroundForm = ({
       let sceneTarget = originalSceneTarget
       let destinationHistoryId = activeChat.historyId
       let destinationServerChatId = activeChat.serverChatId
-      const matchesActiveChat =
-        selection?.kind === "character"
-          ? activeChat.serverChatAssistantKind === "character" &&
-            String(activeChat.serverChatCharacterId) === selection.id
-          : selection?.kind === "persona"
-            ? activeChat.serverChatAssistantKind === "persona" &&
-              String(activeChat.serverChatAssistantId) === selection.id
-            : activeChat.serverChatMetaLoaded &&
-              (activeChat.serverChatAssistantKind === null ||
-                activeChat.serverChatAssistantKind === undefined) &&
-              (activeChat.serverChatAssistantId === null ||
-                activeChat.serverChatAssistantId === undefined) &&
-              (activeChat.serverChatCharacterId === null ||
-                activeChat.serverChatCharacterId === undefined)
-      const nativeCharacter = Boolean(
-        !savedSettingsOnly && historySelection &&
-          selection?.kind === "character" &&
-          getAssistantSelectionMode(selection) !== "overlay"
-      )
-      const replacing = !savedSettingsOnly && (
-        Boolean(
-          nativeCharacter &&
-            (options.freshCharacterRoute ||
-              activeChat.temporaryChat ||
-              historySelection?.getCurrent().owner?.kind === "local")
-        ) ||
-        (!matchesActiveChat &&
-          getAssistantSelectionMode(selection) !== "overlay" &&
-          Boolean(
-            activeChat.serverChatId ||
-              (nativeCharacter &&
-                (activeChat.historyId || historySelection?.getCurrent().owner))
-          )))
+      const switchHistory = {
+        present: Boolean(historySelection),
+        ownerKind: historySelection?.getCurrent().owner?.kind ?? null
+      }
+      const nativeCharacter = isNativeCharacterSwitch(selection, switchHistory, savedSettingsOnly)
+      const replacing = assistantSwitchStartsNewChat(selection, activeChat, switchHistory, {
+        savedSettingsOnly,
+        freshCharacterRoute: options.freshCharacterRoute
+      })
       let snapshot:
         | Awaited<ReturnType<typeof loadServicePromptSnapshot>>
         | undefined
