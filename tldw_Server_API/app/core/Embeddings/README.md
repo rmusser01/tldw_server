@@ -28,6 +28,21 @@
 
 ## 2. Technical Details of Features
 
+### Upgrading the L2 embedding cache
+
+The disk tier starts cold on first use of `embeddings-v2.sqlite3` in each cache
+directory. Stop all old workers before rollout. The new workers leave the prior
+`index.json` and `*.cache` files untouched for rollback. After verifying the
+upgrade, retire the old files in the dedicated cache directory to reclaim space.
+Clearing L2 only affects the new store.
+
+Workers on the same host share committed entries, access order and byte counts
+through SQLite. Use a local filesystem that supports SQLite WAL locking. The
+size limit covers live serialized payloads. Allow additional disk space for
+SQLite metadata, reusable pages, journal files and any retained legacy cache.
+
+### Architecture
+
 - Architecture & Data Flow:
   - API: `embeddings_v5_production_enhanced.py` holds the routes, request models and DLQ/admin handlers only
   - Request flows: `api/v1/utils/embeddings_requests.py` (single and batch create, model info, backpressure and quotas, orchestrator path)
