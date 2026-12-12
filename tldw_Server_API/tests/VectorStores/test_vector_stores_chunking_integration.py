@@ -67,18 +67,18 @@ def client(monkeypatch):
         yield c
 
 
-def test_create_from_media_chunking_words_language(client, monkeypatch):
-    # Fake DB returning one item with English content
-    class FakeDB:
-        def get_media_by_id(self, mid, **kwargs):
-            return {'id': mid, 'title': 'T', 'content': 'This is a sentence. And another.'}
+def test_create_from_media_chunking_words_language(client, tmp_path):
     from tldw_Server_API.app.api.v1.endpoints.vector_stores_openai import get_media_db_for_user
-    app.dependency_overrides[get_media_db_for_user] = lambda: FakeDB()
+    from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+
+    db = MediaDatabase(str(tmp_path / "source.db"), client_id="1")
+    mid, _, _ = db.add_media_with_keywords(title="T", media_type="doc", content="This is a sentence. And another.")
+    app.dependency_overrides[get_media_db_for_user] = lambda: db
 
     # Create target store
     s = client.post('/api/v1/vector_stores', json={'name':'ChunkStore','dimensions':16}).json()
     body = {
-        'store_name':'ignore', 'dimensions':16, 'media_ids':[99],
+        'store_name':'ignore', 'dimensions':16, 'media_ids':[mid],
         'chunk_size':3, 'chunk_overlap':1, 'chunk_method':'words', 'language':'en',
         'update_existing_store_id': s['id']
     }

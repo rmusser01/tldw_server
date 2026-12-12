@@ -38,6 +38,7 @@ This module provides robust, extensible text chunking for ingestion, RAG, embedd
 - `chunk_text(text, method=None, max_size=None, overlap=None, language=None, **options) -> List[str]`
   - Thin wrapper around a single strategy. Returns plain strings.
   - Note: For some strategies (e.g., `words`), this path reconstructs output by joining tokens; spacing around punctuation may differ from the original source.
+- `chunk_text_generator(...)` yields the same text windows from an in-memory document. Plain whitespace word chunking retains at most `max_size` words after input validation. Language-specific word tokenizers, sentence preservation and minimum-size merging can use the full document.
 - `chunk_text_with_metadata(...) -> List[ChunkResult]`
   - Strategy-level chunking with `ChunkResult` metadata (indices/offsets, counts).
   - By default, the returned `text` is strategy-produced (e.g., structure-aware headers or JSON/XML formatting).

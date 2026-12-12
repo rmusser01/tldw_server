@@ -9,6 +9,7 @@ import pathlib
 import re
 import time
 import uuid
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import anyio
@@ -35,9 +36,11 @@ from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.Chunking.base import ChunkerConfig, ChunkingMethod
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.DB_Management.media_db.api import (
-    get_media_by_id,
-    search_media,
+from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_import_selection import (
+    MediaImportSelection,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.session import (
+    MediaDbSession,
 )
 from tldw_Server_API.app.core.Embeddings.vector_store_batches_db import (
     count_batches,
@@ -67,7 +70,7 @@ import tldw_Server_API.app.core.Embeddings.vector_store_batches_db as _vector_st
 import tldw_Server_API.app.core.Embeddings.vector_store_meta_db as _vector_store_meta_db
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
     from chromadb.api.models.Collection import Collection
 
@@ -1634,13 +1637,13 @@ def _media_embedding_source(adapter: VectorStoreAdapter, uid: str) -> Iterator[C
 
 
 async def _import_existing_media_embeddings(
-    current_user: User, uid: str, store_id: str, batch_id: str, media_ids: list[int], dimension: int,
+    current_user: User, uid: str, store_id: str, batch_id: str, media_ids: Iterator[int], dimension: int, item_count: int,
 ) -> dict[str, Any]:
     """Import worker vectors, reporting only pages the destination acknowledged."""
     copied = 0
     try:
         _vector_store_batches_db.create_batch(
-            batch_id, store_id=store_id, user_id=uid, meta={"source": "create_from_media", "items": len(media_ids)},
+            batch_id, store_id=store_id, user_id=uid, meta={"source": "create_from_media", "items": item_count},
         )
         async with contextlib.AsyncExitStack() as resources:
             adapter = await _get_adapter_for_user(current_user, dimension)
@@ -1694,75 +1697,81 @@ async def create_store_from_media(
     current_user: User = Depends(get_request_user),
     db: Any = Depends(get_media_db_for_user)
 ):
+    """Import explicit media IDs in request order, or all active keyword matches.
+
+    Generated vectors use `media_{media_id}_chunk_{index}`. Existing-vector imports
+    preserve the stored vector IDs and accept explicit media IDs whose source row is gone.
+    """
     # Validate chunk method early to return 400/422 on invalid value before DB lookups
     valid_methods = {m.value for m in ChunkingMethod}
     if payload.chunk_method and payload.chunk_method not in valid_methods:
         raise HTTPException(status_code=400, detail=f"Invalid chunk_method: {payload.chunk_method}")
 
-    # Resolve items
-    items: list[dict[str, Any]] = []
-    if payload.use_existing_embeddings and payload.media_ids:
-        items = [{"id": mid} for mid in payload.media_ids]
-    elif payload.media_ids:
-        for mid in payload.media_ids:
-            rec = get_media_by_id(db, mid)
-            if rec:
-                items.append(rec)
-    elif payload.keywords:
-        try:
-            # Support union (any) vs intersection (all) semantics for multiple keywords
-            match_mode = (payload.keyword_match or "any").strip().lower()
-            if match_mode not in ("any", "all"):
-                raise HTTPException(status_code=400, detail="keyword_match must be 'any' or 'all'")
-
-            if match_mode == "all":
-                # Use comprehensive search to find items that have ALL specified keywords
-                results_list, _total = search_media(
-                    db,
-                    search_query=None,
-                    must_have_keywords=[k for k in (payload.keywords or []) if k and str(k).strip()],
-                    results_per_page=10000,
-                    page=1,
-                    include_trash=False,
-                    include_deleted=False,
-                )
-                # search_media_db returns a list of media dictionaries
-                items = list(results_list or [])
-            else:
-                # Default: union of items associated with any of the keywords.
-                # Use search_media_db per-keyword to avoid backend-specific issues.
-                merged: dict[int, dict[str, Any]] = {}
-                for kw in (payload.keywords or []):
-                    kw_clean = (kw or "").strip()
-                    if not kw_clean:
-                        continue
-                    res_list, _ = search_media(
-                        db,
-                        search_query=None,
-                        must_have_keywords=[kw_clean],
-                        results_per_page=10000,
-                        page=1,
-                        include_trash=False,
-                        include_deleted=False,
-                    )
-                    for it in (res_list or []):
-                        try:
-                            mid = int(it.get('id'))
-                            merged[mid] = it
-                        except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-                            # Fallback: if id missing/non-int, just append
-                            items.append(it)
-                items.extend(list(merged.values()))
-        except HTTPException:
-            raise
-        except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:
-            raise HTTPException(400, detail=f"Keyword fetch failed: {e}") from e
-    else:
+    if not payload.media_ids and not payload.keywords:
         raise HTTPException(400, detail="Provide media_ids or keywords")
+    match = (payload.keyword_match or "any").strip().lower()
+    if not payload.media_ids and match not in {"any", "all"}:
+        raise HTTPException(400, detail="keyword_match must be 'any' or 'all'")
+    try:
+        def prepare() -> tuple[MediaImportSelection, int]:
+            selection = MediaImportSelection(
+                db, media_ids=payload.media_ids, keywords=payload.keywords, keyword_match=match,
+                existing_vectors=bool(payload.use_existing_embeddings),
+            )
+            return selection, selection.count()
 
-    if not items:
+        selection, item_count = await anyio.to_thread.run_sync(_media_db_worker, db, prepare)
+    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
+        if payload.media_ids:
+            raise
+        raise HTTPException(400, detail=f"Keyword fetch failed: {exc}") from exc
+    if not item_count:
         raise HTTPException(404, detail="No media found for the provided selection")
+    return await _write_media_selection(payload, current_user, db, selection, item_count)
 
+
+def _media_db_worker(db: Any, call: Callable[..., Any], *args: Any) -> Any:
+    """Isolate connections inside the worker handling this bounded read."""
+    scope = db.worker_connection_scope() if isinstance(db, MediaDbSession) else contextlib.nullcontext()
+    with scope:
+        return call(*args)
+
+
+def _media_chunk_batches(
+    selection: MediaImportSelection, payload: CreateFromMediaRequest,
+) -> Iterator[list[tuple[str, str, dict[str, Any]]]]:
+    """Yield at most one provider slice, numbered using each media item's original chunks."""
+    method = (payload.chunk_method or "words").lower()
+    chunker = _chunker.Chunker(config=ChunkerConfig(
+        default_method=ChunkingMethod(method), default_max_size=payload.chunk_size,
+        default_overlap=payload.chunk_overlap, language=payload.language or "en",
+    ))
+    pending: list[tuple[str, str, dict[str, Any]]] = []
+    for page in selection.pages():
+        for item in page:
+            content = item.get("content") or item.get("analysis")
+            if not content:
+                continue
+            chunks = chunker.chunk_text_generator(
+                content, method=method, max_size=payload.chunk_size, overlap=payload.chunk_overlap,
+            )
+            for index, text in enumerate(chunks):
+                if not text.strip():
+                    continue
+                mid = item["id"]
+                pending.append((f"media_{mid}_chunk_{index}", text, {
+                    "media_id": mid, "title": item.get("title"), "source": "media_db", "chunk_index": index,
+                }))
+                if len(pending) == 64:
+                    yield pending
+                    pending = []
+    if pending:
+        yield pending
+
+
+async def _write_media_selection(
+    payload: CreateFromMediaRequest, current_user: User, db: Any, selection: MediaImportSelection, item_count: int,
+) -> dict[str, Any]:
     # Determine dimension: use configured model if not given
     embedding_settings = settings.get("EMBEDDING_CONFIG", {})
     model_id = payload.embedding_model or embedding_settings.get("default_model_id") or embedding_settings.get("embedding_model") or "text-embedding-3-small"
@@ -1770,7 +1779,9 @@ async def create_store_from_media(
     # Create or use existing store
     created_store_id = payload.update_existing_store_id
     if not created_store_id:
-        vs = await create_vector_store(VectorStoreCreate(name=payload.store_name, metadata={"created_from": "media", "requested_model": model_id}, embedding_model=model_id, dimensions=payload.dimensions or 1536), current_user=current_user)
+        request = VectorStoreCreate(name=payload.store_name, metadata={"created_from": "media", "requested_model": model_id},
+                                    embedding_model=model_id, dimensions=payload.dimensions or 1536)
+        vs = await create_vector_store(request, current_user=current_user)
         created_store_id = vs.id
 
     # Create a batch record (for both paths) and initialize adapter
@@ -1780,134 +1791,104 @@ async def create_store_from_media(
     )
     batch_id = f"vsb_{uuid.uuid4().hex[:20]}"
     if payload.use_existing_embeddings:
-        selected_ids = list(dict.fromkeys(int(item["id"]) for item in items if item.get("id") is not None))
-        # Chroma's lock is thread-reentrant. A private worker keeps other requests
-        # out of the source session even when the destination write awaits I/O.
+        selected_ids = (row["id"] for page in selection.pages() for row in page)
+        # Chroma's storage lock and its private event loop stay on this worker.
         return await anyio.to_thread.run_sync(
-            anyio.run, _import_existing_media_embeddings,
-            current_user, uid, created_store_id, batch_id, selected_ids, payload.dimensions or 1536,
+            _media_db_worker, db, anyio.run, _import_existing_media_embeddings,
+            current_user, uid, created_store_id, batch_id, selected_ids, payload.dimensions or 1536, item_count,
         )
+    def record(**fields: Any) -> None:
+        _vector_store_batches_db.update_batch(batch_id, user_id=uid, **fields)
+
     try:
-        _vector_store_batches_db.init_db(uid)
-        _vector_store_batches_db.create_batch(batch_id, store_id=created_store_id, user_id=uid, status='processing', upserted=0, meta={"source": "create_from_media", "items": len(items)})
-    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-        pass
+        await anyio.to_thread.run_sync(partial(_vector_store_batches_db.create_batch, batch_id,
+                                       store_id=created_store_id, user_id=uid,
+                                       meta={"source": "create_from_media", "items": item_count}))
+    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
+        logger.warning("Could not initialize media import batch {} ({})", batch_id, type(exc).__name__)
 
-    # Initialize adapter for downstream operations
-    adapter = await _get_adapter_for_user(current_user, (payload.dimensions or 1536))
-    await adapter.initialize()
-
-    # Chunk and embed texts in batches (use full Chunker)
-    texts: list[str] = []
-    meta_list: list[dict[str, Any]] = []
-    ids: list[str] = []
-
-    # Configure chunker
-    # Determine method
-    method_value = (payload.chunk_method or 'words').lower()
-    try:
-        method_enum = ChunkingMethod(method_value)
-    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-        raise HTTPException(status_code=400, detail=f"Unsupported chunk_method '{payload.chunk_method}'") from None
-
-    ck_cfg = ChunkerConfig(
-        default_method=method_enum,
-        default_max_size=payload.chunk_size,
-        default_overlap=payload.chunk_overlap,
-        language=(payload.language or 'en')
-    )
-    ck = _chunker.Chunker(config=ck_cfg)
-
-    def add_chunks_for_item(item: dict[str, Any]):
-        content = item.get('content') or item.get('analysis') or ''
-        if not content:
-            return
-        chunks = ck.chunk_text(content, method=method_enum.value, max_size=payload.chunk_size, overlap=payload.chunk_overlap)
-        for idx, txt in enumerate(chunks):
-            if not txt.strip():
-                continue
-            texts.append(txt)
-            meta_list.append({
-                'media_id': item.get('id'),
-                'title': item.get('title'),
-                'source': 'media_db',
-                'chunk_index': idx
-            })
-            ids.append(f"media_{item.get('id')}_chunk_{idx}")
-
-    # De-duplicate by media id to avoid duplicate chunking/upserts across union modes
-    seen_ids: set[Any] = set()
-    for it in items:
-        mid = it.get('id') if isinstance(it, dict) else None
-        if mid is not None:
-            if mid in seen_ids:
-                continue
-            seen_ids.add(mid)
-        add_chunks_for_item(it)
-
-    if not texts:
-        raise HTTPException(400, detail="No textual content found to embed")
-
-    # Option B: Embed in slices to avoid large calls
-
+    adapter = None
     upserted_total = 0
-    step = 64
-    for start in range(0, len(texts), step):
-        subtexts = texts[start:start+step]
-        # Allowlist + token checks per slice
-        provider = embedding_settings.get("embedding_provider", "openai")
-        provs = _allowed_providers()
-        if provs is not None and provider.lower() not in provs:
-            raise HTTPException(status_code=403, detail=f"Provider '{provider}' is not allowed for embeddings")
-        mods = _allowed_models()
-        if mods is not None and not _model_allowed(model_id, mods):
-            raise HTTPException(status_code=403, detail=f"Model '{model_id}' is not allowed for embeddings")
-        max_tokens = _get_model_max_tokens(provider, model_id)
-        too_long: list[tuple[int, int]] = []
-        for i, tx in enumerate(subtexts):
-            tok = _count_tokens(tx, model_id)
-            if tok > max_tokens:
-                too_long.append((start + i, tok))
-        if too_long:
-            raise HTTPException(status_code=400, detail={
-                "error": "input_too_long",
-                "message": f"One or more inputs exceed max tokens {max_tokens} for model {model_id}",
-                "details": [{"index": i, "tokens": tok} for (i, tok) in too_long]
-            })
-        try:
-            vecs = await _embed_texts(subtexts, provider, model_id, current_user)
-        except HTTPException as e:
+    batches = _media_chunk_batches(selection, payload)
+    provider = embedding_settings.get("embedding_provider", "openai")
+    try:
+        adapter = await _get_adapter_for_user(current_user, payload.dimensions or 1536)
+        await adapter.initialize()
+        while True:
+            # Never hold a worker token while the provider or destination awaits I/O.
+            batch = await anyio.to_thread.run_sync(_media_db_worker, db, next, batches, None)
+            if batch is None:
+                break
+            slice_ids = [entry[0] for entry in batch]
+            subtexts = [entry[1] for entry in batch]
+            metadata = [entry[2] for entry in batch]
+            await anyio.to_thread.run_sync(_check_media_slice, subtexts, provider, model_id, upserted_total)
             try:
-                _vector_store_batches_db.update_batch(batch_id, user_id=uid, status='failed', error=str(e.detail)[:200])
-            except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as _db_exc:
-                logger.warning(f"Failed to record the embeddings refusal on the batch: {type(_db_exc).__name__}")
-            raise
-        except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:
-            _vector_store_batches_db.update_batch(
-                batch_id,
-                user_id=uid,
-                status='failed',
-                error="Failed to generate embeddings for media content",
-            )
-            raise HTTPException(
-                500,
-                detail="Failed to generate embeddings for media content",
-            ) from e
-        # Prepare corresponding slice metadata
-        slice_ids = ids[start:start+step]
-        slice_docs = subtexts
-        slice_meta = meta_list[start:start+step]
-        # Ensure adapter dimension matches
-        if not adapter._initialized or adapter.config.embedding_dim != len(vecs[0]):
-            adapter = await _get_adapter_for_user(current_user, len(vecs[0]))
-            await adapter.initialize()
-        await adapter.upsert_vectors(created_store_id, ids=slice_ids, vectors=vecs, documents=slice_docs, metadatas=slice_meta)
-        upserted_total += len(vecs)
-        with contextlib.suppress(_VECTORSTORE_NONCRITICAL_EXCEPTIONS):
-            _vector_store_batches_db.update_batch(batch_id, user_id=uid, upserted=upserted_total)
+                vectors = await _embed_texts(subtexts, provider, model_id, current_user)
+            except HTTPException:
+                raise
+            except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
+                raise HTTPException(500, detail="Failed to generate embeddings for media content") from exc
+            if not adapter._initialized or adapter.config.embedding_dim != len(vectors[0]):
+                await _close_media_import_adapter(adapter)
+                adapter = None
+                adapter = await _get_adapter_for_user(current_user, len(vectors[0]))
+                await adapter.initialize()
+            await adapter.upsert_vectors(created_store_id, ids=slice_ids, vectors=vectors,
+                                         documents=subtexts, metadatas=metadata)
+            upserted_total += len(vectors)
+            await anyio.to_thread.run_sync(partial(record, upserted=upserted_total))
+            del batch, slice_ids, subtexts, metadata, vectors
 
-    _vector_store_batches_db.update_batch(batch_id, user_id=uid, status='completed', upserted=upserted_total)
+        if upserted_total == 0:
+            raise HTTPException(400, detail="No textual content found to embed")
+        await anyio.to_thread.run_sync(partial(record, status="completed", upserted=upserted_total))
+    except (Exception, asyncio.CancelledError) as exc:
+        error = str(exc.detail)[:200] if isinstance(exc, HTTPException) else "Media embedding import failed"
+        with anyio.CancelScope(shield=True):
+            try:
+                await anyio.to_thread.run_sync(partial(record, status="failed", upserted=upserted_total, error=error))
+            except Exception as ledger_exc:  # noqa: BLE001 - preserve the original import failure
+                logger.warning("Could not record failed media import batch {} ({})", batch_id, type(ledger_exc).__name__)
+        raise
+    finally:
+        with anyio.CancelScope(shield=True):
+            try:
+                await anyio.to_thread.run_sync(_media_db_worker, db, batches.close)
+            finally:
+                await _close_media_import_adapter(adapter)
     return {"store_id": created_store_id, "batch_id": batch_id, "upserted": upserted_total}
+
+
+async def _close_media_import_adapter(adapter: VectorStoreAdapter | None) -> None:
+    close = getattr(adapter, "close", None)
+    if close is not None:
+        try:
+            await close()
+        except Exception as exc:  # noqa: BLE001 - adapter cleanup must not mask a completed write or refusal
+            logger.warning("Could not close media import adapter ({})", type(exc).__name__)
+
+
+def _check_media_slice(texts: list[str], provider: str, model_id: str, start: int) -> None:
+    """Check policy and tokenizer limits on the worker before sending this slice."""
+    providers = _allowed_providers()
+    if providers is not None and provider.lower() not in providers:
+        raise HTTPException(403, detail=f"Provider '{provider}' is not allowed for embeddings")
+    models = _allowed_models()
+    if models is not None and not _model_allowed(model_id, models):
+        raise HTTPException(403, detail=f"Model '{model_id}' is not allowed for embeddings")
+    max_tokens = _get_model_max_tokens(provider, model_id)
+    too_long = []
+    for index, text in enumerate(texts, start):
+        count = _count_tokens(text, model_id)
+        if count > max_tokens:
+            too_long.append({"index": index, "tokens": count})
+    if too_long:
+        raise HTTPException(400, detail={
+            "error": "input_too_long",
+            "message": f"One or more inputs exceed max tokens {max_tokens} for model {model_id}",
+            "details": too_long,
+        })
 
 
 @router.get("/vector_stores/{store_id}", response_model=VectorStoreObject)
