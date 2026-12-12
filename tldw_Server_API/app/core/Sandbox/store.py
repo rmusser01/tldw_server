@@ -15,6 +15,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.config import settings as app_settings
+from tldw_Server_API.app.core.DB_Management import Sandbox_Volumes_DB as volume_db
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
     configure_sqlite_connection,
 )
@@ -224,6 +225,37 @@ class IdempotencyConflict(Exception):
         self.created_at = created_at
 
 
+def _volume_values(volume: WorkspaceVolume) -> tuple[Any, ...]:
+    """Normalize mutable and keyed volume writes identically on both databases."""
+    now = datetime.now(timezone.utc)
+    return (
+        str(volume.id),
+        str(volume.workspace_id),
+        str(volume.user_id),
+        _coerce_workspace_volume_state(volume.state).value,
+        str(volume.root_id) if volume.root_id is not None else None,
+        str(volume.runtime) if volume.runtime is not None else None,
+        str(volume.display_name) if volume.display_name is not None else None,
+        sanitize_workspace_volume_mount_path(volume.mount_path),
+        json.dumps(sanitize_workspace_volume_diagnostics(volume.diagnostics), ensure_ascii=False),
+        str(volume.idempotency_key) if volume.idempotency_key is not None else None,
+        str(volume.idempotency_fingerprint) if volume.idempotency_fingerprint is not None else None,
+        (volume.created_at or now).isoformat(),
+        now.isoformat(),
+    )
+
+
+def _validate_replay(row: Any, candidate: WorkspaceVolume) -> WorkspaceVolume:
+    saved = _workspace_volume_from_mapping(row)
+    if (
+        candidate.idempotency_fingerprint is not None
+        and candidate.idempotency_fingerprint != saved.idempotency_fingerprint
+    ):
+        created = saved.created_at.timestamp() if saved.created_at is not None else None
+        raise IdempotencyConflict(saved.id, key=candidate.idempotency_key, created_at=created)
+    return saved
+
+
 class ClusterStoreUnavailable(RuntimeError):
     """Raised when cluster store backend is requested but unavailable."""
 
@@ -312,6 +344,10 @@ class SandboxStore:
         raise NotImplementedError
 
     def delete_session(self, session_id: str) -> bool:
+        raise NotImplementedError
+
+    def provision_workspace_volume(self, volume: WorkspaceVolume) -> WorkspaceVolume:
+        """Create once per scoped key, returning the existing volume on a matching retry."""
         raise NotImplementedError
 
     def put_workspace_volume(self, volume: WorkspaceVolume) -> None:
@@ -853,6 +889,20 @@ class InMemoryStore(SandboxStore):
         with self._lock:
             return self._sessions.pop(str(session_id), None) is not None
 
+    def provision_workspace_volume(self, volume: WorkspaceVolume) -> WorkspaceVolume:
+        with self._lock:
+            if volume.idempotency_key:
+                existing = self.find_workspace_volume_by_idempotency(
+                    user_id=volume.user_id,
+                    workspace_id=volume.workspace_id,
+                    idempotency_key=volume.idempotency_key,
+                    idempotency_fingerprint=volume.idempotency_fingerprint,
+                )
+                if existing is not None:
+                    return existing
+            self.put_workspace_volume(volume)
+            return volume
+
     def put_workspace_volume(self, volume: WorkspaceVolume) -> None:
         now = datetime.now(timezone.utc)
         if volume.created_at is None:
@@ -1330,6 +1380,7 @@ class SQLiteStore(SandboxStore):
         with self._conn() as con:
             con.executescript(
                 """
+                BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS sandbox_runs (
                     id TEXT PRIMARY KEY,
                     user_id TEXT,
@@ -1441,10 +1492,6 @@ class SQLiteStore(SandboxStore):
                 );
                 CREATE INDEX IF NOT EXISTS idx_workspace_volumes_workspace
                     ON workspace_volumes(workspace_id);
-                DROP INDEX IF EXISTS idx_workspace_volumes_idempotency;
-                CREATE UNIQUE INDEX IF NOT EXISTS idx_workspace_volumes_idempotency
-                    ON workspace_volumes(workspace_id, user_id, idempotency_key)
-                    WHERE idempotency_key IS NOT NULL;
                 """
             )
             # Backfill migrations for older schemas.
@@ -1512,6 +1559,7 @@ class SQLiteStore(SandboxStore):
             _ensure_sqlite_column("workspace_volumes", "diagnostics", "TEXT")
             _ensure_sqlite_column("workspace_volumes", "idempotency_key", "TEXT")
             _ensure_sqlite_column("workspace_volumes", "idempotency_fingerprint", "TEXT")
+            volume_db.migrate_volume_scope(con.cursor(), postgres=False)
 
     def _fp(self, body: dict[str, Any]) -> str:
         """
@@ -2116,12 +2164,15 @@ class SQLiteStore(SandboxStore):
                 deleted = 0
             return deleted > 0
 
+    def provision_workspace_volume(self, volume: WorkspaceVolume) -> WorkspaceVolume:
+        if not volume.idempotency_key:
+            self.put_workspace_volume(volume)
+            return volume
+        with self._lock, self._conn() as con, contextlib.closing(con.cursor()) as cur:
+            row = volume_db.provision_volume(cur, _volume_values(volume), postgres=False)
+            return _validate_replay(row, volume)
+
     def put_workspace_volume(self, volume: WorkspaceVolume) -> None:
-        now = datetime.now(timezone.utc)
-        created_at = volume.created_at or now
-        updated_at = now
-        mount_path = sanitize_workspace_volume_mount_path(volume.mount_path)
-        diagnostics = sanitize_workspace_volume_diagnostics(volume.diagnostics)
         with self._lock, self._conn() as con:
             con.execute(
                 (
@@ -2142,25 +2193,7 @@ class SQLiteStore(SandboxStore):
                     "idempotency_fingerprint=excluded.idempotency_fingerprint,"
                     "updated_at=excluded.updated_at"
                 ),
-                (
-                    str(volume.id),
-                    str(volume.workspace_id),
-                    self._user_key(volume.user_id),
-                    _coerce_workspace_volume_state(volume.state).value,
-                    (str(volume.root_id) if volume.root_id is not None else None),
-                    (str(volume.runtime) if volume.runtime is not None else None),
-                    (str(volume.display_name) if volume.display_name is not None else None),
-                    mount_path,
-                    json.dumps(diagnostics, ensure_ascii=False),
-                    (str(volume.idempotency_key) if volume.idempotency_key is not None else None),
-                    (
-                        str(volume.idempotency_fingerprint)
-                        if volume.idempotency_fingerprint is not None
-                        else None
-                    ),
-                    created_at.isoformat(),
-                    updated_at.isoformat(),
-                ),
+                _volume_values(volume),
             )
 
     def get_workspace_volume(self, volume_id: str) -> WorkspaceVolume | None:
@@ -2831,7 +2864,8 @@ class PostgresStore(SandboxStore):
         return psycopg.connect(self.dsn, autocommit=True, row_factory=dict_row)
 
     def _init_db(self) -> None:
-        with self._conn() as con, con.cursor() as cur:
+        with self._conn() as con, con.transaction(), con.cursor() as cur:
+            volume_db.lock_postgres_schema(cur)
             cur.execute(
                 """
                     CREATE TABLE IF NOT EXISTS sandbox_runs (
@@ -2976,18 +3010,13 @@ class PostgresStore(SandboxStore):
             cur.execute(
                 "CREATE INDEX IF NOT EXISTS idx_workspace_volumes_workspace ON workspace_volumes(workspace_id)"
             )
-            cur.execute("DROP INDEX IF EXISTS idx_workspace_volumes_idempotency")
-            cur.execute(
-                "CREATE UNIQUE INDEX IF NOT EXISTS idx_workspace_volumes_idempotency "
-                "ON workspace_volumes(workspace_id, user_id, idempotency_key) WHERE idempotency_key IS NOT NULL"
-            )
             # Migrations: ensure new columns exist
             def _ensure_column(table: str, col: str, coltype: str) -> None:
                 try:
                     cur.execute(
                         """
                             SELECT 1 FROM information_schema.columns
-                            WHERE table_name=%s AND column_name=%s
+                            WHERE table_schema=current_schema() AND table_name=%s AND column_name=%s
                             """,
                         (table, col),
                     )
@@ -3041,6 +3070,7 @@ class PostgresStore(SandboxStore):
             _ensure_column("workspace_volumes", "diagnostics", "JSONB")
             _ensure_column("workspace_volumes", "idempotency_key", "TEXT")
             _ensure_column("workspace_volumes", "idempotency_fingerprint", "TEXT")
+            volume_db.migrate_volume_scope(cur, postgres=True)
 
     def _fp(self, body: dict[str, Any]) -> str:
         try:
@@ -3653,12 +3683,15 @@ class PostgresStore(SandboxStore):
                 deleted = 0
             return deleted > 0
 
+    def provision_workspace_volume(self, volume: WorkspaceVolume) -> WorkspaceVolume:
+        if not volume.idempotency_key:
+            self.put_workspace_volume(volume)
+            return volume
+        with self._lock, self._conn() as con, con.transaction(), con.cursor() as cur:
+            row = volume_db.provision_volume(cur, _volume_values(volume), postgres=True)
+            return _validate_replay(row, volume)
+
     def put_workspace_volume(self, volume: WorkspaceVolume) -> None:
-        now = datetime.now(timezone.utc)
-        created_at = volume.created_at or now
-        updated_at = now
-        mount_path = sanitize_workspace_volume_mount_path(volume.mount_path)
-        diagnostics = sanitize_workspace_volume_diagnostics(volume.diagnostics)
         with self._lock, self._conn() as con, con.cursor() as cur:
             cur.execute(
                 """
@@ -3679,25 +3712,7 @@ class PostgresStore(SandboxStore):
                     idempotency_fingerprint=EXCLUDED.idempotency_fingerprint,
                     updated_at=EXCLUDED.updated_at
                 """,
-                (
-                    str(volume.id),
-                    str(volume.workspace_id),
-                    self._user_key(volume.user_id),
-                    _coerce_workspace_volume_state(volume.state).value,
-                    (str(volume.root_id) if volume.root_id is not None else None),
-                    (str(volume.runtime) if volume.runtime is not None else None),
-                    (str(volume.display_name) if volume.display_name is not None else None),
-                    mount_path,
-                    json.dumps(diagnostics, ensure_ascii=False),
-                    (str(volume.idempotency_key) if volume.idempotency_key is not None else None),
-                    (
-                        str(volume.idempotency_fingerprint)
-                        if volume.idempotency_fingerprint is not None
-                        else None
-                    ),
-                    created_at.isoformat(),
-                    updated_at.isoformat(),
-                ),
+                _volume_values(volume),
             )
 
     def get_workspace_volume(self, volume_id: str) -> WorkspaceVolume | None:
