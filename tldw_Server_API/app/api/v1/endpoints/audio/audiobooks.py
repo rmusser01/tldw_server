@@ -362,12 +362,47 @@ def _subtitle_cache_key(
     return digest[:16]
 
 
+_SUBTITLE_COORDINATES = ("project_id", "chapter_id", "chapter_index", "item_index")
+
+
+def _subtitle_destination(metadata: dict[str, object]) -> tuple[object, ...]:
+    """Identify the publication separately from the inputs used to render its bytes."""
+    return tuple(metadata.get(key) for key in _SUBTITLE_COORDINATES)
+
+
+def _subtitle_metadata(
+    request: SubtitleExportRequest,
+    alignment_meta: dict[str, object],
+) -> dict[str, object]:
+    """Explicit export coordinates override inherited alignment and caller metadata."""
+    metadata = dict(alignment_meta)
+    metadata.pop("download_filename", None)
+    metadata.pop("original_title", None)
+    metadata.update(request.metadata or {})
+    for field in _SUBTITLE_COORDINATES:
+        value = getattr(request, field)
+        if value is not None:
+            metadata[field] = value
+    return metadata
+
+
 def _subtitle_cache_title(cache_key: str) -> str:
     return f"audiobook_subtitle_{cache_key}"
 
 
 def _subtitle_storage_filename(cache_key: str, fmt: str) -> str:
-    return f"subtitle_{cache_key}.{fmt}"
+    # A separate path lets retention delete one publication without affecting another.
+    return f"subtitle_{cache_key}_{uuid4().hex}.{fmt}"
+
+
+def _subtitle_response(content: str, output_id: int, cache_key: str, *, cache_hit: bool) -> PlainTextResponse:
+    """Return the render key with the actual destination-specific download."""
+    response = PlainTextResponse(content)
+    response.headers["X-Subtitle-Output-Id"] = str(output_id)
+    response.headers["X-Subtitle-Download-Url"] = f"/api/v1/outputs/{output_id}/download"
+    response.headers["X-Subtitle-Cache-Key"] = cache_key
+    response.headers["X-Subtitle-Cache-Hit"] = "1" if cache_hit else "0"
+    return response
 
 
 def _load_alignment_from_output(
@@ -1150,6 +1185,12 @@ async def export_subtitles(
     _current_user: User = Depends(get_request_user),
     collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
 ) -> PlainTextResponse:
+    """Reuse rendered text across destinations, with one retained output per destination.
+
+    Retrying the same project, chapter and item refreshes its metadata and restarts
+    the requested or configured TTL, even when shorter. With neither TTL specified,
+    a retry preserves the existing expiry. A new destination has its own lifetime.
+    """
     user_id = getattr(_current_user, "id", None)
     if user_id is None:
         raise HTTPException(status_code=401, detail="unauthorized")
@@ -1174,12 +1215,16 @@ async def export_subtitles(
         alignment_output_id=alignment_output_id,
         request=request,
     )
-    cache_title = _subtitle_cache_title(cache_key)
+    metadata = _subtitle_metadata(request, alignment_meta)
+    destination = _subtitle_destination(metadata)
+    destination_key = hashlib.sha256(json.dumps(destination, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+    cache_prefix = _subtitle_cache_title(cache_key)
+    cache_title = f"{cache_prefix}_{destination_key}"
 
     outputs_dir = DatabasePaths.get_user_outputs_dir(int(user_id))
     outputs_dir.mkdir(parents=True, exist_ok=True)
 
-    cached_row = None
+    content = None
     if persist:
         try:
             cached_row = collections_db.get_output_artifact_by_title(
@@ -1188,34 +1233,48 @@ async def export_subtitles(
                 include_deleted=False,
             )
         except KeyError:
-            cached_row = None
+            cached_row = collections_db.find_subtitle_render(cache_prefix, request.format)
         if cached_row is not None:
-            cached_path = outputs_dir / cached_row.storage_path
-            if cached_path.exists():
+            cached_path = resolve_safe_local_path(PathlibPath(cached_row.storage_path), outputs_dir)
+            if cached_path is None:
+                raise HTTPException(status_code=400, detail="invalid_storage_path")
+            if cached_path.is_file():
+                prior = _safe_json_loads(cached_row.metadata_json)
+                if cached_row.type != "audiobook_subtitle" or prior.get("cache_key") != cache_key:
+                    raise HTTPException(status_code=409, detail="subtitle_cache_conflict")
                 content = cached_path.read_text(encoding="utf-8")
-                response = PlainTextResponse(content)
-                response.headers["X-Subtitle-Output-Id"] = str(cached_row.id)
-                response.headers["X-Subtitle-Download-Url"] = f"/api/v1/outputs/{cached_row.id}/download"
-                response.headers["X-Subtitle-Cache-Key"] = cache_key
-                response.headers["X-Subtitle-Cache-Hit"] = "1"
-                return response
+                if _subtitle_destination(prior) == destination:
+                    # Keep the renderer's fields authoritative on a metadata-only refresh.
+                    for field in (
+                        "artifact_type", "format", "subtitle_mode", "subtitle_variant", "alignment_output_id", "cache_key",
+                    ):
+                        metadata[field] = prior.get(field)
+                    metadata["byte_size"] = cached_path.stat().st_size
+                    expires = datetime.now(timezone.utc) + timedelta(hours=ttl_hours) if ttl_hours else None
+                    collections_db.refresh_subtitle_export(
+                        cached_row.id, metadata=metadata, retention_until=expires.isoformat() if expires else None,
+                    )
+                    return _subtitle_response(content, cached_row.id, cache_key, cache_hit=True)
+        if cached_row is not None and content is None:
             try:
                 collections_db.delete_output_artifact(cached_row.id, hard=True)
             except _AUDIOBOOKS_DB_OPERATION_EXCEPTIONS:
                 logger.warning("audiobook subtitles: failed to prune missing cache output")
 
-    try:
-        content = generate_subtitles(
-            alignment,
-            format=request.format,
-            mode=request.mode,
-            variant=request.variant,
-            words_per_cue=request.words_per_cue,
-            max_chars=request.max_chars,
-            max_lines=request.max_lines,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    cache_hit = content is not None
+    if content is None:
+        try:
+            content = generate_subtitles(
+                alignment,
+                format=request.format,
+                mode=request.mode,
+                variant=request.variant,
+                words_per_cue=request.words_per_cue,
+                max_chars=request.max_chars,
+                max_lines=request.max_lines,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     if not persist:
         return PlainTextResponse(content)
@@ -1228,21 +1287,6 @@ async def export_subtitles(
     if ttl_hours is not None:
         retention_until = (datetime.now(timezone.utc) + timedelta(hours=ttl_hours)).isoformat()
 
-    metadata: dict[str, object] = {}
-    if alignment_meta:
-        metadata.update(alignment_meta)
-        metadata.pop("download_filename", None)
-        metadata.pop("original_title", None)
-    if request.metadata:
-        metadata.update(request.metadata)
-    if request.project_id and "project_id" not in metadata:
-        metadata["project_id"] = request.project_id
-    if request.chapter_id and "chapter_id" not in metadata:
-        metadata["chapter_id"] = request.chapter_id
-    if request.chapter_index is not None and "chapter_index" not in metadata:
-        metadata["chapter_index"] = request.chapter_index
-    if request.item_index is not None and "item_index" not in metadata:
-        metadata["item_index"] = request.item_index
     metadata.update(
         {
             "artifact_type": "subtitle",
@@ -1284,9 +1328,4 @@ async def export_subtitles(
         except _AUDIOBOOKS_DB_OPERATION_EXCEPTIONS:
             logger.warning("audiobook subtitles: failed to link artifact")
 
-    response = PlainTextResponse(content)
-    response.headers["X-Subtitle-Output-Id"] = str(row.id)
-    response.headers["X-Subtitle-Download-Url"] = f"/api/v1/outputs/{row.id}/download"
-    response.headers["X-Subtitle-Cache-Key"] = cache_key
-    response.headers["X-Subtitle-Cache-Hit"] = "0"
-    return response
+    return _subtitle_response(content, row.id, cache_key, cache_hit=cache_hit)
