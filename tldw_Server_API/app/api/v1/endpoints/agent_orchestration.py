@@ -28,7 +28,7 @@ from tldw_Server_API.app.core.Agent_Orchestration.completion_signals import (
     validate_review_decision_signal,
     validate_task_completion_signal,
 )
-from tldw_Server_API.app.core.Agent_Orchestration.models import ACPWorkspace, TaskStatus
+from tldw_Server_API.app.core.Agent_Orchestration.models import ACPWorkspace, AgentTask, TaskStatus
 from tldw_Server_API.app.core.Agent_Orchestration.orchestration_service import (
     CycleDependencyError,
 )
@@ -40,6 +40,8 @@ from tldw_Server_API.app.core.DB_Management.Orchestration_DB import (
     CANONICAL_WORKSPACE_SOURCE_METADATA_KEY,
     CanonicalWorkspaceBridgeConflictError,
     InvalidTransitionError,
+    OrchestrationConflictError,
+    OrchestrationDB,
     OrchestrationNotFoundError,
 )
 import tldw_Server_API.app.core.Agent_Orchestration.artifact_promotion as _artifact_promotion
@@ -48,10 +50,13 @@ import tldw_Server_API.app.core.Agent_Orchestration.db_factory as _db_factory
 router = APIRouter(prefix="/agent-orchestration", tags=["agent-orchestration"])
 
 SESSION_CREATE_FAILED = "session_create_failed"
+SESSION_CREATE_CANCELLED = "session_create_cancelled"
 PROMPT_FAILED = "prompt_failed"
+PROMPT_CANCELLED = "prompt_cancelled"
 COMPLETION_SIGNAL_INVALID = "completion_signal_invalid"
 REVIEW_DECISION_INVALID = "review_decision_invalid"
 REVIEWER_FAILED = "reviewer_failed"
+REVIEWER_CANCELLED = "reviewer_cancelled"
 
 
 # ---------------------------------------------------------------------------
@@ -197,6 +202,39 @@ def _record_orchestration_audit_event(
         )
     except Exception:
         logger.warning("Failed to record ACP orchestration audit event {}", action)
+
+
+async def _finish_failed_dispatch(
+    db: OrchestrationDB, user: User, run_id: int, session_id: str | None, reason: str,
+    *, completion_signal_reason: str | None = None,
+) -> None:
+    """Settle a failed production attempt before reporting its task state."""
+    task = await _run_sync(lambda: db.finish_dispatch(run_id, error=reason, discard_unbound=session_id is None))
+    details = {"reason_code": reason}
+    if completion_signal_reason is not None:
+        details["completion_signal_reason"] = completion_signal_reason
+    _record_orchestration_audit_event(
+        action="orchestration_task_triaged",
+        user=user,
+        task=task,
+        session_id=session_id,
+        run_id=run_id if session_id is not None else None,
+        metadata=details,
+    )
+
+
+async def _apply_review_attempt(
+    db: OrchestrationDB, task: AgentTask, approved: bool, feedback: str, reviewer: str | None,
+) -> AgentTask:
+    """Commit a decision to the review generation observed by the route."""
+    try:
+        return await _run_sync(
+            lambda: db.submit_review(
+                task.id, approved, feedback, reviewer=reviewer, expected_review_count=task.review_count
+            )
+        )
+    except OrchestrationConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
 _RUN_HISTORY_PREVIEW_LIMIT = 500
@@ -1874,9 +1912,9 @@ async def dispatch_run(
 
     # Create ACP session
     session_id: str | None = None
-    agent_type = payload.agent_type or task.agent_type
     run = None
     client = None
+    admission = None
     try:
         from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import get_runner_client
         from tldw_Server_API.app.services.admin_acp_sessions_service import get_acp_session_store
@@ -1890,8 +1928,11 @@ async def dispatch_run(
                 detail=quota_error,
             )
 
-        if task.status != TaskStatus.IN_PROGRESS:
-            task = await _run_sync(lambda: db.transition_task(task_id, TaskStatus.IN_PROGRESS))
+        admission = asyncio.create_task(
+            _run_sync(lambda: db.begin_dispatch(task_id, agent_type=payload.agent_type))
+        )
+        task, run = await asyncio.shield(admission)
+        agent_type = run.agent_type
 
         client = await get_runner_client()
         session_id = await client.create_session(
@@ -1902,13 +1943,7 @@ async def dispatch_run(
             session_env=session_env_param,
         )
         try:
-            run = await _run_sync(
-                lambda: db.create_run(
-                    task_id,
-                    agent_type=agent_type,
-                    session_id=session_id,
-                )
-            )
+            run = await _run_sync(lambda: db.update_run_session_id(run.id, session_id))
         except (InvalidTransitionError, OrchestrationNotFoundError):
             await _close_acp_session_safely(client, session_id)
             raise
@@ -1925,10 +1960,27 @@ async def dispatch_run(
         except Exception:
             logger.warning("Failed to register orchestration ACP session")
 
+    except asyncio.CancelledError:
+        # The SQLite write may have committed while the awaiting request was cancelled.
+        try:
+            if admission is not None and run is None:
+                _, run = await admission
+            if run is not None:
+                await _finish_failed_dispatch(db, user, run.id, session_id, SESSION_CREATE_CANCELLED)
+        except (OrchestrationNotFoundError, InvalidTransitionError):
+            pass
+        finally:
+            await _close_acp_session_safely(client, session_id)
+        raise
     except HTTPException:
+        if run is not None:
+            await _close_acp_session_safely(client, session_id)
+            await _finish_failed_dispatch(db, user, run.id, session_id, SESSION_CREATE_FAILED)
         raise
     except OrchestrationNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except OrchestrationConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except InvalidTransitionError as exc:
         status_code = status.HTTP_409_CONFLICT if "running run" in str(exc) else status.HTTP_400_BAD_REQUEST
         detail = "Task already has a running run" if status_code == status.HTTP_409_CONFLICT else str(exc)
@@ -1937,25 +1989,7 @@ async def dispatch_run(
         logger.exception("Failed to create ACP session")
         await _close_acp_session_safely(client, session_id)
         if run is not None:
-            await _run_sync(lambda: db.fail_run(run.id, error=SESSION_CREATE_FAILED))
-            triaged_task = await _run_sync(lambda: db.transition_task(task_id, TaskStatus.TRIAGE))
-            _record_orchestration_audit_event(
-                action="orchestration_task_triaged",
-                user=user,
-                task=triaged_task,
-                session_id=session_id,
-                run_id=run.id,
-                metadata={"reason_code": SESSION_CREATE_FAILED},
-            )
-        elif task.status == TaskStatus.IN_PROGRESS:
-            triaged_task = await _run_sync(lambda: db.transition_task(task_id, TaskStatus.TRIAGE))
-            _record_orchestration_audit_event(
-                action="orchestration_task_triaged",
-                user=user,
-                task=triaged_task,
-                session_id=session_id,
-                metadata={"reason_code": SESSION_CREATE_FAILED},
-            )
+            await _finish_failed_dispatch(db, user, run.id, session_id, SESSION_CREATE_FAILED)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Failed to create ACP session",
@@ -1976,18 +2010,15 @@ async def dispatch_run(
             [{"role": "user", "content": prompt_text}],
         )
 
+    except asyncio.CancelledError:
+        try:
+            await _finish_failed_dispatch(db, user, run.id, session_id, PROMPT_CANCELLED)
+        finally:
+            await _close_acp_session_safely(client, session_id)
+        raise
     except Exception as exc:
         logger.exception("ACP prompt failed")
-        await _run_sync(lambda: db.fail_run(run.id, error=PROMPT_FAILED))
-        triaged_task = await _run_sync(lambda: db.transition_task(task_id, TaskStatus.TRIAGE))
-        _record_orchestration_audit_event(
-            action="orchestration_task_triaged",
-            user=user,
-            task=triaged_task,
-            session_id=session_id,
-            run_id=run.id,
-            metadata={"reason_code": PROMPT_FAILED},
-        )
+        await _finish_failed_dispatch(db, user, run.id, session_id, PROMPT_FAILED)
         await _close_acp_session_safely(client, session_id)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -1998,15 +2029,8 @@ async def dispatch_run(
         completion_signal = validate_task_completion_signal(result)
     except CompletionSignalValidationError as exc:
         logger.warning("ACP completion signal invalid for task {} run {}: {}", task_id, run.id, exc)
-        await _run_sync(lambda: db.fail_run(run.id, error=COMPLETION_SIGNAL_INVALID))
-        triaged_task = await _run_sync(lambda: db.transition_task(task_id, TaskStatus.TRIAGE))
-        _record_orchestration_audit_event(
-            action="orchestration_task_triaged",
-            user=user,
-            task=triaged_task,
-            session_id=session_id,
-            run_id=run.id,
-            metadata={"reason_code": COMPLETION_SIGNAL_INVALID, "completion_signal_reason": exc.reason},
+        await _finish_failed_dispatch(
+            db, user, run.id, session_id, COMPLETION_SIGNAL_INVALID, completion_signal_reason=exc.reason
         )
         await _close_acp_session_safely(client, session_id)
         raise HTTPException(
@@ -2014,14 +2038,13 @@ async def dispatch_run(
             detail="ACP completion signal invalid",
         ) from exc
 
-    await _run_sync(
-        lambda: db.complete_run(
+    task = await _run_sync(
+        lambda: db.finish_dispatch(
             run.id,
             result_summary=completion_signal.summary,
             token_usage=result.get("usage", {}),
         )
     )
-    task = await _run_sync(lambda: db.transition_task(task_id, TaskStatus.REVIEW))
     _record_orchestration_audit_event(
         action="orchestration_task_completed",
         user=user,
@@ -2039,14 +2062,20 @@ async def dispatch_run(
     if task.reviewer_agent_type:
         review_session_id: str | None = None
         review_run = None
+        reviewer = task.reviewer_agent_type
+        review_admission = asyncio.create_task(
+            _run_sync(lambda: db.begin_review(task_id, review_count=task.review_count, agent_type=reviewer))
+        )
         try:
+            review_run = await asyncio.shield(review_admission)
             review_session_id = await client.create_session(
                 effective_cwd,
                 mcp_servers=mcp_servers_param,
-                agent_type=task.reviewer_agent_type,
+                agent_type=reviewer,
                 user_id=user.id,
                 session_env=session_env_param,
             )
+            review_run = await _run_sync(lambda: db.update_run_session_id(review_run.id, review_session_id))
             try:
                 await store.register_session(
                     session_id=review_session_id,
@@ -2058,13 +2087,6 @@ async def dispatch_run(
             except Exception:
                 logger.warning("Failed to register orchestration ACP review session")
 
-            review_run = await _run_sync(
-                lambda: db.create_run(
-                    task_id,
-                    agent_type=task.reviewer_agent_type,
-                    session_id=review_session_id,
-                )
-            )
             _record_orchestration_audit_event(
                 action="orchestration_review_started",
                 user=user,
@@ -2078,26 +2100,22 @@ async def dispatch_run(
                 [{"role": "user", "content": _build_review_prompt(task, completion_signal.summary)}],
             )
             review_decision = validate_review_decision_signal(review_result)
+        except asyncio.CancelledError:
+            try:
+                reserved = await review_admission
+                await _run_sync(lambda: db.fail_run(reserved.id, error=REVIEWER_CANCELLED))
+            except (OrchestrationNotFoundError, InvalidTransitionError):
+                pass
+            finally:
+                await _close_acp_session_safely(client, review_session_id)
+            raise
+        except OrchestrationConflictError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         except ReviewDecisionValidationError as exc:
             review_error = REVIEW_DECISION_INVALID
             logger.warning("ACP review decision invalid for task {}: {}", task_id, exc)
-            if review_run is None:
-                review_run = await _run_sync(
-                    lambda: db.create_run(
-                        task_id,
-                        agent_type=task.reviewer_agent_type,
-                        session_id=review_session_id,
-                    )
-                )
             await _run_sync(lambda: db.fail_run(review_run.id, error=review_error))
-            task = await _run_sync(
-                lambda: db.submit_review(
-                    task_id,
-                    False,
-                    review_error,
-                    reviewer=task.reviewer_agent_type,
-                )
-            )
+            task = await _apply_review_attempt(db, task, False, review_error, task.reviewer_agent_type)
             _record_orchestration_audit_event(
                 action="orchestration_review_decision",
                 user=user,
@@ -2116,22 +2134,9 @@ async def dispatch_run(
             review_error = REVIEWER_FAILED
             logger.exception("ACP reviewer failed")
             if review_run is None:
-                review_run = await _run_sync(
-                    lambda: db.create_run(
-                        task_id,
-                        agent_type=task.reviewer_agent_type,
-                        session_id=review_session_id,
-                    )
-                )
+                raise
             await _run_sync(lambda: db.fail_run(review_run.id, error=review_error))
-            task = await _run_sync(
-                lambda: db.submit_review(
-                    task_id,
-                    False,
-                    review_error,
-                    reviewer=task.reviewer_agent_type,
-                )
-            )
+            task = await _apply_review_attempt(db, task, False, review_error, task.reviewer_agent_type)
             _record_orchestration_audit_event(
                 action="orchestration_review_decision",
                 user=user,
@@ -2155,13 +2160,8 @@ async def dispatch_run(
             )
             review_decision_for_promotion = review_decision
             review_run_for_promotion = review_run
-            task = await _run_sync(
-                lambda: db.submit_review(
-                    task_id,
-                    review_decision.approved,
-                    review_decision.feedback,
-                    reviewer=task.reviewer_agent_type,
-                )
+            task = await _apply_review_attempt(
+                db, task, review_decision.approved, review_decision.feedback, task.reviewer_agent_type
             )
             _record_orchestration_audit_event(
                 action="orchestration_review_decision",
@@ -2290,15 +2290,10 @@ async def submit_review(
     task = await _run_sync(lambda: db.get_task(task_id))
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+    if task.status != TaskStatus.REVIEW:
+        raise HTTPException(status_code=400, detail=f"Task {task_id} is not in review status")
     try:
-        updated = await _run_sync(
-            lambda: db.submit_review(
-                task_id,
-                payload.approved,
-                payload.feedback,
-                reviewer="manual",
-            )
-        )
+        updated = await _apply_review_attempt(db, task, payload.approved, payload.feedback, "manual")
         _record_orchestration_audit_event(
             action="orchestration_review_decision",
             user=user,
