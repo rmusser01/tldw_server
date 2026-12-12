@@ -9,23 +9,14 @@ from typing import Any, Callable
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs import perform_websearch
 
+from ._common import build_query, truncate_snippet
+
 SearchFn = Callable[..., dict[str, Any]]
-
-
-def _build_query(query: str, focus_area: str) -> str:
-    return " ".join(part.strip() for part in (query, focus_area) if part and part.strip())
 
 
 def _stable_id(*parts: str) -> str:
     digest = hashlib.sha256("::".join(parts).encode("utf-8")).hexdigest()
     return f"web_{digest[:12]}"
-
-
-def _truncate_text(text: str, *, max_len: int = 400) -> str:
-    value = str(text or "").strip()
-    if len(value) <= max_len:
-        return value
-    return value[: max_len - 3].rstrip() + "..."
 
 
 class WebResearchProvider:
@@ -45,7 +36,7 @@ class WebResearchProvider:
         _ = owner_user_id
         engine = str(config.get("engine") or "duckduckgo").strip().lower()
         result_count = int(config.get("result_count", 5))
-        combined_query = _build_query(query, focus_area)
+        combined_query = build_query(query, focus_area)
 
         if is_test_mode():
             return [
@@ -107,7 +98,7 @@ class WebResearchProvider:
             "id": str(item.get("id") or _stable_id(engine, title, str(url or ""), str(position))),
             "title": title,
             "url": str(url).strip() if url else None,
-            "snippet": _truncate_text(snippet),
+            "snippet": truncate_snippet(snippet),
             "provider": engine,
             "metadata": {k: v for k, v in item.items() if k not in {"id", "title", "name", "url", "link", "snippet", "description", "body", "content"}},
         }
