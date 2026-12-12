@@ -8,6 +8,10 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.endpoints.prompt_studio import prompt_studio_optimization as routes
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio import HyperparameterOptimizer
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.comparison_scores import (
+    CaseScores,
+    collect_evaluation_failures,
+)
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.mcts_optimizer import MCTSOptimizer
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_engine import (
     BootstrapOptimizer,
@@ -171,6 +175,32 @@ async def test_hyperparameter_diagnostics_distinguish_trials_and_failure_sources
         {"trial": 2, "prompt_id": 17, "test_case_id": case, "reason": reason}
         for case, reason in [(2, "provider_unavailable"), (3, "invalid_score"), (4, "case_failed"), (5, "case_failed")]
     ]
+
+
+@pytest.mark.parametrize("metric", ["accuracy", "aggregate_score"])
+@pytest.mark.parametrize("fallback", [False, True])
+def test_reviewed_optimizer_scores_only_count_automatically_graded_cases(metric, fallback):
+    scores = CaseScores(prompt_id=7)
+    with collect_evaluation_failures() as failures:
+        for case, mode, score in [(1, "exact_response", 1), (2, "human_review", None), (3, "exact_response", 0)]:
+            result = {"success": True, "scores": {"grading_mode": mode, "aggregate_score": score}}
+            scores.add(case, result, metric, fallback=fallback)
+        scores.add(4, {"success": False, "scores": {"grading_mode": "exact_response"}}, metric)
+    assert scores.attempted == 3
+    assert scores.validated == 2
+    assert scores.mean == pytest.approx(1 / 3)
+    assert failures == [{"prompt_id": 7, "test_case_id": 4, "reason": "case_failed"}]
+
+
+def test_manual_reviews_are_excluded_from_automatic_examples_and_refinement():
+    manual = {"success": True, "scores": {"grading_mode": "human_review", "aggregate_score": None}}
+    mismatch = {"success": True, "scores": {"grading_mode": "exact_response", "aggregate_score": 0}}
+    runs = [manual, mismatch]
+    bootstrap = BootstrapOptimizer(MagicMock(), AsyncMock())
+    assert bootstrap._select_examples(runs, 2, "best") == [mismatch]
+    assert bootstrap._select_examples([manual], 2, "best") == []
+    refinement = IterativeRefinementOptimizer(MagicMock(), AsyncMock())
+    assert [error["score"] for error in refinement._analyze_errors(runs)] == [0]
 
 
 @pytest.mark.asyncio

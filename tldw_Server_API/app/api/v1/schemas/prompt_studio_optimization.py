@@ -23,6 +23,7 @@ from .prompt_studio_base import (
     DEFAULT_MAX_TEST_CASES,
     JobStatus,
     JobType,
+    StandardResponse,
     TimestampMixin,
     UUIDMixin,
 )
@@ -114,6 +115,7 @@ class OptimizationCreate(BaseModel):
     initial_prompt_id: int
     optimization_config: OptimizationConfig
     bootstrap_config: Optional[BootstrapConfig] = None
+    preview_digest: Optional[str] = Field(None, pattern=r"^[0-9a-f]{64}$")
     test_case_ids: Optional[list[int]] = Field(
         None,
         min_length=1,
@@ -132,6 +134,30 @@ class OptimizationCreate(BaseModel):
         if value is not None and len(value) != len(set(value)):
             raise ValueError("test_case_ids must be unique")
         return value
+
+
+class BootstrapPreview(BaseModel):
+    """Public counts, IDs and settings for a provider-free bootstrap preview."""
+
+    protocol: str
+    ready: bool
+    digest: str
+    raw_count: int
+    eligible_count: int
+    training_count: int
+    held_out_count: int
+    training_ids: list[int]
+    held_out_ids: list[int]
+    aliases: dict[str, list[int]]
+    exclusions: list[dict[str, Any]]
+    target_metric: str
+    effective_model: dict[str, Any] = Field(alias="model_config")
+
+
+class BootstrapPreviewResponse(StandardResponse):
+    """OpenAPI envelope for the membership and digest returned by a preview."""
+
+    data: BootstrapPreview
 
 
 class OptimizationResponse(TimestampMixin, UUIDMixin):

@@ -319,3 +319,60 @@ def test_cancel_job_does_not_cancel_reused_id_after_lookup_race(
         job_type="optimization",
     ) is False
     assert manager.get_job(int(replacement["id"]))["status"] == "queued"
+
+
+@pytest.mark.parametrize("archive", [True, False], ids=["archived", "active"])
+def test_bootstrap_dispatch_recovers_owner_scoped_job_across_queue_changes(tmp_path, monkeypatch, archive):
+    manager = JobManager(backend="sqlite", db_url=f"sqlite:///{tmp_path / 'recovery.sqlite'}")
+    adapter = _adapter(manager)
+    fields = {
+        "user_id": "alice", "job_type": "optimization", "entity_id": 42, "project_id": 9,
+        "idempotency_key": "studio-bootstrap:abc",
+        "payload": {"optimization_uuid": "abc", "optimization_id": 42, "project_id": 9, "optimizer_type": "bootstrap"},
+    }
+    original = adapter.create_job(**fields)
+    if archive:
+        assert manager.cancel_job(original["id"], expected_uuid=original["uuid"])
+        monkeypatch.setenv("JOBS_ARCHIVE_BEFORE_DELETE", "true")
+        assert manager.prune_jobs(domain="prompt_studio", statuses=["cancelled"], older_than_days=0) == 1
+    monkeypatch.setenv("PROMPT_STUDIO_JOBS_QUEUE", "high")
+    recovered = adapter.create_job(**fields)
+    assert recovered["uuid"] == original["uuid"]
+    # Another owner may hold the same submitted key and must get a distinct job.
+    other = adapter.create_job(**{**fields, "user_id": "bob"})
+    assert other["uuid"] != original["uuid"]
+    with pytest.raises(ValueError, match="identity"):
+        adapter.create_job(**{**fields, "project_id": 8})
+
+
+def test_bootstrap_dispatch_deduplicates_concurrent_fresh_queues(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, local
+
+    from tldw_Server_API.app.core.Prompt_Management.prompt_studio import jobs_adapter
+
+    manager = JobManager(backend="sqlite", db_url=f"sqlite:///{tmp_path / 'racing.sqlite'}")
+    adapter = _adapter(manager)
+    context = local()
+    barrier = Barrier(2)
+    real_create = manager.create_job
+
+    def simultaneous(**kwargs):
+        barrier.wait(timeout=10)
+        return real_create(**kwargs)
+
+    monkeypatch.setattr(manager, "create_job", simultaneous)
+    monkeypatch.setattr(jobs_adapter, "_jobs_queue", lambda: context.queue)
+
+    def submit(queue):
+        context.queue = queue
+        return adapter.create_job(
+            user_id="alice", job_type="optimization", entity_id=42, project_id=9,
+            payload={"optimization_uuid": "abc", "optimization_id": 42, "project_id": 9, "optimizer_type": "bootstrap"},
+            idempotency_key="studio-bootstrap:abc",
+        )["uuid"]
+
+    with ThreadPoolExecutor(2) as pool:
+        jobs = list(pool.map(submit, ["high", "low"]))
+    assert jobs[0] == jobs[1]
+    assert len(manager.list_jobs(domain="prompt_studio", owner_user_id="alice", queue=None)) == 1

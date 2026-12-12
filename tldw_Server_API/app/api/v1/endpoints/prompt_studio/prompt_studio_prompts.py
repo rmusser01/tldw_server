@@ -24,6 +24,10 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Requ
 from loguru import logger
 from pydantic import ValidationError
 
+import tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps as _prompt_studio_deps
+import tldw_Server_API.app.api.v1.utils.prompt_studio_resource_binding as _prompt_studio_resource_binding
+import tldw_Server_API.app.core.DB_Management.PromptStudioDatabase as _PromptStudioDatabase
+import tldw_Server_API.app.core.Prompt_Management.structured_prompts as _structured_prompts
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import require_expected_user_if_present
 from tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps import (
     PromptStudioDatabase,
@@ -33,7 +37,6 @@ from tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps import (
     get_security_config,
     require_project_access,
 )
-from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 
 # Local imports
 from tldw_Server_API.app.api.v1.schemas.prompt_studio_base import (
@@ -41,6 +44,7 @@ from tldw_Server_API.app.api.v1.schemas.prompt_studio_base import (
     StandardResponse,
 )
 from tldw_Server_API.app.api.v1.schemas.prompt_studio_project import (
+    LineageResponse,
     PromptCreate,
     PromptResponse,
     PromptUpdate,
@@ -52,6 +56,7 @@ from tldw_Server_API.app.api.v1.schemas.prompt_studio_project import (
 )
 from tldw_Server_API.app.api.v1.schemas.prompt_studio_schemas import ExecutePromptSimpleRequest
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.core.Chat.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.DB_Management.prompts_db_helpers import (
     parse_stored_prompt_definition,
@@ -94,10 +99,6 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
     mark_provider_credential_used,
 )
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
-import tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps as _prompt_studio_deps
-import tldw_Server_API.app.api.v1.utils.prompt_studio_resource_binding as _prompt_studio_resource_binding
-import tldw_Server_API.app.core.DB_Management.PromptStudioDatabase as _PromptStudioDatabase
-import tldw_Server_API.app.core.Prompt_Management.structured_prompts as _structured_prompts
 
 ########################################################################################################################
 # Router Setup
@@ -1215,6 +1216,37 @@ async def update_prompt(
             default_detail="Failed to update prompt",
             input_detail_attr="safe_message",
         ) from e
+
+@router.get("/{prompt_id}/lineage", response_model=LineageResponse)
+async def get_prompt_lineage(
+    prompt_id: int = Path(..., gt=0),
+    page: int = Query(1, ge=1),
+    per_page: int = Query(20, ge=1, le=100),
+    db: PromptStudioDatabase = Depends(get_prompt_studio_db),
+    user_context: dict = Depends(get_prompt_studio_user),
+) -> LineageResponse:
+    """Return live prompt relatives after checking access to the source project."""
+    try:
+        prompt, project_id = _prompt_studio_resource_binding.authoritative_prompt_project(db, prompt_id)
+        await _prompt_studio_deps.require_project_access(project_id, user_context=user_context, db=db)
+        family = prompt.get("family_uuid")
+        if not family:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"code": "lineage_unavailable", "reason": prompt.get("lineage_error") or "unverified"},
+            )
+        rows, total = db.list_prompt_family(project_id, family, page=page, per_page=per_page)
+    except (DatabaseError, InputError) as exc:
+        raise map_db_error_to_http(exc, default_detail="Failed to read prompt lineage") from exc
+
+    pagination = {"page": page, "per_page": per_page, "total": total, "total_pages": (total + per_page - 1) // per_page}
+    return LineageResponse(
+        success=True,
+        data=rows,
+        metadata={**pagination, "family_uuid": family, "reviewed_case_capture_v1": True},
+        pagination=build_page_pagination_meta(**pagination),
+    )
+
 
 @router.get("/history/{prompt_id}", response_model=StandardResponse, openapi_extra={
     "responses": {"200": {"description": "History", "content": {"application/json": {"examples": {"history": {"summary": "Versions", "value": {"success": True, "data": [{"id": 12, "version_number": 1}, {"id": 13, "version_number": 2}]}}}}}}}

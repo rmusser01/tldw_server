@@ -159,7 +159,7 @@ def _insert_fixed_sections(
     extras: Mapping[str, Any],
 ) -> list[dict[str, str]]:
     inserted_messages = _render_module_messages(extras.get("modules_config"))
-    inserted_messages.extend(_render_example_messages(extras.get("few_shot_examples")))
+    inserted_messages.extend(render_example_messages(extras.get("few_shot_examples")))
 
     if not inserted_messages:
         return list(rendered_messages)
@@ -203,7 +203,8 @@ def _stringify_module_value(value: Any) -> str:
     return str(value)
 
 
-def _render_example_messages(few_shot_examples: Any) -> list[dict[str, str]]:
+def render_example_messages(few_shot_examples: Any) -> list[dict[str, str]]:
+    """Render literal stored examples as user and assistant messages."""
     if not isinstance(few_shot_examples, list):
         return []
 

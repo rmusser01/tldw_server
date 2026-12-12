@@ -3,11 +3,14 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import sqlite3
 from datetime import datetime
 from typing import Any
+from uuid import NAMESPACE_URL, uuid5
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERRORS
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.quota_config import (
     apply_prompt_studio_quota_defaults,
@@ -260,6 +263,7 @@ class PromptStudioJobsAdapter:
         max_retries: int = 3,
         request_id: str | None = None,
         trace_id: str | None = None,
+        idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         owner_id = _require_user_id(user_id)
         payload_dict: dict[str, Any] = dict(payload or {})
@@ -276,18 +280,52 @@ class PromptStudioJobsAdapter:
                 payload_dict.setdefault("entity_id", int(entity_id))
             except (TypeError, ValueError):
                 payload_dict.setdefault("entity_id", entity_id)
-        return self._jm.create_job(
-            domain=_PROMPT_STUDIO_DOMAIN,
-            queue=_jobs_queue(),
-            job_type=str(job_type),
-            payload=payload_dict,
-            owner_user_id=owner_id,
-            project_id=project_id,
-            priority=priority,
-            max_retries=max_retries,
-            request_id=request_id,
-            trace_id=trace_id,
-        )
+        arguments = {
+            "domain": _PROMPT_STUDIO_DOMAIN, "queue": _jobs_queue(), "job_type": str(job_type), "payload": payload_dict,
+            "owner_user_id": owner_id, "project_id": project_id, "priority": priority, "max_retries": max_retries,
+            "request_id": request_id, "trace_id": trace_id,
+        }
+        if idempotency_key is not None:
+            arguments["idempotency_key"] = idempotency_key
+        if normalized_job_type != "optimization" or not idempotency_key or not idempotency_key.startswith("studio-bootstrap:"):
+            return self._jm.create_job(**arguments)
+
+        if idempotency_key != "studio-bootstrap:" + payload_dict["optimization_uuid"]:
+            raise ValueError("Bootstrap dispatch identity conflict")
+
+        def validate(row: dict[str, Any]) -> dict[str, Any]:
+            stored = _normalize_payload(row.get("payload"))
+            if (
+                not self._matches(row, user_id=owner_id, job_type=normalized_job_type)
+                or row.get("idempotency_key") != idempotency_key
+                or str(row.get("project_id")) != str(project_id)
+                or stored.get("optimization_id") != entity_id
+                or stored.get("optimization_uuid") != payload_dict["optimization_uuid"]
+            ):
+                raise ValueError("Bootstrap dispatch identity conflict")
+            return row
+
+        def recover() -> dict[str, Any] | None:
+            # Search across queues and archives before running mutable admission policy.
+            return self._jm.get_job_or_archived_by_idempotency_key(
+                idempotency_key=idempotency_key, domain=_PROMPT_STUDIO_DOMAIN, queue=None,
+                job_type=normalized_job_type, owner_user_id=owner_id,
+            )
+
+        existing = recover()
+        if existing is not None:
+            return validate(existing)
+        # The normal Jobs key is queue-scoped. A stable UUID also fences simultaneous dispatchers
+        # configured for different queues, even when both find an empty receipt.
+        arguments["job_uuid"] = uuid5(NAMESPACE_URL, json.dumps([_PROMPT_STUDIO_DOMAIN, owner_id, idempotency_key]))
+        try:
+            job = self._jm.create_job(**arguments)
+        except (RuntimeError, ValueError, sqlite3.Error, *_PG_ERRORS):
+            existing = recover()
+            if existing is None:
+                raise
+            job = existing
+        return validate(job)
 
     def cancel_job(
         self,
