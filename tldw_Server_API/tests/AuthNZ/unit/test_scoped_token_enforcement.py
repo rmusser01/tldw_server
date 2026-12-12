@@ -59,7 +59,7 @@ def _patch_jwt_user_resolution(monkeypatch) -> None:
 
     monkeypatch.setattr(user_mod, "get_session_manager", _fake_get_session_manager)
     monkeypatch.setattr(user_mod, "_enrich_user_with_rbac", lambda *_args, **_kwargs: (["user"], [], False))
-    monkeypatch.setattr(user_mod, "list_memberships_for_user", _fake_list_memberships_for_user)
+    monkeypatch.setattr(user_mod, "list_active_scope_memberships_for_user", _fake_list_memberships_for_user)
     monkeypatch.setattr(user_mod, "apply_scoped_permissions", _fake_apply_scoped_permissions)
     monkeypatch.setattr(users_repo_mod.AuthnzUsersRepo, "from_pool", _fake_from_pool)
 
