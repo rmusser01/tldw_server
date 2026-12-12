@@ -88,14 +88,13 @@ _LIST_EXPIRED_FAILED = """
     ORDER BY seq
     LIMIT ?
 """
-_RECORD_RETRYABLE = (
-    "UPDATE sync_outbox SET attempts = attempts + 1, last_attempt_at = ?, last_error_code = ? "
-    "WHERE owner_id = ? AND seq = ?"
+# attempts counts the attempts in a row that failed with last_error_code; a different error starts again at 1.
+_RECORD_ATTEMPT = (
+    "UPDATE sync_outbox SET attempts = CASE WHEN last_error_code = ? THEN attempts + 1 ELSE 1 END, "
+    "last_attempt_at = ?, last_error_code = ?"
 )
-_RECORD_FAILED = (
-    "UPDATE sync_outbox SET attempts = attempts + 1, last_attempt_at = ?, last_error_code = ?, state = 'failed' "
-    "WHERE owner_id = ? AND seq = ?"
-)
+_RECORD_RETRYABLE = _RECORD_ATTEMPT + " WHERE owner_id = ? AND seq = ?"
+_RECORD_FAILED = _RECORD_ATTEMPT + ", state = 'failed' WHERE owner_id = ? AND seq = ?"
 
 
 class SyncOutboxRow(TypedDict):
@@ -328,16 +327,18 @@ class SyncOutboxStore:
     ) -> bool:
         """Count one failed publication attempt; return whether the row was found.
 
-        A retryable failure (``failed=False``) leaves the row pending. A
-        non-retryable one marks it ``failed``, which ``list_pending`` skips; a
-        later retryable attempt does not reopen it. ``kind`` guards the update
-        as it does for ``delete``.
+        ``attempts`` counts the attempts in a row that failed with
+        ``last_error_code``: an attempt with another error code starts it
+        again at 1. A retryable failure (``failed=False``) leaves the row
+        pending. A non-retryable one marks it ``failed``, which
+        ``list_pending`` skips; a later retryable attempt does not reopen it.
+        ``kind`` guards the update as it does for ``delete``.
         """
         _require_text("owner_id", owner_id)
         _require_seq(seq)
         _require_kind(kind)
         query = _RECORD_FAILED if failed else _RECORD_RETRYABLE
-        params: tuple[Any, ...] = (self._ctx.utc_now_iso(), error_code, owner_id, seq)
+        params: tuple[Any, ...] = (error_code, self._ctx.utc_now_iso(), error_code, owner_id, seq)
         if kind is not None:
             query += " AND kind = ?"
             params += (kind,)

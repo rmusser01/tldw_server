@@ -18,7 +18,12 @@ from .adapters import (
     AdapterRejected,
     SyncAdapterContext,
 )
-from .errors import SyncMaterializationPredecessorError, SyncNoteAlreadyExistsError, SyncStoreError
+from .errors import (
+    SyncMaterializationBusyError,
+    SyncMaterializationPredecessorError,
+    SyncNoteAlreadyExistsError,
+    SyncStoreError,
+)
 from .materializers.satisfied_tombstone import held_by_another_dataset, other_datasets_of_owner
 from .models import (
     CLIENT_PRIVATE_SERVER_FRONTEND_LIMITATION_CODE,
@@ -144,6 +149,20 @@ class SyncServerOriginRefusedError(SyncStoreError):
         self.retryable = isinstance(outcome, AdapterDeferred) or (
             isinstance(outcome, AdapterRejected) and outcome.retryable
         )
+
+
+class SyncUnpublishedObjectError(SyncStoreError):
+    """Raised by :func:`publish_unpublished_server_origin_objects` when publishing one object raised.
+
+    Nothing of the pass was published. ``index`` is that object's position in
+    the objects passed, and ``error_code`` names the error it raised (its own
+    ``error_code``, or its class name). The original error is chained.
+    """
+
+    def __init__(self, index: int, cause: BaseException) -> None:
+        super().__init__("Sync could not publish the unpublished objects")
+        self.index = index
+        self.error_code = str(getattr(cause, "error_code", None) or type(cause).__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -740,10 +759,11 @@ class UnpublishedObjectResult:
       the chat of a message (Q9). Nothing is published.
     * ``withheld``: ``describe`` returned nothing to publish.
     * ``refused``: it cannot be published as it stands; ``error_code`` says
-      why (the adapter refused it, or its history is not applied).
+      why (the adapter refused it).
     * ``blocked``: it needs new history and the dataset cannot take any now
-      (an unresolved conflict, or an adapter that asks to retry). ``error_code``
-      says which. Nothing after it was looked at.
+      (an unresolved conflict, an adapter that asks to retry, or a delete of
+      an object whose history is not applied yet, which may still apply).
+      ``error_code`` says which. Nothing after it was looked at.
     """
 
     item: UnpublishedServerOriginObject
@@ -795,7 +815,7 @@ def publish_unpublished_server_origin_objects(
       is ``already_published`` too. A delete of an object the log still holds
       live (it was published, then the owner deleted it) is recorded as a
       tombstone on that applied state; if that history is not applied, it is
-      ``refused``.
+      ``blocked`` (``sync_object_history_not_applied``): it may apply yet.
     * **It has none.** If another dataset of the owner holds it, or the chat
       of a message, it is ``held_by_another_dataset`` (Q9, §5.2 route 3).
       Otherwise ``describe`` returns what to publish: the create read back from
@@ -823,11 +843,14 @@ def publish_unpublished_server_origin_objects(
         the remaining objects were not looked at.
 
     Raises:
+        SyncUnpublishedObjectError: Publishing one object raised (``describe``
+            included); its ``index`` names the object and the error is
+            chained. Nothing was published.
         SyncStoreError: No active default personal dataset, a domain that is
             not enrolled or a policy that refuses server-origin writes (check
             :func:`applied_capture_refusal` first), the fence is unavailable or
-            busy (``SyncMaterializationBusyError``), ``describe`` raised (the
-            error is chained), or the Sync transaction failed. Nothing was
+            busy (``SyncMaterializationBusyError``, also when an object meets
+            the busy error), or the Sync transaction failed. Nothing was
             published.
     """
 
@@ -859,19 +882,24 @@ def publish_unpublished_server_origin_objects(
                     dataset.dataset_id, domain, store=guarded
                 ),
             )
-            for item in items:
-                result = _publish_one_unpublished_object(
-                    service,
-                    guarded,
-                    dataset,
-                    item,
-                    user_id=user_id,
-                    source=source,
-                    blocker=blocker,
-                    others=others,
-                    context=context,
-                    describe=describe,
-                )
+            for index, item in enumerate(items):
+                try:
+                    result = _publish_one_unpublished_object(
+                        service,
+                        guarded,
+                        dataset,
+                        item,
+                        user_id=user_id,
+                        source=source,
+                        blocker=blocker,
+                        others=others,
+                        context=context,
+                        describe=describe,
+                    )
+                except SyncMaterializationBusyError:
+                    raise  # contention, not this object's own failure
+                except Exception as exc:
+                    raise SyncUnpublishedObjectError(index, exc) from exc
                 results.append(result)
                 if result.outcome == "published":
                     published.append((item.domain, item.object_id))
@@ -921,8 +949,8 @@ def _publish_one_unpublished_object(
             or head.apply_status != "applied"
             or head.server_cursor != state.latest_server_cursor
         ):
-            # No tombstone can build on history that is not applied.
-            return UnpublishedObjectResult(item, "refused", "sync_object_history_not_applied")
+            # No tombstone can build on history that is not applied, but that history may apply yet: wait.
+            return UnpublishedObjectResult(item, "blocked", "sync_object_history_not_applied")
         base = state
     elif _held_by_another_dataset(guarded, dataset, item, others):
         return UnpublishedObjectResult(item, "held_by_another_dataset")
@@ -1331,6 +1359,7 @@ __all__ = [
     "CLIENT_PRIVATE_SERVER_FRONTEND_LIMITATION_CODE",
     "SyncServerOriginBaseChangedError",
     "SyncServerOriginRefusedError",
+    "SyncUnpublishedObjectError",
     "UnpublishedObjectOutcome",
     "UnpublishedObjectResult",
     "UnpublishedServerOriginObject",

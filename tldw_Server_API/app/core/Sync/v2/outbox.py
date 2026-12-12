@@ -56,10 +56,11 @@ from .chat_payloads import (
     message_sync_payload,
     message_tombstone_payload,
 )
-from .errors import SyncMaterializationBusyError
+from .errors import SyncMaterializationBusyError, SyncMaterializationPredecessorError
 from .server_origin import (
     CLIENT_PRIVATE_SERVER_FRONTEND_LIMITATION_CODE,
     AppliedServerOriginObject,
+    SyncUnpublishedObjectError,
     UnpublishedObjectResult,
     UnpublishedServerOriginObject,
     applied_capture_refusal,
@@ -83,6 +84,10 @@ _SETTLED_OUTCOMES = frozenset({"published", "already_published", "held_by_anothe
 _DATASET_REFUSALS = frozenset({CLIENT_PRIVATE_SERVER_FRONTEND_LIMITATION_CODE, "sync_domain_not_enrolled"})
 # How long a failed row is kept for diagnosis before a drain deletes it.
 SYNC_OUTBOX_FAILED_RETENTION = timedelta(days=30)
+# A row whose own publication fails with the same error this many passes in a row, and that has been queued at
+# least SYNC_OUTBOX_FAIL_MIN_AGE, is marked failed so the rows after it go on (see _record_retry).
+SYNC_OUTBOX_FAIL_AFTER_ATTEMPTS = 10
+SYNC_OUTBOX_FAIL_MIN_AGE = timedelta(hours=1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,7 +168,7 @@ def drain_sync_outbox(
         )
     except Exception as exc:  # noqa: BLE001 - Sync never fails the caller; the rows wait
         result = _leave_pending(db, owner_id, publishable, exc)
-        return SyncOutboxDrainResult(dropped=dropped, failed=failed, pending=result.pending)
+        return SyncOutboxDrainResult(dropped=dropped, failed=failed + result.failed, pending=result.pending)
     return _settle(db, owner_id, publishable, results, dropped=dropped, failed=failed)
 
 
@@ -238,8 +243,14 @@ def _settle(
     pending = len(rows) - len(results)
     if results and results[-1].outcome == "blocked":
         blocked_row = rows[len(results) - 1]
-        pending += 1
-        _record_retry(db, owner_id, blocked_row, results[-1].error_code or "sync_dataset_blocked")
+        code = results[-1].error_code or "sync_dataset_blocked"
+        # A conflict that blocks the whole dataset waits for review however long it takes; any other block is
+        # the row's own (an adapter that asks to retry, history that has not applied yet).
+        own = code != SyncMaterializationPredecessorError.error_code
+        if _record_retry(db, owner_id, blocked_row, code, own_failure=own):
+            failed += 1
+        else:
+            pending += 1
     return SyncOutboxDrainResult(published=published, dropped=dropped, failed=failed, pending=pending)
 
 
@@ -322,33 +333,82 @@ def _mark_failed(db: CharactersRAGDB, owner_id: str, refused: Sequence[tuple[Syn
     return marked
 
 
-def _record_retry(db: CharactersRAGDB, owner_id: str, row: SyncOutboxRow, error_code: str) -> None:
-    logger.debug(
-        "Sync outbox: owner {} row {} ({} {}) waits for Sync ({}).",
-        owner_id,
-        row["seq"],
-        row["domain"],
-        row["object_id"],
-        error_code,
-    )
+def _record_retry(db: CharactersRAGDB, owner_id: str, row: SyncOutboxRow, error_code: str, *, own_failure: bool) -> bool:
+    """Count an attempt on a row Sync could not take now; return whether the row was marked failed instead.
+
+    ``own_failure`` says the error is the row's own: publishing it raised, its
+    adapter asked to retry, or its history has not applied. Such an error can
+    be deterministic, and the pass stops at the row every time, so it would
+    hold up the owner's queue for good. After
+    ``SYNC_OUTBOX_FAIL_AFTER_ATTEMPTS`` attempts in a row with the same error,
+    on a row queued at least ``SYNC_OUTBOX_FAIL_MIN_AGE``, the row is marked
+    failed so the rows after it go on. A failure that is not the row's own (Sync
+    unreachable, a busy fence, a conflict that blocks the dataset) never fails
+    it: it only says the owner's rows wait.
+    """
+    give_up = own_failure and _keeps_failing(row, error_code)
+    if give_up:
+        logger.warning(
+            "Sync outbox: owner {} row {} ({} {}) failed {} drains in a row with {}; it is marked failed so the "
+            "rows after it go on.",
+            owner_id,
+            row["seq"],
+            row["domain"],
+            row["object_id"],
+            row["attempts"] + 1,
+            error_code,
+        )
+    else:
+        logger.debug(
+            "Sync outbox: owner {} row {} ({} {}) waits for Sync ({}).",
+            owner_id,
+            row["seq"],
+            row["domain"],
+            row["object_id"],
+            error_code,
+        )
     try:
-        db.sync_outbox.record_attempt(owner_id, row["seq"], error_code=error_code, failed=False, kind=row["kind"])
+        found = db.sync_outbox.record_attempt(
+            owner_id, row["seq"], error_code=error_code, failed=give_up, kind=row["kind"]
+        )
     except Exception as exc:  # noqa: BLE001 - only the attempt count is lost
         logger.warning(
             "Sync outbox: owner {} row {} attempt was not recorded ({}).", owner_id, row["seq"], type(exc).__name__
         )
+        return False
+    return give_up and found
+
+
+def _keeps_failing(row: SyncOutboxRow, error_code: str) -> bool:
+    """Whether this attempt makes ``SYNC_OUTBOX_FAIL_AFTER_ATTEMPTS`` in a row with ``error_code`` on an old enough row."""
+    if row["last_error_code"] != error_code or row["attempts"] + 1 < SYNC_OUTBOX_FAIL_AFTER_ATTEMPTS:
+        return False
+    try:
+        queued_at = datetime.fromisoformat(str(row["created_at"]).replace("Z", "+00:00"))
+    except ValueError:
+        return True  # the store always writes it; an unreadable one must not keep the row for good
+    if queued_at.tzinfo is None:
+        queued_at = queued_at.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - queued_at >= SYNC_OUTBOX_FAIL_MIN_AGE
 
 
 def _leave_pending(
     db: CharactersRAGDB, owner_id: str, rows: Sequence[SyncOutboxRow], exc: Exception
 ) -> SyncOutboxDrainResult:
-    """Sync failed before it committed anything: every row waits, and the first one counts an attempt."""
-    error_code = getattr(exc, "error_code", None) or type(exc).__name__
+    """Sync failed before it committed anything: the rows wait, and one of them counts an attempt.
+
+    When publishing one object raised (``SyncUnpublishedObjectError``) the
+    attempt is that row's own, and repeated failures may mark it failed (see
+    :func:`_record_retry`). Otherwise the first row counts it and is never
+    failed for it.
+    """
+    error_code = str(getattr(exc, "error_code", None) or type(exc).__name__)
+    index = exc.index if isinstance(exc, SyncUnpublishedObjectError) and 0 <= exc.index < len(rows) else None
     # A busy fence is ordinary contention; anything else (an outage, an unreadable row) is worth a warning.
     log = logger.info if isinstance(exc, SyncMaterializationBusyError) else logger.warning
     log("Sync outbox: owner {} rows stay pending; Sync could not take them now ({}).", owner_id, error_code)
-    _record_retry(db, owner_id, rows[0], str(error_code))
-    return SyncOutboxDrainResult(pending=len(rows))
+    failed = _record_retry(db, owner_id, rows[index or 0], error_code, own_failure=index is not None)
+    return SyncOutboxDrainResult(failed=int(failed), pending=len(rows) - int(failed))
 
 
 def _drop_without_profile(db: CharactersRAGDB, owner_id: str, rows: Sequence[SyncOutboxRow]) -> SyncOutboxDrainResult:
@@ -457,4 +517,11 @@ class _StoredRowReader:
         )
 
 
-__all__ = ["SYNC_OUTBOX_FAILED_RETENTION", "SYNC_OUTBOX_SOURCE", "SyncOutboxDrainResult", "drain_sync_outbox"]
+__all__ = [
+    "SYNC_OUTBOX_FAILED_RETENTION",
+    "SYNC_OUTBOX_FAIL_AFTER_ATTEMPTS",
+    "SYNC_OUTBOX_FAIL_MIN_AGE",
+    "SYNC_OUTBOX_SOURCE",
+    "SyncOutboxDrainResult",
+    "drain_sync_outbox",
+]

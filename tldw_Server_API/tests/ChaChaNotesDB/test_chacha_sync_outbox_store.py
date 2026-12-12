@@ -236,20 +236,31 @@ def test_a_new_tombstone_row_needs_no_create_first(db_factory: Callable[..., Cha
     assert (row["kind"], row["tombstone_payload"]) == ("tombstone", payload)
 
 
-def test_record_attempt_counts_retries_and_marks_failures(db_factory: Callable[..., CharactersRAGDB]) -> None:
+def test_record_attempt_counts_the_attempts_in_a_row_that_failed_the_same_way(
+    db_factory: Callable[..., CharactersRAGDB],
+) -> None:
+    """``attempts`` is how many attempts in a row failed with ``last_error_code``: a new error starts again at 1.
+
+    The drain fails a row only after many attempts in a row with one error,
+    so retries spent waiting on a blocked dataset never count toward it.
+    """
     db = db_factory()
     _enqueue(db, domain="chat.conversation", object_id="chat-1")
     seq = _row(db, "chat-1")["seq"]
 
     assert db.sync_outbox.record_attempt(OWNER, seq, error_code="dataset_blocked", failed=False) is True
+    assert db.sync_outbox.record_attempt(OWNER, seq, error_code="dataset_blocked", failed=False) is True
+    row = _row(db, "chat-1")
+    assert (row["state"], row["attempts"], row["last_error_code"]) == ("pending", 2, "dataset_blocked")
+    assert isinstance(row["last_attempt_at"], str) and row["last_attempt_at"]
     assert db.sync_outbox.record_attempt(OWNER, seq, error_code="fence_busy", failed=False) is True
     row = _row(db, "chat-1")
-    assert (row["state"], row["attempts"], row["last_error_code"]) == ("pending", 2, "fence_busy")
-    assert isinstance(row["last_attempt_at"], str) and row["last_attempt_at"]
+    assert (row["state"], row["attempts"], row["last_error_code"]) == ("pending", 1, "fence_busy")
+    assert db.sync_outbox.record_attempt(OWNER, seq, error_code="fence_busy", failed=False) is True
 
-    assert db.sync_outbox.record_attempt(OWNER, seq, error_code="domain_not_enrolled", failed=True) is True
+    assert db.sync_outbox.record_attempt(OWNER, seq, error_code="fence_busy", failed=True) is True
     row = _row(db, "chat-1")
-    assert (row["state"], row["attempts"], row["last_error_code"]) == ("failed", 3, "domain_not_enrolled")
+    assert (row["state"], row["attempts"], row["last_error_code"]) == ("failed", 3, "fence_busy")
     # A retryable attempt does not reopen a failed row.
     db.sync_outbox.record_attempt(OWNER, seq, error_code="fence_busy", failed=False)
     assert _row(db, "chat-1")["state"] == "failed"
