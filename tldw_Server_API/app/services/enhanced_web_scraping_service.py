@@ -21,6 +21,7 @@ from typing import Any, Optional
 from fastapi import HTTPException
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ import settings as auth_settings
 from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS, PLATFORM_ADMIN_ROLES
 from tldw_Server_API.app.core.Chunking.chunker import Chunker
 from tldw_Server_API.app.core.config import load_and_log_configs
@@ -167,6 +168,19 @@ def _normalized_claim_values(values: Any) -> set[str]:
     if not isinstance(values, (list, tuple, set, frozenset)):
         return set()
     return {str(value).strip().lower() for value in values if str(value).strip()}
+
+
+def _resolve_scrape_owner(user_id: int | str | None) -> int:
+    """Require a concrete owner before dispatch, including direct storage calls."""
+    if user_id is None:
+        settings = auth_settings.get_settings()
+        if settings.AUTH_MODE == "single_user":
+            user_id = settings.SINGLE_USER_FIXED_ID
+    if isinstance(user_id, str) and user_id.isdecimal():
+        user_id = int(user_id)
+    if type(user_id) is not int or user_id <= 0:
+        raise HTTPException(status_code=401, detail="Authenticated scraping owner required")
+    return user_id
 
 
 def is_platform_admin(user: Any) -> bool:
@@ -413,7 +427,7 @@ class WebScrapingService:
         custom_cookies: Optional[list[dict[str, Any]]] = None,
         mode: str = "persist",
         priority: str = "normal",
-        user_id: Optional[int] = None,
+        user_id: int | str | None = None,
         user_agent: Optional[str] = None,
         custom_headers: Optional[dict[str, str]] = None,
         # Crawl overrides from UI/clients
@@ -438,11 +452,11 @@ class WebScrapingService:
         - Content deduplication
         - Robust error handling
         """
-        # Ensure service is initialized
+        user_id = _resolve_scrape_owner(user_id)
         if self._stopping or not self._initialized:
             await self.initialize()
 
-        task_id = f"scrape_{uuid.uuid4().hex[:8]}"
+        task_id = f"scrape_{uuid.uuid4().hex}"
         media_save_started = False
         try:
             # Read crawl feature flags (env > config.txt); keep behavior unchanged if params provided
@@ -477,12 +491,8 @@ class WebScrapingService:
             score_threshold_cfg: float = _as_float(wc.get("web_crawl_score_threshold", 0.0), 0.0)
             default_max_pages: int = _as_int(wc.get("web_crawl_max_pages", 100), 100)
 
-            # Effective max-pages precedence:
-            # - explicit request value wins
-            # - otherwise use config default
-            requested_max_pages: Optional[int] = None
-            if max_pages is not None:
-                requested_max_pages = _as_int(max_pages, default_max_pages)
+            # Explicit request limits take precedence over the configured default.
+            requested_max_pages = _as_int(max_pages, default_max_pages) if max_pages is not None else None
             effective_max_pages: int = requested_max_pages if requested_max_pages is not None else default_max_pages
             max_pages_source = "request" if requested_max_pages is not None else "config_default"
 
@@ -1121,9 +1131,7 @@ class WebScrapingService:
 
         logger.info(f"Storing {len(result.get('articles', []))} articles to database")
 
-        # Get the database path and create instance
-        # Default to user_id 1 if not provided (single-user mode)
-        effective_user_id = user_id if user_id is not None else 1
+        effective_user_id = _resolve_scrape_owner(user_id)
         db_path = get_user_media_db_path(effective_user_id)
         async with _draining_media_database(
             client_id=str(effective_user_id),

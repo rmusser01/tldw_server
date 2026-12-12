@@ -913,10 +913,5 @@
     "lines": 425,
     "params": 10,
     "reason": null
-  },
-  "tldw_Server_API.app.services.web_scraping_service:ingest_web_content_orchestrate": {
-    "lines": 367,
-    "params": 4,
-    "reason": null
   }
 }

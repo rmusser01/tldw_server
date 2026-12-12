@@ -2067,13 +2067,16 @@ class EnhancedWebScraper:
                 "pages_scraped": 0,
             }
         )
+        owner = None if user_id is None else str(user_id)
+        if task_id and task_id in self._progress and self._progress[task_id].get("owner_user_id") != owner:
+            raise ValueError("Cannot reuse progress for a different owner")
         if task_id and task_id not in self._progress:
             self._progress[task_id] = {
                 **total,
                 "status": "in_progress",
                 "current_url": base_url,
                 "started_at": datetime.now().isoformat(),
-                "owner_user_id": None if user_id is None else str(user_id),
+                "owner_user_id": owner,
             }
         if task_id:
             self._progress[task_id].pop("completed_at", None)
@@ -2221,7 +2224,8 @@ class EnhancedWebScraper:
 
         ``self._progress`` is process-global and shared by every caller, so a
         task id alone is not an authorization claim. Request handlers must pass
-        ``owner_user_id``; a task belonging to somebody else reads as absent.
+        ``owner_user_id`` unless the verified principal is a platform administrator.
+        A task belonging to somebody else reads as absent for an ordinary caller.
         """
         entry = self._progress.get(task_name, {})
         if owner_user_id is None or not entry:
