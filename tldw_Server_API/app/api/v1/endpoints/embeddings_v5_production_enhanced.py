@@ -11,7 +11,7 @@ import json
 import os
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any
 
 import numpy as np
 import redis.asyncio as aioredis
@@ -22,6 +22,7 @@ from loguru import logger
 from pydantic import BaseModel, Field
 
 import tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps as _Audit_DB_Deps
+import tldw_Server_API.app.api.v1.utils.embeddings_dlq as _dlq
 import tldw_Server_API.app.api.v1.utils.embeddings_requests as _requests
 import tldw_Server_API.app.core.config as _config
 import tldw_Server_API.app.core.Embeddings.ChromaDB_Library as _ChromaDB_Library
@@ -51,7 +52,6 @@ from tldw_Server_API.app.core.AuthNZ.permissions import EMBEDDINGS_ADMIN, SYSTEM
 from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
-from tldw_Server_API.app.core.Embeddings.dlq_crypto import decrypt_payload_if_present
 from tldw_Server_API.app.core.Embeddings.messages import validate_schema
 from tldw_Server_API.app.core.Embeddings.provider_runtime import (
     _EMBEDDINGS_NONCRITICAL_EXCEPTIONS,
@@ -994,24 +994,36 @@ class DLQItem(BaseModel):
     operator_note: str | None = None
 
 
+_DLQ_DIAGNOSTICS = frozenset({
+    "job_id", "root_job_id", "root_job_uuid", "job_type", "media_id", "item_id", "content_id",
+    "request_id", "trace_id", "original_queue", "consumer_group", "worker_id", "retry_count",
+    "max_retries", "failed_at", "failed_stage", "current_stage", "stage", "dlq_state",
+    "embedding_provider", "embedding_model", "status_code",
+})
+_REDACTED = "***REDACTED***"
+
+
 def _redact_obj(obj: Any, depth: int = 0) -> Any:
-    """Redact likely PII/secrets from nested structures for previews."""
+    """Project only diagnostics. Never copy unknown keys, free-form messages or raw blobs."""
     if depth > 5:
-        return obj
-    SENSITIVE_KEYS = {"api_key", "authorization", "token", "password", "secret", "access_token", "id_token"}
+        return _REDACTED
     if isinstance(obj, dict):
         out = {}
-        for k, v in obj.items():
-            key_low = str(k).lower().replace("-", "_")
-            if key_low in SENSITIVE_KEYS:
-                out[k] = "***REDACTED***"
-            else:
-                out[k] = _redact_obj(v, depth + 1)
+        for key, value in obj.items():
+            name = key.lower().replace("-", "_")
+            if name in {"api_key", "authorization", "token", "password", "secret", "access_token", "id_token"}:
+                out[key] = _REDACTED
+            elif name in {"nested", "metadata"} and isinstance(value, (dict, list)):
+                out[key] = _redact_obj(value, depth + 1)
+            elif name in _DLQ_DIAGNOSTICS or name == "plain":
+                out[key] = _redact_obj(value, depth + 1) if isinstance(value, (str, int, bool)) else _REDACTED
         return out
     if isinstance(obj, list):
-        return [_redact_obj(x, depth + 1) for x in obj]
-    if isinstance(obj, str) and len(obj) > 12 and any(x in obj.lower() for x in ("sk-", "api_key", "bearer ")):
-        return "***REDACTED***"
+        return [_redact_obj(item, depth + 1) if isinstance(item, dict) else _REDACTED for item in obj[:20]]
+    if isinstance(obj, str) and (
+        len(obj) > 160 or any(x in obj.lower() for x in ("sk-", "api_key", "bearer ", "token=", "password="))
+    ):
+        return _REDACTED
     return obj
 
 
@@ -1024,60 +1036,43 @@ async def list_dlq_items(
     stage: str = Query("embedding", description="Stage: chunking|embedding|storage|content"),
     count: int = Query(50, ge=1, le=500, description="Max items to return"),
     job_id: str | None = Query(None, description="Optional job_id to filter"),
+    cursor: Annotated[str | None, Query(
+        pattern=r"^[0-9]{1,20}-[0-9]{1,20}$", description="Pass next_cursor to resume after a page."
+    )] = None,
     _current_user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
     """List DLQ items for a stage.
 
-    _current_user is included to enforce authentication via dependencies.
+    Scan up to 1,000 records newest first. Follow next_cursor even on an empty
+    filtered page, until it is null. Count limits matching records only.
     """
+    if cursor is not None and any(int(part) >= 2**64 for part in cursor.split("-")):
+        raise HTTPException(status_code=422, detail="Invalid stream cursor")
     stream = _dlq_stream_name(stage)
     client: aioredis.Redis | None = None
     try:
         client = await _requests._get_redis_client()
-        # Reverse range: most recent first
-        entries = await client.xrevrange(stream, "+", "-", count=count)
+        entries, next_cursor = await _dlq.matching_entries(client, stream, job_id, count, cursor)
+        states = await _dlq.read_states(client, stream, entries)
         items: list[DLQItem] = []
-        for entry_id, fields in entries:
-            # fields is a dict[str,str]
-            payload = None
-            try:
-                raw_payload = fields.get("payload")
-                if raw_payload:
-                    payload = json.loads(raw_payload)
-                elif fields.get("payload_enc"):
-                    payload = decrypt_payload_if_present(fields.get("payload_enc"))
-            except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                payload = None
-            if payload is not None:
-                payload = _redact_obj(payload)
-            ji = fields.get("job_id")
-            if job_id and ji != job_id:
-                continue
-            # sidecar state (quarantine/approval)
-            dlq_state = None
-            operator_note = None
-            try:
-                state_key = f"dlqstate:{stream}:{entry_id}"
-                state_map = await client.hgetall(state_key)
-                if isinstance(state_map, dict):
-                    dlq_state = state_map.get("state") or fields.get("dlq_state")
-                    operator_note = state_map.get("operator_note")
-            except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                # Fallback to inline DLQ state fields if available
-                dlq_state = fields.get("dlq_state")
-
+        for (entry_id, fields), state in zip(entries, states, strict=True):
+            diagnostics = _redact_obj({key: fields[key] for key in _DLQ_DIAGNOSTICS if key in fields})
+            payload = await _dlq.decode(fields)
             items.append(DLQItem(
                 entry_id=entry_id,
                 queue=stream,
-                job_id=ji,
-                error=fields.get("error"),
-                failed_at=fields.get("failed_at"),
-                payload=payload,
-                fields=fields,
-                dlq_state=dlq_state,
-                operator_note=operator_note,
+                job_id=diagnostics.get("job_id"),
+                error=_dlq.error_category(fields.get("error")),
+                failed_at=diagnostics.get("failed_at"),
+                payload=_redact_obj(payload),
+                fields=diagnostics,
+                dlq_state=_redact_obj(state.get("state") or diagnostics.get("dlq_state")),
+                operator_note=_REDACTED if state.get("operator_note") else None,
             ))
-        return {"stream": stream, "count": len(items), "items": [i.model_dump() for i in items]}
+        return {
+            "stream": stream, "count": len(items), "items": [item.model_dump() for item in items],
+            "next_cursor": next_cursor,
+        }
     except HTTPException:
         raise
     except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as e:
