@@ -84,7 +84,8 @@ The Evaluations module provides a unified, API- and CLI-driven system for model 
 
 - Error Handling & Security
   - Standardized error responses via `create_error_response`; input sanitization in schemas
-  - Webhook delivery tracking, retries, and stats; safe URL handling and secrets
+  - Webhook probes, test sends and deliveries resolve the destination once per operation under the platform webhook policy. They use only approved addresses and keep the original HTTP host and verified TLS name. Registration can warn about unavailable DNS or connectivity. Sending requires an approved target.
+  - Only 2xx responses acknowledge an event. Redirects are never followed. History retains at most 1,000 characters of the response, and test sends return at most 500. The client requests uncompressed UTF-8 and omits previews for encoded responses.
   - Persona dialogue-tree traces/reports are redacted before persistence. Red-team fixtures are isolated evaluation inputs and must never be written into persona memory, exemplar stores, state docs, or chat history.
   - LLM judges for persona dialogue-tree work are offline-only by default. They can score or soft-prune candidates, but deterministic policy/safety checks remain the only hard blockers and judges cannot authorize actions.
 
