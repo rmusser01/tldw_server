@@ -17,7 +17,7 @@ from contextvars import copy_context
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path as FilePath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, BinaryIO
 from urllib.parse import urlparse
 from uuid import uuid4
 
@@ -2863,6 +2863,44 @@ async def cleanup_superseded_original_files(
     return warnings
 
 
+class _OriginalFileReader:
+    """Digest the sequential copy made by the storage backend, including short reads."""
+
+    def __init__(self, source: BinaryIO) -> None:
+        self._source = source
+        self.digest = hashlib.sha256()
+        self._rewound = False
+
+    def seek(self, offset: int, whence: int = os.SEEK_SET) -> int:
+        """Reset on the next copy, keeping the digest after a final rewind."""
+        position = self._source.seek(offset, whence)
+        self._rewound = position == 0
+        return position
+
+    def _record(self, data: bytes | memoryview) -> None:
+        if data:
+            if self._rewound:
+                self.digest = hashlib.sha256()
+                self._rewound = False
+            self.digest.update(data)
+
+    def read(self, size: int = -1) -> bytes:
+        """The filesystem backend calls this on its existing reader thread."""
+        chunk = self._source.read(size)
+        self._record(chunk)
+        return chunk
+
+    def readinto(self, buffer: bytearray) -> int:
+        """Support backends that reuse a buffer for the copy."""
+        count = self._source.readinto(buffer)
+        self._record(memoryview(buffer)[:count])
+        return count
+
+    def __getattr__(self, name: str) -> Any:
+        """Forward other file attributes to the validated source."""
+        return getattr(self._source, name)
+
+
 async def _hash_and_store_original_file(
     storage: Any,
     source_file: FilePath,
@@ -2877,29 +2915,16 @@ async def _hash_and_store_original_file(
     if handle is None:
         raise InputError("Original file path rejected outside temp directory.")
     try:
-        # Compute checksum without loading the entire file into memory
-        hasher = hashlib.sha256()
-        while True:
-            chunk = handle.read(1024 * 1024)
-            if not chunk:
-                break
-            hasher.update(chunk)
-        checksum = hasher.hexdigest()
-        try:
-            handle.seek(0)
-        except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
-            raise InputError("Original file stream is not seekable for storage.") from None
-
-        # Store in permanent storage
+        reader = _OriginalFileReader(handle)
         storage_path = await storage.store(
             user_id=user_id,
             media_id=media_id,
             # Each registration owns its blob, including concurrent reuploads.
             filename=f"original-{uuid4().hex}{source_file.suffix}",
-            data=handle,
+            data=reader,
             mime_type=mime_type,
         )
-        return storage_path, checksum
+        return storage_path, reader.digest.hexdigest()
     except PublishedFileCancelled as cancelled:
         from anyio import CancelScope
 
