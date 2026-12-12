@@ -14,6 +14,7 @@ from typing import Any
 import asyncpg
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.admin_storage import ensure_admin_storage_pg
 from tldw_Server_API.app.core.DB_Management.authnz_session_schema import (
     ensure_postgres_session_last_activity,
 )
@@ -4573,6 +4574,8 @@ async def ensure_admin_monitoring_tables_pg(pool: DatabasePool | None = None) ->
             await ensure_authnz_core_tables_pg(db_pool)
         except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug(f"PG ensure authnz core tables before admin monitoring failed: {exc}")
+        if not await ensure_admin_storage_pg(db_pool):
+            return False
         for sql, params in _CREATE_ADMIN_MONITORING_TABLES:
             try:
                 await db_pool.execute(sql, *params)

@@ -394,10 +394,21 @@ def _grant_required_auth_runtime(owner, config):
 def test_migrated_authnz_startup_extras_serve_without_owner_authority(migrated_runtime, pg_restricted_backend):
     """Normal startup must admit a complete migrated schema without replaying owner DDL."""
     owner, runtime_dir, env, _ids = migrated_runtime
+    # setup_database alone must produce the schema before the owner runs server startup.
+    owner.execute("SELECT setting_key FROM public.admin_settings LIMIT 0")
+    owner.execute("SELECT checked_at FROM public.admin_dependency_health_history LIMIT 0")
+    # Simulate an upgrade where the history rows exist but their index is absent.
+    owner.execute("INSERT INTO public.admin_dependency_health_history(service_name, status) VALUES ('existing', 'healthy')")
+    owner.execute("DROP INDEX public.idx_admin_dep_health_service_checked")
     owner_dir = runtime_dir.parent / "startup-owner"
     owner_dir.mkdir()
     owner_env = _runtime_env(owner_dir, _dsn(owner.config), backend="postgres", mode="multi_user")
     assert _run_runtime(owner_dir, owner_env, _STARTUP_SCRIPT)["complete"]  # nosec B101 -- real owner provisioning precondition.
+    assert owner.execute("SELECT to_regclass('public.idx_admin_dep_health_service_checked') AS idx").first["idx"]
+    retained = pg_restricted_backend.execute(
+        "SELECT status FROM public.admin_dependency_health_history WHERE service_name = 'existing'"
+    )
+    assert retained.first["status"] == "healthy"
     _grant_required_auth_runtime(owner, pg_restricted_backend.config)
     before = _snapshot(owner)
     result = _run_runtime(runtime_dir, env, _STARTUP_SCRIPT)

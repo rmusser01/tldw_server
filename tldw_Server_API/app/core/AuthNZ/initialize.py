@@ -597,6 +597,11 @@ async def setup_database():
             if not await ensure_admin_webhook_canonical_tables_pg(pool):
                 raise RuntimeError("Failed to ensure Postgres canonical admin webhook tables")
 
+            from tldw_Server_API.app.core.DB_Management.admin_storage import ensure_admin_storage_pg
+
+            if not await ensure_admin_storage_pg(pool):
+                raise RuntimeError("Failed to ensure Postgres admin settings and dependency history")
+
             # Ensure billing tables used by webhook/invoice/audit paths.
             ok_billing_tables = await ensure_billing_tables_pg(pool)
             if not ok_billing_tables:
