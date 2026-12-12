@@ -684,11 +684,6 @@
     "params": 4,
     "reason": null
   },
-  "tldw_Server_API.app.core.RAG.rag_service.post_generation_verifier:PostGenerationVerifier.verify_and_maybe_fix": {
-    "lines": 417,
-    "params": 15,
-    "reason": "TASK-13950.27 PR J: a moderation refusal makes the answer unverified, and a refused regeneration propagates (+15 lines)"
-  },
   "tldw_Server_API.app.core.RAG.rag_service.research_agent:research_loop": {
     "lines": 559,
     "params": 15,

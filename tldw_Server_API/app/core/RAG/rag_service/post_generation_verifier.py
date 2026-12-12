@@ -15,6 +15,8 @@ Design goals:
 from __future__ import annotations
 
 import asyncio
+import inspect
+from copy import copy
 import os
 import time
 from collections.abc import Iterator
@@ -43,28 +45,17 @@ from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResol
 from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.Utils.claims_owner_identity import is_routable_claims_owner_id_text
 
+from .types import DataSource, Document
+
 if TYPE_CHECKING:
     from .claims import ClaimsEngine as ClaimsEngineType
     from .database_retrievers import MultiDatabaseRetriever as MultiDatabaseRetrieverType
     from .generation import AnswerGenerator as AnswerGeneratorType
-    from .types import DataSource, Document
     GenerateHypoFn = Callable[[str, Optional[str], Optional[str]], str]
     GenerateHypoAsyncFn = Callable[..., Any]
     HydeEmbedFn = Callable[[str], Any]
     MultiStrategyExpansionFn = Callable[..., Any]
 else:
-    from dataclasses import dataclass as _dc
-
-    @_dc
-    class Document:  # pragma: no cover - fallback for isolated tests
-        id: str
-        content: str
-        metadata: dict[str, Any]
-        score: float = 0.0
-
-    class DataSource:  # pragma: no cover - fallback for isolated tests
-        MEDIA_DB = "media_db"
-
     ClaimsEngineType = Any
     MultiDatabaseRetrieverType = Any
     AnswerGeneratorType = Any
@@ -164,6 +155,82 @@ class VerificationOutcome:
     failure_code: str | None = None
     embedding_coverage: str | None = None
     embedding_failure_code: str | None = None
+    original: dict[str, Any] | None = None
+    documents: list[Document] | None = None
+
+    def unavailable(self, code: str) -> VerificationOutcome:
+        """Keep existing judgments while reporting a failed check."""
+        self.verification_available = False
+        self.failure_code = code
+        self.reason = "verification_unavailable"
+        return self
+
+
+def _counts(summary: Any) -> tuple[int, int] | None:
+    """Reject absent, partial and invalid verdict counts before computing ratios."""
+    if not isinstance(summary, dict):
+        return None
+    counts = [summary.get(key) for key in ("supported", "refuted", "nei")]
+    if not all(type(value) is int and value >= 0 for value in counts):
+        return None
+    return sum(counts), counts[1] + counts[2]
+
+
+@dataclass
+class MediaEvidence:
+    """A request-owned registry and the restrictions for each evidence lookup."""
+
+    registry: Any
+    config: Any = None
+    allowed_ids: list[int] | None = None
+    namespace: str | None = None
+    filter_documents: Callable[[list[Document]], list[Document]] | None = None
+
+    @property
+    def backend(self) -> Any:
+        return getattr(self.registry, "retrievers", {}).get(DataSource.MEDIA_DB)
+
+    async def search(self, query: str, limit: int, mode: str, alpha: float, vector: Any = None) -> list[Document]:
+        """Apply bounds before dispatch without mutating concurrent claim searches."""
+        if self.backend is None or limit < 1:
+            return []
+        media = copy(self.backend)
+        config = self.config or getattr(media, "config", None)
+        if config is not None:
+            media.config = copy(config)
+            media.config.max_results = limit
+        kwargs: dict[str, Any] = {
+            "query": query,
+            "allowed_media_ids": self.allowed_ids,
+            "index_namespace": self.namespace,
+        }
+        if mode == "hybrid" and hasattr(media, "retrieve_hybrid"):
+            if vector is not None:
+                kwargs["query_vector"] = vector
+            docs = await media.retrieve_hybrid(alpha=alpha, **kwargs)
+        elif mode == "vector" and hasattr(media, "_retrieve_vector"):
+            docs = await media._retrieve_vector(**kwargs)
+        else:
+            docs = await media.retrieve(**kwargs)
+        if self.allowed_ids:
+            allowed = {str(mid) for mid in self.allowed_ids}
+            docs = [doc for doc in docs if str(doc.metadata.get("media_id", doc.id)) in allowed]
+        if self.filter_documents:
+            docs = self.filter_documents(docs)
+        return sorted(docs, key=lambda doc: getattr(doc, "score", 0.0), reverse=True)[:limit]
+
+
+def _check_deadline(deadline: float | None) -> None:
+    """Stop even if a provider swallowed cancellation or delayed the event loop."""
+    if deadline is not None and time.monotonic() >= deadline:
+        raise asyncio.CancelledError
+
+
+def _finish_cancelled(task: asyncio.Task) -> None:
+    """Observe late completion while credential-owned work drains."""
+    if not task.cancelled() and task.exception() is not None:
+        logger.debug("Post-verification cleanup failed")
+
 
 
 def _record_embedding_degradation(
@@ -386,42 +453,242 @@ class PostGenerationVerifier:
         search_mode: str = "hybrid",
         hybrid_alpha: float = 0.7,
         top_k: int = 10,
+        evidence: MediaEvidence | None = None,
     ) -> VerificationOutcome:
-        """Run post-generation verification and, if needed, a single repair attempt.
+        """Cap the entire operation, including the initial check and all retries."""
+        start_ts = time.monotonic()
+        deadline = None if self._time_budget is None else start_ts + self._time_budget
+        if deadline is None or deadline > start_ts:
+            operation = self._verify(
+                query,
+                answer,
+                base_documents,
+                media_db_path,
+                user_id,
+                generation_model,
+                generation_provider,
+                existing_claims,
+                existing_summary,
+                search_mode,
+                hybrid_alpha,
+                top_k,
+                evidence,
+                start_ts,
+                deadline,
+            )
+            if deadline is None:
+                return await operation
+            task = asyncio.create_task(operation)
+            try:
+                done, _ = await asyncio.wait({task}, timeout=max(0, deadline - time.monotonic()))
+                if done and time.monotonic() < deadline:
+                    return task.result()
+            except asyncio.CancelledError:
+                # Preserve credential lifetime on caller cancellation.
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                raise
+            task.cancel()
+            task.add_done_callback(_finish_cancelled)
 
-        Returns a VerificationOutcome with summary and optional new answer.
-        """
-        start_ts = time.time()
-        outcome = VerificationOutcome(
-            unsupported_ratio=0.0,
-            total_claims=0,
-            unsupported_count=0,
-            fixed=False,
-            reason="",
-            new_answer=None,
-            claims=None,
-            summary=None,
+        observe_histogram("rag_postcheck_duration_seconds", time.monotonic() - start_ts, labels={"outcome": "timeout"})
+        return VerificationOutcome(
+            0.0,
+            0,
+            0,
+            False,
+            reason="time_budget_exhausted",
+            verification_available=False,
+            failure_code="verification_timeout",
         )
 
-        if not answer or not isinstance(answer, str) or answer.strip() == "":
-            observe_histogram("rag_postcheck_duration_seconds", time.time() - start_ts, labels={"outcome": "skipped"})
+    async def _advanced_search(
+        self,
+        scoped: MediaEvidence,
+        query: str,
+        limit: int,
+        search_mode: str,
+        hybrid_alpha: float,
+        generation_provider: str | None,
+        generation_model: str | None,
+        outcome: VerificationOutcome,
+        deadline: float | None,
+    ) -> list[Document]:
+        """Collect bounded, diverse candidates without widening the request scope."""
+        _check_deadline(deadline)
+        candidate_queries: list[str] = [query]
+        try:
+            if multi_strategy_expansion is not None:
+                expand_fn = multi_strategy_expansion
+                expanded = await expand_fn(query, strategies=["acronym", "synonym", "domain"])  # light expansion
+                if isinstance(expanded, list):
+                    candidate_queries.extend([q for q in expanded if isinstance(q, str) and q.strip()])
+        except Exception:  # noqa: BLE001 - expansion best-effort
+            logger.debug("Adaptive fix query expansion failed; continuing")
+        # Optional HyDE vector for the base query
+        hyde_vector = None
+        try:
+            _check_deadline(deadline)
+            if generate_hypothetical_answer is not None and hyde_embed_text is not None:
+                hyde_metadata: dict[str, Any] = {}
+                if self._credential_runtime is None:
+                    hypo = await asyncio.to_thread(generate_hypothetical_answer, query, None, None)
+                elif generate_hypothetical_answer_async is not None:
+                    hypo = await generate_hypothetical_answer_async(
+                        query,
+                        generation_provider,
+                        generation_model,
+                        credential_runtime=self._credential_runtime,
+                        stage_metadata=hyde_metadata,
+                    )
+                else:
+                    raise RuntimeError("Runtime HyDE generation is unavailable")
+                _check_deadline(deadline)
+                vec = await hyde_embed_text(
+                    hypo,
+                    credential_runtime=self._credential_runtime,
+                    stage_metadata=hyde_metadata,
+                )
+                if hyde_metadata.get("embedding_coverage") == "degraded":
+                    outcome.embedding_coverage = "degraded"
+                failure_code = hyde_metadata.get("failure_code")
+                if failure_code in {
+                    "invalid_provider_credentials",
+                    "missing_provider_credentials",
+                    "provider_configuration_invalid",
+                    "provider_request_invalid",
+                    "credential_store_unavailable",
+                    "credential_scope_revoked",
+                    "provider_unavailable",
+                }:
+                    outcome.embedding_failure_code = failure_code
+                if vec:
+                    hyde_vector = vec
+        except Exception:  # noqa: BLE001 - HyDE best-effort
+            hyde_vector = None
+
+        # Aggregate retrieval across queries
+        docs_union: dict[str, Document] = {}
+        for cq in list(dict.fromkeys(candidate_queries))[:4]:  # bound rewrites
+            try:
+                _check_deadline(deadline)
+                cur_docs = await scoped.search(
+                    cq,
+                    limit,
+                    search_mode,
+                    hybrid_alpha,
+                    hyde_vector if cq == query else None,
+                )
+                for doc in cur_docs:
+                    prev = docs_union.get(doc.id)
+                    if prev is None or doc.score > prev.score:
+                        docs_union[doc.id] = doc
+            except (ByokResolutionError, ChatAPIError):
+                raise
+            except Exception as exc:  # noqa: BLE001 - per-query retrieval best-effort
+                _record_embedding_degradation(outcome, exc)
+                logger.debug("Adaptive per-query retrieval failed; continuing")
+
+        merged = sorted(docs_union.values(), key=lambda doc: doc.score, reverse=True)
+        return _select_diverse(merged[: limit * 2], k=limit)
+
+    async def _recheck(
+        self,
+        query: str,
+        new_answer: str,
+        new_docs: list[Document],
+        deadline: float | None,
+    ) -> dict[str, Any]:
+        """Judge only the replacement and the documents used to generate it."""
+        # Use same runner to compute a small verification sample
+        if self._claims_runner is not None:
+            run2 = await _run_checker(
+                self._claims_runner,
+                query=query,
+                answer=new_answer,
+                documents=new_docs,
+                claims_max=min(10, self._max_claims),
+            )
+            return run2 or {}
+        elif _resolve_claims_engine() is not None:
+            eng2, claims_handle, claims_state = await self._build_claims_engine()
+            _check_deadline(deadline)
+            run2 = await self._run_claims_engine_owned(
+                eng2,
+                claims_handle,
+                claims_state,
+                answer=new_answer,
+                query=query,
+                documents=new_docs,
+                claim_extractor="auto",
+                claim_verifier="hybrid",
+                claims_top_k=5,
+                claims_conf_threshold=0.7,
+                claims_max=min(10, self._max_claims),
+                retrieve_fn=None,
+                nli_model=os.getenv("RAG_NLI_MODEL") or os.getenv("RAG_NLI_MODEL_PATH"),
+                claims_concurrency=4,
+            )
+            return run2 or {}
+        return {}
+
+    async def _verify(
+        self,
+        query: str,
+        answer: str | None,
+        base_documents: list[Document],
+        media_db_path: str | None,
+        user_id: str | None,
+        generation_model: str | None,
+        generation_provider: str | None,
+        existing_claims: list[dict[str, Any]] | None,
+        existing_summary: dict[str, Any] | None,
+        search_mode: str,
+        hybrid_alpha: float,
+        top_k: int,
+        evidence: MediaEvidence | None,
+        start_ts: float,
+        deadline: float | None,
+    ) -> VerificationOutcome:
+        """Check original evidence and promote only positively verified repairs."""
+        _check_deadline(deadline)
+        outcome = VerificationOutcome(unsupported_ratio=0.0, total_claims=0, unsupported_count=0, fixed=False)
+
+        if not isinstance(answer, str) or not answer.strip():
+            observe_histogram(
+                "rag_postcheck_duration_seconds", time.monotonic() - start_ts, labels={"outcome": "skipped"}
+            )
             outcome.reason = "empty_answer"
             return outcome
+
+        def scoped_media() -> MediaEvidence:
+            nonlocal evidence
+            if evidence is None:
+                registry = None
+                if MultiDatabaseRetriever is not None and media_db_path:
+                    registry = MultiDatabaseRetriever(
+                        {"media_db": media_db_path},
+                        user_id=user_id or "0",
+                        credential_runtime=self._credential_runtime,
+                    )
+                evidence = MediaEvidence(registry)
+            return evidence
 
         # Run or reuse claims verification
         claims_payload: list[dict[str, Any]] | None = existing_claims
         summary_payload: dict[str, Any] | None = existing_summary
         retrieval_provider_failed = False
         try:
-            if (claims_payload is None or summary_payload is None):
+            if claims_payload is None or summary_payload is None:
                 if self._claims_runner is not None:
                     # Injectable runner (testing)
-                    run = await _maybe_await(self._claims_runner(
+                    run = await _run_checker(
+                        self._claims_runner,
                         query=query,
                         answer=answer,
                         documents=base_documents,
                         claims_max=self._max_claims,
-                    ))
+                    )
                     claims_payload = (run or {}).get("claims")
                     summary_payload = (run or {}).get("summary")
                 elif _resolve_claims_engine() is not None:
@@ -432,40 +699,20 @@ class PostGenerationVerifier:
                         nonlocal retrieval_provider_failed
                         if retrieval_provider_failed:
                             return []
+                        limit = max(0, min(top, 5))
                         try:
-                            if MultiDatabaseRetriever is None:
-                                return base_documents[:top]
-                            db_paths = {}
-                            if media_db_path:
-                                db_paths["media_db"] = media_db_path
-                            if notes_db_path:
-                                db_paths["notes_db"] = notes_db_path
-                            if character_db_path:
-                                db_paths["character_cards_db"] = character_db_path
-                            mdr = MultiDatabaseRetriever(
-                                db_paths,
-                                user_id=user_id or "0",
-                                credential_runtime=self._credential_runtime,
-                            )
-                            med = mdr.retrievers.get(DataSource.MEDIA_DB)
-                            docs: list[Document] = []
-                            if med is not None:
-                                rh = getattr(med, 'retrieve_hybrid', None)
-                                if rh is not None and asyncio.iscoroutinefunction(rh) and search_mode == "hybrid":
-                                    docs.extend(await rh(query=c_text, alpha=hybrid_alpha))
-                                else:
-                                    docs.extend(await med.retrieve(query=c_text))
-                            # Other sources could be added similarly
-                            docs = sorted(docs, key=lambda d: getattr(d, 'score', 0.0), reverse=True)
-                            return docs[:top]
+                            _check_deadline(deadline)
+                            docs = await scoped_media().search(c_text, limit, search_mode, hybrid_alpha)
+                            return docs or base_documents[:limit]
                         except (ByokResolutionError, ChatAPIError) as exc:
                             retrieval_provider_failed = True
                             _record_embedding_degradation(outcome, exc)
                             return []
                         except Exception as exc:  # noqa: BLE001 - retrieval fallback should be safe
                             _record_embedding_degradation(outcome, exc)
-                            return base_documents[:top]
+                            return base_documents[:limit]
 
+                    _check_deadline(deadline)
                     run = await self._run_claims_engine_owned(
                         engine,
                         claims_handle,
@@ -479,8 +726,7 @@ class PostGenerationVerifier:
                         claims_conf_threshold=0.7,
                         claims_max=self._max_claims,
                         retrieve_fn=_retrieve_for_claim,
-                        nli_model=os.getenv("RAG_NLI_MODEL")
-                        or os.getenv("RAG_NLI_MODEL_PATH"),
+                        nli_model=os.getenv("RAG_NLI_MODEL") or os.getenv("RAG_NLI_MODEL_PATH"),
                         claims_concurrency=8,
                     )
                     claims_payload = (run or {}).get("claims")
@@ -488,40 +734,26 @@ class PostGenerationVerifier:
         except LLMPolicyRefusal:
             # Moderation refused the verification call: the answer is unverified, not unsupported.
             logger.warning("Post-check claims verification refused by moderation policy")
-            outcome.verification_available = False
-            outcome.failure_code = "llm_policy_refused"
-            outcome.reason = "verification_unavailable"
-            return outcome
+            return outcome.unavailable("llm_policy_refused")
         except (ByokResolutionError, SummaryProviderError) as exc:
             logger.warning("Post-check claims provider unavailable")
-            outcome.verification_available = False
-            outcome.failure_code = (
-                exc.code if isinstance(exc, ByokResolutionError) else "provider_unavailable"
-            )
-            outcome.reason = "verification_unavailable"
-            return outcome
+            return outcome.unavailable(exc.code if isinstance(exc, ByokResolutionError) else "provider_unavailable")
         except Exception as e:  # noqa: BLE001 - claims verification best-effort
             if self._credential_runtime is not None:
                 logger.warning("Post-check claims provider unavailable")
-                outcome.verification_available = False
-                outcome.failure_code = "provider_unavailable"
-                outcome.reason = "verification_unavailable"
-                return outcome
+                return outcome.unavailable("provider_unavailable")
             logger.warning(f"Post-check claims verification failed: {_safe_exception_label(e)}")
 
-        # Compute unsupported ratio
-        unsupported = 0
-        total = 0
-        try:
-            if isinstance(summary_payload, dict):
-                supported = int(summary_payload.get("supported") or 0)
-                refuted = int(summary_payload.get("refuted") or 0)
-                nei = int(summary_payload.get("nei") or 0)
-                total = max(0, supported + refuted + nei)
-                unsupported = max(0, refuted + nei)
-        except (TypeError, ValueError):
-            pass
-        ratio = (unsupported / total) if total else 0.0
+        counts = _counts(summary_payload)
+        if counts is None:
+            return outcome.unavailable("invalid_verification")
+        total, unsupported = counts
+        if not total:
+            outcome.reason = "no_claims"
+            outcome.claims = claims_payload
+            outcome.summary = summary_payload
+            return outcome
+        ratio = unsupported / total
 
         outcome.unsupported_ratio = ratio
         outcome.total_claims = total
@@ -533,11 +765,11 @@ class PostGenerationVerifier:
 
         # Decide if we should attempt a repair
         if ratio <= self._threshold or self._max_retries <= 0:
-            observe_histogram("rag_postcheck_duration_seconds", time.time() - start_ts, labels={"outcome": "ok"})
+            observe_histogram("rag_postcheck_duration_seconds", time.monotonic() - start_ts, labels={"outcome": "ok"})
             outcome.reason = "threshold_not_exceeded" if ratio <= self._threshold else "no_retries"
             return outcome
 
-        # Attempt a single adaptive retrieval + regeneration pass (bounded)
+        # Each retry shares the original deadline.
         retries = 0
         fixed = False
         new_answer: str | None = None
@@ -549,115 +781,29 @@ class PostGenerationVerifier:
             retries += 1
             increment_counter("rag_adaptive_retries_total", 1)
 
-            if self._time_budget is not None and (time.time() - start_ts) > self._time_budget:
-                outcome.reason = "time_budget_exhausted"
-                break
-
-            # Second-chance retrieval: use query rewrites (HyDE + multi-strategy) and apply diversity
-            new_docs: list[Document] = base_documents[:]
+            _check_deadline(deadline)
+            new_docs = base_documents[:]
+            limit = max(1, min(15, top_k))
             try:
-                if not retrieval_provider_failed and MultiDatabaseRetriever is not None and media_db_path:
-                    mdr = MultiDatabaseRetriever(
-                        {"media_db": media_db_path},
-                        user_id=user_id or "0",
-                        credential_runtime=self._credential_runtime,
-                    )
-                    med = mdr.retrievers.get(DataSource.MEDIA_DB)
-                    if med is not None:
-                        rh = getattr(med, 'retrieve_hybrid', None)
-                        hybrid_supported = rh is not None and asyncio.iscoroutinefunction(rh)
-                        rh_fn = rh if hybrid_supported else None
-                        if not self._adv:
-                            # Simple path: single-query retrieval only
-                            if search_mode == "hybrid" and rh_fn is not None:
-                                new_docs = await rh_fn(query=query, alpha=min(max(hybrid_alpha, 0.1), 0.9))
-                            else:
-                                new_docs = await med.retrieve(query=query)
-                            new_docs = new_docs[: max(5, min(15, top_k))]
-                        else:
-                            # Advanced path: rewrites + HyDE + diversity
-                            candidate_queries: list[str] = [query]
-                            try:
-                                if multi_strategy_expansion is not None:
-                                    expand_fn = multi_strategy_expansion
-                                    expanded = await expand_fn(query, strategies=["acronym", "synonym", "domain"])  # light expansion
-                                    if isinstance(expanded, list):
-                                        candidate_queries.extend([q for q in expanded if isinstance(q, str) and q.strip()])
-                            except Exception:  # noqa: BLE001 - expansion best-effort
-                                logger.debug("Adaptive fix query expansion failed; continuing")
-                            # Optional HyDE vector for the base query
-                            hyde_vector = None
-                            try:
-                                if generate_hypothetical_answer is not None and hyde_embed_text is not None:
-                                    hyde_metadata: dict[str, Any] = {}
-                                    if self._credential_runtime is None:
-                                        hypo = generate_hypothetical_answer(query, None, None)
-                                    elif generate_hypothetical_answer_async is not None:
-                                        hypo = await generate_hypothetical_answer_async(
-                                            query,
-                                            generation_provider,
-                                            generation_model,
-                                            credential_runtime=self._credential_runtime,
-                                            stage_metadata=hyde_metadata,
-                                        )
-                                    else:
-                                        raise RuntimeError("Runtime HyDE generation is unavailable")
-                                    vec = await hyde_embed_text(
-                                        hypo,
-                                        credential_runtime=self._credential_runtime,
-                                        stage_metadata=hyde_metadata,
-                                    )
-                                    if hyde_metadata.get("embedding_coverage") == "degraded":
-                                        outcome.embedding_coverage = "degraded"
-                                    failure_code = hyde_metadata.get("failure_code")
-                                    if failure_code in {
-                                        "invalid_provider_credentials",
-                                        "missing_provider_credentials",
-                                        "provider_configuration_invalid",
-                                        "provider_request_invalid",
-                                        "credential_store_unavailable",
-                                        "credential_scope_revoked",
-                                        "provider_unavailable",
-                                    }:
-                                        outcome.embedding_failure_code = failure_code
-                                    if vec:
-                                        hyde_vector = vec
-                            except Exception:  # noqa: BLE001 - HyDE best-effort
-                                hyde_vector = None
-
-                            # Aggregate retrieval across queries
-                            docs_union: dict[str, Document] = {}
-                            for cq in list(dict.fromkeys(candidate_queries))[:4]:  # bound rewrites
-                                if retrieval_provider_failed:
-                                    break
-                                try:
-                                    cur_docs: list[Document]
-                                    if search_mode == "hybrid" and rh_fn is not None:
-                                        kwargs = {"query": cq, "alpha": min(max(hybrid_alpha, 0.1), 0.9)}
-                                        if hyde_vector is not None and cq == query:
-                                            kwargs["query_vector"] = hyde_vector
-                                        cur_docs = await rh_fn(**kwargs)
-                                    else:
-                                        cur_docs = await med.retrieve(query=cq)
-                                    for d in cur_docs or []:
-                                        prev = docs_union.get(getattr(d, "id", ""))
-                                        if prev is None or float(getattr(d, "score", 0.0)) > float(getattr(prev, "score", 0.0)):
-                                            docs_union[getattr(d, "id", "")] = d
-                                except (ByokResolutionError, ChatAPIError) as exc:
-                                    retrieval_provider_failed = True
-                                    _record_embedding_degradation(outcome, exc)
-                                    break
-                                except Exception as exc:  # noqa: BLE001 - per-query retrieval best-effort
-                                    _record_embedding_degradation(outcome, exc)
-                                    logger.debug("Adaptive per-query retrieval failed; continuing")
-
-                            if retrieval_provider_failed:
-                                new_docs = base_documents[:]
-                            else:
-                                merged_docs = sorted(docs_union.values(), key=lambda x: getattr(x, "score", 0.0), reverse=True)
-                                merged_docs = merged_docs[: max(5, min(30, top_k * 2))]
-                                # Apply simple diversity filter to reduce near-duplicates
-                                new_docs = _select_diverse(merged_docs, k=max(5, min(15, top_k)))
+                scoped = scoped_media()
+                if scoped.backend is not None:
+                    if not self._adv:
+                        new_docs = await scoped.search(query, limit, search_mode, hybrid_alpha) or new_docs
+                    else:
+                        new_docs = (
+                            await self._advanced_search(
+                                scoped,
+                                query,
+                                limit,
+                                search_mode,
+                                hybrid_alpha,
+                                generation_provider,
+                                generation_model,
+                                outcome,
+                                deadline,
+                            )
+                            or new_docs
+                        )
             except (ByokResolutionError, ChatAPIError) as e:
                 retrieval_provider_failed = True
                 _record_embedding_degradation(outcome, e)
@@ -672,6 +818,8 @@ class PostGenerationVerifier:
                 outcome.reason = "retrieval_provider_unavailable"
                 break
 
+            _check_deadline(deadline)
+            new_docs = new_docs[:5]
             # Regenerate if possible
             try:
                 if AnswerGenerator is not None:
@@ -681,7 +829,8 @@ class PostGenerationVerifier:
                         provider=generation_provider,
                         credential_runtime=self._credential_runtime,
                     )
-                    context = "\n\n".join([getattr(d, 'content', '') for d in new_docs[:5]])
+                    context = "\n\n".join([getattr(d, "content", "") for d in new_docs])
+                    _check_deadline(deadline)
                     maybe = await gen.generate(query=query, context=context, prompt_template=None, max_tokens=500)
                     new_answer = maybe.get("answer") if isinstance(maybe, dict) else str(maybe)
                 else:
@@ -693,82 +842,54 @@ class PostGenerationVerifier:
                 new_answer = None
 
             # If we couldn't regenerate, stop
-            if not new_answer:
+            if not isinstance(new_answer, str) or not new_answer.strip():
                 outcome.reason = "regen_failed"
                 break
 
-            # Re-check quickly with limited claims
+            _check_deadline(deadline)
             try:
-                # Use same runner to compute a small verification sample
-                if self._claims_runner is not None:
-                    run2 = await _maybe_await(self._claims_runner(
-                        query=query,
-                        answer=new_answer,
-                        documents=new_docs,
-                        claims_max=max(5, min(10, self._max_claims)),
-                    ))
-                    sum2 = (run2 or {}).get("summary") or {}
-                elif _resolve_claims_engine() is not None:
-                    eng2, claims_handle, claims_state = await self._build_claims_engine()
-                    run2 = await self._run_claims_engine_owned(
-                        eng2,
-                        claims_handle,
-                        claims_state,
-                        answer=new_answer,
-                        query=query,
-                        documents=new_docs,
-                        claim_extractor="auto",
-                        claim_verifier="hybrid",
-                        claims_top_k=5,
-                        claims_conf_threshold=0.7,
-                        claims_max=max(5, min(10, self._max_claims)),
-                        retrieve_fn=None,
-                        nli_model=os.getenv("RAG_NLI_MODEL")
-                        or os.getenv("RAG_NLI_MODEL_PATH"),
-                        claims_concurrency=4,
-                    )
-                    sum2 = (run2 or {}).get("summary") or {}
-                else:
-                    sum2 = {}
+                run2 = await self._recheck(query, new_answer, new_docs, deadline)
+                sum2 = run2.get("summary")
             except LLMPolicyRefusal:
                 logger.warning("Adaptive recheck refused by moderation policy")
-                outcome.verification_available = False
-                outcome.failure_code = "llm_policy_refused"
-                outcome.reason = "verification_unavailable"
-                break
+                return outcome.unavailable("llm_policy_refused")
             except (ByokResolutionError, SummaryProviderError) as exc:
                 logger.warning("Adaptive recheck provider unavailable")
-                outcome.verification_available = False
-                outcome.failure_code = (
-                    exc.code if isinstance(exc, ByokResolutionError) else "provider_unavailable"
-                )
-                outcome.reason = "verification_unavailable"
-                break
+                return outcome.unavailable(exc.code if isinstance(exc, ByokResolutionError) else "provider_unavailable")
             except Exception as e:  # noqa: BLE001 - recheck best-effort
                 if self._credential_runtime is not None:
                     logger.warning("Adaptive recheck provider unavailable")
-                    outcome.verification_available = False
-                    outcome.failure_code = "provider_unavailable"
-                    outcome.reason = "verification_unavailable"
-                    break
+                    return outcome.unavailable("provider_unavailable")
                 logger.debug(f"Adaptive recheck failed: {_safe_exception_label(e)}")
-                sum2 = {}
+                return outcome.unavailable("recheck_failed")
 
-            try:
-                s2_supported = int(sum2.get("supported") or 0)
-                s2_refuted = int(sum2.get("refuted") or 0)
-                s2_nei = int(sum2.get("nei") or 0)
-                s2_total = max(0, s2_supported + s2_refuted + s2_nei)
-                s2_ratio = ((s2_refuted + s2_nei) / s2_total) if s2_total else 0.0
-            except (TypeError, ValueError):
-                s2_ratio = 0.0
-
-            if s2_ratio <= self._threshold:
+            counts = _counts(sum2)
+            judgments = run2.get("claims")
+            if (
+                not counts
+                or not counts[0]
+                or not isinstance(judgments, list)
+                or len(judgments) != counts[0]
+                or not all(isinstance(claim, dict) and claim for claim in judgments)
+            ):
+                return outcome.unavailable("invalid_recheck")
+            checked, rejected = counts
+            if rejected < checked and rejected / checked <= self._threshold:
+                outcome.original = {
+                    "unsupported_ratio": ratio,
+                    "total_claims": total,
+                    "unsupported_count": unsupported,
+                    "claims": claims_payload,
+                    "summary": summary_payload,
+                }
+                outcome.unsupported_ratio = rejected / checked
+                outcome.total_claims = checked
+                outcome.unsupported_count = rejected
+                outcome.claims = judgments
+                outcome.summary = sum2
+                outcome.documents = new_docs
                 fixed = True
                 break
-            else:
-                # Try next retry if allowed
-                continue
 
         outcome.fixed = fixed
         if fixed and new_answer:
@@ -777,9 +898,13 @@ class PostGenerationVerifier:
                 increment_counter("rag_adaptive_fix_success_total", 1)
             except Exception:  # noqa: BLE001 - metrics best-effort
                 logger.debug("Post-generation adaptive-fix success metric failed")
-            observe_histogram("rag_postcheck_duration_seconds", time.time() - start_ts, labels={"outcome": "fixed"})
+            observe_histogram(
+                "rag_postcheck_duration_seconds", time.monotonic() - start_ts, labels={"outcome": "fixed"}
+            )
         else:
-            observe_histogram("rag_postcheck_duration_seconds", time.time() - start_ts, labels={"outcome": "unfixed"})
+            observe_histogram(
+                "rag_postcheck_duration_seconds", time.monotonic() - start_ts, labels={"outcome": "unfixed"}
+            )
 
         return outcome
 
@@ -802,10 +927,12 @@ async def _record_postcheck_telemetry(user_id: str | None, total: int, unsupport
             logger.warning("Could not persist workspace verification counts")
 
 
-async def _maybe_await(value):  # pragma: no cover - trivial helper
-    if asyncio.iscoroutine(value):
-        return await value
-    return value
+async def _run_checker(runner: Callable[..., Any], **kwargs: Any) -> Any:
+    """Keep synchronous injected checkers off the event loop."""
+    if inspect.iscoroutinefunction(runner):
+        return await runner(**kwargs)
+    value = await asyncio.to_thread(runner, **kwargs)
+    return await value if inspect.isawaitable(value) else value
 
 
 def _safe_exception_label(exc: BaseException) -> str:
