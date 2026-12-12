@@ -38,6 +38,20 @@ use which RBAC scopes, roles, and rate-limit resources.
   snapshot/export workflows.
 - Logging helpers add request IDs to privilege operations.
 
+## Report scope and availability
+
+An empty multi-user account set yields empty buckets and zero-user snapshots.
+Only single-user mode can supply the local identity when account data is absent.
+A failed required account, grant or membership read returns HTTP 503. Snapshot
+jobs also stop before saving a record when these reads fail.
+
+Organization reports grouped by team count active users selected for that
+organization. Omitting the organization includes teams across the system.
+Global organization trends start fresh under `__global_v2__` because older
+`__global__` rows can mix organization and system-wide counts. Those rows
+remain subject to normal retention. Explicit numeric organization IDs and
+team-only reports continue using their previous baselines.
+
 ## Extension Points
 
 - Add derived views in `service.py` when an admin UI needs a new rollup.
