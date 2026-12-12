@@ -75,6 +75,7 @@ interface NotesEditorHeaderProps {
   showInspectorToggle?: boolean
   inspectorOpen?: boolean
   onToggleInspector?: () => void
+  inspectorToggleRef?: React.Ref<HTMLButtonElement>
 }
 
 const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
@@ -126,6 +127,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
   showInspectorToggle = false,
   inspectorOpen = false,
   onToggleInspector,
+  inspectorToggleRef,
 }) => {
   const { t } = useTranslation(['option', 'common'])
   const { token } = theme.useToken()
@@ -726,6 +728,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
                 defaultValue: 'Toggle note inspector'
               })}
               data-testid="notes-inspector-toggle"
+              ref={inspectorToggleRef}
               onClick={onToggleInspector}
             />
           </Tooltip>

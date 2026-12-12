@@ -601,6 +601,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   const { t } = useTranslation(['option', 'common'])
   const [conflictDiffOpen, setConflictDiffOpen] = React.useState(false)
   const [inspectorOpen, setInspectorOpen] = React.useState(true)
+  const inspectorToggleRef = React.useRef<HTMLButtonElement>(null)
   const [inspectorTab, setInspectorTab] = React.useState<NotesInspectorTab>('all')
   const [richWikilinkQuery, setRichWikilinkQuery] = React.useState<ActiveWikilinkQuery | null>(null)
   const [richWikilinkDismissedKey, setRichWikilinkDismissedKey] = React.useState<string | null>(null)
@@ -993,6 +994,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
         showInspectorToggle={!showEmptyState && (selectedId != null || shouldShowToc)}
         inspectorOpen={inspectorOpen}
         onToggleInspector={() => setInspectorOpen((prev) => !prev)}
+        inspectorToggleRef={inspectorToggleRef}
       />
       <div className="flex-1 flex flex-col xl:flex-row gap-4 px-4 py-3 overflow-auto" data-testid="notes-editor-body">
         <div className="flex min-w-0 flex-1 flex-col">
@@ -1949,7 +1951,11 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
           open={inspectorOpen && !hideBlankDraftChrome && (selectedId != null || shouldShowToc)}
           activeTab={inspectorTab}
           onTabChange={setInspectorTab}
-          onClose={() => setInspectorOpen(false)}
+          onClose={() => {
+            setInspectorOpen(false)
+            // Its own close button unmounts with it; keep focus in place (R2-VIS-02).
+            inspectorToggleRef.current?.focus()
+          }}
           hasOutline={shouldShowToc}
           hasLinks={selectedId != null}
           hasTasks={selectedId != null && (noteTasks.length > 0 || Boolean(onOpenTasksWorkspace))}

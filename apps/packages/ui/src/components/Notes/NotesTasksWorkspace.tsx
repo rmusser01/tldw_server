@@ -359,7 +359,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
                 onClick={() => setStatusFilter(status)}
                 className={`rounded-md px-2.5 py-1 text-xs font-medium ${
                   statusFilter === status
-                    ? "bg-primary text-white"
+                    ? "bg-primary text-primary-foreground"
                     : "bg-surface2 text-text-muted hover:text-text"
                 }`}
                 data-testid={`notes-tasks-status-${status}`}
@@ -426,6 +426,9 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
               placeholder={t("option:notesSearch.taskSelectNotePlaceholder", {
                 defaultValue: "Target note",
               })}
+              aria-label={t("option:notesSearch.taskSelectNotePlaceholder", {
+                defaultValue: "Target note",
+              })}
               options={notes.map((n) => ({
                 value: String(n.id),
                 label: n.title || `Note ${n.id}`,
@@ -460,6 +463,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
               value={newTaskPriority || undefined}
               onChange={(val) => setNewTaskPriority((val as NoteTaskPriority) || "")}
               placeholder={t("option:notesSearch.taskPriorityPlaceholder", { defaultValue: "Priority" })}
+              aria-label={t("option:notesSearch.taskPriorityPlaceholder", { defaultValue: "Priority" })}
               options={[
                 { value: "high", label: "High" },
                 { value: "medium", label: "Medium" },
@@ -548,6 +552,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
                           value={editDraftPriority || undefined}
                           onChange={(val) => setEditDraftPriority((val as NoteTaskPriority) || "")}
                           placeholder="Priority"
+                          aria-label={t("option:notesSearch.taskPriorityPlaceholder", { defaultValue: "Priority" })}
                           options={[
                             { value: "high", label: "High" },
                             { value: "medium", label: "Medium" },

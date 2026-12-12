@@ -224,7 +224,7 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
             onClick={() => setStateFilter(filter)}
             className={`rounded px-2 py-0.5 text-[11px] font-medium ${
               stateFilter === filter
-                ? "bg-primary text-white"
+                ? "bg-primary text-primary-foreground"
                 : "bg-surface text-text-muted hover:text-text"
             }`}
             data-testid={`notes-attachments-filter-${filter}`}

@@ -930,17 +930,18 @@ body {
   color: rgb(var(--color-text)) !important;
 }
 
+/* danger-text on a 0.08 / 0.12 tint stays at or above 4.5:1 on every light surface (R2-VIS-01). */
 .ant-btn-default.ant-btn-dangerous {
-  background-color: rgb(var(--color-danger) / 0.12) !important;
+  background-color: rgb(var(--color-danger) / 0.08) !important;
   border-color: rgb(var(--color-danger)) !important;
-  color: rgb(var(--color-danger)) !important;
+  color: rgb(var(--color-danger-text)) !important;
 }
 
 .ant-btn-default.ant-btn-dangerous:hover,
 .ant-btn-default.ant-btn-dangerous:focus {
-  background-color: rgb(var(--color-danger) / 0.18) !important;
+  background-color: rgb(var(--color-danger) / 0.12) !important;
   border-color: rgb(var(--color-danger)) !important;
-  color: rgb(var(--color-danger)) !important;
+  color: rgb(var(--color-danger-text)) !important;
 }
 
 .ant-input-disabled,

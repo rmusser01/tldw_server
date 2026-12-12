@@ -307,6 +307,23 @@ describe("ADR-142 Notes UX Remediation", () => {
     expect(screen.queryByTestId("notes-attachments-sync-readonly")).not.toBeInTheDocument()
   })
 
+  it("names the new-task note and priority pickers for assistive tech (R2-VIS-01)", async () => {
+    mockBgRequest.mockResolvedValue({ tasks: [], reconciliation: { status: "clean" } })
+
+    renderWithQuery(
+      <NotesTasksWorkspace
+        isOnline
+        notes={[{ id: "note-1", title: "Roadmap", version: 1 }]}
+        selectedNoteId="note-1"
+        onSelectNote={vi.fn()}
+        onBackToNotes={vi.fn()}
+      />
+    )
+
+    expect(await screen.findByRole("combobox", { name: "Target note" })).toBeInTheDocument()
+    expect(screen.getByRole("combobox", { name: "Priority" })).toBeInTheDocument()
+  })
+
   it("exposes aria-pressed on NotesTasksWorkspace status and link filter buttons", async () => {
     mockBgRequest.mockResolvedValue({ tasks: [], reconciliation: { status: "clean" } })
 

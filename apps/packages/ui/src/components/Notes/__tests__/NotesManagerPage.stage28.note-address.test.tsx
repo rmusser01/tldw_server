@@ -466,6 +466,15 @@ describe("Notes addresses (XP-05)", { timeout: 60_000 }, () => {
     await waitFor(() => expect(screen.getByRole("textbox", { name: "Note title" })).toHaveFocus())
   })
 
+  it("returns focus to the inspector toggle when the inspector closes itself (R2-VIS-02)", async () => {
+    renderNotesRoute(["/notes?note=11"])
+    await waitFor(() => expect(editor()).toHaveValue("Alpha body"))
+
+    fireEvent.click(screen.getByRole("button", { name: "Hide inspector" }))
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "Toggle note inspector" })).toHaveFocus())
+  })
+
   it("starts a new note at /notes?new=1 instead of reopening the last note (XP-06)", async () => {
     mockGetSetting.mockImplementation(async (setting: { key?: string }) => {
       const key = String(setting?.key || "")
