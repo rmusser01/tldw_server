@@ -359,6 +359,56 @@ def test_the_factory_gives_every_service_a_drainer_bound_to_the_owners_chacha_no
 
 
 # ---------------------------------------------------------------------------
+# The app's shutdown
+# ---------------------------------------------------------------------------
+
+
+def test_the_drain_pool_is_registered_for_the_apps_shutdown_which_never_waits_for_a_drain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The lifespan shuts the registered executors down; a drain stuck behind the fence must not hold it up.
+
+    A drain still queued is cancelled and its owner released, and a drain
+    started after the shutdown runs on a new pool.
+    """
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.Utils import executor_registry
+
+    gate = threading.Event()
+    running: list[str] = []
+
+    def stuck(_db: Any, *, owner_id: str, **_kwargs: Any) -> None:
+        running.append(owner_id)
+        gate.wait(timeout=60)
+
+    monkeypatch.setattr(outbox_drainer, "drain_owner_outbox", stuck)
+    drainer = SyncOutboxRequestDrainer(
+        SimpleNamespace(sync_outbox=SimpleNamespace(has_pending=lambda _owner: True)), limit=1, wait_sec=0.0
+    )
+    owners = [f"shutdown-owner-{number}" for number in range(5)]
+    try:
+        assert all(drainer.start(object(), user_id=owner) for owner in owners)
+        assert _wait_until(lambda: len(running) == 4)
+        assert "sync_outbox_request_drains" in dict(executor_registry.snapshot_registered_executors())
+
+        began = time.monotonic()
+        executor_registry.shutdown_executor_sync("sync_outbox_request_drains", wait=True, cancel_futures=True)
+
+        assert time.monotonic() - began < 5
+        (queued,) = set(owners) - set(running)
+        assert try_claim_owner_drain(queued) is True
+        release_owner_drain(queued)
+    finally:
+        gate.set()
+    assert _wait_until(lambda: all(try_claim_owner_drain(owner) and release_owner_drain(owner) is None for owner in running))
+
+    assert drainer.start(object(), user_id="after-the-shutdown") is True
+    assert _wait_until(lambda: "after-the-shutdown" in running)
+    assert "sync_outbox_request_drains" in dict(executor_registry.snapshot_registered_executors())
+
+
+# ---------------------------------------------------------------------------
 # PostgreSQL
 # ---------------------------------------------------------------------------
 

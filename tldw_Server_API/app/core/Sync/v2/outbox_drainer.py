@@ -19,7 +19,8 @@ starts it with :meth:`SyncOutboxRequestDrainer.start` and never waits for it.
 from __future__ import annotations
 
 import threading
-from concurrent.futures import Future, ThreadPoolExecutor
+from collections.abc import Callable
+from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
@@ -27,6 +28,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
+from tldw_Server_API.app.core.Utils.executor_registry import register_executor
 
 from .outbox import SyncOutboxDrainResult, drain_sync_outbox
 
@@ -43,9 +45,40 @@ _BLOCKED_DATASET_ERROR_CODE = "sync_projection_predecessor_unresolved"
 _claims_lock = threading.Lock()
 _claimed_owners: set[str] = set()
 
-# The drains a request starts (a push, a pull, a completion's reply) run here, so the request can
-# stop waiting for one. Built at import, which starts no thread; the pool starts them as drains come.
-_REQUEST_DRAIN_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="sync-outbox-drain")
+REQUEST_DRAIN_POOL_NAME = "sync_outbox_request_drains"
+
+
+class _RequestDrainPool(Executor):
+    """The pool the drains a request starts (a push, a pull, a completion's reply) run on.
+
+    The request can so stop waiting for its drain. The thread pool is built,
+    and registered for the app's shutdown, at the first drain. The shutdown
+    never waits for a drain, which may be queued behind a busy projection
+    fence: drains not yet started are cancelled (their rows stay pending), and
+    running ones finish on their own threads. A drain after a shutdown (a test
+    app's lifespan, say) builds a new pool.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pool: ThreadPoolExecutor | None = None
+
+    def submit(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Future[Any]:
+        with self._lock:
+            if self._pool is None:
+                self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="sync-outbox-drain")
+                register_executor(REQUEST_DRAIN_POOL_NAME, self)
+            return self._pool.submit(fn, *args, **kwargs)
+
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+        """Stop the pool without waiting and cancel what has not started, whatever the caller asks."""
+        with self._lock:
+            pool, self._pool = self._pool, None
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+
+_REQUEST_DRAIN_POOL = _RequestDrainPool()
 
 
 def try_claim_owner_drain(owner_id: str) -> bool:
@@ -175,10 +208,13 @@ class SyncOutboxRequestDrainer:
             logger.debug("Sync outbox: owner {} is already being drained; this drain is left to it.", owner_id)
             return None
         try:
-            return _REQUEST_DRAIN_EXECUTOR.submit(self._drain, service, owner_id, check_pending)
+            future = _REQUEST_DRAIN_POOL.submit(self._drain, service, owner_id, check_pending)
         except BaseException:
             release_owner_drain(owner_id)
             raise
+        # A drain the app's shutdown cancels never runs, so it never releases its claim itself.
+        future.add_done_callback(lambda done: release_owner_drain(owner_id) if done.cancelled() else None)
+        return future
 
     def _drain(self, service: SyncV2Service, owner_id: str, check_pending: bool) -> None:
         try:
@@ -209,4 +245,11 @@ def _refused_by_a_blocked_dataset_recently(row: Any, *, now: datetime) -> bool:
     return now - attempted < timedelta(seconds=BLOCKED_DATASET_BACKOFF_SEC)
 
 
-__all__ = ["BLOCKED_DATASET_BACKOFF_SEC", "SyncOutboxRequestDrainer", "drain_owner_outbox", "release_owner_drain", "try_claim_owner_drain"]
+__all__ = [
+    "BLOCKED_DATASET_BACKOFF_SEC",
+    "REQUEST_DRAIN_POOL_NAME",
+    "SyncOutboxRequestDrainer",
+    "drain_owner_outbox",
+    "release_owner_drain",
+    "try_claim_owner_drain",
+]

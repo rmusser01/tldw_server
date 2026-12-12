@@ -208,6 +208,7 @@ The inline drain and the push/pull drain are the same drainer (`api/core/Sync/v2
 - In each process an owner is drained by one drain at a time. A drain that finds the owner claimed leaves the rows to the drain holding it and does not wait.
 - A push or pull skips its drain for 60 seconds after an unresolved conflict that blocks the dataset refused the owner's next row (`sync_projection_predecessor_unresolved`), so a device that exchanges every few seconds does not retry a refused drain, under the fence, each time. The sweep is not held back, and a push settles a stranded tombstone before its drain.
 - Each drain runs in its own ChaCha operation and never fails the save, the reply, the push or the pull.
+- The drainer's pool is shut down with the app (the executor registry) without waiting for a drain: one not yet started is cancelled and its rows stay pending.
 
 The settings are in `Docs/Operations/Env_Vars.md`.
 
