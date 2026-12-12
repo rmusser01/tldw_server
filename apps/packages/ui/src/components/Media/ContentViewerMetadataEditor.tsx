@@ -23,6 +23,8 @@ const buildSafeDoiHref = (rawDoi: string): string | null => {
 
 interface ContentViewerMetadataEditorProps {
   selectedMedia: MediaResultItem
+  /** The fetched GET /media/{id} body; list rows carry no author or safe_metadata. */
+  mediaDetail?: any
   mediaId: number
   mediaUuid?: string | null
   active: boolean
@@ -51,6 +53,7 @@ const extractSafeMetaString = (raw: any, key: string): string => {
 
 export const ContentViewerMetadataEditor: React.FC<ContentViewerMetadataEditorProps> = ({
   selectedMedia,
+  mediaDetail,
   mediaId,
   mediaUuid,
   active,
@@ -93,16 +96,22 @@ export const ContentViewerMetadataEditor: React.FC<ContentViewerMetadataEditorPr
   activeMediaIdRef.current = mediaId
 
   const initialFields = useMemo(() => {
-    const raw = selectedMedia.raw || {}
+    const row = selectedMedia.raw || {}
+    // The fetched detail is authoritative for keys it returns (so a cleared
+    // value stays cleared); list rows and older servers fall back to the row.
+    const hasDetailAuthor = mediaDetail != null && 'author' in mediaDetail
+    const raw = mediaDetail != null && 'safe_metadata' in mediaDetail ? mediaDetail : row
     return {
       title: selectedMedia.title || '',
-      author: selectedMedia.meta?.author || String(raw?.author || ''),
+      author: hasDetailAuthor
+        ? String(mediaDetail.author || '')
+        : selectedMedia.meta?.author || String(row?.author || ''),
       doi: extractSafeMetaString(raw, 'doi'),
       journal: extractSafeMetaString(raw, 'journal') || extractSafeMetaString(raw, 'venue'),
       year: extractSafeMetaString(raw, 'year') || extractSafeMetaString(raw, 'publication_year'),
       license: extractSafeMetaString(raw, 'license')
     }
-  }, [selectedMedia])
+  }, [mediaDetail, selectedMedia])
 
   useEffect(() => {
     setTitle(initialFields.title)
