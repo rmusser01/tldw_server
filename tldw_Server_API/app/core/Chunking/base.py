@@ -49,6 +49,13 @@ class ChunkMetadata:
     method: Optional[str] = None  # Add chunking method used
     options: Optional[dict[str, Any]] = field(default=None)  # Add options used
 
+    def proposition_metadata(self) -> dict[str, Any]:
+        """Expose engine provenance without publishing arbitrary strategy options."""
+        if self.method != "propositions":
+            return {}
+        options = self.options or {}
+        return {key: options[key] for key in ("requested_engine", "engine", "offsets_valid") if key in options}
+
     def __post_init__(self):
         """Calculate derived fields if not provided."""
         if self.char_count is None and self.end_char is not None and self.start_char is not None:

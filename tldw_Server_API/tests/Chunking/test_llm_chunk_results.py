@@ -90,6 +90,8 @@ def recorded_route(monkeypatch):
             }
             if use_default:
                 del options["llm_options_for_internal_steps"]["max_tokens_per_step"]
+            if kind == "json":
+                options.update(overrides or {})
             if kind == "file":
                 return client.post(
                     "/chunk_file",
@@ -98,7 +100,7 @@ def recorded_route(monkeypatch):
                         "method": method,
                         "max_size": 1,
                         "overlap": 0,
-                        "proposition_engine": "llm",
+                        "proposition_engine": (overrides or {}).get("proposition_engine", "llm"),
                         "llm_step_max_tokens": 37,
                         "llm_step_temperature": 0.0,
                     },
@@ -414,3 +416,81 @@ def test_repeated_generated_claims_have_distinct_stable_index_ids():
 def test_missing_rolling_provider_fails_closed():
     with pytest.raises(ProcessingError, match="unavailable"):
         improved_chunking_process(SOURCE, {"method": "rolling_summarize", "max_size": 1, "overlap": 0})
+
+
+@pytest.mark.parametrize("entry", ["json", "file", "ingest", "embedding", "plain", "template", "apply", "processor"])
+@pytest.mark.parametrize("engine", ["spacy", "auto", "heuristic", "llm"])
+def test_proposition_engine_and_provenance(recorded_route, monkeypatch, entry, engine):
+    from tldw_Server_API.app.core.Chunking.strategies.propositions import PropositionChunkingStrategy
+
+    submit, requests = recorded_route
+    calls = []
+    text = "Clouds   gather. Rain falls."
+    opts = {"method": "propositions", "max_size": 1, "overlap": 0, "proposition_engine": engine}
+
+    def spacy(self, source, aggressiveness, min_prop_len):
+        calls.append("spacy")
+        return [(0, len(source))]
+
+    def heuristic(self, text, aggressiveness, min_prop_len):
+        calls.append("heuristic")
+        return [(0, 16), (17, len(text))]
+
+    def generate(*args, **kwargs):
+        calls.append("llm")
+        return json.dumps(["Generated result number 1."])
+
+    monkeypatch.setattr(PropositionChunkingStrategy, "_propositions_via_spacy", spacy)
+    monkeypatch.setattr(PropositionChunkingStrategy, "_proposition_spans_with_offsets", heuristic)
+    lo, hi = "start_index", "end_index"
+    effective = "spacy" if engine == "auto" else engine
+    expected = {
+        "spacy": [text],
+        "heuristic": ["Clouds   gather.", "Rain falls."],
+        "llm": ["Generated result number 1."],
+    }[effective]
+    if entry == "plain":
+        strategy = PropositionChunkingStrategy(llm_call_func=generate)
+        assert strategy.chunk(text, **opts) == [" ".join(x.split()) for x in expected]
+        assert calls == [effective]
+        return
+    if entry == "processor":
+        from tldw_Server_API.app.core.Chunking import Chunker
+
+        chunks = Chunker(llm_call_func=generate).process_text(text, opts)
+        lo, hi = "start_offset", "end_offset"
+    elif entry == "ingest":
+        chunks = improved_chunking_process(text, opts, llm_call_func=generate)
+    elif entry == "embedding":
+        chunks = chunk_for_embedding(text, "sample.txt", llm_call_func=generate, **opts)
+        lo, hi = "start_char", "end_char"
+    else:
+        response = submit(entry, "propositions", text, overrides=opts)
+        assert response.status_code == 200, response.text
+        chunks = response.json()["chunks"]
+    assert calls + ["llm"] * len(requests) == [effective]
+    assert [item["text"] for item in chunks] == expected
+    for item in chunks:
+        md = item["metadata"]
+        assert (md["requested_engine"], md["engine"]) == (engine, effective)
+        assert md["offsets_valid"] is (engine != "llm")
+        if engine == "llm":
+            assert md.get(lo) is None and md.get(hi) is None
+        else:
+            assert text[md[lo] : md[hi]] == item["text"]
+
+
+@pytest.mark.parametrize("engine", ["auto", "spacy", "llm"])
+def test_missing_extractor_reports_actual_fallback(engine, monkeypatch):
+    from tldw_Server_API.app.core.Chunking.strategies.propositions import PropositionChunkingStrategy
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("mock spaCy pipeline unavailable")
+
+    monkeypatch.setattr(PropositionChunkingStrategy, "_propositions_via_spacy", unavailable)
+    result = improved_chunking_process(SOURCE, {"method": "propositions", "proposition_engine": engine})
+    assert result
+    for chunk in result:
+        md = chunk["metadata"]
+        assert (md["requested_engine"], md["engine"]) == (engine, "heuristic")
+        assert SOURCE[md["start_index"] : md["end_index"]] == chunk["text"]
