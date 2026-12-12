@@ -386,3 +386,42 @@ async def test_gc_skips_replaced_reference_at_same_uri(storage, request, monkeyp
         assert event["payload_json"]["file_outcome"] == "unverified"
     finally:
         db.close()
+
+
+@pytest.mark.parametrize("storage", ["sqlite", "postgres"])
+@pytest.mark.parametrize("alias", [False, True])
+def test_gc_preserves_file_referenced_by_newer_artifact(storage, alias, request, monkeypatch, tmp_path):
+    """Expiry of one row must not remove a newer artifact at the same path."""
+    from tldw_Server_API.app.core.DB_Management import Workflows_DB
+
+    backend = request.getfixturevalue("pg_restricted_backend") if storage == "postgres" else None
+    monkeypatch.setenv("WORKFLOWS_ARTIFACTS_DIR", str(tmp_path))
+    output = tmp_path / "original" / "output.txt"
+    output.parent.mkdir()
+    output.write_text("keep", encoding="utf-8")
+    db = Workflows_DB.WorkflowsDatabase(db_path=str(tmp_path / "gc.db"), backend=backend)
+    try:
+        db.create_run(run_id="run", tenant_id="default", user_id="1", inputs={}, definition_snapshot={})
+        db.create_step_run(
+            step_run_id="original", run_id="run", tenant_id="default",
+            step_id="output", name="output", step_type="media_ingest",
+        )
+        for artifact_id, created in (("expired", "2000-01-01"), ("current", "2025-01-01")):
+            monkeypatch.setattr(Workflows_DB, "_utcnow_iso", lambda value=created: value)
+            path = str(output)
+            if alias and artifact_id == "current":
+                path = f"{output.parent}/./{output.name}"
+            db.add_artifact(
+                artifact_id=artifact_id, tenant_id="default", run_id="run",
+                step_run_id="original", type="text", uri=f"file://{path}",
+            )
+        scanned, = db.list_artifacts_older_than("2020-01-01")
+        service._retire_artifact(db, scanned, "2020-01-01")
+        current, = db.list_artifacts_older_than("2030-01-01")
+        assert current["artifact_id"] == "current"
+        assert output.is_file()
+        assert output.read_text(encoding="utf-8") == "keep"
+        service._retire_artifact(db, current, "2030-01-01")
+        assert not output.exists()
+    finally:
+        db.close()
