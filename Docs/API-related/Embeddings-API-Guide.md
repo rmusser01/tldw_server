@@ -270,6 +270,33 @@ Response:
 GET /api/v1/media/{media_id}/embeddings/status
 ```
 
+A missing Media item returns HTTP 404. For an existing item, read the
+`X-Embeddings-Status` response header before using `has_embeddings`.
+
+| Header | Meaning |
+| --- | --- |
+| `ready` | `embedding_count` is the exact number of matching vectors at the time of this read. The optional model comes from one matching record. |
+| `empty` | The collection exists and has no matching vectors. |
+| `absent` | The owner has no vector store or media collection. Polling does not provision one. |
+| `unavailable` | The vector backend could not confirm the result. Retry after the delay in the `Retry-After` header. |
+
+For compatibility, `empty`, `absent` and `unavailable` all return HTTP 200
+with `has_embeddings: false` and `embedding_count: null`. Older clients
+that only read the JSON body cannot distinguish outages. Check the header
+before deciding to regenerate. Counts follow direct vector updates as well as
+published generations. Each poll reads bounded ID pages, so larger items
+take more work.
+
+#### Delete Media Embeddings
+```http
+DELETE /api/v1/media/{media_id}/embeddings
+```
+
+HTTP 200 confirms no matching vectors remain, including when the item
+was already unindexed. A missing Media item returns HTTP 404. HTTP 503
+means deletion could not be confirmed and some vectors may already have
+been removed. Retry the same request after `Retry-After` seconds.
+
 #### Media Embedding Jobs
 ```http
 GET /api/v1/media/embeddings/jobs/{job_id}
