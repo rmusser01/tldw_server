@@ -4,7 +4,10 @@ import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
+import type { NativeForkCapabilitiesV1 } from "@/services/native-fork-client"
 import { PlaygroundChat } from "../PlaygroundChat"
+
+const forkCapabilities = vi.hoisted(() => vi.fn<() => NativeForkCapabilitiesV1 | null>(() => null))
 
 const deleteCallbacks = vi.hoisted(() => new Map<string, () => unknown>())
 
@@ -119,7 +122,9 @@ vi.mock("@tanstack/react-query", async (original) => {
   return {
     ...actual,
     useQueryClient: () => queryClient,
-    useQuery: () => ({ data: [] })
+    useQuery: ({ queryKey }: { queryKey: readonly unknown[] }) => ({
+      data: queryKey[0] === "native-fork-capabilities" ? forkCapabilities() : []
+    })
   }
 })
 
@@ -163,7 +168,9 @@ vi.mock("@/components/Common/Playground/Message", () => ({
     return (
       <div data-testid="playground-message-mock">
         {props.message}
-        <button onClick={props.onNewBranch}>Fork this message</button>
+        {props.onNewBranch && (
+          <button onClick={props.onNewBranch}>Fork this message</button>
+        )}
       </div>
     )
   }
@@ -279,19 +286,39 @@ describe("PlaygroundChat per-model mini composer routing", () => {
   })
 })
 
-it("individual comparison response forks carry stable model-qualified boundaries", async () => {
-  const user = userEvent.setup()
+it("keeps comparison forks unavailable without server support", async () => {
   render(<PlaygroundChat />)
   const { card } = await getCardElements("model-a")
-  await user.click(
-    within(card).getByRole("button", { name: "Fork this message" })
-  )
-  expect(useMessageOptionState.value.createChatBranch).toHaveBeenCalledWith(
-    "c1-a",
-    { model_id: "model-a", cluster_id: "cluster-1" },
-    expect.any(Function)
-  )
+  expect(within(card).queryByRole("button", { name: "Fork this message" })).toBeNull()
 })
+
+it("individual comparison response forks carry stable model-qualified boundaries", async () => {
+  const capabilities: NativeForkCapabilitiesV1 = {
+    protocol: "native_atomic_v1",
+    projection_version: "native-fork-v1",
+    owner_key: "owner",
+    rich_assets: true,
+    character_snapshot: true,
+    fork_of_fork: true,
+    temporary_fork_promotion: true,
+    supported_fidelities: ["strict", "allow_unavailable"]
+  }
+  await forkCapabilities.withImplementation(() => capabilities, async () => {
+    const user = userEvent.setup()
+    render(<PlaygroundChat />)
+    const { card } = await getCardElements("model-a")
+    await user.click(
+      within(card).getByRole("button", { name: "Fork this message" })
+    )
+    expect(useMessageOptionState.value.createChatBranch).toHaveBeenCalledWith(
+      "c1-a",
+      { model_id: "model-a", cluster_id: "cluster-1" },
+      expect.any(Function),
+      capabilities
+    )
+  })
+})
+
 it.each(["blocked", "partial", "unknown"])(
   "%s comparison result does not leave compare mode or adopt a candidate child",
   async (state) => {
