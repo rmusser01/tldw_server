@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import threading
 from dataclasses import dataclass, field
 from typing import Any
@@ -70,15 +71,20 @@ class ClaimsJobBudget:
     used_tokens: int = 0
     exhausted: bool = False
     exhausted_reason: str | None = None
+    fva_cost_usd: float = field(default=0.0, init=False)
+    fva_exhausted: bool = field(default=False, init=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
 
     def _normalize(self) -> None:
-        if self.max_cost_usd is not None and self.max_cost_usd <= 0:
+        if self.max_cost_usd is not None and self.max_cost_usd < 0:
             self.max_cost_usd = None
         if self.max_tokens is not None and self.max_tokens <= 0:
             self.max_tokens = None
 
-    def reserve(self, *, cost_usd: float | None = None, tokens: int | None = None) -> bool:
+    def reserve(
+        self, *, cost_usd: float | None = None, tokens: int | None = None, fva_ratio: float | None = None
+    ) -> bool:
+        """Reserve total usage and, for adjudication, its independent share atomically."""
         cost_val = max(0.0, float(cost_usd or 0.0))
         token_val = max(0, int(tokens or 0))
         if cost_val <= 0 and token_val <= 0:
@@ -87,6 +93,17 @@ class ClaimsJobBudget:
         with self._lock:
             if self.strict and self.exhausted:
                 return False
+            if fva_ratio is not None and self.max_cost_usd is not None:
+                # Never admit an unpriced provider against a finite dollar limit.
+                if (
+                    cost_usd is None
+                    or not math.isfinite(cost_usd)
+                    or cost_usd <= 0
+                    or not math.isfinite(fva_ratio)
+                    or self.fva_cost_usd + cost_val > self.max_cost_usd * fva_ratio
+                ):
+                    self.fva_exhausted = True
+                    return False
             next_cost = self.used_cost_usd + cost_val
             next_tokens = self.used_tokens + token_val
             if self.max_cost_usd is not None and next_cost > self.max_cost_usd:
@@ -97,6 +114,8 @@ class ClaimsJobBudget:
                 self.exhausted = True
                 self.exhausted_reason = "tokens"
                 return False
+            if fva_ratio is not None:
+                self.fva_cost_usd += cost_val
             self.used_cost_usd = next_cost
             self.used_tokens = next_tokens
             return True
@@ -168,6 +187,8 @@ def resolve_claims_job_budget(
     if cost is None and tokens is None:
         return None
     strict_flag = strict if strict is not None else _as_bool(cfg.get("CLAIMS_JOB_BUDGET_STRICT"), False)
-    budget = ClaimsJobBudget(max_cost_usd=cost, max_tokens=tokens, strict=strict_flag)
+    # Job configuration historically uses zero for unlimited. An explicit
+    # request budget constructed directly (FVA) can instead prohibit spend.
+    budget = ClaimsJobBudget(max_cost_usd=cost or None, max_tokens=tokens, strict=strict_flag)
     budget._normalize()
     return budget
