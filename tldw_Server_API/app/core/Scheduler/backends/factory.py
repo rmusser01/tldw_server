@@ -76,8 +76,7 @@ def create_backend(config: Optional[SchedulerConfig] = None) -> QueueBackend:
     else:
         # Unknown backend type
         raise BackendError(
-            f"Unknown backend type from URL: {config.database_url}. "
-            f"Supported: postgresql://, sqlite://, memory://"
+            "Unknown backend type. Supported: postgresql://, sqlite://, memory://"
         )
 
 
@@ -108,7 +107,7 @@ async def test_backend_connection(config: Optional[SchedulerConfig] = None) -> b
         return success
 
     except Exception as e:
-        logger.error(f"Backend connection test failed: {e}")
+        logger.bind(exception_type=type(e).__name__).error("Backend connection test failed")
         return False
 
 

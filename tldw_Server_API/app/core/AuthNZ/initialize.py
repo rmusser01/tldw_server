@@ -56,6 +56,7 @@ from tldw_Server_API.app.core.config_sections.auth import (
     single_user_api_key_env,
 )
 from tldw_Server_API.app.core.config_sections.database import database_url_env
+from tldw_Server_API.app.core.DB_Management.connection_diagnostics import database_url_backend_label
 from tldw_Server_API.app.core.DB_Management.Users_DB import ensure_user_directories, get_users_db
 from tldw_Server_API.app.core.testing import is_test_mode
 
@@ -148,37 +149,8 @@ async def _repair_existing_admin_memberships(users_db) -> None:
 
 
 def _sanitize_db_url(url: Optional[str]) -> str:
-    """Strip credentials from DB URL for safe diagnostics."""
-    if not url:
-        return "unknown"
-
-    try:
-        parsed = urlsplit(url)
-
-        # For file-based URLs (e.g., sqlite) that lack a netloc, return as-is.
-        if not parsed.netloc:
-            return url
-
-        netloc_no_auth = parsed.netloc.split("@", 1)[-1]
-        host = parsed.hostname or netloc_no_auth
-        port = f":{parsed.port}" if parsed.port else ""
-        # urlsplit strips IPv6 brackets; restore them when reconstructing
-        if ":" in host and not host.startswith("["):
-            host = f"[{host}]"
-
-        sanitized_netloc = f"{host}{port}"
-        prefix = f"{parsed.scheme}://" if parsed.scheme else ""
-        sanitized_url = f"{prefix}{sanitized_netloc}{parsed.path}"
-
-        if parsed.query:
-            sanitized_url += f"?{parsed.query}"
-        if parsed.fragment:
-            sanitized_url += f"#{parsed.fragment}"
-
-        return sanitized_url or url
-    except _AUTHNZ_INIT_NONCRITICAL_EXCEPTIONS:
-        # Fall back to the original string if parsing fails; avoid raising during diagnostics.
-        return url
+    """Identify the backend without printing credentials, paths or URL options."""
+    return database_url_backend_label(url)
 
 
 def _resolve_sqlite_db_path(db_url: str) -> Optional[Path]:

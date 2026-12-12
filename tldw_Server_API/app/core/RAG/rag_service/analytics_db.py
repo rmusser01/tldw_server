@@ -439,18 +439,13 @@ class AnalyticsDatabase:
             config=self._config_parser,
         )
         self._uses_shared_content_backend = backend is None and self._is_shared_content_backend(self._backend)
-        self._db_identifier = self._describe_backend(self._backend)
 
         if self._backend.backend_type == BackendType.SQLITE:
             path_obj = Path(db_path).expanduser().resolve()
             path_obj.parent.mkdir(parents=True, exist_ok=True)
             self.db_path = str(path_obj)
 
-        logger.info(
-            'Initializing AnalyticsDatabase (backend={}) at {}',
-            self._backend.backend_type.value,
-            self._db_identifier,
-        )
+        logger.info("Initializing AnalyticsDatabase (backend={})", self._backend.backend_type.value)
         self._ensure_bootstrap_for_backend(self._backend)
 
     def _load_config(self) -> ConfigParser | None:
@@ -481,7 +476,6 @@ class AnalyticsDatabase:
             self._ensure_bootstrap_for_backend(refreshed_backend)
             self._backend = refreshed_backend
             self._uses_shared_content_backend = self._is_shared_content_backend(refreshed_backend)
-            self._db_identifier = self._describe_backend(refreshed_backend)
 
     @property
     def backend_type(self) -> BackendType:
@@ -494,6 +488,7 @@ class AnalyticsDatabase:
         }
 
     def _describe_backend(self, backend: DatabaseBackend) -> str:
+        """Return the private bootstrap key. It may contain credentials and must never be logged."""
         if backend.backend_type == BackendType.SQLITE:
             return str(Path(self.db_path).expanduser())
         cfg = getattr(backend, "config", None)
@@ -550,7 +545,7 @@ class AnalyticsDatabase:
         backend: DatabaseBackend,
         target_identifier: str | None = None,
     ) -> None:
-        target_identifier = target_identifier or self._describe_backend(backend)
+        """Retain the target for bootstrap hooks but only log the backend type."""
         schema = self._SCHEMA_SQLITE if backend.backend_type == BackendType.SQLITE else self._SCHEMA_POSTGRES
         try:
             with backend.transaction() as conn:
@@ -565,9 +560,11 @@ class AnalyticsDatabase:
                     self._migrate_document_scores(backend, conn)
                 for statement in self._INDEX_STATEMENTS:
                     self._execute_on_backend(backend, conn, statement)
-            logger.info("Analytics database initialized at {}", target_identifier)
+            logger.info("Analytics database initialized (backend={})", backend.backend_type.value)
         except Exception as exc:
-            logger.error("Failed to initialize analytics database: {}", exc)
+            logger.bind(exception_type=type(exc).__name__).error(
+                "Failed to initialize analytics database (backend={})", backend.backend_type.value
+            )
             raise
 
     def _migrate_document_scores(self, backend: DatabaseBackend, conn) -> None:
@@ -654,7 +651,7 @@ class AnalyticsDatabase:
             )
             return BackendCursorAdapter(result)
         except BackendDatabaseError as exc:
-            logger.error("Backend execute failed: {}", exc)
+            logger.bind(exception_type=type(exc).__name__).error("Analytics backend execute failed")
             self._refresh_shared_backend_after_error()
             raise
 

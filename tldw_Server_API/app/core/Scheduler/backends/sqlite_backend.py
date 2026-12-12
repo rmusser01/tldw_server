@@ -61,7 +61,7 @@ class SQLiteBackend(QueueBackend):
         # Legacy lock for backward compatibility
         self._lock = self._write_lock
 
-        logger.info(f"Initializing SQLite backend with database: {self.db_path}, pool size: {self._read_pool_size}")
+        logger.info("Initializing SQLite backend with pool size {}", self._read_pool_size)
 
     def _extract_db_path(self, url: str) -> str:
         """Extract database path from URL"""
@@ -97,10 +97,10 @@ class SQLiteBackend(QueueBackend):
             return
 
         # Ensure directory exists for file-based database
-        if self.db_path != ':memory:':
-            Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
-
         try:
+            if self.db_path != ':memory:':
+                Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+
             # Create main connection for backward compatibility
             self._connection = await aiosqlite.connect(
                 self.db_path,
@@ -139,8 +139,8 @@ class SQLiteBackend(QueueBackend):
             logger.info(f"SQLite backend connected with {self._read_pool_size} read connections")
 
         except Exception as e:
-            logger.error(f"Failed to connect to SQLite: {e}")
-            raise ConnectionError(f"SQLite connection failed: {e}") from e
+            logger.bind(exception_type=type(e).__name__).error("Failed to connect to SQLite")
+            raise ConnectionError("SQLite connection failed") from None
 
     async def disconnect(self) -> None:
         """Close all database connections"""
@@ -935,7 +935,7 @@ class SQLiteBackend(QueueBackend):
         """Get backend status for monitoring"""
         return {
             'type': 'sqlite',
-            'database': self.db_path,
+            'database': self.config._safe_database_url(),
             'connected': self._connection is not None,
             'read_pool_size': len(self._read_pool),
             'write_connection': self._write_conn is not None
