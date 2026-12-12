@@ -393,6 +393,8 @@ The server auto-creates per-user subdirectories on first use.
 
 **Symptoms:** Errors about missing collections, dimension mismatch, or ChromaDB startup failures.
 
+Set `EMBEDDINGS_STARTUP_DIM_CHECK_ENABLED=true` to compare each collection’s declared `embedding_dimension` with its first stored vector. Empty collections pass. The check logs mismatches and unreadable collections with the user ID. Set `EMBEDDINGS_DIM_CHECK_STRICT=true` to make either condition fail the check.
+
 **Fix:**
 1. Verify the ChromaDB path in `config.txt` (`chroma_db_path = Databases/chroma_db`).
 2. A dimension mismatch means you changed the embedding model after initial indexing. Re-index or delete the old ChromaDB directory:

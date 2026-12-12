@@ -9,6 +9,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.Claims_Extraction.claims_embeddings import claim_embedding_id
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.Embeddings.chroma_results import embedding_rows
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 
 
@@ -108,7 +109,7 @@ def _load_claim_embeddings(
             logger.debug(f"Claims clustering: collection.get failed: {exc}")
             return [], len(embed_ids)
         result_ids = result.get("ids") or []
-        result_embeddings = result.get("embeddings") or []
+        result_embeddings = embedding_rows(result)
         for embed_id, embedding in zip(result_ids, result_embeddings):
             if embedding is None:
                 continue

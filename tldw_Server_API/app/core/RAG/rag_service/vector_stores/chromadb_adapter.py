@@ -6,12 +6,13 @@ the existing ChromaDBManager functionality.
 """
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Sequence, Sized
 from typing import Any, Literal, Optional, cast
 
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.Embeddings.chroma_results import embedding_rows, vector_page_items
 
 # Import existing ChromaDB implementation
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
@@ -306,33 +307,18 @@ class ChromaDBAdapter(VectorStoreAdapter):
             total = int(collection.count())
         except Exception:  # noqa: BLE001 - count best-effort
             total = 0
-        try:
-            data = collection.get(limit=limit, offset=offset, include=["embeddings", "documents", "metadatas"], where=filter)
-        except Exception:  # noqa: BLE001 - fallback when where unsupported
-            data = collection.get(limit=limit, offset=offset, include=["embeddings", "documents", "metadatas"])
-        items = []
-        data_dict = cast(dict[str, Any], data) if isinstance(data, dict) else {}
-        if data_dict.get('ids'):
-            embs = data_dict.get('embeddings') or []
-            # Convert numpy arrays to lists if needed
+        options = {"where": filter} if filter is not None else {}
+        data = collection.get(limit=limit, offset=offset, include=["embeddings", "documents", "metadatas"], **options)
+        rows = embedding_rows(data)
+        if not isinstance(rows, Sized):
+            # Legacy conversion-only containers kept document/ID lookup available on failure.
             try:
-                if hasattr(embs, 'tolist'):
-                    embs = embs.tolist()
-            except Exception:  # noqa: BLE001 - best-effort conversion
+                rows = rows.tolist()
+            except (AttributeError, TypeError, ValueError, RuntimeError):
                 logger.debug("Chroma adapter failed to convert embeddings to list")
-            for i, vid in enumerate(data_dict['ids']):
-                vec: list[float] = []
-                try:
-                    vec = list(embs[i]) if isinstance(embs[i], (list, tuple)) else (embs[i].tolist() if hasattr(embs[i], 'tolist') else [])
-                except Exception:  # noqa: BLE001 - best-effort conversion
-                    vec = []
-                items.append({
-                    'id': vid,
-                    'vector': vec,
-                    'content': (data_dict.get('documents') or [""])[i] if data_dict.get('documents') else "",
-                    'metadata': (data_dict.get('metadatas') or [{}])[i] if data_dict.get('metadatas') else {},
-                })
-        return {'items': items, 'total': total}
+                rows = [[] for _ in data["ids"]]
+            data = {**data, "embeddings": rows}
+        return {"items": vector_page_items(data), "total": total}
 
     async def search(
         self,
