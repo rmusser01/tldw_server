@@ -545,6 +545,29 @@ async def test_sign_in_rehash_writes_while_the_hash_is_unchanged(lock_db) -> Non
 FIRST, SECOND = "Former-Reset-2026!", "Second-Reset-2026!"
 
 
+@pytest.mark.parametrize("remaining_us", [-1, 0, 1])
+async def test_reset_deadline_checked_at_claim(lock_db, remaining_us: int) -> None:
+    """Expiration must hold at the write, even if the earlier read found an unused token."""
+    now = datetime(2030, 1, 1)
+    token_hash = uuid.uuid4().hex
+    original = (await _row(lock_db))["password_hash"]
+    uid = lock_db.user_id
+    async with lock_db.pool.transaction() as conn:
+        await store_password_reset_token(
+            conn, user_id=uid, token_hash=token_hash, expires_at=now + timedelta(microseconds=remaining_us),
+            ip_address="127.0.0.1",
+        )
+        record_id, _ = await fetch_password_reset_token_record(conn, user_id=uid, hash_candidates=[token_hash])
+        assert record_id is not None
+        applied = await apply_password_reset(
+            conn, user_id=uid, new_password_hash=hash_password(FIRST), token_record_id=record_id, now_utc=now,
+        )
+    assert applied is (remaining_us > 0)
+    spent = await lock_db.pool.fetchval("SELECT used_at FROM password_reset_tokens WHERE id = $1", record_id)
+    assert (spent is not None) is applied
+    assert ((await _row(lock_db))["password_hash"] != original) is applied
+
+
 async def test_a_reset_token_read_unused_by_two_redemptions_is_applied_once(lock_db) -> None:
     """Two resets that both read the token unused: the first spends it, the second writes nothing (TASK-15685)."""
     uid = lock_db.user_id

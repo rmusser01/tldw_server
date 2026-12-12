@@ -2883,7 +2883,7 @@ async def reset_password(
         new_password_hash = password_service.hash_password(data.new_password)
 
         now_utc = datetime.utcnow()
-        # A concurrent redemption that also read the token unused may have spent it since: refuse as reused.
+        # Claim against the stored deadline after waiting for the identity lock and hashing.
         if not await _apply_password_reset(
             db,
             user_id=user_id,
@@ -2891,6 +2891,10 @@ async def reset_password(
             token_record_id=int(token_record_id),
             now_utc=now_utc,
         ):
+            # Preserve the replay response when another reset won the claim.
+            _, used_at = await _fetch_password_reset_token_record(db, user_id=user_id, hash_candidates=hash_candidates)
+            if used_at is None:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or expired reset token")
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="This reset token has already been used",
