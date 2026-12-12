@@ -6834,6 +6834,8 @@ class ChatbookService:
         canonical_id: str,
         incoming_hash: str,
         incoming_messages: list[dict[str, Any]],
+        base_path: Path,
+        max_img_bytes: int,
         conflict_resolution: ConflictResolution,
         status: ImportJob,
         claimed_local_ids: Set[str] = frozenset(),
@@ -6855,10 +6857,7 @@ class ChatbookService:
         matched by id or as an earlier import, if any.
         """
         if not canonical_id:
-            existing = self._get_conversation_by_name(conv_name)
-            if existing and str(existing.get("id")) in written_local_ids:
-                # This import wrote that chat; one that was already local still conflicts.
-                existing = self._other_conversation_titled(conv_name, written_local_ids)
+            existing = self._other_conversation_titled(conv_name, written_local_ids)
             return (*self._title_conflict_disposition(bool(existing), conv_name, conflict_resolution, status), None)
 
         existing_by_id = None
@@ -6879,7 +6878,9 @@ class ChatbookService:
 
         # No local chat has this id. A same-title chat is a different chat unless it
         # holds the same messages: then it is an earlier import of this one.
-        earlier_import = self._find_earlier_conversation_import(conv_name, incoming_messages, claimed_local_ids)
+        earlier_import = self._find_earlier_conversation_import(
+            conv_name, incoming_messages, claimed_local_ids, base_path=base_path, max_img_bytes=max_img_bytes, status=status
+        )
         disposition, overwrite_target_id, conv_name = self._title_conflict_disposition(
             earlier_import is not None, conv_name, conflict_resolution, status
         )
@@ -6946,11 +6947,8 @@ class ChatbookService:
 
     def _other_conversation_titled(self, title: str, exclude_ids: Set[str]) -> str | None:
         """Return a live chat of the owner with exactly ``title`` that is not in ``exclude_ids``."""
-        cursor = self.db.execute_query(
-            "SELECT id FROM conversations WHERE title = ? AND client_id = ? AND deleted = FALSE LIMIT ?",
-            (title, str(self.db.client_id), len(exclude_ids) + 1),
-        )
-        return next((str(row["id"]) for row in cursor.fetchall() if str(row["id"]) not in exclude_ids), None)
+        rows = self.db.conversation_store.recent_chats_with_title(title, limit=len(exclude_ids) + 1)
+        return next((str(row["id"]) for row in rows if str(row["id"]) not in exclude_ids), None)
 
     def _title_conflict_disposition(
         self,
@@ -6972,14 +6970,34 @@ class ChatbookService:
         """One message as the re-import check compares it: role lowercased and trimmed, text right-trimmed."""
         return str(role or "user").strip().lower(), str(content if content is not None else "").rstrip()
 
+    @staticmethod
+    def _turn_images(
+        primary: bytes | bytearray | memoryview | None, mime: str | None, images: list[dict[str, Any]]
+    ) -> tuple[tuple[str, bytes], ...]:
+        """Compare primary and ordered image contents without keeping the archive's blobs in memory."""
+        ordered = [(img["image_mime_type"], hashlib.sha256(img["image_data"]).digest()) for img in images]
+        if primary is not None:
+            ordered.insert(0, (mime or "application/octet-stream", hashlib.sha256(primary).digest()))
+        elif ordered:
+            # The message store also promotes the first extra image to the primary slot.
+            ordered.insert(0, ordered[0])
+        return tuple(ordered)
+
     def _find_earlier_conversation_import(
-        self, title: str, messages: list[dict[str, Any]], exclude_ids: Set[str] = frozenset()
+        self,
+        title: str,
+        messages: list[dict[str, Any]],
+        exclude_ids: Set[str],
+        *,
+        base_path: Path,
+        max_img_bytes: int,
+        status: ImportJob,
     ) -> _LocalChatMatch | None:
         """Return the owner's live chat that is an earlier import of an archive chat, if any.
 
         A candidate has exactly ``title`` and, in stored order, the same messages as
-        the archive lists: the same role and text, after ``_message_turn``. Ids,
-        parents, timestamps, attachments and metadata are not compared, so chats in
+        the archive lists: the same normalized role, text and bundled images. Ids,
+        parents, timestamps and metadata are not compared, so chats in
         ``exclude_ids`` are never candidates: the import passes the chats it has
         written or matched, so it never takes a chat it just wrote for an earlier
         import of another archive chat, and one local chat stands for one archive chat
@@ -7004,16 +7022,31 @@ class ChatbookService:
         if not turns:
             return None
         try:
-            cursor = self.db.execute_query(
-                "SELECT id, created_at FROM conversations WHERE title = ? AND client_id = ? AND deleted = FALSE "
-                "ORDER BY last_modified DESC, id DESC LIMIT ?",
-                (title, str(self.db.client_id), _REIMPORT_CANDIDATE_LIMIT + len(exclude_ids)),
+            candidates = self.db.conversation_store.recent_chats_with_title(
+                title, limit=_REIMPORT_CANDIDATE_LIMIT + len(exclude_ids)
             )
-            window = [row for row in cursor.fetchall() if str(row["id"]) not in exclude_ids][:_REIMPORT_CANDIDATE_LIMIT]
+            window = [row for row in candidates if str(row["id"]) not in exclude_ids][:_REIMPORT_CANDIDATE_LIMIT]
+            archive_images = None
             for candidate_id in self._oldest_first(window):
                 # One message more than the archive has is enough to tell a longer chat apart.
                 rows = self.db.message_store.get_messages_for_conversation(candidate_id, limit=len(turns) + 1)
-                if [self._message_turn(row.get("sender"), row.get("content")) for row in rows] == turns:
+                if [self._message_turn(row.get("sender"), row.get("content")) for row in rows] != turns:
+                    continue
+                if archive_images is None:
+                    archive_images = []
+                    for message in messages:
+                        primary, images = self._load_message_image_attachments(
+                            attachments=message.get("attachments") or [],
+                            base_path=base_path,
+                            max_img_bytes=max_img_bytes,
+                            status=status,
+                        )
+                        data, mime = primary or (None, None)
+                        archive_images.append(self._turn_images(data, mime, images))
+                if all(
+                    self._turn_images(row.get("image_data"), row.get("image_mime_type"), row.get("images") or []) == expected
+                    for row, expected in zip(rows, archive_images, strict=True)
+                ):
                     return _LocalChatMatch(candidate_id, tuple(str(row["id"]) for row in rows))
         except _CHATBOOK_NONCRITICAL_EXCEPTIONS as exc:
             logger.warning(f"Earlier-import lookup for an archive chat failed; importing it as new: {exc}")
@@ -7345,6 +7378,8 @@ class ChatbookService:
                         canonical_id=chat_id,
                         incoming_hash=incoming_hash,
                         incoming_messages=messages,
+                        base_path=extract_dir.resolve(),
+                        max_img_bytes=max_img_bytes,
                         conflict_resolution=conflict_resolution,
                         status=status,
                         claimed_local_ids=claimed_local_ids,

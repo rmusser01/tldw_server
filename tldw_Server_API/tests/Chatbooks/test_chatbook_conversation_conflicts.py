@@ -9,7 +9,7 @@ for chats without one.
 
 Imported chats get new local ids, so the id alone cannot tell that an archive was
 imported before. When no local chat has the archive chat's id, a live local chat
-with the same title and the same messages (role and text, in order) is taken to be
+with the same title and the same messages (role, text and bundled images, in order) is taken to be
 an earlier import of it, and the conflict policy applies; same-title chats with
 other messages still import beside each other. A chat the same import wrote or
 already matched is never taken for an earlier import, so one archive's twin chats
@@ -313,9 +313,34 @@ def test_an_archive_chat_edited_after_its_first_import_imports_as_new(service, t
     assert _local_titles(service) == [SHARED_TITLE, SHARED_TITLE]
 
 
-def test_another_owners_identical_chat_is_not_a_reimport(open_db, service, tmp_path):
+@pytest.mark.parametrize("primary", [True, False])
+def test_reimport_compares_image_content(service: ChatbookService, tmp_path: Path, primary: bool) -> None:
+    """Identical words with different images are distinct, but a repeat stays idempotent."""
+    image = tmp_path / "extract" / "picture.png"
+    image.parent.mkdir(exist_ok=True)
+    chat = _chat(SHARED_TITLE, "Look at this", chat_id="archive-a")
+    chat["messages"][0]["attachments"] = [
+        {"type": "image", "mime_type": "image/png", "file_path": image.name, "primary": primary}
+    ]
+    image.write_bytes(b"first")
+    first = _import_one_chat(service, tmp_path, chat, version=ChatbookVersion.V1, resolution=ConflictResolution.SKIP)
+    assert first.successful_items == 1, first.warnings
+
+    chat["id"] = "archive-b"
+    image.write_bytes(b"other")
+    second = _import_one_chat(service, tmp_path, chat, version=ChatbookVersion.V1, resolution=ConflictResolution.SKIP)
+    assert (second.successful_items, second.skipped_items) == (1, 0), second.warnings
+
+    repeat = _import_one_chat(service, tmp_path, chat, version=ChatbookVersion.V1, resolution=ConflictResolution.SKIP)
+    assert (repeat.successful_items, repeat.skipped_items) == (0, 1), repeat.warnings
+    assert _local_titles(service) == [SHARED_TITLE, SHARED_TITLE]
+
+
+@pytest.mark.parametrize("chat_id", ["remote-chat-1", None])
+def test_another_owners_identical_chat_is_not_a_reimport(open_db, service, tmp_path, chat_id: str | None):
+    """Neither canonical nor legacy title matches may skip a different owner's chat."""
     _add_local_chat(open_db("2"), SHARED_TITLE, *TURNS)
-    archive = _chat(SHARED_TITLE, "", chat_id="remote-chat-1", messages=_exported_messages(*TURNS))
+    archive = _chat(SHARED_TITLE, "", chat_id=chat_id, messages=_exported_messages(*TURNS))
 
     job = _import_one_chat(service, tmp_path, archive, version=ChatbookVersion.V1, resolution=ConflictResolution.SKIP)
 

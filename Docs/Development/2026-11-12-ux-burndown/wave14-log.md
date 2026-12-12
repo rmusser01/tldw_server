@@ -73,9 +73,12 @@ or decisions.
   - **Re-imports.** Imported chats get new local ids, so importing the same
     archive twice would duplicate every chat. When the id doesn't match, the
     importer therefore also checks the owner's live chats with the same
-    title (up to the 20 newest). A chat whose ordered (role, content) turns
-    match counts as a re-import and goes through the existing conflict
-    policy.
+    title (up to the 20 newest). A re-import must match the ordered roles,
+    text and bundled images. The importer checks image MIME types and
+    SHA-256 digests after the text matches, so identical captions can
+    accompany different photos. Legacy chats without ids still match by
+    title within the importing account. Both lookups use the conversation
+    store (TASK-16363).
     - Chats created earlier in the same import never count.
     - One local chat can't match two archive chats.
   - **Why ids aren't kept** (recorded here as part of decision 42). A chat's
