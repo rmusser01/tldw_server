@@ -179,6 +179,35 @@ def test_edit_response_keeps_legacy_secret_for_explicit_admin_access(admin):
     assert client.get(BASE + "/export").json()["sections"]["Main"]["api_key"] == "fixture-credential"  # nosec B101
 
 
+def test_credentials_are_hidden_in_edit_and_effective_views_only(admin, monkeypatch):
+    client, ini, _ = admin
+    dsn = "postgresql://fixture-user:fixture-value@db.example/store"
+    settings = {"database_url": dsn, "redis_url": "redis://host/0?password=fixture-value", "max_tokens": "1200"}
+    edited = client.put(BASE + "/sections/AuthNZ", json={"values": settings})
+    assert edited.status_code == 200
+    assert "fixture-value" not in edited.text
+    assert edited.json()["values"]["database_url"] == "<redacted>"
+    assert dsn in ini.read_text(encoding="utf-8")
+    assert client.get(BASE + "/export").json()["sections"]["AuthNZ"]["database_url"] == dsn
+
+    monkeypatch.setattr(config_admin, "get_evaluations_snapshot", lambda: {
+        "config": {"clients": [{"address": "redis://fixture-value@localhost/0"}]},
+        "sources": {"clients": "env"},
+    })
+    response = client.get(BASE + "/effective", params={"sections": ["config_txt", "evaluations"]})
+    assert response.status_code == 200
+    assert "fixture-value" not in response.text
+    values = response.json()["values"]
+    for key in ("database_url", "redis_url"):
+        assert values["config_txt"]["AuthNZ." + key] == {
+            "value": "<redacted>", "redacted": True, "source": "config",
+        }
+    assert values["config_txt"]["AuthNZ.max_tokens"] == {"value": "1200", "redacted": False, "source": "config"}
+    assert values["evaluations"]["clients[0].address"] == {
+        "value": "<redacted>", "redacted": True, "source": "env",
+    }
+
+
 def test_failed_ini_publication_retains_file_and_cache(admin, monkeypatch):
     client, ini, _ = admin
     before = ini.read_bytes()
