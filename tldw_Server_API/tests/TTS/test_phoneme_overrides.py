@@ -2,6 +2,8 @@ import json
 from pathlib import Path
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 from loguru import logger
 
 from tldw_Server_API.app.core.TTS.adapters.base import AudioFormat, TTSRequest
@@ -95,6 +97,57 @@ def test_apply_overrides_handles_overlap_with_longer_term_first():
     assert updated.count("[[YORK]]") == 1
 
 
+@pytest.mark.parametrize(
+    ("text", "rules", "expected"),
+    [
+        ("Kokoro ko", {"Kokoro": "ko", "ko": "kə"}, "[[ko]] [[kə]]"),
+        ("abcde", {"ab": "short", "bcde": "long"}, "a[[long]]"),
+        ("abc", {"bc": "first", "ab": "second"}, "a[[first]]"),
+        ("bbaaa", {"bba": "left", "aa": "right"}, "[[left]][[right]]"),
+        ("A+Bδ", {"a+b": r"\1", "δ": r"\g<0>"}, r"[[\1]][[\g<0>]]"),
+    ],
+)
+def test_original_spans_choose_longest_then_rule_order(text, rules, expected):
+    entries = [PhonemeOverrideEntry(term, value, boundary=False) for term, value in rules.items()]
+    assert apply_overrides_to_text(text, entries) == expected
+
+
+def test_boundaries_and_language_are_checked_on_original_unicode_text():
+    entries = [
+        PhonemeOverrideEntry("café", "the", lang="en", boundary=False),
+        PhonemeOverrideEntry("the", "ðə", lang="en"),
+        PhonemeOverrideEntry("cafétHE", "skip", lang="fr"),
+    ]
+    assert apply_overrides_to_text("CAFÉthe THE", entries, lang_hint="EN-US") == "[[the]]the [[ðə]]"
+
+
+def test_full_rule_set_never_follows_a_pronunciation_chain():
+    entries = [PhonemeOverrideEntry(f"p{i:03}", f"p{i+1:03}") for i in range(256)]
+    text = "p000 " * 2000 + "p255"
+    assert apply_overrides_to_text(text, entries) == "[[p001]] " * 2000 + "[[p256]]"
+
+
+@given(
+    text=st.text("abc", min_size=1, max_size=40),
+    terms=st.lists(st.text("abc", min_size=1, max_size=5), min_size=1, max_size=8, unique=True),
+)
+def test_matches_follow_original_nonoverlapping_span_priority(text, terms):
+    """Compare against an exhaustive oracle that ranks every source match up front."""
+    entries = [PhonemeOverrideEntry(term, term[::-1], boundary=False) for term in terms]
+    candidates = [
+        (-len(term), order, start)
+        for start in range(len(text))
+        for order, term in enumerate(terms)
+        if text.startswith(term, start)
+    ]
+    expected = list(text)
+    for neg_length, order, start in sorted(candidates):
+        end = start - neg_length
+        if expected[start:end] == list(text[start:end]):
+            expected[start:end] = [f"[[{entries[order].phonemes}]]"] + [""] * (end - start - 1)
+    assert apply_overrides_to_text(text, entries) == "".join(expected)
+
+
 def test_adapter_applies_request_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     # Write a small JSON override file so load_override_entries can find it
     override_file = tmp_path / "tts_phonemes.json"
@@ -125,7 +178,7 @@ async def test_kokoro_generate_applies_overrides_in_generate_flow(monkeypatch: p
     adapter = KokoroAdapter(
         {
             "kokoro_lazy_init": True,
-            "kokoro_phoneme_overrides": {"OpenAI": "provider"},
+            "kokoro_phoneme_overrides": {"OpenAI": "provider", "level": "lɛvəl"},
         }
     )
     adapter.use_onnx = True
@@ -146,7 +199,7 @@ async def test_kokoro_generate_applies_overrides_in_generate_flow(monkeypatch: p
     monkeypatch.setattr(adapter, "_generate_complete_kokoro", _generate_complete_kokoro)
 
     request = TTSRequest(
-        text="OpenAI ships tools.",
+        text="OpenAI ships level tools.",
         voice="af_bella",
         format=AudioFormat.MP3,
         stream=False,
@@ -155,7 +208,7 @@ async def test_kokoro_generate_applies_overrides_in_generate_flow(monkeypatch: p
 
     response = await adapter.generate(request)
     assert response.audio_data == b"audio-bytes"
-    assert "[[request-level]]" in captured["text"]
+    assert captured["text"] == "[[request-level]] ships [[lɛvəl]] tools."
 
 
 def test_invalid_config_path_candidate_log_omits_raw_path_and_exception_text(

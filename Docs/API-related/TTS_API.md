@@ -288,6 +288,10 @@ Streaming variant (Python):
     - `disable_phoneme_overrides`: boolean kill-switch for this request
     - `phoneme_overrides_enabled`: explicit on/off flag (overrides provider default)
   - Runtime precedence for Kokoro overrides: `request > provider > global`.
+  - Kokoro matches terms against the original input, ignoring case and requiring word boundaries unless `boundary` is false.
+    Longer terms win overlaps. Equal-length ties follow merged rule order.
+    A pronunciation is emitted once as a literal. For example, mapping `Kokoro` to `ko` and `ko` to `kə` turns
+    `Kokoro ko` into `[[ko]] [[kə]]`.
 
   ———
 
