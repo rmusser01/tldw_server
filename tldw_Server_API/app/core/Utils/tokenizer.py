@@ -13,13 +13,8 @@ Configuration via settings (dict-like):
 from math import ceil
 from typing import Optional
 
+from tldw_Server_API.app.core import config
 from tldw_Server_API.app.core.Utils.image_validation import DATA_URI_REDACT_RE
-
-try:
-    # settings is dict-like per project patterns
-    from tldw_Server_API.app.core.config import settings  # type: ignore
-except Exception:
-    settings = {}
 
 
 def count_tokens(text: Optional[str], strategy: Optional[str] = None) -> int:
@@ -36,6 +31,8 @@ def count_tokens(text: Optional[str], strategy: Optional[str] = None) -> int:
     if not text:
         return 0
 
+    # A configuration reload replaces the mapping. Use one snapshot per estimate.
+    settings = config.settings
     chosen = (strategy or settings.get("TOKEN_ESTIMATOR_MODE") or "whitespace").lower()
 
     if chosen == "char_approx":

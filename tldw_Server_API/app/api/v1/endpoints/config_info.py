@@ -441,8 +441,8 @@ class TokenizerUpdate(BaseModel):
 
 @router.get("/config/tokenizer", response_model=TokenizerConfig)
 async def get_tokenizer_config() -> TokenizerConfig:
-    mode = str(global_settings.get("TOKEN_ESTIMATOR_MODE", "whitespace")).lower()
-    divisor = int(global_settings.get("TOKEN_CHAR_APPROX_DIVISOR", 4))
+    mode = str(config_mod.settings.get("TOKEN_ESTIMATOR_MODE", "whitespace")).lower()
+    divisor = int(config_mod.settings.get("TOKEN_CHAR_APPROX_DIVISOR", 4))
     return TokenizerConfig(mode=mode, divisor=divisor)
 
 
@@ -459,8 +459,10 @@ async def update_tokenizer_config(update: TokenizerUpdate) -> TokenizerConfig:
     # Process-global and shared by every user: token estimation feeds quota
     # and cost accounting, so a wide divisor makes everyone's requests look
     # small. Admin-only. Non-persistent across restarts.
-    global_settings["TOKEN_ESTIMATOR_MODE"] = update.mode
-    global_settings["TOKEN_CHAR_APPROX_DIVISOR"] = int(update.divisor)
+    config_mod.settings.update(
+        TOKEN_ESTIMATOR_MODE=update.mode,
+        TOKEN_CHAR_APPROX_DIVISOR=update.divisor,
+    )
     return TokenizerConfig(mode=update.mode, divisor=int(update.divisor))
 
 
