@@ -8,6 +8,7 @@ labels:
 - github-3132
 references:
 - https://github.com/rmusser01/tldw_server/issues/3132
+- https://github.com/rmusser01/tldw_server/pull/4959
 ---
 
 ## Description
@@ -32,6 +33,7 @@ The phone Focus bar uses shared body and caption typography. The Exit focus acti
 The 320 px Chrome fixture reproduced overflow and a squeezed-out title before the update. Chrome checks passed at 320×450 and 390×760 in both themes, with additional short-phone and temporary-chat checks. The fixture exercised label wrapping, contrast, keyboard focus, the chat list, and navigation with mock handlers.
 
 All five focused Focus tests and scoped ESLint passed. Four phone fixtures now select Focus explicitly because Cockpit is the default on dev. The wider run passed 50 of 59 tests. Its nine failures in cockpit rails, MCP availability, regeneration, and readiness matched the names and error messages on the dev baseline. The UI type checker reports the same 32 diagnostics as dev. Bandit completed on the touched scope and reported zero Python lines. The shared test patches from PRs #4240, #4636, #4729, and #4821 apply cleanly. The requester waived the human change summary.
+Rebased for publication on dev at ceffbe2d16aed63babbd3f5bd8c44cc54cae9904. All five Focus cases and scoped ESLint passed on the rebased branch.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
