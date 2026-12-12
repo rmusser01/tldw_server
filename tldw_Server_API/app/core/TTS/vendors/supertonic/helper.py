@@ -15,6 +15,9 @@ from unicodedata import normalize
 import numpy as np
 import onnxruntime as ort
 
+from ..supertonic_common import Style, assemble_audio, chunk_text
+from ..supertonic_common import load_voice_style as load_voice_style
+
 
 class UnicodeProcessor:
     def __init__(self, unicode_indexer_path: str):
@@ -120,12 +123,6 @@ class UnicodeProcessor:
         return text_ids, text_mask
 
 
-class Style:
-    def __init__(self, style_ttl_onnx: np.ndarray, style_dp_onnx: np.ndarray):
-        self.ttl = style_ttl_onnx
-        self.dp = style_dp_onnx
-
-
 class TextToSpeech:
     def __init__(
         self,
@@ -203,18 +200,8 @@ class TextToSpeech:
     ) -> tuple[np.ndarray, np.ndarray]:
         assert style.ttl.shape[0] == 1, "Single speaker text to speech only supports single style"
         text_list = chunk_text(text)
-        wav_cat = None
-        dur_cat = None
-        for txt in text_list:
-            wav, dur_onnx = self._infer([txt], style, total_step, speed)
-            if wav_cat is None:
-                wav_cat = wav
-                dur_cat = dur_onnx
-            else:
-                silence = np.zeros((1, int(silence_duration * self.sample_rate)), dtype=np.float32)
-                wav_cat = np.concatenate([wav_cat, silence, wav], axis=1)
-                dur_cat += dur_onnx + silence_duration
-        return wav_cat, dur_cat
+        segments = (self._infer([txt], style, total_step, speed) for txt in text_list)
+        return assemble_audio(segments, self.sample_rate, silence_duration)
 
     def batch(
         self, text_list: list[str], style: Style, total_step: int, speed: float = 1.05
@@ -280,32 +267,6 @@ def load_text_to_speech(onnx_dir: str, use_gpu: bool = False) -> TextToSpeech:
     return TextToSpeech(cfgs, text_processor, dp_ort, text_enc_ort, vector_est_ort, vocoder_ort)
 
 
-def load_voice_style(voice_style_paths: list[str], verbose: bool = False) -> Style:
-    bsz = len(voice_style_paths)
-
-    with open(voice_style_paths[0]) as f:
-        first_style = json.load(f)
-    ttl_dims = first_style["style_ttl"]["dims"]
-    dp_dims = first_style["style_dp"]["dims"]
-
-    ttl_style = np.zeros([bsz, ttl_dims[1], ttl_dims[2]], dtype=np.float32)
-    dp_style = np.zeros([bsz, dp_dims[1], dp_dims[2]], dtype=np.float32)
-
-    for i, voice_style_path in enumerate(voice_style_paths):
-        with open(voice_style_path) as f:
-            voice_style = json.load(f)
-
-        ttl_data = np.array(voice_style["style_ttl"]["data"], dtype=np.float32).flatten()
-        ttl_style[i] = ttl_data.reshape(ttl_dims[1], ttl_dims[2])
-
-        dp_data = np.array(voice_style["style_dp"]["data"], dtype=np.float32).flatten()
-        dp_style[i] = dp_data.reshape(dp_dims[1], dp_dims[2])
-
-    if verbose:
-        print(f"Loaded {bsz} voice styles")
-    return Style(ttl_style, dp_style)
-
-
 @contextmanager
 def timer(name: str):
     start = time.time()
@@ -317,30 +278,3 @@ def timer(name: str):
 def sanitize_filename(text: str, max_len: int) -> str:
     prefix = text[:max_len]
     return re.sub(r"[^a-zA-Z0-9]", "_", prefix)
-
-
-def chunk_text(text: str, max_len: int = 300) -> list[str]:
-    paragraphs = [p.strip() for p in re.split(r"\n\s*\n+", text.strip()) if p.strip()]
-    chunks: list[str] = []
-
-    for paragraph in paragraphs:
-        paragraph = paragraph.strip()
-        if not paragraph:
-            continue
-
-        pattern = r"(?<!Mr\.)(?<!Mrs\.)(?<!Ms\.)(?<!Dr\.)(?<!Prof\.)(?<!Sr\.)(?<!Jr\.)(?<!Ph\.D\.)(?<!etc\.)(?<!e\.g\.)(?<!i\.e\.)(?<!vs\.)(?<!Inc\.)(?<!Ltd\.)(?<!Co\.)(?<!Corp\.)(?<!St\.)(?<!Ave\.)(?<!Blvd\.)(?<!\b[A-Z]\.)(?<=[.!?])\s+"
-        sentences = re.split(pattern, paragraph)
-
-        current_chunk = ""
-        for sentence in sentences:
-            if len(current_chunk) + len(sentence) + 1 <= max_len:
-                current_chunk += (" " if current_chunk else "") + sentence
-            else:
-                if current_chunk:
-                    chunks.append(current_chunk.strip())
-                current_chunk = sentence
-
-        if current_chunk:
-            chunks.append(current_chunk.strip())
-
-    return chunks
