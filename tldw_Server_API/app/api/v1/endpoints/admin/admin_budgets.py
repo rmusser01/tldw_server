@@ -79,39 +79,27 @@ async def admin_get_budget_forecast(
     principal: AuthPrincipal = Depends(get_auth_principal),
     db=Depends(get_db_transaction),
 ) -> BudgetForecastResponse:
-    """Get budget spend forecast based on trailing 7-day average."""
+    """Return the configured monthly limit and whether a spend projection is available."""
     try:
-        # Use list_budgets filtered by org_id to get the org's budget
         budget_list = await admin_budgets_service.list_budgets(
             principal=principal, db=db, org_id=org_id, page=1, limit=1
         )
-        items = budget_list.items if hasattr(budget_list, "items") else []
-        if not items:
-            return BudgetForecastResponse(org_id=org_id, forecast_available=False)
-
-        budget = items[0]
-        budget_dict = (
-            budget.model_dump()
-            if hasattr(budget, "model_dump")
-            else (budget.dict() if hasattr(budget, "dict") else budget)
-        )
-        budgets = budget_dict.get("budgets", {})
-
-        # Extract budget limits — budget payload uses flat keys like budget_month_usd
-        monthly_usd = budgets.get("budget_month_usd") if isinstance(budgets, dict) else None
-
-        if monthly_usd is None:
+        if not budget_list.items:
             return BudgetForecastResponse(
-                org_id=org_id,
-                forecast_available=False,
-                reason="No monthly USD budget configured",
+                org_id=org_id, forecast_available=False, reason="No organization budget found"
             )
 
+        # Budget settings contain limits, not measured spend or a computed projection.
+        monthly_usd = budget_list.items[0].budgets.budget_month_usd
         return BudgetForecastResponse(
             org_id=org_id,
-            forecast_available=True,
+            forecast_available=False,
             monthly_limit_usd=monthly_usd,
-            note="Detailed burn-rate projection requires usage aggregation — coming in a future release.",
+            reason=(
+                "No monthly USD budget configured"
+                if monthly_usd is None
+                else "No spend projection has been calculated"
+            ),
         )
     except HTTPException:
         raise
