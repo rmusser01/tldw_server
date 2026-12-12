@@ -70,7 +70,11 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import resol
 from tldw_Server_API.app.core.Ingestion_Media_Processing.yt_dlp_support import (
     warn_if_yt_dlp_is_stale,
 )
-from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
+from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import (
+    SummaryProviderError,
+    analyze,
+    summary_failure_code,
+)
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
 from tldw_Server_API.app.core.Security.egress import evaluate_url_policy
 from tldw_Server_API.app.core.Utils.Utils import convert_to_seconds, extract_text_from_segments, logging
@@ -1618,31 +1622,26 @@ def process_single_video(
                          warn_msg = "Chunking yielded no chunks. Analysis will use full text."
                          logging.warning(warn_msg)
                          processing_result["warnings"].append(warn_msg)
-                         # Fallback: Summarize original text if chunking fails/is empty
-                         analysis_text = analyze(api_name, text_to_analyze, custom_prompt, None, system_message=system_prompt)  # Pass None for api_key
+                         analysis_text = analyze(api_name, text_to_analyze, custom_prompt, None, system_message=system_prompt, raise_on_error=True)
 
                     else:
                          logger.info(f"Chunking successful, created {len(chunked_texts_list)} chunks.")
                          chunk_summaries = []
-                         # Summarize each chunk
                          for i, chunk_block in enumerate(chunked_texts_list):
                              chunk_text = chunk_block.get("text")
                              if chunk_text:
                                  try:
-                                     csum = analyze(api_name, chunk_text, custom_prompt, None, system_message=system_prompt)  # Pass None for api_key
+                                     csum = analyze(api_name, chunk_text, custom_prompt, None, system_message=system_prompt, raise_on_error=True)
                                      if csum:
                                          chunk_summaries.append(csum)
-                                         # Optionally store chunk summary in chunk metadata if needed later
                                          chunk_block.setdefault("metadata", {})["summary"] = csum
-                                 except _VIDEO_NONCRITICAL_EXCEPTIONS as chunk_summ_err:
-                                      warn_msg = f"Summarization failed for chunk {i}: {chunk_summ_err}"
+                                 except (SummaryProviderError, *_VIDEO_NONCRITICAL_EXCEPTIONS) as chunk_summ_err:
+                                      warn_msg = f"Summarization failed for chunk {i}: {summary_failure_code(chunk_summ_err)}"
                                       logging.warning(warn_msg)
                                       processing_result["warnings"].append(warn_msg)
-                                      chunk_block.setdefault("metadata", {})["summary_error"] = str(chunk_summ_err)
 
 
                          if chunk_summaries:
-                             # Combine chunk summaries
                              if summarize_recursively and len(chunk_summaries) > 1:
                                  logger.info("Performing recursive summarization on chunk summaries.")
                                  combined_chunk_summaries = "\n\n---\n\n".join(chunk_summaries) # Use separator
@@ -1650,9 +1649,9 @@ def process_single_video(
                                      synthesis_prompt = final_summary_prompt if final_summary_prompt is not None else (
                                          custom_prompt or "Summarize the key points from the preceding text sections."
                                      )
-                                     analysis_text = analyze(api_name, combined_chunk_summaries, synthesis_prompt, None, system_message=system_prompt)  # Pass None for api_key
-                                 except _VIDEO_NONCRITICAL_EXCEPTIONS as rec_summ_err:
-                                     warn_msg = f"Recursive summarization failed: {rec_summ_err}"
+                                     analysis_text = analyze(api_name, combined_chunk_summaries, synthesis_prompt, None, system_message=system_prompt, raise_on_error=True)
+                                 except (SummaryProviderError, *_VIDEO_NONCRITICAL_EXCEPTIONS) as rec_summ_err:
+                                     warn_msg = f"Recursive summarization failed: {summary_failure_code(rec_summ_err)}"
                                      logging.warning(warn_msg)
                                      processing_result["warnings"].append(warn_msg)
                                      analysis_text = combined_chunk_summaries # Fallback
@@ -1663,25 +1662,27 @@ def process_single_video(
                               logging.warning(warn_msg)
                               processing_result["warnings"].append(warn_msg)
 
+                except (SummaryProviderError, LLMPolicyRefusal) as exc:
+                    processing_result["warnings"].append(f"Summarization failed: {summary_failure_code(exc)}")
                 except _VIDEO_NONCRITICAL_EXCEPTIONS as chunk_err:
                     warn_msg = f"Chunking process failed: {chunk_err}. Analysis will use full text."
                     logging.opt(exception=True).warning(warn_msg)
                     processing_result["warnings"].append(warn_msg)
                     # Fallback: Summarize original text if chunking fails
                     try:
-                        analysis_text = analyze(api_name, text_to_analyze, custom_prompt, None, system_message=system_prompt)  # Pass None for api_key
-                    except _VIDEO_NONCRITICAL_EXCEPTIONS as summ_err:
-                         warn_msg = f"Summarization failed after chunking error: {summ_err}"
-                         logging.exception(warn_msg)
+                        analysis_text = analyze(api_name, text_to_analyze, custom_prompt, None, system_message=system_prompt, raise_on_error=True)
+                    except (SummaryProviderError, *_VIDEO_NONCRITICAL_EXCEPTIONS) as summ_err:
+                         warn_msg = f"Summarization failed after chunking error: {summary_failure_code(summ_err)}"
+                         logging.warning(warn_msg)
                          processing_result["warnings"].append(warn_msg)
 
             else: # No chunking requested
                  logger.info(f"Performing single-pass analysis for {local_file_path_for_transcription}")
                  try:
-                     analysis_text = analyze(api_name, text_to_analyze, custom_prompt, None, system_message=system_prompt)  # Pass None for api_key
-                 except _VIDEO_NONCRITICAL_EXCEPTIONS as summ_err:
-                     warn_msg = f"Summarization failed: {summ_err}"
-                     logging.exception(warn_msg)
+                     analysis_text = analyze(api_name, text_to_analyze, custom_prompt, None, system_message=system_prompt, raise_on_error=True)
+                 except (SummaryProviderError, *_VIDEO_NONCRITICAL_EXCEPTIONS) as summ_err:
+                     warn_msg = f"Summarization failed: {summary_failure_code(summ_err)}"
+                     logging.warning(warn_msg)
                      processing_result["warnings"].append(warn_msg)
 
             processing_result["analysis"] = analysis_text # Store final analysis/summary

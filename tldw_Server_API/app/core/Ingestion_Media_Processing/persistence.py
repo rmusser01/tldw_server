@@ -1727,7 +1727,11 @@ def _synthesize_reused_transcript_analysis_sync(
     chunk_options: dict[str, Any] | None,
 ) -> tuple[str | None, list[str], list[dict[str, Any]] | None]:
     from tldw_Server_API.app.core.Chunking import improved_chunking_process
-    from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
+    from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import (
+        SummaryProviderError,
+        analyze,
+        summary_failure_code,
+    )
 
     warnings: list[str] = []
     text_to_analyze = str(process_result.get("content") or "").strip()
@@ -1743,93 +1747,49 @@ def _synthesize_reused_transcript_analysis_sync(
     perform_chunking = bool(getattr(form_data, "perform_chunking", True))
     summarize_recursively = bool(getattr(form_data, "summarize_recursively", False))
 
-    if not perform_chunking or not chunk_options:
-        return (
-            analyze(
-                api_name,
-                text_to_analyze,
-                custom_prompt,
-                None,
-                system_message=system_prompt,
-            ),
-            warnings,
-            None,
-        )
-
-    try:
-        chunked_texts_list = improved_chunking_process(text_to_analyze, chunk_options)
-    except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as exc:
-        warnings.append(f"Chunking process failed during dedupe reuse: {exc}")
-        return (
-            analyze(
-                api_name,
-                text_to_analyze,
-                custom_prompt,
-                None,
-                system_message=system_prompt,
-            ),
-            warnings,
-            None,
-        )
-
-    if not chunked_texts_list:
-        warnings.append("Chunking yielded no chunks during dedupe reuse.")
-        return (
-            analyze(
-                api_name,
-                text_to_analyze,
-                custom_prompt,
-                None,
-                system_message=system_prompt,
-            ),
-            warnings,
-            None,
-        )
-
-    chunk_summaries: list[str] = []
-    for index, chunk_block in enumerate(chunked_texts_list):
-        chunk_text = str((chunk_block or {}).get("text") or "").strip()
-        if not chunk_text:
-            continue
+    def summarize(text: str, prompt: str | None, stage: str) -> str | None:
         try:
-            chunk_summary = analyze(
-                api_name,
-                chunk_text,
-                custom_prompt,
-                None,
-                system_message=system_prompt,
+            return analyze(
+                api_name, text, prompt, None, system_message=system_prompt, raise_on_error=True,
             )
         except (LLMQuotaExceededError, LLMPolicyRefusal):
-            raise  # stop at the first refusal; the caller records it and keeps the transcript
-        except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as exc:
-            warnings.append(f"Chunk summarization failed during dedupe reuse for chunk {index}: {exc}")
+            raise  # Stop at the first refusal and keep the transcript.
+        except (SummaryProviderError, *_PERSISTENCE_NONCRITICAL_EXCEPTIONS) as exc:
+            warnings.append(f"{stage} failed during dedupe reuse: {summary_failure_code(exc)}")
+            return None
+
+    chunks = None
+    if perform_chunking and chunk_options:
+        try:
+            chunks = improved_chunking_process(text_to_analyze, chunk_options)
+            if not chunks:
+                warnings.append("Chunking yielded no chunks during dedupe reuse.")
+        except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
+            warnings.append("Chunking process failed during dedupe reuse.")
+    if not chunks:
+        return summarize(text_to_analyze, custom_prompt, "Summary generation"), warnings, None
+
+    summaries: list[str] = []
+    for index, chunk in enumerate(chunks, start=1):
+        text = str((chunk or {}).get("text") or "").strip()
+        if not text:
             continue
-        if chunk_summary:
-            chunk_summaries.append(str(chunk_summary))
-            if isinstance(chunk_block.get("metadata"), dict):
-                chunk_block["metadata"]["summary"] = str(chunk_summary)
-            else:
-                chunk_block["metadata"] = {"summary": str(chunk_summary)}
+        answer = summarize(text, custom_prompt, f"Chunk {index} summarization")
+        if answer:
+            summaries.append(answer)
+            if not isinstance(chunk.get("metadata"), dict):
+                chunk["metadata"] = {}
+            chunk["metadata"]["summary"] = answer
 
-    if not chunk_summaries:
+    if not summaries:
         warnings.append("No chunk summaries were produced during dedupe reuse.")
-        return None, warnings, chunked_texts_list
+        return None, warnings, chunks
 
-    if summarize_recursively and len(chunk_summaries) > 1:
-        combined_chunk_summaries = "\n\n---\n\n".join(chunk_summaries)
-        return (
-            analyze(
-                api_name,
-                combined_chunk_summaries,
-                custom_prompt or "Summarize the key points from the preceding text sections.",
-                None,
-                system_message=system_prompt,
-            ),
-            warnings,
-            chunked_texts_list,
-        )
-
-    return "\n\n---\n\n".join(chunk_summaries), warnings, chunked_texts_list
+    combined = "\n\n---\n\n".join(summaries)
+    if summarize_recursively and len(summaries) > 1:
+        prompt = custom_prompt or "Summarize the key points from the preceding text sections."
+        combined = summarize(combined, prompt, "Recursive summarization") or combined
+    return combined, warnings, chunks
 
 
 def _record_reused_summary_refusal(
