@@ -148,8 +148,11 @@ describe("Horizon 3.6 Zone 3 Agent Controls & Hyphenated Slash Grammar", () => {
       />
     )
 
+    expect(screen.getByTestId("agent-ask-user-card")).toHaveClass("text-caption")
+    expect(screen.getByText("Which test runner should I use?")).toHaveClass("text-body")
     // Zero preselection -> Submit disabled initially
     const submitBtn = screen.getByRole("button", { name: "Submit response" }) as HTMLButtonElement
+    expect(submitBtn).toHaveClass("min-h-8")
     expect(submitBtn.disabled).toBe(true)
     const radios = screen.getAllByRole("radio") as HTMLInputElement[]
     expect(radios.every((r) => !r.checked)).toBe(true)
