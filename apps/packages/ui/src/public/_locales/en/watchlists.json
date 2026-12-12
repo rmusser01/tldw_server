@@ -7159,5 +7159,419 @@
   },
   "setupWizard_startModes_starterPack": {
     "message": "Start from a Starter Pack"
+  },
+  "alerts_trial_action": {
+    "message": "Test on recent items"
+  },
+  "alerts_trial_limit": {
+    "message": "Tests up to 50 recently collected items. No rule, inbox entry or notification is created."
+  },
+  "alerts_trial_error": {
+    "message": "Could not run the test. Check the pattern, simplify any regex and retry."
+  },
+  "alerts_trial_counts": {
+    "message": "{{checked}} checked · {{eligible}} in scope · {{matched}} matched"
+  },
+  "alerts_trial_empty": {
+    "message": "No recent input. Check monitor runs in Activity."
+  },
+  "alerts_trial_scope": {
+    "message": "No sampled feeds meet these restrictions. Check tags and feed IDs."
+  },
+  "alerts_trial_quiet": {
+    "message": "No matches in this sample. Try a shorter phrase or Contains."
+  },
+  "alerts_feedIds": {
+    "message": "Feed IDs"
+  },
+  "alerts_feedTypes": {
+    "message": "Feed types"
+  },
+  "alerts_urlContains": {
+    "message": "Feed URL contains"
+  },
+  "alerts_fixedScope": {
+    "message": "Feed restrictions (read-only)"
+  },
+  "alerts_monitoringDescription": {
+    "message": "Rules check new items as they are collected. Severity indicates importance and does not change the schedule. An inbox match does not confirm delivery. Pausing stops new matches until you enable the rule again."
+  },
+  "alerts_checkMonitors": {
+    "message": "Check monitor schedules"
+  },
+  "alerts_checkActivity": {
+    "message": "Review Activity"
+  },
+  "alerts_matchHelp": {
+    "message": "Entity and Classification are text labels. Regex in either field activates regular expressions. Contains and Regex ignore case by default. Matching joins title, summary, content, URL and item tags with line breaks. Separate feed tags with commas to allow any one of them."
+  },
+  "alerts_resume": {
+    "message": "Resume notifications"
+  },
+  "alerts_snooze": {
+    "message": "Snooze for 24 hours"
+  },
+  "alerts_until": {
+    "message": "Notifications muted until {{time}}"
+  },
+  "alerts_muteHint": {
+    "message": "Save to apply. Matches still appear in the inbox during snooze."
+  },
+  "alerts_history": {
+    "message": "Match history"
+  },
+  "items_reportIncluded": {
+    "message": "Added to the report queue."
+  },
+  "items_reportRemoved": {
+    "message": "Removed from the report queue."
+  },
+  "items_reportQueueError": {
+    "message": "Failed to update report queue."
+  },
+  "items_reportQueue": {
+    "message": "Report queue"
+  },
+  "items_batch_report": {
+    "message": "Report from {{count}}"
+  },
+  "items_batch_pageOnly": {
+    "message": "Changing page or filters clears checks. Your report queue stays saved."
+  },
+  "items_batch_singleRun": {
+    "message": "Select updates from a single run to create a report."
+  },
+  "items_removeFromReportQueue": {
+    "message": "Remove from report queue"
+  },
+  "items_addToReportQueue": {
+    "message": "Add to report queue"
+  },
+  "items_seedAlert": {
+    "message": "Create alert from article"
+  },
+  "filters_conditionalSummary": {
+    "message": "{{ingestable}} to collect, {{filtered}} filtered, {{count}} depend on the inherited include policy."
+  },
+  "filters_noMatch": {
+    "message": "No matching rule"
+  },
+  "filters_dependent": {
+    "message": "{{count}} samples depend on the inherited include policy. Choose a policy in Filters to resolve them."
+  },
+  "filters_includePolicy": {
+    "message": "When include rules exist"
+  },
+  "filters_inherit": {
+    "message": "Inherit organization or server policy"
+  },
+  "filters_require": {
+    "message": "Require an include match"
+  },
+  "filters_optional": {
+    "message": "Allow unmatched items"
+  },
+  "filters_policyHelp": {
+    "message": "First match wins in priority order. A flag does not count as an include. Disabled include rules still trigger the policy. This local estimate uses sample fields only. Server regex and date matching may differ."
+  },
+  "jobs_form_templateResolution": {
+    "message": "Scheduled reports load the template by name. Changes to that template affect future reports, even if a version was previously saved."
+  },
+  "jobs_cloneReview": {
+    "message": "Paused copy created with the same scope, filters, schedule and output. Email recipients were cleared and email and Chatbook delivery are off. Review before enabling."
+  },
+  "jobs_scope_incomplete": {
+    "message": "Some feeds could not be loaded. The list may be incomplete."
+  },
+  "outputs_audioRetry": {
+    "message": "Open Activity to inspect the original audio stage and retry it when available."
+  },
+  "outputs_openActivity": {
+    "message": "Open Activity"
+  },
+  "outputs_loadingOriginals": {
+    "message": "Checking original inputs…"
+  },
+  "outputs_missingOriginals": {
+    "message": "Original inputs unavailable. Select updates again to create a new report."
+  },
+  "outputs_reselect": {
+    "message": "Select updates"
+  },
+  "outputs_sameInputs": {
+    "message": "{{count}} original updates · No additions or removals · {{format}} · Template version {{version}}"
+  },
+  "outputs_latest": {
+    "message": "latest/default"
+  },
+  "reports_only": {
+    "message": "Save to Reports only. Email, Chatbook and audio are off."
+  },
+  "reports_templateMissing": {
+    "message": "Template unavailable. Choose another template or restore the selected version."
+  },
+  "reports_uncertain": {
+    "message": "Generation could not be confirmed. Check Reports before retrying."
+  },
+  "reports_changed": {
+    "message": "Report inputs changed or could not be loaded. Review the full selection before generating."
+  },
+  "reports_refreshInputs": {
+    "message": "Reload updates"
+  },
+  "reports_sample": {
+    "message": "Showing {{shown}} of {{total}}"
+  },
+  "reports_less": {
+    "message": "Show first eight"
+  },
+  "reports_all": {
+    "message": "Show all updates"
+  },
+  "reports_fixedCount": {
+    "message": "{{count}} selected updates"
+  },
+  "reports_builder_queuedCount": {
+    "message": "{{count}} queued updates"
+  },
+  "reports_builder_sourceCount": {
+    "message": "{{count}} sources"
+  },
+  "reports_coverage": {
+    "message": "Article text available {{text}} · Summary only {{summaries}} · No text {{missing}} · Missing URL {{origin}}"
+  },
+  "reports_unverified": {
+    "message": "Check the evidence snapshot after generation. Claims have not been verified."
+  },
+  "reports_basicChecks": {
+    "message": "Basic checks passed"
+  },
+  "reports_otherUpdates": {
+    "message": "{{count}} outside selection"
+  },
+  "reports_builder_excludedCount": {
+    "message": "{{count}} updates not queued"
+  },
+  "overview_manualSaved": {
+    "message": "Saved for manual use. No automatic checks. Choose Run now in Monitors to create a report."
+  },
+  "overview_scheduledNext": {
+    "message": "Briefing scheduled. Next local check {{date}}. Find editions in Reports."
+  },
+  "overview_scheduledSaved": {
+    "message": "Briefing scheduled. Check Monitors for the next run and Reports for editions."
+  },
+  "overview_editFuture": {
+    "message": "Edit future briefings"
+  },
+  "overview_openMonitors": {
+    "message": "Open Monitors"
+  },
+  "overview_dismissReceipt": {
+    "message": "Dismiss"
+  },
+  "overview_pipelineSetup_test_manualReady": {
+    "message": "Test completed. Save for manual use, then choose Run now in Monitors."
+  },
+  "overview_pipelineSetup_manualSaved": {
+    "message": "Saved for manual use. Choose Run now in Monitors."
+  },
+  "overview_pipelineSetup_activate_saveFailed": {
+    "message": "Could not finish saving the monitor. {{message}}"
+  },
+  "overview_pipelineSetup_test_manualReview": {
+    "message": "No automatic checks. Saving does not start a run. Choose Run now in Monitors to create a briefing in Reports and use the selected delivery settings."
+  },
+  "overview_pipelineSetup_feedSearch": {
+    "message": "Search feeds by name or URL"
+  },
+  "overview_pipelineSetup_feedCount": {
+    "message": "{{visible}} of {{total}} feeds shown · {{count}} selected"
+  },
+  "overview_pipelineSetup_briefing_relevance": {
+    "message": "These settings shape the writing. To limit topics, edit the monitor under Monitors → Filters in advanced mode."
+  },
+  "overview_pipelineSetup_processing_text": {
+    "message": "Template rendering uses {{template}} by name. Changes to the template can affect future reports. A language model may not be needed."
+  },
+  "overview_pipelineSetup_processing_audio": {
+    "message": "Speech provider requested · {{provider}}. Model · {{model}}. Samples run up to 60 seconds. Turn off audio in Briefing for text only."
+  },
+  "overview_pipelineSetup_processing_default": {
+    "message": "Server default"
+  },
+  "overview_pipelineSetup_processing_noSpeech": {
+    "message": "Text-only tests do not use text-to-speech."
+  },
+  "overview_pipelineSetup_processing_unknown": {
+    "message": "Cost and memory use are unknown. Provider availability and local processing are unverified. Hosted providers may receive source content."
+  },
+  "overview_pipelineSetup_manualSave": {
+    "message": "Save for manual use"
+  },
+  "setupWizard_dailyName": {
+    "message": "Daily briefing"
+  },
+  "setupWizard_startDaily": {
+    "message": "Start a daily briefing"
+  },
+  "setup_scheduledSuccess": {
+    "message": "Briefing scheduled. Edit feeds, filters or delivery in Monitors."
+  },
+  "setup_savedSuccess": {
+    "message": "Monitor saved. Run or edit it in Monitors."
+  },
+  "alerts_ruleSaved": {
+    "message": "Rule saved · {{name}}"
+  },
+  "alerts_expired": {
+    "message": "Expired · {{time}}"
+  },
+  "alerts_expires": {
+    "message": "Expires · {{time}}"
+  },
+  "alerts_stopMatching": {
+    "message": "Stop matching (UTC)"
+  },
+  "alerts_stopHint": {
+    "message": "Leave blank for no end date. Expiry stops both inbox matches and notifications."
+  },
+  "alerts_notifier_logged": {
+    "message": "Logged locally"
+  },
+  "alerts_notifier_failed": {
+    "message": "Local logging failed"
+  },
+  "alerts_notifier_skipped": {
+    "message": "Skipped by severity threshold"
+  },
+  "alerts_notifier_batched": {
+    "message": "Queued for digest"
+  },
+  "alerts_notifier_error": {
+    "message": "Notification service error"
+  },
+  "alerts_notifier_snoozed": {
+    "message": "Snoozed at match time"
+  },
+  "alerts_notifier_unknown": {
+    "message": "Outcome unknown"
+  },
+  "alerts_notifier_label": {
+    "message": "Notification"
+  },
+  "assist_loading": {
+    "message": "Checking configured models…"
+  },
+  "assist_unavailable": {
+    "message": "No configured model available. Enter a phrase manually or check model settings."
+  },
+  "assist_retry": {
+    "message": "Retry"
+  },
+  "assist_privacy": {
+    "message": "Send only the question below to the selected model. Its provider may be external and may charge for use. Leave private details out."
+  },
+  "assist_model": {
+    "message": "Provider and model"
+  },
+  "assist_choose": {
+    "message": "Choose a model"
+  },
+  "assist_question": {
+    "message": "What do you want to follow?"
+  },
+  "assist_send": {
+    "message": "Send question"
+  },
+  "assist_failed": {
+    "message": "No usable suggestion. Try a simpler question or type a phrase yourself."
+  },
+  "assist_review": {
+    "message": "Choose one phrase to replace the pattern with Keyword and Contains. Exclusions, timing and combined conditions are unsupported. Test before saving."
+  },
+  "assist_phrase": {
+    "message": "Suggested phrase {{number}}"
+  },
+  "assist_use": {
+    "message": "Use phrase"
+  },
+  "assist_remove": {
+    "message": "Remove"
+  },
+  "assist_close": {
+    "message": "Close suggestions"
+  },
+  "assist_open": {
+    "message": "Suggest a phrase with AI"
+  },
+  "draft_unavailable": {
+    "message": "Draft storage unavailable. Keep this editor open to retain changes."
+  },
+  "draft_unsafe": {
+    "message": "Remove credentials or private links before saving a draft."
+  },
+  "draft_invalid": {
+    "message": "This draft expired or is no longer valid."
+  },
+  "draft_restored": {
+    "message": "Draft restored. Review your changes before submitting."
+  },
+  "draft_notice": {
+    "message": "Saved drafts stay in this browser tab for up to 24 hours. Leave out secrets."
+  },
+  "draft_save": {
+    "message": "Save draft in this tab"
+  },
+  "draft_resume": {
+    "message": "Resume draft"
+  },
+  "draft_discard": {
+    "message": "Discard draft"
+  },
+  "draft_saved": {
+    "message": "Draft saved {{date}}."
+  },
+  "alerts_invalidExpiry": {
+    "message": "Choose a future time in UTC or clear the end date."
+  },
+  "items_batch_chooseScope": {
+    "message": "Choose a Watchlist before combining updates across runs."
+  },
+  "draft_reportFields": {
+    "message": "Saves title and report settings. Reopen this run or check the same articles to resume. Review the current inputs before generating."
+  },
+  "reports_reviewSelection": {
+    "message": "Review selection in Updates"
+  },
+  "reports_combined": {
+    "message": "{{count}} runs ({{runs}}). Saved under run #{{primary}}. Only checked articles are included."
+  },
+  "reports_itemRun": {
+    "message": "Run #{{id}}"
+  },
+  "reports_evidence_origin": {
+    "message": "{{source}} · Run #{{run}} · Monitor #{{job}}"
+  },
+  "draft_briefingFields": {
+    "message": "Save existing feed choices, schedule and writing settings. Review feeds after restoring. URLs, delivery, voices, providers and test results are omitted. Check Monitors for previously tested drafts before creating another."
+  },
+  "reports_combined_one": {
+    "message": "{{count}} run ({{runs}}). Saved under run #{{primary}}. Only checked articles are included."
+  },
+  "reports_sourceChoice": {
+    "message": "Which updates should this report include?"
+  },
+  "alerts_exactHint": {
+    "message": "Entire combined text, case-sensitive"
+  },
+  "alerts_caseHint": {
+    "message": "Ignores case by default."
+  },
+  "reports_fixedCount_one": {
+    "message": "{{count}} selected update"
+  },
+  "filters_policyUnknown": {
+    "message": "Depends on inherited policy"
   }
 }

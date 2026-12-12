@@ -184,7 +184,10 @@ describe("OutputsTab advanced filters disclosure", () => {
 
     expect(screen.queryByTestId("watchlists-outputs-job-filter")).not.toBeInTheDocument()
     expect(screen.queryByTestId("watchlists-outputs-run-filter")).not.toBeInTheDocument()
-    fireEvent.click(screen.getByTestId("watchlists-outputs-advanced-toggle"))
+    const toggle = screen.getByTestId("watchlists-outputs-advanced-toggle")
+    expect(toggle).toHaveAttribute("aria-expanded", "false")
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute("aria-expanded", "true")
     expect(screen.getByTestId("watchlists-outputs-job-filter")).toBeInTheDocument()
     expect(screen.getByTestId("watchlists-outputs-run-filter")).toBeInTheDocument()
 

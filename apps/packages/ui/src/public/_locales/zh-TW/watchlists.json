@@ -7036,5 +7036,422 @@
   },
   "setupWizard_startModes_starterPack": {
     "message": "從入門套件開始"
+  },
+  "setupWizard_dailyName": {
+    "message": "每日簡報"
+  },
+  "setupWizard_startDaily": {
+    "message": "建立每日簡報"
+  },
+  "overview_pipelineSetup_briefing_relevance": {
+    "message": "這些設定影響寫作風格。若要限制主題，請在進階模式開啟監控器 → 篩選器。"
+  },
+  "overview_pipelineSetup_test_manualReady": {
+    "message": "測試完成。儲存為手動模式，然後在監控器選擇立即執行。"
+  },
+  "overview_pipelineSetup_test_manualReview": {
+    "message": "儲存不會自動執行。在監控器選擇立即執行，即可依所選傳送設定產生報告。"
+  },
+  "overview_pipelineSetup_activate_saveFailed": {
+    "message": "無法儲存監控器。{{message}}"
+  },
+  "overview_pipelineSetup_manualSaved": {
+    "message": "已儲存為手動模式。請在監控器選擇立即執行。"
+  },
+  "overview_pipelineSetup_feedSearch": {
+    "message": "依名稱或網址搜尋訂閱來源"
+  },
+  "overview_pipelineSetup_feedCount": {
+    "message": "已顯示 {{visible}} / {{total}} · 已選 {{count}}"
+  },
+  "overview_pipelineSetup_processing_text": {
+    "message": "依名稱載入範本 {{template}}。變更可能影響未來的報告。可能無須語言模型。"
+  },
+  "overview_pipelineSetup_processing_audio": {
+    "message": "語音服務 {{provider}} · 模型 {{model}} · 試聽最長 60 秒。只需文字時請關閉音訊。"
+  },
+  "overview_pipelineSetup_processing_default": {
+    "message": "伺服器預設值"
+  },
+  "overview_pipelineSetup_processing_noSpeech": {
+    "message": "純文字測試不使用語音合成。"
+  },
+  "overview_pipelineSetup_processing_unknown": {
+    "message": "費用與記憶體用量未知。服務可用性和本機處理尚未驗證。外部服務可能收到來源內容。"
+  },
+  "overview_pipelineSetup_manualSave": {
+    "message": "儲存為手動模式"
+  },
+  "overview_manualSaved": {
+    "message": "已儲存供手動執行，不會自動檢查。若要建立報告，請在「監控器」中選擇「立即執行」。"
+  },
+  "overview_scheduledNext": {
+    "message": "已排定簡報。下次檢查時間為當地時間 {{date}}。可在「報告」中查看各期簡報。"
+  },
+  "overview_scheduledSaved": {
+    "message": "已排定簡報。請在「監控器」中查看下次執行時間，在「報告」中查看各期簡報。"
+  },
+  "overview_editFuture": {
+    "message": "編輯後續簡報"
+  },
+  "overview_openMonitors": {
+    "message": "開啟監控器"
+  },
+  "overview_dismissReceipt": {
+    "message": "關閉"
+  },
+  "alerts_trial_action": {
+    "message": "使用最近的項目測試"
+  },
+  "alerts_trial_limit": {
+    "message": "最多測試最近收集的 50 個項目。不會建立規則、收件匣紀錄或通知。"
+  },
+  "alerts_trial_error": {
+    "message": "無法執行測試。請檢查比對模式，簡化規則運算式後再試一次。"
+  },
+  "alerts_trial_counts": {
+    "message": "已檢查 {{checked}} 項 · 範圍內 {{eligible}} 項 · 符合 {{matched}} 項"
+  },
+  "alerts_trial_empty": {
+    "message": "最近沒有輸入資料。請在「活動」中查看監控器執行紀錄。"
+  },
+  "alerts_trial_scope": {
+    "message": "樣本中沒有符合限制的訂閱來源。請檢查標籤與訂閱來源 ID。"
+  },
+  "alerts_trial_quiet": {
+    "message": "樣本中沒有符合的項目。請試試較短的詞組或「包含」。"
+  },
+  "alerts_feedIds": {
+    "message": "訂閱來源 ID"
+  },
+  "alerts_feedTypes": {
+    "message": "訂閱來源類型"
+  },
+  "alerts_urlContains": {
+    "message": "訂閱來源網址包含"
+  },
+  "alerts_fixedScope": {
+    "message": "訂閱來源限制（唯讀）"
+  },
+  "alerts_monitoringDescription": {
+    "message": "收集新項目時會檢查規則。嚴重程度表示重要性，不會影響排程。收件匣中有符合的項目，並不代表通知已送達。暫停後，須重新啟用規則才會繼續比對。"
+  },
+  "alerts_checkMonitors": {
+    "message": "檢查監控器排程"
+  },
+  "alerts_checkActivity": {
+    "message": "查看活動"
+  },
+  "alerts_matchHelp": {
+    "message": "「實體」和「分類」是文字標籤。在任一欄位選擇「規則運算式」即可啟用。「包含」和「規則運算式」預設不分大小寫。比對時會用換行字元串接標題、摘要、內文、網址和項目標籤。以逗號分隔訂閱來源標籤，符合其中一個即可。"
+  },
+  "alerts_resume": {
+    "message": "恢復通知"
+  },
+  "alerts_snooze": {
+    "message": "靜音 24 小時"
+  },
+  "alerts_until": {
+    "message": "通知已靜音至 {{time}}"
+  },
+  "alerts_muteHint": {
+    "message": "儲存後生效。暫停通知期間，符合的項目仍會顯示在收件匣。"
+  },
+  "alerts_history": {
+    "message": "比對紀錄"
+  },
+  "jobs_form_templateResolution": {
+    "message": "排程報告會依名稱載入範本。即使先前已儲存版本，變更該範本仍會影響後續報告。"
+  },
+  "jobs_scope_incomplete": {
+    "message": "部分訂閱來源無法載入，清單可能不完整。"
+  },
+  "jobs_cloneReview": {
+    "message": "已建立暫停中的副本，保留原有範圍、篩選條件、排程和輸出設定。已清除電子郵件收件者，並關閉電子郵件與 Chatbook 傳送功能。啟用前請先檢查。"
+  },
+  "filters_conditionalSummary": {
+    "message": "待收集 {{ingestable}} 項，已篩除 {{filtered}} 項，{{count}} 項取決於繼承的納入原則。"
+  },
+  "filters_noMatch": {
+    "message": "沒有符合的規則"
+  },
+  "filters_dependent": {
+    "message": "{{count}} 個樣本取決於繼承的納入原則。請在「篩選器」中選擇原則以決定處理方式。"
+  },
+  "filters_includePolicy": {
+    "message": "有納入規則時"
+  },
+  "filters_inherit": {
+    "message": "繼承組織或伺服器的原則"
+  },
+  "filters_require": {
+    "message": "必須符合納入規則"
+  },
+  "filters_optional": {
+    "message": "允許不符合規則的項目"
+  },
+  "filters_policyHelp": {
+    "message": "依優先順序套用第一個符合的規則。加上旗標不算納入。停用的納入規則仍會觸發原則。本機估算只使用樣本欄位。伺服器的規則運算式與日期比對結果可能不同。"
+  },
+  "items_batch_report": {
+    "message": "以 {{count}} 項建立報告"
+  },
+  "items_batch_pageOnly": {
+    "message": "切換頁面或篩選條件會清除勾選。報告佇列會保留。"
+  },
+  "items_batch_singleRun": {
+    "message": "請選擇同一次執行的更新來建立報告。"
+  },
+  "items_reportIncluded": {
+    "message": "已加入報告佇列。"
+  },
+  "items_reportRemoved": {
+    "message": "已從報告佇列移除。"
+  },
+  "items_reportQueueError": {
+    "message": "更新報告佇列失敗。"
+  },
+  "items_reportQueue": {
+    "message": "報告佇列"
+  },
+  "items_removeFromReportQueue": {
+    "message": "從報告佇列移除"
+  },
+  "items_addToReportQueue": {
+    "message": "加入報告佇列"
+  },
+  "items_seedAlert": {
+    "message": "從文章建立提醒"
+  },
+  "reports_builder_queuedCount": {
+    "message": "佇列中有 {{count}} 則更新"
+  },
+  "reports_builder_sourceCount": {
+    "message": "{{count}} 個來源"
+  },
+  "reports_builder_excludedCount": {
+    "message": "{{count}} 則更新未加入佇列"
+  },
+  "reports_only": {
+    "message": "僅儲存到報告。郵件、Chatbook 和音訊已關閉。"
+  },
+  "reports_templateMissing": {
+    "message": "範本無法使用。請選擇其他範本或還原所選版本。"
+  },
+  "reports_uncertain": {
+    "message": "無法確認是否已產生報告。重試前請先查看「報告」。"
+  },
+  "reports_changed": {
+    "message": "報告輸入內容已變更或無法載入。產生前請檢查所有選取項目。"
+  },
+  "reports_refreshInputs": {
+    "message": "重新載入更新"
+  },
+  "reports_sample": {
+    "message": "顯示 {{shown}} 項，共 {{total}} 項"
+  },
+  "reports_less": {
+    "message": "顯示前八項"
+  },
+  "reports_all": {
+    "message": "顯示所有更新"
+  },
+  "reports_fixedCount": {
+    "message": "已選取 {{count}} 則更新"
+  },
+  "reports_coverage": {
+    "message": "有內文 {{text}} 項 · 僅摘要 {{summaries}} 項 · 無文字 {{missing}} 項 · 缺少網址 {{origin}} 項"
+  },
+  "reports_unverified": {
+    "message": "產生後請查看證據快照。相關說法尚未查證。"
+  },
+  "reports_basicChecks": {
+    "message": "通過基本檢查"
+  },
+  "reports_otherUpdates": {
+    "message": "選取範圍外 {{count}} 項"
+  },
+  "outputs_audioRetry": {
+    "message": "開啟「活動」查看原始音訊處理階段，並在可以重試時再試一次。"
+  },
+  "outputs_openActivity": {
+    "message": "開啟活動"
+  },
+  "outputs_loadingOriginals": {
+    "message": "正在檢查原始輸入…"
+  },
+  "outputs_missingOriginals": {
+    "message": "無法使用原始輸入。請重新選擇更新以建立新報告。"
+  },
+  "outputs_reselect": {
+    "message": "選擇更新"
+  },
+  "outputs_sameInputs": {
+    "message": "原始更新 {{count}} 則 · 無增刪 · {{format}} · 範本版本 {{version}}"
+  },
+  "outputs_latest": {
+    "message": "最新／預設"
+  },
+  "setup_scheduledSuccess": {
+    "message": "已排定簡報。可在「監控器」中編輯訂閱來源、篩選條件或傳送設定。"
+  },
+  "setup_savedSuccess": {
+    "message": "已儲存監控器。可在「監控器」中執行或編輯。"
+  },
+  "items_descriptionRows": {
+    "message": "說明列數"
+  },
+  "alerts_ruleSaved": {
+    "message": "規則已儲存 · {{name}}"
+  },
+  "alerts_expired": {
+    "message": "已過期 · {{time}}"
+  },
+  "alerts_expires": {
+    "message": "到期時間 · {{time}}"
+  },
+  "alerts_stopMatching": {
+    "message": "停止比對時間（UTC）"
+  },
+  "alerts_stopHint": {
+    "message": "留白表示不設期限。到期後，收件匣將不再新增符合的項目，也會停止通知。"
+  },
+  "alerts_notifier_logged": {
+    "message": "已記錄於本機"
+  },
+  "alerts_notifier_failed": {
+    "message": "本機記錄失敗"
+  },
+  "alerts_notifier_skipped": {
+    "message": "未達嚴重程度門檻，已略過"
+  },
+  "alerts_notifier_batched": {
+    "message": "已加入摘要佇列"
+  },
+  "alerts_notifier_error": {
+    "message": "通知服務發生錯誤"
+  },
+  "alerts_notifier_snoozed": {
+    "message": "比對相符時通知已暫停"
+  },
+  "alerts_notifier_unknown": {
+    "message": "結果不明"
+  },
+  "alerts_notifier_label": {
+    "message": "通知"
+  },
+  "alerts_invalidExpiry": {
+    "message": "請選擇未來的 UTC 時間或清除結束日期。"
+  },
+  "items_batch_chooseScope": {
+    "message": "要合併多次執行的更新，請先選擇追蹤清單。"
+  },
+  "reports_evidence_origin": {
+    "message": "{{source}} · 執行 #{{run}} · 監控器 #{{job}}"
+  },
+  "reports_reviewSelection": {
+    "message": "在「更新」中檢查所選項目"
+  },
+  "reports_combined": {
+    "message": "共執行 {{count}} 次（{{runs}}）。儲存於執行 #{{primary}} 下。只包含勾選的文章。"
+  },
+  "reports_itemRun": {
+    "message": "執行 #{{id}}"
+  },
+  "assist_loading": {
+    "message": "正在檢查已設定的模型…"
+  },
+  "assist_unavailable": {
+    "message": "沒有可用的模型。請手動輸入詞組或檢查模型設定。"
+  },
+  "assist_retry": {
+    "message": "重試"
+  },
+  "assist_privacy": {
+    "message": "只會將下方的問題傳送給所選模型。模型可能由外部業者提供，使用時可能收費。請勿包含私人資訊。"
+  },
+  "assist_model": {
+    "message": "服務供應商與模型"
+  },
+  "assist_choose": {
+    "message": "選擇模型"
+  },
+  "assist_question": {
+    "message": "想追蹤什麼？"
+  },
+  "assist_send": {
+    "message": "傳送問題"
+  },
+  "assist_failed": {
+    "message": "沒有可用的建議。請簡化問題或自行輸入詞組。"
+  },
+  "assist_review": {
+    "message": "選擇一個詞組取代比對模式，並使用「關鍵字」和「包含」。不支援排除、定時或複合條件。儲存前請先測試。"
+  },
+  "assist_phrase": {
+    "message": "建議詞組 {{number}}"
+  },
+  "assist_use": {
+    "message": "使用詞組"
+  },
+  "assist_remove": {
+    "message": "移除"
+  },
+  "assist_close": {
+    "message": "關閉建議"
+  },
+  "assist_open": {
+    "message": "請 AI 建議詞組"
+  },
+  "draft_unavailable": {
+    "message": "無法儲存草稿。請讓編輯器保持開啟以保留變更。"
+  },
+  "draft_unsafe": {
+    "message": "儲存草稿前請移除登入憑證或私人連結。"
+  },
+  "draft_invalid": {
+    "message": "這份草稿已過期或失效。"
+  },
+  "draft_restored": {
+    "message": "已還原草稿。送出前請檢查變更。"
+  },
+  "draft_notice": {
+    "message": "草稿會在這個瀏覽器分頁中保留最多 24 小時。請勿包含機密資訊。"
+  },
+  "draft_save": {
+    "message": "將草稿儲存在這個分頁"
+  },
+  "draft_resume": {
+    "message": "繼續編輯草稿"
+  },
+  "draft_discard": {
+    "message": "捨棄草稿"
+  },
+  "draft_saved": {
+    "message": "草稿已於 {{date}} 儲存。"
+  },
+  "draft_reportFields": {
+    "message": "儲存標題與報告設定。重新開啟本次執行或勾選相同的文章即可繼續。產生報告前請檢查目前的輸入內容。"
+  },
+  "draft_briefingFields": {
+    "message": "儲存已選取的現有訂閱來源、排程與寫作設定。還原後請檢查訂閱來源。網址、傳送設定、語音、服務供應商及測試結果不會儲存。新增前，請在「監控器」中查看已測試的草稿。"
+  },
+  "reports_combined_one": {
+    "message": "共執行 {{count}} 次（{{runs}}）。儲存於執行 #{{primary}} 下。只包含勾選的文章。"
+  },
+  "reports_sourceChoice": {
+    "message": "這份報告應包含哪些更新？"
+  },
+  "alerts_exactHint": {
+    "message": "比對合併後的完整文字，區分大小寫"
+  },
+  "alerts_caseHint": {
+    "message": "預設不區分大小寫。"
+  },
+  "reports_fixedCount_one": {
+    "message": "已選取 {{count}} 則更新"
+  },
+  "filters_policyUnknown": {
+    "message": "Depends on inherited policy"
   }
 }

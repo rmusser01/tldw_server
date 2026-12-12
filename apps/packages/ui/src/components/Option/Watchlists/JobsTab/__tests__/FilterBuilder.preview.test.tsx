@@ -174,4 +174,16 @@ describe("FilterBuilder preview panel", () => {
     fireEvent.change(sampleInput, { target: { value: "Quarterly security report" } })
     expect(screen.getByTestId("filter-sample-result")).toHaveTextContent("Ingest")
   })
+
+  it("shows uncertainty instead of a false exclusion for an inherited include policy", () => {
+    render(
+      <FilterBuilder
+        value={[{ type: "keyword", action: "include", value: { keywords: ["science"] } }]}
+        onChange={vi.fn()}
+        requireInclude={null}
+      />
+    )
+    fireEvent.change(screen.getByTestId("filter-sample-title-input"), { target: { value: "Local news" } })
+    expect(screen.getByTestId("filter-sample-result")).toHaveTextContent("Depends on inherited policy")
+  })
 })

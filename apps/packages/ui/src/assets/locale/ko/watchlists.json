@@ -176,7 +176,9 @@
     },
     "boundaries": {
       "alerts": "콘텐츠 일치 알림은 나중에 설정합니다. 이 설정에서는 관심 목록과 초기 수집 범위를 정의합니다."
-    }
+    },
+    "dailyName": "일일 브리핑",
+    "startDaily": "일일 브리핑 만들기"
   },
   "orientation": {
     "showTabGuidance": "탭 안내 표시",
@@ -516,7 +518,8 @@
       "briefing": {
         "question": "무엇을 만들고 있나요?",
         "help": "편집 형식을 선택하세요. 모든 옵션은 선택한 피드를 근거로 합니다.",
-        "advanced": "고급 브리핑 설정"
+        "advanced": "고급 브리핑 설정",
+        "relevance": "문체 설정입니다. 주제는 고급 모드의 모니터 → 필터에서 제한하세요."
       },
       "formats": {
         "concise_briefing": "간결한 브리핑",
@@ -644,11 +647,14 @@
           "skipped": "건너뜀",
           "cancelled": "취소됨"
         },
-        "turnOffAudio": "오디오 끄기"
+        "turnOffAudio": "오디오 끄기",
+        "manualReady": "테스트 완료. 수동으로 저장한 후 모니터에서 지금 실행을 선택하세요.",
+        "manualReview": "저장해도 자동으로 실행되지 않습니다. 모니터에서 지금 실행을 선택하면 지정한 전송 설정으로 보고서를 만듭니다."
       },
       "activate": {
         "ready": "일정이 활성화되었습니다.",
-        "failed": "일정을 활성화할 수 없습니다. 초안이 저장되었습니다. {{message}}"
+        "failed": "일정을 활성화할 수 없습니다. 초안이 저장되었습니다. {{message}}",
+        "saveFailed": "모니터를 저장하지 못했습니다. {{message}}"
       },
       "validation": {
         "sourcesRequired": "계속하기 전에 피드를 하나 이상 선택하세요.",
@@ -668,7 +674,18 @@
         "audioMinutesInvalid": "1분에서 60분 사이의 길이를 입력하세요.",
         "emailInvalid": "유효한 이메일 주소를 하나 이상 입력하세요."
       },
-      "validationError": "계속하기 전에 강조 표시된 필드를 확인하세요."
+      "validationError": "계속하기 전에 강조 표시된 필드를 확인하세요.",
+      "manualSaved": "수동으로 저장했습니다. 모니터에서 지금 실행을 선택하세요.",
+      "feedSearch": "이름 또는 URL로 피드 검색",
+      "feedCount": "표시 {{visible}} / {{total}} · 선택 {{count}}",
+      "processing": {
+        "text": "이름으로 템플릿 {{template}} 불러오기. 변경 사항은 이후 보고서에 영향을 줄 수 있습니다. 언어 모델이 필요하지 않을 수 있습니다.",
+        "audio": "음성 제공자 {{provider}} · 모델 {{model}} · 샘플 최대 60초. 텍스트만 보려면 오디오를 끄세요.",
+        "default": "서버 기본값",
+        "noSpeech": "텍스트 테스트에는 음성 합성을 사용하지 않습니다.",
+        "unknown": "비용과 메모리 사용량은 알 수 없습니다. 가용성과 로컬 처리 여부는 미확인입니다. 외부 서비스로 원문이 전송될 수 있습니다."
+      },
+      "manualSave": "수동으로 저장"
     },
     "setupComplete": {
       "title": "설정 완료",
@@ -880,7 +897,13 @@
       "monitorsActive": "{{total}}개 중 {{active}}개 활성",
       "unread": "읽지 않음 {{count}}개",
       "running": "실행 중 {{count}}개"
-    }
+    },
+    "manualSaved": "수동 실행용으로 저장했습니다. 자동 확인은 하지 않습니다. 보고서를 만들려면 모니터에서 ‘지금 실행’을 선택하세요.",
+    "scheduledNext": "브리핑을 예약했습니다. 다음 확인 시각은 현지 시간 {{date}}입니다. 각 호는 보고서에서 볼 수 있습니다.",
+    "scheduledSaved": "브리핑을 예약했습니다. 다음 실행은 모니터에서, 각 호는 보고서에서 확인하세요.",
+    "editFuture": "향후 브리핑 편집",
+    "openMonitors": "모니터 열기",
+    "dismissReceipt": "닫기"
   },
   "guide": {
     "title": "관심 목록 둘러보기",
@@ -1214,7 +1237,47 @@
     "selectRuleAria": "Select rule {{name}}",
     "toggleRuleAria": "Toggle rule {{name}}",
     "editRuleAria": "Edit rule {{name}}",
-    "deleteRuleAria": "Delete rule {{name}}"
+    "deleteRuleAria": "Delete rule {{name}}",
+    "trial": {
+      "action": "최근 항목으로 테스트",
+      "limit": "최근 수집한 항목을 최대 50개 테스트합니다. 규칙, 받은편지함 항목, 알림은 생성되지 않습니다.",
+      "error": "테스트할 수 없습니다. 패턴을 확인하고 정규식을 단순화한 후 다시 시도하세요.",
+      "counts": "검사 {{checked}}개 · 범위 내 {{eligible}}개 · 일치 {{matched}}개",
+      "empty": "최근 입력이 없습니다. 활동에서 모니터 실행을 확인하세요.",
+      "scope": "표본 중 제한 조건을 충족하는 피드가 없습니다. 태그와 피드 ID를 확인하세요.",
+      "quiet": "이 표본에 일치하는 항목이 없습니다. 더 짧은 문구나 ‘포함’을 사용해 보세요."
+    },
+    "feedIds": "피드 ID",
+    "feedTypes": "피드 유형",
+    "urlContains": "피드 URL에 포함된 문자열",
+    "fixedScope": "피드 제한(읽기 전용)",
+    "monitoringDescription": "새 항목을 수집할 때 규칙을 검사합니다. 심각도는 중요도를 나타내며 일정에 영향을 주지 않습니다. 받은편지함의 일치 기록만으로는 전송 여부를 알 수 없습니다. 규칙을 일시 중지하면 다시 활성화할 때까지 새 항목을 검사하지 않습니다.",
+    "checkMonitors": "모니터 일정 확인",
+    "checkActivity": "활동 검토",
+    "matchHelp": "‘개체’와 ‘분류’는 텍스트 레이블입니다. 두 필드 중 하나에서 ‘정규식’을 선택하면 정규식이 활성화됩니다. ‘포함’과 ‘정규식’은 기본적으로 대소문자를 구분하지 않습니다. 제목, 요약, 본문, URL, 항목 태그를 줄바꿈으로 연결해 검사합니다. 피드 태그를 쉼표로 구분하면 하나만 일치해도 허용됩니다.",
+    "resume": "알림 재개",
+    "snooze": "24시간 무음",
+    "until": "{{time}}까지 알림 중지",
+    "muteHint": "저장하면 적용됩니다. 알림을 중지해도 일치 항목은 받은편지함에 표시됩니다.",
+    "history": "일치 기록",
+    "ruleSaved": "규칙 저장됨 · {{name}}",
+    "expired": "만료됨 · {{time}}",
+    "expires": "만료 예정 · {{time}}",
+    "stopMatching": "일치 검사 종료 시각(UTC)",
+    "stopHint": "종료일이 없으면 비워 두세요. 만료되면 받은편지함에 일치 항목이 추가되지 않고 알림도 중지됩니다.",
+    "notifier": {
+      "logged": "로컬에 기록됨",
+      "failed": "로컬 기록 실패",
+      "skipped": "심각도 기준 미달로 건너뜀",
+      "batched": "요약 알림 대기열에 추가됨",
+      "error": "알림 서비스 오류",
+      "snoozed": "일치 당시 알림 일시 중지 상태",
+      "unknown": "결과 알 수 없음",
+      "label": "알림"
+    },
+    "invalidExpiry": "UTC 기준으로 미래 시각을 선택하거나 종료일을 지우세요.",
+    "exactHint": "합친 전체 텍스트 일치, 대소문자 구분",
+    "caseHint": "기본적으로 대소문자를 구분하지 않습니다."
   },
   "healthBar": {
     "toggleLabel": "상태 표시줄 전환",
@@ -1861,7 +1924,8 @@
         "legacy": "레거시 관심 목록 템플릿",
         "outputs": "보고서 템플릿"
       },
-      "updateOutputPreset": "선택 항목 업데이트"
+      "updateOutputPreset": "선택 항목 업데이트",
+      "templateResolution": "예약 보고서는 이름으로 템플릿을 불러옵니다. 이전에 버전을 저장했더라도 템플릿을 변경하면 향후 보고서에 반영됩니다."
     },
     "noFeeds": "선택한 피드 없음",
     "scope": {
@@ -1881,7 +1945,8 @@
         "groupCount_other": "그룹 {{count}}개",
         "tagCount_one": "태그 {{count}}개",
         "tagCount_other": "태그 {{count}}개"
-      }
+      },
+      "incomplete": "일부 피드를 불러올 수 없습니다. 목록이 불완전할 수 있습니다."
     },
     "preview": {
       "button": "미리 보기",
@@ -1931,7 +1996,8 @@
         "regex": "정규식"
       }
     },
-    "tableAria": "모니터 표"
+    "tableAria": "모니터 표",
+    "cloneReview": "범위, 필터, 일정, 출력이 같은 복사본을 일시 중지 상태로 만들었습니다. 이메일 수신자를 지우고 이메일 및 Chatbook 전송을 껐습니다. 활성화 전에 검토하세요."
   },
   "filters": {
     "noFilters": "구성된 필터가 없습니다. 모든 항목이 포함됩니다.",
@@ -1989,7 +2055,16 @@
     "moveUp": "위로 이동",
     "presets": "사전 설정",
     "priority": "우선순위",
-    "selectPreset": "사전 설정 선택"
+    "selectPreset": "사전 설정 선택",
+    "conditionalSummary": "수집 예정 {{ingestable}}개, 필터로 제외 {{filtered}}개, 상속된 포함 정책에 따라 결정 {{count}}개.",
+    "noMatch": "일치하는 규칙 없음",
+    "dependent": "표본 {{count}}개의 처리 방식은 상속된 포함 정책에 따라 달라집니다. 필터에서 정책을 선택하세요.",
+    "includePolicy": "포함 규칙이 있을 때",
+    "inherit": "조직 또는 서버 정책 상속",
+    "require": "포함 규칙 일치 필수",
+    "optional": "일치하지 않는 항목 허용",
+    "policyHelp": "우선순위에 따라 처음 일치한 규칙이 적용됩니다. 플래그는 포함으로 간주되지 않습니다. 비활성화된 포함 규칙도 정책을 적용합니다. 이 로컬 추정치는 표본의 필드만 사용합니다. 서버의 정규식 및 날짜 검사 결과는 다를 수 있습니다.",
+    "policyUnknown": "Depends on inherited policy"
   },
   "schedule": {
     "presets": "일정 사전 설정",
@@ -2421,7 +2496,11 @@
       "confirmSelectedUnreadTitle": "Mark selected updates as unread?",
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
-      "queueSelected": "Queue for briefing"
+      "queueSelected": "Queue for briefing",
+      "report": "{{count}}개로 보고서 만들기",
+      "pageOnly": "페이지나 필터를 바꾸면 체크가 해제됩니다. 보고서 대기열은 유지됩니다.",
+      "singleRun": "보고서를 만들려면 한 실행에서 업데이트를 선택하세요.",
+      "chooseScope": "여러 실행의 업데이트를 합치려면 먼저 관심 목록을 선택하세요."
     },
     "savedViews": {
       "label": "저장된 보기",
@@ -2535,7 +2614,15 @@
     "showPipelineFilters": "Show pipeline filters",
     "bulkToolsToggle": "Bulk actions",
     "previousUpdate": "Previous update",
-    "nextUpdate": "Next update"
+    "nextUpdate": "Next update",
+    "reportIncluded": "보고서 대기열에 추가했습니다.",
+    "reportRemoved": "보고서 대기열에서 제거했습니다.",
+    "reportQueueError": "보고서 대기열 업데이트에 실패했습니다.",
+    "reportQueue": "보고서 대기열",
+    "removeFromReportQueue": "보고서 대기열에서 제거",
+    "addToReportQueue": "보고서 대기열에 추가",
+    "seedAlert": "기사에서 알림 만들기",
+    "descriptionRows": "설명 행"
   },
   "reports": {
     "builder": {
@@ -2576,7 +2663,10 @@
       "allowWeakEvidence": "Allow weak evidence",
       "queueErrorTitle": "Failed to load queued updates",
       "selectedOfTotal": "{{selected}} of {{total}} selected",
-      "queueUnavailable": "Queued updates unavailable"
+      "queueUnavailable": "Queued updates unavailable",
+      "queuedCount": "대기열의 업데이트 {{count}}개",
+      "sourceCount": "출처 {{count}}개",
+      "excludedCount": "대기열에 없는 업데이트 {{count}}개"
     },
     "presets": {
       "cti": "CTI / OSINT(위협 정보)",
@@ -2626,8 +2716,28 @@
         "link": "링크"
       },
       "errorFallback": "Evidence snapshot could not be loaded.",
-      "openInUpdates": "Open in Updates"
-    }
+      "openInUpdates": "Open in Updates",
+      "origin": "{{source}} · 실행 #{{run}} · 모니터 #{{job}}"
+    },
+    "only": "보고서에만 저장합니다. 이메일, Chatbook, 오디오는 꺼져 있습니다.",
+    "templateMissing": "템플릿을 사용할 수 없습니다. 다른 템플릿을 선택하거나 선택한 버전을 복원하세요.",
+    "uncertain": "생성 여부를 확인할 수 없습니다. 다시 시도하기 전에 보고서를 확인하세요.",
+    "changed": "보고서 입력이 변경되었거나 불러올 수 없습니다. 생성 전에 선택한 항목 전체를 검토하세요.",
+    "refreshInputs": "업데이트 다시 불러오기",
+    "sample": "총 {{total}}개 중 {{shown}}개 표시",
+    "less": "처음 8개 표시",
+    "all": "모든 업데이트 표시",
+    "fixedCount": "선택한 업데이트 {{count}}개",
+    "coverage": "본문 있음 {{text}}개 · 요약만 있음 {{summaries}}개 · 텍스트 없음 {{missing}}개 · URL 없음 {{origin}}개",
+    "unverified": "생성 후 근거 스냅샷을 확인하세요. 주장은 검증되지 않았습니다.",
+    "basicChecks": "기본 검사 통과",
+    "otherUpdates": "선택 범위 밖 {{count}}개",
+    "reviewSelection": "업데이트에서 선택 항목 검토",
+    "combined": "실행 {{count}}건({{runs}}). 실행 #{{primary}}에 저장됩니다. 체크한 기사만 포함됩니다.",
+    "itemRun": "실행 #{{id}}",
+    "combined_one": "실행 {{count}}건({{runs}}). 실행 #{{primary}}에 저장됩니다. 체크한 기사만 포함됩니다.",
+    "sourceChoice": "보고서에 어떤 업데이트를 포함할까요?",
+    "fixedCount_one": "선택한 업데이트 {{count}}개"
   },
   "outputs": {
     "title": "보고서",
@@ -2759,7 +2869,14 @@
     "retryDeliveryAdapter": "Retry {{adapter}} delivery",
     "pageIndicator": "Page {{page}} of {{total}}",
     "deliveryIssuesShowIssues": "Show issues",
-    "deliveryIssuesOpenActivity": "Open Activity"
+    "deliveryIssuesOpenActivity": "Open Activity",
+    "audioRetry": "활동을 열어 원래 오디오 처리 단계를 확인하고 가능할 때 다시 시도하세요.",
+    "openActivity": "활동 열기",
+    "loadingOriginals": "원래 입력 확인 중…",
+    "missingOriginals": "원래 입력을 사용할 수 없습니다. 업데이트를 다시 선택해 새 보고서를 만드세요.",
+    "reselect": "업데이트 선택",
+    "sameInputs": "원래 업데이트 {{count}}개 · 추가 및 삭제 없음 · {{format}} · 템플릿 버전 {{version}}",
+    "latest": "최신/기본값"
   },
   "templates": {
     "title": "템플릿",
@@ -3215,5 +3332,39 @@
     "appliedSummaryWithExisting_one": "{{name}}에 새 피드 {{count}}개({{existing}}개 이미 추적 중)를 추가했습니다.",
     "appliedSummaryWithExisting_other": "{{name}}에 새 피드 {{count}}개({{existing}}개 이미 추적 중)를 추가했습니다.",
     "discoverMoreWithAi": "AI로 더 찾기"
+  },
+  "setup": {
+    "scheduledSuccess": "브리핑을 예약했습니다. 모니터에서 피드, 필터 또는 전송 설정을 편집하세요.",
+    "savedSuccess": "모니터를 저장했습니다. 모니터에서 실행하거나 편집하세요."
+  },
+  "assist": {
+    "loading": "설정된 모델 확인 중…",
+    "unavailable": "사용 가능한 모델이 없습니다. 문구를 직접 입력하거나 모델 설정을 확인하세요.",
+    "retry": "다시 시도",
+    "privacy": "아래 질문만 선택한 모델로 보냅니다. 외부 제공업체일 수 있으며 사용료가 부과될 수 있습니다. 비공개 정보는 제외하세요.",
+    "model": "제공업체 및 모델",
+    "choose": "모델 선택",
+    "question": "어떤 주제를 추적할까요?",
+    "send": "질문 보내기",
+    "failed": "사용할 수 있는 제안이 없습니다. 더 간단하게 질문하거나 문구를 직접 입력하세요.",
+    "review": "문구 하나를 선택하면 패턴이 바뀌고 ‘키워드’와 ‘포함’으로 설정됩니다. 제외, 시간 지정, 복합 조건은 지원하지 않습니다. 저장 전에 테스트하세요.",
+    "phrase": "추천 문구 {{number}}",
+    "use": "문구 사용",
+    "remove": "삭제",
+    "close": "제안 닫기",
+    "open": "AI로 문구 추천받기"
+  },
+  "draft": {
+    "unavailable": "초안을 저장할 수 없습니다. 변경 사항을 유지하려면 편집기를 열어 두세요.",
+    "unsafe": "초안을 저장하기 전에 인증 정보나 비공개 링크를 삭제하세요.",
+    "invalid": "초안이 만료되었거나 더 이상 유효하지 않습니다.",
+    "restored": "초안을 복원했습니다. 제출 전에 변경 사항을 검토하세요.",
+    "notice": "초안은 이 브라우저 탭에 최대 24시간 저장됩니다. 기밀 정보는 제외하세요.",
+    "save": "이 탭에 초안 저장",
+    "resume": "초안 이어서 작성",
+    "discard": "초안 삭제",
+    "saved": "{{date}}에 초안을 저장했습니다.",
+    "reportFields": "제목과 보고서 설정을 저장합니다. 이어서 작성하려면 이 실행을 다시 열거나 같은 기사를 체크하세요. 생성 전에 현재 입력을 검토하세요.",
+    "briefingFields": "기존 피드 선택, 일정, 작성 설정을 저장합니다. 복원 후 피드를 확인하세요. URL, 전송 설정, 음성, 제공업체, 테스트 결과는 저장되지 않습니다. 새로 만들기 전에 모니터에서 이전에 테스트한 초안을 확인하세요."
   }
 }

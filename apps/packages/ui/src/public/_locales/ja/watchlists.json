@@ -7036,5 +7036,422 @@
   },
   "setupWizard_startModes_starterPack": {
     "message": "スターターパックから始める"
+  },
+  "setupWizard_dailyName": {
+    "message": "毎日のまとめ"
+  },
+  "setupWizard_startDaily": {
+    "message": "毎日のまとめを作成"
+  },
+  "overview_pipelineSetup_briefing_relevance": {
+    "message": "文章の設定です。トピックは詳細モードの「モニター」→「フィルター」で絞り込めます。"
+  },
+  "overview_pipelineSetup_test_manualReady": {
+    "message": "テスト完了。手動用に保存し、モニターで「今すぐ実行」を選択してください。"
+  },
+  "overview_pipelineSetup_test_manualReview": {
+    "message": "保存しても自動実行されません。モニターで「今すぐ実行」を選ぶと、指定した配信設定でレポートを作成します。"
+  },
+  "overview_pipelineSetup_activate_saveFailed": {
+    "message": "モニターを保存できませんでした。{{message}}"
+  },
+  "overview_pipelineSetup_manualSaved": {
+    "message": "手動用に保存しました。モニターで「今すぐ実行」を選択してください。"
+  },
+  "overview_pipelineSetup_feedSearch": {
+    "message": "名前またはURLでフィードを検索"
+  },
+  "overview_pipelineSetup_feedCount": {
+    "message": "表示 {{visible}} / {{total}} · 選択 {{count}}"
+  },
+  "overview_pipelineSetup_processing_text": {
+    "message": "テンプレート {{template}} を名前で読み込みます。変更は今後のレポートに影響します。言語モデルが不要な場合があります。"
+  },
+  "overview_pipelineSetup_processing_audio": {
+    "message": "音声サービス {{provider}} · モデル {{model}} · 試聴は最大60秒。テキストのみの場合は音声をオフにしてください。"
+  },
+  "overview_pipelineSetup_processing_default": {
+    "message": "サーバーの既定値"
+  },
+  "overview_pipelineSetup_processing_noSpeech": {
+    "message": "テキストのみのテストでは音声合成を使いません。"
+  },
+  "overview_pipelineSetup_processing_unknown": {
+    "message": "費用とメモリ使用量は不明です。利用可否とローカル処理は未確認です。外部サービスにソース内容が送信される場合があります。"
+  },
+  "overview_pipelineSetup_manualSave": {
+    "message": "手動用に保存"
+  },
+  "overview_manualSaved": {
+    "message": "手動実行用に保存しました。自動チェックは行いません。レポートを作成するには「モニター」で「今すぐ実行」を選択してください。"
+  },
+  "overview_scheduledNext": {
+    "message": "ブリーフィングを予約しました。次回のチェックは現地時間 {{date}} です。各号は「レポート」で確認できます。"
+  },
+  "overview_scheduledSaved": {
+    "message": "ブリーフィングを予約しました。次回の実行は「モニター」、各号は「レポート」で確認できます。"
+  },
+  "overview_editFuture": {
+    "message": "今後のブリーフィングを編集"
+  },
+  "overview_openMonitors": {
+    "message": "モニターを開く"
+  },
+  "overview_dismissReceipt": {
+    "message": "閉じる"
+  },
+  "alerts_trial_action": {
+    "message": "最近の項目でテスト"
+  },
+  "alerts_trial_limit": {
+    "message": "最近収集した項目を最大 50 件テストします。ルールや受信トレイの項目、通知は作成されません。"
+  },
+  "alerts_trial_error": {
+    "message": "テストを実行できませんでした。パターンを確認し、正規表現を簡略化して再試行してください。"
+  },
+  "alerts_trial_counts": {
+    "message": "確認 {{checked}} 件 · 対象 {{eligible}} 件 · 一致 {{matched}} 件"
+  },
+  "alerts_trial_empty": {
+    "message": "最近の入力がありません。「アクティビティ」でモニターの実行状況を確認してください。"
+  },
+  "alerts_trial_scope": {
+    "message": "サンプルに条件を満たすフィードがありません。タグとフィード ID を確認してください。"
+  },
+  "alerts_trial_quiet": {
+    "message": "このサンプルに一致する項目はありません。短いフレーズか「含む」をお試しください。"
+  },
+  "alerts_feedIds": {
+    "message": "フィード ID"
+  },
+  "alerts_feedTypes": {
+    "message": "フィードの種類"
+  },
+  "alerts_urlContains": {
+    "message": "フィード URL に含まれる文字列"
+  },
+  "alerts_fixedScope": {
+    "message": "フィードの制限（読み取り専用）"
+  },
+  "alerts_monitoringDescription": {
+    "message": "ルールは新着項目の収集時に照合されます。重要度はスケジュールに影響しません。受信トレイの一致記録だけでは配信の成否はわかりません。一時停止すると、再び有効にするまで新しい照合は行われません。"
+  },
+  "alerts_checkMonitors": {
+    "message": "モニターのスケジュールを確認"
+  },
+  "alerts_checkActivity": {
+    "message": "アクティビティを確認"
+  },
+  "alerts_matchHelp": {
+    "message": "「エンティティ」と「分類」はテキストラベルです。どちらかの欄で「正規表現」を選ぶと有効になります。「含む」と「正規表現」は既定で大文字と小文字を区別しません。タイトル、要約、本文、URL、項目タグを改行でつないで照合します。フィードタグをカンマで区切ると、いずれかに一致するものが対象です。"
+  },
+  "alerts_resume": {
+    "message": "通知を再開"
+  },
+  "alerts_snooze": {
+    "message": "24時間ミュート"
+  },
+  "alerts_until": {
+    "message": "{{time}} まで通知を一時停止"
+  },
+  "alerts_muteHint": {
+    "message": "保存すると適用されます。通知の一時停止中も一致した項目は受信トレイに表示されます。"
+  },
+  "alerts_history": {
+    "message": "一致履歴"
+  },
+  "jobs_form_templateResolution": {
+    "message": "定期レポートは名前でテンプレートを読み込みます。以前にバージョンを保存していても、テンプレートの変更は今後のレポートに反映されます。"
+  },
+  "jobs_scope_incomplete": {
+    "message": "一部のフィードを読み込めませんでした。一覧に漏れがある可能性があります。"
+  },
+  "jobs_cloneReview": {
+    "message": "対象範囲、フィルター、スケジュール、出力を引き継いだコピーを一時停止状態で作成しました。メールの宛先は消去し、メールと Chatbook への配信はオフにしました。有効にする前に確認してください。"
+  },
+  "filters_conditionalSummary": {
+    "message": "収集予定 {{ingestable}} 件、除外 {{filtered}} 件、継承した取り込み方針により決まる項目 {{count}} 件。"
+  },
+  "filters_noMatch": {
+    "message": "一致するルールなし"
+  },
+  "filters_dependent": {
+    "message": "サンプル {{count}} 件の扱いは継承した取り込み方針で決まります。「フィルター」で方針を選択してください。"
+  },
+  "filters_includePolicy": {
+    "message": "取り込みルールがある場合"
+  },
+  "filters_inherit": {
+    "message": "組織またはサーバーの方針を継承"
+  },
+  "filters_require": {
+    "message": "取り込みルールへの一致を必須にする"
+  },
+  "filters_optional": {
+    "message": "一致しない項目も許可"
+  },
+  "filters_policyHelp": {
+    "message": "優先順に最初に一致したルールを適用します。フラグは取り込みに含まれません。無効な取り込みルールがあっても方針は適用されます。この端末での推定にはサンプルの項目のみを使用します。サーバーでは正規表現や日付の照合結果が異なる場合があります。"
+  },
+  "items_batch_report": {
+    "message": "{{count}} 件からレポートを作成"
+  },
+  "items_batch_pageOnly": {
+    "message": "ページやフィルターを変更するとチェックは解除されます。レポートキューは保持されます。"
+  },
+  "items_batch_singleRun": {
+    "message": "レポートを作成するには、同じ実行の更新項目を選択してください。"
+  },
+  "items_reportIncluded": {
+    "message": "レポートキューに追加しました。"
+  },
+  "items_reportRemoved": {
+    "message": "レポートキューから削除しました。"
+  },
+  "items_reportQueueError": {
+    "message": "レポートキューを更新できませんでした。"
+  },
+  "items_reportQueue": {
+    "message": "レポートキュー"
+  },
+  "items_removeFromReportQueue": {
+    "message": "レポートキューから削除"
+  },
+  "items_addToReportQueue": {
+    "message": "レポートキューに追加"
+  },
+  "items_seedAlert": {
+    "message": "記事からアラートを作成"
+  },
+  "reports_builder_queuedCount": {
+    "message": "キュー内の更新 {{count}} 件"
+  },
+  "reports_builder_sourceCount": {
+    "message": "ソース {{count}} 件"
+  },
+  "reports_builder_excludedCount": {
+    "message": "キューに未追加の更新 {{count}} 件"
+  },
+  "reports_only": {
+    "message": "レポートにのみ保存します。メール、Chatbook、音声はオフです。"
+  },
+  "reports_templateMissing": {
+    "message": "テンプレートを利用できません。別のテンプレートを選ぶか、選択したバージョンを復元してください。"
+  },
+  "reports_uncertain": {
+    "message": "生成を確認できませんでした。再試行する前に「レポート」を確認してください。"
+  },
+  "reports_changed": {
+    "message": "レポートの入力が変更されたか、読み込めませんでした。生成前に選択内容をすべて確認してください。"
+  },
+  "reports_refreshInputs": {
+    "message": "更新を再読み込み"
+  },
+  "reports_sample": {
+    "message": "全 {{total}} 件中 {{shown}} 件を表示"
+  },
+  "reports_less": {
+    "message": "先頭 8 件を表示"
+  },
+  "reports_all": {
+    "message": "すべての更新を表示"
+  },
+  "reports_fixedCount": {
+    "message": "選択した更新 {{count}} 件"
+  },
+  "reports_coverage": {
+    "message": "本文あり {{text}} 件 · 要約のみ {{summaries}} 件 · テキストなし {{missing}} 件 · URL なし {{origin}} 件"
+  },
+  "reports_unverified": {
+    "message": "生成後に根拠のスナップショットを確認してください。記述の真偽は検証されていません。"
+  },
+  "reports_basicChecks": {
+    "message": "基本チェックに合格"
+  },
+  "reports_otherUpdates": {
+    "message": "選択範囲外 {{count}} 件"
+  },
+  "outputs_audioRetry": {
+    "message": "「アクティビティ」で元の音声処理を確認し、再試行が可能になったら実行してください。"
+  },
+  "outputs_openActivity": {
+    "message": "アクティビティを開く"
+  },
+  "outputs_loadingOriginals": {
+    "message": "元の入力を確認中…"
+  },
+  "outputs_missingOriginals": {
+    "message": "元の入力を利用できません。更新を選択し直して新しいレポートを作成してください。"
+  },
+  "outputs_reselect": {
+    "message": "更新を選択"
+  },
+  "outputs_sameInputs": {
+    "message": "元の更新 {{count}} 件 · 追加・削除なし · {{format}} · テンプレートのバージョン {{version}}"
+  },
+  "outputs_latest": {
+    "message": "最新／既定"
+  },
+  "setup_scheduledSuccess": {
+    "message": "ブリーフィングを予約しました。フィード、フィルター、配信は「モニター」で編集できます。"
+  },
+  "setup_savedSuccess": {
+    "message": "モニターを保存しました。「モニター」で実行または編集できます。"
+  },
+  "items_descriptionRows": {
+    "message": "説明の行数"
+  },
+  "alerts_ruleSaved": {
+    "message": "ルールを保存しました · {{name}}"
+  },
+  "alerts_expired": {
+    "message": "期限切れ · {{time}}"
+  },
+  "alerts_expires": {
+    "message": "有効期限 · {{time}}"
+  },
+  "alerts_stopMatching": {
+    "message": "照合の終了日時（UTC）"
+  },
+  "alerts_stopHint": {
+    "message": "期限を設けない場合は空欄にします。期限を過ぎると受信トレイへの追加と通知が停止します。"
+  },
+  "alerts_notifier_logged": {
+    "message": "ローカルに記録済み"
+  },
+  "alerts_notifier_failed": {
+    "message": "ローカルへの記録に失敗"
+  },
+  "alerts_notifier_skipped": {
+    "message": "重要度が基準未満のためスキップ"
+  },
+  "alerts_notifier_batched": {
+    "message": "ダイジェストに追加済み"
+  },
+  "alerts_notifier_error": {
+    "message": "通知サービスのエラー"
+  },
+  "alerts_notifier_snoozed": {
+    "message": "一致時は通知を一時停止中"
+  },
+  "alerts_notifier_unknown": {
+    "message": "結果不明"
+  },
+  "alerts_notifier_label": {
+    "message": "通知"
+  },
+  "alerts_invalidExpiry": {
+    "message": "UTC で未来の日時を指定するか、終了日時を消去してください。"
+  },
+  "items_batch_chooseScope": {
+    "message": "複数の実行結果をまとめるには、先にウォッチリストを選択してください。"
+  },
+  "reports_evidence_origin": {
+    "message": "{{source}} · 実行 #{{run}} · モニター #{{job}}"
+  },
+  "reports_reviewSelection": {
+    "message": "「更新」で選択内容を確認"
+  },
+  "reports_combined": {
+    "message": "実行 {{count}} 件（{{runs}}）。実行 #{{primary}} に保存されます。チェックした記事のみが対象です。"
+  },
+  "reports_itemRun": {
+    "message": "実行 #{{id}}"
+  },
+  "assist_loading": {
+    "message": "設定済みのモデルを確認中…"
+  },
+  "assist_unavailable": {
+    "message": "利用できるモデルがありません。フレーズを直接入力するか、モデル設定を確認してください。"
+  },
+  "assist_retry": {
+    "message": "再試行"
+  },
+  "assist_privacy": {
+    "message": "選択したモデルに以下の質問だけを送信します。外部の提供元に送信され、料金が発生する場合があります。個人情報や機密情報は含めないでください。"
+  },
+  "assist_model": {
+    "message": "提供元とモデル"
+  },
+  "assist_choose": {
+    "message": "モデルを選択"
+  },
+  "assist_question": {
+    "message": "何を追跡しますか？"
+  },
+  "assist_send": {
+    "message": "質問を送信"
+  },
+  "assist_failed": {
+    "message": "使える候補がありません。質問を簡単にするか、フレーズを直接入力してください。"
+  },
+  "assist_review": {
+    "message": "フレーズを 1 つ選ぶとパターンを置き換え、「キーワード」と「含む」に設定します。除外、時間指定、複合条件には対応していません。保存前にテストしてください。"
+  },
+  "assist_phrase": {
+    "message": "候補のフレーズ {{number}}"
+  },
+  "assist_use": {
+    "message": "このフレーズを使う"
+  },
+  "assist_remove": {
+    "message": "削除"
+  },
+  "assist_close": {
+    "message": "候補を閉じる"
+  },
+  "assist_open": {
+    "message": "AI にフレーズを提案してもらう"
+  },
+  "draft_unavailable": {
+    "message": "下書きを保存できません。変更を保持するには、この編集画面を開いたままにしてください。"
+  },
+  "draft_unsafe": {
+    "message": "下書きを保存する前に認証情報や非公開リンクを削除してください。"
+  },
+  "draft_invalid": {
+    "message": "この下書きは期限切れか、無効になっています。"
+  },
+  "draft_restored": {
+    "message": "下書きを復元しました。送信前に変更内容を確認してください。"
+  },
+  "draft_notice": {
+    "message": "下書きはブラウザーのこのタブに最長 24 時間保存されます。機密情報は含めないでください。"
+  },
+  "draft_save": {
+    "message": "このタブに下書きを保存"
+  },
+  "draft_resume": {
+    "message": "下書きを再開"
+  },
+  "draft_discard": {
+    "message": "下書きを破棄"
+  },
+  "draft_saved": {
+    "message": "下書きの保存日時は {{date}} です。"
+  },
+  "draft_reportFields": {
+    "message": "タイトルとレポート設定を保存します。再開するにはこの実行を開き直すか、同じ記事にチェックを入れてください。生成前に現在の入力内容を確認してください。"
+  },
+  "draft_briefingFields": {
+    "message": "選択済みの既存フィード、スケジュール、執筆設定を保存します。復元後にフィードを確認してください。URL、配信、音声、提供元、テスト結果は保存されません。新規作成前に、テスト済みの下書きが「モニター」にないか確認してください。"
+  },
+  "reports_combined_one": {
+    "message": "実行 {{count}} 件（{{runs}}）。実行 #{{primary}} に保存されます。チェックした記事のみが対象です。"
+  },
+  "reports_sourceChoice": {
+    "message": "どの更新をレポートに含めますか？"
+  },
+  "alerts_exactHint": {
+    "message": "結合した全文に一致（大文字と小文字を区別）"
+  },
+  "alerts_caseHint": {
+    "message": "既定では大文字と小文字を区別しません。"
+  },
+  "reports_fixedCount_one": {
+    "message": "選択した更新 {{count}} 件"
+  },
+  "filters_policyUnknown": {
+    "message": "Depends on inherited policy"
   }
 }

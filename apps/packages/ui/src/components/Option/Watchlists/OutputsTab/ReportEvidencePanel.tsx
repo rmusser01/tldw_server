@@ -130,6 +130,14 @@ export const ReportEvidencePanel: React.FC<ReportEvidencePanelProps> = ({
     ),
     [t]
   )
+  const describeSource = useCallback((item: WatchlistReportEvidenceItem) => {
+    const source = item.source_name || `Source #${item.source_id ?? "-"}`
+    return item.run_id && item.job_id
+      ? t("watchlists:reports.evidence.origin", "{{source}} · Run #{{run}} · Monitor #{{job}}", {
+          source, run: item.run_id, job: item.job_id
+        })
+      : source
+  }, [t])
 
   const includedColumns: ColumnsType<WatchlistReportEvidenceItem> = useMemo(
     () => [
@@ -148,7 +156,7 @@ export const ReportEvidencePanel: React.FC<ReportEvidencePanelProps> = ({
       {
         title: t("watchlists:reports.evidence.columns.source", "Source"),
         key: "source",
-        render: (_, item) => item.source_name || `Source #${item.source_id ?? "-"}`
+        render: (_, item) => describeSource(item)
       },
       {
         title: t("watchlists:reports.evidence.columns.published", "Published"),
@@ -192,7 +200,7 @@ export const ReportEvidencePanel: React.FC<ReportEvidencePanelProps> = ({
         }
       }
     ],
-    [handleOpenInUpdates, renderAlertEvidence, renderReviewState, t]
+    [describeSource, handleOpenInUpdates, renderAlertEvidence, renderReviewState, t]
   )
 
   const renderConstrainedIncludedEvidence = (items: WatchlistReportEvidenceItem[]) => (
@@ -218,7 +226,7 @@ export const ReportEvidencePanel: React.FC<ReportEvidencePanelProps> = ({
                   {t("watchlists:reports.evidence.columns.source", "Source")}
                 </div>
                 <span className="text-text-muted">
-                  {item.source_name || `Source #${item.source_id ?? "-"}`}
+                  {describeSource(item)}
                 </span>
               </div>
               <div>
@@ -252,7 +260,7 @@ export const ReportEvidencePanel: React.FC<ReportEvidencePanelProps> = ({
                 {t("watchlists:reports.evidence.openInUpdates", "Open in Updates")}
               </Button>
               {safeUrl ? (
-                <a href={safeUrl} target="_blank" rel="noreferrer" className="text-sm text-primary hover:underline">
+                <a href={safeUrl} target="_blank" rel="noreferrer" className="text-sm !text-text underline underline-offset-2 hover:decoration-2 focus-visible:outline">
                   {t("watchlists:reports.evidence.openSource", "Open source")}
                 </a>
               ) : null}

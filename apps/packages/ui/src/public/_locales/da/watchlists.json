@@ -7036,5 +7036,422 @@
   },
   "setupWizard_startModes_starterPack": {
     "message": "Start fra en startpakke"
+  },
+  "setupWizard_dailyName": {
+    "message": "Dagligt overblik"
+  },
+  "setupWizard_startDaily": {
+    "message": "Opret et dagligt overblik"
+  },
+  "overview_pipelineSetup_briefing_relevance": {
+    "message": "Valgene ændrer teksten. Afgræns emner under Overvågninger → Filtre i avanceret tilstand."
+  },
+  "overview_pipelineSetup_test_manualReady": {
+    "message": "Test fuldført. Gem til manuel brug og vælg Kør nu under Overvågninger."
+  },
+  "overview_pipelineSetup_test_manualReview": {
+    "message": "Ingen automatiske tjek ved lagring. Kør nu under Overvågninger opretter rapporten med den valgte levering."
+  },
+  "overview_pipelineSetup_activate_saveFailed": {
+    "message": "Kunne ikke gemme overvågningen. {{message}}"
+  },
+  "overview_pipelineSetup_manualSaved": {
+    "message": "Gemt til manuel brug. Vælg Kør nu under Overvågninger."
+  },
+  "overview_pipelineSetup_feedSearch": {
+    "message": "Søg efter navn eller URL"
+  },
+  "overview_pipelineSetup_feedCount": {
+    "message": "{{visible}} / {{total}} vist · {{count}} valgt"
+  },
+  "overview_pipelineSetup_processing_text": {
+    "message": "Skabelonen {{template}} hentes efter navn. Ændringer kan påvirke fremtidige rapporter. En sprogmodel er muligvis overflødig."
+  },
+  "overview_pipelineSetup_processing_audio": {
+    "message": "Taletjeneste {{provider}} · Model {{model}} · Prøve op til 60 s. Slå lyd fra for kun at få tekst."
+  },
+  "overview_pipelineSetup_processing_default": {
+    "message": "Serverens standard"
+  },
+  "overview_pipelineSetup_processing_noSpeech": {
+    "message": "Teksttest bruger ikke talesyntese."
+  },
+  "overview_pipelineSetup_processing_unknown": {
+    "message": "Pris og hukommelse ukendt. Tilgængelighed og lokal behandling er ikke bekræftet. Eksterne tjenester kan modtage kildetekst."
+  },
+  "overview_pipelineSetup_manualSave": {
+    "message": "Gem til manuel brug"
+  },
+  "overview_manualSaved": {
+    "message": "Gemt til manuel brug uden automatiske tjek. Vælg Kør nu i Overvågninger for at oprette en rapport."
+  },
+  "overview_scheduledNext": {
+    "message": "Briefingen er planlagt. Næste tjek i lokal tid er {{date}}. Find udgaverne i Rapporter."
+  },
+  "overview_scheduledSaved": {
+    "message": "Briefingen er planlagt. Se næste kørsel i Overvågninger og udgaverne i Rapporter."
+  },
+  "overview_editFuture": {
+    "message": "Rediger kommende briefinger"
+  },
+  "overview_openMonitors": {
+    "message": "Åbn Overvågninger"
+  },
+  "overview_dismissReceipt": {
+    "message": "Luk"
+  },
+  "alerts_trial_action": {
+    "message": "Test på seneste elementer"
+  },
+  "alerts_trial_limit": {
+    "message": "Tester op til 50 nyligt indsamlede elementer. Der oprettes ingen regel, post i indbakken eller notifikation."
+  },
+  "alerts_trial_error": {
+    "message": "Testen kunne ikke køres. Tjek mønsteret, forenkl eventuelle regulære udtryk, og prøv igen."
+  },
+  "alerts_trial_counts": {
+    "message": "{{checked}} tjekket · {{eligible}} omfattet · {{matched}} match"
+  },
+  "alerts_trial_empty": {
+    "message": "Ingen nye data. Se overvågningskørsler i Aktivitet."
+  },
+  "alerts_trial_scope": {
+    "message": "Ingen feeds i stikprøven opfylder kravene. Tjek tags og feed-id'er."
+  },
+  "alerts_trial_quiet": {
+    "message": "Ingen match i stikprøven. Prøv en kortere frase eller Indeholder."
+  },
+  "alerts_feedIds": {
+    "message": "Feed-id'er"
+  },
+  "alerts_feedTypes": {
+    "message": "Feedtyper"
+  },
+  "alerts_urlContains": {
+    "message": "Feedets webadresse indeholder"
+  },
+  "alerts_fixedScope": {
+    "message": "Feedbegrænsninger (skrivebeskyttet)"
+  },
+  "alerts_monitoringDescription": {
+    "message": "Regler tjekker nye elementer, når de indsamles. Alvorlighed angiver vigtighed og ændrer ikke tidsplanen. Et match i indbakken bekræfter ikke levering. En pause stopper nye match, indtil du aktiverer reglen igen."
+  },
+  "alerts_checkMonitors": {
+    "message": "Tjek tidsplaner for overvågninger"
+  },
+  "alerts_checkActivity": {
+    "message": "Gennemgå Aktivitet"
+  },
+  "alerts_matchHelp": {
+    "message": "Entitet og Klassifikation er tekstetiketter. Regex i et af felterne aktiverer regulære udtryk. Indeholder og Regex skelner som standard ikke mellem store og små bogstaver. Matchning samler titel, resumé, indhold, webadresse og tags med linjeskift. Adskil feedtags med kommaer for at tillade match på mindst ét af dem."
+  },
+  "alerts_resume": {
+    "message": "Genoptag notifikationer"
+  },
+  "alerts_snooze": {
+    "message": "Slå fra i 24 timer"
+  },
+  "alerts_until": {
+    "message": "Notifikationer slået fra indtil {{time}}"
+  },
+  "alerts_muteHint": {
+    "message": "Gem for at anvende. Match vises stadig i indbakken under pausen."
+  },
+  "alerts_history": {
+    "message": "Matchhistorik"
+  },
+  "jobs_form_templateResolution": {
+    "message": "Planlagte rapporter henter skabelonen efter navn. Ændringer i skabelonen påvirker kommende rapporter, selv hvis en version tidligere er gemt."
+  },
+  "jobs_scope_incomplete": {
+    "message": "Nogle feeds kunne ikke indlæses. Listen kan være ufuldstændig."
+  },
+  "jobs_cloneReview": {
+    "message": "Kopi oprettet på pause med samme omfang, filtre, tidsplan og output. Mailmodtagerne er fjernet, og levering via mail og Chatbook er slået fra. Gennemgå kopien før aktivering."
+  },
+  "filters_conditionalSummary": {
+    "message": "{{ingestable}} til indsamling, {{filtered}} filtreret fra, {{count}} afhænger af den nedarvede medtagelsespolitik."
+  },
+  "filters_noMatch": {
+    "message": "Ingen matchende regel"
+  },
+  "filters_dependent": {
+    "message": "{{count}} eksempler afhænger af den nedarvede medtagelsespolitik. Vælg en politik i Filtre for at afklare dem."
+  },
+  "filters_includePolicy": {
+    "message": "Når der findes regler for medtagelse"
+  },
+  "filters_inherit": {
+    "message": "Brug organisationens eller serverens politik"
+  },
+  "filters_require": {
+    "message": "Kræv match med en regel for medtagelse"
+  },
+  "filters_optional": {
+    "message": "Tillad elementer uden match"
+  },
+  "filters_policyHelp": {
+    "message": "Første match i prioritetsrækkefølge gælder. Et flag tæller ikke som medtagelse. Også deaktiverede regler for medtagelse udløser politikken. Det lokale estimat bruger kun felter i stikprøven. Serverens matchning af regulære udtryk og datoer kan afvige."
+  },
+  "items_batch_report": {
+    "message": "Rapport fra {{count}}"
+  },
+  "items_batch_pageOnly": {
+    "message": "Skift af side eller filtre fjerner markeringerne. Rapportkøen forbliver gemt."
+  },
+  "items_batch_singleRun": {
+    "message": "Vælg opdateringer fra én kørsel for at oprette en rapport."
+  },
+  "items_reportIncluded": {
+    "message": "Føjet til rapportkøen."
+  },
+  "items_reportRemoved": {
+    "message": "Fjernet fra rapportkøen."
+  },
+  "items_reportQueueError": {
+    "message": "Rapportkøen kunne ikke opdateres."
+  },
+  "items_reportQueue": {
+    "message": "Rapportkø"
+  },
+  "items_removeFromReportQueue": {
+    "message": "Fjern fra rapportkø"
+  },
+  "items_addToReportQueue": {
+    "message": "Føj til rapportkø"
+  },
+  "items_seedAlert": {
+    "message": "Opret advarsel fra artikel"
+  },
+  "reports_builder_queuedCount": {
+    "message": "{{count}} opdateringer i kø"
+  },
+  "reports_builder_sourceCount": {
+    "message": "{{count}} kilder"
+  },
+  "reports_builder_excludedCount": {
+    "message": "{{count}} opdateringer uden for køen"
+  },
+  "reports_only": {
+    "message": "Gem kun i Rapporter. E-mail, Chatbook og lyd er slået fra."
+  },
+  "reports_templateMissing": {
+    "message": "Skabelonen er ikke tilgængelig. Vælg en anden, eller gendan den valgte version."
+  },
+  "reports_uncertain": {
+    "message": "Oprettelsen kunne ikke bekræftes. Tjek Rapporter, før du prøver igen."
+  },
+  "reports_changed": {
+    "message": "Rapportgrundlaget er ændret eller kunne ikke indlæses. Gennemgå hele valget, før du opretter rapporten."
+  },
+  "reports_refreshInputs": {
+    "message": "Genindlæs opdateringer"
+  },
+  "reports_sample": {
+    "message": "Viser {{shown}} af {{total}}"
+  },
+  "reports_less": {
+    "message": "Vis de første otte"
+  },
+  "reports_all": {
+    "message": "Vis alle opdateringer"
+  },
+  "reports_fixedCount": {
+    "message": "{{count}} valgte opdateringer"
+  },
+  "reports_coverage": {
+    "message": "Artikeltekst tilgængelig {{text}} · Kun resumé {{summaries}} · Ingen tekst {{missing}} · Manglende webadresse {{origin}}"
+  },
+  "reports_unverified": {
+    "message": "Tjek det gemte kildegrundlag efter oprettelsen. Påstandene er ikke verificeret."
+  },
+  "reports_basicChecks": {
+    "message": "Grundlæggende tjek bestået"
+  },
+  "reports_otherUpdates": {
+    "message": "{{count}} uden for valget"
+  },
+  "outputs_audioRetry": {
+    "message": "Åbn Aktivitet for at se det oprindelige lydtrin og prøve igen, når det er muligt."
+  },
+  "outputs_openActivity": {
+    "message": "Åbn Aktivitet"
+  },
+  "outputs_loadingOriginals": {
+    "message": "Tjekker det oprindelige grundlag…"
+  },
+  "outputs_missingOriginals": {
+    "message": "Det oprindelige grundlag er ikke tilgængeligt. Vælg opdateringer igen for at oprette en ny rapport."
+  },
+  "outputs_reselect": {
+    "message": "Vælg opdateringer"
+  },
+  "outputs_sameInputs": {
+    "message": "{{count}} oprindelige opdateringer · Intet tilføjet eller fjernet · {{format}} · Skabelonversion {{version}}"
+  },
+  "outputs_latest": {
+    "message": "seneste/standard"
+  },
+  "setup_scheduledSuccess": {
+    "message": "Briefingen er planlagt. Rediger feeds, filtre eller levering i Overvågninger."
+  },
+  "setup_savedSuccess": {
+    "message": "Overvågning gemt. Kør eller rediger den i Overvågninger."
+  },
+  "items_descriptionRows": {
+    "message": "Beskrivelseslinjer"
+  },
+  "alerts_ruleSaved": {
+    "message": "Regel gemt · {{name}}"
+  },
+  "alerts_expired": {
+    "message": "Udløbet · {{time}}"
+  },
+  "alerts_expires": {
+    "message": "Udløber · {{time}}"
+  },
+  "alerts_stopMatching": {
+    "message": "Stop matchning (UTC)"
+  },
+  "alerts_stopHint": {
+    "message": "Lad feltet stå tomt, hvis der ikke er en slutdato. Når reglen udløber, stopper både nye match i indbakken og notifikationer."
+  },
+  "alerts_notifier_logged": {
+    "message": "Logget lokalt"
+  },
+  "alerts_notifier_failed": {
+    "message": "Lokal logning mislykkedes"
+  },
+  "alerts_notifier_skipped": {
+    "message": "Sprunget over på grund af grænsen for alvorlighed"
+  },
+  "alerts_notifier_batched": {
+    "message": "I kø til oversigten"
+  },
+  "alerts_notifier_error": {
+    "message": "Fejl i notifikationstjenesten"
+  },
+  "alerts_notifier_snoozed": {
+    "message": "Notifikationer var sat på pause ved match"
+  },
+  "alerts_notifier_unknown": {
+    "message": "Ukendt resultat"
+  },
+  "alerts_notifier_label": {
+    "message": "Notifikation"
+  },
+  "alerts_invalidExpiry": {
+    "message": "Vælg et fremtidigt tidspunkt i UTC, eller fjern slutdatoen."
+  },
+  "items_batch_chooseScope": {
+    "message": "Vælg en overvågningsliste, før du kombinerer opdateringer fra flere kørsler."
+  },
+  "reports_evidence_origin": {
+    "message": "{{source}} · Kørsel nr. {{run}} · Overvågning nr. {{job}}"
+  },
+  "reports_reviewSelection": {
+    "message": "Gennemgå valget i Opdateringer"
+  },
+  "reports_combined": {
+    "message": "{{count}} kørsler ({{runs}}). Gemmes under kørsel nr. {{primary}}. Kun markerede artikler medtages."
+  },
+  "reports_itemRun": {
+    "message": "Kørsel nr. {{id}}"
+  },
+  "assist_loading": {
+    "message": "Tjekker konfigurerede modeller…"
+  },
+  "assist_unavailable": {
+    "message": "Ingen konfigureret model er tilgængelig. Indtast selv en frase, eller tjek modelindstillingerne."
+  },
+  "assist_retry": {
+    "message": "Prøv igen"
+  },
+  "assist_privacy": {
+    "message": "Kun spørgsmålet nedenfor sendes til den valgte model. Udbyderen kan være ekstern og tage betaling for brugen. Undlad private oplysninger."
+  },
+  "assist_model": {
+    "message": "Udbyder og model"
+  },
+  "assist_choose": {
+    "message": "Vælg en model"
+  },
+  "assist_question": {
+    "message": "Hvad vil du følge?"
+  },
+  "assist_send": {
+    "message": "Send spørgsmål"
+  },
+  "assist_failed": {
+    "message": "Intet brugbart forslag. Prøv et enklere spørgsmål, eller skriv selv en frase."
+  },
+  "assist_review": {
+    "message": "Vælg én frase for at erstatte mønsteret med Nøgleord og Indeholder. Undtagelser, tidsstyring og kombinerede betingelser understøttes ikke. Test, før du gemmer."
+  },
+  "assist_phrase": {
+    "message": "Foreslået frase {{number}}"
+  },
+  "assist_use": {
+    "message": "Brug frase"
+  },
+  "assist_remove": {
+    "message": "Fjern"
+  },
+  "assist_close": {
+    "message": "Luk forslag"
+  },
+  "assist_open": {
+    "message": "Få AI til at foreslå en frase"
+  },
+  "draft_unavailable": {
+    "message": "Kladder kan ikke gemmes. Hold editoren åben for at beholde ændringerne."
+  },
+  "draft_unsafe": {
+    "message": "Fjern loginoplysninger og private links, før du gemmer en kladde."
+  },
+  "draft_invalid": {
+    "message": "Kladden er udløbet eller ikke længere gyldig."
+  },
+  "draft_restored": {
+    "message": "Kladden er gendannet. Gennemgå dine ændringer, før du sender."
+  },
+  "draft_notice": {
+    "message": "Gemte kladder bliver i denne browserfane i op til 24 timer. Undlad fortrolige oplysninger."
+  },
+  "draft_save": {
+    "message": "Gem kladde i denne fane"
+  },
+  "draft_resume": {
+    "message": "Fortsæt med kladde"
+  },
+  "draft_discard": {
+    "message": "Kassér kladde"
+  },
+  "draft_saved": {
+    "message": "Kladde gemt {{date}}."
+  },
+  "draft_reportFields": {
+    "message": "Gemmer titel og rapportindstillinger. Åbn kørslen igen, eller markér de samme artikler for at fortsætte. Gennemgå det aktuelle grundlag, før du opretter rapporten."
+  },
+  "draft_briefingFields": {
+    "message": "Gem valgte feeds, tidsplan og skriveindstillinger. Gennemgå feeds efter gendannelse. Webadresser, levering, stemmer, udbydere og testresultater udelades. Se efter tidligere testede kladder i Overvågninger, før du opretter en ny."
+  },
+  "reports_combined_one": {
+    "message": "{{count}} kørsel ({{runs}}). Gemmes under kørsel nr. {{primary}}. Kun markerede artikler medtages."
+  },
+  "reports_sourceChoice": {
+    "message": "Hvilke opdateringer skal rapporten indeholde?"
+  },
+  "alerts_exactHint": {
+    "message": "Hele den samlede tekst, med forskel på store og små bogstaver"
+  },
+  "alerts_caseHint": {
+    "message": "Skelner som standard ikke mellem store og små bogstaver."
+  },
+  "reports_fixedCount_one": {
+    "message": "{{count}} valgt opdatering"
+  },
+  "filters_policyUnknown": {
+    "message": "Depends on inherited policy"
   }
 }

@@ -176,7 +176,9 @@
     },
     "boundaries": {
       "alerts": "Les alertes de correspondance de contenu viennent plus tard. Cette configuration définit la liste de veille et son périmètre de collecte initial."
-    }
+    },
+    "dailyName": "Synthèse quotidienne",
+    "startDaily": "Créer une synthèse quotidienne"
   },
   "orientation": {
     "showTabGuidance": "Afficher l’aide des onglets",
@@ -516,7 +518,8 @@
       "briefing": {
         "question": "Que créez-vous ?",
         "help": "Choisissez la forme éditoriale. Chaque option reste fondée sur les flux sélectionnés.",
-        "advanced": "Paramètres avancés du briefing"
+        "advanced": "Paramètres avancés du briefing",
+        "relevance": "Ces réglages modifient la rédaction. Pour limiter les sujets, utilisez Moniteurs → Filtres en mode avancé."
       },
       "formats": {
         "concise_briefing": "Briefing concis",
@@ -647,11 +650,14 @@
           "skipped": "Ignoré",
           "cancelled": "Annulé"
         },
-        "turnOffAudio": "Désactiver l'audio"
+        "turnOffAudio": "Désactiver l'audio",
+        "manualReady": "Test terminé. Enregistrez pour un usage manuel puis choisissez Exécuter maintenant dans Moniteurs.",
+        "manualReview": "Aucune vérification automatique à l’enregistrement. Exécuter maintenant dans Moniteurs crée le rapport avec la diffusion choisie."
       },
       "activate": {
         "ready": "Planification activée.",
-        "failed": "Impossible d’activer la planification. Votre brouillon est enregistré. {{message}}"
+        "failed": "Impossible d’activer la planification. Votre brouillon est enregistré. {{message}}",
+        "saveFailed": "Impossible d’enregistrer le moniteur. {{message}}"
       },
       "validation": {
         "sourcesRequired": "Choisissez au moins un flux avant de continuer.",
@@ -671,7 +677,18 @@
         "audioMinutesInvalid": "Saisissez une durée de 1 à 60 minutes.",
         "emailInvalid": "Saisissez au moins une adresse e-mail valide."
       },
-      "validationError": "Vérifiez les champs en surbrillance avant de continuer."
+      "validationError": "Vérifiez les champs en surbrillance avant de continuer.",
+      "manualSaved": "Enregistré pour un usage manuel. Choisissez Exécuter maintenant dans Moniteurs.",
+      "feedSearch": "Rechercher un flux par nom ou URL",
+      "feedCount": "{{visible}} / {{total}} affichés · {{count}} sélectionnés",
+      "processing": {
+        "text": "Le modèle {{template}} est chargé par nom. Les modifications peuvent affecter les prochains rapports. Un modèle de langue peut être inutile.",
+        "audio": "Fournisseur vocal {{provider}} · Modèle {{model}} · Extrait de 60 s maximum. Désactivez l’audio dans Synthèse pour le texte seul.",
+        "default": "Valeur par défaut du serveur",
+        "noSpeech": "Les tests de texte seul n’utilisent pas la synthèse vocale.",
+        "unknown": "Coût et mémoire inconnus. Disponibilité et traitement local non vérifiés. Les prestataires externes peuvent recevoir le contenu des sources."
+      },
+      "manualSave": "Enregistrer pour un usage manuel"
     },
     "setupComplete": {
       "title": "Configuration terminée",
@@ -883,7 +900,13 @@
       "monitorsActive": "{{active}} actifs sur {{total}}",
       "unread": "Non lus : {{count}}",
       "running": "{{count}} en cours"
-    }
+    },
+    "manualSaved": "Enregistré pour utilisation manuelle. Aucune vérification automatique. Choisissez « Exécuter maintenant » dans Moniteurs pour créer un rapport.",
+    "scheduledNext": "Bulletin planifié. Prochaine vérification en heure locale {{date}}. Retrouvez les éditions dans Rapports.",
+    "scheduledSaved": "Bulletin planifié. Consultez la prochaine exécution dans Moniteurs et les éditions dans Rapports.",
+    "editFuture": "Modifier les prochains bulletins",
+    "openMonitors": "Ouvrir Moniteurs",
+    "dismissReceipt": "Fermer"
   },
   "guide": {
     "title": "Visite guidée des listes de veille",
@@ -1217,7 +1240,47 @@
     "selectRuleAria": "Select rule {{name}}",
     "toggleRuleAria": "Toggle rule {{name}}",
     "editRuleAria": "Edit rule {{name}}",
-    "deleteRuleAria": "Delete rule {{name}}"
+    "deleteRuleAria": "Delete rule {{name}}",
+    "trial": {
+      "action": "Tester sur les éléments récents",
+      "limit": "Teste jusqu’à 50 éléments collectés récemment. Aucune règle, entrée dans la boîte de réception ou notification ne sera créée.",
+      "error": "Échec du test. Vérifiez le motif, simplifiez les expressions régulières et réessayez.",
+      "counts": "{{checked}} vérifiés · {{eligible}} dans le périmètre · {{matched}} correspondances",
+      "empty": "Aucune donnée récente. Vérifiez les exécutions des moniteurs dans Activité.",
+      "scope": "Aucun flux de l’échantillon ne répond à ces restrictions. Vérifiez les étiquettes et les identifiants des flux.",
+      "quiet": "Aucune correspondance dans cet échantillon. Essayez une expression plus courte ou « Contient »."
+    },
+    "feedIds": "Identifiants des flux",
+    "feedTypes": "Types de flux",
+    "urlContains": "L’URL du flux contient",
+    "fixedScope": "Restrictions des flux (lecture seule)",
+    "monitoringDescription": "Les règles vérifient les éléments dès leur collecte. La gravité indique l’importance sans modifier la planification. Une correspondance dans la boîte de réception ne confirme pas l’envoi. La mise en pause interrompt la détection jusqu’à la réactivation de la règle.",
+    "checkMonitors": "Vérifier la planification des moniteurs",
+    "checkActivity": "Consulter Activité",
+    "matchHelp": "« Entité » et « Classification » sont des libellés. « Regex » dans l’un des champs active les expressions régulières. Par défaut, « Contient » et « Regex » ignorent la casse. Pour la détection, le titre, le résumé, le contenu, l’URL et les étiquettes de l’élément sont séparés par des sauts de ligne. Séparez les étiquettes de flux par des virgules pour accepter l’une d’elles.",
+    "resume": "Réactiver les notifications",
+    "snooze": "Suspendre pendant 24 heures",
+    "until": "Notifications suspendues jusqu’à {{time}}",
+    "muteHint": "Enregistrez pour appliquer les modifications. Les correspondances restent visibles dans la boîte de réception pendant la suspension.",
+    "history": "Historique des correspondances",
+    "ruleSaved": "Règle enregistrée · {{name}}",
+    "expired": "Expiré · {{time}}",
+    "expires": "Expire · {{time}}",
+    "stopMatching": "Fin de la détection (UTC)",
+    "stopHint": "Laissez vide pour ne pas fixer de date de fin. À l’expiration, les correspondances dans la boîte de réception et les notifications cessent.",
+    "notifier": {
+      "logged": "Enregistré localement",
+      "failed": "Échec de la journalisation locale",
+      "skipped": "Ignoré en raison du seuil de gravité",
+      "batched": "En attente du récapitulatif",
+      "error": "Erreur du service de notifications",
+      "snoozed": "Notifications suspendues lors de la détection",
+      "unknown": "Résultat inconnu",
+      "label": "Notification"
+    },
+    "invalidExpiry": "Choisissez une heure future en UTC ou effacez la date de fin.",
+    "exactHint": "Tout le texte combiné, en respectant la casse",
+    "caseHint": "Ignore la casse par défaut."
   },
   "healthBar": {
     "toggleLabel": "Afficher ou masquer la barre d’état",
@@ -1864,7 +1927,8 @@
         "legacy": "Ancien modèle de listes de veille",
         "outputs": "Modèle de rapports"
       },
-      "updateOutputPreset": "Mettre à jour la sélection"
+      "updateOutputPreset": "Mettre à jour la sélection",
+      "templateResolution": "Les rapports planifiés chargent le modèle par son nom. Toute modification du modèle s’applique aux futurs rapports, même si une version a déjà été enregistrée."
     },
     "noFeeds": "Aucun flux sélectionné",
     "scope": {
@@ -1884,7 +1948,8 @@
         "groupCount_other": "{{count}} groupes",
         "tagCount_one": "{{count}} étiquette",
         "tagCount_other": "{{count}} étiquettes"
-      }
+      },
+      "incomplete": "Certains flux n’ont pas pu être chargés. La liste peut être incomplète."
     },
     "preview": {
       "button": "Aperçu",
@@ -1934,7 +1999,8 @@
         "regex": "regex"
       }
     },
-    "tableAria": "Tableau des moniteurs"
+    "tableAria": "Tableau des moniteurs",
+    "cloneReview": "Copie créée en pause avec le même périmètre, les mêmes filtres, la même planification et la même sortie. Les destinataires ont été retirés et les envois par e-mail et Chatbook désactivés. Vérifiez la copie avant de l’activer."
   },
   "filters": {
     "noFilters": "Aucun filtre configuré. Tous les éléments seront inclus.",
@@ -1992,7 +2058,16 @@
     "moveUp": "Monter",
     "presets": "Préréglages",
     "priority": "Priorité",
-    "selectPreset": "Sélectionnez un préréglage"
+    "selectPreset": "Sélectionnez un préréglage",
+    "conditionalSummary": "{{ingestable}} à collecter, {{filtered}} filtrés, {{count}} dépendent de la politique d’inclusion héritée.",
+    "noMatch": "Aucune règle correspondante",
+    "dependent": "{{count}} exemples dépendent de la politique d’inclusion héritée. Choisissez une politique dans Filtres pour déterminer leur résultat.",
+    "includePolicy": "En présence de règles d’inclusion",
+    "inherit": "Hériter de la politique de l’organisation ou du serveur",
+    "require": "Exiger une correspondance avec une règle d’inclusion",
+    "optional": "Autoriser les éléments sans correspondance",
+    "policyHelp": "La première correspondance par ordre de priorité l’emporte. Un marquage ne vaut pas inclusion. Même les règles d’inclusion désactivées déclenchent cette politique. L’estimation locale se limite aux champs de l’échantillon. Le serveur peut traiter différemment les dates et les expressions régulières.",
+    "policyUnknown": "Depends on inherited policy"
   },
   "schedule": {
     "presets": "Préréglages de planification",
@@ -2424,7 +2499,11 @@
       "confirmSelectedUnreadTitle": "Mark selected updates as unread?",
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
-      "queueSelected": "Queue for briefing"
+      "queueSelected": "Queue for briefing",
+      "report": "Rapport à partir de {{count}} éléments",
+      "pageOnly": "Changer de page ou de filtres décoche les éléments. La file du rapport reste enregistrée.",
+      "singleRun": "Sélectionnez les nouveautés d’une seule exécution pour créer un rapport.",
+      "chooseScope": "Choisissez une liste de veille avant de regrouper les nouveautés de plusieurs exécutions."
     },
     "savedViews": {
       "label": "Vues enregistrées",
@@ -2538,7 +2617,15 @@
     "showPipelineFilters": "Show pipeline filters",
     "bulkToolsToggle": "Bulk actions",
     "previousUpdate": "Previous update",
-    "nextUpdate": "Next update"
+    "nextUpdate": "Next update",
+    "reportIncluded": "Ajout à la file du rapport effectué.",
+    "reportRemoved": "Retrait de la file du rapport effectué.",
+    "reportQueueError": "Échec de la mise à jour de la file du rapport.",
+    "reportQueue": "File du rapport",
+    "removeFromReportQueue": "Retirer de la file du rapport",
+    "addToReportQueue": "Ajouter à la file du rapport",
+    "seedAlert": "Créer une alerte à partir de l’article",
+    "descriptionRows": "Lignes de description"
   },
   "reports": {
     "builder": {
@@ -2579,7 +2666,10 @@
       "allowWeakEvidence": "Allow weak evidence",
       "queueErrorTitle": "Failed to load queued updates",
       "selectedOfTotal": "{{selected}} of {{total}} selected",
-      "queueUnavailable": "Queued updates unavailable"
+      "queueUnavailable": "Queued updates unavailable",
+      "queuedCount": "{{count}} nouveautés en attente",
+      "sourceCount": "{{count}} sources",
+      "excludedCount": "{{count}} nouveautés hors file"
     },
     "presets": {
       "cti": "CTI / OSINT",
@@ -2629,8 +2719,28 @@
         "link": "Lien"
       },
       "errorFallback": "Evidence snapshot could not be loaded.",
-      "openInUpdates": "Open in Updates"
-    }
+      "openInUpdates": "Open in Updates",
+      "origin": "{{source}} · Exécution n° {{run}} · Moniteur n° {{job}}"
+    },
+    "only": "Enregistrer dans Rapports uniquement. E-mail, Chatbook et audio désactivés.",
+    "templateMissing": "Modèle indisponible. Choisissez-en un autre ou restaurez la version sélectionnée.",
+    "uncertain": "Génération non confirmée. Consultez Rapports avant de réessayer.",
+    "changed": "Les données du rapport ont changé ou n’ont pas pu être chargées. Vérifiez toute la sélection avant la génération.",
+    "refreshInputs": "Recharger les nouveautés",
+    "sample": "{{shown}} affichées sur {{total}}",
+    "less": "Afficher les huit premières",
+    "all": "Afficher toutes les nouveautés",
+    "fixedCount": "{{count}} nouveautés sélectionnées",
+    "coverage": "Texte disponible {{text}} · Résumé seul {{summaries}} · Sans texte {{missing}} · URL manquante {{origin}}",
+    "unverified": "Consultez les éléments de preuve enregistrés après la génération. Les affirmations n’ont pas été vérifiées.",
+    "basicChecks": "Vérifications de base réussies",
+    "otherUpdates": "{{count}} hors sélection",
+    "reviewSelection": "Vérifier la sélection dans Nouveautés",
+    "combined": "{{count}} exécutions ({{runs}}). Enregistré sous l’exécution n° {{primary}}. Seuls les articles cochés sont inclus.",
+    "itemRun": "Exécution n° {{id}}",
+    "combined_one": "{{count}} exécution ({{runs}}). Enregistré sous l’exécution n° {{primary}}. Seuls les articles cochés sont inclus.",
+    "sourceChoice": "Quelles actualités inclure dans ce rapport ?",
+    "fixedCount_one": "{{count}} actualité sélectionnée"
   },
   "outputs": {
     "title": "Rapports",
@@ -2762,7 +2872,14 @@
     "retryDeliveryAdapter": "Retry {{adapter}} delivery",
     "pageIndicator": "Page {{page}} of {{total}}",
     "deliveryIssuesShowIssues": "Show issues",
-    "deliveryIssuesOpenActivity": "Open Activity"
+    "deliveryIssuesOpenActivity": "Open Activity",
+    "audioRetry": "Ouvrez Activité pour examiner l’étape audio initiale et la relancer dès que possible.",
+    "openActivity": "Ouvrir Activité",
+    "loadingOriginals": "Vérification des données initiales…",
+    "missingOriginals": "Données initiales indisponibles. Sélectionnez à nouveau les nouveautés pour créer un autre rapport.",
+    "reselect": "Sélectionner les nouveautés",
+    "sameInputs": "{{count}} nouveautés initiales · Aucun ajout ni retrait · {{format}} · Version du modèle {{version}}",
+    "latest": "dernière/par défaut"
   },
   "templates": {
     "title": "Modèles",
@@ -3218,5 +3335,39 @@
     "appliedSummaryWithExisting_one": "{{count}} nouveau flux ajouté ({{existing}} déjà suivis) à {{name}}.",
     "appliedSummaryWithExisting_other": "{{count}} nouveaux flux ajoutés ({{existing}} déjà suivis) à {{name}}.",
     "discoverMoreWithAi": "Découvrir plus avec l'IA"
+  },
+  "setup": {
+    "scheduledSuccess": "Bulletin planifié. Modifiez les flux, les filtres ou les envois dans Moniteurs.",
+    "savedSuccess": "Moniteur enregistré. Exécutez-le ou modifiez-le dans Moniteurs."
+  },
+  "assist": {
+    "loading": "Vérification des modèles configurés…",
+    "unavailable": "Aucun modèle configuré disponible. Saisissez une expression ou vérifiez les paramètres des modèles.",
+    "retry": "Réessayer",
+    "privacy": "Seule la question ci-dessous sera envoyée au modèle choisi. Son fournisseur peut être externe et facturer l’utilisation. Omettez les données privées.",
+    "model": "Fournisseur et modèle",
+    "choose": "Choisir un modèle",
+    "question": "Que souhaitez-vous suivre ?",
+    "send": "Envoyer la question",
+    "failed": "Aucune suggestion exploitable. Simplifiez la question ou saisissez une expression.",
+    "review": "Choisissez une expression pour remplacer le motif par « Mot-clé » et « Contient ». Les exclusions, horaires et conditions combinées ne sont pas pris en charge. Testez avant d’enregistrer.",
+    "phrase": "Expression suggérée {{number}}",
+    "use": "Utiliser cette expression",
+    "remove": "Retirer",
+    "close": "Fermer les suggestions",
+    "open": "Suggérer une expression avec l’IA"
+  },
+  "draft": {
+    "unavailable": "Stockage des brouillons indisponible. Gardez l’éditeur ouvert pour conserver vos modifications.",
+    "unsafe": "Retirez les identifiants ou les liens privés avant d’enregistrer un brouillon.",
+    "invalid": "Ce brouillon a expiré ou n’est plus valide.",
+    "restored": "Brouillon restauré. Vérifiez vos modifications avant l’envoi.",
+    "notice": "Les brouillons restent dans cet onglet pendant 24 heures maximum. Omettez les données confidentielles.",
+    "save": "Enregistrer le brouillon dans cet onglet",
+    "resume": "Reprendre le brouillon",
+    "discard": "Supprimer le brouillon",
+    "saved": "Brouillon enregistré le {{date}}.",
+    "reportFields": "Enregistre le titre et les paramètres du rapport. Rouvrez cette exécution ou cochez les mêmes articles pour reprendre. Vérifiez les données actuelles avant de générer le rapport.",
+    "briefingFields": "Enregistre les flux existants sélectionnés, la planification et les paramètres de rédaction. Vérifiez les flux après restauration. Les URL, les options d’envoi, les voix, les fournisseurs et les résultats des tests sont exclus. Consultez les brouillons déjà testés dans Moniteurs avant d’en créer un autre."
   }
 }

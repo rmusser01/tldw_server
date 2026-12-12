@@ -181,7 +181,9 @@
     },
     "boundaries": {
       "alerts": "Content-match alerts come later. This setup defines the Watchlist and its initial collection scope."
-    }
+    },
+    "dailyName": "Daily briefing",
+    "startDaily": "Start a daily briefing"
   },
   "orientation": {
     "showTabGuidance": "Show tab guidance",
@@ -521,7 +523,8 @@
       "briefing": {
         "question": "What are you making?",
         "help": "Choose the editorial shape. Every option stays grounded in your selected feeds.",
-        "advanced": "Advanced briefing settings"
+        "advanced": "Advanced briefing settings",
+        "relevance": "These settings shape the writing. To limit topics, edit the monitor under Monitors → Filters in advanced mode."
       },
       "formats": {
         "concise_briefing": "Concise briefing",
@@ -649,11 +652,14 @@
           "skipped": "Skipped",
           "cancelled": "Cancelled"
         },
-        "turnOffAudio": "Turn off audio"
+        "turnOffAudio": "Turn off audio",
+        "manualReady": "Test completed. Save for manual use, then choose Run now in Monitors.",
+        "manualReview": "No automatic checks. Saving does not start a run. Choose Run now in Monitors to create a briefing in Reports and use the selected delivery settings."
       },
       "activate": {
         "ready": "Schedule activated.",
-        "failed": "Schedule could not be activated. Your draft is saved. {{message}}"
+        "failed": "Schedule could not be activated. Your draft is saved. {{message}}",
+        "saveFailed": "Could not finish saving the monitor. {{message}}"
       },
       "validation": {
         "sourcesRequired": "Choose at least one feed before continuing.",
@@ -673,7 +679,18 @@
         "audioMinutesInvalid": "Enter a duration from 1 through 60 minutes.",
         "emailInvalid": "Enter at least one valid email address."
       },
-      "validationError": "Review the highlighted fields before continuing."
+      "validationError": "Review the highlighted fields before continuing.",
+      "manualSaved": "Saved for manual use. Choose Run now in Monitors.",
+      "feedSearch": "Search feeds by name or URL",
+      "feedCount": "{{visible}} of {{total}} feeds shown · {{count}} selected",
+      "processing": {
+        "text": "Template rendering uses {{template}} by name. Changes to the template can affect future reports. A language model may not be needed.",
+        "audio": "Speech provider requested · {{provider}}. Model · {{model}}. Samples run up to 60 seconds. Turn off audio in Briefing for text only.",
+        "default": "Server default",
+        "noSpeech": "Text-only tests do not use text-to-speech.",
+        "unknown": "Cost and memory use are unknown. Provider availability and local processing are unverified. Hosted providers may receive source content."
+      },
+      "manualSave": "Save for manual use"
     },
     "setupComplete": {
       "title": "Setup complete",
@@ -885,7 +902,13 @@
       "monitorsActive": "{{active}} of {{total}} active",
       "unread": "{{count}} unread",
       "running": "{{count}} running"
-    }
+    },
+    "manualSaved": "Saved for manual use. No automatic checks. Choose Run now in Monitors to create a report.",
+    "scheduledNext": "Briefing scheduled. Next local check {{date}}. Find editions in Reports.",
+    "scheduledSaved": "Briefing scheduled. Check Monitors for the next run and Reports for editions.",
+    "editFuture": "Edit future briefings",
+    "openMonitors": "Open Monitors",
+    "dismissReceipt": "Dismiss"
   },
   "guide": {
     "title": "Watchlists guided tour",
@@ -1219,7 +1242,47 @@
     "selectRuleAria": "Select rule {{name}}",
     "toggleRuleAria": "Toggle rule {{name}}",
     "editRuleAria": "Edit rule {{name}}",
-    "deleteRuleAria": "Delete rule {{name}}"
+    "deleteRuleAria": "Delete rule {{name}}",
+    "trial": {
+      "action": "Test on recent items",
+      "limit": "Tests up to 50 recently collected items. No rule, inbox entry or notification is created.",
+      "error": "Could not run the test. Check the pattern, simplify any regex and retry.",
+      "counts": "{{checked}} checked · {{eligible}} in scope · {{matched}} matched",
+      "empty": "No recent input. Check monitor runs in Activity.",
+      "scope": "No sampled feeds meet these restrictions. Check tags and feed IDs.",
+      "quiet": "No matches in this sample. Try a shorter phrase or Contains."
+    },
+    "feedIds": "Feed IDs",
+    "feedTypes": "Feed types",
+    "urlContains": "Feed URL contains",
+    "fixedScope": "Feed restrictions (read-only)",
+    "monitoringDescription": "Rules check new items as they are collected. Severity indicates importance and does not change the schedule. An inbox match does not confirm delivery. Pausing stops new matches until you enable the rule again.",
+    "checkMonitors": "Check monitor schedules",
+    "checkActivity": "Review Activity",
+    "matchHelp": "Entity and Classification are text labels. Regex in either field activates regular expressions. Contains and Regex ignore case by default. Matching joins title, summary, content, URL and item tags with line breaks. Separate feed tags with commas to allow any one of them.",
+    "resume": "Resume notifications",
+    "snooze": "Snooze for 24 hours",
+    "until": "Notifications muted until {{time}}",
+    "muteHint": "Save to apply. Matches still appear in the inbox during snooze.",
+    "history": "Match history",
+    "ruleSaved": "Rule saved · {{name}}",
+    "expired": "Expired · {{time}}",
+    "expires": "Expires · {{time}}",
+    "stopMatching": "Stop matching (UTC)",
+    "stopHint": "Leave blank for no end date. Expiry stops both inbox matches and notifications.",
+    "notifier": {
+      "logged": "Logged locally",
+      "failed": "Local logging failed",
+      "skipped": "Skipped by severity threshold",
+      "batched": "Queued for digest",
+      "error": "Notification service error",
+      "snoozed": "Snoozed at match time",
+      "unknown": "Outcome unknown",
+      "label": "Notification"
+    },
+    "invalidExpiry": "Choose a future time in UTC or clear the end date.",
+    "exactHint": "Entire combined text, case-sensitive",
+    "caseHint": "Ignores case by default."
   },
   "healthBar": {
     "toggleLabel": "Toggle health bar",
@@ -1866,7 +1929,8 @@
         "legacy": "Legacy watchlists template",
         "outputs": "Outputs template"
       },
-      "updateOutputPreset": "Update selected"
+      "updateOutputPreset": "Update selected",
+      "templateResolution": "Scheduled reports load the template by name. Changes to that template affect future reports, even if a version was previously saved."
     },
     "noFeeds": "No feeds selected",
     "scope": {
@@ -1886,7 +1950,8 @@
         "groupCount_other": "{{count}} groups",
         "tagCount_one": "{{count}} tag",
         "tagCount_other": "{{count}} tags"
-      }
+      },
+      "incomplete": "Some feeds could not be loaded. The list may be incomplete."
     },
     "preview": {
       "button": "Preview",
@@ -1936,7 +2001,8 @@
         "regex": "regex"
       }
     },
-    "tableAria": "Monitors table"
+    "tableAria": "Monitors table",
+    "cloneReview": "Paused copy created with the same scope, filters, schedule and output. Email recipients were cleared and email and Chatbook delivery are off. Review before enabling."
   },
   "filters": {
     "noFilters": "No filters configured. All items will be included.",
@@ -1994,7 +2060,16 @@
     "moveUp": "Move up",
     "presets": "Presets",
     "priority": "Priority",
-    "selectPreset": "Select a preset"
+    "selectPreset": "Select a preset",
+    "conditionalSummary": "{{ingestable}} to collect, {{filtered}} filtered, {{count}} depend on the inherited include policy.",
+    "noMatch": "No matching rule",
+    "dependent": "{{count}} samples depend on the inherited include policy. Choose a policy in Filters to resolve them.",
+    "includePolicy": "When include rules exist",
+    "inherit": "Inherit organization or server policy",
+    "require": "Require an include match",
+    "optional": "Allow unmatched items",
+    "policyHelp": "First match wins in priority order. A flag does not count as an include. Disabled include rules still trigger the policy. This local estimate uses sample fields only. Server regex and date matching may differ.",
+    "policyUnknown": "Depends on inherited policy"
   },
   "schedule": {
     "presets": "Schedule presets",
@@ -2426,7 +2501,11 @@
       "confirmSelectedUnreadTitle": "Mark selected updates as unread?",
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
-      "queueSelected": "Queue for briefing"
+      "queueSelected": "Queue for briefing",
+      "report": "Report from {{count}}",
+      "pageOnly": "Changing page or filters clears checks. Your report queue stays saved.",
+      "singleRun": "Select updates from a single run to create a report.",
+      "chooseScope": "Choose a Watchlist before combining updates across runs."
     },
     "savedViews": {
       "label": "Saved views",
@@ -2540,7 +2619,14 @@
     "showPipelineFilters": "Show pipeline filters",
     "bulkToolsToggle": "Bulk actions",
     "previousUpdate": "Previous update",
-    "nextUpdate": "Next update"
+    "nextUpdate": "Next update",
+    "reportIncluded": "Added to the report queue.",
+    "reportRemoved": "Removed from the report queue.",
+    "reportQueueError": "Failed to update report queue.",
+    "reportQueue": "Report queue",
+    "removeFromReportQueue": "Remove from report queue",
+    "addToReportQueue": "Add to report queue",
+    "seedAlert": "Create alert from article"
   },
   "reports": {
     "builder": {
@@ -2581,7 +2667,10 @@
       "allowWeakEvidence": "Allow weak evidence",
       "queueErrorTitle": "Failed to load queued updates",
       "selectedOfTotal": "{{selected}} of {{total}} selected",
-      "queueUnavailable": "Queued updates unavailable"
+      "queueUnavailable": "Queued updates unavailable",
+      "queuedCount": "{{count}} queued updates",
+      "sourceCount": "{{count}} sources",
+      "excludedCount": "{{count}} updates not queued"
     },
     "presets": {
       "cti": "CTI / OSINT",
@@ -2631,8 +2720,28 @@
         "link": "Link"
       },
       "errorFallback": "Evidence snapshot could not be loaded.",
-      "openInUpdates": "Open in Updates"
-    }
+      "openInUpdates": "Open in Updates",
+      "origin": "{{source}} · Run #{{run}} · Monitor #{{job}}"
+    },
+    "only": "Save to Reports only. Email, Chatbook and audio are off.",
+    "templateMissing": "Template unavailable. Choose another template or restore the selected version.",
+    "uncertain": "Generation could not be confirmed. Check Reports before retrying.",
+    "changed": "Report inputs changed or could not be loaded. Review the full selection before generating.",
+    "refreshInputs": "Reload updates",
+    "sample": "Showing {{shown}} of {{total}}",
+    "less": "Show first eight",
+    "all": "Show all updates",
+    "fixedCount": "{{count}} selected updates",
+    "coverage": "Article text available {{text}} · Summary only {{summaries}} · No text {{missing}} · Missing URL {{origin}}",
+    "unverified": "Check the evidence snapshot after generation. Claims have not been verified.",
+    "basicChecks": "Basic checks passed",
+    "otherUpdates": "{{count}} outside selection",
+    "reviewSelection": "Review selection in Updates",
+    "combined": "{{count}} runs ({{runs}}). Saved under run #{{primary}}. Only checked articles are included.",
+    "itemRun": "Run #{{id}}",
+    "combined_one": "{{count}} run ({{runs}}). Saved under run #{{primary}}. Only checked articles are included.",
+    "sourceChoice": "Which updates should this report include?",
+    "fixedCount_one": "{{count}} selected update"
   },
   "outputs": {
     "title": "Reports",
@@ -2764,7 +2873,14 @@
     "retryDeliveryAdapter": "Retry {{adapter}} delivery",
     "pageIndicator": "Page {{page}} of {{total}}",
     "deliveryIssuesShowIssues": "Show issues",
-    "deliveryIssuesOpenActivity": "Open Activity"
+    "deliveryIssuesOpenActivity": "Open Activity",
+    "audioRetry": "Open Activity to inspect the original audio stage and retry it when available.",
+    "openActivity": "Open Activity",
+    "loadingOriginals": "Checking original inputs…",
+    "missingOriginals": "Original inputs unavailable. Select updates again to create a new report.",
+    "reselect": "Select updates",
+    "sameInputs": "{{count}} original updates · No additions or removals · {{format}} · Template version {{version}}",
+    "latest": "latest/default"
   },
   "templates": {
     "title": "Templates",
@@ -3215,5 +3331,39 @@
     "appliedSummaryWithExisting_one": "Added {{count}} new feed ({{existing}} already tracked) to {{name}}.",
     "appliedSummaryWithExisting_other": "Added {{count}} new feeds ({{existing}} already tracked) to {{name}}.",
     "discoverMoreWithAi": "Discover more with AI"
+  },
+  "setup": {
+    "scheduledSuccess": "Briefing scheduled. Edit feeds, filters or delivery in Monitors.",
+    "savedSuccess": "Monitor saved. Run or edit it in Monitors."
+  },
+  "assist": {
+    "loading": "Checking configured models…",
+    "unavailable": "No configured model available. Enter a phrase manually or check model settings.",
+    "retry": "Retry",
+    "privacy": "Send only the question below to the selected model. Its provider may be external and may charge for use. Leave private details out.",
+    "model": "Provider and model",
+    "choose": "Choose a model",
+    "question": "What do you want to follow?",
+    "send": "Send question",
+    "failed": "No usable suggestion. Try a simpler question or type a phrase yourself.",
+    "review": "Choose one phrase to replace the pattern with Keyword and Contains. Exclusions, timing and combined conditions are unsupported. Test before saving.",
+    "phrase": "Suggested phrase {{number}}",
+    "use": "Use phrase",
+    "remove": "Remove",
+    "close": "Close suggestions",
+    "open": "Suggest a phrase with AI"
+  },
+  "draft": {
+    "unavailable": "Draft storage unavailable. Keep this editor open to retain changes.",
+    "unsafe": "Remove credentials or private links before saving a draft.",
+    "invalid": "This draft expired or is no longer valid.",
+    "restored": "Draft restored. Review your changes before submitting.",
+    "notice": "Saved drafts stay in this browser tab for up to 24 hours. Leave out secrets.",
+    "save": "Save draft in this tab",
+    "resume": "Resume draft",
+    "discard": "Discard draft",
+    "saved": "Draft saved {{date}}.",
+    "reportFields": "Saves title and report settings. Reopen this run or check the same articles to resume. Review the current inputs before generating.",
+    "briefingFields": "Save existing feed choices, schedule and writing settings. Review feeds after restoring. URLs, delivery, voices, providers and test results are omitted. Check Monitors for previously tested drafts before creating another."
   }
 }

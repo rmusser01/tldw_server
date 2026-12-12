@@ -11,7 +11,7 @@ type FilterWithIndex = {
 }
 
 export interface EvaluatedPreviewItem extends PreviewItem {
-  preview_decision: "ingest" | "filtered"
+  preview_decision: "ingest" | "filtered" | "depends"
   preview_action: FilterAction | null
   preview_filter_key: string | null
   preview_filter_type: FilterType | null
@@ -23,15 +23,11 @@ export interface FilterPreviewOutcome {
   total: number
   ingestable: number
   filtered: number
+  dependent?: number
 }
 
 const normalize = (value: string | null | undefined): string =>
   String(value || "").trim().toLowerCase()
-
-const buildSearchCorpus = (item: PreviewItem): string => {
-  const pieces = [item.title, item.summary, item.url]
-  return normalize(pieces.filter(Boolean).join(" "))
-}
 
 const toStringArray = (value: unknown): string[] => {
   if (!Array.isArray(value)) return []
@@ -95,11 +91,17 @@ const matchesFilter = (entry: FilterWithIndex, item: PreviewItem): boolean => {
   const value = (filter.value || {}) as Record<string, unknown>
   const itemRecord = item as unknown as Record<string, unknown>
 
+  if (filter.type === "all") return true
+  const fields = toStringArray(value.fields)
+  const names = fields.length ? fields : typeof value.field === "string" && value.field
+    ? [value.field] : ["title", "summary", "content", "author"]
+  const texts = names.map((field) => String(itemRecord[field] ?? ""))
+
   if (filter.type === "keyword") {
-    const corpus = buildSearchCorpus(item)
+    const corpus = texts.join("\n").toLowerCase()
     const keywords = toStringArray(value.keywords).map((keyword) => keyword.toLowerCase())
     if (keywords.length === 0) return false
-    const mode = String(value.match || value.mode || "any").toLowerCase()
+    const mode = String(value.match || "any").toLowerCase()
     return mode === "all"
       ? keywords.every((keyword) => corpus.includes(keyword))
       : keywords.some((keyword) => corpus.includes(keyword))
@@ -107,17 +109,16 @@ const matchesFilter = (entry: FilterWithIndex, item: PreviewItem): boolean => {
 
   if (filter.type === "author") {
     const author = normalize(itemRecord.author as string | undefined)
-    const names = toStringArray(value.names).concat(toStringArray(value.authors))
+    const names = toStringArray(value.names)
     if (!author || names.length === 0) return false
-    return names.some((name) => author.includes(name.toLowerCase()))
+    const matches = (name: string) => author.includes(name.toLowerCase())
+    return value.match === "all" ? names.every(matches) : names.some(matches)
   }
 
   if (filter.type === "regex") {
-    const field = String(value.field || "title")
-    const candidateFieldValue = normalize(itemRecord[field] as string | undefined)
     const regex = safeRegex(value.pattern, value.flags)
     if (!regex) return false
-    return regex.test(candidateFieldValue)
+    return texts.some((text) => regex.test(text))
   }
 
   if (filter.type === "date_range") {
@@ -151,71 +152,36 @@ export interface EvaluatePreviewOptions {
 export const evaluatePreviewItems = (
   items: PreviewItem[],
   filters: WatchlistFilter[],
-  options?: EvaluatePreviewOptions
+  { requireInclude }: EvaluatePreviewOptions = {}
 ): FilterPreviewOutcome => {
   const ordered = orderFilters(filters)
-  const includeFilters = ordered.filter((entry) => entry.filter.action === "include")
-  const includeGatingActive =
-    options?.requireInclude === true
-      ? true
-      : options?.requireInclude === false
-        ? false
-        : includeFilters.length > 0
-  let ingestable = 0
-  let filtered = 0
-
-  const evaluatedItems = items.map((item) => {
-    const matches = ordered
-      .map((entry) => ({ entry, matched: matchesFilter(entry, item) }))
-      .filter((result) => result.matched)
-
-    const firstExclude = matches.find((result) => result.entry.filter.action === "exclude")?.entry
-    const firstInclude = matches.find((result) => result.entry.filter.action === "include")?.entry
-    const firstFlag = matches.find((result) => result.entry.filter.action === "flag")?.entry
-    const hasIncludeMatch = Boolean(firstInclude)
-
-    let previewDecision: "ingest" | "filtered" = "ingest"
-    let previewAction: FilterAction | null = null
-    let matchedFilter: FilterWithIndex | null = null
-
-    if (firstExclude) {
-      previewDecision = "filtered"
-      previewAction = "exclude"
-      matchedFilter = firstExclude
-    } else if (includeGatingActive && !hasIncludeMatch) {
-      previewDecision = "filtered"
-      previewAction = null
-      matchedFilter = null
-    } else if (firstInclude) {
-      previewDecision = "ingest"
-      previewAction = "include"
-      matchedFilter = firstInclude
-    } else if (firstFlag) {
-      previewDecision = "ingest"
-      previewAction = "flag"
-      matchedFilter = firstFlag
-    }
-
-    if (previewDecision === "ingest") {
-      ingestable += 1
-    } else {
-      filtered += 1
+  // The pipeline counts even disabled includes for gating but skips them when matching.
+  const hasIncludes = filters.some((filter) => filter.action === "include")
+  const evaluatedItems = items.map((item): EvaluatedPreviewItem => {
+    const matched = ordered.find((entry) => matchesFilter(entry, item))
+    const action = matched?.filter.action ?? null
+    let decision: EvaluatedPreviewItem["preview_decision"] = "ingest"
+    if (action === "exclude") decision = "filtered"
+    else if (action !== "include" && hasIncludes) {
+      if (requireInclude == null) decision = "depends"
+      else if (requireInclude) decision = "filtered"
     }
 
     return {
       ...item,
-      preview_decision: previewDecision,
-      preview_action: previewAction,
-      preview_filter_key: matchedFilter ? resolveFilterKey(matchedFilter) : null,
-      preview_filter_type: matchedFilter ? matchedFilter.filter.type : null,
-      preview_flagged: previewAction === "flag"
+      preview_decision: decision,
+      preview_action: action,
+      preview_filter_key: matched ? resolveFilterKey(matched) : null,
+      preview_filter_type: matched?.filter.type ?? null,
+      preview_flagged: action === "flag"
     }
   })
 
   return {
     items: evaluatedItems,
     total: evaluatedItems.length,
-    ingestable,
-    filtered
+    ingestable: evaluatedItems.filter((item) => item.preview_decision === "ingest").length,
+    filtered: evaluatedItems.filter((item) => item.preview_decision === "filtered").length,
+    dependent: evaluatedItems.filter((item) => item.preview_decision === "depends").length
   }
 }

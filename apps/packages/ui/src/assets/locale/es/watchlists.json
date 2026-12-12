@@ -176,7 +176,9 @@
     },
     "boundaries": {
       "alerts": "Las alertas por coincidencia de contenido se configuran más adelante. Esta configuración define la lista de seguimiento y su alcance inicial de recopilación."
-    }
+    },
+    "dailyName": "Resumen diario",
+    "startDaily": "Crear un resumen diario"
   },
   "orientation": {
     "showTabGuidance": "Mostrar guía de la pestaña",
@@ -516,7 +518,8 @@
       "briefing": {
         "question": "¿Qué estás creando?",
         "help": "Elige la forma editorial. Todas las opciones se basan en las fuentes seleccionadas.",
-        "advanced": "Configuración avanzada del informe"
+        "advanced": "Configuración avanzada del informe",
+        "relevance": "Estos ajustes cambian la redacción. Para limitar los temas, usa Monitores → Filtros en modo avanzado."
       },
       "formats": {
         "concise_briefing": "Informe conciso",
@@ -647,11 +650,14 @@
           "skipped": "Omitida",
           "cancelled": "Cancelada"
         },
-        "turnOffAudio": "Desactivar audio"
+        "turnOffAudio": "Desactivar audio",
+        "manualReady": "Prueba completada. Guarda para uso manual y elige Ejecutar ahora en Monitores.",
+        "manualReview": "Guardar no inicia comprobaciones automáticas. Ejecutar ahora en Monitores crea el informe con la entrega elegida."
       },
       "activate": {
         "ready": "Programación activada.",
-        "failed": "No se pudo activar la programación. Tu borrador está guardado. {{message}}"
+        "failed": "No se pudo activar la programación. Tu borrador está guardado. {{message}}",
+        "saveFailed": "No se pudo guardar el monitor. {{message}}"
       },
       "validation": {
         "sourcesRequired": "Elige al menos una fuente antes de continuar.",
@@ -671,7 +677,18 @@
         "audioMinutesInvalid": "Introduce una duración entre 1 y 60 minutos.",
         "emailInvalid": "Introduce al menos una dirección de correo válida."
       },
-      "validationError": "Revisa los campos resaltados antes de continuar."
+      "validationError": "Revisa los campos resaltados antes de continuar.",
+      "manualSaved": "Guardado para uso manual. Elige Ejecutar ahora en Monitores.",
+      "feedSearch": "Buscar fuentes por nombre o URL",
+      "feedCount": "{{visible}} / {{total}} visibles · {{count}} seleccionadas",
+      "processing": {
+        "text": "La plantilla {{template}} se carga por nombre. Los cambios pueden afectar a futuros informes. Quizá no haga falta un modelo de lenguaje.",
+        "audio": "Proveedor de voz {{provider}} · Modelo {{model}} · Muestra de hasta 60 s. Desactiva el audio en Resumen para obtener solo texto.",
+        "default": "Predeterminado del servidor",
+        "noSpeech": "Las pruebas de texto no usan síntesis de voz.",
+        "unknown": "Coste y memoria desconocidos. Disponibilidad y procesamiento local sin verificar. Los proveedores externos pueden recibir contenido de las fuentes."
+      },
+      "manualSave": "Guardar para uso manual"
     },
     "setupComplete": {
       "title": "Configuración completada",
@@ -883,7 +900,13 @@
       "monitorsActive": "{{active}} de {{total}} activos",
       "unread": "{{count}} sin leer",
       "running": "{{count}} en ejecución"
-    }
+    },
+    "manualSaved": "Guardado para uso manual. No habrá comprobaciones automáticas. Elige «Ejecutar ahora» en Monitores para crear un informe.",
+    "scheduledNext": "Boletín programado. Próxima comprobación en hora local {{date}}. Consulta las ediciones en Informes.",
+    "scheduledSaved": "Boletín programado. Consulta la próxima ejecución en Monitores y las ediciones en Informes.",
+    "editFuture": "Editar futuros boletines",
+    "openMonitors": "Abrir Monitores",
+    "dismissReceipt": "Cerrar"
   },
   "guide": {
     "title": "Visita guiada de las listas de seguimiento",
@@ -1217,7 +1240,47 @@
     "selectRuleAria": "Select rule {{name}}",
     "toggleRuleAria": "Toggle rule {{name}}",
     "editRuleAria": "Edit rule {{name}}",
-    "deleteRuleAria": "Delete rule {{name}}"
+    "deleteRuleAria": "Delete rule {{name}}",
+    "trial": {
+      "action": "Probar con elementos recientes",
+      "limit": "Prueba hasta 50 elementos recientes. No crea reglas, entradas en la bandeja ni notificaciones.",
+      "error": "No se pudo realizar la prueba. Revisa el patrón, simplifica las expresiones regulares y vuelve a intentarlo.",
+      "counts": "{{checked}} revisados · {{eligible}} dentro del alcance · {{matched}} coincidencias",
+      "empty": "No hay datos recientes. Consulta las ejecuciones en Actividad.",
+      "scope": "Ningún canal de la muestra cumple estas restricciones. Revisa las etiquetas y los ID de los canales.",
+      "quiet": "No hay coincidencias en la muestra. Prueba una frase más corta o «Contiene»."
+    },
+    "feedIds": "ID de canales",
+    "feedTypes": "Tipos de canal",
+    "urlContains": "La URL del canal contiene",
+    "fixedScope": "Restricciones de canales (solo lectura)",
+    "monitoringDescription": "Las reglas comprueban los elementos al recopilarlos. La gravedad indica la importancia y no cambia la programación. Una coincidencia en la bandeja de entrada no confirma la entrega. Al pausar la regla, no se detectan más coincidencias hasta que vuelvas a activarla.",
+    "checkMonitors": "Comprobar programación de monitores",
+    "checkActivity": "Revisar Actividad",
+    "matchHelp": "«Entidad» y «Clasificación» son etiquetas de texto. «Regex» en cualquiera de los campos activa las expresiones regulares. Por defecto, «Contiene» y «Regex» ignoran las mayúsculas y minúsculas. El análisis une título, resumen, contenido, URL y etiquetas del elemento con saltos de línea. Separa las etiquetas del canal con comas para aceptar cualquiera de ellas.",
+    "resume": "Reanudar notificaciones",
+    "snooze": "Silenciar 24 horas",
+    "until": "Notificaciones silenciadas hasta {{time}}",
+    "muteHint": "Guarda para aplicar los cambios. Las coincidencias seguirán apareciendo en la bandeja de entrada mientras las notificaciones estén silenciadas.",
+    "history": "Historial de coincidencias",
+    "ruleSaved": "Regla guardada · {{name}}",
+    "expired": "Caducó · {{time}}",
+    "expires": "Caduca · {{time}}",
+    "stopMatching": "Fin de la detección (UTC)",
+    "stopHint": "Deja el campo vacío para no fijar fecha de fin. Al caducar, cesan las coincidencias en la bandeja de entrada y las notificaciones.",
+    "notifier": {
+      "logged": "Registrado localmente",
+      "failed": "Error de registro local",
+      "skipped": "Omitido por el umbral de gravedad",
+      "batched": "En cola para el resumen",
+      "error": "Error del servicio de notificaciones",
+      "snoozed": "Silenciado al detectarse la coincidencia",
+      "unknown": "Resultado desconocido",
+      "label": "Notificación"
+    },
+    "invalidExpiry": "Elige una hora futura en UTC o borra la fecha de fin.",
+    "exactHint": "Todo el texto combinado, distingue mayúsculas y minúsculas",
+    "caseHint": "Por defecto, ignora mayúsculas y minúsculas."
   },
   "healthBar": {
     "toggleLabel": "Mostrar u ocultar la barra de estado",
@@ -1864,7 +1927,8 @@
         "legacy": "Plantilla heredada de listas de seguimiento",
         "outputs": "Plantilla de informes"
       },
-      "updateOutputPreset": "Actualizar selección"
+      "updateOutputPreset": "Actualizar selección",
+      "templateResolution": "Los informes programados cargan la plantilla por nombre. Los cambios en la plantilla afectan a los informes futuros aunque se haya guardado una versión anterior."
     },
     "noFeeds": "No hay fuentes seleccionadas",
     "scope": {
@@ -1884,7 +1948,8 @@
         "groupCount_other": "{{count}} grupos",
         "tagCount_one": "{{count}} etiqueta",
         "tagCount_other": "{{count}} etiquetas"
-      }
+      },
+      "incomplete": "No se pudieron cargar algunos canales. La lista podría estar incompleta."
     },
     "preview": {
       "button": "Vista previa",
@@ -1934,7 +1999,8 @@
         "regex": "regex"
       }
     },
-    "tableAria": "Tabla de monitores"
+    "tableAria": "Tabla de monitores",
+    "cloneReview": "Copia pausada creada con el mismo alcance, filtros, programación y salida. Se eliminaron los destinatarios de correo y se desactivó la entrega por correo y Chatbook. Revísala antes de activarla."
   },
   "filters": {
     "noFilters": "No hay filtros configurados. Se incluirán todos los elementos.",
@@ -1992,7 +2058,16 @@
     "moveUp": "Subir",
     "presets": "Preajustes",
     "priority": "Prioridad",
-    "selectPreset": "Selecciona un preajuste"
+    "selectPreset": "Selecciona un preajuste",
+    "conditionalSummary": "{{ingestable}} por recopilar, {{filtered}} filtrados, {{count}} dependen de la política de inclusión heredada.",
+    "noMatch": "Ninguna regla coincide",
+    "dependent": "{{count}} muestras dependen de la política de inclusión heredada. Elige una política en Filtros para determinar el resultado.",
+    "includePolicy": "Cuando existen reglas de inclusión",
+    "inherit": "Heredar la política de la organización o del servidor",
+    "require": "Exigir coincidencia con una regla de inclusión",
+    "optional": "Permitir elementos sin coincidencia",
+    "policyHelp": "Prevalece la primera coincidencia por orden de prioridad. Una marca no cuenta como inclusión. Las reglas de inclusión desactivadas también activan la política. Esta estimación local solo usa campos de muestra. El servidor puede evaluar las fechas y expresiones regulares de otro modo.",
+    "policyUnknown": "Depends on inherited policy"
   },
   "schedule": {
     "presets": "Preajustes de programación",
@@ -2424,7 +2499,11 @@
       "confirmSelectedUnreadTitle": "Mark selected updates as unread?",
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
-      "queueSelected": "Queue for briefing"
+      "queueSelected": "Queue for briefing",
+      "report": "Informe a partir de {{count}} elementos",
+      "pageOnly": "Cambiar de página o de filtros borra las marcas. La cola del informe se conserva.",
+      "singleRun": "Elige novedades de una sola ejecución para crear un informe.",
+      "chooseScope": "Elige una lista de seguimiento antes de combinar novedades de distintas ejecuciones."
     },
     "savedViews": {
       "label": "Vistas guardadas",
@@ -2538,7 +2617,15 @@
     "showPipelineFilters": "Show pipeline filters",
     "bulkToolsToggle": "Bulk actions",
     "previousUpdate": "Previous update",
-    "nextUpdate": "Next update"
+    "nextUpdate": "Next update",
+    "reportIncluded": "Se añadió a la cola del informe.",
+    "reportRemoved": "Se quitó de la cola del informe.",
+    "reportQueueError": "No se pudo actualizar la cola del informe.",
+    "reportQueue": "Cola del informe",
+    "removeFromReportQueue": "Quitar de la cola del informe",
+    "addToReportQueue": "Añadir a la cola del informe",
+    "seedAlert": "Crear alerta a partir del artículo",
+    "descriptionRows": "Filas de descripción"
   },
   "reports": {
     "builder": {
@@ -2579,7 +2666,10 @@
       "allowWeakEvidence": "Allow weak evidence",
       "queueErrorTitle": "Failed to load queued updates",
       "selectedOfTotal": "{{selected}} of {{total}} selected",
-      "queueUnavailable": "Queued updates unavailable"
+      "queueUnavailable": "Queued updates unavailable",
+      "queuedCount": "{{count}} novedades en cola",
+      "sourceCount": "{{count}} fuentes",
+      "excludedCount": "{{count}} novedades fuera de la cola"
     },
     "presets": {
       "cti": "CTI / OSINT",
@@ -2629,8 +2719,28 @@
         "link": "Enlace"
       },
       "errorFallback": "Evidence snapshot could not be loaded.",
-      "openInUpdates": "Open in Updates"
-    }
+      "openInUpdates": "Open in Updates",
+      "origin": "{{source}} · Ejecución n.º {{run}} · Monitor n.º {{job}}"
+    },
+    "only": "Guardar solo en Informes. Correo, Chatbook y audio desactivados.",
+    "templateMissing": "Plantilla no disponible. Elige otra o restaura la versión seleccionada.",
+    "uncertain": "No se pudo confirmar la generación. Consulta Informes antes de volver a intentarlo.",
+    "changed": "Los datos del informe cambiaron o no se pudieron cargar. Revisa toda la selección antes de generarlo.",
+    "refreshInputs": "Recargar novedades",
+    "sample": "Se muestran {{shown}} de {{total}}",
+    "less": "Mostrar las ocho primeras",
+    "all": "Mostrar todas las novedades",
+    "fixedCount": "{{count}} novedades seleccionadas",
+    "coverage": "Texto del artículo disponible {{text}} · Solo resumen {{summaries}} · Sin texto {{missing}} · Sin URL {{origin}}",
+    "unverified": "Revisa las evidencias guardadas tras generar el informe. No se han verificado las afirmaciones.",
+    "basicChecks": "Comprobaciones básicas superadas",
+    "otherUpdates": "{{count}} fuera de la selección",
+    "reviewSelection": "Revisar selección en Novedades",
+    "combined": "{{count}} ejecuciones ({{runs}}). Se guarda en la ejecución n.º {{primary}}. Solo se incluyen los artículos marcados.",
+    "itemRun": "Ejecución n.º {{id}}",
+    "combined_one": "{{count}} ejecución ({{runs}}). Se guarda en la ejecución n.º {{primary}}. Solo se incluyen los artículos marcados.",
+    "sourceChoice": "¿Qué novedades debe incluir el informe?",
+    "fixedCount_one": "{{count}} novedad seleccionada"
   },
   "outputs": {
     "title": "Informes",
@@ -2762,7 +2872,14 @@
     "retryDeliveryAdapter": "Retry {{adapter}} delivery",
     "pageIndicator": "Page {{page}} of {{total}}",
     "deliveryIssuesShowIssues": "Show issues",
-    "deliveryIssuesOpenActivity": "Open Activity"
+    "deliveryIssuesOpenActivity": "Open Activity",
+    "audioRetry": "Abre Actividad para revisar la etapa de audio original y reintentarla cuando esté disponible.",
+    "openActivity": "Abrir Actividad",
+    "loadingOriginals": "Comprobando datos originales…",
+    "missingOriginals": "Datos originales no disponibles. Selecciona de nuevo las novedades para crear otro informe.",
+    "reselect": "Seleccionar novedades",
+    "sameInputs": "{{count}} novedades originales · Sin altas ni bajas · {{format}} · Versión de plantilla {{version}}",
+    "latest": "última/predeterminada"
   },
   "templates": {
     "title": "Plantillas",
@@ -3218,5 +3335,39 @@
     "appliedSummaryWithExisting_one": "Se añadió {{count}} fuente nueva ({{existing}} ya seguidas) a {{name}}.",
     "appliedSummaryWithExisting_other": "Se añadieron {{count}} fuentes nuevas ({{existing}} ya seguidas) a {{name}}.",
     "discoverMoreWithAi": "Descubrir más con IA"
+  },
+  "setup": {
+    "scheduledSuccess": "Boletín programado. Edita los canales, los filtros o la entrega en Monitores.",
+    "savedSuccess": "Monitor guardado. Ejecútalo o edítalo en Monitores."
+  },
+  "assist": {
+    "loading": "Comprobando modelos configurados…",
+    "unavailable": "No hay modelos configurados disponibles. Escribe una frase o revisa la configuración de los modelos.",
+    "retry": "Reintentar",
+    "privacy": "Solo se enviará la pregunta de abajo al modelo elegido. El proveedor puede ser externo y cobrar por el uso. Omite los datos privados.",
+    "model": "Proveedor y modelo",
+    "choose": "Elegir modelo",
+    "question": "¿Qué quieres seguir?",
+    "send": "Enviar pregunta",
+    "failed": "No hay sugerencias útiles. Simplifica la pregunta o escribe tu propia frase.",
+    "review": "Elige una frase para sustituir el patrón por «Palabra clave» y «Contiene». No se admiten exclusiones, horarios ni condiciones combinadas. Haz una prueba antes de guardar.",
+    "phrase": "Frase sugerida {{number}}",
+    "use": "Usar frase",
+    "remove": "Eliminar",
+    "close": "Cerrar sugerencias",
+    "open": "Sugerir una frase con IA"
+  },
+  "draft": {
+    "unavailable": "No se pueden guardar borradores. Mantén el editor abierto para conservar los cambios.",
+    "unsafe": "Elimina las credenciales o los enlaces privados antes de guardar un borrador.",
+    "invalid": "El borrador ha caducado o ya no es válido.",
+    "restored": "Borrador restaurado. Revisa los cambios antes de enviarlos.",
+    "notice": "Los borradores se guardan en esta pestaña hasta 24 horas. Omite los datos confidenciales.",
+    "save": "Guardar borrador en esta pestaña",
+    "resume": "Retomar borrador",
+    "discard": "Descartar borrador",
+    "saved": "Borrador guardado el {{date}}.",
+    "reportFields": "Guarda el título y la configuración del informe. Para continuar, vuelve a abrir esta ejecución o marca los mismos artículos. Revisa los datos actuales antes de generar el informe.",
+    "briefingFields": "Guarda la selección de canales existentes, la programación y los ajustes de redacción. Revisa los canales al restaurar. Se omiten URL, entregas, voces, proveedores y resultados de pruebas. Busca borradores ya probados en Monitores antes de crear otro."
   }
 }

@@ -1,11 +1,11 @@
-import type { Page, Route } from "@playwright/test"
+import type { Locator, Page, Route } from "@playwright/test"
 import {
   test,
   expect,
-  skipIfServerUnavailable,
   assertNoCriticalErrors
 } from "../utils/fixtures"
-import { seedAuth, waitForConnection } from "../utils/helpers"
+import { stubWatchlistsShell } from "./watchlists-shell"
+import { seedAuth, stubNotificationsApi, waitForConnection } from "../utils/helpers"
 
 type MockScrapedItem = {
   id: number
@@ -125,8 +125,27 @@ const jsonResponse = async (route: Route, payload: unknown) => {
   })
 }
 
-const setupWatchlistsItemsRoutes = async (page: Page) => {
-  let items = buildMockItems()
+const contrast = (target: Locator) => target.evaluate(element => {
+  const luminance = (color: string) => {
+    const canvas = document.createElement("canvas").getContext("2d")!
+    canvas.fillStyle = color
+    canvas.fillRect(0, 0, 1, 1)
+    const [r, g, b] = Array.from(canvas.getImageData(0, 0, 1, 1).data, value => {
+      const channel = value / 255
+      return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
+    })
+    return r * 0.2126 + g * 0.7152 + b * 0.0722
+  }
+  let parent: Element | null = element
+  while (parent && getComputedStyle(parent).backgroundColor === "rgba(0, 0, 0, 0)") parent = parent.parentElement
+  if (!parent) throw Error("No background")
+  const fg = luminance(getComputedStyle(element).color)
+  const bg = luminance(getComputedStyle(parent).backgroundColor)
+  return (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05)
+})
+
+const setupWatchlistsItemsRoutes = async (page: Page, splitRuns = false, initial = buildMockItems()) => {
+  let items = initial
   const runs: MockWatchlistRun[] = [
     {
       id: 500,
@@ -136,6 +155,10 @@ const setupWatchlistsItemsRoutes = async (page: Page) => {
       finished_at: "2026-01-27T09:10:00Z"
     }
   ]
+  if (splitRuns) {
+    items[1].run_id = 501
+    runs.push({ ...runs[0], id: 501 })
+  }
   const jobs = [
     {
       id: 300,
@@ -383,17 +406,25 @@ const setupWatchlistsItemsRoutes = async (page: Page) => {
 }
 
 test.describe("Watchlists Items Reader", () => {
-  test.beforeEach(async ({ page }) => {
+  test.beforeEach(async ({ page, serverInfo }) => {
     await seedAuth(page)
+    if (serverInfo.available) return
+    await stubWatchlistsShell(page)
+    await stubNotificationsApi(page)
+    const watchlist = { id: 42, name: "Reader demo", status: "active", domain: "news", tags: [] }
+    await page.route(/\/api\/v1\/watchlists(?:\?.*)?$/, route =>
+      jsonResponse(route, { items: [watchlist], total: 1, page: 1, size: 100 }))
+    await page.route(/\/api\/v1\/watchlists\/(?:42\/(?:item-views|alerts|content-alert-rules)|templates|groups|tags)(?:\?.*)?$/, route =>
+      jsonResponse(route, { items: [], total: 0, page: 1, size: 100 }))
+    await page.route(/\/api\/v1\/watchlists\/items\/stories(?:\?.*)?$/, route => jsonResponse(route, { stories: [] }))
+    await page.route("**/api/v1/watchlists/settings", route => jsonResponse(route, {}))
+    await page.route(/\/api\/v1\/watchlists\/briefings\/latest(?:\?.*)?$/, route => jsonResponse(route, null))
   })
 
   test("uses most of the available horizontal space on large viewports", async ({
     authedPage,
-    serverInfo,
     diagnostics
   }) => {
-    skipIfServerUnavailable(serverInfo)
-
     await authedPage.setViewportSize({ width: 1800, height: 1100 })
     await setupWatchlistsItemsRoutes(authedPage)
 
@@ -418,11 +449,8 @@ test.describe("Watchlists Items Reader", () => {
 
   test("renders selected feed item content and supports reviewed toggle", async ({
     authedPage,
-    serverInfo,
     diagnostics
   }) => {
-    skipIfServerUnavailable(serverInfo)
-
     const counters = await setupWatchlistsItemsRoutes(authedPage)
 
     await authedPage.goto("/watchlists")
@@ -450,13 +478,91 @@ test.describe("Watchlists Items Reader", () => {
     await assertNoCriticalErrors(diagnostics)
   })
 
+  test("mobile Reports requires a choice between twelve checks and two queued articles", async ({ authedPage: page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.emulateMedia({ colorScheme: "dark" })
+    const base = buildMockItems()[0]
+    const items = Array.from({ length: 14 }, (_, i) => ({
+      ...base, id: i + 1, title: "Article " + (i + 1), queued_for_briefing: i >= 12
+    }))
+    const counters = await setupWatchlistsItemsRoutes(page, false, items)
+    await page.goto("/watchlists?tab=items&watchlist=42")
+    await waitForConnection(page)
+    for (const item of items.slice(0, 12)) await page.getByTestId("watchlists-item-select-" + item.id).check()
+    await page.getByTestId("watchlists-constrained-nav-trigger").click()
+    await page.getByTestId("watchlists-constrained-nav-drawer").getByRole("button", { name: "Reports", exact: true }).click()
+    await page.getByRole("button", { name: "Create report", exact: true }).first().click()
+    const builder = page.getByRole("dialog", { name: "Create report" })
+    const generate = builder.getByRole("button", { name: /Proceed with warnings|Generate report/ })
+    await expect(builder.getByRole("radio", { name: /2 queued/ })).toBeVisible()
+    await expect(generate).toBeDisabled()
+    await builder.getByRole("radio", { name: /2 queued/ }).check()
+    await expect(builder.getByTestId("report-submit-scope")).toHaveText("2 queued updates")
+    await expect(builder.getByRole("link", { name: "Article 13" })).toBeVisible()
+    await builder.getByRole("radio", { name: /12 selected/ }).check()
+    await expect(builder.getByTestId("report-submit-scope")).toHaveText("12 selected updates")
+    await expect(builder.getByTestId("report-submit-scope")).toBeInViewport()
+    const link = builder.getByRole("link", { name: "Article 1", exact: true })
+    const linkRatio = await contrast(link)
+    test.info().annotations.push({ type: "contrast", description: "Report link " + linkRatio.toFixed(2) })
+    expect(linkRatio).toBeGreaterThanOrEqual(4.5)
+    await generate.click()
+    await expect.poll(() => counters.outputCreates.length).toBe(1)
+    expect(counters.outputCreates[0].item_ids).toEqual(items.slice(0, 12).map(item => item.id))
+  })
+
+  test("mobile alerts keep trial guidance and the exact mode readable", async ({ authedPage: page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" })
+    await setupWatchlistsItemsRoutes(page)
+    await page.goto("/watchlists?tab=alerts&watchlist=42")
+    await waitForConnection(page)
+    await page.getByRole("button", { name: "Create rule" }).click()
+    const form = page.getByTestId("watchlists-alert-rule-form")
+    for (const text of [/Tests up to 50/, /Matches still appear/, /Leave blank for no end date/]) {
+      const ratio = await contrast(form.getByText(text))
+      test.info().annotations.push({ type: "contrast", description: String(text) + " " + ratio.toFixed(2) })
+      expect(ratio).toBeGreaterThanOrEqual(4.5)
+    }
+    await form.getByRole("combobox", { name: "Match mode" }).click()
+    const option = page.getByText("Entire combined text, case-sensitive", { exact: true }).last()
+    await expect(option).toBeVisible()
+    expect(await option.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+    await option.click()
+    await expect(form.locator("#alert-match-description").filter({ hasText: /case-sensitive/ })).toBeVisible()
+  })
+
+  test("reviews two runs and submits only the checked articles as a private report", async ({ authedPage: page }) => {
+    const counters = await setupWatchlistsItemsRoutes(page, true)
+    await page.route(/\/api\/v1\/watchlists(?:\?.*)?$/, route => jsonResponse(route, {
+      items: [{ id: 42, name: "Reader demo", status: "active", domain: "news", tags: [] }],
+      total: 1, page: 1, size: 100
+    }))
+    await page.goto("/watchlists?tab=items&watchlist=42")
+    await waitForConnection(page)
+    await page.getByTestId("watchlists-item-select-9001").check()
+    await page.getByTestId("watchlists-item-select-9002").check()
+    await expect(page.getByTestId("watchlists-items-report-selected")).toBeInViewport()
+    await page.getByTestId("watchlists-items-report-selected").click()
+    const builder = page.getByRole("dialog", { name: "Create report" })
+    await expect(builder).toContainText("2 runs")
+    await expect(builder).toContainText("500")
+    await expect(builder).toContainText("501")
+    expect(counters.outputCreates).toEqual([])
+    await builder.getByRole("button", { name: /Proceed with warnings|Generate report/ }).click()
+    await expect.poll(() => counters.outputCreates.length).toBe(1)
+    expect(counters.outputCreates[0]).toMatchObject({
+      selection_watchlist_id: 42, include_excluded_items: false,
+      deliveries: { email: { enabled: false }, chatbook: { enabled: false } },
+      generate_audio: false, generate_tts: false
+    })
+    expect(counters.outputCreates[0].item_ids?.slice().sort()).toEqual([9001, 9002])
+  })
+
   test("queues an item and generates a run-specific report from queue", async ({
     authedPage,
-    serverInfo,
     diagnostics
   }) => {
-    skipIfServerUnavailable(serverInfo)
-
     const counters = await setupWatchlistsItemsRoutes(authedPage)
 
     await authedPage.goto("/watchlists")
@@ -469,17 +575,20 @@ test.describe("Watchlists Items Reader", () => {
     await row1.click()
 
     const queueButton = authedPage.getByTestId("watchlists-item-include-briefing")
-    await expect(queueButton).toContainText("Include in next briefing")
+    await expect(queueButton).toContainText("Add to report queue")
     await queueButton.click()
-    await expect(queueButton).toContainText("Remove from briefing queue")
+    await expect(queueButton).toContainText("Remove from report queue")
 
-    await authedPage.getByRole("button", { name: /Queued for briefing/i }).click()
+    await authedPage.getByRole("button", { name: /^Report queue/i }).click()
     await expect(authedPage.getByTestId("watchlists-item-row-9001")).toBeVisible()
     await expect(authedPage.getByTestId("watchlists-item-row-9002")).toHaveCount(0)
 
     const runFilter = authedPage.getByTestId("watchlists-items-queue-run-filter")
     await expect(runFilter).toContainText("500")
     await authedPage.getByTestId("watchlists-items-queue-generate-report").click()
+    const builder = authedPage.getByRole("dialog", { name: "Create report" })
+    await expect(builder.getByText("Showing 1 of 1")).toBeVisible()
+    await builder.getByRole("button", { name: "Proceed with warnings" }).click()
 
     await expect(authedPage.getByRole("tab", { name: /Reports/ })).toHaveAttribute(
       "aria-selected",
@@ -487,7 +596,10 @@ test.describe("Watchlists Items Reader", () => {
     )
 
     expect(counters.outputCreates).toHaveLength(1)
-    expect(counters.outputCreates[0]).toEqual({
+    expect(counters.outputCreates[0]).toMatchObject({
+      generate_audio: false,
+      generate_tts: false,
+      deliveries: { email: { enabled: false }, chatbook: { enabled: false } },
       run_id: 500,
       item_ids: [9001]
     })
