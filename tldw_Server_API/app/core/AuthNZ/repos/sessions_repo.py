@@ -9,6 +9,7 @@ from loguru import logger
 from tldw_Server_API.app.core.AuthNZ.account_lock_errors import AccountSecurityLockedError, StaleCredentialError
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
+from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import affected_rows
 from tldw_Server_API.app.core.AuthNZ.repos.datetime_utils import _strip_tzinfo
 from tldw_Server_API.app.core.DB_Management.backends.postgresql_locks import acquire_schema_lock
 
@@ -977,7 +978,7 @@ class AuthnzSessionsRepo:
 
                 deleted = 0
                 if self._is_postgres_backend():
-                    rows = await conn.fetch(
+                    result = await conn.execute(
                         """
                         DELETE FROM sessions
                         WHERE COALESCE(refresh_expires_at, expires_at) < CURRENT_TIMESTAMP - INTERVAL '1 day'
@@ -986,12 +987,11 @@ class AuthnzSessionsRepo:
                             AND revoke_reason IS DISTINCT FROM $1)
                         OR (is_active = FALSE AND revoked_at < CURRENT_TIMESTAMP - INTERVAL '7 days')
                         OR (revoke_reason = $1 AND revoked_at < CURRENT_TIMESTAMP - $2::interval)
-                        RETURNING id
                         """,
                         SESSION_CAP_REVOKE_REASON,
                         session_cap_retention,
                     )
-                    deleted = len(rows or [])
+                    deleted = affected_rows(result)
                 else:
                     cursor = await conn.execute(
                         """
