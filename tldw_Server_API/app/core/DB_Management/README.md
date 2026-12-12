@@ -63,6 +63,8 @@ Central data stores and database abstractions for content, prompts, notes, evalu
   - General app config merges env + config files via `load_comprehensive_config`.
 - Concurrency & Performance:
   - SQLite: WAL mode, busy_timeout, thread-local pooled connections; memory DBs keep a persistent connection to retain state.
+    - A cached checkout uses the calling thread's handle. Thread exit and explicit invalidation detach its handle. Shutdown rejects new checkouts and leaves other live owners free to finish.
+    - Media, Collections and ChaCha wrappers release shared SQLite backends by identity. The factory removes ownership on targeted eviction or registry reset and owns pool shutdown.
   - Postgres: pooled connections via backend factory; transactions via context managers.
   - Collections serializes schema setup the first time each migration-capable worker opens a database. Allow one extra PostgreSQL connection per starting migration worker for its advisory lock. Subsequent adapters in the same process reuse the schema result. In a split-role deployment, run initialization with the migration role before starting DML-only workers.
   - Each Collections opener reconciles that user's catalog templates and pending legacy audiobook settings. Reconciliation preserves user-edited or locked templates and records the examined audiobook revision. Changing a project's settings makes an unresolved identifier eligible for repair again.

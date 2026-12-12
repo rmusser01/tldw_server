@@ -92,7 +92,6 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (  # noqa: E402
 )
 from tldw_Server_API.app.core.DB_Management.backends.factory import (  # noqa: E402
     DatabaseBackendFactory,
-    is_factory_managed_backend,
     release_managed_backend,
 )
 from tldw_Server_API.app.core.DB_Management.backends.fts_translator import FTSQueryTranslator  # noqa: E402
@@ -2240,9 +2239,8 @@ class CharactersRAGDB:
 
         if (
             self.backend_type == BackendType.SQLITE
-            and is_factory_managed_backend(self.backend)
+            and release_managed_backend(self.backend)
         ):
-            release_managed_backend(self.backend)
             with contextlib.suppress(*_CHACHA_NONCRITICAL_EXCEPTIONS):
                 self._local = threading.local()
             return
