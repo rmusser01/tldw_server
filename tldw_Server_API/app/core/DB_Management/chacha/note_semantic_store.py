@@ -4418,12 +4418,31 @@ class NoteSemanticStore:
         )
         if time_range_field not in {"created_at", "updated_at"}:
             raise ValueError("notes_semantic_projection_time_field_invalid")
+
+        def utc_bound(value: datetime | str) -> str:
+            # The graph window is a pair of instants; one without an offset is UTC.
+            try:
+                if isinstance(value, str):
+                    text = value.strip()
+                    value = datetime.fromisoformat(text[:-1] + "+00:00" if text[-1:] in {"Z", "z"} else text)
+                if value.tzinfo is None:
+                    value = value.replace(tzinfo=timezone.utc)
+                return value.astimezone(timezone.utc).isoformat()
+            except (OverflowError, ValueError) as exc:
+                raise ValueError("notes_semantic_projection_time_bound_invalid") from exc
+
+        # SQLite keeps note timestamps as text in more than one form, so compare
+        # instants there; PostgreSQL reads an offset-free bound in the session zone.
+        if self.is_postgres:
+            timestamp_value, bound_value = timestamp_column, "CAST(? AS TIMESTAMPTZ)"
+        else:
+            timestamp_value, bound_value = f"julianday({timestamp_column})", "julianday(?)"
         if time_range_start is not None:
-            clauses.append(f"{timestamp_column}>=?")  # nosec B608
-            params.append(time_range_start)
+            clauses.append(f"{timestamp_value}>={bound_value}")  # nosec B608
+            params.append(utc_bound(time_range_start))
         if time_range_end is not None:
-            clauses.append(f"{timestamp_column}<=?")  # nosec B608
-            params.append(time_range_end)
+            clauses.append(f"{timestamp_value}<={bound_value}")  # nosec B608
+            params.append(utc_bound(time_range_end))
 
         admitted: set[str] = set()
         with self._db.transaction() as conn:
