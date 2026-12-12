@@ -37,6 +37,7 @@ from collections.abc import Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from itertools import groupby
 from math import ceil
 from pathlib import Path
 from typing import Any, Optional, Union
@@ -127,7 +128,7 @@ _PROMPT_RESTORE_FIELDS = (*_PROMPT_TEXT_FIELDS, "prompt_format", "prompt_schema_
 
 # --- Database Class ---
 class PromptsDatabase:
-    _CURRENT_SCHEMA_VERSION = 7
+    _CURRENT_SCHEMA_VERSION = 8
 
     _TABLES_SQL_V1 = """
     PRAGMA foreign_keys = ON;
@@ -978,12 +979,28 @@ class PromptsDatabase:
                             if initial_version >= 5:
                                 self._rebuild_prompts_fts(conn)
                             conn.execute("UPDATE schema_version SET version = 7 WHERE version = 6")
+                        elif version == 8:
+                            # Keep original names separately from sync history, which clients may prune.
+                            conn.execute("""CREATE TABLE PromptTombstoneNames (
+                                deletion_order INTEGER PRIMARY KEY,
+                                prompt_id INTEGER NOT NULL UNIQUE REFERENCES Prompts(id) ON DELETE CASCADE,
+                                original_name TEXT NOT NULL
+                            )""")
+                            conn.execute("CREATE INDEX idx_prompt_tombstone_name ON PromptTombstoneNames(original_name)")
+                            conn.execute("""CREATE TRIGGER track_prompt_tombstone_name
+                                AFTER UPDATE OF deleted ON Prompts WHEN OLD.deleted != NEW.deleted
+                                BEGIN
+                                    DELETE FROM PromptTombstoneNames WHERE prompt_id = NEW.id;
+                                    INSERT INTO PromptTombstoneNames(prompt_id, original_name)
+                                    SELECT NEW.id, OLD.name WHERE NEW.deleted = 1 AND NEW.name != OLD.name;
+                                END""")
+                            conn.execute("UPDATE schema_version SET version = 8 WHERE version = 7")
                         else:
                             raise SchemaError(f"No migration defined for schema version {version}.")
                     current_db_version = self._get_db_version(conn)
                     if current_db_version != target_version:
                         raise SchemaError(f"Expected schema version {target_version}, found {current_db_version}.")
-            elif target_version >= 7 and conn.execute(
+            if target_version >= 7 and conn.execute(
                 "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('prompts_fts', 'prompt_keywords_fts')"
             ).fetchone()[0] != 2:
                 with self.transaction():
@@ -1157,7 +1174,7 @@ class PromptsDatabase:
             payload = json.loads(row["payload"] or "null")
         except (ValueError, TypeError, RecursionError):
             return None
-        if not isinstance(payload, dict) or not isinstance(payload.get("name"), str):
+        if not isinstance(payload, dict) or payload.get("deleted") == 1 or not isinstance(payload.get("name"), str):
             return None
 
         content = {field: payload.get(field) for field in _PROMPT_TEXT_FIELDS}
@@ -1372,6 +1389,46 @@ class PromptsDatabase:
             # For a simple check, returning None on error is acceptable if the next step handles it.
             return None
 
+    @staticmethod
+    def _legacy_alias_matches_history(conn: sqlite3.Connection, prompt: sqlite3.Row) -> bool:
+        """Trace an unbroken history of usage-only updates back to the last authored name."""
+        expected_version = prompt["version"] - 1
+        history = conn.execute(
+            """SELECT version, operation, payload FROM sync_log WHERE entity='Prompts' AND entity_uuid=?
+               AND version<=? ORDER BY version DESC""", (prompt["uuid"], expected_version),
+        )
+        usage_fields = {"id", "usage_count", "last_used_at", "last_modified", "version", "client_id"}
+        for version, entries in groupby(history, key=lambda row: row["version"]):
+            if version != expected_version:
+                return False
+            names = set()
+            for entry in entries:
+                if entry["operation"] not in ("create", "update"):
+                    return False
+                try:
+                    payload = json.loads(entry["payload"])
+                except (ValueError, TypeError, RecursionError):
+                    return False
+                if not isinstance(payload, dict) or payload.get("deleted"):
+                    return False
+                if isinstance(payload.get("name"), str):
+                    names.add(payload["name"])
+                elif not (entry["operation"] == "update" and "usage_count" in payload and payload.keys() <= usage_fields):
+                    return False
+            if names:
+                return names == {prompt["name"]}
+            expected_version -= 1
+        return False
+
+    def _check_legacy_tombstone_name(self, conn: sqlite3.Connection, prompt: sqlite3.Row) -> None:
+        """Only release or overwrite an exact deleted-name match if it was the authored name."""
+        name = prompt["name"]
+        if conn.execute("SELECT 1 FROM PromptTombstoneNames WHERE prompt_id = ?", (prompt["id"],)).fetchone():
+            raise ConflictError(f"Name '{name}' is reserved by a deleted prompt. Restore it by ID.")
+        # An older writer may have synced a generated alias, or a user may have authored the same literal name.
+        if re.match(r"Deleted(?:-| [0-9]+ - )", name) and not self._legacy_alias_matches_history(conn, prompt):
+            raise ConflictError(f"Cannot confirm '{name}' as this deleted prompt's original name. Restore it by ID.")
+
     def add_prompt(self, name: str, author: Optional[str], details: Optional[str],
                    system_prompt: Optional[str] = None, user_prompt: Optional[str] = None,
                    prompt_format: str = "legacy",
@@ -1406,6 +1463,17 @@ class PromptsDatabase:
                 cursor = conn.cursor()
                 cursor.execute("SELECT * FROM Prompts WHERE name = ?", (name,))
                 existing = cursor.fetchone()
+                if existing and existing["deleted"]:
+                    self._check_legacy_tombstone_name(conn, existing)
+                    if not overwrite:
+                        self._write_prompt_tombstone(conn, existing, current_time)
+                        existing = None
+                elif not existing and overwrite:
+                    existing = cursor.execute(
+                        """SELECT p.* FROM PromptTombstoneNames t JOIN Prompts p ON p.id = t.prompt_id
+                           WHERE t.original_name = ? AND p.deleted = 1 ORDER BY t.deletion_order DESC LIMIT 1""",
+                        (name,),
+                    ).fetchone()
 
                 prompt_id: Optional[int] = None
                 prompt_uuid: Optional[str] = None
@@ -1414,11 +1482,8 @@ class PromptsDatabase:
                 if existing:
                     prompt_id, prompt_uuid, current_version, is_deleted = existing['id'], existing['uuid'], existing[
                         'version'], existing['deleted']
-                    if is_deleted and not overwrite:  # Soft-deleted, treat as "exists" if not overwriting
-                        return prompt_id, prompt_uuid, f"Prompt '{name}' exists but is soft-deleted. Use overwrite to restore/update."
-                    if not overwrite and not is_deleted:
-                        raise ConflictError(f"Prompt '{name}' already exists.")  # RAISE ERROR  # noqa: TRY003, TRY301
-                        #return prompt_id, prompt_uuid, f"Prompt '{name}' already exists. Skipped."
+                    if not overwrite:
+                        raise ConflictError(f"Prompt '{name}' already exists.")  # noqa: TRY003, TRY301
 
                     if not is_deleted:
                         self._delete_fts_prompt(conn, existing)
@@ -1436,7 +1501,8 @@ class PromptsDatabase:
                         'uuid': prompt_uuid
                     }
                     cursor.execute("""UPDATE Prompts
-                                      SET author=?,
+                                      SET name=?,
+                                          author=?,
                                           details=?,
                                           system_prompt=?,
                                           user_prompt=?,
@@ -1449,7 +1515,7 @@ class PromptsDatabase:
                                           deleted=0
                                       WHERE id = ?
                                         AND version = ?""",
-                                   (author, details, system_prompt, user_prompt, prompt_format, prompt_schema_version,
+                                   (name, author, details, system_prompt, user_prompt, prompt_format, prompt_schema_version,
                                     prompt_definition_json, current_time, new_version, client_id,
                                     prompt_id, current_version))
                     if cursor.rowcount == 0:
@@ -1684,16 +1750,22 @@ class PromptsDatabase:
                 current_version = existing_prompt_state['version']
                 is_deleted = existing_prompt_state['deleted']
 
-                new_name = update_data.get('name', original_name).strip()
+                new_name = update_data['name'].strip() if 'name' in update_data else original_name
+                if is_deleted and 'name' not in update_data:
+                    previous = cursor.execute(
+                        "SELECT original_name FROM PromptTombstoneNames WHERE prompt_id = ?", (prompt_id,)
+                    ).fetchone()
+                    if previous:
+                        new_name = previous['original_name']
 
                 # If name is changing, check for conflict with *other* prompts
                 if new_name != original_name:
-                    cursor.execute("SELECT id FROM Prompts WHERE name = ? AND id != ? AND deleted = 0",
+                    cursor.execute("SELECT id FROM Prompts WHERE name = ? AND id != ?",
                                    (new_name, prompt_id))
                     conflicting_prompt = cursor.fetchone()
                     if conflicting_prompt:
                         raise ConflictError(  # noqa: TRY003, TRY301
-                            f"Another active prompt with name '{new_name}' already exists (ID: {conflicting_prompt['id']}).")
+                            f"Another prompt with name '{new_name}' already exists (ID: {conflicting_prompt['id']}).")
 
                 new_version = current_version + 1
 
@@ -1701,7 +1773,7 @@ class PromptsDatabase:
                 params = []
 
                 # Build SET clause dynamically
-                if 'name' in update_data and update_data['name'].strip() != original_name:  # Only if actually changing
+                if new_name != original_name:
                     set_clauses.append("name = ?")
                     params.append(new_name)
                 if 'author' in update_data:
@@ -1882,9 +1954,34 @@ class PromptsDatabase:
                 raise
             raise DatabaseError(f"Failed to record prompt usage: {e}") from e  # noqa: TRY003
 
+    def _write_prompt_tombstone(self, conn: sqlite3.Connection, prompt: sqlite3.Row, timestamp: str) -> None:
+        """Release the name while holding the writer lock; a legacy tombstone receives a metadata update."""
+        original_name = prompt["name"]
+        alias = f"Deleted-{original_name}"
+        suffix = 1
+        while conn.execute("SELECT 1 FROM Prompts WHERE name = ?", (alias,)).fetchone():
+            suffix += 1
+            alias = f"Deleted {suffix} - {original_name}"
+
+        version = prompt["version"] + 1
+        changed = conn.execute(
+            """UPDATE Prompts SET name=?, deleted=1, last_modified=?, version=?, client_id=?
+               WHERE id=? AND version=? AND deleted=?""",
+            (alias, timestamp, version, self.client_id, prompt["id"], prompt["version"], prompt["deleted"]),
+        )
+        if changed.rowcount != 1:
+            raise ConflictError("Prompts", prompt["id"])
+        if prompt["deleted"]:
+            # The old deletion already ran. Its flag stays set, so the transition trigger does not run.
+            conn.execute("INSERT INTO PromptTombstoneNames(prompt_id, original_name) VALUES (?, ?)",
+                         (prompt["id"], original_name))
+        payload = {"uuid": prompt["uuid"], "name": alias, "last_modified": timestamp,
+                   "version": version, "client_id": self.client_id, "deleted": 1}
+        self._log_sync_event(conn, "Prompts", prompt["uuid"], "update" if prompt["deleted"] else "delete",
+                             version, payload)
+
     def soft_delete_prompt(self, prompt_id_or_name_or_uuid: Union[int, str]) -> bool:
         current_time = self._get_current_utc_timestamp_str()
-        client_id = self.client_id
 
         col_name = "id"
         identifier_value = prompt_id_or_name_or_uuid
@@ -1913,47 +2010,9 @@ class PromptsDatabase:
                     logger.warning(f"Prompt '{prompt_id_or_name_or_uuid}' not found or already deleted.")
                     return False
 
-                prompt_id, prompt_uuid, current_version = prompt_info['id'], prompt_info['uuid'], prompt_info['version']
-                new_version = current_version + 1
-
-                # Soft delete the prompt
-                cursor.execute("UPDATE Prompts SET deleted=1, last_modified=?, version=?, client_id=? WHERE id=? AND version=?",
-                               (current_time, new_version, client_id, prompt_id, current_version))
-                if cursor.rowcount == 0:
-                    raise ConflictError("Prompts", prompt_id)  # noqa: TRY301
-
-                delete_payload = {'uuid': prompt_uuid, 'last_modified': current_time, 'version': new_version, 'client_id': client_id, 'deleted': 1}
-                self._log_sync_event(conn, 'Prompts', prompt_uuid, 'delete', new_version, delete_payload)
+                prompt_id, prompt_uuid = prompt_info['id'], prompt_info['uuid']
+                self._write_prompt_tombstone(conn, prompt_info, current_time)
                 self._delete_fts_prompt(conn, prompt_info)
-
-                # Rename the deleted prompt to free the original name for future creates
-                # Strategy: prepend 'Deleted-' to the original name. If that collides, append an incrementing
-                # counter in the style 'Deleted 2 - <name>', 'Deleted 3 - <name>', etc., until unique.
-                try:
-                    cursor.execute("SELECT name FROM Prompts WHERE id = ?", (prompt_id,))
-                    rown = cursor.fetchone()
-                    if rown and isinstance(rown['name'], str) and rown['name'].strip():
-                        original_name = rown['name']
-                        base_candidate = f"Deleted-{original_name}"
-                        candidate = base_candidate
-                        suffix = 1
-                        # Ensure uniqueness across all records (active and deleted)
-                        while True:
-                            cursor.execute("SELECT id FROM Prompts WHERE name = ? AND id != ?", (candidate, prompt_id))
-                            conflict = cursor.fetchone()
-                            if not conflict:
-                                break
-                            suffix += 1
-                            candidate = f"Deleted {suffix} - {original_name}"
-                        try:
-                            cursor.execute("UPDATE Prompts SET name = ? WHERE id = ?", (candidate, prompt_id))
-                        except sqlite3.IntegrityError:
-                            # In the unlikely event of a race, fall back to a UUID-suffixed name
-                            fallback = f"Deleted-{original_name}-{prompt_uuid[:8]}"
-                            cursor.execute("UPDATE Prompts SET name = ? WHERE id = ?", (fallback, prompt_id))
-                except sqlite3.Error:
-                    # Non-fatal: name renaming is a best-effort to free original name
-                    pass
 
                 # Explicitly unlink keywords and log those events
                 cursor.execute("""
@@ -1964,12 +2023,8 @@ class PromptsDatabase:
                                """, (prompt_id,))
                 keywords_to_unlink = cursor.fetchall()
 
+                cursor.execute("DELETE FROM PromptKeywordLinks WHERE prompt_id = ?", (prompt_id,))
                 if keywords_to_unlink:
-                    # The FK ON DELETE CASCADE on PromptKeywordLinks will remove rows.
-                    # However, we want to log these 'unlink' events.
-                    # So, we fetch them first, then rely on cascade or delete them explicitly.
-                    # For clarity and explicit logging, let's delete them explicitly.
-                    cursor.execute("DELETE FROM PromptKeywordLinks WHERE prompt_id = ?", (prompt_id,))
                     link_sync_version = 1
                     for kw_to_unlink in keywords_to_unlink:
                         keyword_uuid_val = kw_to_unlink['keyword_uuid']
