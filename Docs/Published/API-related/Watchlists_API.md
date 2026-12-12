@@ -344,6 +344,8 @@ Actions: `include`, `exclude`, `flag`
 - Job filters payload (`job_filters.require_include`)
 - Org/admin default (when the job value is unset)
 
+Organization admins can read and change the default with `GET` and `PATCH` on `/api/v1/admin/orgs/{org_id}/watchlists/settings`. Send `{"require_include_default": false}` to turn it off. The update preserves other Watchlists settings and organization metadata. If the stored metadata or its `watchlists` entry cannot be merged as a JSON object, PATCH returns HTTP 409 with `invalid_organization_metadata` and leaves the record unchanged.
+
 Decision summary:
 
 | Effective `require_include` | Any active include rule | Include match found | Result |
