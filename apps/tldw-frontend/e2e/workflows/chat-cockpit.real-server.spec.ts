@@ -3680,11 +3680,8 @@ for (const format of ['v2', 'png'] as const) test('imports a real '+format+' car
     const customize = page.getByTestId('composer-options-toggle');
     if (await customize.isVisible() && await customize.getAttribute('aria-expanded') === 'false') await customize.click();
     await page.getByTestId('composer-role-play-setup').click();
-    const scene = page.getByRole('dialog', { name: 'Role-play setup', exact: true });
+    const scene = page.getByRole('dialog', { name: 'Character & scene', exact: true });
     await expect(scene).toBeVisible();
-    const sceneDetails = scene.locator('summary').filter({ hasText: 'Scene details' });
-    if (!(await sceneDetails.locator('..').evaluate(node => (node as HTMLDetailsElement).open)))
-      await sceneDetails.click();
     const notes = 'Reviewed imported Scene '+format;
     const notesInput = scene.getByRole('textbox', { name: 'Scene notes', exact: true });
     await expect(notesInput).toBeEditable();
