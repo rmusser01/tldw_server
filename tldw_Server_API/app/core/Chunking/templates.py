@@ -30,7 +30,7 @@ def _get_linebreak_pattern(max_breaks: int) -> re.Pattern:
 from .chunker import Chunker
 from .exceptions import TemplateError
 from .regex_safety import check_pattern as _rx_check
-from .regex_safety import compile_flags as _rx_flags
+from .regex_safety import safe_finditer, safe_search, safe_sub
 
 _TEMPLATE_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AttributeError,
@@ -373,14 +373,11 @@ class TemplateProcessor:
                 # Validate and compile safely
                 err = _rx_check(pattern, max_len=256)
                 if err:
-                    logger.warning(f"Skipping unsafe header pattern: {err}")
+                    logger.warning("Skipping unsafe header pattern")
                     continue
-                flags, ferr = _rx_flags("m")  # multiline by default
-                if ferr is not None:
-                    flags = re.MULTILINE
-                text = re.sub(pattern, '', text, flags=flags)
-            except _TEMPLATE_NONCRITICAL_EXCEPTIONS as e:
-                logger.warning(f"Failed to apply header removal pattern; skipping. Error: {e}")
+                text = safe_sub(re.compile(pattern, re.MULTILINE), "", text)
+            except _TEMPLATE_NONCRITICAL_EXCEPTIONS:
+                logger.warning("Failed to apply header removal pattern, skipping")
         return text
 
     def _extract_sections(self, text: str, options: dict[str, Any]) -> dict[str, Any]:
@@ -392,14 +389,14 @@ class TemplateProcessor:
             if not err:
                 section_pattern = str(raw_pat)
             else:
-                logger.warning(f"Unsafe section pattern provided; using default. Reason: {err}")
+                logger.warning("Unsafe section pattern provided, using default")
         except _TEMPLATE_NONCRITICAL_EXCEPTIONS:
             # Fall back to default
             pass
         sections = []
 
         try:
-            for match in re.finditer(section_pattern, text, re.MULTILINE):
+            for match in safe_finditer(re.compile(section_pattern, re.MULTILINE), text):
                 try:
                     title = match.group(1)
                 except (AttributeError, IndexError):
@@ -409,8 +406,9 @@ class TemplateProcessor:
                     "title": title,
                     "position": match.start()
                 })
-        except _TEMPLATE_NONCRITICAL_EXCEPTIONS as e:
-            logger.warning(f"Section extraction regex failed; returning empty sections. Error: {e}")
+        except _TEMPLATE_NONCRITICAL_EXCEPTIONS:
+            sections.clear()
+            logger.warning("Section extraction failed or timed out, returning empty sections")
 
         return {
             "text": text,
@@ -803,7 +801,7 @@ class TemplateClassifier:
                     # Light guardrails: ignore overlong/unsafe patterns
                     if len(pat) > 128 or _rx_check(pat, max_len=128):
                         continue
-                    if re.search(pat, text, re.IGNORECASE):
+                    if safe_search(re.compile(pat, re.IGNORECASE), text):
                         regex_hits += 1
                 except _TEMPLATE_NONCRITICAL_EXCEPTIONS:
                     pass
