@@ -28,7 +28,7 @@ import sqlite3
 import time
 from collections.abc import Iterator
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Any, Literal
 
 from loguru import logger
@@ -451,15 +451,7 @@ async def agentic_rag_pipeline(
     ):
         try:
             from .database_retrievers import MediaDBRetriever as _MDBR
-            from .database_retrievers import RetrievalConfig as _RCfg
-            fb_cfg = _RCfg(
-                max_results=effective_top_k,
-                min_score=effective_min_score,
-                use_fts=True,
-                use_vector=False,
-                include_metadata=True,
-                fts_level=_normalize_fts_level(fts_level),
-            )
+            fb_cfg = replace(config, use_fts=True, use_vector=False)
             fb_retriever = _MDBR(
                 db_path=media_db_path,
                 config=fb_cfg,
