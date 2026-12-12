@@ -82,6 +82,11 @@ The Evaluations module provides a unified, API- and CLI-driven system for model 
   - Batch endpoint parallel mode honors strict fail-fast when `continue_on_error=false` (cancel remaining work and stop scheduling new items)
   - Connection pooling and circuit breakers; streaming where supported
 
+- Advanced Prometheus metrics
+  - `evaluation_error_rate_sli{time_window="1m"}` reports the fraction of tracked requests that failed. Each scrape counts completions in the current second and the preceding 59 seconds for this process.
+  - `evaluation_error_budget_remaining_percentage{slo_type="availability"}` projects the monthly budget remaining if this failure rate continues. At a 99.9% target, one failure per 1,000 completions consumes the full budget.
+  - An empty minute reports a zero failure rate and 100% remaining budget. Latency compliance uses the latest 1,000 completions independently of this window.
+
 - Error Handling & Security
   - Standardized error responses via `create_error_response`; input sanitization in schemas
   - Webhook delivery tracking, retries, and stats; safe URL handling and secrets
