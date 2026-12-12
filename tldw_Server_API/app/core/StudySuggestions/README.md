@@ -36,6 +36,12 @@ Unicode topic slugs use lowercase NFC text. Letters, numbers, and attached combi
 
 A saved follow-up opens using its frozen snapshot key and normalization version. On refresh, the service reuses an older follow-up when its recorded labels identify one current topic. If several current topics share the old ASCII key, each gets its own follow-up. Saved topic selections and label edits carry over to matching topic IDs. Ambiguous selections drop out and manual labels carry over.
 
+## Interrupted follow-up actions
+
+Each quiz or deck action holds its selection for ten minutes. While the attempt is live, another request for the same selection receives HTTP 409, including requests with `force_regenerate`. A retry after expiry can reclaim the selection. A slow generator can finish while its attempt still owns the link. Older pending links use their UTC modification time for the same interval.
+
+The server generates content before opening the publication transaction. It commits the quiz and questions or the deck and cards together with the action link. If the response is lost, an ordinary retry opens the committed target. A forced replacement preserves the previously linked target when generation fails. Recovery uses recorded target IDs. A historical pending row can be reclaimed after expiry. Historical targets with no recorded ID remain untouched. During a mixed-version rollout, allow forced requests on older processes to finish before accepting replacements on the new processes. The older code publishes forced replacements unconditionally.
+
 ## How It Connects
 
 - `app/api/v1/endpoints/study_suggestions.py` exposes snapshots, refresh, and suggestion actions.

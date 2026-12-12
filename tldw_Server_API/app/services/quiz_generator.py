@@ -4,7 +4,8 @@ import asyncio
 import contextlib
 import json
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
@@ -1896,9 +1897,14 @@ async def generate_quiz_from_sources(
     claims_verification_model: str | None = None,
     workspace_id: str | None = None,
     workspace_tag: str | None = None,
+    publish_questions: Callable[[Callable[[], dict[str, Any]]], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Generate a quiz from mixed sources (media, notes, flashcard decks/cards)."""
+    """Generate a quiz from mixed sources. A question publisher can commit the generated quiz and its owning action together."""
     with QuizGenerationMetrics() as metrics:
+        def persist_questions(**kwargs: Any) -> dict[str, Any]:
+            write = partial(_persist_generated_quiz, db=db, **kwargs)
+            return publish_questions(write) if publish_questions else write()
+
         normalized_profile = _normalize_generation_profile(generation_profile)
         metrics.profile = normalized_profile
         normalized_sources = _normalize_sources(sources)
@@ -1913,13 +1919,13 @@ async def generate_quiz_from_sources(
                 limits["max_items"] = min(MAX_EVIDENCE_ITEMS, sample_count)
             else:
                 limits["max_content_chars"] = MAX_CONTENT_CHARS
-        evidence = await asyncio.to_thread(
+        evidence = await await_owned_worker(asyncio.to_thread(
             resolve_quiz_sources,
             normalized_sources,
             db=db,
             media_db=media_db,
             **limits,
-        )
+        ))
 
         metrics.phase = "validation"
         plan = _coerce_generation_plan(
@@ -1939,12 +1945,12 @@ async def generate_quiz_from_sources(
         focus_instruction = "\n".join(focus_instructions)
         primary_media_id = _resolve_primary_media_id(normalized_sources)
         metrics.phase = "runtime"
-        quiz_title, quiz_description = await asyncio.to_thread(
+        quiz_title, quiz_description = await await_owned_worker(asyncio.to_thread(
             _resolve_generated_quiz_metadata,
             media_db=media_db,
             normalized_sources=normalized_sources,
             primary_media_id=primary_media_id,
-        )
+        ))
 
         if normalized_profile == "osce_scenario":
             metrics.phase = "osce"
@@ -2051,9 +2057,8 @@ async def generate_quiz_from_sources(
             if claim_verification.verdict != "grounded":
                 raise QuizClaimVerificationError(claim_verification_payload)
             metrics.phase = "runtime"
-            result = await asyncio.to_thread(
-                _persist_generated_quiz,
-                db=db,
+            result = await await_owned_worker(asyncio.to_thread(
+                persist_questions,
                 normalized_sources=normalized_sources,
                 questions=questions,
                 quiz_title=quiz_title,
@@ -2061,7 +2066,7 @@ async def generate_quiz_from_sources(
                 primary_media_id=primary_media_id,
                 workspace_id=workspace_id,
                 workspace_tag=workspace_tag,
-            )
+            ))
             result["claim_verification"] = claim_verification_payload
             result["output_kind"] = "questions"
             result["osce_stations"] = []
@@ -2158,9 +2163,8 @@ async def generate_quiz_from_sources(
             raise QuizClaimVerificationError(claim_verification_payload)
 
         metrics.phase = "runtime"
-        result = await asyncio.to_thread(
-            _persist_generated_quiz,
-            db=db,
+        result = await await_owned_worker(asyncio.to_thread(
+            persist_questions,
             normalized_sources=normalized_sources,
             questions=questions,
             quiz_title=quiz_title,
@@ -2168,7 +2172,7 @@ async def generate_quiz_from_sources(
             primary_media_id=primary_media_id,
             workspace_id=workspace_id,
             workspace_tag=workspace_tag,
-        )
+        ))
         result["claim_verification"] = claim_verification_payload
         result["output_kind"] = "questions"
         result["osce_stations"] = []

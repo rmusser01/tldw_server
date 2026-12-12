@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from loguru import logger
@@ -23,10 +24,13 @@ from tldw_Server_API.app.api.v1.schemas.study_suggestions import (
     SuggestionStatusResponse,
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.DB_Management import db_errors
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.StudySuggestions import snapshot_service
 from tldw_Server_API.app.core.StudySuggestions.actions import (
+    GenerationReservation,
     ambiguous_legacy_topic_keys,
     build_flashcard_generation_payload,
     build_follow_up_flashcard_deck_name,
@@ -34,9 +38,9 @@ from tldw_Server_API.app.core.StudySuggestions.actions import (
     build_legacy_selection_fingerprint,
     build_selection_fingerprint,
     canonicalize_follow_up_action,
-    cleanup_generated_action_target,
     finalize_generation_link,
     find_generation_link_by_fingerprint,
+    generation_reservation_is_live,
     is_pending_generation_target_id,
     normalize_selected_topics,
     release_generation_link_reservation,
@@ -46,7 +50,6 @@ from tldw_Server_API.app.core.StudySuggestions.actions import (
     resolve_selected_topic_labels,
     resolve_selected_topic_normalization_version,
     resolve_selected_topic_semantic_keys,
-    soft_delete_deck,
 )
 from tldw_Server_API.app.core.StudySuggestions.jobs import (
     STUDY_SUGGESTIONS_DOMAIN,
@@ -359,10 +362,11 @@ def _persist_flashcard_deck(
             selected_topics=selected_topics,
         )
         try:
-            deck_id = note_db.flashcard_store.add_deck(
-                deck_name,
-                description=f"Generated from study suggestion snapshot {int(snapshot_row['id'])}.",
-            )
+            with note_db.savepoint_transaction():
+                deck_id = note_db.flashcard_store.add_deck(
+                    deck_name,
+                    description=f"Generated from study suggestion snapshot {int(snapshot_row['id'])}.",
+                )
             break
         except ConflictError:
             if attempt == max_retries - 1:
@@ -379,21 +383,7 @@ def _persist_flashcard_deck(
         selected_topics=selected_topics,
         raw_flashcards=raw_flashcards,
     )
-    try:
-        note_db.flashcard_store.add_flashcards_bulk(flashcard_payloads)
-    except Exception:
-        try:
-            soft_delete_deck(note_db, deck_id=int(deck_id))
-        except Exception as cleanup_exc:
-            logger.warning(
-                "Flashcard follow-up generation cleanup failed deck_id={} snapshot_id={} error_type={}",
-                deck_id,
-                snapshot_row["id"],
-                type(cleanup_exc).__name__,
-            )
-        else:
-            logger.warning("Flashcard follow-up generation cleanup deleted deck after insert failure")
-        raise
+    note_db.flashcard_store.add_flashcards_bulk(flashcard_payloads)
     return str(deck_id)
 
 
@@ -402,6 +392,7 @@ async def _dispatch_follow_up_action(
     note_db: CharactersRAGDB,
     snapshot_row: dict[str, Any],
     request_body: dict[str, Any],
+    publish: Callable[..., Any],
     media_db: Any = None,
 ) -> dict[str, str]:
     target_service = str(request_body["target_service"]).strip().lower()
@@ -409,10 +400,11 @@ async def _dispatch_follow_up_action(
     selected_topics = list(request_body.get("selected_topics") or [])
 
     if target_service == "quiz":
-        sources, workspace_id, workspace_tag = await asyncio.to_thread(
-            _resolve_quiz_sources, note_db, snapshot_row,
+        sources, workspace_id, workspace_tag = await await_owned_worker(
+            asyncio.to_thread(_resolve_quiz_sources, note_db, snapshot_row)
         )
         result = await generate_quiz_from_sources(
+            publish_questions=lambda write: publish(write, lambda result: result["quiz"]["id"]),
             db=note_db,
             media_db=media_db,
             sources=sources,
@@ -436,11 +428,13 @@ async def _dispatch_follow_up_action(
         }
 
     if target_service == "flashcards":
-        source_text = await asyncio.to_thread(
-            build_follow_up_flashcard_source_text,
-            note_db,
-            snapshot_row=snapshot_row,
-            selected_topics=selected_topics,
+        source_text = await await_owned_worker(
+            asyncio.to_thread(
+                build_follow_up_flashcard_source_text,
+                note_db,
+                snapshot_row=snapshot_row,
+                selected_topics=selected_topics,
+            )
         )
         result = await run_flashcard_generate_adapter(
             {
@@ -467,13 +461,11 @@ async def _dispatch_follow_up_action(
         )
         if not has_valid_flashcards:
             raise HTTPException(status_code=500, detail="Flashcard follow-up generation returned no valid cards")
-        deck_id = await asyncio.to_thread(
-            _persist_flashcard_deck,
-            note_db,
-            snapshot_row=snapshot_row,
-            selected_topics=selected_topics,
-            raw_flashcards=raw_flashcards or [],
+        write_deck = partial(
+            _persist_flashcard_deck, note_db, snapshot_row=snapshot_row,
+            selected_topics=selected_topics, raw_flashcards=raw_flashcards or [],
         )
+        deck_id = await await_owned_worker(asyncio.to_thread(publish, write_deck))
         return {
             "target_service": "flashcards",
             "target_type": target_type,
@@ -568,13 +560,25 @@ def refresh_suggestion_snapshot(
     return SuggestionJobAcceptedResponse.model_validate({"job": _serialize_job(job)})
 
 
-def _prepare_action(
+_ActionPreparation = tuple[dict[str, Any], dict[str, str], list[str], GenerationReservation] | SuggestionActionResponse
+
+
+def _prepare_action(db: CharactersRAGDB, snapshot_id: int, payload: SuggestionActionRequest) -> _ActionPreparation:
+    if not db.flashcard_store.get_suggestion_snapshot(snapshot_id):
+        raise HTTPException(status_code=404, detail="Suggestion snapshot not found")
+    try:
+        with db.flashcard_store.suggestion_action_transaction(snapshot_id):
+            return _prepare_locked_action(db, snapshot_id, payload)
+    except db_errors.NotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Suggestion snapshot not found") from exc
+
+
+def _prepare_locked_action(
     db: CharactersRAGDB,
     snapshot_id: int,
     payload: SuggestionActionRequest,
-) -> tuple[dict[str, Any], dict[str, str], list[str], str, bool, str | None]:
-    """Synchronous pre-dispatch phase: validate, deduplicate, and reserve."""
-
+) -> _ActionPreparation:
+    """Resolve direct and historical identities before claiming this selection."""
     snapshot_row = db.flashcard_store.get_suggestion_snapshot(snapshot_id)
     if not snapshot_row:
         raise HTTPException(status_code=404, detail="Suggestion snapshot not found")
@@ -620,308 +624,111 @@ def _prepare_action(
         generator_version=payload.generator_version,
         normalization_version=normalization_version,
     )
-    pending_reservation_created = False
-
-    existing_candidates = _list_generation_link_candidates(
+    key = {
+        "snapshot_id": snapshot_id,
+        "target_service": action_contract["target_service"],
+        "target_type": action_contract["target_type"],
+    }
+    candidates = _list_generation_link_candidates(
         db,
-        snapshot_id=snapshot_id,
-        target_service=action_contract["target_service"],
-        target_type=action_contract["target_type"],
+        **key,
         selection_fingerprint=selection_fingerprint,
         legacy_selection_fingerprint=legacy_selection_fingerprint,
     )
-    pending_existing = next(
-        (
-            (existing_link, matched_fingerprint)
-            for existing_link, matched_fingerprint in existing_candidates
-            if is_pending_generation_target_id(existing_link.get("target_id"))
-        ),
-        None,
-    )
-    live_existing = next(
-        (
-            (existing_link, matched_fingerprint)
-            for existing_link, matched_fingerprint in existing_candidates
-            if not is_pending_generation_target_id(existing_link.get("target_id"))
-            and _is_generation_link_target_live(db, existing_link)
-        ),
-        None,
-    )
-    stale_existing = [
-        (existing_link, matched_fingerprint)
-        for existing_link, matched_fingerprint in existing_candidates
-        if not is_pending_generation_target_id(existing_link.get("target_id"))
-        and not _is_generation_link_target_live(db, existing_link)
-    ]
-    if pending_existing and not payload.force_regenerate:
-        raise HTTPException(status_code=409, detail="Study suggestion action already in progress")
-    if live_existing and not payload.force_regenerate:
-        existing_link, _matched_existing_fingerprint = live_existing
-        raise _EarlyReturn(
-            SuggestionActionResponse.model_validate(
-                {
-                    "disposition": "opened_existing",
-                    "snapshot_id": snapshot_id,
-                    "selection_fingerprint": selection_fingerprint,
-                    "target_service": action_contract["target_service"],
-                    "target_type": action_contract["target_type"],
-                    "target_id": str(existing_link["target_id"]),
-                }
-            )
-        )
-
-    ancestor_link = _find_live_generation_link_in_refreshed_lineage(
-        db,
-        snapshot_row,
-        target_service=action_contract["target_service"],
-        target_type=action_contract["target_type"],
-        requested_identity_groups=[] if normalized_manual_topic_labels else requested_identity_groups,
-        action_kind=action_contract["action_kind"],
-        generator_version=payload.generator_version,
-    )
-    if ancestor_link and not payload.force_regenerate:
-        raise _EarlyReturn(
-            SuggestionActionResponse.model_validate(
-                {
-                    "disposition": "opened_existing",
-                    "snapshot_id": snapshot_id,
-                    "selection_fingerprint": selection_fingerprint,
-                    "target_service": action_contract["target_service"],
-                    "target_type": action_contract["target_type"],
-                    "target_id": str(ancestor_link["target_id"]),
-                }
-            )
-    )
-
-    if not payload.force_regenerate:
-        for _existing_link, matched_existing_fingerprint in stale_existing:
-            try:
-                db.flashcard_store.soft_delete_suggestion_generation_link(
-                    snapshot_id=snapshot_id,
-                    target_service=action_contract["target_service"],
-                    target_type=action_contract["target_type"],
-                    selection_fingerprint=matched_existing_fingerprint,
-                )
-            except Exception as exc:  # pragma: no cover - defensive cleanup path
-                logger.warning(
-                    "Failed to retire stale study suggestion generation link for snapshot_id={} fingerprint={}: {}",
-                    snapshot_id,
-                    matched_existing_fingerprint,
-                    exc,
-                )
-        try:
-            reserve_generation_link(
+    previous_target = None
+    direct_target = None
+    retired = []
+    for link, fingerprint in candidates:
+        target_id = str(link["target_id"])
+        if is_pending_generation_target_id(target_id):
+            if generation_reservation_is_live(link):
+                raise HTTPException(status_code=409, detail="Study suggestion action already in progress")
+            release_generation_link_reservation(
                 db,
-                snapshot_id=snapshot_id,
-                target_service=action_contract["target_service"],
-                target_type=action_contract["target_type"],
-                selection_fingerprint=selection_fingerprint,
+                **key,
+                selection_fingerprint=fingerprint,
+                expected_target_id=target_id,
             )
-            pending_reservation_created = True
-        except Exception as reservation_exc:
-            existing_candidates = _list_generation_link_candidates(
-                db,
-                snapshot_id=snapshot_id,
-                target_service=action_contract["target_service"],
-                target_type=action_contract["target_type"],
-                selection_fingerprint=selection_fingerprint,
-                legacy_selection_fingerprint=legacy_selection_fingerprint,
-            )
-            pending_existing = next(
-                (
-                    (existing_link, matched_fingerprint)
-                    for existing_link, matched_fingerprint in existing_candidates
-                    if is_pending_generation_target_id(existing_link.get("target_id"))
-                ),
-                None,
-            )
-            live_existing = next(
-                (
-                    (existing_link, matched_fingerprint)
-                    for existing_link, matched_fingerprint in existing_candidates
-                    if not is_pending_generation_target_id(existing_link.get("target_id"))
-                    and _is_generation_link_target_live(db, existing_link)
-                ),
-                None,
-            )
-            if pending_existing:
-                raise HTTPException(
-                    status_code=409,
-                    detail="Study suggestion action already in progress",
-                ) from reservation_exc
-            if live_existing and not payload.force_regenerate:
-                existing_link, _matched_existing_fingerprint = live_existing
-                raise _EarlyReturn(
-                    SuggestionActionResponse.model_validate(
-                        {
-                            "disposition": "opened_existing",
-                            "snapshot_id": snapshot_id,
-                            "selection_fingerprint": selection_fingerprint,
-                            "target_service": action_contract["target_service"],
-                            "target_type": action_contract["target_type"],
-                            "target_id": str(existing_link["target_id"]),
-                        }
-                    )
-                ) from reservation_exc
-            raise
-
-    retired_selection_fingerprint = (
-        next(
-            (
-                matched_fingerprint
-                for _existing_link, matched_fingerprint in existing_candidates
-                if matched_fingerprint != selection_fingerprint
-            ),
-            None,
-        )
-        if existing_candidates
-        else None
-    )
-    return (
-        snapshot_row,
-        action_contract,
-        selected_topics,
-        selection_fingerprint,
-        pending_reservation_created,
-        retired_selection_fingerprint,
-    )
-
-
-def _finalize_action(
-    db: CharactersRAGDB,
-    *,
-    snapshot_id: int,
-    generated: dict[str, str],
-    selection_fingerprint: str,
-    pending_reservation_created: bool,
-    force_regenerate: bool,
-    retired_selection_fingerprint: str | None,
-) -> None:
-    """Synchronous post-dispatch phase: persist the generation link."""
-
-    if retired_selection_fingerprint:
-        db.flashcard_store.soft_delete_suggestion_generation_link(
-            snapshot_id=snapshot_id,
-            target_service=str(generated["target_service"]),
-            target_type=str(generated["target_type"]),
-            selection_fingerprint=retired_selection_fingerprint,
-        )
-    if pending_reservation_created:
-        finalize_generation_link(
+            link = find_generation_link_by_fingerprint(db, **key, selection_fingerprint=fingerprint)
+        if link:
+            if fingerprint != selection_fingerprint:
+                retired.append(fingerprint)
+            if _is_generation_link_target_live(db, link):
+                if fingerprint == selection_fingerprint:
+                    direct_target = str(int(link["target_id"]))
+                if previous_target is None:
+                    previous_target = str(link["target_id"])
+    if not previous_target and not payload.force_regenerate:
+        ancestor_link = _find_live_generation_link_in_refreshed_lineage(
             db,
-            snapshot_id=snapshot_id,
-            target_service=str(generated["target_service"]),
-            target_type=str(generated["target_type"]),
-            selection_fingerprint=selection_fingerprint,
-            final_target_id=str(generated["target_id"]),
-        )
-    elif force_regenerate:
-        db.flashcard_store.replace_suggestion_generation_link(
-            snapshot_id=snapshot_id,
-            target_service=str(generated["target_service"]),
-            target_type=str(generated["target_type"]),
-            target_id=str(generated["target_id"]),
-            selection_fingerprint=selection_fingerprint,
-        )
-    else:
-        db.flashcard_store.create_suggestion_generation_link(
-            snapshot_id=snapshot_id,
-            target_service=str(generated["target_service"]),
-            target_type=str(generated["target_type"]),
-            target_id=str(generated["target_id"]),
-            selection_fingerprint=selection_fingerprint,
-        )
-
-
-async def _release_generation_link_reservation_best_effort(
-    db: CharactersRAGDB,
-    *,
-    snapshot_id: int,
-    target_service: str,
-    target_type: str,
-    selection_fingerprint: str,
-) -> None:
-    """Release an action reservation without hiding release failures from logs."""
-
-    try:
-        await asyncio.to_thread(
-            release_generation_link_reservation,
-            db,
-            snapshot_id=snapshot_id,
-            target_service=target_service,
-            target_type=target_type,
-            selection_fingerprint=selection_fingerprint,
-        )
-    except Exception as exc:
-        logger.warning(
-            "Failed to release study suggestion generation reservation "
-            "snapshot_id={} target={}/{} selection_fingerprint={} error_type={}",
-            snapshot_id,
-            target_service,
-            target_type,
-            selection_fingerprint,
-            type(exc).__name__,
-        )
-
-
-async def _cleanup_generated_action_target_best_effort(
-    db: CharactersRAGDB,
-    *,
-    generated: dict[str, str] | None,
-    snapshot_id: int,
-    selection_fingerprint: str,
-) -> None:
-    """Clean up an unlinked generated target without replacing the original action failure."""
-
-    if not generated:
-        return
-    try:
-        await asyncio.to_thread(cleanup_generated_action_target, db, generated=generated)
-    except Exception as exc:
-        logger.warning(
-            "Failed to cleanup generated study suggestion target "
-            "snapshot_id={} target={}/{} target_id={} selection_fingerprint={} error_type={}",
-            snapshot_id,
-            generated.get("target_service"),
-            generated.get("target_type"),
-            generated.get("target_id"),
-            selection_fingerprint,
-            type(exc).__name__,
-        )
-
-
-async def _cleanup_failed_action_best_effort(
-    db: CharactersRAGDB,
-    *,
-    generated: dict[str, str] | None,
-    snapshot_id: int,
-    action_contract: dict[str, str],
-    selection_fingerprint: str,
-    pending_reservation_created: bool,
-) -> None:
-    """Best-effort reservation and generated-target cleanup for failed follow-up actions."""
-
-    if pending_reservation_created:
-        await _release_generation_link_reservation_best_effort(
-            db,
-            snapshot_id=snapshot_id,
+            snapshot_row,
             target_service=action_contract["target_service"],
             target_type=action_contract["target_type"],
-            selection_fingerprint=selection_fingerprint,
+            requested_identity_groups=[] if normalized_manual_topic_labels else requested_identity_groups,
+            action_kind=action_contract["action_kind"],
+            generator_version=payload.generator_version,
         )
-    await _cleanup_generated_action_target_best_effort(
+        if ancestor_link:
+            previous_target = str(ancestor_link["target_id"])
+    if previous_target and not payload.force_regenerate:
+        return SuggestionActionResponse(
+            disposition="opened_existing",
+            **key,
+            selection_fingerprint=selection_fingerprint,
+            target_id=previous_target,
+        )
+
+    reservation = reserve_generation_link(
         db,
-        generated=generated,
-        snapshot_id=snapshot_id,
+        **key,
         selection_fingerprint=selection_fingerprint,
+        previous_target_id=direct_target,
+        retired_fingerprints=tuple(retired),
     )
+    return snapshot_row, action_contract, selected_topics, reservation
 
 
-class _EarlyReturn(Exception):
-    """Internal signal to return an existing-link response from the sync prepare phase."""
+_Target = TypeVar("_Target")
 
-    def __init__(self, response: SuggestionActionResponse) -> None:
-        self.response = response
+
+def _publish_action(
+    db: CharactersRAGDB,
+    reservation: GenerationReservation,
+    write: Callable[[], _Target],
+    identify: Callable[[_Target], object] = str,
+) -> _Target:
+    """Commit a quiz with its questions or a deck with its cards and the receipt together."""
+    with db.flashcard_store.suggestion_action_transaction(reservation.snapshot_id):
+        link = find_generation_link_by_fingerprint(
+            db,
+            snapshot_id=reservation.snapshot_id,
+            target_service=reservation.target_service,
+            target_type=reservation.target_type,
+            selection_fingerprint=reservation.selection_fingerprint,
+        )
+        if not link or link["target_id"] != reservation.marker:
+            raise HTTPException(status_code=409, detail="Study suggestion action reservation changed")
+        result = write()
+        finalize_generation_link(db, reservation, str(identify(result)))
+        return result
+
+
+def _release_failed_action(db: CharactersRAGDB, reservation: GenerationReservation) -> None:
+    try:
+        release_generation_link_reservation(
+            db,
+            snapshot_id=reservation.snapshot_id,
+            target_service=reservation.target_service,
+            target_type=reservation.target_type,
+            selection_fingerprint=reservation.selection_fingerprint,
+            expected_target_id=reservation.marker,
+        )
+    except Exception as exc:
+        logger.warning(
+            "Failed to release study suggestion generation reservation snapshot_id={} error_type={}",
+            reservation.snapshot_id,
+            type(exc).__name__,
+        )
 
 
 @router.post("/snapshots/{snapshot_id}/actions", response_model=SuggestionActionResponse)
@@ -931,66 +738,39 @@ async def trigger_suggestion_action(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     media_db: Any = Depends(get_media_db_for_user),
 ) -> SuggestionActionResponse:
-    try:
-        (
-            snapshot_row,
-            action_contract,
-            selected_topics,
-            selection_fingerprint,
-            pending_reservation_created,
-            retired_selection_fingerprint,
-        ) = (
-            await asyncio.to_thread(_prepare_action, db, snapshot_id, payload)
-        )
-    except _EarlyReturn as early:
-        return early.response
+    async def release_cancelled_claim(prepared: _ActionPreparation) -> None:
+        if not isinstance(prepared, SuggestionActionResponse):
+            await asyncio.to_thread(_release_failed_action, db, prepared[3])
+
+    prepared = await await_owned_worker(
+        asyncio.to_thread(_prepare_action, db, snapshot_id, payload), on_cancel_result=release_cancelled_claim,
+    )
+    if isinstance(prepared, SuggestionActionResponse):
+        return prepared
+    snapshot_row, action_contract, selected_topics, reservation = prepared
 
     action_payload = payload.model_dump(mode="json")
     action_payload.update(action_contract)
     action_payload["selected_topics"] = selected_topics
-    generated: dict[str, str] | None = None
     try:
         generated = await _dispatch_follow_up_action(
             note_db=db,
             snapshot_row=snapshot_row,
             request_body=action_payload,
             media_db=media_db,
+            publish=partial(_publish_action, db, reservation),
         )
-        await asyncio.to_thread(
-            _finalize_action,
-            db,
-            snapshot_id=snapshot_id,
-            generated=generated,
-            selection_fingerprint=selection_fingerprint,
-            pending_reservation_created=pending_reservation_created,
-            force_regenerate=payload.force_regenerate,
-            retired_selection_fingerprint=retired_selection_fingerprint,
-        )
-    except HTTPException:
-        await _cleanup_failed_action_best_effort(
-            db,
-            generated=generated,
-            snapshot_id=snapshot_id,
-            action_contract=action_contract,
-            selection_fingerprint=selection_fingerprint,
-            pending_reservation_created=pending_reservation_created,
-        )
-        raise
-    except Exception:
-        await _cleanup_failed_action_best_effort(
-            db,
-            generated=generated,
-            snapshot_id=snapshot_id,
-            action_contract=action_contract,
-            selection_fingerprint=selection_fingerprint,
-            pending_reservation_created=pending_reservation_created,
-        )
+    except (Exception, asyncio.CancelledError) as exc:
+        # An already-committed result has replaced the marker and survives this release.
+        await await_owned_worker(asyncio.to_thread(_release_failed_action, db, reservation))
+        if isinstance(exc, db_errors.NotFoundError):
+            raise HTTPException(status_code=404, detail="Study suggestion resource not found") from exc
         raise
     return SuggestionActionResponse.model_validate(
         {
             "disposition": "generated",
             "snapshot_id": snapshot_id,
-            "selection_fingerprint": selection_fingerprint,
+            "selection_fingerprint": reservation.selection_fingerprint,
             "target_service": generated["target_service"],
             "target_type": generated["target_type"],
             "target_id": generated["target_id"],
