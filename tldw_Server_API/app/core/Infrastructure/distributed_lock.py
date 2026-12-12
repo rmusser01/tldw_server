@@ -8,6 +8,7 @@
 #
 from __future__ import annotations
 
+import errno
 import os
 import threading
 import time
@@ -76,6 +77,36 @@ def _release_platform_file_lock(fd: int) -> None:
         return
 
     raise OSError("No supported file locking backend is available on this platform")
+
+
+@contextmanager
+def exclusive_file_lock(path: Path, *, timeout: float, label: str) -> Generator[None, None, None]:
+    """Hold a native lock on a stable sidecar, without logging from log-writer code.
+
+    The OS releases ownership on process exit. Never delete the file, even after
+    a successful unlock. Waiters can already have its inode open.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                _acquire_platform_file_lock(fd)
+                break
+            except OSError as exc:
+                if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK}:
+                    raise
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise LockAcquisitionError(f"Failed to acquire {label} lock within {timeout}s") from None
+                time.sleep(min(0.05, remaining))
+        try:
+            yield
+        finally:
+            _release_platform_file_lock(fd)
+    finally:
+        os.close(fd)
 
 
 class FileLock:
