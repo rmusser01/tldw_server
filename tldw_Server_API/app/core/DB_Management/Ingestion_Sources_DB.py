@@ -33,6 +33,12 @@ def ingestion_source_schema_statements(*, postgres: bool) -> tuple[str, ...]:
             last_error TEXT,
             FOREIGN KEY(source_id) REFERENCES ingestion_sources(id) ON DELETE CASCADE
         )""",
+        """CREATE TABLE IF NOT EXISTS ingestion_source_schedule_occurrences (
+            source_id BIGINT PRIMARY KEY REFERENCES ingestion_sources(id) ON DELETE CASCADE,
+            due_at BIGINT NOT NULL,
+            queue TEXT NOT NULL,
+            dispatch_until BIGINT NOT NULL
+        )""",
         """CREATE TABLE IF NOT EXISTS ingestion_source_attempts (
             source_id BIGINT NOT NULL REFERENCES ingestion_sources(id) ON DELETE CASCADE,
             job_uuid TEXT NOT NULL,
@@ -129,6 +135,26 @@ async def ingestion_source_belongs_to_user(db, *, source_id: int, user_id: int) 
     return await cursor.fetchone() is not None
 
 
+async def get_schedule_occurrence(db, source_id: int) -> dict[str, Any]:
+    """Read the most recently reserved scheduled slot, independently of manual sync."""
+    cursor = await db.execute(
+        "SELECT due_at, queue, dispatch_until FROM ingestion_source_schedule_occurrences WHERE source_id = ?",
+        (source_id,),
+    )
+    row = await cursor.fetchone()
+    return dict(row) if row else {}
+
+
+async def reserve_schedule_occurrence(db, source_id: int, due_at: int, queue: str, dispatch_until: int) -> None:
+    """Replace the previous slot while holding the source-state and source row locks."""
+    await db.execute(
+        """INSERT INTO ingestion_source_schedule_occurrences(source_id, due_at, queue, dispatch_until)
+           VALUES (?, ?, ?, ?) ON CONFLICT(source_id) DO UPDATE SET
+           due_at = excluded.due_at, queue = excluded.queue, dispatch_until = excluded.dispatch_until""",
+        (source_id, due_at, queue, dispatch_until),
+    )
+
+
 async def postgres_source_schema_is_ready(db: Any) -> bool:
     """Prove base relations in the creation namespace without taking DDL locks."""
     cursor = await db.execute(
@@ -142,6 +168,7 @@ async def postgres_source_schema_is_ready(db: Any) -> bool:
         FROM (VALUES
             ('ingestion_sources', 'r', NULL::text),
             ('ingestion_source_state', 'r', NULL),
+            ('ingestion_source_schedule_occurrences', 'r', NULL),
             ('ingestion_source_attempts', 'r', NULL),
             ('ingestion_source_sink_acks', 'r', NULL),
             ('ingestion_source_snapshots', 'r', NULL),
