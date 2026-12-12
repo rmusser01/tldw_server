@@ -65,6 +65,11 @@ export class NotesPage extends BasePage {
     return this.page.getByTestId("notes-overflow-menu-button")
   }
 
+  /** Desktop "Study" menu: Studio, flashcards, quiz, study pack (R2-TSK-06) */
+  get studyMenuButton(): Locator {
+    return this.page.getByTestId("notes-study-menu-button")
+  }
+
   /** Editor region (data-testid "notes-editor-region") */
   get editorRegion(): Locator {
     return this.page.getByTestId("notes-editor-region")
@@ -214,10 +219,10 @@ export class NotesPage extends BasePage {
   }
 
   /**
-   * Open the Notes Studio entry from the overflow menu.
+   * Open the Notes Studio entry from the Study menu.
    */
   async openNotesStudio(): Promise<void> {
-    await this.overflowMenuButton.click()
+    await this.studyMenuButton.click()
     const menuItem = this.page.getByRole("menuitem", { name: /^notes studio$/i })
     await expect(menuItem).toBeVisible({ timeout: 10_000 })
     await menuItem.click()

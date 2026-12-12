@@ -313,12 +313,14 @@ describe("NotesManagerPage stage 1 editor reliability follow-up", () => {
       target: { value: "Unsaved update for study pack launch" }
     })
 
-    const createStudyPackButton = screen.getByTestId("notes-create-study-pack-button")
+    fireEvent.click(screen.getByTestId("notes-study-menu-button"))
+    const createStudyPackItem = await screen.findByRole("menuitem", { name: /Create study pack/ })
     await waitFor(() => {
-      expect(createStudyPackButton).toBeDisabled()
+      expect(createStudyPackItem).toHaveAttribute("aria-disabled", "true")
     })
+    expect(createStudyPackItem).toHaveTextContent("Save and title first")
 
-    fireEvent.click(createStudyPackButton)
+    fireEvent.click(createStudyPackItem)
 
     expect(mockNavigate).not.toHaveBeenCalled()
   })
