@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import psycopg
 import pytest
+from psycopg.conninfo import conninfo_to_dict
 
 import tldw_Server_API.app.core.DB_Management.backends.postgresql_backend as pg_backend
 from tldw_Server_API.app.core.DB_Management.backends.base import (
@@ -20,6 +21,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.runtime import connection_lifecycle
+from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 
 pytestmark = pytest.mark.unit
 
@@ -161,6 +163,119 @@ def test_no_scope_background_checkout_is_still_usable(wired: SimpleNamespace) ->
     assert conn.closed is False
     assert wired.delegate.returned == []
     assert any(
-        "set_config('app.current_user_id'" in sql and params == ("", "", "", "", "0")
-        for sql, params in conn.executed
+        "set_config('app.current_user_id'" in sql and params == ("", "", "", "", "0") for sql, params in conn.executed
     )
+
+
+@pytest.mark.parametrize("component", ["reset", "row_security", "gucs", "scope_context"])
+def test_scope_fault_never_rolls_back_and_retries_the_callers_work(
+    wired: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, component: str
+) -> None:
+    """A one-time fault must reject the session even if a retry could succeed."""
+    connection = wired.pool.get_connection()
+    rollbacks = []
+    monkeypatch.setattr(connection, "rollback", lambda: rollbacks.append("rollback"))
+    original = _Cursor.execute
+    failures = []
+
+    def fail_once(*args: object) -> None:
+        if not failures:
+            failures.append("fault")
+            raise RuntimeError("private scope values")
+
+    def execute(self: _Cursor, sql: str, params: tuple | None = None) -> None:
+        guard = {"reset": "RESET SESSION", "row_security": "SET row_security", "gucs": "set_config"}
+        if guard.get(component, "unmatched") in sql:
+            fail_once()
+        original(self, sql, params)
+
+    monkeypatch.setattr(_Cursor, "execute", execute)
+    if component == "scope_context":
+        monkeypatch.setattr(pg_backend, "get_scope", fail_once)
+    with pytest.raises(DatabaseError, match="scope") as caught:
+        wired.backend.apply_scope(connection)
+    _assert_discarded(wired)
+    assert not rollbacks
+    assert "private scope values" not in str(caught.value)
+
+
+def test_media_replaces_all_settings_once_per_borrow(wired: SimpleNamespace) -> None:
+    """The first Media acquisition goes through the real pool wrapper."""
+    host = SimpleNamespace(
+        backend=wired.backend,
+        backend_type=BackendType.POSTGRESQL,
+        persistent=None,
+        _get_txn_conn=lambda: None,
+    )
+    host._get_persistent_conn = lambda: host.persistent
+    host._set_persistent_conn = lambda conn: setattr(host, "persistent", conn)
+
+    with scoped_context(user_id=3, org_ids=[4, 5], team_ids=[6], is_admin=True):
+        first = connection_lifecycle.get_connection(host)
+    with scoped_context(user_id=7, org_ids=[], team_ids=[]):
+        second = connection_lifecycle.get_connection(host)
+    assert first is second is wired.conn
+    assert [params for sql, params in first.executed if "set_config(" in sql] == [
+        ("3", "3", "4,5", "6", "1"),
+        ("7", "7", "", "", "0"),
+    ]
+
+
+@pytest.mark.parametrize("explicit", [None, "postgresql://reader@localhost:15432/content?sslmode=require"])
+def test_direct_and_pooled_conninfo_round_trip(monkeypatch: pytest.MonkeyPatch, explicit: str | None) -> None:
+    """Use libpq's parser at both driver boundaries, including quoted values."""
+    suffix = " value'with\\quotes"
+    cfg = DatabaseConfig(
+        backend_type=BackendType.POSTGRESQL,
+        connection_string=explicit,
+        pg_host="host" + suffix,
+        pg_user="reader" + suffix,
+        pg_database="content" + suffix,
+        pg_password="fixture" + suffix,
+    )
+    seen = []
+
+    def connect(dsn: str, **_kwargs: object) -> _Conn:
+        seen.append(dsn)
+        return _Conn()
+
+    monkeypatch.setattr(pg_backend.psycopg_pool, "ConnectionPool", connect)
+    monkeypatch.setattr(pg_backend.psycopg, "connect", connect)
+    backend = pg_backend.PostgreSQLBackend(cfg)
+    backend.get_pool()
+    backend.connect()
+    assert len(seen) == 2
+    if explicit:
+        assert seen == [explicit, explicit]
+    else:
+        for dsn in seen:
+            assert conninfo_to_dict(dsn) == {
+                "host": cfg.pg_host,
+                "port": "5432",
+                "user": cfg.pg_user,
+                "password": cfg.pg_password,
+                "dbname": cfg.pg_database,
+                "connect_timeout": "10",
+                "sslmode": "prefer",
+            }
+
+
+def test_default_postgres_conninfo_does_not_consume_sslmode_as_password() -> None:
+    config = DatabaseConfig(backend_type=BackendType.POSTGRESQL)
+    parsed = conninfo_to_dict(config.postgres_connection_string())
+    assert parsed.pop("password") == ""
+    assert parsed == {
+        "host": "localhost",
+        "user": "tldw_user",
+        "port": "5432",
+        "dbname": "tldw",
+        "sslmode": "prefer",
+        "connect_timeout": "10",
+    }
+
+
+def test_invalid_component_cannot_be_truncated_or_leak_in_error() -> None:
+    cfg = DatabaseConfig(backend_type=BackendType.POSTGRESQL, pg_password="unprintable" + chr(0))
+    with pytest.raises(DatabaseError) as caught:
+        cfg.postgres_connection_string()
+    assert "unprintable" not in str(caught.value)

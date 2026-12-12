@@ -72,7 +72,9 @@ def get_connection(self: Any):
     conn = self._get_persistent_conn()
     if conn is None:
         conn = self.backend.get_pool().get_connection()
+        # The pool already applied this borrower's scope before checkout.
         self._set_persistent_conn(conn)
+        return conn
     try:
         self.backend.apply_scope(conn)
     except BaseException:
