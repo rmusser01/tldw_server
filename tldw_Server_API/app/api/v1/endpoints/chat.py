@@ -2283,9 +2283,9 @@ async def _process_content_for_db_sync(
                     part = part.model_dump(exclude_none=True)
                 except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as e:
                     logger.debug(
-                        'model_dump failed for part type={}, falling back to string: {}',
+                        'model_dump failed for part type={}, falling back to string (error_type={})',
                         type(part).__name__,
-                        e,
+                        type(e).__name__,
                     )
                     part = {"type": "text", "text": str(part)}
             else:
@@ -2299,7 +2299,7 @@ async def _process_content_for_db_sync(
                         try:
                             image_url_obj = image_url_obj.model_dump(exclude_none=True)
                         except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as e:
-                            logger.debug("model_dump failed for image_url_obj, setting to None: {}", e)
+                            logger.debug("model_dump failed for image_url_obj (error_type={})", type(e).__name__)
                             image_url_obj = None
                     if not isinstance(image_url_obj, dict):
                         image_url_obj = {"url": getattr(image_url_obj, "url", "") if image_url_obj is not None else ""}
@@ -2347,8 +2347,8 @@ async def _process_content_for_db_sync(
                         logger.debug("[DB SYNC] Successfully processed large image for conv={}", conversation_id)
                     else:
                         logger.warning(
-                            '[DB SYNC] Large image processing failed for conv={}: {}',
-                            conversation_id, error_msg
+                            '[DB SYNC] Large image processing failed for conv={}',
+                            conversation_id,
                         )
                         text_parts_sync.append(f"<Image failed: {error_msg}>")
                 else:
@@ -2368,8 +2368,8 @@ async def _process_content_for_db_sync(
                         text_parts_sync.append(f"<Image failed validation: {mime_type if mime_type else 'unknown type'}>")
             else:
                 logger.warning(
-                    "[DB SYNC] image_url part was not a valid data URI or did not pass checks, storing as text placeholder. conv={}, url_start='{}...'",
-                    conversation_id, url_str
+                    "[DB SYNC] Unsupported image_url source, storing text placeholder. conv={}",
+                    conversation_id,
                 )
                 text_parts_sync.append(f"<Image URL (not processed): {url_str[:200]}>")
     return text_parts_sync, images_sync
