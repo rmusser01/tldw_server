@@ -401,6 +401,10 @@ async def permanently_delete_media_item(
     summary="Update Media Item",
     status_code=status.HTTP_200_OK,
     response_model=MediaDetailResponse,
+    dependencies=[
+        Depends(RequirePermission(MEDIA_UPDATE)),
+        Depends(rbac_rate_limit("media.update")),
+    ],
 )
 async def update_media_item(
     payload: MediaUpdateRequest,
@@ -409,7 +413,7 @@ async def update_media_item(
     current_user: User = Depends(get_request_user),
 ) -> MediaDetailResponse:
     """
-    Update Media Item Details.
+    Update Media Item Details. Requires ``media.update``, including for an empty update.
 
     Modifies attributes of an active main media item record (for example, title or author).
 
