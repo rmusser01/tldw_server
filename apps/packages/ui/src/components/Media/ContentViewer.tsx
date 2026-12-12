@@ -2152,6 +2152,7 @@ export function ContentViewer({
                 {!isNote && numericMediaId ? (
                   <ContentViewerMetadataEditor
                     selectedMedia={selectedMedia}
+                    mediaDetail={mediaDetail}
                     mediaId={numericMediaId}
                     mediaUuid={selectedMediaUuid}
                     active={inspectorOpen && activeInspectorTab === 'info'}
