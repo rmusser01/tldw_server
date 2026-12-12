@@ -2,14 +2,11 @@
 from __future__ import annotations
 
 import asyncio
-import fcntl
 import os
-import pty
 import select
 import signal
 import struct
 import subprocess  # nosec B404 - interactive local PTY shell explicitly requested by authenticated owner
-import termios
 import threading
 import time
 import uuid
@@ -18,10 +15,23 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+try:
+    import fcntl
+    import pty
+    import termios
+except ImportError:
+    fcntl = pty = termios = None  # type: ignore[assignment]
+
 VALID_AUTHORITY_LANES = frozenset({"user_cli", "agent_shell"})
 MAX_SCROLLBACK_CHUNKS = 2000
 DEFAULT_MAX_PTY_PER_USER = 8
 DEFAULT_MAX_PTY_GLOBAL = 32
+HOST_PTY_UNAVAILABLE = "Workspace host PTY terminals are not supported on this platform."
+
+
+def host_pty_supported() -> bool:
+    """Return whether the host provides the existing POSIX terminal backend."""
+    return pty is not None
 
 
 class PTYQuotaExceededError(RuntimeError):
@@ -142,6 +152,8 @@ class PTYSessionManager:
         rows: int = 32,
         shell: str | None = None,
     ) -> dict[str, Any]:
+        if pty is None:
+            raise NotImplementedError(HOST_PTY_UNAVAILABLE)
         lane = str(authority_lane or "user_cli").strip().lower()
         if lane not in VALID_AUTHORITY_LANES:
             raise ValueError("authority_lane must be 'user_cli' or 'agent_shell'")
@@ -229,6 +241,8 @@ class PTYSessionManager:
 
     @staticmethod
     def _apply_winsize(fd: int, *, cols: int, rows: int) -> None:
+        if fcntl is None or termios is None:
+            raise NotImplementedError(HOST_PTY_UNAVAILABLE)
         packed = struct.pack("HHHH", max(5, int(rows)), max(20, int(cols)), 0, 0)
         try:
             fcntl.ioctl(fd, termios.TIOCSWINSZ, packed)

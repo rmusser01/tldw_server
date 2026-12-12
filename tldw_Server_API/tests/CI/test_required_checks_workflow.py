@@ -85,6 +85,15 @@ def _norm(expression: object) -> str:
 # --- the workflow --------------------------------------------------------------------------------
 
 
+def test_legacy_workflow_fits_github_actions_file_size_limit() -> None:
+    # GitHub rejects oversized workflow files before creating any jobs.
+    limit_bytes = 500 * 1024
+    size_bytes = (WORKFLOWS / "ci.yml").stat().st_size
+    assert size_bytes <= limit_bytes, (  # nosec B101
+        f".github/workflows/ci.yml is {size_bytes:,} bytes; GitHub Actions allows {limit_bytes:,}"
+    )
+
+
 def test_triggers_permissions_and_concurrency():
     data = _wf()
     assert data["name"] == "Required Checks"
