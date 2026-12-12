@@ -52,6 +52,7 @@ class ProcessTextPipeline:
         if text is None or not isinstance(text, str):
             raise InvalidInputError(f"Expected string input, got {type(text).__name__}")
 
+        self._context._enforce_text_size(text, source="process_text")
         prepared, frontmatter_enabled, sentinel_key = _prepare_frontmatter_options(
             text,
             options,
@@ -63,15 +64,11 @@ class ProcessTextPipeline:
             frontmatter_enabled=frontmatter_enabled,
             sentinel_key=sentinel_key,
         )
-        opts = prepared.options
-        processed_text = prepared.processed_text
         self._telemetry.observe_histogram(
             "chunker_frontmatter_duration_seconds",
             time.perf_counter() - fm_start,
             labels=labels,
         )
-
-        self._context._enforce_text_size(processed_text, source="process_text")
 
         hdr_start = time.perf_counter()
         prepared = extract_header(prepared)

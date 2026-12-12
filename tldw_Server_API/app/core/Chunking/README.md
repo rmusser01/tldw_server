@@ -200,9 +200,15 @@ Add a simple classifier (top-level or under `chunking.config`) for `/chunking/te
   - The token and semantic strategies resolve the requested tiktoken model or encoding, then the named Transformers artifact. Semantic counting uses locally available Transformers files. When neither can resolve the name, word-based estimates are marked `approximate` in chunk metadata. Slow tokenizers that reproduce the input can recover shared UTF-8 spans from decoded token groups. When a decoder normalizes away source content, chunking returns flagged word estimates that preserve the source text and its whitespace.
   - Fallback tokenizer: approximates tokens via word windows, with precise char spans and approximate `token_count`.
 
+### Input limits
+
+The in-memory chunking APIs count the original UTF-8 bytes against `ChunkerConfig.max_text_size` (100,000,000 by default), including whitespace and metadata, before normalization or frontmatter parsing. Sentinel JSON frontmatter must fit in the first 1,000,000 characters starting at the opening brace. A longer object remains part of the text.
+
+The `chunk_file` upload endpoint uses bounded reads and strict UTF-8 decoding. It returns HTTP 413 if the file exceeds the chunking byte limit and HTTP 400 for invalid UTF-8. The server's request-size limit also applies to the multipart request.
+
 ### Streaming Overlap Semantics
 
-The synchronous `Chunker.chunk_file_stream`, asynchronous `AsyncChunker.chunk_stream`, and `stream_chunks_from_file` use the same source windows. A file read or an async yield can end inside a word, a paragraph separator or a sentence.
+The synchronous `Chunker.chunk_file_stream`, asynchronous `AsyncChunker.chunk_stream`, and `stream_chunks_from_file` use the same source windows. A file read or an async yield can end inside a word, a paragraph separator or a sentence. For synchronous file streams, `buffer_size` must be positive and sets an upper bound on decoded characters per read. The reader may use smaller reads and emits all complete incremental windows before reading again.
 
 - `fixed_size` emits exact character windows as soon as they fill. At zero overlap, joining the strings reproduces the decoded input, including whitespace and CRLF. At EOF, a partial window contains new characters beyond any retained overlap.
 - Ordinary whitespace-delimited `words` and `paragraphs` emit when a full window of complete units is available. Words use a space between units. Paragraphs use two newlines. At EOF, they emit the same trailing overlap windows as their whole-input strategies. If Unicode normalization of a unit depends on the length of the rest of the input, the stream retains the undecided suffix until EOF.
