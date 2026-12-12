@@ -204,6 +204,13 @@ class TransactionPassthroughError(Exception):
     """Sanitized domain failure that may cross a rolled-back DB transaction."""
 
 
+class FederatedIdentityConflict(ValueError, TransactionPassthroughError):
+    """The provider subject already belongs to another local account."""
+
+    def __init__(self) -> None:
+        super().__init__("Federated subject is already linked to a different local user")
+
+
 class APIKeyRotationRejected(ValueError, TransactionPassthroughError):
     """Source-key validation failed without distinguishing absence from ownership."""
 
