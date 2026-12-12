@@ -224,22 +224,16 @@ def extract_openwebui_hydration_references(
     *,
     openwebui_conn: sqlite3.Connection | None = None,
 ) -> OpenWebUIHydrationPreview:
-    """Extract preserved OpenWebUI file references from imported message metadata."""
+    """Resolve each destination and file once, preferring imported message metadata over chat_file rows."""
     references: list[OpenWebUIHydrationReference] = []
     items: list[OpenWebUIHydrationPreviewItem] = []
-    seen_keys: set[tuple[str, str | None, str, str]] = set()
+    seen_keys: set[tuple[str, str | None, str]] = set()
     chat_file_contexts: dict[str, list[tuple[str, dict[str, str]]]] = {}
 
     for conversation_id in scope.conversation_ids:
-        messages = _load_conversation_messages(chacha_db, conversation_id)
-        message_ids = [str(message["id"]) for message in messages if message.get("id") is not None]
-        metadata_by_message_id = _load_message_metadata_map(chacha_db, message_ids)
         source_message_to_tldw_id: dict[str, str] = {}
 
-        for message_id in message_ids:
-            import_meta = _openwebui_import_metadata(metadata_by_message_id.get(message_id))
-            if not import_meta:
-                continue
+        for message_id, import_meta in iter_openwebui_import_metadata(chacha_db, conversation_id):
             source_message_id = _coerce_optional_text(import_meta.get("source_message_id"))
             if source_message_id:
                 source_message_to_tldw_id[source_message_id] = message_id
@@ -263,7 +257,7 @@ def extract_openwebui_hydration_references(
                         ),
                     )
                     continue
-                key = (conversation_id, message_id, file_id, "message_metadata")
+                key = (conversation_id, message_id, file_id)
                 if key in seen_keys:
                     continue
                 seen_keys.add(key)
@@ -1042,30 +1036,15 @@ def _default_max_image_bytes() -> int:
         return 5 * 1024 * 1024
 
 
-def _load_conversation_messages(chacha_db: Any, conversation_id: str) -> list[dict[str, Any]]:
-    messages = chacha_db.get_messages_for_conversation(
-        conversation_id,
-        limit=1000,
-        offset=0,
-        order_by_timestamp="ASC",
-        include_deleted=False,
-    )
-    return [message for message in messages if isinstance(message, dict)]
-
-
-def _load_message_metadata_map(chacha_db: Any, message_ids: list[str]) -> dict[str, dict[str, Any]]:
-    if hasattr(chacha_db, "get_message_metadata_map"):
-        metadata_map = chacha_db.get_message_metadata_map(message_ids)
-        if isinstance(metadata_map, dict):
-            return metadata_map
-    metadata_by_message_id: dict[str, dict[str, Any]] = {}
-    if not hasattr(chacha_db, "get_message_metadata"):
-        return metadata_by_message_id
-    for message_id in message_ids:
-        metadata = chacha_db.get_message_metadata(message_id)
-        if isinstance(metadata, dict):
-            metadata_by_message_id[message_id] = metadata
-    return metadata_by_message_id
+def iter_openwebui_import_metadata(chacha_db: Any, conversation_id: str) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Yield preserved import metadata in message order, reading one batch at a time."""
+    store = chacha_db.message_store
+    for message_ids in store.iter_live_message_id_pages(conversation_id):
+        metadata = store.get_message_metadata_map(message_ids)
+        for message_id in message_ids:
+            import_meta = _openwebui_import_metadata(metadata.get(message_id))
+            if import_meta:
+                yield message_id, import_meta
 
 
 def _openwebui_import_metadata(metadata: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -1083,7 +1062,7 @@ def _openwebui_import_metadata(metadata: dict[str, Any] | None) -> dict[str, Any
 def _extend_references_from_chat_file_fallback(
     *,
     references: list[OpenWebUIHydrationReference],
-    seen_keys: set[tuple[str, str | None, str, str]],
+    seen_keys: set[tuple[str, str | None, str]],
     openwebui_conn: sqlite3.Connection,
     chat_file_contexts: Mapping[str, list[tuple[str, dict[str, str]]]],
     openwebui_user_id: str | None,
@@ -1106,7 +1085,7 @@ def _extend_references_from_chat_file_fallback(
             message_id = source_message_to_tldw_id.get(source_message_id) if source_message_id else None
             if source_message_id and message_id is None:
                 continue
-            key = (conversation_id, message_id, file_id, "chat_file")
+            key = (conversation_id, message_id, file_id)
             if key in seen_keys:
                 continue
             seen_keys.add(key)

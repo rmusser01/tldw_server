@@ -34,17 +34,12 @@ class FakeChaChaDB:
         self.messages_by_conversation = messages_by_conversation
         self.metadata_by_message_id = metadata_by_message_id
         self.settings_by_conversation = settings_by_conversation or {}
+        self.message_store = self
 
-    def get_messages_for_conversation(
-        self,
-        conversation_id: str,
-        limit: int = 1000,
-        offset: int = 0,
-        order_by_timestamp: str = "ASC",
-        include_deleted: bool = False,
-    ) -> list[dict[str, Any]]:
-        del limit, offset, order_by_timestamp, include_deleted
-        return list(self.messages_by_conversation.get(conversation_id, []))
+    def iter_live_message_id_pages(self, conversation_id):
+        ids = [row["id"] for row in self.messages_by_conversation.get(conversation_id, [])]
+        if ids:
+            yield ids
 
     def get_message_metadata_map(self, message_ids: list[str]) -> dict[str, dict[str, Any]]:
         return {
@@ -1373,3 +1368,131 @@ def test_legacy_replay_without_cached_checksum_uses_registered_original(real_hyd
     )
     assert replay.media_file_id == first.media_file_id
     assert replay.checksum == hashlib.sha256(PDF_BYTES).hexdigest()
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def selection_db(request, tmp_path, monkeypatch):
+    """Use an actual ChaCha destination and an OpenWebUI source for both service paths."""
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+
+    backend = None
+    if request.param == "postgres":
+        backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+    db = CharactersRAGDB(str(tmp_path / "selection.db"), client_id="101", backend=backend)
+    try:
+        character = db.add_character_card({"name": "Imported"})
+        db.add_conversation({"id": "conv-a", "character_id": character, "title": "Files"})
+        db.upsert_conversation_settings(
+            "conv-a",
+            {
+                "openwebui_import": {
+                    "metadata": {
+                        "row_id": "source-chat",
+                        "import_scope_id": "scope-a",
+                        "source_user_id": "ow-user",
+                    }
+                }
+            },
+        )
+        root = tmp_path / "openwebui"
+        uploads = root / "uploads"
+        uploads.mkdir(parents=True)
+        (uploads / "file-image_image.png").write_bytes(PNG_BYTES)
+        _write_openwebui_hydration_db(root)
+        _patch_allowed_roots(monkeypatch, tmp_path)
+        service = ChatbookService("101", db, user_id_int=101)
+        monkeypatch.setattr(service, "_get_media_db", lambda: None)
+        monkeypatch.setenv("OPENWEBUI_HYDRATION_MEDIA_STORAGE_PATH", str(tmp_path / "hydrated"))
+        yield db, service, root
+    finally:
+        db.close_all_connections()
+
+
+def _add_source_file_links(root, source_ids):
+    with sqlite3.connect(root / "webui.db") as conn:
+        conn.executemany(
+            "INSERT INTO chat_file (id, chat_id, file_id, message_id, user_id, created_at, updated_at) "
+            "VALUES (?, 'source-chat', 'file-image', ?, 'ow-user', 1, 1)",
+            [(str(i), source_id) for i, source_id in enumerate(source_ids)],
+        )
+
+
+def test_hydration_reads_every_live_message_without_selecting_blobs(selection_db, monkeypatch):
+    db, service, root = selection_db
+    # Equal sort times put the page boundary on the ID tie-breaker.
+    db.execute_many(
+        "INSERT INTO messages (id, conversation_id, sender, content, timestamp, last_modified, deleted, client_id) "
+        "VALUES (?, 'conv-a', 'user', 'Imported', '2026-01-01 00:00:00', '2026-01-01 00:00:00', ?, '101')",
+        [(f"msg-{i:04}", i == 0) for i in range(1002)],
+        commit=True,
+    )
+    for i in (0, 1, 1000, 1001):
+        db.add_message_metadata(
+            f"msg-{i:04}",
+            extra=_metadata(
+                refs=["file-image"] if i != 1001 else [],
+                source_message_id=f"source-{i}",
+            )["extra"],
+        )
+    _add_source_file_links(root, ["source-1001"])
+    queries = []
+    metadata_batch_sizes = []
+    execute_query = db.execute_query
+    get_metadata = db.message_store.get_message_metadata_map
+
+    def trace_query(query, *args, **kwargs):
+        sql = query.lower()
+        if "image_data" in sql or "message_images" in sql or "m.content" in sql:
+            queries.append(sql.splitlines()[0])
+        return execute_query(query, *args, **kwargs)
+
+    def trace_metadata(ids):
+        metadata_batch_sizes.append(len(ids))
+        return get_metadata(ids)
+
+    monkeypatch.setattr(db, "execute_query", trace_query)
+    monkeypatch.setattr(db.message_store, "get_message_metadata_map", trace_metadata)
+    args = {"openwebui_data_root": str(root), "scope": {"import_scope_id": "scope-a"}}
+    preview = service.preview_openwebui_attachment_hydration(**args)
+    expected = [("msg-0001", "message_metadata"), ("msg-1000", "message_metadata"), ("msg-1001", "chat_file")]
+    assert [(item["message_id"], item["source"]) for item in preview["items"]] == expected  # nosec B101
+    assert preview["summary"]["resolved_files"] == 3  # nosec B101
+    assert not queries  # nosec B101
+    assert metadata_batch_sizes and max(metadata_batch_sizes) <= 500  # nosec B101
+    run = service.run_openwebui_attachment_hydration(**args, job_id="page-job")
+    assert [(item["message_id"], item["source"]) for item in run["items"]] == expected  # nosec B101
+    assert run["summary"]["hydrated_images"] == 3  # nosec B101
+
+    db.execute_query("UPDATE conversations SET deleted = TRUE WHERE id = ?", ("conv-a",), commit=True)
+    hidden = service.preview_openwebui_attachment_hydration(
+        openwebui_data_root=str(root),
+        scope={"conversation_ids": ["conv-a"], "source_user_id": "ow-user"},
+    )
+    assert hidden["items"] == []  # nosec B101
+
+
+def test_hydration_keeps_one_reference_per_destination_and_file(selection_db, monkeypatch):
+    db, service, root = selection_db
+    for name in ("a", "b"):
+        _add_hydration_message(db, f"msg-{name}")
+        db.add_message_metadata(f"msg-{name}", extra=_metadata(refs=["file-image"], source_message_id=name)["extra"])
+    _add_source_file_links(root, ["a", None])
+    args = {"openwebui_data_root": str(root), "scope": {"conversation_ids": ["conv-a"], "source_user_id": "ow-user"}}
+    expected = [("msg-a", "message_metadata"), ("msg-b", "message_metadata"), (None, "chat_file")]
+    preview = service.preview_openwebui_attachment_hydration(**args)
+    assert [(item["message_id"], item["source"]) for item in preview["items"]] == expected  # nosec B101
+    assert preview["summary"]["referenced_files"] == preview["summary"]["resolved_files"] == 3  # nosec B101
+
+    source_opens = []
+    open_source = hydration.open_safe_local_path
+
+    def track_source(path, allowed_root, *, mode):
+        source_opens.append(path)
+        return open_source(path, allowed_root, mode=mode)
+
+    monkeypatch.setattr(hydration, "open_safe_local_path", track_source)
+    run = service.run_openwebui_attachment_hydration(**args, job_id="dedupe-job")
+    assert [(item["message_id"], item["source"]) for item in run["items"]] == expected  # nosec B101
+    assert run["summary"]["referenced_files"] == 3  # nosec B101
+    assert source_opens == [root / "uploads" / "file-image_image.png"] * 2  # nosec B101
+    for message_id in ("msg-a", "msg-b"):
+        assert [image["image_data"] for image in db.get_message_images(message_id)] == [PNG_BYTES]  # nosec B101

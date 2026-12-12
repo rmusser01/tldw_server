@@ -130,6 +130,7 @@ from .openwebui_hydration import (
     OpenWebUIHydrationScope,
     extract_openwebui_hydration_references,
     hydrate_image_reference,
+    iter_openwebui_import_metadata,
     register_non_image_reference,
     resolve_openwebui_file_path,
     validate_openwebui_data_root,
@@ -4206,28 +4207,10 @@ class ChatbookService:
     def _count_openwebui_attachment_refs(self, conversation_id: str) -> int:
         """Count preserved OpenWebUI attachment references for one imported conversation."""
         count = 0
-        offset = 0
-        page_size = 500
-        while True:
-            messages = self.db.get_messages_for_conversation(
-                conversation_id,
-                limit=page_size,
-                offset=offset,
-            )
-            if not messages:
-                break
-            message_ids = [str(message["id"]) for message in messages if message.get("id") is not None]
-            metadata_by_message_id = self.db.get_message_metadata_map(message_ids)
-            for message_id in message_ids:
-                metadata = metadata_by_message_id.get(message_id)
-                extra = metadata.get("extra") if isinstance(metadata, dict) else None
-                openwebui_import = extra.get("openwebui_import") if isinstance(extra, dict) else None
-                refs = openwebui_import.get("attachment_refs") if isinstance(openwebui_import, dict) else None
-                if isinstance(refs, list):
-                    count += len(refs)
-            if len(messages) < page_size:
-                break
-            offset += page_size
+        for _, import_meta in iter_openwebui_import_metadata(self.db, conversation_id):
+            refs = import_meta.get("attachment_refs")
+            if isinstance(refs, list):
+                count += len(refs)
         return count
 
     @staticmethod
