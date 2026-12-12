@@ -162,6 +162,28 @@ describe("NotesDockPanel stage 1 accessibility", () => {
     expect(screen.getByRole("textbox", { name: "Note content" })).toBe(body)
   })
 
+  it("suggests notes for a [[ link in the dock and inserts the pick, as /notes does (R2-XS-02)", async () => {
+    mockBgRequest.mockImplementation(async ({ path }) =>
+      String(path).includes("title_only=true")
+        ? { items: [{ id: 77, title: "Launch plan", version: 1 }] }
+        : { items: [], pagination: { total_items: 0, total_pages: 1 } }
+    )
+    render(<NotesDockPanel />)
+    const body = screen.getByRole("textbox", { name: "Note content" })
+    body.focus()
+    fireEvent.change(body, { target: { value: "See [[Lau" } })
+
+    expect(await screen.findByRole("option", { name: /Launch plan/ })).toBeInTheDocument()
+    expect(mockBgRequest).toHaveBeenCalledWith(expect.objectContaining({
+      path: expect.stringContaining("title_only=true"),
+      headers: expect.objectContaining({ "X-TLDW-Expected-User-ID": "1" })
+    }))
+    fireEvent.keyDown(body, { key: "Enter" })
+
+    await waitFor(() => expect(body).toHaveValue("See [[Launch plan]]"))
+    expect(screen.queryByRole("option", { name: /Launch plan/ })).not.toBeInTheDocument()
+  })
+
   it("asks about unsaved dock notes before opening the Notes page (R2-XS-01)", async () => {
     render(<NotesDockPanel />)
 

@@ -126,7 +126,7 @@ test.describe("Notes round 2", () => {
     await authedPage.getByRole("button", { name: "Open Notes Dock" }).first().click()
     const dock = authedPage.getByRole("dialog", { name: "Notes Dock" })
     await dock.getByRole("button", { name: "New note" }).click()
-    await dock.getByPlaceholder("Note title...").fill(generateTestId("uxr-r2-dock"))
+    await dock.getByRole("textbox", { name: "Note title" }).fill(generateTestId("uxr-r2-dock"))
     const body = dock.getByPlaceholder("Jot down notes, ideas, or observations...")
     await body.fill("first body")
     await dock.getByRole("button", { name: "Save", exact: true }).click()

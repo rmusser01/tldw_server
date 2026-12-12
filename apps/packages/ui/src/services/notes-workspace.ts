@@ -1,4 +1,4 @@
-import { bgRequest } from "@/services/background-proxy"
+import { bgRequest, type BgRequestInit } from "@/services/background-proxy"
 import type { AllowedPath } from "@/services/tldw/openapi-guard"
 import { appendPathQuery, toAllowedPath } from "@/services/tldw/path-utils"
 
@@ -9,6 +9,9 @@ export type NoteDetailSummary = {
   version?: number
   last_modified?: string | null
 }
+
+/** Pins a request to one account, as the Notes Dock does for its notes. */
+export type NoteRequestScope = Pick<BgRequestInit, "servicePromptConfig" | "abortSignal" | "headers">
 
 export type NoteSearchOptionRow = {
   id: string
@@ -28,9 +31,11 @@ export type NotesEmptyTrashResult = {
 const encodeId = (value: string | number): string => encodeURIComponent(String(value))
 
 export const fetchNoteDetailSummary = async (
-  noteId: string | number
+  noteId: string | number,
+  scope: NoteRequestScope = {}
 ): Promise<NoteDetailSummary> =>
   bgRequest<NoteDetailSummary, AllowedPath, "GET">({
+    ...scope,
     path: toAllowedPath(`/api/v1/notes/${encodeId(noteId)}`),
     method: "GET"
   })
@@ -71,7 +76,8 @@ export const fetchGraphOrphanNoteIds = async (limit = 200): Promise<Set<string>>
 
 export const searchNotesByTitle = async (
   searchText: string,
-  limit = 20
+  limit = 20,
+  scope: NoteRequestScope = {}
 ): Promise<NoteSearchOptionRow[]> => {
   const trimmed = searchText.trim()
   const path = trimmed
@@ -93,6 +99,7 @@ export const searchNotesByTitle = async (
     AllowedPath,
     "GET"
   >({
+    ...scope,
     path,
     method: "GET"
   })

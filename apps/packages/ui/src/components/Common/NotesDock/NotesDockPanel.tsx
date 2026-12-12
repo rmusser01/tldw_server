@@ -37,6 +37,10 @@ import TaskChecklistPreview, {
 } from "@/components/Notes/TaskChecklistPreview"
 import TaskActivityNotice from "@/components/Notes/TaskActivityNotice"
 import { NotesConflictDiffModal } from "@/components/Notes/NotesConflictDiffModal"
+import { WikilinkSuggestionList } from "@/components/Notes/WikilinkSuggestionList"
+import { getActiveWikilinkQuery, insertWikilinkAtCursor, type WikilinkCandidate } from "@/components/Notes/wikilinks"
+import { useComposerCombobox } from "@/hooks/useComposerCombobox"
+import { fetchNoteDetailSummary, searchNotesByTitle } from "@/services/notes-workspace"
 import { toggleChecklistItemMarker } from "@/components/Notes/task-markdown"
 import {
   listNoteTasks,
@@ -874,14 +878,10 @@ export const NotesDockPanel: React.FC = () => {
 
   const fetchDockServerNote = async (note: NotesDockNote) => {
     const operation = captureDockOperation(note)
-    if (!operation) throw new Error("The dock note changed")
+    if (!operation || note.id == null) throw new Error("The dock note changed")
     try {
       const snapshot = await operation.ready
-      return await bgRequest<NoteListItem>({
-        ...dockRequestOptions(snapshot),
-        path: `/api/v1/notes/${note.id}` as AllowedPath,
-        method: "GET"
-      })
+      return await fetchNoteDetailSummary(note.id, dockRequestOptions(snapshot))
     } finally { operation.release() }
   }
 
@@ -901,7 +901,7 @@ export const NotesDockPanel: React.FC = () => {
 
   const takeTheirDockVersion = async (note: NotesDockNote) => {
     if (note.id == null) return
-    await handleOpenNote(Number(note.id), { isCurrent: () => true, requestScope: note.requestScope })
+    await handleOpenNote(note.id, { isCurrent: () => true, requestScope: note.requestScope })
     if (!useNotesDockStore.getState().notes.find((row) => row.localId === note.localId)?.isDirty) {
       setConflictLocalId((current) => current === note.localId ? null : current)
     }
@@ -911,6 +911,82 @@ export const NotesDockPanel: React.FC = () => {
     createDraft()
   }
   const activeNoteIdOrNewDraft = () => activeNote?.localId ?? createDraft().localId
+
+  // [[ suggestions, as on /notes, searched under the note's own account (R2-XS-02).
+  const contentTextareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const [editorCursor, setEditorCursor] = useState<number | null>(null)
+  const [linkIndex, setLinkIndex] = useState(0)
+  const [dismissedLinkKey, setDismissedLinkKey] = useState<string | null>(null)
+  const [linkMatches, setLinkMatches] = useState<WikilinkCandidate[]>([])
+  const typedLink = activeNote && editorCursor != null && !editorDisabled
+    ? getActiveWikilinkQuery(activeNote.content, editorCursor)
+    : null
+  const linkKey = typedLink ? `${typedLink.start}:${typedLink.query}` : null
+  const activeLink = linkKey !== dismissedLinkKey ? typedLink : null
+  const linkQuery = activeLink?.query.trim() ?? ""
+  const linkScope = activeNote?.requestScope
+  useEffect(() => setLinkIndex(0), [linkKey])
+  useEffect(() => {
+    if (!linkQuery) { setLinkMatches([]); return }
+    let cancelled = false
+    const timer = window.setTimeout(async () => {
+      const operation = captureDockOperation(undefined, false, linkScope)
+      if (!operation) return
+      try {
+        const snapshot = await operation.ready
+        const matches = await searchNotesByTitle(linkQuery, 20, dockRequestOptions(snapshot))
+        if (!cancelled && operation.isCurrent()) setLinkMatches(matches)
+      } catch {
+        // Suggestions are optional; typing goes on without them.
+      } finally { operation.release() }
+    }, 200)
+    return () => { cancelled = true; window.clearTimeout(timer) }
+  }, [captureDockOperation, linkQuery, linkScope])
+  const linkSuggestions = (activeLink
+    ? (linkQuery ? linkMatches : notesList.map(({ note }) => ({ id: String(note.id), title: String(note.title || "") })))
+    : []
+  ).filter((candidate) => candidate.title && candidate.id !== String(activeNote?.id) &&
+    candidate.title.toLowerCase().includes(linkQuery.toLowerCase())).slice(0, 8)
+  const linkTitleCounts = new Map<string, number>()
+  for (const candidate of linkSuggestions) {
+    const key = candidate.title.toLowerCase()
+    linkTitleCounts.set(key, (linkTitleCounts.get(key) || 0) + 1)
+  }
+  const linkCombobox = useComposerCombobox({
+    open: linkSuggestions.length > 0,
+    count: linkSuggestions.length,
+    activeIndex: linkIndex
+  })
+  const applyDockLink = (candidate: WikilinkCandidate) => {
+    if (!activeNote || !activeLink) return
+    // A title shared by several notes is ambiguous, so link the picked note by id.
+    const ambiguous = (linkTitleCounts.get(candidate.title.toLowerCase()) || 0) > 1
+    const next = insertWikilinkAtCursor(activeNote.content, activeLink, candidate.title, ambiguous ? candidate.id : null)
+    updateNote(activeNote.localId, { content: next.content })
+    setEditorCursor(next.cursor)
+    window.requestAnimationFrame(() => {
+      contentTextareaRef.current?.focus()
+      contentTextareaRef.current?.setSelectionRange(next.cursor, next.cursor)
+    })
+  }
+  const handleContentKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    const count = linkSuggestions.length
+    if (count === 0 || event.nativeEvent.isComposing) return
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault()
+      setLinkIndex((index) => (index + (event.key === "ArrowDown" ? 1 : count - 1)) % count)
+    } else if (event.key === "Enter" || event.key === "Tab") {
+      event.preventDefault()
+      applyDockLink(linkSuggestions[Math.min(linkIndex, count - 1)])
+    } else if (event.key === "Escape") {
+      // Close the suggestions, not the dock.
+      event.preventDefault()
+      event.stopPropagation()
+      setDismissedLinkKey(linkKey)
+    }
+  }
+  const trackContentCursor = (event: React.SyntheticEvent<HTMLTextAreaElement>) =>
+    setEditorCursor(event.currentTarget.selectionStart)
 
   const handleKeywordsChange = (localId: string, value: string) => {
     setKeywordsInput((prev) => ({ ...prev, [localId]: value }))
@@ -1395,7 +1471,7 @@ export const NotesDockPanel: React.FC = () => {
           <div className="min-h-0 flex-1 p-3">
             {/* With no note open, typing starts one, as on /notes (R2-XS-02).
                 The field keeps its place in the tree, so focus survives. */}
-            <div className="flex h-full min-h-0 flex-col gap-2">
+            <div className="relative flex h-full min-h-0 flex-col gap-2">
               {activeNote ? (
                 <TaskChecklistPreview
                   content={activeNote.content}
@@ -1409,9 +1485,18 @@ export const NotesDockPanel: React.FC = () => {
               ) : null}
               <TextArea
                 value={activeNote?.content ?? ""}
-                onChange={(event) =>
+                ref={(node) => { contentTextareaRef.current = node?.resizableTextArea?.textArea ?? null }}
+                onChange={(event) => {
                   updateNote(activeNoteIdOrNewDraft(), { content: event.target.value })
-                }
+                  setEditorCursor(event.target.selectionStart)
+                }}
+                onKeyDown={handleContentKeyDown}
+                onSelect={trackContentCursor}
+                onClick={trackContentCursor}
+                onKeyUp={trackContentCursor}
+                onFocus={trackContentCursor}
+                onBlur={() => setEditorCursor(null)}
+                {...linkCombobox.inputProps}
                 placeholder={t(
                   "option:notesDock.contentPlaceholder",
                   "Jot down notes, ideas, or observations..."
@@ -1420,6 +1505,15 @@ export const NotesDockPanel: React.FC = () => {
                 className="min-h-0 flex-1 resize-none text-sm"
                 style={{ height: "100%" }}
                 disabled={editorDisabled}
+              />
+              <WikilinkSuggestionList
+                open={linkSuggestions.length > 0}
+                listboxId={linkCombobox.listboxId}
+                suggestions={linkSuggestions}
+                displayCounts={linkTitleCounts}
+                selectionIndex={linkIndex}
+                onApply={applyDockLink}
+                activeQuery={activeLink?.query}
               />
             </div>
           </div>
