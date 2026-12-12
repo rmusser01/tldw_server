@@ -126,6 +126,15 @@ describe("NotesEditorHeader stage 2 touch layout", () => {
     expect(screen.getByTestId("notes-save-and-new-button")).toBeDisabled()
   })
 
+  it("moves desktop Save & new into More actions below 1440 px so the header fits one row (R2-WRI-02, R2-WRI-03)", async () => {
+    responsiveState.isMobile = false
+    renderHeader({ onSaveAndNew: () => undefined })
+
+    expect(screen.getByTestId("notes-save-and-new-button")).toHaveClass("max-[1439px]:!hidden")
+    fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
+    expect(await screen.findByRole("menuitem", { name: "Save & new" })).toHaveClass("min-[1440px]:!hidden")
+  })
+
   it("disables mobile Save & new overflow item while a save is in progress", async () => {
     responsiveState.isMobile = true
     renderHeader({
@@ -139,7 +148,7 @@ describe("NotesEditorHeader stage 2 touch layout", () => {
     expect(menuItem).toHaveClass("ant-dropdown-menu-item-disabled")
   })
 
-  it("keeps Create study pack a secondary button so Save stays the one primary action (NE-08)", () => {
+  it("keeps the Study menu a secondary button so Save stays the one primary action (NE-08)", () => {
     responsiveState.isMobile = false
     renderHeader({
       isDirty: true,
@@ -148,33 +157,34 @@ describe("NotesEditorHeader stage 2 touch layout", () => {
     })
 
     expect(screen.getByTestId("notes-save-button")).toHaveClass("ant-btn-primary")
-    expect(screen.getByTestId("notes-create-study-pack-button")).not.toHaveClass(
+    expect(screen.getByTestId("notes-study-menu-button")).not.toHaveClass(
       "ant-btn-primary"
     )
   })
 
-  it("keeps create study pack in the desktop toolbar and mobile overflow menu", async () => {
-    const onCreateStudyPack = vi.fn()
+  it("gathers the study actions in one desktop Study menu and keeps them in the mobile overflow menu (R2-TSK-06)", async () => {
+    const studyProps = {
+      canCreateStudyPack: true,
+      canOpenNotesStudio: true,
+      onCreateStudyPack: vi.fn(),
+      onGenerateQuiz: vi.fn(),
+      onOpenNotesStudio: vi.fn()
+    }
+    const studyActions = ["Notes Studio", "Generate flashcards", "Generate quiz", "Create study pack"]
 
     responsiveState.isMobile = false
-    const { unmount } = renderHeader({
-      canCreateStudyPack: true,
-      onCreateStudyPack
-    })
-
-    expect(screen.getByTestId("notes-create-study-pack-button")).toBeInTheDocument()
+    const { unmount } = renderHeader(studyProps)
     fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
-    expect(screen.getAllByText("Create study pack")).toHaveLength(1)
+    await screen.findAllByText("Export")
+    for (const name of studyActions) expect(screen.queryByRole("menuitem", { name })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Study" }))
+    for (const name of studyActions) expect(await screen.findByRole("menuitem", { name })).toBeInTheDocument()
 
     unmount()
     responsiveState.isMobile = true
-    renderHeader({
-      canCreateStudyPack: true,
-      onCreateStudyPack
-    })
-
-    expect(screen.queryByTestId("notes-create-study-pack-button")).not.toBeInTheDocument()
+    renderHeader(studyProps)
+    expect(screen.queryByRole("button", { name: "Study" })).not.toBeInTheDocument()
     fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
-    expect(await screen.findByText("Create study pack")).toBeInTheDocument()
+    for (const name of studyActions) expect(await screen.findByRole("menuitem", { name })).toBeInTheDocument()
   })
 })

@@ -1,6 +1,6 @@
 import { KnowledgeNoteHistory } from "./KnowledgeNoteHistory"
 import React from 'react'
-import type { InputRef } from 'antd'
+import type { InputRef, MenuProps } from 'antd'
 import { Input, Typography, Select, Button, Dropdown, Tooltip, Spin } from 'antd'
 import {
   Sparkles as SparklesIcon,
@@ -12,7 +12,9 @@ import {
   ListChecks as ListChecksIcon,
   Link2 as LinkIcon,
   Code2 as CodeIcon,
-  Paperclip as PaperclipIcon
+  Paperclip as PaperclipIcon,
+  Keyboard as KeyboardIcon,
+  ChevronDown as ChevronDownIcon
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { UNAVAILABLE_STATE_LABEL, getDesignSystemState } from '@/design-system'
@@ -68,6 +70,8 @@ import {
 } from './notes-manager-utils'
 import { NOTES_TITLE_SUGGEST_STRATEGY_SETTING } from '@/services/settings/ui-settings'
 import { setSetting } from '@/services/settings/registry'
+import { flushSync } from 'react-dom'
+import { resolveKnowledgeNoteProvenance } from '@/utils/knowledge-note-provenance'
 import { RecoveryCallout } from '@/components/ui/state'
 
 // Headings and lists need the typography styles to be visible: Tailwind's
@@ -239,6 +243,9 @@ export interface NotesEditorPaneProps {
   activeWikilinkQuery: ActiveWikilinkQuery | null
   wikilinkSuggestions: WikilinkCandidate[]
   wikilinkCandidates?: WikilinkCandidate[]
+  /** Server title matches for the current [[query, beyond the loaded list page. */
+  wikilinkServerCandidates?: WikilinkCandidate[]
+  onRichWikilinkQueryChange?: (query: string) => void
   wikilinkSuggestionDisplayCounts: Map<string, number>
   wikilinkSelectionIndex: number
   onCreateNoteFromWikilink?: (title: string) => void
@@ -456,6 +463,8 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   activeWikilinkQuery,
   wikilinkSuggestions,
   wikilinkCandidates = [],
+  wikilinkServerCandidates,
+  onRichWikilinkQueryChange,
   wikilinkSuggestionDisplayCounts,
   wikilinkSelectionIndex,
   onCreateNoteFromWikilink,
@@ -595,7 +604,42 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
 
   const { t } = useTranslation(['option', 'common'])
   const [conflictDiffOpen, setConflictDiffOpen] = React.useState(false)
-  const [inspectorOpen, setInspectorOpen] = React.useState(true)
+  // Closed until the note has tasks or links; once the user opens or closes it, that choice sticks (R2-WRI-04).
+  // ponytail: attached files don't open it, their count lives in NotesAttachmentsPanel; lift it if owners ask.
+  const [inspectorChoice, setInspectorChoice] = React.useState<boolean | null>(() => {
+    try {
+      const stored = localStorage.getItem('notes-inspector-open')
+      return stored === null ? null : stored === 'true'
+    } catch {
+      return null
+    }
+  })
+  const inspectorOpen =
+    inspectorChoice ?? (noteTasks.length > 0 || noteRelations.manualLinks.length > 0 || noteRelations.backlinks.length > 0)
+  const setInspectorOpen = (open: boolean) => {
+    try {
+      localStorage.setItem('notes-inspector-open', String(open))
+    } catch {
+      /* storage unavailable: the choice lasts this visit */
+    }
+    setInspectorChoice(open)
+  }
+  const assistDisabled = editorDisabled || content.trim().length === 0
+  const assistMenuItems: MenuProps['items'] = (
+    [
+      ['summarize', 'assistSummarizeAction', 'Summarize', 'notes-assist-summarize'],
+      ['expand_outline', 'assistExpandOutlineAction', 'Expand outline', 'notes-assist-expand-outline'],
+      ['suggest_keywords', 'assistSuggestKeywordsAction', 'Suggest tags', 'notes-assist-suggest-keywords']
+    ] as const
+  ).map(([key, labelKey, defaultValue, testId]) => ({
+    key,
+    label: t(`option:notesSearch.${labelKey}`, { defaultValue }),
+    icon: (<SparklesIcon className="w-4 h-4" />),
+    disabled: assistDisabled,
+    'data-testid': testId
+  }))
+  const hasSourceHistory = Boolean(onRestoreSourceHistory) || resolveKnowledgeNoteProvenance(sourceHistory).provenance != null
+  const inspectorToggleRef = React.useRef<HTMLButtonElement>(null)
   const [inspectorTab, setInspectorTab] = React.useState<NotesInspectorTab>('all')
   const [richWikilinkQuery, setRichWikilinkQuery] = React.useState<ActiveWikilinkQuery | null>(null)
   const [richWikilinkDismissedKey, setRichWikilinkDismissedKey] = React.useState<string | null>(null)
@@ -635,7 +679,10 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
     if (!activeRichWikilink) return [] as WikilinkCandidate[]
     const q = activeRichWikilink.query.trim().toLowerCase()
     const currentId = selectedId != null ? String(selectedId) : null
-    const pool = wikilinkCandidates.length > 0 ? wikilinkCandidates : wikilinkSuggestions
+    const pool = [
+      ...(wikilinkCandidates.length > 0 ? wikilinkCandidates : wikilinkSuggestions),
+      ...(wikilinkServerCandidates ?? [])
+    ]
     const seen = new Set<string>()
     return pool
       .filter((candidate) => {
@@ -647,7 +694,12 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
         return true
       })
       .slice(0, 8)
-  }, [activeRichWikilink, selectedId, wikilinkCandidates, wikilinkSuggestions])
+  }, [activeRichWikilink, selectedId, wikilinkCandidates, wikilinkServerCandidates, wikilinkSuggestions])
+
+  const richWikilinkQueryText = activeRichWikilink?.query.trim() ?? ''
+  React.useEffect(() => {
+    onRichWikilinkQueryChange?.(richWikilinkQueryText)
+  }, [onRichWikilinkQueryChange, richWikilinkQueryText])
 
   const richWikilinkDisplayCounts = React.useMemo(() => {
     const counts = new Map<string, number>()
@@ -688,6 +740,20 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
     },
     [activeRichWikilink, handleWysiwygInput, richEditorRef]
   )
+  // Close the typed [[Title before leaving for the new note's draft (R2-LNK-05).
+  // flushSync renders the closed link first, so the save on leaving includes it.
+  const createNoteFromMarkdownWikilink = onCreateNoteFromWikilink
+    ? (noteTitle: string) => {
+        flushSync(() => applyWikilinkSuggestion({ id: '', title: noteTitle }))
+        onCreateNoteFromWikilink(noteTitle)
+      }
+    : undefined
+  const createNoteFromRichWikilink = onCreateNoteFromWikilink
+    ? (noteTitle: string) => {
+        flushSync(() => applyRichWikilinkSuggestion({ id: '', title: noteTitle }))
+        onCreateNoteFromWikilink(noteTitle)
+      }
+    : undefined
 
   const handleRichEditorKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -738,7 +804,9 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
 
   // The note textarea points into its [[wikilink]] suggestions; it stays a textbox (AX-12).
   const wikilinkSuggestionsOpen =
-    Boolean(activeWikilinkQuery) && wikilinkSuggestions.length > 0
+    Boolean(activeWikilinkQuery) &&
+    (wikilinkSuggestions.length > 0 ||
+      Boolean(onCreateNoteFromWikilink && activeWikilinkQuery?.query.trim()))
   const wikilinkCombobox = useComposerCombobox({
     open: wikilinkSuggestionsOpen,
     count: wikilinkSuggestions.length,
@@ -984,7 +1052,8 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
         studioBadgeLabel={studioBadgeLabel}
         showInspectorToggle={!showEmptyState && (selectedId != null || shouldShowToc)}
         inspectorOpen={inspectorOpen}
-        onToggleInspector={() => setInspectorOpen((prev) => !prev)}
+        onToggleInspector={() => setInspectorOpen(!inspectorOpen)}
+        inspectorToggleRef={inspectorToggleRef}
       />
       <div className="flex-1 flex flex-col xl:flex-row gap-4 px-4 py-3 overflow-auto" data-testid="notes-editor-body">
         <div className="flex min-w-0 flex-1 flex-col">
@@ -1161,16 +1230,16 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
             <Button
               size="small"
               type="text"
+              // Touch screens have no keys to look up (R2-WRI-08).
+              className="[@media(pointer:coarse)]:!hidden"
               onClick={() => setShortcutHelpOpen(true)}
+              // An icon keeps it on the title row instead of a row of its own (R2-WRI-02).
+              icon={<KeyboardIcon className="w-4 h-4" aria-hidden="true" />}
               aria-label={t('option:notesSearch.shortcutHelpTooltip', {
                 defaultValue: 'Keyboard shortcuts'
               })}
               data-testid="notes-shortcuts-help-button"
-            >
-              {t('option:notesSearch.shortcutHelpLabel', {
-                defaultValue: 'Keyboard shortcuts'
-              })}
-            </Button>
+            />
           </Tooltip>
         </div>
         <div className="mt-3">
@@ -1402,13 +1471,13 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
             aria-label={t('option:notesSearch.formattingToolbarAria', {
               defaultValue: 'Note formatting and AI assist'
             })}
-            className="mt-3 flex items-center gap-1 overflow-x-auto rounded-lg border border-border bg-surface2 p-2 sm:flex-wrap"
+            className="mt-3 flex flex-wrap items-center gap-1 rounded-lg border border-border bg-surface2 p-2"
             onMouseDownCapture={captureToolbarSelection}
             onFocusCapture={captureToolbarSelection}
           >
             {NOTES_WYSIWYG_INPUT_ENABLED && (
               <div
-                className="mr-2 inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-surface px-1 py-0.5"
+                className="mr-1 inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-surface px-1 py-0.5"
                 role="group"
                 aria-label={t('option:notesSearch.inputModeGroup', {
                   defaultValue: 'Input mode'
@@ -1441,11 +1510,6 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                 </Button>
               </div>
             )}
-            <MetaText className="mr-1 uppercase tracking-[0.08em]">
-              {t('option:notesSearch.formattingLabel', {
-                defaultValue: 'Formatting'
-              })}
-            </MetaText>
             <Tooltip title={t('option:notesSearch.toolbarBoldTooltip', { defaultValue: 'Bold' })}>
               <Button
                 size="small"
@@ -1541,75 +1605,30 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
             </Tooltip>
             {!hideBlankDraftChrome ? (
               <>
-                <span className="mx-1 h-4 w-px shrink-0 bg-border" aria-hidden="true" />
-                <MetaText className="mr-1 shrink-0 uppercase tracking-[0.08em]">
-                  {t('option:notesSearch.assistLabel', {
-                    defaultValue: 'Assist'
-                  })}
-                </MetaText>
-                <Tooltip
-                  title={t('option:notesSearch.assistSummarizeTooltip', {
-                    defaultValue: 'Generate a concise summary draft'
-                  })}
+                {/* One menu keeps the toolbar on one row at 1024 px (R2-WRI-02). */}
+                <Dropdown
+                  trigger={['click']}
+                  disabled={editorDisabled}
+                  menu={{
+                    items: assistMenuItems,
+                    onClick: ({ key }) => {
+                      void runAssistAction(key as NotesAssistAction)
+                    }
+                  }}
                 >
                   <Button
                     size="small"
                     type="text"
                     icon={(<SparklesIcon className="w-4 h-4" />)}
-                    onClick={() => {
-                      void runAssistAction('summarize')
-                    }}
-                    disabled={editorDisabled || content.trim().length === 0}
-                    loading={assistLoadingAction === 'summarize'}
-                    data-testid="notes-assist-summarize"
+                    loading={assistLoadingAction != null}
+                    data-testid="notes-assist-menu"
                   >
-                    {t('option:notesSearch.assistSummarizeAction', {
-                      defaultValue: 'Summarize'
+                    {t('option:notesSearch.assistLabel', {
+                      defaultValue: 'Assist'
                     })}
+                    <ChevronDownIcon className="w-3 h-3" aria-hidden="true" />
                   </Button>
-                </Tooltip>
-                <Tooltip
-                  title={t('option:notesSearch.assistExpandOutlineTooltip', {
-                    defaultValue: 'Generate an expanded outline draft'
-                  })}
-                >
-                  <Button
-                    size="small"
-                    type="text"
-                    icon={(<SparklesIcon className="w-4 h-4" />)}
-                    onClick={() => {
-                      void runAssistAction('expand_outline')
-                    }}
-                    disabled={editorDisabled || content.trim().length === 0}
-                    loading={assistLoadingAction === 'expand_outline'}
-                    data-testid="notes-assist-expand-outline"
-                  >
-                    {t('option:notesSearch.assistExpandOutlineAction', {
-                      defaultValue: 'Expand outline'
-                    })}
-                  </Button>
-                </Tooltip>
-                <Tooltip
-                  title={t('option:notesSearch.assistSuggestKeywordsTooltip', {
-                    defaultValue: 'Suggest tags from note content'
-                  })}
-                >
-                  <Button
-                    size="small"
-                    type="text"
-                    icon={(<SparklesIcon className="w-4 h-4" />)}
-                    onClick={() => {
-                      void runAssistAction('suggest_keywords')
-                    }}
-                    disabled={editorDisabled || content.trim().length === 0}
-                    loading={assistLoadingAction === 'suggest_keywords'}
-                    data-testid="notes-assist-suggest-keywords"
-                  >
-                    {t('option:notesSearch.assistSuggestKeywordsAction', {
-                      defaultValue: 'Suggest tags'
-                    })}
-                  </Button>
-                </Tooltip>
+                </Dropdown>
               </>
             ) : null}
             <input
@@ -1728,7 +1747,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                       selectionIndex={richWikilinkIndex}
                       onApply={applyRichWikilinkSuggestion}
                       activeQuery={activeRichWikilink?.query}
-                      onCreateNote={onCreateNoteFromWikilink}
+                      onCreateNote={createNoteFromRichWikilink}
                     />
                   </div>
                 ) : (
@@ -1763,7 +1782,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                       selectionIndex={wikilinkSelectionIndex}
                       onApply={applyWikilinkSuggestion}
                       activeQuery={activeWikilinkQuery?.query}
-                      onCreateNote={onCreateNoteFromWikilink}
+                      onCreateNote={createNoteFromMarkdownWikilink}
                     />
                   </div>
                 )}
@@ -1884,7 +1903,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                     selectionIndex={richWikilinkIndex}
                     onApply={applyRichWikilinkSuggestion}
                     activeQuery={activeRichWikilink?.query}
-                    onCreateNote={onCreateNoteFromWikilink}
+                    onCreateNote={createNoteFromRichWikilink}
                   />
                 </div>
               ) : (
@@ -1918,7 +1937,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                     selectionIndex={wikilinkSelectionIndex}
                     onApply={applyWikilinkSuggestion}
                     activeQuery={activeWikilinkQuery?.query}
-                    onCreateNote={onCreateNoteFromWikilink}
+                    onCreateNote={createNoteFromMarkdownWikilink}
                   />
                 </div>
               )}
@@ -1941,13 +1960,15 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
           >
             {metricSummaryText}
           </Typography.Text>
-          <Typography.Text
-            type="secondary"
-            className="block text-[11px] text-text-muted mt-1"
-            data-testid="notes-editor-provenance"
-          >
-            {provenanceSummaryText}
-          </Typography.Text>
+          {provenanceSummaryText && (
+            <Typography.Text
+              type="secondary"
+              className="block text-[11px] text-text-muted mt-1"
+              data-testid="notes-editor-provenance"
+            >
+              {provenanceSummaryText}
+            </Typography.Text>
+          )}
           {queuedOfflineDraftCount > 0 && (
             <Typography.Text
               type="secondary"
@@ -1966,12 +1987,16 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
           open={inspectorOpen && !hideBlankDraftChrome && (selectedId != null || shouldShowToc)}
           activeTab={inspectorTab}
           onTabChange={setInspectorTab}
-          onClose={() => setInspectorOpen(false)}
+          onClose={() => {
+            setInspectorOpen(false)
+            // Its own close button unmounts with it; keep focus in place (R2-VIS-02).
+            inspectorToggleRef.current?.focus()
+          }}
           hasOutline={shouldShowToc}
           hasLinks={selectedId != null}
           hasTasks={selectedId != null && (noteTasks.length > 0 || Boolean(onOpenTasksWorkspace))}
           hasFiles={selectedId != null && Boolean(attachmentsSlot)}
-          hasSources={Boolean(sourceHistory || onRestoreSourceHistory)}
+          hasSources={hasSourceHistory}
           outlineContent={
             shouldShowToc ? (
               <div className="rounded-lg border border-border bg-surface2 p-2">
@@ -2358,7 +2383,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                   <span className="text-[11px] text-text-muted">{noteTasks.length}</span>
                 </div>
                 <div className="mt-2 flex flex-wrap gap-1.5">
-                  {onReconcileTasks && (
+                  {onReconcileTasks && noteTasks.length > 0 && (
                     <Button
                       size="small"
                       loading={tasksReconciling}
@@ -2383,7 +2408,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
           }
           filesContent={attachmentsSlot}
           sourcesContent={
-            sourceHistory || onRestoreSourceHistory ? (
+            hasSourceHistory ? (
               <div className="rounded-lg border border-border bg-surface2 p-3" data-testid="notes-inspector-sources">
                 <KnowledgeNoteHistory note={sourceHistory} />
                 {onRestoreSourceHistory && (

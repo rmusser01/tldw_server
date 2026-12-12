@@ -224,6 +224,8 @@ const seedAndSaveNote = async () => {
 
 describe('NotesManagerPage graph stage 1 related/backlinks panels', () => {
   beforeEach(() => {
+    // These tests read the Inspector: start with it open, as a user who opened it once (R2-WRI-04).
+    localStorage.setItem("notes-inspector-open", "true")
     vi.clearAllMocks()
     mockConfirmDanger.mockResolvedValue(true)
     mockGetSetting.mockResolvedValue(null)
@@ -762,6 +764,43 @@ describe('NotesManagerPage graph stage 1 related/backlinks panels', () => {
       expect(
         screen.getByPlaceholderText('Write your note here... (Markdown supported)')
       ).toHaveFocus()
+    })
+  })
+
+  const openGraphWithHub = async (hubNoteId: string | null) => {
+    mockBgRequest.mockImplementation(async (request: { path?: string }) => {
+      const path = String(request.path || '')
+      if (path.startsWith('/api/v1/notes/?')) {
+        return {
+          items: [{ id: 'n-1', title: 'First listed', content: 'x', version: 1, last_modified: '2026-02-18T10:00:00.000Z' }],
+          pagination: { total_items: 1, total_pages: 1 }
+        }
+      }
+      if (path.startsWith('/api/v1/notes/graph/hub')) return { note_id: hubNoteId }
+      return {}
+    })
+    renderPage()
+    fireEvent.click(screen.getByTestId('notes-view-mode-graph'))
+    await screen.findByTestId('notes-graph-workspace')
+  }
+
+  it('opens the Graph on the most-linked note when no note is open (R2-LNK-04)', async () => {
+    await openGraphWithHub('n-hub')
+    await waitFor(() => {
+      expect(mockGraphWorkspace.mock.calls.at(-1)?.[0]).toEqual(
+        expect.objectContaining({ initialFocusNoteId: 'n-hub' })
+      )
+    })
+    // It waits for the answer instead of focusing the listed note first.
+    expect(mockGraphWorkspace.mock.calls.map(([props]) => (props as { initialFocusNoteId: string | null }).initialFocusNoteId)).not.toContain('n-1')
+  })
+
+  it('falls back to the listed note when nothing is linked (R2-LNK-04)', async () => {
+    await openGraphWithHub(null)
+    await waitFor(() => {
+      expect(mockGraphWorkspace.mock.calls.at(-1)?.[0]).toEqual(
+        expect.objectContaining({ initialFocusNoteId: 'n-1' })
+      )
     })
   })
 

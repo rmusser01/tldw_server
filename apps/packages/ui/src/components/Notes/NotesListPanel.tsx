@@ -338,6 +338,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
               <label className={`${ROW_CONTROL_TARGET_CLASS} cursor-pointer`}>
                 <input
                   type="checkbox"
+                  className="rounded border-border bg-surface text-primary"
                   checked={allOnPageSelected}
                   ref={(element) => {
                     if (element) element.indeterminate = selectedOnPage > 0 && !allOnPageSelected
@@ -670,6 +671,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                     <label className={`${ROW_CONTROL_TARGET_CLASS} cursor-pointer`}>
                       <input
                         type="checkbox"
+                        className="rounded border-border bg-surface text-primary"
                         checked={isBulkSelected}
                         aria-label={t('option:notesSearch.bulkSelectAria', {
                           defaultValue: 'Select note {{title}} for bulk actions',
@@ -901,6 +903,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                   <label className={`${ROW_CONTROL_TARGET_CLASS} cursor-pointer`}>
                     <input
                       type="checkbox"
+                      className="rounded border-border bg-surface text-primary"
                       checked={isBulkSelected}
                       aria-label={t('option:notesSearch.bulkSelectTrashAria', {
                         defaultValue: 'Select note {{title}} to restore',
@@ -939,6 +942,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                         {onPurgeNote && (
                           <Button
                             size="small"
+                            type="text"
                             danger
                             disabled={restoreDisabled}
                             onClick={() => onPurgeNote(item.id, item.version)}
@@ -981,7 +985,8 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
       {/* Pagination Footer */}
       {hasNotes && (
         <div className="flex-shrink-0 px-4 py-3 border-t border-border bg-surface">
-          <div className="flex items-center justify-between text-xs text-text-muted">
+          {/* Wraps and shows fewer page buttons so the page-size picker stays inside the sidebar (R2-ORG-02). */}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-muted">
             <div>
               {t('option:notesSearch.showingRange', {
                 defaultValue: 'Showing {{start}}-{{end}} of {{total}}',
@@ -999,6 +1004,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                 onChangePage(p, ps)
               }}
               showSizeChanger
+              showLessItems
               pageSizeOptions={["20", "50", "100"]}
             />
           </div>

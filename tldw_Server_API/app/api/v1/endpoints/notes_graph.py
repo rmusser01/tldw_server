@@ -602,6 +602,36 @@ async def list_orphan_notes(
 
 
 @router.get(
+    "/graph/hub",
+    summary="The live note with the most note-to-note relationships",
+    tags=["notes", "notes-graph"],
+)
+async def get_graph_hub_note(
+    dataset_id: str | None = Query(default=None),
+    current_user: User = Depends(get_request_user),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    _: None = Depends(rbac_rate_limit("notes.graph.read")),
+    __: None = Depends(RequirePermission(NOTES_GRAPH_READ)),
+    ___: None = Depends(TokenScopeGuard("notes", require_if_present=True, endpoint_id="notes.graph.read")),
+) -> dict[str, str | None]:
+    """Where the graph opens when no note is open; null when nothing is linked or the projection rebuilds."""
+
+    try:
+        owner_id = str(current_user.id_str)
+        service = NoteGraphService(
+            user_id=owner_id,
+            dataset_id=_graph_dataset_key(user_id=owner_id, dataset_id=dataset_id),
+            db=db,
+            cache=_GRAPH_CACHE,
+        )
+        return {"note_id": service.most_linked_note_id()}
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 - use the established graph/link mapping.
+        raise _link_error(exc) from exc
+
+
+@router.get(
     "/{note_id}/neighbors",
     summary="Fetch neighbors for a note",
     description=(

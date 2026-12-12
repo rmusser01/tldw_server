@@ -36,7 +36,7 @@ import {
   NOTES_SEARCH_INPUT_ATTR,
   useNotesOffCanvasList,
 } from './hooks/useNotesOffCanvasList'
-import { focusActiveNotesListRow } from './notes-list-keyboard'
+import { focusActiveNotesListRow, isImeComposing } from './notes-list-keyboard'
 
 // ---------------------------------------------------------------------------
 // Types
@@ -56,6 +56,8 @@ export interface NotesSidebarProps {
   // List state
   listMode: 'active' | 'trash'
   listViewMode: NotesListViewMode
+  /** Inbox is a scope beside Notes and Trash; it persists across views (R2-ORG-01). */
+  inboxScope?: boolean
   page: number
   pageSize: number
   total: number
@@ -142,6 +144,7 @@ export interface NotesSidebarProps {
   // Callbacks - sidebar controls
   setMobileSidebarOpen: (open: boolean) => void
   setListViewMode: (mode: NotesListViewMode) => void
+  setInboxScope?: (inbox: boolean) => void
   setPage: React.Dispatch<React.SetStateAction<number>>
   setPageSize: React.Dispatch<React.SetStateAction<number>>
   setSortOption: (option: NotesSortOption) => void
@@ -176,7 +179,7 @@ export interface NotesSidebarProps {
   updateMoodboardRules?: (updates: {
     description?: string | null
     smartRule?: Record<string, unknown> | null
-  }) => Promise<void>
+  }) => Promise<boolean>
   clearBulkSelection: () => void
   exportSelectedBulk: () => void
   addTagsToSelectedBulk: () => Promise<void>
@@ -245,6 +248,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
   // List state
   listMode,
   listViewMode,
+  inboxScope = false,
   page,
   pageSize,
   total,
@@ -323,6 +327,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
   // Callbacks - sidebar controls
   setMobileSidebarOpen,
   setListViewMode,
+  setInboxScope,
   setPage,
   setPageSize,
   setSortOption,
@@ -382,7 +387,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
 }) => {
   const { t } = useTranslation(['option', 'common'])
   const controlsRef = React.useRef<HTMLDivElement>(null)
-  const controlsHaveMoreBelow = useHasContentBelow(controlsRef)
+  const { overflows: controlsOverflow, moreBelow: controlsHaveMoreBelow } = useHasContentBelow(controlsRef)
   const showMoreControls = React.useCallback(() => {
     const controls = controlsRef.current
     if (!controls) return
@@ -403,7 +408,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
 
   // Compute active filter count for badge
   const activeFilterCount =
-    (listViewMode === 'inbox' ? 1 : 0) +
+    (inboxScope ? 1 : 0) +
     keywordTokens.length +
     (selectedNotebookId != null ? 1 : 0) +
     (queryInput.trim() ? 1 : 0)
@@ -451,6 +456,15 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
     },
     [isMobileViewport, setListViewMode, setMobileSidebarOpen, setPage]
   )
+  // Notes and Inbox are scopes for List, Timeline and Graph; from Collection or Tasks they return to List.
+  const switchScope = (scope: 'notes' | 'inbox') => {
+    const inbox = scope === 'inbox'
+    if (listMode !== 'active') void switchListMode('active')
+    if (listViewMode === 'moodboard' || listViewMode === 'tasks') switchViewMode('list')
+    if (inbox === inboxScope && listMode === 'active') return
+    setInboxScope?.(inbox)
+    setPage(1)
+  }
 
   const listErrorState = hasListError ? (
     <div
@@ -600,6 +614,11 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         setPage(1)
                       }}
                       onKeyDown={(event) => {
+                        // ArrowDown moves to the results, as the list hint says (R2-ORG-05). An IME keeps its arrows.
+                        if (event.key === 'ArrowDown' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !isImeComposing(event.nativeEvent)) {
+                          if (focusActiveNotesListRow(offCanvas.asideRef.current)) event.preventDefault()
+                          return
+                        }
                         if (event.key !== 'Escape' || event.altKey || event.ctrlKey || event.metaKey) return
                         // First Escape clears the search; the next one moves to the results (AX-03).
                         if (queryInput.length > 0) {
@@ -656,9 +675,12 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         }}
                         data-testid="notes-trash-empty-button"
                       >
-                        {t('option:notesSearch.emptyTrashAction', {
-                          defaultValue: 'Empty Trash'
-                        })}
+                        {trashQuery
+                          ? t('option:notesSearch.emptyTrashAction', { defaultValue: 'Empty Trash' })
+                          : t('option:notesSearch.emptyTrashActionCount', {
+                              defaultValue: 'Empty Trash ({{count}})',
+                              count: total
+                            })}
                       </Button>
                     </div>
                   )}
@@ -684,21 +706,43 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     })}
                   </MetaText>
                 )}
-                <div className="grid grid-cols-2 gap-2">
+                {/* Scope, View and Go to are separate groups, so eight equal toggles read as three choices (R2-ORG-02). */}
+                <div
+                  className="grid grid-cols-3 gap-2"
+                  role="group"
+                  aria-label={t('option:notesSearch.sidebarScopeGroup', { defaultValue: 'Scope' })}
+                >
                   <Button
                     size="small"
                     className={isMobileViewport ? 'min-h-[40px]' : undefined}
-                    type={listMode === 'active' ? 'primary' : 'default'}
-                    aria-pressed={listMode === 'active'}
-                    onClick={() => {
-                      void switchListMode('active')
-                    }}
+                    type={listMode === 'active' && !inboxScope ? 'primary' : 'default'}
+                    aria-pressed={listMode === 'active' && !inboxScope}
+                    onClick={() => switchScope('notes')}
                     data-testid="notes-mode-active"
                   >
                     {t('option:notesSearch.modeActive', {
                       defaultValue: 'Notes'
                     })}
                   </Button>
+                  {/* The description is the button's own, not just a hover tooltip (NL-12 review). */}
+                  <span id="notes-view-mode-inbox-description" className="sr-only">
+                    {inboxDescription}
+                  </span>
+                  <Tooltip title={inboxDescription} trigger={['hover', 'focus']}>
+                    <DescribedButton
+                      size="small"
+                      className={isMobileViewport ? 'min-h-[40px]' : undefined}
+                      type={listMode === 'active' && inboxScope ? 'primary' : 'default'}
+                      aria-pressed={listMode === 'active' && inboxScope}
+                      descriptionId="notes-view-mode-inbox-description"
+                      onClick={() => switchScope('inbox')}
+                                            data-testid="notes-view-mode-inbox"
+                    >
+                      {t('option:notesSearch.viewModeInbox', {
+                        defaultValue: 'Inbox'
+                      })}
+                    </DescribedButton>
+                  </Tooltip>
                   <Button
                     size="small"
                     className={isMobileViewport ? 'min-h-[40px]' : undefined}
@@ -714,7 +758,13 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     })}
                   </Button>
                 </div>
-                <div className="grid grid-cols-2 gap-2">
+                {listMode === 'active' ? (
+                <>
+                <div
+                  className="grid grid-cols-3 gap-2"
+                  role="group"
+                  aria-label={t('option:notesSearch.sidebarViewGroup', { defaultValue: 'View' })}
+                >
                   <Button
                     size="small"
                     className={isMobileViewport ? 'min-h-[40px]' : undefined}
@@ -741,41 +791,6 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       defaultValue: 'Timeline'
                     })}
                   </Button>
-                  {/* The description is the button's own, not just a hover tooltip (NL-12 review). */}
-                  <span id="notes-view-mode-inbox-description" className="sr-only">
-                    {inboxDescription}
-                  </span>
-                  <Tooltip title={inboxDescription} trigger={['hover', 'focus']}>
-                    <DescribedButton
-                      size="small"
-                      className={isMobileViewport ? 'min-h-[40px]' : undefined}
-                      type={listViewMode === 'inbox' ? 'primary' : 'default'}
-                      aria-pressed={listViewMode === 'inbox'}
-                      descriptionId="notes-view-mode-inbox-description"
-                      onClick={() => switchViewMode('inbox')}
-                      disabled={listMode !== 'active'}
-                      data-testid="notes-view-mode-inbox"
-                    >
-                      {t('option:notesSearch.viewModeInbox', {
-                        defaultValue: 'Inbox'
-                      })}
-                    </DescribedButton>
-                  </Tooltip>
-                  <Button
-                    size="small"
-                    className={isMobileViewport ? 'min-h-[40px]' : undefined}
-                    type={listViewMode === 'moodboard' ? 'primary' : 'default'}
-                    aria-pressed={listViewMode === 'moodboard'}
-                    onClick={() => {
-                      switchViewMode('moodboard')
-                    }}
-                    disabled={listMode !== 'active'}
-                    data-testid="notes-view-mode-moodboard"
-                  >
-                    {t('option:notesSearch.viewModeMoodboard', {
-                      defaultValue: 'Collection'
-                    })}
-                  </Button>
                   <Button
                     size="small"
                     className={isMobileViewport ? 'min-h-[40px]' : undefined}
@@ -790,10 +805,34 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       defaultValue: 'Graph'
                     })}
                   </Button>
+                </div>
+                <div
+                  className="flex flex-wrap items-center gap-x-1 text-xs text-text-muted"
+                  role="group"
+                  aria-label={t('option:notesSearch.sidebarGoToGroup', { defaultValue: 'Go to' })}
+                >
+                  <span aria-hidden="true">
+                    {t('option:notesSearch.sidebarGoToGroup', { defaultValue: 'Go to' })}
+                  </span>
                   <Button
                     size="small"
-                    className={isMobileViewport ? 'min-h-[40px]' : undefined}
-                    type={listViewMode === 'tasks' ? 'primary' : 'default'}
+                    type="link"
+                    className={`px-1 ${listViewMode === 'moodboard' ? 'font-semibold' : ''} ${isMobileViewport ? 'min-h-[40px]' : ''}`}
+                    aria-pressed={listViewMode === 'moodboard'}
+                    onClick={() => {
+                      switchViewMode('moodboard')
+                    }}
+                    disabled={listMode !== 'active'}
+                    data-testid="notes-view-mode-moodboard"
+                  >
+                    {t('option:notesSearch.viewModeMoodboard', {
+                      defaultValue: 'Collection'
+                    })}
+                  </Button>
+                  <Button
+                    size="small"
+                    type="link"
+                    className={`px-1 ${listViewMode === 'tasks' ? 'font-semibold' : ''} ${isMobileViewport ? 'min-h-[40px]' : ''}`}
                     aria-pressed={listViewMode === 'tasks'}
                     onClick={() => switchViewMode('tasks')}
                     disabled={listMode !== 'active'}
@@ -804,10 +843,12 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     })}
                   </Button>
                 </div>
+                </>
+                ) : null}
                 <CollapsibleSection
                   headingLevel={3}
                   title={t('option:notesSearch.organizeSectionTitle', {
-                    defaultValue: 'Organize'
+                    defaultValue: 'Saved filters'
                   })}
                   titleAccessory={
                     <Tooltip
@@ -817,7 +858,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     >
                       {renderHelpButton(
                         t('option:notesSearch.organizeHelpLabel', {
-                          defaultValue: 'Organize help'
+                          defaultValue: 'Saved filters help'
                         })
                       )}
                     </Tooltip>
@@ -828,14 +869,6 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                 >
                 {listMode === 'active' && (
                   <div className="space-y-1">
-                    <Typography.Text
-                      type="secondary"
-                      className="block text-[11px] text-text-muted"
-                    >
-                      {t('option:notesSearch.notebookLabel', {
-                        defaultValue: 'Saved filter'
-                      })}
-                    </Typography.Text>
                     <div className="flex items-center gap-2">
                       <Select
                         className="min-w-0 flex-1"
@@ -903,7 +936,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         data-testid="notes-notebook-migrate-collection"
                       >
                         {t('option:notesSearch.notebookMigrateToCollection', {
-                          defaultValue: 'Convert to Smart Collection'
+                          defaultValue: 'Convert to smart collection'
                         })}
                       </Button>
                     ) : null}
@@ -1139,32 +1172,30 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                 </>
               )}
             </div>
-            {controlsHaveMoreBelow && (
-              // Zero-height sticky anchor: the cue overlays the bottom of the
-              // controls instead of adding height to them (NO-01).
-              <div
-                className="pointer-events-none sticky bottom-0 -mx-4 h-0"
-                data-testid="notes-sidebar-controls-more"
-              >
-                <div className="absolute inset-x-0 bottom-0 flex justify-center bg-gradient-to-t from-surface via-surface/90 to-transparent pb-1 pt-6">
-                  {/* A pointer affordance: keyboard focus already scrolls the
-                      controls, and this cue unmounts once they are shown. */}
-                  <Button
-                    size="small"
-                    type="link"
-                    className="pointer-events-auto text-xs"
-                    onClick={showMoreControls}
-                    tabIndex={-1}
-                    aria-hidden="true"
-                  >
-                    {t('option:notesSearch.controlsMoreBelow', {
-                      defaultValue: 'More filters below'
-                    })}
-                  </Button>
-                </div>
-              </div>
-            )}
           </div>
+          {/* Below the controls, not over them, so it never covers one (NO-01, R2-ORG-02).
+              The strip stays while the controls overflow, so the list does not jump when the cue goes. */}
+          {controlsOverflow && (
+            <div className="flex h-6 shrink-0 justify-center border-b border-border" data-testid="notes-sidebar-controls-more-slot">
+              {controlsHaveMoreBelow && (
+                // A pointer affordance: keyboard focus already scrolls the
+                // controls, and this cue unmounts once they are shown.
+                <Button
+                  size="small"
+                  type="link"
+                  className="text-xs"
+                  onClick={showMoreControls}
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  data-testid="notes-sidebar-controls-more"
+                >
+                  {t('option:notesSearch.controlsMoreBelow', {
+                    defaultValue: 'More filters below'
+                  })}
+                </Button>
+              )}
+            </div>
+          )}
 
           {undoBanner}
 
@@ -1254,6 +1285,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       pageSize={pageSize}
                       total={total}
                       showSizeChanger={false}
+                      showLessItems
                       onChange={(nextPage) => setPage(nextPage)}
                     />
                   </div>
@@ -1352,9 +1384,9 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         const membership = String(note.membership_source || 'manual')
                         const membershipLabel =
                           membership === 'both'
-                            ? t('option:notesSearch.moodboardMembershipBoth', { defaultValue: 'Added + Auto-matched' })
+                            ? t('option:notesSearch.moodboardMembershipBoth', { defaultValue: 'Added + matches automatically' })
                             : membership === 'smart'
-                              ? t('option:notesSearch.moodboardMembershipSmart', { defaultValue: 'Auto-matched' })
+                              ? t('option:notesSearch.moodboardMembershipSmart', { defaultValue: 'Matches automatically' })
                               : t('option:notesSearch.moodboardMembershipManual', { defaultValue: 'Added' })
                         return (
                           <div
@@ -1410,7 +1442,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                               {removeNoteFromMoodboard && membership !== 'smart' ? (
                                 <button
                                   type="button"
-                                  className="rounded px-1.5 py-0.5 text-[11px] text-danger hover:bg-danger/10"
+                                  className="min-h-6 rounded px-1.5 py-0.5 text-[11px] text-danger hover:bg-danger/10"
                                   data-testid={`notes-moodboard-remove-${noteId.replace(/[^a-z0-9_-]/gi, '_')}`}
                                   aria-label={t('option:notesSearch.moodboardRemoveNoteAria', {
                                     defaultValue: 'Remove {{title}} from collection',

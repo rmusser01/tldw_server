@@ -253,6 +253,7 @@ describe("NotesGraphWorkspace list picks and filters (NL-11)", () => {
     mockUseNotesGraphWorkspace.mockReturnValue(state)
     renderWorkspace({ tagOptions: ["reading", "work"] })
 
+    fireEvent.click(screen.getByRole("button", { name: /^Filters/ }))
     fireEvent.change(screen.getByRole("combobox", { name: "Tag" }), {
       target: { value: "reading" }
     })
@@ -266,12 +267,26 @@ describe("NotesGraphWorkspace list picks and filters (NL-11)", () => {
     renderWorkspace()
     expect(lastCanvasProps().graph.nodes.map((node) => node.id)).toContain("note:c")
 
+    fireEvent.click(screen.getByRole("button", { name: /^Filters/ }))
     fireEvent.click(screen.getByRole("checkbox", { name: "Linked notes only" }))
 
     expect(lastCanvasProps().graph.nodes.map((node) => node.id)).toEqual([
       "note:a",
       "note:b"
     ])
+  })
+
+  it("keeps the filters behind a Filters button that says how many are on (R2-LNK-04)", () => {
+    mockUseNotesGraphWorkspace.mockReturnValue(workspaceState())
+    renderWorkspace()
+    expect(screen.queryByRole("checkbox", { name: "Linked notes only" })).not.toBeInTheDocument()
+
+    const filters = screen.getByRole("button", { name: "Filters" })
+    expect(filters).toHaveAttribute("aria-expanded", "false")
+    fireEvent.click(filters)
+    fireEvent.click(screen.getByRole("checkbox", { name: "Linked notes only" }))
+
+    expect(screen.getByRole("button", { name: "Filters, 1 on" })).toHaveAttribute("aria-expanded", "true")
   })
 
   it("points to the tag filter when the library is over the All-notes cap", () => {
@@ -283,7 +298,7 @@ describe("NotesGraphWorkspace list picks and filters (NL-11)", () => {
     renderWorkspace()
 
     expect(screen.getByTestId("notes-graph-all-disabled-reason")).toHaveTextContent(
-      "All notes is available for up to 500 active notes. This library has 2000. Pick a tag to see part of it."
+      "All notes is available for up to 500 active notes. This library has 2000. Pick a tag under Filters to see part of it."
     )
   })
 

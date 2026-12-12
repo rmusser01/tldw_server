@@ -7,7 +7,9 @@ import {
   removeEditableTaskControls,
   continueEditableChecklist,
   markdownToWysiwygHtml,
+  NOTE_TEMPLATES,
   replaceEditableHtml,
+  richEditKeepsMarkdown,
   setEditableCaretOffset,
   unwrapListsFromBlocks,
   wysiwygHtmlToMarkdown
@@ -485,5 +487,41 @@ describe("unwrapListsFromBlocks", () => {
     unwrapListsFromBlocks(editor)
 
     expect(editor.innerHTML).toBe(html)
+  })
+})
+
+describe("richEditKeepsMarkdown (ADR-031 lossless guard)", () => {
+  it("accepts notes the Rich bridge reproduces byte for byte", () => {
+    expect(richEditKeepsMarkdown("")).toBe(true)
+    expect(richEditKeepsMarkdown("# Title\n\nA **bold** line with [[Other note]].\n\n- one\n- two")).toBe(true)
+  })
+
+  it("accepts text straight after a heading, which only gains a blank line", () => {
+    expect(richEditKeepsMarkdown("# Intro\n\n## Middle\nbody\n\n## End\nlast")).toBe(true)
+  })
+
+  it.each(NOTE_TEMPLATES.map((template) => [template.id, template.content]))(
+    "keeps the %s template editable in Rich",
+    (_id, content) => {
+      expect(richEditKeepsMarkdown(content)).toBe(true)
+    }
+  )
+
+  it("rejects a table, whose rows a Rich edit would split apart", () => {
+    expect(richEditKeepsMarkdown("| a | b |\n| --- | --- |\n| 1 | 2 |")).toBe(false)
+  })
+
+  it("still rejects a changed trailing space inside a code fence", () => {
+    expect(richEditKeepsMarkdown("## Run\n```sh\nls \n```")).toBe(
+      wysiwygHtmlToMarkdown(markdownToWysiwygHtml("## Run\n```sh\nls \n```")).includes("ls \n")
+    )
+  })
+
+  it("rejects a fenced code block, whose spacing a Rich edit would change", () => {
+    expect(richEditKeepsMarkdown("```python\nprint(1)  \n```")).toBe(false)
+  })
+
+  it("rejects a hard line break, which a Rich edit turns into a new paragraph", () => {
+    expect(richEditKeepsMarkdown("first line  \nsecond line")).toBe(false)
   })
 })

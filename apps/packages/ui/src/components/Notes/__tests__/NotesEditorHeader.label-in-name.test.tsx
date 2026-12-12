@@ -58,4 +58,39 @@ describe("NotesEditorHeader label in name", () => {
     const button = screen.getByTestId("notes-save-and-new-button")
     expect(button).toHaveAccessibleName(expect.stringContaining("Save & new"))
   })
+
+  it("calls a saved note without a title \"Untitled note\", not by its id (R2-WRI-07)", () => {
+    render(
+      <NotesEditorHeader
+        title=""
+        selectedId="302daae4-5e8b-4f18-bc6c-db6d465dd11e"
+        backlinkConversationId={null}
+        backlinkConversationLabel={null}
+        backlinkMessageId={null}
+        sourceLinks={[]}
+        editorDisabled={false}
+        openingLinkedChat={false}
+        editorMode="edit"
+        hasContent
+        canSave
+        canGenerateFlashcards
+        canExport
+        isSaving={false}
+        canDelete
+        isDirty={false}
+        onOpenLinkedConversation={() => undefined}
+        onOpenSourceLink={() => undefined}
+        onChangeEditorMode={() => undefined}
+        onCopy={() => undefined}
+        onGenerateFlashcards={() => undefined}
+        onExport={() => undefined}
+        onSave={() => undefined}
+        onSaveAndNew={() => undefined}
+        onDelete={() => undefined}
+      />
+    )
+
+    expect(screen.getByText("Untitled note")).toBeInTheDocument()
+    expect(screen.queryByText(/302daae4/)).not.toBeInTheDocument()
+  })
 })

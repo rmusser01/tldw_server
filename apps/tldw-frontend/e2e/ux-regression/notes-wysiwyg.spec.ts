@@ -251,6 +251,8 @@ for (const surface of ['WebUI', 'extension options'] as const) {
         await expect(prompt).toBeHidden()
       }
       await page.getByTestId(`notes-open-button-${noteId}`).click()
+      // The Inspector starts closed (R2-WRI-04); the outline lives in it.
+      await page.getByTestId('notes-inspector-toggle').click()
       const toggle = page.getByTestId('notes-toc-panel-toggle')
       await expect(toggle).toHaveAttribute('aria-expanded', 'false')
       await expect(page.getByTestId('notes-toc-panel-badge')).toHaveText('24')

@@ -1,6 +1,6 @@
 import React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import NotesStudioView from "../NotesStudioView"
 import NotesConflictDiffModal from "../NotesConflictDiffModal"
@@ -130,6 +130,46 @@ describe("ADR-142 Notes UX Remediation", () => {
     expect(onClose).toHaveBeenCalled()
   })
 
+  it("lines up the versions after an inserted line instead of flagging every later line (R2-SAF-03)", async () => {
+    mockBgRequest.mockResolvedValue({ id: "n-409", title: "Same", content: "New first line\nA\nB\nC", version: 5 })
+    render(
+      <NotesConflictDiffModal
+        open
+        noteId="n-409"
+        localTitle="Same"
+        localContent={"A\nB\nC"}
+        onClose={vi.fn()}
+        onKeepMine={vi.fn()}
+        onTakeTheirs={vi.fn()}
+      />
+    )
+
+    expect(await screen.findByText("1 differing line(s) between your draft and the server copy.")).toBeInTheDocument()
+  })
+
+  it.each([
+    ["while the server copy loads", () => new Promise(() => {})],
+    ["when the server copy fails to load", () => Promise.reject(new Error("offline"))],
+  ])("keeps both choices disabled %s (R2-SAF-03)", async (_label, response) => {
+    mockBgRequest.mockImplementation(response)
+    render(
+      <NotesConflictDiffModal
+        open
+        noteId="n-409"
+        localTitle="Local"
+        localContent="Local body"
+        onClose={vi.fn()}
+        onKeepMine={vi.fn()}
+        onTakeTheirs={vi.fn()}
+      />
+    )
+
+    await waitFor(() => expect(mockBgRequest).toHaveBeenCalled())
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(screen.getByTestId("notes-conflict-diff-keep-mine")).toBeDisabled()
+    expect(screen.getByTestId("notes-conflict-diff-take-theirs")).toBeDisabled()
+  })
+
   it("switches sections and collapses in NotesInspectorRail", () => {
     const onTabChange = vi.fn()
     const onClose = vi.fn()
@@ -177,6 +217,74 @@ describe("ADR-142 Notes UX Remediation", () => {
 
     expect(await screen.findByText("diagram.png")).toBeInTheDocument()
     expect(screen.getByTestId("notes-attachment-blob-pending")).toBeInTheDocument()
+  })
+
+  it("offers Undo after an attachment is deleted (R2-SAF-05)", async () => {
+    const attachment = {
+      attachment_id: "att-1",
+      file_name: "diagram.png",
+      content_type: "image/png",
+      size_bytes: 2048,
+      blob_available: true,
+      etag: '"etag-1"',
+    }
+    mockBgRequest.mockImplementation(async (req: { path?: string; method?: string }) => {
+      const method = String(req.method || "GET").toUpperCase()
+      if (method === "DELETE") return { ...attachment, state: "tombstoned", deleted: true, etag: '"etag-2"' }
+      if (String(req.path || "").endsWith("/restore")) return { ...attachment, etag: '"etag-3"' }
+      return { items: [attachment] }
+    })
+    renderWithQuery(<NotesAttachmentsPanel noteId="n-1" isOnline />)
+
+    fireEvent.click(await screen.findByRole("button", { name: /Delete attachment/ }))
+    fireEvent.click(await screen.findByRole("button", { name: /Undo/ }))
+
+    await waitFor(() => expect(mockBgRequest).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/v1/notes/n-1/attachments/by-id/att-1/restore",
+      method: "POST",
+      headers: expect.objectContaining({ "If-Match": '"etag-2"' }),
+    })))
+  })
+
+  it("speaks plainly about tasks that no longer match their note (R2-TSK-03)", async () => {
+    mockBgRequest.mockImplementation(async (req: { path?: string; method?: string }) => {
+      const path = String(req.path || "")
+      if (path.startsWith("/api/v1/notes/tasks/drifts")) {
+        return {
+          drifts: [{
+            id: "drift-1", note_id: "note-1", task_id: "task-1", marker_base_revision: 1, marker_base_hash: "abc",
+            reason_code: "both_changed", status: "open", lifecycle_revision: 1,
+            created_at: "2026-12-05T00:00:00Z", updated_at: "2026-12-05T00:00:00Z",
+          }],
+        }
+      }
+      if (path.startsWith("/api/v1/notes/tasks")) {
+        return {
+          tasks: [
+            { id: "task-1", note_id: "note-1", text: "Review the roadmap", status: "open", metadata: {}, projection_status: "ambiguous", version: 2, note: { id: "note-1", title: "Roadmap", version: 3 } },
+            { id: "task-2", note_id: "note-1", text: "Ship docs", status: "open", metadata: {}, projection_status: "live", version: 1, note: { id: "note-1", title: "Roadmap", version: 3 } },
+          ],
+          reconciliation: { status: "clean" },
+        }
+      }
+      return {}
+    })
+    renderWithQuery(
+      <NotesTasksWorkspace isOnline notes={[{ id: "note-1", title: "Roadmap", version: 3 }]} selectedNoteId="note-1" onSelectNote={vi.fn()} onBackToNotes={vi.fn()} />
+    )
+
+    const reviewRow = (await screen.findByText("Review the roadmap")).closest("li") as HTMLElement
+    const syncedRow = screen.getByText("Ship docs").closest("li") as HTMLElement
+    expect(within(reviewRow).getByText("Needs review")).toBeInTheDocument()
+    expect(within(reviewRow).queryByText("ambiguous")).not.toBeInTheDocument()
+    expect(within(syncedRow).queryByRole("button", { name: /reconcile|re-check/i })).not.toBeInTheDocument()
+    expect(screen.queryByText(/reconcile/i)).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("notes-task-review-drifts-task-1"))
+    const drift = await screen.findByTestId("notes-task-drift-drift-1")
+    expect(within(drift).getByText("The task and its line in the note were both edited.")).toBeInTheDocument()
+    expect(within(drift).getByText("Review the roadmap")).toBeInTheDocument()
+    expect(screen.getByTestId("notes-task-drifts-panel")).not.toHaveTextContent(/drift|projection|both changed|task-1/i)
   })
 
   it("lists tasks, creates a structured task, and resolves projection drift in NotesTasksWorkspace", async () => {
@@ -262,6 +370,7 @@ describe("ADR-142 Notes UX Remediation", () => {
     })
 
     // Create a new task
+    fireEvent.click(await screen.findByTestId("notes-tasks-create-open"))
     fireEvent.change(screen.getByTestId("notes-tasks-create-input"), {
       target: { value: "Ship docs" },
     })
@@ -305,6 +414,79 @@ describe("ADR-142 Notes UX Remediation", () => {
 
     expect(await screen.findByTestId("notes-attachments-permission-denied")).toBeInTheDocument()
     expect(screen.queryByTestId("notes-attachments-sync-readonly")).not.toBeInTheDocument()
+  })
+
+  it("names the new-task note and priority pickers for assistive tech (R2-VIS-01)", async () => {
+    mockBgRequest.mockResolvedValue({ tasks: [], reconciliation: { status: "clean" } })
+
+    renderWithQuery(
+      <NotesTasksWorkspace
+        isOnline
+        notes={[{ id: "note-1", title: "Roadmap", version: 1 }]}
+        selectedNoteId="note-1"
+        onSelectNote={vi.fn()}
+        onBackToNotes={vi.fn()}
+      />
+    )
+
+    fireEvent.click(await screen.findByTestId("notes-tasks-create-open"))
+    expect(await screen.findByRole("combobox", { name: "Target note" })).toBeInTheDocument()
+    expect(screen.getByRole("combobox", { name: "Priority" })).toBeInTheDocument()
+  })
+
+  it("keeps Add task collapsed, takes a real date, and finds target notes on the server (R2-TSK-04)", async () => {
+    mockBgRequest.mockImplementation(async (request: { path?: string }) => {
+      const path = String(request.path || "")
+      if (path.startsWith("/api/v1/notes/search/")) return [{ id: "note-far", title: "Far away note" }]
+      return { tasks: [], reconciliation: { status: "clean" } }
+    })
+    renderWithQuery(
+      <NotesTasksWorkspace
+        isOnline
+        notes={[{ id: "note-1", title: "Roadmap", version: 1 }]}
+        selectedNoteId="note-1"
+        onSelectNote={vi.fn()}
+        onBackToNotes={vi.fn()}
+      />
+    )
+
+    const open = await screen.findByRole("button", { name: "Add task" })
+    expect(screen.queryByTestId("notes-tasks-create-form")).not.toBeInTheDocument()
+    fireEvent.click(open)
+    expect(screen.getByLabelText("Due date")).toHaveAttribute("type", "date")
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Target note" }), { target: { value: "Far" } })
+    await waitFor(() => {
+      expect(
+        mockBgRequest.mock.calls.some(([req]) =>
+          String((req as { path?: string }).path).startsWith("/api/v1/notes/search/?query=Far")
+        )
+      ).toBe(true)
+    })
+    expect(await screen.findByText("Far away note")).toBeInTheDocument()
+  })
+
+  it("says tasks failed to load and offers Retry instead of an empty list (R2-TSK-02)", async () => {
+    mockBgRequest.mockRejectedValue(new Error("boom"))
+
+    renderWithQuery(
+      <NotesTasksWorkspace
+        isOnline
+        notes={[{ id: "note-1", title: "Roadmap", version: 1 }]}
+        selectedNoteId="note-1"
+        onSelectNote={vi.fn()}
+        onBackToNotes={vi.fn()}
+      />
+    )
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load tasks.")
+    expect(screen.queryByTestId("notes-tasks-empty")).not.toBeInTheDocument()
+
+    mockBgRequest.mockResolvedValue({ tasks: [], reconciliation: { status: "clean" } })
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    const empty = await screen.findByTestId("notes-tasks-empty")
+    // Markdown shows as typed text, not raw backticks (R2-TSK-05).
+    expect(empty).toHaveTextContent("Start a line with - [ ] in any note, or use Add task.")
   })
 
   it("exposes aria-pressed on NotesTasksWorkspace status and link filter buttons", async () => {
@@ -447,6 +629,7 @@ describe("ADR-142 Notes UX Remediation", () => {
       expect(onRefreshNotes).toHaveBeenCalledWith("note-7")
     })
 
+    fireEvent.click(await screen.findByTestId("notes-tasks-create-open"))
     const createInput = screen.getByTestId("notes-tasks-create-input")
     fireEvent.change(createInput, { target: { value: "Follow up" } })
     fireEvent.submit(screen.getByTestId("notes-tasks-create-form"))

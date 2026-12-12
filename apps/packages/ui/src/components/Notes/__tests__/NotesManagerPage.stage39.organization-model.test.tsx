@@ -452,7 +452,7 @@ describe("NotesManagerPage stage 39 organization model", () => {
   it("renders keyboard-focusable help buttons for organize and tags guidance", async () => {
     renderPage()
 
-    expect(await screen.findByRole("button", { name: "Organize help" })).toBeInTheDocument()
+    expect(await screen.findByRole("button", { name: "Saved filters help" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Tags help" })).toBeInTheDocument()
   })
 
@@ -479,7 +479,7 @@ describe("NotesManagerPage stage 39 organization model", () => {
     await waitFor(() => {
       expect(screen.getByTestId("notes-list-panel-mock")).toHaveTextContent("1")
       expect(screen.getByTestId("notes-active-filter-summary-details")).toHaveTextContent(
-        "View: Inbox"
+        "Scope: Inbox"
       )
     })
   })

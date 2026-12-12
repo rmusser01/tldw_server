@@ -176,6 +176,10 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
   const [searchSortOption, setSearchSortOption] = React.useState<NotesSortOption>('relevance')
   const [listMode, setListMode] = React.useState<'active' | 'trash'>('active')
   const [listViewMode, setListViewMode] = React.useState<NotesListViewMode>('list')
+  // Inbox is a scope beside Notes and Trash, so it survives a change of view (R2-ORG-01).
+  const [inboxScope, setInboxScope] = React.useState(false)
+  // Days a note stays in Trash before the server purges it; null when no purge job runs (ADR-142).
+  const [trashRetentionDays, setTrashRetentionDays] = React.useState<number | null>(null)
   const bestMatchAvailable =
     listMode === 'active' && listViewMode !== 'moodboard' && query.trim().length > 0
   const effectiveSortOption: NotesSortOption = bestMatchAvailable ? searchSortOption : sortOption
@@ -287,7 +291,7 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
   )
   const effectiveKeywordTokens = React.useMemo(() => {
     const merged = [
-      ...(listViewMode === 'inbox' ? [CAPTURED_NOTE_KEYWORD] : []),
+      ...(inboxScope && listMode === 'active' ? [CAPTURED_NOTE_KEYWORD] : []),
       ...keywordTokens,
       ...effectiveNotebookKeywordTokens
     ]
@@ -299,18 +303,18 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
       deduped.push(normalized)
     }
     return deduped
-  }, [effectiveNotebookKeywordTokens, keywordTokens, listViewMode])
+  }, [effectiveNotebookKeywordTokens, inboxScope, keywordTokens, listMode])
   // The view's tag and a saved filter's tags always all match, whatever the
   // any/all toggle says (NL-12, decision 19); the toggle is for picked tags.
   const requiredKeywordTokens = React.useMemo(
     () =>
       [
-        ...(listViewMode === 'inbox' ? [CAPTURED_NOTE_KEYWORD] : []),
+        ...(inboxScope && listMode === 'active' ? [CAPTURED_NOTE_KEYWORD] : []),
         ...effectiveNotebookKeywordTokens
       ]
         .map((token) => String(token || '').trim().toLowerCase())
         .filter(Boolean),
-    [effectiveNotebookKeywordTokens, listViewMode]
+    [effectiveNotebookKeywordTokens, inboxScope, listMode]
   )
   /** The toggle applies to the tags the reader picked, so it shows for two or more. */
   const tagMatchApplies = tagMatchToggleApplies(keywordTokens)
@@ -414,7 +418,7 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     fetchPageSize: number,
     signal?: AbortSignal,
     options?: NotesPageFetchOptions
-  ): Promise<{ items: any[]; total: number } | null> => {
+  ): Promise<{ items: any[]; total: number; retentionDays?: number | null } | null> => {
     const requestOwner = authorityOwner
     if (!isCurrentAuthority(requestOwner)) return null
     const oldestFirst = options?.oldestFirst === true
@@ -446,7 +450,8 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
             items.length ??
             0
         ) || 0
-      return { items: orderRows(items), total: totalItems }
+      const retentionDays = typeof res?.trash_retention_days === 'number' ? res.trash_retention_days : null
+      return { items: orderRows(items), total: totalItems, retentionDays }
     }
     const q = query.trim()
     const toks = effectiveKeywordTokens.map((k) => k.toLowerCase())
@@ -517,6 +522,7 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     const result = await fetchListPage(page, pageSize)
     if (!result) return []
     setTotal(result.total)
+    if (listMode === 'trash') setTrashRetentionDays(result.retentionDays ?? null)
     return result.items.map(mapNoteListItem)
   }, [authorityOwner, fetchListPage, isCurrentAuthority, listMode, listViewMode, page, pageSize, selectedMoodboardId, setTotal, sortOption])
 
@@ -952,20 +958,22 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
   /** Updates a collection's description and/or smart rule (ADR-040 / ADR-142). */
   const updateMoodboardRules = React.useCallback(
     async (updates: { description?: string | null; smartRule?: Record<string, unknown> | null }) => {
+      // Resolves true once saved, so a failed save keeps the editor and its edits open (R2-ORG-04).
       const requestOwner = authorityOwner
-      if (!isCurrentAuthority(requestOwner) || !selectedMoodboard) return
+      if (!isCurrentAuthority(requestOwner) || !selectedMoodboard) return false
       const expectedVersion = selectedMoodboard.version ?? 1
       try {
         await updateMoodboardRulesApi(selectedMoodboard.id, expectedVersion, updates)
-        if (!isCurrentAuthority(requestOwner)) return
+        if (!isCurrentAuthority(requestOwner)) return false
         await refetchMoodboards()
-        if (!isCurrentAuthority(requestOwner)) return
+        if (!isCurrentAuthority(requestOwner)) return false
         await refetch()
         message.success(
           t('option:notesSearch.moodboardRulesUpdated', {
             defaultValue: 'Updated collection rules'
           })
         )
+        return true
       } catch {
         if (isCurrentAuthority(requestOwner)) {
           message.error(
@@ -974,6 +982,7 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
             })
           )
         }
+        return false
       }
     },
     [authorityOwner, isCurrentAuthority, message, refetch, refetchMoodboards, selectedMoodboard, t]
@@ -1006,7 +1015,7 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
       setPage(1)
       message.success(
         t('option:notesSearch.notebookMigratedToCollection', {
-          defaultValue: 'Created Smart Collection "{{name}}"',
+          defaultValue: 'Created smart collection "{{name}}"',
           name: notebook.name
         })
       )
@@ -1281,6 +1290,7 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     setQueryInput('')
     setKeywordTokens([])
     setSelectedNotebookId(null)
+    setInboxScope(false)
     setListViewMode('list')
     setPage(1)
   }, [setKeywordTokens, setListViewMode, setSelectedNotebookId])
@@ -1542,7 +1552,9 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     sortOption: effectiveSortOption, setSortOption, bestMatchAvailable,
     listMode, setListMode,
     listViewMode, setListViewMode,
+    inboxScope, setInboxScope,
     total, setTotal,
+    trashRetentionDays,
     bulkSelectedIds: effectiveBulkSelectedIds, setBulkSelectedIds: setPageBulkSelectedIds,
     moodboards, selectedMoodboardId, setSelectedMoodboardId,
     selectedMoodboard,
@@ -1562,7 +1574,9 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     bulkSelectedIdSet, selectedBulkNotes,
     hasActiveFilters,
     // query data
-    data, error, isError, isFetching, isPlaceholderData, refetch, listErrorMessage,
+    data, error, isError, isPlaceholderData, refetch, listErrorMessage,
+    // Until the account is verified the list has not loaded; it must not read as an empty library (R2-ORG-06).
+    isFetching: isFetching || (isOnline && authorityScope === null),
     // helpers
     fetchFilteredNotesRaw,
     clearSearchQueryTimeout,

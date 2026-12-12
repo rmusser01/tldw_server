@@ -1,5 +1,5 @@
 import React from 'react'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import NotesSidebar from '../NotesSidebar'
 import {
@@ -39,6 +39,64 @@ describe('NotesSidebar Collection view (NL-13)', () => {
     expect(within(view).getByTestId('notes-moodboard-controls')).toBeVisible()
     expect(within(view).getByTestId('notes-moodboard-select')).toBeInTheDocument()
     expect(within(view).getByTestId('notes-moodboard-create')).toBeInTheDocument()
+  })
+
+  it('groups the sidebar into Scope, View and Go to, and hides views in Trash (R2-ORG-02, R2-ORG-01)', () => {
+    const { rerender } = render(<NotesSidebar {...buildNotesSidebarProps({ listMode: 'active' })} />)
+    const names = (group: string) =>
+      within(screen.getByRole('group', { name: group })).getAllByRole('button').map((b) => b.textContent?.trim())
+    expect(names('Scope')).toEqual(['Notes', 'Inbox', 'Trash'])
+    expect(names('View')).toEqual(['List', 'Timeline', 'Graph'])
+    expect(names('Go to')).toEqual(['Collection', 'Tasks'])
+
+    rerender(<NotesSidebar {...buildNotesSidebarProps({ listMode: 'trash' })} />)
+    expect(screen.queryByRole('group', { name: 'View' })).toBeNull()
+    expect(screen.queryByRole('group', { name: 'Go to' })).toBeNull()
+    expect(screen.queryByTestId('notes-view-mode-list')).toBeNull()
+  })
+
+  it('uses one plain term for automatic matching (R2-ORG-03)', () => {
+    render(
+      <NotesSidebar
+        {...buildNotesSidebarProps({
+          listViewMode: 'moodboard',
+          moodboards: [collection],
+          selectedMoodboardId: 7,
+          selectedMoodboard: collection,
+          updateMoodboardRules: vi.fn(async () => true)
+        })}
+      />
+    )
+    const view = screen.getByTestId('notes-moodboard-view')
+    fireEvent.click(within(view).getByRole('button', { name: 'Match notes automatically' }))
+    const form = screen.getByTestId('notes-moodboard-smart-rules-form')
+    expect(within(form).getByRole('textbox', { name: 'Match notes containing' })).toBeInTheDocument()
+    expect(view).not.toHaveTextContent(/smart rule/i)
+  })
+
+  it('keeps the Smart Rules form and its edits open when the save fails (R2-ORG-04)', async () => {
+    const updateMoodboardRules = vi.fn(async () => false)
+    render(
+      <NotesSidebar
+        {...buildNotesSidebarProps({
+          listViewMode: 'moodboard',
+          moodboards: [collection],
+          selectedMoodboardId: 7,
+          selectedMoodboard: collection,
+          updateMoodboardRules
+        })}
+      />
+    )
+    fireEvent.click(screen.getByTestId('notes-moodboard-smart-rules-toggle'))
+    const form = screen.getByTestId('notes-moodboard-smart-rules-form')
+    const query = within(form).getByRole('textbox', { name: 'Match notes containing' })
+    fireEvent.change(query, { target: { value: 'design systems' } })
+    fireEvent.click(within(form).getByTestId('notes-moodboard-smart-rules-save'))
+
+    await waitFor(() => expect(updateMoodboardRules).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.getByTestId('notes-moodboard-smart-rules-save')).not.toBeDisabled())
+    expect(screen.getByTestId('notes-moodboard-smart-rules-form')).toBeInTheDocument()
+    expect(within(screen.getByTestId('notes-moodboard-smart-rules-form')).getByRole('textbox', { name: 'Match notes containing' })).toHaveValue('design systems')
   })
 
   it('gives the no-collections empty state a New collection action', () => {

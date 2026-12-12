@@ -260,6 +260,8 @@ const seedAndSaveNote = async () => {
 
 describe("NotesManagerPage stage 22 accessibility regression", () => {
   beforeEach(() => {
+    // These tests read the Inspector: start with it open, as a user who opened it once (R2-WRI-04).
+    localStorage.setItem("notes-inspector-open", "true")
     vi.clearAllMocks()
     mockConfirmDanger.mockResolvedValue(true)
     mockGetSetting.mockResolvedValue(null)

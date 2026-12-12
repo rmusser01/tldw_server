@@ -14,7 +14,7 @@
       "count": 1
     },
     "no-restricted-syntax": {
-      "count": 7
+      "count": 6
     }
   },
   "packages/ui/src/components/Common/PersonaBuddy/BuddyManagementModal.tsx": {

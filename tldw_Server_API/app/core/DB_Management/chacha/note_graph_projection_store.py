@@ -715,6 +715,43 @@ class NoteGraphProjectionStore:
         params.append(limit)
         return tuple(str(row["note_id"]) for row in self._db.execute_query(query, tuple(params)).fetchall())
 
+    def most_linked_note_id(self) -> str | None:
+        """Return the live note with the most live note relationships, or None.
+
+        Counts manual links and projected [[links]] whose other end is a live
+        note, in either direction; ties go to the lowest note ID. Tags, sources
+        and semantic similarity do not count.
+        """
+
+        live = False if self._postgres else 0
+        client_id = self._db.client_id
+        other_owner = " AND other.client_id = ?" if self._postgres else ""
+        branches: list[str] = []
+        params: list[object] = []
+        for mine, theirs in (("from_note_id", "to_note_id"), ("to_note_id", "from_note_id")):
+            branches.append(
+                f"SELECT manual.{mine} AS note_id FROM note_edges manual "  # nosec B608 - fixed column names
+                f"JOIN notes other ON other.id = manual.{theirs} "
+                f"WHERE manual.deleted = ? AND other.deleted = ? AND manual.user_id = ?{other_owner}"
+            )
+            params.extend((live, live, client_id, *((client_id,) if self._postgres else ())))
+        derived_owner = " AND derived.owner_user_id = ?" + other_owner if self._postgres else ""
+        for mine, theirs in (("source_note_id", "target_note_id"), ("target_note_id", "source_note_id")):
+            branches.append(
+                f"SELECT derived.{mine} AS note_id FROM note_wikilink_edges derived "  # nosec B608 - fixed column names
+                f"JOIN notes other ON other.id = derived.{theirs} "
+                f"WHERE other.deleted = ?{derived_owner}"
+            )
+            params.extend((live, *((client_id, client_id) if self._postgres else ())))
+        query = (
+            "SELECT links.note_id AS note_id FROM (" + " UNION ALL ".join(branches) + ") links "  # nosec B608
+            f"JOIN notes note ON note.id = links.note_id WHERE note.deleted = ?{' AND note.client_id = ?' if self._postgres else ''} "
+            "GROUP BY links.note_id ORDER BY COUNT(*) DESC, links.note_id LIMIT 1"
+        )
+        params.extend((live, *((client_id,) if self._postgres else ())))
+        row = self._db.execute_query(query, tuple(params)).fetchone()
+        return str(row["note_id"]) if row else None
+
     def get_projection_source(
         self,
         note_id: str,

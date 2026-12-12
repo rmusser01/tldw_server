@@ -1260,17 +1260,21 @@ export type ExportProgressState = {
   /** Matching notes the server reported, once the first page has arrived. */
   totalNotes?: number | null
 }
-export type NotesListViewMode = 'list' | 'timeline' | 'inbox' | 'moodboard' | 'graph' | 'tasks'
+export type NotesListViewMode = 'list' | 'timeline' | 'moodboard' | 'graph' | 'tasks'
 export const resolveNotesGraphFocusNoteId = <
   TRecent extends { id: string | number },
   TVisible extends { id: string | number; deleted?: boolean | null }
 >(
   selectedId: string | number | null,
   recentNotes: TRecent[],
-  visibleNotes: TVisible[]
+  visibleNotes: TVisible[],
+  // The server's most-linked note, so the graph opens on a neighbourhood (R2-LNK-04).
+  hubNoteId: string | null = null
 ): string | null => {
   const selected = normalizeGraphNoteId(selectedId)
   if (selected) return selected
+  const hub = normalizeGraphNoteId(hubNoteId)
+  if (hub) return hub
 
   const activeVisibleNotes = visibleNotes.filter((note) => note.deleted !== true)
   const activeIds = new Set(
@@ -1548,8 +1552,9 @@ export const buildNotebookDefaultName = (keywords: string[]): string => {
     .map((keyword) => keyword.replace(/\s+/g, ' ').trim())
     .filter(Boolean)
     .map((keyword) => keyword.charAt(0).toUpperCase() + keyword.slice(1))
-  if (pretty.length === 0) return 'Notebook'
-  return `${pretty.join(' + ')} Notebook`
+  // A saved filter is named after its tags; "Notebook" was a third name for it (R2-ORG-03).
+  if (pretty.length === 0) return 'Saved filter'
+  return pretty.join(' + ')
 }
 
 export const stripInlineMarkdownForToc = (value: string): string =>
@@ -1799,6 +1804,37 @@ export const wysiwygHtmlToMarkdown = (html: string): string => {
     .filter(Boolean)
 
   return blocks.join('\n\n').replace(/\n{3,}/g, '\n\n').trim()
+}
+
+/**
+ * A Rich edit re-serializes the whole note through wysiwygHtmlToMarkdown, so it is
+ * only lossless (ADR-031) when that round trip reproduces the Markdown. Tables, code
+ * fences and hard line breaks don't survive it yet. Outer whitespace and harmless
+ * spacing (see withoutHarmlessRichSpacing) are ignored.
+ */
+export const richEditKeepsMarkdown = (markdown: string): boolean => {
+  const source = String(markdown || '').replace(/\r\n/g, '\n').trim()
+  const roundTrip = wysiwygHtmlToMarkdown(markdownToWysiwygHtml(source))
+  return withoutHarmlessRichSpacing(roundTrip) === withoutHarmlessRichSpacing(source)
+}
+
+/**
+ * The two spacing changes the Rich round trip makes that don't change what the
+ * Markdown means: a blank line after an ATX heading, and a dropped single trailing
+ * space (two or more is a hard break and still counts). Code fences are compared as is.
+ */
+const withoutHarmlessRichSpacing = (markdown: string): string => {
+  const out: string[] = []
+  let inFence = false
+  let afterHeading = false
+  for (const line of markdown.split('\n')) {
+    const fence = /^\s*(```|~~~)/.test(line)
+    if (!inFence && afterHeading && line.trim() !== '') out.push('')
+    afterHeading = !inFence && /^#{1,6}\s/.test(line)
+    out.push(inFence || fence ? line : line.replace(/(\S) $/, '$1'))
+    if (fence) inFence = !inFence
+  }
+  return out.join('\n')
 }
 
 /** Characters of text before the selection's end inside `root`, or null when the selection is elsewhere. */
