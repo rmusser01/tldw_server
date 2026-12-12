@@ -291,3 +291,42 @@ def test_store_claims_skips_dispatch_when_assignment_transaction_fails(monkeypat
         assert dispatched == []
     finally:
         db.close_connection()
+
+
+@pytest.mark.unit
+def test_store_claims_hashes_chunks_once_per_call_and_keeps_legacy_provider(monkeypatch):
+    """Interleaved claim rows keep source order, UTF-8 digests and provider defaults."""
+    import hashlib
+    from collections import Counter
+    from types import SimpleNamespace
+
+    seen = Counter()
+    rows = []
+
+    def count_hash(data):
+        seen[data] += 1
+        return hashlib.sha256(data)
+
+    def insert(batch):
+        rows.extend(batch)
+        return len(batch)
+
+    db = SimpleNamespace(upsert_claims=insert)
+    monkeypatch.setattr(ingestion_claims, "hashlib", SimpleNamespace(sha256=count_hash))
+    monkeypatch.setattr(ingestion_claims, "apply_review_rules", lambda *, db, claims: claims)
+    texts = {index: f"東京 – café {index}" for index in range(998)}
+    texts[998] = ""
+    claims = [
+        {"chunk_index": index, "claim_text": f"claim {index}-{number}"} for number in range(3) for index in range(1000)
+    ]
+    assert store_claims(db, media_id=1, chunk_texts_by_index=texts, claims=claims, extractor="custom") == 3000
+    assert [row["claim_text"] for row in rows] == [claim["claim_text"] for claim in claims]
+    assert all(row["extractor"] == "custom" for row in rows)
+    assert [row["chunk_hash"] for row in rows] == [
+        hashlib.sha256(texts.get(claim["chunk_index"], "").encode("utf-8")).hexdigest() for claim in claims
+    ]
+    assert len(seen) == 999
+    assert max(seen.values()) == 1
+
+    assert store_claims(db, media_id=2, chunk_texts_by_index={0: "changed"}, claims=claims[:1]) == 1
+    assert rows[-1]["chunk_hash"] == hashlib.sha256(b"changed").hexdigest()
