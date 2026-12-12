@@ -28,6 +28,8 @@ def dispatch_chunks(
         return _dispatch_hierarchical(context, processed_text, resolved)
     if resolved.multi_level:
         return _dispatch_multi_level(context, processed_text, resolved)
+    if resolved.source_metadata:
+        return _dispatch_source_metadata(context, processed_text, resolved)
     return _dispatch_normal(context, processed_text, resolved)
 
 
@@ -196,6 +198,37 @@ def _append_fallback_results(
         )
         norm_chunks.append(NormalizedChunk(text=txt, metadata=md))
         cursor = min(end, end_pos)
+
+
+def _dispatch_source_metadata(
+    context: ProcessTextContext,
+    processed_text: str,
+    resolved: ResolvedProcessOptions,
+) -> list[NormalizedChunk]:
+    """Keep source positions without exposing strategy or provider options."""
+    results = context.chunk_text_with_metadata(
+        processed_text,
+        method=resolved.method,
+        max_size=resolved.max_size,
+        overlap=resolved.overlap,
+        language=resolved.language,
+        align_text_to_source=resolved.align_text_to_source,
+        **resolved.method_options_for_chunk,
+    )
+    chunks = []
+    for result in results:
+        meta = result.metadata
+        fields = {
+            "start_offset": meta.start_char,
+            "end_offset": meta.end_char,
+            "word_count": meta.word_count,
+        }
+        if resolved.method_lower in ("tokens", "semantic") and meta.token_count is not None:
+            fields["token_count"] = meta.token_count
+            if (meta.options or {}).get("approximate"):
+                fields["approximate"] = True
+        chunks.append(NormalizedChunk(text=result.text, metadata=fields))
+    return chunks
 
 
 def _dispatch_normal(

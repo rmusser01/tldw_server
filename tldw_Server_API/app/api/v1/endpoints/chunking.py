@@ -4,7 +4,8 @@
 # Imports
 import asyncio
 import copy
-from typing import Any, NoReturn, Optional, get_args
+import re
+from typing import Annotated, Any, NoReturn, Optional, get_args
 
 from fastapi import (
     APIRouter,
@@ -65,6 +66,7 @@ from tldw_Server_API.app.core.Chat.bounded_daemon import (
 )
 from tldw_Server_API.app.core.Chunking import Chunker
 from tldw_Server_API.app.core.Chunking.base import ChunkingMethod
+from tldw_Server_API.app.core.Chunking.process_text.options import MULTI_LEVEL_METHODS, NON_ADAPTIVE_METHODS
 from tldw_Server_API.app.core.Chunking.strategies.rolling_summarize import (
     LLM_USAGE_SUCCEEDED_KEY,
     LLM_USAGE_TRACKER_KEY,
@@ -223,6 +225,104 @@ def _get_owned_chunking_template(media_db: Any, current_user: User, name: str) -
     return media_db.get_chunking_template(name=name, owner_user_id=owner_user_id)
 
 
+_LANGUAGE_BY_EXTENSION = {
+    'py': 'python', 'js': 'javascript', 'jsx': 'javascript', 'ts': 'typescript', 'tsx': 'typescript',
+    'java': 'java', 'rb': 'ruby', 'rs': 'rust', 'go': 'go', 'kt': 'kotlin', 'swift': 'swift',
+    'c': 'c', 'cc': 'cpp', 'cxx': 'cpp', 'cpp': 'cpp', 'hpp': 'cpp', 'h': 'c',
+}
+
+
+def _validated_options(
+    raw: dict[str, Any], filename: str | None, *, upload: bool = False,
+) -> ChunkingOptionsRequest:
+    """Resolve hints before defaults and validate the exact options used by both routes."""
+    options = {key: value for key, value in raw.items() if value is not None}
+    if not options.get("language"):
+        options.pop("language", None)
+    if "language" not in options and filename:
+        try:
+            name = filename if upload else str(filename)
+            extension = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+            if extension in _LANGUAGE_BY_EXTENSION:
+                options["language"] = _LANGUAGE_BY_EXTENSION[extension]
+        except Exception as exc:
+            logger.debug(
+                "Failed to infer cleaned form language from file extension ({})"
+                if upload else "Failed to infer code language from file extension ({})",
+                type(exc).__name__,
+            )
+    options = {**default_chunk_options_from_lib, **options}
+    method = Chunker._normalize_method_argument(options["method"]) or default_chunk_options_from_lib["method"]
+    options["method"] = method
+    if method not in MULTI_LEVEL_METHODS:
+        options["multi_level"] = False
+    if method in NON_ADAPTIVE_METHODS:
+        options["adaptive"] = False
+    try:
+        return ChunkingOptionsRequest.model_validate(options)
+    except ValueError:
+        _raise_detached_http_exception(
+            HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Invalid chunking options.")
+        )
+
+
+def _process_route_chunks(
+    text: str, options: dict[str, Any], tokenizer: str, llm_call_func: Any, llm_config: dict | None,
+) -> list[dict[str, Any]]:
+    """Apply high-level options while retaining the public zero-based source metadata."""
+    frontmatter = options.get("enable_frontmatter_parsing", True) and re.match(r"\s*\{", text)
+    if not (options["adaptive"] or options["multi_level"] or frontmatter):
+        return _Chunking.improved_chunking_process(text, options, tokenizer, llm_call_func, llm_config)
+
+    process_options = {**options, "source_metadata": True}
+    if options["adaptive"]:
+        # The core density heuristic scales to 1.6x. Its default upper bound
+        # equals the base, which otherwise prevents any growth.
+        process_options["max_adaptive_chunk_size"] = options["max_size"] * 2
+    if options["method"] == "xml":
+        process_options.update(include_paths=False, align_text_to_source=False)
+    rows = Chunker(llm_call_func=llm_call_func, llm_config=llm_config).process_text(
+        text, process_options, tokenizer_name_or_path=tokenizer,
+    )
+    for index, row in enumerate(rows):
+        meta = row["metadata"]
+        public = {
+            "index": index,
+            "start_index": meta["start_offset"],
+            "end_index": meta["end_offset"],
+            "word_count": meta["word_count"] if "word_count" in meta else len(row["text"].split()),
+            "language": meta["language"],
+            "chunk_method": options["method"],
+            "max_size": meta["max_size"],
+            "overlap": meta["overlap"],
+        }
+        for key in ("token_count", "approximate", "paragraph_index", "paragraph_kind", "multi_level", "code_mode_used"):
+            if meta.get(key) is not None:
+                public[key] = meta[key]
+        if meta["adaptive_chunking_used"]:
+            public["adaptive_chunking_used"] = True
+        # Attach potentially large document-level provenance only once.
+        if index == 0:
+            for key in ("initial_document_json_metadata", "initial_document_header_text"):
+                if key in meta:
+                    public[key] = meta[key]
+        row["metadata"] = public
+    return rows
+
+
+def _chunk_response(
+    rows: list[dict[str, Any]], filename: str | None, applied: ChunkingOptionsRequest,
+) -> ChunkingResponse:
+    """Report the effective adaptive window alongside the validated settings."""
+    if applied.adaptive and rows:
+        applied = applied.model_copy(update={"max_size": rows[0]["metadata"]["max_size"]})
+    return ChunkingResponse(
+        chunks=[ChunkedContentResponse(text=row["text"], metadata=row["metadata"]) for row in rows],
+        original_file_name=filename,
+        applied_options=applied,
+    )
+
+
 # --- FastAPI Router ---
 chunking_router = APIRouter()
 
@@ -265,7 +365,6 @@ async def process_text_for_chunking_json(
     logger.info(f"Received chunking request for '{request_data.file_name}'. Method: {request_data.options.method if request_data.options else 'default from library'}.")
 
     # Check if a template was specified
-    template_used = False
     if request_data.options and request_data.options.template_name:
         # Import necessary modules for template support
         import json
@@ -279,7 +378,6 @@ async def process_text_for_chunking_json(
             template_data = _get_owned_chunking_template(media_db, current_user, request_data.options.template_name)
             if template_data:
                 logger.info(f"Using chunking template: {request_data.options.template_name}")
-                template_used = True
 
                 # Parse template JSON and prepare options
                 template_config = json.loads(template_data['template_json'])
@@ -499,59 +597,11 @@ async def process_text_for_chunking_json(
                     exc,
                     internal_detail="An internal error occurred during text chunking",
                 )
-            template_used = False
             # Malformed or unavailable templates fall back to request options.
 
-    if not template_used:
-        # Prepare effective chunking options (original logic)
-        effective_options = default_chunk_options_from_lib.copy()
-        if request_data.options:
-            request_options_dict = request_data.options.model_dump(exclude_unset=True) # Only use fields explicitly set by client
-            # Special handling for nested llm_options
-            if 'llm_options_for_internal_steps' in request_options_dict and request_options_dict['llm_options_for_internal_steps'] is not None:
-                # If llm_options are provided, update them carefully
-                # Assuming direct update is fine if Pydantic model is structured well
-                pass # Pydantic's model_dump should handle this nesting.
-            effective_options.update(request_options_dict)
-            logger.debug(f"Request options provided: {request_options_dict}")
-        else: # No options provided in request, log that we are using library defaults
-            logger.debug(f"No request options provided. Using default library options: {effective_options}")
-
-
-    # Type conversions for max_size and overlap are now better handled by Pydantic model's field_validators
-    # Ensure required integer options are indeed integers if they came from dict update
-    for key_to_check in ['max_size', 'overlap']:
-        if key_to_check in effective_options and effective_options[key_to_check] is not None:
-            try:
-                effective_options[key_to_check] = int(effective_options[key_to_check])
-            except (ValueError, TypeError):
-                _raise_detached_http_exception(
-                    HTTPException(
-                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                        detail=f"Option '{key_to_check}' must be an integer.",
-                    )
-                )
-
-
-    # Filename-based language hint if language not set/empty
-    try:
-        if (not effective_options.get('language')) and request_data.file_name:
-            fname = str(request_data.file_name)
-            ext = fname.rsplit('.', 1)[-1].lower() if '.' in fname else ''
-            ext_map = {
-                'py': 'python', 'js': 'javascript', 'jsx': 'javascript', 'ts': 'typescript', 'tsx': 'typescript',
-                'java': 'java', 'rb': 'ruby', 'rs': 'rust', 'go': 'go', 'kt': 'kotlin', 'swift': 'swift',
-                'c': 'c', 'cc': 'cpp', 'cxx': 'cpp', 'cpp': 'cpp', 'hpp': 'cpp', 'h': 'c',
-            }
-            if ext in ext_map:
-                effective_options['language'] = ext_map[ext]
-    except Exception as ext_detect_error:
-        logger.debug(
-            "Failed to infer code language from file extension ({})",
-            type(ext_detect_error).__name__,
-        )
-
-    logger.debug(f"Effective chunking options before LLM setup: {effective_options}")
+    raw_options = request_data.options.model_dump(exclude_unset=True) if request_data.options else {}
+    applied = _validated_options(raw_options, request_data.file_name)
+    effective_options = applied.model_dump(exclude_unset=True, exclude_none=True)
 
     # --- LLM Configuration for specific chunking methods ---
     llm_call_func_to_use = None
@@ -691,7 +741,7 @@ async def process_text_for_chunking_json(
         processing_options = {**effective_options, "align_text_to_source": False}
     try:
         def _process_sync() -> list[dict[str, Any]]:
-            return _Chunking.improved_chunking_process(
+            return _process_route_chunks(
                 request_data.text_content,
                 processing_options,
                 tokenizer_for_chunker,
@@ -766,20 +816,7 @@ async def process_text_for_chunking_json(
     if not chunk_results:
         logger.info(f"Chunking produced no results for '{request_data.file_name}'. Returning empty list.")
 
-    # Convert chunk_results to ChunkedContentResponse objects
-    chunked_responses = [
-        ChunkedContentResponse(
-            text=chunk['text'],
-            metadata=chunk['metadata']
-        )
-        for chunk in chunk_results
-    ]
-
-    return ChunkingResponse(
-        chunks=chunked_responses,
-        original_file_name=request_data.file_name,
-        applied_options=ChunkingOptionsRequest(**effective_options) # Show what was actually used
-    )
+    return _chunk_response(chunk_results, request_data.file_name, applied)
 
 
 # --- Endpoint to Chunk Uploaded File ---
@@ -817,33 +854,21 @@ async def process_file_for_chunking(
     llm_step_system_prompt: Optional[str] = Form(None, description="Client suggested system prompt for internal LLM steps."),
     llm_step_max_tokens: Optional[int] = Form(None, description="Client suggested max tokens for internal LLM steps."),
     current_user: User = Depends(get_request_user),
+    enable_frontmatter_parsing: Annotated[Optional[bool], Form()] = None,
+    frontmatter_sentinel_key: Annotated[Optional[str], Form()] = None,
 ):
     logger.info(f"Received file upload for chunking: '{file.filename}'. Method from form: {method}.")
 
     if not file.filename: # Should not happen with File(...) but good check
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No file provided or filename is missing.")
-    try:
-        text_content_bytes = await file.read()
-        text_content = text_content_bytes.decode('utf-8')
-    except Exception as exc:
-        logger.error(
-            "Error reading uploaded file '{}' ({})",
-            file.filename,
-            type(exc).__name__,
-        )
-        _raise_detached_http_exception(
-            HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Could not read or decode the uploaded file.",
-            )
-        )
-    finally:
-        await file.close()
 
     # Consolidate form options
     form_options_dict = {
         'method': method, 'max_size': max_size, 'overlap': overlap, 'language': language,
         'tokenizer_name_or_path': tokenizer_name_or_path, 'adaptive': adaptive, 'multi_level': multi_level,
+        'code_mode': code_mode,
+        'enable_frontmatter_parsing': enable_frontmatter_parsing,
+        'frontmatter_sentinel_key': frontmatter_sentinel_key,
         'custom_chapter_pattern': custom_chapter_pattern,
         'semantic_similarity_threshold': semantic_similarity_threshold,
         'semantic_overlap_sentences': semantic_overlap_sentences,
@@ -862,30 +887,30 @@ async def process_file_for_chunking(
     if internal_llm_opts_from_form:
         form_options_dict['llm_options_for_internal_steps'] = internal_llm_opts_from_form
 
-    # Filter out None values from the top level to allow library defaults
-    form_options_cleaned = {k: v for k, v in form_options_dict.items() if v is not None}
-    # Filename-based language hint if not provided
     try:
-        if not form_options_cleaned.get('language') and file and file.filename:
-            ext = file.filename.rsplit('.', 1)[-1].lower() if '.' in file.filename else ''
-            ext_map = {
-                'py': 'python', 'js': 'javascript', 'jsx': 'javascript', 'ts': 'typescript', 'tsx': 'typescript',
-                'java': 'java', 'rb': 'ruby', 'rs': 'rust', 'go': 'go', 'kt': 'kotlin', 'swift': 'swift',
-                'c': 'c', 'cc': 'cpp', 'cxx': 'cpp', 'cpp': 'cpp', 'hpp': 'cpp', 'h': 'c',
-            }
-            if ext in ext_map:
-                form_options_cleaned['language'] = ext_map[ext]
-    except Exception as ext_detect_error:
-        logger.debug(
-            "Failed to infer cleaned form language from file extension ({})",
-            type(ext_detect_error).__name__,
-        )
-    if code_mode is not None:
-        form_options_cleaned['code_mode'] = code_mode
+        applied = _validated_options(form_options_dict, file.filename, upload=True)
+    except HTTPException:
+        await file.close()
+        raise
+    effective_processing_options = applied.model_dump(exclude_unset=True, exclude_none=True)
 
-    effective_processing_options = default_chunk_options_from_lib.copy()
-    effective_processing_options.update(form_options_cleaned)
-    logger.debug(f"Effective chunking options from form data for file: {effective_processing_options}")
+    try:
+        text_content_bytes = await file.read()
+        text_content = text_content_bytes.decode('utf-8')
+    except Exception as exc:
+        logger.error(
+            "Error reading uploaded file '{}' ({})",
+            file.filename,
+            type(exc).__name__,
+        )
+        _raise_detached_http_exception(
+            HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Could not read or decode the uploaded file.",
+            )
+        )
+    finally:
+        await file.close()
 
     # LLM config setup for file endpoint (mirroring the JSON endpoint logic)
     llm_call_func_to_use_file = None
@@ -992,7 +1017,7 @@ async def process_file_for_chunking(
 
     try:
         def _process_file_sync() -> list[dict[str, Any]]:
-            return _Chunking.improved_chunking_process(
+            return _process_route_chunks(
                 text_content,
                 processing_options_file,
                 tokenizer_for_chunker_file,
@@ -1067,20 +1092,7 @@ async def process_file_for_chunking(
         if credential_runtime_file is not None:
             await await_owned_worker(credential_runtime_file.close())
 
-    # Convert chunk_results to ChunkedContentResponse objects
-    chunked_responses = [
-        ChunkedContentResponse(
-            text=chunk['text'],
-            metadata=chunk['metadata']
-        )
-        for chunk in chunk_results
-    ]
-
-    return ChunkingResponse(
-        chunks=chunked_responses,
-        original_file_name=file.filename,
-        applied_options=ChunkingOptionsRequest(**effective_processing_options)
-    )
+    return _chunk_response(chunk_results, file.filename, applied)
 
 
 # --- Capabilities Endpoint ---
