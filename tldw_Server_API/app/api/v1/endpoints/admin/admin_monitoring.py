@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
-from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -33,35 +31,13 @@ from tldw_Server_API.app.core.AuthNZ.repos.admin_monitoring_repo import (
 )
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.DB_Management.TopicMonitoring_DB import TopicMonitoringDB
+from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import (
+    resolve_monitoring_alerts_db_path as _resolve_monitoring_alerts_db_path,
+)
 
 router = APIRouter()
 
 _RUNTIME_ALERT_ID_PREFIX = "alert:"
-
-
-def _resolve_monitoring_alerts_db_path() -> str:
-    """Resolve the monitoring alerts DB path the same way the monitoring service does.
-
-    Anchors relative paths to the project root instead of relying on the
-    process working directory.
-    """
-    raw = os.getenv("MONITORING_ALERTS_DB", "Databases/monitoring_alerts.db")
-    db_p = Path(raw)
-    if db_p.is_absolute():
-        return str(db_p)
-    try:
-        from tldw_Server_API.app.core.Utils.Utils import get_project_root as _gpr
-
-        return str((Path(_gpr()).resolve() / db_p).resolve())
-    except Exception:
-        # Fallback: walk parents of this file looking for repo root markers
-        start = Path(__file__).resolve()
-        for candidate in (start.parent, *start.parent.parents):
-            if (candidate / "pyproject.toml").is_file() and (candidate / "tldw_Server_API").is_dir():
-                return str((candidate / db_p).resolve())
-            if (candidate / ".git").exists():
-                return str((candidate / db_p).resolve())
-        return raw
 
 
 _MONITORING_NONCRITICAL_EXCEPTIONS = (

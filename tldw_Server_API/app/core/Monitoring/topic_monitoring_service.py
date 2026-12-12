@@ -30,7 +30,6 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.Character_Chat.regex_safety import validate_regex_safety
-from tldw_Server_API.app.core.Monitoring.monitoring_schemas import Watchlist, WatchlistRule
 from tldw_Server_API.app.core.config import load_and_log_configs
 from tldw_Server_API.app.core.DB_Management.TopicMonitoring_DB import (
     TopicAlert,
@@ -38,6 +37,7 @@ from tldw_Server_API.app.core.DB_Management.TopicMonitoring_DB import (
     WatchlistRecord,
     WatchlistRuleRecord,
 )
+from tldw_Server_API.app.core.Monitoring.monitoring_schemas import Watchlist, WatchlistRule
 from tldw_Server_API.app.core.Monitoring.notification_service import get_notification_service
 from tldw_Server_API.app.core.testing import is_truthy
 
@@ -64,6 +64,47 @@ def _find_project_root(start: Path) -> Path | None:
         if (candidate / ".git").exists():
             return candidate
     return None
+
+
+def _monitoring_project_root(source: str) -> Path:
+    """Resolve relative monitoring settings independently of the working directory."""
+    try:
+        from tldw_Server_API.app.core.Utils.Utils import get_project_root
+    except ImportError as exc:
+        start = Path(__file__).resolve()
+        root = _find_project_root(start)
+        if root is None:
+            raise RuntimeError(
+                f"Unable to resolve relative {source}: importing get_project_root failed: {exc}. "
+                f"No root markers (pyproject.toml, AGENTS.md, .git) above {start}. Use an absolute path."
+            ) from exc
+        logger.debug("Monitoring is using fallback project root {}", root)
+        return root
+
+    try:
+        root = Path(get_project_root())
+    except (OSError, RuntimeError, TypeError, ValueError) as exc:
+        raise RuntimeError(f"Unable to resolve project root for {source}. Use an absolute path.") from exc
+    if not root.is_absolute():
+        raise RuntimeError(f"Project root for {source} must be absolute. Use an absolute path.")
+    return root
+
+
+def resolve_monitoring_alerts_db_path() -> str:
+    """Return the shared SQLite location without opening a database or caching test settings."""
+    raw = os.getenv("MONITORING_ALERTS_DB", "Databases/monitoring_alerts.db")
+    try:
+        path = Path(raw)
+        if not path.is_absolute():
+            if path.parent == Path("."):
+                raise RuntimeError(
+                    "MONITORING_ALERTS_DB must include a directory when using a relative path "
+                    f"(got {raw!r}). Use an absolute path or include a directory component."
+                )
+            path = _monitoring_project_root("MONITORING_ALERTS_DB") / path
+        return str(path.resolve())
+    except (OSError, TypeError, ValueError) as exc:
+        raise RuntimeError(f"Invalid MONITORING_ALERTS_DB={raw!r}: {exc}") from exc
 
 
 _TOPIC_MONITOR_NONCRITICAL_EXCEPTIONS = (
@@ -151,17 +192,12 @@ class TopicMonitoringService:
                 "tldw_Server_API/Config_Files/monitoring_watchlists.json",
             )
             watchlists_source = "MONITORING_WATCHLISTS_FILE"
-        raw_db_path = os.getenv("MONITORING_ALERTS_DB", "Databases/monitoring_alerts.db")
+        db_path = resolve_monitoring_alerts_db_path()
         # Anchor relative paths to project root to avoid creating dirs from CWD
         try:
             wl_p = Path(str(raw_watchlists))
         except (TypeError, ValueError):
             wl_p = Path("tldw_Server_API/Config_Files/monitoring_watchlists.json")
-        try:
-            db_p = Path(str(raw_db_path))
-        except (TypeError, ValueError):
-            db_p = Path("Databases/monitoring_alerts.db")
-
         if not wl_p.is_absolute() and wl_p.parent == Path("."):
             msg = (
                 f"{watchlists_source} must include a directory when using a relative path "
@@ -170,42 +206,9 @@ class TopicMonitoringService:
             logger.error(msg)
             raise RuntimeError(msg)
 
-        if not db_p.is_absolute() and db_p.parent == Path("."):
-            msg = (
-                "MONITORING_ALERTS_DB must include a directory when using a relative path "
-                f"(got {raw_db_path!r}). Use an absolute path or include a directory component."
-            )
-            logger.error(msg)
-            raise RuntimeError(msg)
-
-        if not wl_p.is_absolute() or not db_p.is_absolute():
-            try:
-                from tldw_Server_API.app.core.Utils.Utils import get_project_root as _gpr
-            except Exception as exc:
-                start = Path(__file__).resolve()
-                root = _find_project_root(start)
-                if root is None:
-                    msg = (
-                        "Unable to resolve monitoring paths: watchlists/db are relative, "
-                        f"and importing get_project_root failed: {exc}. "
-                        f"Searched parents of {start} for root markers (pyproject.toml, AGENTS.md, .git) "
-                        "but none were found."
-                    )
-                    logger.error(msg)
-                    raise RuntimeError(msg) from exc
-                logger.debug(
-                    "monitoring: get_project_root unavailable ({}); using fallback root {}",
-                    exc,
-                    root,
-                )
-            else:
-                root = Path(_gpr()).resolve()
-
-            if not wl_p.is_absolute():
-                wl_p = (root / wl_p).resolve()
-            if not db_p.is_absolute():
-                db_p = (root / db_p).resolve()
-        return str(wl_p), str(db_p)
+        if not wl_p.is_absolute():
+            wl_p = (_monitoring_project_root(watchlists_source) / wl_p).resolve()
+        return str(wl_p), db_path
 
     # --------------------- File I/O (seed/import) ---------------------
     @staticmethod

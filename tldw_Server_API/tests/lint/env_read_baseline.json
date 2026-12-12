@@ -44,11 +44,6 @@
     "import_time": 0,
     "reason": null
   },
-  "api/v1/endpoints/admin/admin_monitoring.py": {
-    "reads": 1,
-    "import_time": 0,
-    "reason": null
-  },
   "api/v1/endpoints/admin/admin_ops.py": {
     "reads": 2,
     "import_time": 0,
@@ -201,11 +196,6 @@
   },
   "api/v1/endpoints/messages.py": {
     "reads": 2,
-    "import_time": 0,
-    "reason": null
-  },
-  "api/v1/endpoints/monitoring.py": {
-    "reads": 1,
     "import_time": 0,
     "reason": null
   },
