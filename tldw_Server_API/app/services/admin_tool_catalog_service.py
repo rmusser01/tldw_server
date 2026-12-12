@@ -75,7 +75,7 @@ async def list_tool_catalogs(db, *, org_id: int | None, team_id: int | None, lim
             rows = await db.fetch(q, *params, limit, offset)
             return [dict(r) for r in rows]
         list_catalogs_sql_template = (
-            "SELECT id, name, description, org_id, team_id, COALESCE(is_active,1), created_at, updated_at "
+            "SELECT id, name, description, org_id, team_id, COALESCE(is_active, TRUE) AS is_active, created_at, updated_at "
             "FROM tool_catalogs{where_clause} ORDER BY created_at DESC LIMIT ? OFFSET ?"
         )
         list_catalogs_sql = list_catalogs_sql_template.format_map(locals())  # nosec B608
@@ -140,7 +140,7 @@ async def list_visible_tool_catalogs(
                     )
                 else:
                     cur = await db.execute(
-                        "SELECT id, name, description, org_id, team_id, COALESCE(is_active,1), created_at, updated_at "
+                        "SELECT id, name, description, org_id, team_id, COALESCE(is_active, TRUE) AS is_active, created_at, updated_at "
                         "FROM tool_catalogs WHERE org_id IS NULL AND team_id IS NULL ORDER BY created_at DESC"
                     )
                     rows = await cur.fetchall()
@@ -154,7 +154,7 @@ async def list_visible_tool_catalogs(
                     )
                 else:
                     cur = await db.execute(
-                        "SELECT id, name, description, org_id, team_id, COALESCE(is_active,1), created_at, updated_at "
+                        "SELECT id, name, description, org_id, team_id, COALESCE(is_active, TRUE) AS is_active, created_at, updated_at "
                         "FROM tool_catalogs WHERE org_id IS NOT NULL AND team_id IS NULL ORDER BY created_at DESC"
                     )
                     rows = await cur.fetchall()
@@ -168,7 +168,7 @@ async def list_visible_tool_catalogs(
                     )
                 else:
                     cur = await db.execute(
-                        "SELECT id, name, description, org_id, team_id, COALESCE(is_active,1), created_at, updated_at "
+                        "SELECT id, name, description, org_id, team_id, COALESCE(is_active, TRUE) AS is_active, created_at, updated_at "
                         "FROM tool_catalogs WHERE team_id IS NOT NULL ORDER BY created_at DESC"
                     )
                     rows = await cur.fetchall()
@@ -183,7 +183,7 @@ async def list_visible_tool_catalogs(
                 )
             else:
                 cur = await db.execute(
-                    "SELECT id, name, description, org_id, team_id, COALESCE(is_active,1), created_at, updated_at "
+                    "SELECT id, name, description, org_id, team_id, COALESCE(is_active, TRUE) AS is_active, created_at, updated_at "
                     "FROM tool_catalogs WHERE org_id IS NULL AND team_id IS NULL ORDER BY created_at DESC"
                 )
                 rows = await cur.fetchall()
@@ -200,7 +200,7 @@ async def list_visible_tool_catalogs(
             else:
                 placeholders, params = build_sqlite_in_clause(sorted(org_ids))
                 org_catalogs_sql_template = (
-                    "SELECT id, name, description, org_id, team_id, COALESCE(is_active,1), created_at, updated_at "
+                    "SELECT id, name, description, org_id, team_id, COALESCE(is_active, TRUE) AS is_active, created_at, updated_at "
                     "FROM tool_catalogs WHERE org_id IN ({placeholders}) AND team_id IS NULL ORDER BY created_at DESC"
                 )
                 org_catalogs_sql = org_catalogs_sql_template.format_map(locals())  # nosec B608
@@ -222,7 +222,7 @@ async def list_visible_tool_catalogs(
             else:
                 placeholders, params = build_sqlite_in_clause(sorted(team_ids))
                 team_catalogs_sql_template = (
-                    "SELECT id, name, description, org_id, team_id, COALESCE(is_active,1), created_at, updated_at "
+                    "SELECT id, name, description, org_id, team_id, COALESCE(is_active, TRUE) AS is_active, created_at, updated_at "
                     "FROM tool_catalogs WHERE team_id IN ({placeholders}) ORDER BY created_at DESC"
                 )
                 team_catalogs_sql = team_catalogs_sql_template.format_map(locals())  # nosec B608
@@ -291,7 +291,7 @@ async def get_tool_catalog(db, catalog_id: int) -> dict[str, Any] | None:
             )
             return dict(row) if row else None
         cur = await db.execute(
-            "SELECT id, name, description, org_id, team_id, COALESCE(is_active,1), created_at, updated_at FROM tool_catalogs WHERE id = ?",
+            "SELECT id, name, description, org_id, team_id, COALESCE(is_active, TRUE) AS is_active, created_at, updated_at FROM tool_catalogs WHERE id = ?",
             (catalog_id,),
         )
         r = await cur.fetchone()

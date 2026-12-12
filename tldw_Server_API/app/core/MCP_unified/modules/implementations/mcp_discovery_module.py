@@ -154,8 +154,9 @@ class MCPDiscoveryModule(BaseModule):
 
         pool = await get_db_pool()
 
-        admin_all = await self._is_admin(context, pool)
-        org_ids, team_ids = await self._resolve_memberships(context, admin_all)
+        # Global rows have no tenant key. Only tenant scopes need role or membership reads.
+        admin_all = scope != "global" and await self._is_admin(context, pool)
+        org_ids, team_ids = await self._resolve_memberships(context, admin_all, scope=scope)
 
         catalogs: dict[str, list[dict[str, Any]]] = {"global": [], "org": [], "team": []}
 
@@ -167,7 +168,7 @@ class MCPDiscoveryModule(BaseModule):
 
         if scope in {"all", "global"}:
             rows = await pool.fetchall(
-                "SELECT id, name, description, org_id, team_id, COALESCE(is_active,1), created_at, updated_at "
+                "SELECT id, name, description, org_id, team_id, COALESCE(is_active, TRUE) AS is_active, created_at, updated_at "
                 "FROM tool_catalogs WHERE org_id IS NULL AND team_id IS NULL ORDER BY created_at DESC"
             )
             await _add_rows(rows, "global")
@@ -175,7 +176,7 @@ class MCPDiscoveryModule(BaseModule):
         if scope in {"all", "org"}:
             if admin_all:
                 rows = await pool.fetchall(
-                    "SELECT id, name, description, org_id, team_id, COALESCE(is_active,1), created_at, updated_at "
+                    "SELECT id, name, description, org_id, team_id, COALESCE(is_active, TRUE) AS is_active, created_at, updated_at "
                     "FROM tool_catalogs WHERE org_id IS NOT NULL AND team_id IS NULL ORDER BY created_at DESC"
                 )
                 await _add_rows(rows, "org")
@@ -183,7 +184,7 @@ class MCPDiscoveryModule(BaseModule):
                 placeholders, params = build_sqlite_in_clause(sorted(org_ids))
                 org_ids_clause = f"({placeholders})"
                 org_catalogs_sql_template = (
-                    "SELECT id, name, description, org_id, team_id, COALESCE(is_active,1), created_at, updated_at "
+                    "SELECT id, name, description, org_id, team_id, COALESCE(is_active, TRUE) AS is_active, created_at, updated_at "
                     "FROM tool_catalogs WHERE org_id IN {org_ids_clause} AND team_id IS NULL ORDER BY created_at DESC"
                 )
                 org_catalogs_sql = org_catalogs_sql_template.format_map(locals())  # nosec B608
@@ -196,7 +197,7 @@ class MCPDiscoveryModule(BaseModule):
         if scope in {"all", "team"}:
             if admin_all:
                 rows = await pool.fetchall(
-                    "SELECT id, name, description, org_id, team_id, COALESCE(is_active,1), created_at, updated_at "
+                    "SELECT id, name, description, org_id, team_id, COALESCE(is_active, TRUE) AS is_active, created_at, updated_at "
                     "FROM tool_catalogs WHERE team_id IS NOT NULL ORDER BY created_at DESC"
                 )
                 await _add_rows(rows, "team")
@@ -204,7 +205,7 @@ class MCPDiscoveryModule(BaseModule):
                 placeholders, params = build_sqlite_in_clause(sorted(team_ids))
                 team_ids_clause = f"({placeholders})"
                 team_catalogs_sql_template = (
-                    "SELECT id, name, description, org_id, team_id, COALESCE(is_active,1), created_at, updated_at "
+                    "SELECT id, name, description, org_id, team_id, COALESCE(is_active, TRUE) AS is_active, created_at, updated_at "
                     "FROM tool_catalogs WHERE team_id IN {team_ids_clause} ORDER BY created_at DESC"
                 )
                 team_catalogs_sql = team_catalogs_sql_template.format_map(locals())  # nosec B608
@@ -230,7 +231,13 @@ class MCPDiscoveryModule(BaseModule):
         total = sum(len(v) for v in catalogs.values())
         return {"catalogs": catalogs, "count": total}
 
-    async def _resolve_memberships(self, context: RequestContext, admin_all: bool) -> tuple[set[int], set[int]]:
+    async def _resolve_memberships(
+        self, context: RequestContext, admin_all: bool, *, scope: str = "all"
+    ) -> tuple[set[int], set[int]]:
+        """Expand only the requested tenant dimensions for non-admin discovery."""
+        if scope == "global":
+            return set(), set()
+
         org_ids: set[int] = set()
         team_ids: set[int] = set()
         metadata = getattr(context, "metadata", {}) or {}
@@ -252,31 +259,33 @@ class MCPDiscoveryModule(BaseModule):
         if uid is None:
             return org_ids, team_ids
 
-        try:
-            memberships = await list_org_memberships_for_user(uid)
-            for m in memberships or []:
-                try:
-                    org_id = int(m.get("org_id"))
-                except (TypeError, ValueError):
-                    continue
-                org_ids.add(org_id)
-        except (OSError, RuntimeError, TypeError, ValueError):
-            logger.debug("MCP discovery: org membership lookup failed; details redacted")
+        if scope in {"all", "org"}:
+            try:
+                memberships = await list_org_memberships_for_user(uid)
+                for m in memberships or []:
+                    try:
+                        org_id = int(m.get("org_id"))
+                    except (TypeError, ValueError):
+                        continue
+                    org_ids.add(org_id)
+            except (OSError, RuntimeError, TypeError, ValueError):
+                logger.debug("MCP discovery: org membership lookup failed; details redacted")
 
-        try:
-            pool = await get_db_pool()
-            rows = await pool.fetchall(
-                "SELECT team_id FROM team_members WHERE user_id = ? AND status = 'active'",
-                uid,
-            )
-            for row in rows or []:
-                try:
-                    val = row["team_id"] if isinstance(row, dict) else row[0]
-                    team_ids.add(int(val))
-                except (TypeError, ValueError):
-                    continue
-        except (OSError, RuntimeError, TypeError, ValueError):
-            logger.debug("MCP discovery: team membership lookup failed; details redacted")
+        if scope in {"all", "team"}:
+            try:
+                pool = await get_db_pool()
+                rows = await pool.fetchall(
+                    "SELECT team_id FROM team_members WHERE user_id = ? AND status = 'active'",
+                    uid,
+                )
+                for row in rows or []:
+                    try:
+                        val = row["team_id"] if isinstance(row, dict) else row[0]
+                        team_ids.add(int(val))
+                    except (TypeError, ValueError):
+                        continue
+            except (OSError, RuntimeError, TypeError, ValueError):
+                logger.debug("MCP discovery: team membership lookup failed; details redacted")
 
         return org_ids, team_ids
 
