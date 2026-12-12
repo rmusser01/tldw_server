@@ -1,6 +1,6 @@
 import React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import NotesStudioView from "../NotesStudioView"
 import NotesConflictDiffModal from "../NotesConflictDiffModal"
@@ -217,6 +217,47 @@ describe("ADR-142 Notes UX Remediation", () => {
 
     expect(await screen.findByText("diagram.png")).toBeInTheDocument()
     expect(screen.getByTestId("notes-attachment-blob-pending")).toBeInTheDocument()
+  })
+
+  it("speaks plainly about tasks that no longer match their note (R2-TSK-03)", async () => {
+    mockBgRequest.mockImplementation(async (req: { path?: string; method?: string }) => {
+      const path = String(req.path || "")
+      if (path.startsWith("/api/v1/notes/tasks/drifts")) {
+        return {
+          drifts: [{
+            id: "drift-1", note_id: "note-1", task_id: "task-1", marker_base_revision: 1, marker_base_hash: "abc",
+            reason_code: "both_changed", status: "open", lifecycle_revision: 1,
+            created_at: "2026-12-05T00:00:00Z", updated_at: "2026-12-05T00:00:00Z",
+          }],
+        }
+      }
+      if (path.startsWith("/api/v1/notes/tasks")) {
+        return {
+          tasks: [
+            { id: "task-1", note_id: "note-1", text: "Review the roadmap", status: "open", metadata: {}, projection_status: "ambiguous", version: 2, note: { id: "note-1", title: "Roadmap", version: 3 } },
+            { id: "task-2", note_id: "note-1", text: "Ship docs", status: "open", metadata: {}, projection_status: "live", version: 1, note: { id: "note-1", title: "Roadmap", version: 3 } },
+          ],
+          reconciliation: { status: "clean" },
+        }
+      }
+      return {}
+    })
+    renderWithQuery(
+      <NotesTasksWorkspace isOnline notes={[{ id: "note-1", title: "Roadmap", version: 3 }]} selectedNoteId="note-1" onSelectNote={vi.fn()} onBackToNotes={vi.fn()} />
+    )
+
+    const reviewRow = (await screen.findByText("Review the roadmap")).closest("li") as HTMLElement
+    const syncedRow = screen.getByText("Ship docs").closest("li") as HTMLElement
+    expect(within(reviewRow).getByText("Needs review")).toBeInTheDocument()
+    expect(within(reviewRow).queryByText("ambiguous")).not.toBeInTheDocument()
+    expect(within(syncedRow).queryByRole("button", { name: /reconcile|re-check/i })).not.toBeInTheDocument()
+    expect(screen.queryByText(/reconcile/i)).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("notes-task-review-drifts-task-1"))
+    const drift = await screen.findByTestId("notes-task-drift-drift-1")
+    expect(within(drift).getByText("The task and its line in the note were both edited.")).toBeInTheDocument()
+    expect(within(drift).getByText("Review the roadmap")).toBeInTheDocument()
+    expect(screen.getByTestId("notes-task-drifts-panel")).not.toHaveTextContent(/drift|projection|both changed|task-1/i)
   })
 
   it("lists tasks, creates a structured task, and resolves projection drift in NotesTasksWorkspace", async () => {

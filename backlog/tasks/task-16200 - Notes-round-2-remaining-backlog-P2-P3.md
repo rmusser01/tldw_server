@@ -46,6 +46,17 @@ ADR check: per item.
   - Live:
     - `out/p16.json`: a server-side first-line insert plus a local appended line shows "2 differing line(s)", with rows aligned.
     - `out/p16b.json`: with the GET delayed by 2.5 s, Keep mine is disabled at open and enabled after the load.
+- R2-TSK-03 (task jargon):
+  - `NotesTasksWorkspace`: the row badge uses the filter's plain labels ("Needs review", not `ambiguous`).
+  - "Reconcile" becomes "Re-check note", shown only on rows that aren't synced. The Inspector's Tasks tab keeps re-check for synced notes. This hides the chrome rather than adding an overflow menu.
+  - Review panel:
+    - The heading reads "Tasks that no longer match their note", and "Review drift" becomes "Review".
+    - Each entry shows the task's text instead of `Task <id>`.
+    - The six server reason codes (`both_changed`, `duplicate_marker`, `malformed_marker`, `marker_scope_mismatch`, `base_unavailable`, `missing_marker_base`) get plain sentences.
+    - The action labels now go through t().
+  - New adr142 test: red, now green. Task workspace tests: 42/42. Typecheck: no new diagnostics. Copy lint: 0.
+  - Live (`out/p17.json`): 66 task rows, 0 Reconcile buttons (Phase 1 had one per row), 0 raw enums, filters "Any link / Synced / Unlinked / Needs review / Deleted".
+  - Not seen live: this corpus has no unsynced tasks, so the badge and review panel are covered by the unit test only.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Definition of Done

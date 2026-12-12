@@ -275,6 +275,28 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
     }
   }
 
+  // Plain words for a task's link to its note, shared by the filter and the row badge (R2-TSK-03).
+  const taskLinkLabel = (status: "all" | NoteTaskProjectionStatus) =>
+    status === "all"
+      ? t("option:notesSearch.tasksLinkAll", { defaultValue: "Any link" })
+      : status === "live"
+        ? t("option:notesSearch.tasksLinkLive", { defaultValue: "Synced" })
+        : status === "unlinked"
+          ? t("option:notesSearch.tasksLinkUnlinked", { defaultValue: "Unlinked" })
+          : status === "ambiguous"
+            ? t("option:notesSearch.tasksLinkAmbiguous", { defaultValue: "Needs review" })
+            : t("option:notesSearch.tasksLinkDeleted", { defaultValue: "Deleted" })
+  const driftReasonLabel = (reasonCode: string) =>
+    reasonCode === "both_changed"
+      ? t("option:notesSearch.taskDriftBothChanged", { defaultValue: "The task and its line in the note were both edited." })
+      : reasonCode === "duplicate_marker"
+        ? t("option:notesSearch.taskDriftDuplicate", { defaultValue: "This task's line appears more than once in the note." })
+        : reasonCode === "malformed_marker"
+          ? t("option:notesSearch.taskDriftMalformed", { defaultValue: "The hidden link between this task and its line is damaged." })
+          : reasonCode === "marker_scope_mismatch"
+            ? t("option:notesSearch.taskDriftOtherNote", { defaultValue: "This task's line was copied from another note." })
+            : t("option:notesSearch.taskDriftUnmatched", { defaultValue: "The task no longer matches its line in the note." })
+
   const handleReconcileNote = async (noteId: string) => {
     setActionError(null)
     try {
@@ -283,7 +305,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
     } catch (err: any) {
       setActionError(
         err?.message ||
-          t("option:notesSearch.taskReconcileError", { defaultValue: "Could not reconcile tasks." })
+          t("option:notesSearch.taskReconcileError", { defaultValue: "Could not re-check this note's tasks." })
       )
     }
   }
@@ -309,7 +331,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
       setActionError(
         err?.message ||
           t("option:notesSearch.taskDriftResolveError", {
-            defaultValue: "Could not resolve projection drift.",
+            defaultValue: "Could not apply that choice.",
           })
       )
     } finally {
@@ -387,15 +409,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
                 }`}
                 data-testid={`notes-tasks-projection-${proj}`}
               >
-                {proj === "all"
-                  ? t("option:notesSearch.tasksLinkAll", { defaultValue: "Any link" })
-                  : proj === "live"
-                    ? t("option:notesSearch.tasksLinkLive", { defaultValue: "Synced" })
-                    : proj === "unlinked"
-                      ? t("option:notesSearch.tasksLinkUnlinked", { defaultValue: "Unlinked" })
-                      : proj === "ambiguous"
-                        ? t("option:notesSearch.tasksLinkAmbiguous", { defaultValue: "Needs review" })
-                        : t("option:notesSearch.tasksLinkDeleted", { defaultValue: "Deleted" })}
+                {taskLinkLabel(proj)}
               </button>
             ))}
           </div>
@@ -631,7 +645,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
                             )}
                             {task.projection_status !== "live" && (
                               <span className="rounded border border-warn/40 bg-warn/10 px-1.5 py-0.5 text-warn">
-                                {task.projection_status}
+                                {taskLinkLabel(task.projection_status)}
                               </span>
                             )}
                           </div>
@@ -665,16 +679,19 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
                             onClick={() => setDriftNoteId(task.note_id)}
                             data-testid={`notes-task-review-drifts-${task.id}`}
                           >
-                            {t("option:notesSearch.taskReviewDrifts", { defaultValue: "Review drift" })}
+                            {t("option:notesSearch.taskReviewDrifts", { defaultValue: "Review" })}
                           </Button>
                         )}
-                        <Button
-                          size="small"
-                          type="text"
-                          onClick={() => void handleReconcileNote(task.note_id)}
-                        >
-                          {t("option:notesSearch.taskReconcileShort", { defaultValue: "Reconcile" })}
-                        </Button>
+                        {/* Only a task that has drifted from its note needs a re-check; the Inspector keeps it for synced notes. */}
+                        {task.projection_status !== "live" && !isDeleted && (
+                          <Button
+                            size="small"
+                            type="text"
+                            onClick={() => void handleReconcileNote(task.note_id)}
+                          >
+                            {t("option:notesSearch.taskReconcileShort", { defaultValue: "Re-check note" })}
+                          </Button>
+                        )}
                         {isDeleted ? (
                           <span className="px-1.5 py-0.5 text-[11px] text-text-muted">
                             {t("option:notesSearch.taskDeletedHint", { defaultValue: "Deleted" })}
@@ -720,7 +737,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
             <div className="flex items-center justify-between gap-2">
               <Typography.Text strong className="text-xs text-text">
                 {t("option:notesSearch.taskDriftsHeading", {
-                  defaultValue: "Projection drifts for review",
+                  defaultValue: "Tasks that no longer match their note",
                 })}
               </Typography.Text>
               <Button size="small" type="text" onClick={() => setDriftNoteId(null)}>
@@ -732,7 +749,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
             ) : drifts.length === 0 ? (
               <Typography.Text type="secondary" className="block text-xs text-text-muted">
                 {t("option:notesSearch.taskDriftsEmpty", {
-                  defaultValue: "No open projection drifts for this note.",
+                  defaultValue: "Nothing to review for this note.",
                 })}
               </Typography.Text>
             ) : (
@@ -744,8 +761,11 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
                     data-testid={`notes-task-drift-${drift.id}`}
                   >
                     <div>
-                      <div className="font-medium text-text">{drift.reason_code.replace(/_/g, " ")}</div>
-                      <div className="text-[11px] text-text-muted">{`Task ${drift.task_id}`}</div>
+                      <div className="font-medium text-text">
+                        {tasks.find((task) => task.id === drift.task_id)?.text ||
+                          t("option:notesSearch.taskDriftUnknownTask", { defaultValue: "A task in this note" })}
+                      </div>
+                      <div className="text-[11px] text-text-muted">{driftReasonLabel(drift.reason_code)}</div>
                     </div>
                     <div className="flex flex-wrap gap-1">
                       {(["keep_task", "accept_markdown", "unlink", "dismiss"] as const).map((action) => (
@@ -755,12 +775,12 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
                           onClick={() => void handleResolveDrift(drift, action)}
                         >
                           {action === "keep_task"
-                            ? "Keep task"
+                            ? t("option:notesSearch.taskDriftKeepTask", { defaultValue: "Keep task" })
                             : action === "accept_markdown"
-                              ? "Use Markdown"
+                              ? t("option:notesSearch.taskDriftUseNote", { defaultValue: "Use the note's line" })
                               : action === "unlink"
-                                ? "Unlink"
-                                : "Dismiss"}
+                                ? t("option:notesSearch.taskRelinkUnlink", { defaultValue: "Unlink" })
+                                : t("option:notesSearch.taskDriftDismiss", { defaultValue: "Dismiss" })}
                         </Button>
                       ))}
                     </div>
