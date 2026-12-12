@@ -841,3 +841,42 @@ def test_negative_limitations_get_verbatim_proposition_anchors():
     prompt = verifier._judge_prompt(text, "Source proposal.")
     assert json.dumps([limit, second], ensure_ascii=False) in prompt
     assert prompt.count("[E1.1.2]") == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("source", "expected"), [
+    ("The FTC should review advertising. Age verification increases privacy risks.", "needs_revision"),
+    ("The FTC warns of fraud. The chapter warns that age verification increases privacy risks.", "needs_revision"),
+    ("The FTC warns that age verification increases privacy risks.", "supported"),
+    ("According to the FTC, age verification increases privacy risks.", "supported"),
+])
+async def test_named_speaker_requires_cited_attribution(source: str, expected: str) -> None:
+    """Even a confident judge cannot assign an anonymous warning to a nearby agency."""
+    claim = "The FTC itself warns that age verification increases privacy risks."
+
+    async def analyze(*args, **kwargs):
+        raw = response()
+        message = raw["choices"][0]["message"]
+        data = json.loads(message["content"])
+        data["propositions"] = [{"claim": claim, "evidence": source.split(". ")[-1], "supported": True}]
+        message["content"] = json.dumps(data)
+        return raw
+
+    report = await verify_cited_text(
+        claim + " [P1]", {"P1": {"text": source}},
+        provider="openai", model="test-judge", analyze_fn=analyze,
+    )
+    assert report["verdict"] == expected
+
+
+@pytest.mark.asyncio
+async def test_plural_states_are_not_a_reporting_verb() -> None:
+    """Geographic scope is not an attribution to the US."""
+    async def analyze(*args, **kwargs):
+        return response()
+
+    report = await verify_cited_text(
+        "US states may participate. [P1]", {"P1": {"text": "US states may participate."}},
+        provider="openai", model="test-judge", analyze_fn=analyze,
+    )
+    assert report["verdict"] == "supported"

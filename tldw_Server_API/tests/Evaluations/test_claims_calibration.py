@@ -145,3 +145,18 @@ def test_score_rejects_labels_for_another_frozen_sheet(tmp_path):
     labels.write_text(rows.replace(first["case_sha256"], "0" * 64), encoding="utf-8")
     with pytest.raises(ValueError, match="label fingerprint"):
         score(directory, "tuning", labels, [])
+
+
+def test_repeated_receipts_expose_flips_without_overwriting_first_verdict(tmp_path: Path) -> None:
+    """Ambiguous predictions remain unscored and exact duplicates do not count twice."""
+    directory = tmp_path / "review"
+    prepare(_spec(tmp_path), directory)
+    labels = directory / "tuning" / "labels.csv"
+    _label(labels, ["supported"] * 5)
+    first = _run(tmp_path / "first", directory, ["supported"] * 5)
+    repeat = _run(tmp_path / "repeat", directory, ["unsupported", "error", "supported", "supported", "supported"])
+    candidate, = score(directory, "tuning", labels, [first, repeat, first])["candidates"]
+    assert candidate["consistency"] == {"agreement": 0, "disagreement": 1, "incomplete": 1}
+    assert candidate["cases"][0]["consistency"] == "disagreement"
+    assert candidate["cases"][1]["consistency"] == "incomplete"
+    assert candidate["counts"]["unscored"] == 2

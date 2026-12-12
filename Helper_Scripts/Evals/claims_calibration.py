@@ -198,7 +198,9 @@ def _candidate_report(identity: tuple, predictions: dict, labels: dict[str, str]
     counts = dict.fromkeys(("true_support", "false_support", "true_rejection", "false_rejection", "unscored"), 0)
     confusion = {label: dict.fromkeys(LABELS, 0) for label in LABELS}
     cases = []
+    consistency = dict.fromkeys(("agreement", "disagreement", "incomplete"), 0)
     for case, label in labels.items():
+        comparison = None
         matches = predictions.get(case, {})
         if not matches:
             status, verdict = "missing_receipt", None
@@ -206,6 +208,12 @@ def _candidate_report(identity: tuple, predictions: dict, labels: dict[str, str]
             status, verdict = next(iter(matches.values()))
         else:
             status, verdict = "ambiguous_receipts", None
+            verdicts = {value for _, value in matches.values()}
+            if None in verdicts:
+                comparison = "incomplete"
+            else:
+                comparison = "agreement" if len(verdicts) == 1 else "disagreement"
+            consistency[comparison] += 1
         if label:
             if verdict:
                 confusion[label][verdict] += 1
@@ -217,11 +225,11 @@ def _candidate_report(identity: tuple, predictions: dict, labels: dict[str, str]
             else:
                 counts["unscored"] += 1
         cases.append({"case_id": case, "human_label": label or None, "verifier_label": verdict,
-                      "status": status, "receipt_rows": sorted(matches)})
+                      "status": status, "consistency": comparison, "receipt_rows": sorted(matches)})
     return {"provider": identity[0], "model": identity[1], "runner_git_sha": identity[2], "counts": counts,
             "true_positive_rate": _rate(counts["true_support"], counts["true_support"] + counts["false_rejection"]),
             "true_negative_rate": _rate(counts["true_rejection"], counts["true_rejection"] + counts["false_support"]),
-            "confusion": confusion, "cases": cases}
+            "confusion": confusion, "consistency": consistency, "cases": cases}
 
 
 def score(directory: Path, split: str, label_path: Path, runs: list[Path]) -> dict:

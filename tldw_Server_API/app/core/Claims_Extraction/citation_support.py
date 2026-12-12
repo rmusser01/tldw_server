@@ -129,7 +129,27 @@ def _evidence_for_unit(unit: dict[str, Any], evidence: Mapping[str, Any]) -> tup
     return documents, context_text, None
 
 
-def _strict_response(raw: Any, claim_text: str = "") -> dict[str, Any]:
+_SPEAKER = re.compile(
+    r"\b([A-Z]{2,10})\s+(?i:(?:itself\s+)?(?:has\s+)?"
+    r"(?:warns|warned|(?:states|reports) that|stated|reported|says|said|concludes|concluded))\b"
+)
+
+
+def _speaker_supported(actor: str, comparisons: list[dict[str, Any]], documents: list[Document]) -> bool:
+    """Require the proposition's own quote to identify the agency as a speaker."""
+    according = re.compile(r"(?i:\baccording to (?:the )?)" + re.escape(actor) + r"\b")
+    for item in comparisons:
+        if not re.search(r"\b" + re.escape(actor) + r"\b", item["claim"]):
+            continue
+        quote = " ".join(item["evidence"].split())
+        if actor not in _SPEAKER.findall(quote) and not according.search(quote):
+            continue
+        if any(quote in " ".join(doc.content.split()) for doc in documents):
+            return True
+    return False
+
+
+def _strict_response(raw: Any, claim_text: str = "", documents: list[Document] | None = None) -> dict[str, Any]:
     """Require an explicit complete semantic judgment, not legacy text-only success."""
     if not isinstance(raw, dict):
         raise ValueError("judge_completion_unconfirmed")
@@ -166,6 +186,9 @@ def _strict_response(raw: Any, claim_text: str = "") -> dict[str, Any]:
                 raise ValueError("judge_response_invalid")
             if not item["supported"]:
                 failed.append(f"{item['claim']} vs. {item['evidence']}")
+        for actor in sorted(set(_SPEAKER.findall(claim_text))):
+            if not _speaker_supported(actor, comparisons, documents or []):
+                failed.append(f"No cited quote attributes this statement to {actor}")
         if not failed:
             anchors = {item["claim"].lstrip("#").strip() for item in comparisons}
             if any(title.strip() not in anchors for title in OBLIGATION_HEADING.findall(claim_text)):
@@ -209,7 +232,7 @@ async def _verify_unit(
 
     def record_response(raw: Any) -> dict[str, Any]:
         try:
-            observed["judgment"] = _strict_response(raw, unit["text"])
+            observed["judgment"] = _strict_response(raw, unit["text"], documents)
         except ValueError as exc:
             observed["error"] = str(exc)
             raise
