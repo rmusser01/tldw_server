@@ -341,6 +341,27 @@ describe('Notes editor save state machine', () => {
     expect(view.result.current.content).toBe('My body, still typing')
   })
 
+  it('asks for a title after the server rejects an untitled note and keeps the draft', async () => {
+    const view = renderEditor()
+    server.failures.push({
+      method: 'POST',
+      error: { status: 400, message: 'Title is required unless auto_title=true (POST /api/v1/notes/)' }
+    })
+    edit(view, 'An unsaved draft')
+
+    await act(async () => { await view.result.current.saveNote() })
+
+    expect(view.result.current.saveIssue).toMatchObject({ kind: 'error', message: 'Add a title to save.' })
+    expect(view.result.current.isDirty).toBe(true)
+    expect(view.result.current.content).toBe('An unsaved draft')
+
+    act(() => view.result.current.setTitle('Field notes'))
+    await act(async () => { await view.result.current.saveNote() })
+
+    expect(view.result.current.saveIndicator).toBe('saved')
+    expect(writes('POST').at(-1)?.body).toMatchObject({ title: 'Field notes', content: 'An unsaved draft' })
+  })
+
   it('turns a newer server version seen while editing into a conflict without a modal', async () => {
     vi.useFakeTimers()
     const view = renderEditor()
