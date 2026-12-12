@@ -71,8 +71,9 @@ async def _send_dlq(
     stage: str,
     payload: dict[str, Any],
     error: str,
+    streams: redis_pipeline.RedisEmbeddingsQueues,
 ) -> None:
-    dlq_stream = f"{redis_pipeline.dlq_prefix()}:{stage}"
+    dlq_stream = streams.dlq_stream(stage)
     dlq_payload = dict(payload)
     dlq_payload["error"] = error
     dlq_payload["failed_stage"] = stage
@@ -242,7 +243,7 @@ async def _handle_stage_message(
                     payload=payload_val, user_id=user_id_val, media_id=media_id_val,
                     error_message=str(exc), root_uuid=root_uuid_val, job=locals().get("job"),
                 )
-        await _send_dlq(client, stage=stage, payload=payload_val, error=str(exc))
+        await _send_dlq(client, stage=stage, payload=payload_val, error=str(exc), streams=streams)
     except Exception as exc:
         payload_val = locals().get("payload") or {}
         root_uuid_val = locals().get("root_uuid")
@@ -256,7 +257,7 @@ async def _handle_stage_message(
                     payload=payload_val, user_id=user_id_val, media_id=media_id_val,
                     error_message=str(exc), root_uuid=root_uuid_val, job=locals().get("job"),
                 )
-        await _send_dlq(client, stage=stage, payload=payload_val, error=str(exc))
+        await _send_dlq(client, stage=stage, payload=payload_val, error=str(exc), streams=streams)
 
 
 async def _worker_loop(stage: str, worker_id: str, stop_event: asyncio.Event) -> None:
