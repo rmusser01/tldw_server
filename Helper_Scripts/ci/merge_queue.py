@@ -992,8 +992,8 @@ def notice_outside_move(gh: GhApi, pr: PrState, log: Callable[[str], None]) -> N
     updated on this head (it reached the front already behind, its author pushed, or it was re-armed) gets
     no notice: what it is behind may be the queue's own landing of the PR ahead of it.
 
-    Informational only: it never changes what the queue decides or does. A failed read or comment is
-    logged and skipped.
+    Informational only: it never changes what the queue decides or does. Any failure, a GitHub error or
+    an unexpected payload, is logged and skipped.
 
     Args:
         gh: The GitHub client.
@@ -1024,8 +1024,8 @@ def notice_outside_move(gh: GhApi, pr: PrState, log: Callable[[str], None]) -> N
         )
         if posted:
             log(f"  #{pr.number}: {BASE} moved to {sha[:10]} outside the queue; told the PR")
-    except GhError as exc:
-        log(f"  best-effort notice of an outside merge on #{pr.number} failed: {exc}")
+    except Exception as exc:  # noqa: BLE001 - informational only; nothing here may stop the queue
+        log(f"  best-effort notice of an outside merge on #{pr.number} failed: {exc!r}")
 
 
 def _disarm(gh: GhApi, pr: PrState, log: Callable[[str], None]) -> None:

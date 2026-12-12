@@ -1598,16 +1598,19 @@ class DevTipGh(FakeGh):
     The rebase's own comment still goes through: only a body carrying the notice's marker fails.
     """
 
-    def __init__(self, nodes, *, tip_error=None, notice_error=None, **kwargs):
+    def __init__(self, nodes, *, tip_error=None, notice_error=None, tip_payload=None, **kwargs):
         super().__init__(nodes, **kwargs)
         self.tip_error = tip_error
         self.notice_error = notice_error
+        self.tip_payload = tip_payload
 
     def rest(self, method, path, fields=None):
         if method == "GET" and path == f"repos/{mq.REPO}/commits/{mq.BASE}":
             self.reads += 1
             if self.tip_error:
                 raise mq.GhError(self.tip_error)
+            if self.tip_payload is not None:
+                return self.tip_payload
             return {"sha": DEV_TIP, "commit": {"message": HAND_MERGE}}
         if method == "POST" and path.endswith("/comments") and self.notice_error and "merge-queue:dev-moved:" in fields["body"]:
             raise mq.GhError(self.notice_error)
@@ -1708,6 +1711,16 @@ def test_a_failed_notice_never_stops_the_queue(tip_error, notice_error):
     assert gh.calls[-1][0] == "comment" and f"merge-queue:rebased:{NEW}" in gh.calls[-1][2]
     assert not any(c[0] == "disarm" for c in gh.calls)
 
+
+
+def test_an_unexpected_notice_error_never_stops_the_queue():
+    """Not only GitHub errors: a malformed tip payload is logged and skipped, and the front is still rebased."""
+    gh = DevTipGh([_node(1), _node(2, armed="2026-10-04T11:00:00Z")], runs={NEW: _held_gates()},
+                  comments={1: [_updated()]}, tip_payload={"sha": DEV_TIP, "commit": "not-an-object"})
+    assert [(n, a.kind) for n, a in _run(gh)] == [(1, "rebase")]
+    assert _notices(gh) == []
+    assert ("rebase", "PR_1", OLD) in gh.calls
+    assert not any(c[0] == "disarm" for c in gh.calls)
 
 def test_decide_approves_held_gate_runs_first_so_they_read_as_running():
     gh = FakeGh([_node(1, state="BLOCKED")], runs={OLD: [_held(35, "e2e-required.yml")]}, **_green({E2E: None}))
