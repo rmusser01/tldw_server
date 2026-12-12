@@ -1,5 +1,5 @@
 ---
-id: TASK-15942
+id: TASK-16365
 title: Validate feed contents before saving Watchlist RSS sources
 status: Done
 references:
@@ -34,6 +34,8 @@ Independent review follow-up. OPML attachment now checks the exact source URL an
 Setup retry follow-up. Track new source records separately from memberships added for reused sources. A dropped reused source should lose only the membership this setup created. Reuse the existing watchlist_sources relation, so no schema migration or new ADR is required.
 Setup retry detachment verified. The single and bulk responses report whether each membership was just inserted. Partial and complete retries detach only a reused source membership created by setup, and the API preserves the source and its other memberships. Independent review verified the auth scope and repeatable writes. The OpenAPI fingerprint and generated path union were refreshed. Local verification passed 54 Watchlists tests and 73 UI tests.
 Integrated dev commit 705b920627 to pick up workflow changes before merge queue admission. Reran the focused tests and typecheck on the combined head. OpenAPI paths were unchanged by the base update and the fingerprint was refreshed for the combined tree.
+Renumbered from TASK-15942 during review of #4171 to avoid a task collision on dev under ADR-084.
+Rebased #4171 onto 7acfc82bd9. Preserved the shared preview and URL validation, group selection and error handling. Regenerated the fingerprint and checked the one added API path and schema against generated dev. 124 Watchlists and Collections tests plus 54 UI tests passed. No new Ruff or non-assert Bandit findings. ESLint reported 115 warnings and no errors. TASK-15942 became TASK-16365.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

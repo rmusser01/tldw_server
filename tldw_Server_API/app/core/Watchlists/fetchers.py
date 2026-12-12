@@ -27,8 +27,8 @@ from loguru import logger
 from lxml import html
 from lxml.html import HtmlElement
 
-from tldw_Server_API.app.core.Security import egress as _egress
 from tldw_Server_API.app.core.exceptions import WatchlistFeedValidationError
+from tldw_Server_API.app.core.Security import egress as _egress
 from tldw_Server_API.app.core.Security.egress import is_url_allowed, is_url_allowed_for_tenant
 from tldw_Server_API.app.core.testing import is_test_mode as _is_test_mode
 from tldw_Server_API.app.core.Watchlists.feed_validation import ATOM, FEED_ACCEPT, RDF, RSS1, parse_feed_document
