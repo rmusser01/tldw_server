@@ -55,9 +55,19 @@ describe.each(cases)("$label setup choices", ({ protectedHistory, kind, unavaila
     render(wrap(<PlaygroundStartupTemplateModal preview={setup} onClose={vi.fn()} onDelete={vi.fn()} onApply={apply}
       promptDescription={null} promptResolution={null} preset={undefined} t={translate} />, protectedHistory))
     const action = await screen.findByRole("button", { name: "Apply template" })
+    expect(screen.getByText("Character")).toHaveClass("text-label")
+    expect(screen.getByText("Pinned")).toHaveClass("text-label")
+    expect(
+      screen.getByText(/Fixture identity/).closest(".text-body")
+    ).toBeInTheDocument()
     if (unavailable) {
       expect(action).toBeDisabled()
       expect(action).toHaveAccessibleDescription(/tracked persona.*unavailable.*overlay/i)
+      expect(
+        screen
+          .getByText(/Tracked persona chat is unavailable here/)
+          .closest(".text-body")
+      ).toBeInTheDocument()
     } else expect(action).toBeEnabled()
     await user.click(action)
     if (unavailable) expect(apply).not.toHaveBeenCalled()
