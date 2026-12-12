@@ -54,6 +54,7 @@ from tldw_Server_API.app.core.RAG.rag_service.vector_stores.base import (
     VectorStoreConfig,
     VectorStoreType,
 )
+from tldw_Server_API.app.core.RAG.rag_service.vector_stores.chroma_pages import list_chroma_page
 from tldw_Server_API.app.core.RAG.rag_service.vector_stores.factory import (
     VectorStoreFactory,
     create_from_settings_for_user,
@@ -1106,9 +1107,13 @@ async def delete_by_filter(
         raise HTTPException(status_code=400, detail="Delete by filter not supported for this backend")
     try:
         deleted = await fn(store_id, payload.filter)  # type: ignore[misc]
-    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:
-        raise HTTPException(status_code=400, detail=f"Delete by filter failed: {e}") from e
-    return {"deleted": int(deleted or 0)}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Vector store not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid vector filter") from exc
+    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
+        raise HTTPException(status_code=500, detail="Delete by filter failed") from exc
+    return {"deleted": int(deleted)}
 
 
 @router.get(
@@ -1129,6 +1134,39 @@ async def vector_stores_health(current_user: User = Depends(get_request_user)):
         except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:
             return {"ok": False, "error": "Vector store health check failed"}
     return {"ok": True}
+
+
+async def _vector_page(
+    adapter: VectorStoreAdapter,
+    store_id: str,
+    limit: int,
+    offset: int,
+    where: dict[str, Any] | None,
+    order_by: str | None,
+    order_dir: str,
+) -> dict[str, Any]:
+    """A valid empty page is final. Never drop a filter to recover from an adapter error."""
+    list_fn = getattr(adapter, "list_vectors_paginated", None)
+    if callable(list_fn):
+        try:
+            options = {"filter": where} if where is not None else {}
+            return await list_fn(
+                store_id, limit=limit, offset=offset, order_by=order_by, order_dir=order_dir, **options
+            )
+        except (ValueError, KeyError, HTTPException):
+            raise
+        except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
+            manager = getattr(adapter, "manager", None)
+            if where is not None or manager is None or hasattr(manager, "get_collection"):
+                raise
+            logger.warning("Adapter list_vectors_paginated failed; falling back to Chroma path")
+
+    def legacy_page() -> dict[str, Any]:
+        manager = adapter.manager  # type: ignore[attr-defined]
+        lookup = getattr(manager, "get_collection", None) or manager.get_or_create_collection
+        return list_chroma_page(lookup(store_id), limit, offset, where, order_by, order_dir, legacy=True)
+
+    return await asyncio.to_thread(legacy_page)
 
 
 @router.get("/vector_stores/{store_id}/vectors")
@@ -1159,8 +1197,6 @@ async def list_vectors(
     """List vectors in a store with pagination and optional filters/ordering."""
     adapter = await _get_adapter_for_user(current_user, 1536)
     await adapter.initialize()
-    items: list[VectorItem] = []
-    total: int = 0
     meta_filter: dict[str, Any] | None = None
     if filter:
         try:
@@ -1186,54 +1222,23 @@ async def list_vectors(
                     ),
                 },
             )
-    # Prefer adapter-provided pagination helper when available (PG, future stores)
-    list_fn = getattr(adapter, 'list_vectors_paginated', None)
-    if callable(list_fn):
-        try:
-            if meta_filter is not None:
-                result = await list_fn(store_id, limit=int(limit), offset=int(offset), filter=meta_filter, order_by=order_by, order_dir=order_dir)  # type: ignore[misc]
-            else:
-                result = await list_fn(store_id, limit=int(limit), offset=int(offset), order_by=order_by, order_dir=order_dir)  # type: ignore[misc]
-            total = int(result.get('total', 0))
-            for row in result.get('items', []):
-                items.append(VectorItem(
-                    id=str(row.get('id')),
-                    metadata=row.get('metadata') or {},
-                    content=row.get('content') or "",
-                ))
-        except InvalidMetadataOrderKeyError as e:
-            raise HTTPException(
-                status_code=400,
-                detail={"error": "invalid_order_by", "message": str(e)},
-            ) from e
-        except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-            logger.warning("Adapter list_vectors_paginated failed; falling back to Chroma path")
-    if not items and total == 0:
-        # Fallback to Chroma collection semantics
-        try:
-            collection = adapter.manager.get_or_create_collection(store_id)  # type: ignore[attr-defined]
-            try:
-                total = int(collection.count())
-            except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-                total = 0
-            try:
-                data = collection.get(limit=limit, offset=offset, include=["documents", "metadatas"], where=meta_filter)  # type: ignore[attr-defined]
-            except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-                data = collection.get(limit=limit, offset=offset, include=["documents", "metadatas"])  # type: ignore[attr-defined]
-            if data and data.get("ids"):
-                for i, vid in enumerate(data["ids"]):
-                    items.append(VectorItem(
-                        id=vid,
-                        metadata=(data.get("metadatas") or [{}])[i] if data.get("metadatas") else {},
-                        content=(data.get("documents") or [""])[i] if data.get("documents") else ""
-                    ))
-            # Client-side sort for Chroma fallback if requested on metadata
-            if order_by and order_by != 'id':
-                key = order_by.split('.', 1)[1] if order_by.startswith('metadata.') else order_by
-                reverse = str(order_dir).lower() == 'desc'
-                items.sort(key=lambda x: (x.metadata or {}).get(key, ''), reverse=reverse)
-        except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Vector listing failed: {e}")
+    try:
+        result = await _vector_page(adapter, store_id, limit, offset, meta_filter, order_by, order_dir)
+    except HTTPException:
+        raise
+    except InvalidMetadataOrderKeyError as exc:
+        raise HTTPException(status_code=400, detail={"error": "invalid_order_by", "message": str(exc)}) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Vector store not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail={"error": "invalid_filter"}) from exc
+    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
+        raise HTTPException(status_code=500, detail="Vector listing failed") from exc
+    total = int(result["total"])
+    items = [
+        VectorItem(id=str(row["id"]), metadata=row.get("metadata") or {}, content=row.get("content") or "")
+        for row in result["items"]
+    ]
     returned = len(items)
     pagination = build_offset_pagination_meta(
         limit=limit,
