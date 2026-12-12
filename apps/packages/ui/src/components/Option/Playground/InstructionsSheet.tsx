@@ -175,11 +175,19 @@ export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
         changeDraft({ text: promptSystemText(prompt), templateId: null, libraryId: prompt.id })
     }))
 
+  const [saving, setSaving] = React.useState(false)
+  // A server prompt's copy is made during Save: Cancel then would not cancel it.
+  const cancel = () => {
+    if (!saving) onClose()
+  }
+
   const handleSave = async () => {
-    if (!draft) return
+    if (!draft || saving) return
+    setSaving(true)
     try {
       await onSave(resolveInstructionsSave(draft, refFor(draft)))
     } catch {
+      setSaving(false)
       notification.error({
         message: t("playground:instructions.saveFailed", "Couldn't save the instructions. Try again.")
       })
@@ -215,14 +223,15 @@ export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
     <Modal
       open
       title={t("playground:instructions.title", "Instructions")}
-      onCancel={onClose}
+      onCancel={cancel}
+      maskClosable={false}
       width={700}
       footer={
         <div className="flex items-center justify-between gap-2">
           <div>{draft && renderImprove ? renderImprove({ text: draft.text, setText, bodyTarget: assistBody }) : null}</div>
           <div className="flex gap-2">
-            <Button onClick={onClose}>{t("common:cancel", "Cancel")}</Button>
-            <Button type="primary" disabled={!draft} onClick={() => void handleSave()}>
+            <Button disabled={saving} onClick={cancel}>{t("common:cancel", "Cancel")}</Button>
+            <Button type="primary" disabled={!draft} loading={saving} onClick={() => void handleSave()}>
               {t("common:save", "Save")}
             </Button>
           </div>
@@ -248,7 +257,7 @@ export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
         </div>
         <Input.TextArea
           aria-label={t("playground:instructions.textLabel", "Instructions text")}
-          placeholder={t("playground:instructions.placeholder", "Tell the model how to answer in this chat.")}
+          placeholder={t("playground:instructions.placeholder", "Tell the model how to answer.")}
           value={draft?.text ?? ""}
           disabled={!draft}
           onChange={(event) => setText(event.target.value)}

@@ -1589,14 +1589,16 @@ vi.mock("../useMobileComposerViewport", () => ({
 
 const modelSettingsBoundary = vi.hoisted(() => ({ enabled: false, afterClose: null as null | (() => void) }))
 vi.mock("@/components/Common/Settings/CurrentChatModelSettings", () => ({
-  CurrentChatModelSettings: ({ open, setOpen, afterClose, settingsScope }: {
+  CurrentChatModelSettings: ({ open, setOpen, afterClose, settingsScope, onOpenInstructions }: {
     open: boolean; setOpen: (value: boolean) => void; afterClose?: () => void; settingsScope?: string | null
+    onOpenInstructions?: () => void
   }) => {
     React.useEffect(() => {
       if (modelSettingsBoundary.enabled && !open) modelSettingsBoundary.afterClose = afterClose ?? null
     }, [open, afterClose])
     return modelSettingsBoundary.enabled ? <section data-testid="held-model-editor" data-open={String(open)} data-scope={settingsScope ?? ""}>
       <button onClick={() => setOpen(false)}>Close held model editor</button>
+      {onOpenInstructions ? <button onClick={onOpenInstructions}>Edit in Instructions</button> : null}
     </section> : null
   }
 }))
@@ -5210,6 +5212,23 @@ describe("PlaygroundForm role-play starter", () => {
       expect(nativeSetupFixture.retain).not.toHaveBeenCalled()
       expect(route).not.toHaveBeenCalled()
     } finally { window.removeEventListener(CHAT_ROUTE_REPLACEMENT_EVENT, route); view.unmount() }
+  })
+
+  it.each([
+    ["Tools", null],
+    ["the cockpit", "openai:deepseek-chat"]
+  ] as const)("links Chat settings opened from %s to the Instructions sheet", async (_opener, scope) => {
+    prepareNativeSource()
+    modelSettingsBoundary.enabled = true
+    const user = userEvent.setup()
+    const view = render(<PlaygroundForm droppedFiles={[]} />)
+    try {
+      if (scope) act(() => window.dispatchEvent(new CustomEvent("tldw:open-model-settings", { detail: { settingsScope: scope } })))
+      else await user.click(screen.getByRole("button", { name: "Open default model settings" }))
+      await screen.findByTestId("held-model-editor")
+      await user.click(screen.getByRole("button", { name: "Edit in Instructions" }))
+      expect(await screen.findByRole("dialog", { name: "Instructions" })).toBeInTheDocument()
+    } finally { view.unmount() }
   })
 
   it("clears an explicit scope when the default composer opener reopens during close", async () => {

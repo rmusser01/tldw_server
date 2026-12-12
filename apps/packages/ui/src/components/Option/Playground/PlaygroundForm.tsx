@@ -292,6 +292,7 @@ import { deriveRolePlayState, type RolePlayIdentity } from "./role-play-state";
 import { summarizeRolePlayScene } from "./role-play-scene";
 import { getPromptTemplateById } from "./SystemPromptTemplates";
 import { PlaygroundInstructions, openInstructionsFromComposer, openInstructionsFromRolePlaySetup } from "./PlaygroundInstructions";
+import { openInstructionsFromChatSettings } from "@/utils/instructions-events";
 import { PromptSelect } from "@/components/Common/PromptSelect";
 import { dispatchOpenPromptSelect } from "@/utils/prompt-select-events";
 // buildImagePromptRefineMessages, extractImagePromptRefineCandidate moved to usePlaygroundImageGen
@@ -7746,6 +7747,7 @@ export const PlaygroundForm = ({
               setOpen={setOpenModelSettings}
               afterClose={completeModelSettingsClose}
               settingsScope={modelSettingsScopeOverride}
+              onOpenInstructions={openInstructionsFromChatSettings}
               isOCREnabled={useOCR}
             />
           </React.Suspense>

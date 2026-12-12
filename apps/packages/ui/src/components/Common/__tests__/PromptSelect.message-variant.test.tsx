@@ -69,7 +69,9 @@ const LOCAL_PROMPTS = [
   { id: "fav-1", title: "Favorite ask", content: "Explain like I'm new", is_system: false, favorite: true, createdAt: 1 },
   { id: "sys-1", title: "Terse rules", content: "Be terse.", system_prompt: "Be terse.", is_system: true, createdAt: 2 },
   { id: "sys-2", title: "Review rules", content: "Review carefully.", system_prompt: "Review carefully.", user_prompt: "Review this diff", is_system: true, createdAt: 3 },
-  { id: "quick-1", title: "Summarize", content: "Summarize this", is_system: false, createdAt: 4 }
+  { id: "quick-1", title: "Summarize", content: "Summarize this", is_system: false, createdAt: 4 },
+  // The full-page editor saves a prompt without system text as system_prompt: "".
+  { id: "edited-1", title: "Edge cases", content: "List the edge cases", system_prompt: "", is_system: false, createdAt: 5 }
 ]
 
 const isMenuOpen = () => {
@@ -155,6 +157,13 @@ describe("PromptSelect message variant", { timeout: 60_000 }, () => {
     expect(props.setSelectedSystemPrompt).not.toHaveBeenCalled()
     expect(props.setSystemPrompt).not.toHaveBeenCalled()
     expect(mocks.upsertServerLibraryPromptCopy).not.toHaveBeenCalled()
+  })
+
+  it("message variant inserts the main text when the system text is empty", async () => {
+    const user = userEvent.setup()
+    const props = renderPicker({ variant: "message" })
+    await user.click(await within(await openFromEvent()).findByRole("menuitem", { name: /Edge cases/ }))
+    await waitFor(() => expect(props.setSelectedQuickPrompt).toHaveBeenLastCalledWith("List the edge cases"))
   })
 
   it("hidden trigger opens on the event with its search and closes on an outside click", async () => {

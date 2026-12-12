@@ -860,7 +860,7 @@ export function ConversationTab({
       {onOpenInstructions ? (
         <div className="flex items-center justify-between gap-3 rounded-md border border-border p-3 text-sm">
           <span>
-            {t("common:modelSettings.conversation.instructionsElsewhere", "This chat's instructions are set in Instructions.")}
+            {t("common:modelSettings.conversation.instructionsElsewhere", "Instructions are set in their own window.")}
           </span>
           <Button size="small" onClick={onOpenInstructions}>
             {t("common:modelSettings.conversation.editInInstructions", "Edit in Instructions")}

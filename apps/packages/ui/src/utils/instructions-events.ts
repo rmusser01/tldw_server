@@ -12,3 +12,7 @@ export function dispatchOpenInstructions(detail: InstructionsOpenDetail = {}) {
     new CustomEvent<InstructionsOpenDetail>(OPEN_INSTRUCTIONS_EVENT, { detail })
   )
 }
+
+/** Chat settings on /chat links here instead of keeping its own prompt box. */
+export const openInstructionsFromChatSettings = () =>
+  dispatchOpenInstructions({ source: "chat-settings", returnFocusSelector: "#textarea-message" })

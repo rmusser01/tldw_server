@@ -425,7 +425,9 @@ const PromptSelectForOwner: React.FC<Props & {
     }
     if (messageOnly) {
       setSelectedQuickPrompt(
-        prompt.user_prompt?.trim() ? prompt.user_prompt : (prompt.system_prompt ?? prompt.content)
+        prompt.user_prompt?.trim()
+          ? prompt.user_prompt
+          : prompt.system_prompt?.trim() ? prompt.system_prompt : prompt.content
       )
       return
     }

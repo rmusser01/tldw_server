@@ -5269,7 +5269,7 @@
     "message": "Instructions text"
   },
   "instructions_placeholder": {
-    "message": "Tell the model how to answer in this chat."
+    "message": "Tell the model how to answer."
   },
   "instructions_alsoSentDefault": {
     "message": "Also sent first: your default instructions"

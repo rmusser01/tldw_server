@@ -1193,7 +1193,8 @@ describe("Conversation prompt editor through real model settings Save", () => {
 
   // /chat passes onOpenInstructions: the sheet owns this chat's instructions.
   describe("Chat settings link to Instructions", () => {
-    const LINK_TEXT = "This chat's instructions are set in Instructions."
+    // Not "this chat": typed text is stored per model and the library pick is global.
+    const LINK_TEXT = "Instructions are set in their own window."
     const renderLinked = () => {
       const openInstructions = vi.fn()
       const Owner = () => {

@@ -110,6 +110,37 @@ describe("InstructionsSheet", () => {
     expect(screen.getByText("Also sent: Markdown formatting guide · set in Tools")).toBeInTheDocument()
   })
 
+  it("doesn't call the instructions this chat's", () => {
+    renderSheet()
+    expect(box()).toHaveAttribute("placeholder", "Tell the model how to answer.")
+  })
+
+  it("holds the sheet open and Save to one run while it saves", async () => {
+    let finish: () => void = () => {}
+    const onSave = vi.fn(() => new Promise<void>((resolve) => { finish = resolve }))
+    const props = renderSheet({ onSave })
+    fireEvent.change(box(), { target: { value: "Be brief." } })
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    fireEvent.click(screen.getByRole("button", { name: /Save/ }))
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" })
+    expect(onSave).toHaveBeenCalledTimes(1)
+    expect(props.onClose).not.toHaveBeenCalled()
+    finish()
+    await vi.waitFor(() => expect(props.onClose).toHaveBeenCalledTimes(1))
+  })
+
+  it("keeps the draft when the backdrop is clicked", () => {
+    const props = renderSheet()
+    fireEvent.change(box(), { target: { value: "Half-written rules" } })
+    const wrap = document.querySelector(".ant-modal-wrap") as HTMLElement
+    fireEvent.mouseDown(wrap)
+    fireEvent.mouseUp(wrap)
+    fireEvent.click(wrap)
+    expect(props.onClose).not.toHaveBeenCalled()
+    expect(box().value).toBe("Half-written rules")
+  })
+
   it("disables Save while the library prompt resolves", () => {
     renderSheet({
       current: { typedText: "", templateId: null, libraryId: "p1" },
