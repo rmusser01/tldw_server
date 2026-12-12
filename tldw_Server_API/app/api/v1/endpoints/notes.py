@@ -3203,7 +3203,15 @@ def _normalize_note_search_sort(
     dependencies=[Depends(require_expected_user)],
 )
 async def search_notes_endpoint(  # Renamed to avoid conflict with imported search_notes
-        query: Optional[str] = Query(None, min_length=1, description="Search term for notes"),
+        query: Optional[str] = Query(
+            None,
+            min_length=1,
+            description=(
+                "Search text for notes. A note matches when it holds every word, in any order and any word form "
+                "(design, designs); \"quoted words\" must appear together. The last word also matches as the "
+                "start of a word, so 'videogame n' finds 'videogame notes' while it is being typed."
+            ),
+        ),
         tokens: Optional[list[str]] = Query(
             None,
             description="Keyword tokens to filter notes. Each token matches a keyword exactly, ignoring case.",

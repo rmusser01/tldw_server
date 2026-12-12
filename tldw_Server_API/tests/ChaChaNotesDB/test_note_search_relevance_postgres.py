@@ -104,3 +104,28 @@ def test_postgres_search_relevance_sort_and_snippets(pg_database_config: Databas
     finally:
         db.close_all_connections()
         other.close_all_connections()
+
+
+def test_postgres_search_box_words_prefix_and_count(pg_database_config: DatabaseConfig) -> None:
+    """The SQLite search-box rules on PostgreSQL, and a total that agrees with the page it describes."""
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    db = CharactersRAGDB(db_path=":memory:", client_id="930201", backend=backend)
+    try:
+        hit = _add(db, "videogame notes", "Level design tips for the platform games.", "2026-01-01T00:00:00+00:00")
+        _add(db, "Unrelated", "Nothing to see.", "2026-01-02T00:00:00+00:00")
+        _tag(db, hit, "games")
+
+        for query in ("videogame n", "notes videogame", "videogame design", "game", "designs", '"level design"'):
+            assert [n["id"] for n in db.search_notes(query)] == [hit], query
+            assert db.count_notes_matching(query) == 1, query
+            assert [n["id"] for n in db.search_notes_with_keywords(query, ["games"])] == [hit], query
+            assert db.count_notes_matching_keywords(search_term=query, keyword_tokens=["games"]) == 1, query
+        assert hit in db.note_store.note_search_snippets("videogame design", [hit])
+        # Punctuation never reaches to_tsquery as syntax.
+        assert db.search_notes("c++ it's") == []
+        assert db.count_notes_matching("c++ it's") == 0
+        # A stopword-only query falls back to substring search; the total counts the same way.
+        assert [n["id"] for n in db.search_notes("the")] == [hit]
+        assert db.count_notes_matching("the") == 1
+    finally:
+        db.close_all_connections()

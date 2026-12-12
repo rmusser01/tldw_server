@@ -21,7 +21,6 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     BackendType,
     CharactersRAGDBError,
     ConflictError,
-    FTSQueryTranslator,
     InputError,
     logger,
 )
@@ -69,6 +68,55 @@ _SNIPPET_SOURCE_MAX_CHARS = 20_000
 # The search endpoint pages at most 100 notes.
 _SNIPPET_MAX_NOTES = 100
 _SNIPPET_MARKER_RE = re.compile(f"({_SNIPPET_OPEN}|{_SNIPPET_CLOSE})")
+
+
+# A quoted phrase (the closing quote may still be untyped) or a bare chunk: the
+# split the WebUI uses to highlight hits (useRevealFirstSearchHit.ts).
+_NOTE_SEARCH_PART_RE = re.compile(r'"([^"]*)("?)|([^\s"]+)')
+_NOTE_SEARCH_MAX_PHRASES = 64
+
+
+def note_search_phrases(term: str) -> tuple[list[list[str]], bool]:
+    """Split a notes search box query into phrases and say whether the last is a prefix.
+
+    Quoted text is one phrase; every other whitespace-separated chunk is its
+    own, and a note must hold every phrase, in any order. A phrase is a list of
+    words (runs of letters, digits and underscores, as the index splits text),
+    so quotes and punctuation never reach MATCH or tsquery syntax. The last
+    phrase is a prefix unless a closing quote ends it, so the box matches while
+    the reader types: 'videogame n' finds 'videogame notes'.
+    """
+    phrases: list[list[str]] = []
+    prefix = False
+    for match in _NOTE_SEARCH_PART_RE.finditer(str(term or "")[:MAX_FTS_QUERY_LENGTH]):
+        quoted, closed, bare = match.groups()
+        words = re.findall(r"\w+", bare if quoted is None else quoted)
+        if words:
+            phrases.append(words)
+            prefix = quoted is None or not closed
+            if len(phrases) == _NOTE_SEARCH_MAX_PHRASES:
+                break
+    return phrases, prefix
+
+
+def sqlite_note_search_match(term: str) -> str:
+    """Return the FTS5 MATCH string every SQLite notes text search uses (see ``note_search_phrases``)."""
+    phrases, prefix = note_search_phrases(term)
+    if not phrases:
+        return '""'  # An empty phrase matches no note.
+    parts = ['"' + " ".join(words) + '"' for words in phrases]
+    if prefix:
+        parts[-1] += "*"
+    return " ".join(parts)
+
+
+def postgres_note_search_tsquery(term: str) -> str:
+    """Return the ``to_tsquery`` text every PostgreSQL notes text search uses; empty when there are no words."""
+    phrases, prefix = note_search_phrases(term)
+    lexemes = [[f"'{word}'" for word in words] for words in phrases]
+    if lexemes and prefix:
+        lexemes[-1][-1] += ":*"
+    return " & ".join("(" + " <-> ".join(words) + ")" for words in lexemes)
 
 
 def note_search_snippet_segments(marked: str | None) -> list[dict[str, Any]] | None:
@@ -3464,7 +3512,7 @@ class NoteStore:
         sort_order: str | None = None,
         pinned_first: bool = False,
     ) -> list[dict[str, Any]]:
-        """Search note text, retaining literal phrases unless RAG requests term matching.
+        """Search note text with the search box rules of ``note_search_phrases``; RAG (``match_any``) wants any word.
 
         Results come in relevance order (bm25 / ts_rank, then most recently
         modified). ``sort_by`` ``last_modified``, ``created_at`` or ``title``
@@ -3507,7 +3555,7 @@ class NoteStore:
             tsquery = (
                 " | ".join(f"'{term}'" for term in terms)
                 if match_any
-                else FTSQueryTranslator.normalize_query(search_term, "postgresql")
+                else postgres_note_search_tsquery(search_term)
             )
             fallback_match = "n.title ILIKE ? OR n.content ILIKE ?"
             fallback_values = (f"%{search_term}%", f"%{search_term}%")
@@ -3552,8 +3600,9 @@ class NoteStore:
                 logger.error("PostgreSQL FTS search failed for notes term '{}': {}", search_term, exc)
                 raise
 
-        safe_literal = search_term.replace('"', '""')
-        safe_search_term = " OR ".join(f'"{term}"' for term in terms) if match_any else f'"{safe_literal}"'
+        safe_search_term = (
+            " OR ".join(f'"{term}"' for term in terms) if match_any else sqlite_note_search_match(search_term)
+        )
         _, order_clause = self._note_search_order(
             sort_by,
             sort_order,
@@ -3593,7 +3642,7 @@ class NoteStore:
             return {}
         placeholders = ", ".join(["?"] * len(ids))
         if self._ctx.backend_type == BackendType.POSTGRESQL:
-            tsquery = FTSQueryTranslator.normalize_query(term, "postgresql")
+            tsquery = postgres_note_search_tsquery(term)
             if not tsquery:
                 return {}
             owner_clause, owner_params = self._owner_filter("n")
@@ -3616,7 +3665,7 @@ class NoteStore:
                 *ids,
             )
         else:
-            phrase = '"' + term.replace('"', '""') + '"'
+            phrase = sqlite_note_search_match(term)
             # Column 1 is the body; the title already shows in the row. The
             # unmarked copy tells inserted markers from the note's own.
             query = (
@@ -3846,7 +3895,7 @@ class NoteStore:
             note_scope, note_owner_params = self._ctx.owner_filter(self._ctx.client_id, "n")
             keyword_scope, keyword_owner_params = self._ctx.owner_filter(self._ctx.client_id, "k")
             if has_query:
-                tsquery = FTSQueryTranslator.normalize_query(str(search_term), 'postgresql')
+                tsquery = postgres_note_search_tsquery(str(search_term))
                 if not tsquery:
                     logger.debug("Notes search term normalized to empty tsquery for input '{}'", search_term)
                     return []
@@ -3884,8 +3933,7 @@ class NoteStore:
             return [dict(row) for row in cursor.fetchall()]
 
         if has_query:
-            safe_literal = str(search_term).replace('"', '""')
-            safe_search_term = f'"{safe_literal}"'
+            safe_search_term = sqlite_note_search_match(search_term)
             query = """
                     SELECT DISTINCT n.*
                     FROM notes_fts
@@ -3944,7 +3992,7 @@ class NoteStore:
             note_scope, note_owner_params = self._ctx.owner_filter(self._ctx.client_id, "n")
             keyword_scope, keyword_owner_params = self._ctx.owner_filter(self._ctx.client_id, "k")
             if search_term and str(search_term).strip():
-                tsquery = FTSQueryTranslator.normalize_query(str(search_term), 'postgresql')
+                tsquery = postgres_note_search_tsquery(str(search_term))
                 if not tsquery:
                     logger.debug("Notes search term normalized to empty tsquery for input '{}'", search_term)
                     return 0
@@ -3979,8 +4027,7 @@ class NoteStore:
             return int(row["cnt"]) if row else 0
 
         if search_term and str(search_term).strip():
-            safe_literal = str(search_term).replace('"', '""')
-            safe_search_term = f'"{safe_literal}"'
+            safe_search_term = sqlite_note_search_match(search_term)
             query = """
                     SELECT COUNT(DISTINCT n.id) AS cnt
                     FROM notes_fts

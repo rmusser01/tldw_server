@@ -301,7 +301,7 @@ def test_postgres_notes_search_uses_selected_owner_predicates(monkeypatch, mode)
     monkeypatch.setattr(db.ctx, "map_table", lambda name: name)
     if mode == "fallback":
         monkeypatch.setattr(
-            "tldw_Server_API.app.core.DB_Management.chacha.note_store.FTSQueryTranslator.normalize_query",
+            "tldw_Server_API.app.core.DB_Management.chacha.note_store.postgres_note_search_tsquery",
             lambda *args: "",
         )
     if mode in ("fts", "fallback"):
@@ -345,7 +345,7 @@ def test_postgres_notes_relevance_order_breaks_ties_by_id(monkeypatch, mode):
     monkeypatch.setattr(db.ctx, "map_table", lambda name: name)
     if mode == "fallback":
         monkeypatch.setattr(
-            "tldw_Server_API.app.core.DB_Management.chacha.note_store.FTSQueryTranslator.normalize_query",
+            "tldw_Server_API.app.core.DB_Management.chacha.note_store.postgres_note_search_tsquery",
             lambda *args: "",
         )
     if mode in ("fts", "fallback"):

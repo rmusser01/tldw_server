@@ -5016,27 +5016,33 @@ class CharactersRAGDB:
     # Note CRUD/search methods are delegated to NoteStore at module bottom.
 
     def count_notes_matching(self, search_term: str) -> int:
-        """Returns the total number of active notes matching the FTS query."""
+        """Returns the total number of active notes ``search_notes`` finds for ``search_term``."""
+        from tldw_Server_API.app.core.DB_Management.chacha.note_store import (
+            postgres_note_search_tsquery,
+            sqlite_note_search_match,
+        )
+
         if self.backend_type == BackendType.POSTGRESQL:
-            tsquery = FTSQueryTranslator.normalize_query(search_term, 'postgresql')
-            if not tsquery:
-                return 0
-            query = """
-                SELECT COUNT(*) AS cnt
-                FROM notes n
-                WHERE n.deleted = FALSE AND n.client_id = ?
-                  AND n.notes_fts_tsv @@ to_tsquery('english', ?)
-            """
+            tsquery = postgres_note_search_tsquery(search_term)
+            count_sql = "SELECT COUNT(*) AS cnt FROM notes n WHERE n.deleted = FALSE AND n.client_id = ? AND "
             try:
-                cursor = self.execute_query(query, (self.client_id, tsquery))
-                row = cursor.fetchone()
+                if tsquery:
+                    row = self.execute_query(
+                        count_sql + "n.notes_fts_tsv @@ to_tsquery('english', ?)", (self.client_id, tsquery)
+                    ).fetchone()
+                    if row and int(row["cnt"]):
+                        return int(row["cnt"])
+                # search_notes falls back to a substring match when the tsquery finds nothing; so does its total.
+                row = self.execute_query(
+                    count_sql + "(n.title ILIKE ? OR n.content ILIKE ?)",
+                    (self.client_id, f"%{search_term}%", f"%{search_term}%"),
+                ).fetchone()
                 return int(row["cnt"]) if row else 0
             except CharactersRAGDBError as exc:
                 logger.error("PostgreSQL FTS count failed for notes term '{}': {}", search_term, exc)
                 raise
 
-        safe_literal = search_term.replace('"', '""')
-        safe_search_term = f'"{safe_literal}"'
+        safe_search_term = sqlite_note_search_match(search_term)
         query = """
                 SELECT COUNT(*) AS cnt
                 FROM notes_fts
