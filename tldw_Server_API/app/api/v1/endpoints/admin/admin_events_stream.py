@@ -1,25 +1,27 @@
-"""Admin SSE event stream endpoint.
+"""Process-local admin SSE stream for ACP session lifecycle notifications."""
 
-Provides a real-time Server-Sent Events stream aggregating monitoring alerts,
-security events, ACP session changes, budget breaches, and job completions
-for the admin dashboard.
-"""
 from __future__ import annotations
 
 import asyncio
 import json
 import time
+from collections.abc import AsyncGenerator, Set
 from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import StreamingResponse
 from loguru import logger
+from starlette.types import Receive, Scope, Send
+
+from tldw_Server_API.app.api.v1.utils.streaming_response import DisconnectAwareStreamingResponse
 
 router = APIRouter(tags=["admin-events"])
 
+_HEARTBEAT_SECONDS = 15.0
+_EventQueue = asyncio.Queue[dict[str, Any] | None]
+
 _NONCRITICAL = (
-    asyncio.CancelledError,
     asyncio.TimeoutError,
     AssertionError,
     AttributeError,
@@ -36,6 +38,7 @@ _NONCRITICAL = (
 # In-memory event bus
 # ---------------------------------------------------------------------------
 
+
 class AdminEventBus:
     """Simple pub/sub event bus for admin dashboard events.
 
@@ -43,43 +46,34 @@ class AdminEventBus:
     """
 
     def __init__(self, maxsize: int = 256) -> None:
-        self._subscribers: list[asyncio.Queue[dict[str, Any] | None]] = []
+        self._subscribers: dict[_EventQueue, frozenset[str]] = {}
         self._lock = asyncio.Lock()
         self._maxsize = maxsize
 
-    async def subscribe(self) -> asyncio.Queue[dict[str, Any] | None]:
-        q: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=self._maxsize)
+    async def subscribe(self, categories: Set[str] | None = None) -> _EventQueue:
+        """Snapshot the requested categories. An empty filter accepts every event."""
+        queue: _EventQueue = asyncio.Queue(maxsize=self._maxsize)
         async with self._lock:
-            self._subscribers.append(q)
-        return q
+            self._subscribers[queue] = frozenset(categories or ())
+        return queue
 
-    async def unsubscribe(self, q: asyncio.Queue[dict[str, Any] | None]) -> None:
+    async def unsubscribe(self, queue: _EventQueue) -> None:
+        """Release a subscription, including its filter."""
         async with self._lock:
-            try:
-                self._subscribers.remove(q)
-            except ValueError:
-                pass
+            self._subscribers.pop(queue, None)
 
     async def publish(self, event: dict[str, Any]) -> None:
-        """Broadcast an event to all subscribers. Drops if queue full."""
+        """Evict the oldest matching event only when admitting a newer one."""
         event.setdefault("timestamp", datetime.now(timezone.utc).isoformat())
+        category = event.get("category", "system")
         async with self._lock:
-            dead: list[asyncio.Queue] = []
-            for q in self._subscribers:
-                try:
-                    q.put_nowait(event)
-                except asyncio.QueueFull:
-                    # Drop oldest event and retry
-                    try:
-                        q.get_nowait()
-                        q.put_nowait(event)
-                    except (asyncio.QueueEmpty, asyncio.QueueFull):
-                        dead.append(q)
-            for q in dead:
-                try:
-                    self._subscribers.remove(q)
-                except ValueError:
-                    pass
+            for queue, categories in self._subscribers.items():
+                if categories and category not in categories:
+                    continue
+                # No await between checking capacity and updating the queue.
+                if queue.full():
+                    queue.get_nowait()
+                queue.put_nowait(event)
 
     @property
     def subscriber_count(self) -> int:
@@ -109,25 +103,50 @@ async def emit_admin_event(
     """Convenience function to publish an admin event from anywhere in the app."""
     try:
         bus = await get_admin_event_bus()
-        await bus.publish({
-            "event": event_type,
-            "category": category,
-            "data": data,
-        })
-    except _NONCRITICAL:
-        pass
+        await bus.publish(
+            {
+                "event": event_type,
+                "category": category,
+                "data": data,
+            }
+        )
+    except _NONCRITICAL as exc:
+        logger.warning("Admin event publication failed ({})", type(exc).__name__)
 
 
 # ---------------------------------------------------------------------------
 # SSE Endpoint
 # ---------------------------------------------------------------------------
 
+
+class _AdminEventResponse(DisconnectAwareStreamingResponse):
+    """Close the generator even if the transport stops while sending a frame."""
+
+    def __init__(self, frames: AsyncGenerator[str, None]) -> None:
+        self._frames = frames
+        super().__init__(
+            frames,
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self._frames.aclose()
+
+
 @router.get(
     "/events/stream",
     response_class=StreamingResponse,
     responses={
         200: {
-            "description": "Server-sent events stream for admin dashboard events",
+            "description": "Live ACP session events from this worker process",
             "content": {"text/event-stream": {}},
         },
     },
@@ -136,73 +155,51 @@ async def admin_events_stream(
     request: Request,
     categories: str | None = Query(
         default=None,
-        description="Comma-separated event categories to subscribe to (e.g., 'acp,monitoring,security'). All if omitted.",
+        description=(
+            "Comma-separated category filters, case-insensitive. Only acp currently has publishers. "
+            "Omit or leave empty for all events. Unknown categories match no built-in events."
+        ),
     ),
 ) -> StreamingResponse:
-    """Server-Sent Events stream for the admin dashboard.
+    """Stream live admin events from this API worker process.
 
-    Emits events in the following categories:
-    - ``acp``: ACP session created/closed/error, token usage updates
-    - ``monitoring``: Health alerts, metric threshold breaches
-    - ``security``: Failed logins, suspicious activity alerts
-    - ``budget``: Budget threshold breaches
-    - ``jobs``: Job completions, failures, SLA breaches
-    - ``system``: Server start/stop, config changes
+    The only built-in category is `acp`. The session creation and close
+    endpoints emit `acp_session_created` and `acp_session_closed` respectively.
+    Both carry the session ID and user ID. Creation also includes the agent
+    type and session name.
 
-    Sends a heartbeat comment every 15 seconds to keep the connection alive.
+    Each stream starts with `connected` and sends heartbeat comments every
+    15 seconds regardless of the filter. Other workers' events are invisible.
+    Delivery is best effort with no replay. Each subscriber buffers up to
+    256 matching events and drops the oldest on overflow.
     """
     bus = await get_admin_event_bus()
-    queue = await bus.subscribe()
+    category_filter = {c.strip().lower() for c in (categories or "").split(",") if c.strip()}
 
-    category_filter: set[str] | None = None
-    if categories:
-        category_filter = {c.strip().lower() for c in categories.split(",") if c.strip()}
-
-    async def event_generator():
+    async def event_generator() -> AsyncGenerator[str, None]:
+        # The response owns disconnect detection. A second reader could consume
+        # its disconnect message while the stream is waiting for an event.
+        queue = await bus.subscribe(category_filter)
         try:
-            # Initial connection event
+            deadline = time.monotonic() + _HEARTBEAT_SECONDS
             yield _sse_format("connected", {"subscriber_count": bus.subscriber_count})
-            last_heartbeat = time.monotonic()
-
             while True:
-                # Check if client disconnected
-                if await request.is_disconnected():
-                    break
-
-                try:
-                    event = await asyncio.wait_for(queue.get(), timeout=15.0)
-                except asyncio.TimeoutError:
-                    # Send heartbeat
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    deadline = time.monotonic() + _HEARTBEAT_SECONDS
                     yield ": heartbeat\n\n"
-                    last_heartbeat = time.monotonic()
                     continue
-
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=remaining)
+                except asyncio.TimeoutError:
+                    continue
                 if event is None:
                     break
-
-                # Apply category filter
-                if category_filter:
-                    event_category = event.get("category", "system")
-                    if event_category not in category_filter:
-                        continue
-
-                event_type = event.get("event", "update")
-                yield _sse_format(event_type, event)
-
-        except (asyncio.CancelledError, GeneratorExit):
-            pass
+                yield _sse_format(event.get("event", "update"), event)
         finally:
             await bus.unsubscribe(queue)
 
-    return StreamingResponse(
-        event_generator(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
-    )
+    return _AdminEventResponse(event_generator())
 
 
 def _sse_format(event: str, data: dict[str, Any]) -> str:
