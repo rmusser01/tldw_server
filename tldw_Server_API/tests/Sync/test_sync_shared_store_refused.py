@@ -96,3 +96,17 @@ def test_the_per_user_default_is_untouched(multi_user, tmp_path, monkeypatch):
     db = SyncDatabase(user_id=7)
 
     assert db is not None
+
+
+@pytest.mark.parametrize("variable", ["SYNC_V2_DATABASE_URL", "SYNC_V2_SQLITE_PATH"])
+def test_a_refused_store_creates_no_directory_for_the_owner(monkeypatch, multi_user, tmp_path, variable):
+    """The outbox sweep looks every owner up; a refusal must not leave an empty database directory for each."""
+    base = tmp_path / "user_databases"
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(base))
+    target = "postgresql://db.example/sync_v2" if variable == "SYNC_V2_DATABASE_URL" else str(tmp_path / "all.db")
+    monkeypatch.setenv(variable, target)
+
+    with pytest.raises(SyncStoreConfigurationError):
+        SyncDatabase(user_id=4242)
+
+    assert not (base / "4242").exists()

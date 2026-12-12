@@ -27,6 +27,7 @@ from tldw_Server_API.app.core.config_sections.sync_outbox import load_sync_outbo
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
 from tldw_Server_API.app.core.Sync.v2.adapters import StaticSyncAdapter, SyncAdapterRegistry
+from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreConfigurationError
 from tldw_Server_API.app.core.Sync.v2.materializers import ChatConversationMaterializer, ChatMessageMaterializer
 from tldw_Server_API.app.core.Sync.v2.models import M1_SYNC_DOMAINS, M1_SYNC_OPERATIONS
 from tldw_Server_API.app.core.Sync.v2.outbox_drainer import release_owner_drain, try_claim_owner_drain
@@ -339,6 +340,52 @@ async def test_one_owners_failure_does_not_stop_the_others(
     assert _published(healthy) == turn
     # A lookup that failed never calls the drain, so nothing is dropped and no attempt is counted.
     assert _outbox(lookup_fails.db) == [(object_id, 0, None) for object_id in kept]
+
+
+@pytest.fixture()
+def warnings_logged() -> Iterator[list[str]]:
+    logged: list[str] = []
+    sink = logger.add(lambda message: logged.append(str(message)), format="{message}", level="WARNING")
+    yield logged
+    logger.remove(sink)
+
+
+@pytest.mark.asyncio
+async def test_a_skipped_owner_is_named_in_its_warning(
+    make_owner: Callable[[int], _Owner], warnings_logged: list[str]
+) -> None:
+    owner = make_owner(7)
+    _save_turn(owner.db)
+
+    await _pass({7: owner.db, 8: RuntimeError("database unavailable")}, {7: RuntimeError("sync store unavailable"), 8: owner.service})
+
+    skipped = [message for message in warnings_logged if "skipped" in message]
+    assert len(skipped) == 2
+    assert "owner 7" in skipped[0] and "owner 8" in skipped[1]
+
+
+@pytest.mark.asyncio
+async def test_a_configuration_refusal_ends_the_pass_with_one_warning(
+    make_owner: Callable[[int], _Owner], warnings_logged: list[str]
+) -> None:
+    """A shared Sync store in multi-user mode refuses every owner alike, until the configuration changes."""
+    owners = {number: make_owner(number) for number in (1, 2, 3)}
+    looked_up: list[str] = []
+    opened: list[int] = []
+
+    def refused(owner_id: str) -> Any:
+        looked_up.append(owner_id)
+        raise SyncStoreConfigurationError("Sync v2 is configured with a shared store")
+
+    result = await _pass(
+        {number: owner.db for number, owner in owners.items()}, {}, opened=opened, resolve_sync_service=refused
+    )
+
+    assert (looked_up, opened) == (["1"], [])
+    assert (result.owners, result.failed_owners) == (0, 1)
+    refusals = [message for message in warnings_logged if "sync_outbox_drain" in message]
+    assert len(refusals) == 1
+    assert "configuration" in refusals[0] and "owner 1" in refusals[0]
 
 
 @pytest.mark.asyncio

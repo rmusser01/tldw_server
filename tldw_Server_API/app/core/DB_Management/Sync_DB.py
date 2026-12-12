@@ -2514,12 +2514,14 @@ class SyncDatabase:
         sqlite_path: str | Path | None,
         user_id: int | str | None,
     ) -> DatabaseConfig:
-        default_path = _default_sync_db_path(user_id)
         custom_url = os.getenv("SYNC_V2_DATABASE_URL", "").strip()
         custom_path = sqlite_path or os.getenv("SYNC_V2_SQLITE_PATH", "").strip()
 
         if user_id is not None and (custom_url or custom_path):
             _reject_shared_sync_store_in_multi_user_mode(custom_url or str(custom_path))
+
+        # Only after the refusal: resolving the per-user path creates the user's directory.
+        default_path = _default_sync_db_path(user_id)
 
         if custom_url:
             parsed = urlparse(custom_url)

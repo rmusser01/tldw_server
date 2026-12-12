@@ -19,7 +19,9 @@ owner without an active Sync profile is passed over before their ChaChaNotes is
 opened: the lookup reads only the owner's Sync storage, which in multi-user mode
 is a per-owner file, so an owner who never used Sync costs one file check. An
 owner whose lookup fails is skipped and retried on the next pass without calling
-the drain, which would drop the rows as having no profile. Every process runs
+the drain, which would drop the rows as having no profile. A lookup refused by
+the configuration (a shared Sync store in multi-user mode) would refuse every
+owner alike, so it ends the pass with one warning. Every process runs
 the sweep; two drains of one owner publish nothing twice (the drain publishes by
 object id), and within a process an owner another drain is draining is left to
 it (``core/Sync/v2/outbox_drainer.py``).
@@ -37,6 +39,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.config_sections.sync_outbox import load_sync_outbox_drain_config
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
+from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreConfigurationError
 from tldw_Server_API.app.core.Sync.v2.outbox import SyncOutboxDrainResult
 from tldw_Server_API.app.core.Sync.v2.outbox_drainer import (
     drain_owner_outbox,
@@ -118,9 +121,17 @@ async def run_sync_outbox_drain_pass(
             if sync_service is None:
                 continue
             db = await open_owner_db(owner)
+        except SyncStoreConfigurationError as exc:
+            failed_owners += 1
+            logger.bind(error_type=type(exc).__name__).warning(
+                "sync_outbox_drain: the configuration refuses Sync for owner {} and so for every owner; "
+                "this pass stops, and the next one retries.",
+                owner_id,
+            )
+            break
         except Exception as exc:  # noqa: BLE001 - one owner's failure must not stop the others
             failed_owners += 1
-            _log_owner_skipped(exc)
+            _log_owner_skipped(owner_id, exc)
             continue
         if db is None:
             continue
@@ -140,7 +151,7 @@ async def run_sync_outbox_drain_pass(
             )
         except Exception as exc:  # noqa: BLE001 - one owner's failure must not stop the others
             failed_owners += 1
-            _log_owner_skipped(exc)
+            _log_owner_skipped(owner_id, exc)
             continue
         finally:
             release_owner_drain(owner_id)
@@ -214,8 +225,10 @@ def _as_utc(value: Any) -> datetime | None:
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
 
 
-def _log_owner_skipped(exc: Exception) -> None:
-    logger.bind(error_type=type(exc).__name__).warning("sync_outbox_drain: owner skipped; retried on the next pass")
+def _log_owner_skipped(owner_id: str, exc: Exception) -> None:
+    logger.bind(error_type=type(exc).__name__).warning(
+        "sync_outbox_drain: owner {} skipped ({}); retried on the next pass", owner_id, type(exc).__name__
+    )
 
 
 async def run_sync_outbox_drain_loop(stop_event: asyncio.Event) -> None:
