@@ -32,7 +32,7 @@ class KeywordsRepository:
     def from_legacy_db(cls, db: MediaDbLike) -> KeywordsRepository:
         return cls(session=db)
 
-    def fetch_for_media(self, media_id: int) -> list[str]:
+    def fetch_for_media(self, media_id: int, *, conn: Any | None = None) -> list[str]:
         order_expr = self.session._keyword_order_expression("k.keyword")
         query = (
             f"SELECT k.keyword FROM Keywords k "  # nosec B608
@@ -43,8 +43,8 @@ class KeywordsRepository:
             f"ORDER BY {order_expr}"
         )
         try:
-            cursor = self.session.execute_query(query, (media_id, False, False))
-            return [row["keyword"] for row in cursor.fetchall()]
+            rows = self._fetch_rows(conn, query, (media_id, False, False))
+            return [row["keyword"] for row in rows]
         except (DatabaseError, sqlite3.Error) as exc:
             logger.error("Keyword lookup failed (error_type={})", exception_type_for_log(exc))
             raise DatabaseError(f"Failed fetch keywords {media_id}") from exc  # noqa: TRY003
@@ -377,39 +377,60 @@ class KeywordsRepository:
         keywords: list[str],
         conn: Any | None = None,
     ) -> bool:
+        """Replace the complete set, preserving the legacy boolean return contract."""
+        if conn is None:
+            with self.session.transaction() as tx_conn:
+                return self.replace_keywords(media_id, keywords, conn=tx_conn)
+        self._apply_keywords(conn, media_id, keywords, mode="set")
+        return True
+
+    def patch_keywords(self, media_id: int, keywords: list[str], *, mode: str) -> list[str]:
+        """Apply one patch and capture its ordered result before releasing the write lock."""
+        with self.session.transaction() as conn:
+            self._apply_keywords(conn, media_id, keywords, mode=mode)
+            return self.fetch_for_media(media_id, conn=conn)
+
+    def _apply_keywords(self, connection: Any, media_id: int, keywords: list[str], *, mode: str) -> None:
+        """Serialize all link changes for the item, even when it has no existing links."""
         db = self.session
         valid_keywords = dedupe_keywords(keywords)
-        if conn is None:
-            with db.transaction() as tx_conn:
-                return self.replace_keywords(media_id, keywords, conn=tx_conn)
-        connection = conn
-
         try:
-            media_info = db._fetchone_with_connection(
-                connection,
-                "SELECT uuid FROM Media WHERE id = ? AND deleted = 0 "
-                "AND system_operation_id IS NULL",
-                (media_id,),
-            )
+            parent = "SELECT uuid FROM Media WHERE id = ? AND deleted = 0 AND system_operation_id IS NULL"
+            # SQLite already reserves the writer with BEGIN IMMEDIATE.
+            if db.backend_type == BackendType.POSTGRESQL:
+                parent += " FOR UPDATE"
+            media_info = db._fetchone_with_connection(connection, parent, (media_id,))
             if not media_info:
                 raise InputError(f"Cannot update keywords: Media ID {media_id} not found or deleted.")  # noqa: TRY003, TRY301
             media_uuid = media_info["uuid"]
 
+            # A soft-deleted keyword can still have a physical link. Restoring
+            # its keyword row must not generate another link event.
             current_rows = db._fetchall_with_connection(
                 connection,
-                "SELECT mk.keyword_id, k.uuid AS keyword_uuid "
+                "SELECT mk.keyword_id, k.uuid AS keyword_uuid, k.keyword, k.deleted "
                 "FROM MediaKeywords mk JOIN Keywords k ON k.id = mk.keyword_id "
-                "WHERE mk.media_id = ? AND k.deleted = 0",
+                "WHERE mk.media_id = ?",
                 (media_id,),
             )
             current_links = {row["keyword_id"]: row["keyword_uuid"] for row in current_rows}
-            current_keyword_ids = set(current_links.keys())
-
-            target_keyword_data = self._resolve_keywords_batched(valid_keywords, connection)
-
-            target_keyword_ids = set(target_keyword_data.keys())
-            ids_to_add = target_keyword_ids - current_keyword_ids
-            ids_to_remove = current_keyword_ids - target_keyword_ids
+            active = {
+                row["keyword_id"]: normalize_keyword_identity(row["keyword"])
+                for row in current_rows if not row["deleted"]
+            }
+            if mode == "remove":
+                removed = {normalize_keyword_identity(kw) for kw in valid_keywords}
+                ids_to_remove = {key for key, identity in active.items() if identity in removed}
+                target_keyword_data = {}
+            elif mode in {"set", "add"}:
+                if mode == "add":
+                    linked = set(active.values())
+                    valid_keywords = [kw for kw in valid_keywords if normalize_keyword_identity(kw) not in linked]
+                target_keyword_data = self._resolve_keywords_batched(valid_keywords, connection)
+                ids_to_remove = active.keys() - target_keyword_data.keys() if mode == "set" else set()
+            else:
+                raise InputError("Invalid keyword update mode.")  # noqa: TRY003, TRY301
+            ids_to_add = target_keyword_data.keys() - current_links.keys()
             link_sync_version = 1
 
             if ids_to_remove:
@@ -437,12 +458,6 @@ class KeywordsRepository:
             if ids_to_add:
                 insert_params = [(media_id, keyword_id) for keyword_id in ids_to_add]
                 insert_sql = "INSERT INTO MediaKeywords (media_id, keyword_id) VALUES (?, ?)"
-                # Conflict-tolerant on both backends: a keyword that was
-                # soft-deleted and restored keeps its (still-present) link row,
-                # which the k.deleted=0 current-links filter could not see.
-                # Bare ON CONFLICT (no target) keeps the placeholder converter
-                # happy on both SQLite (>=3.24) and PostgreSQL.
-                insert_sql += " ON CONFLICT DO NOTHING"
                 db._executemany_with_connection(connection, insert_sql, insert_params)
                 for added_id in ids_to_add:
                     keyword_uuid = target_keyword_data.get(added_id)
@@ -467,7 +482,6 @@ class KeywordsRepository:
                 )
             else:
                 logger.debug("No keyword changes media {}.", media_id)
-            return True
         except (InputError, ConflictError, DatabaseError, sqlite3.Error) as exc:
             logger.error("Media keyword update failed (error_type={})", exception_type_for_log(exc))
             if isinstance(exc, (InputError, ConflictError, DatabaseError)):

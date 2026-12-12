@@ -631,6 +631,18 @@ def create_document_version(
     )
 
 
+def patch_keywords_for_media(
+    db: MediaDbLike,
+    media_id: int,
+    keywords: list[str],
+    *,
+    mode: str,
+) -> list[str]:
+    """Atomically add, remove, or replace links and return the resulting keywords."""
+    repo = KeywordsRepository.from_legacy_db(unwrap_media_database_like(db))
+    return repo.patch_keywords(media_id, keywords, mode=mode)
+
+
 def update_keywords_for_media(
     db: MediaDbLike,
     media_id: int,
@@ -1605,5 +1617,6 @@ __all__ = [
     "search_media",
     "soft_delete_document_version",
     "soft_delete_keyword",
+    "patch_keywords_for_media",
     "update_keywords_for_media",
 ]

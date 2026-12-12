@@ -28,7 +28,6 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     DatabaseError,
     InputError,
 )
-from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
 
 from .....core.DB_Management.media_db.legacy_maintenance import (
     permanently_delete_item,
@@ -541,20 +540,8 @@ async def update_media_keywords(
     _current_user: User = Depends(get_request_user),
 ) -> MediaKeywordsResponse:
     """Update media keywords without altering other media fields."""
-    mode = payload.mode
-    target_keywords = [k.strip() for k in payload.keywords if k and k.strip()]
     try:
-        current_keywords = _api.fetch_keywords_for_media(db, media_id)
-        if mode == "set":
-            desired = target_keywords
-        elif mode == "remove":
-            to_remove = {normalize_keyword_identity(k) for k in target_keywords}
-            desired = [k for k in current_keywords if normalize_keyword_identity(k) not in to_remove]
-        else:
-            # add (default); the store dedupes by keyword identity and keeps the existing casing
-            desired = current_keywords + target_keywords
-        db.update_keywords_for_media(media_id=media_id, keywords=desired)
-        updated_keywords = _api.fetch_keywords_for_media(db, media_id)
+        updated_keywords = _api.patch_keywords_for_media(db, media_id, payload.keywords, mode=payload.mode)
         return MediaKeywordsResponse(media_id=media_id, keywords=updated_keywords)
     except HTTPException:
         raise

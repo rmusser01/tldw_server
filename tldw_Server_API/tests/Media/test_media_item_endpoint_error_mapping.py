@@ -145,14 +145,11 @@ class _BrokenMediaRestoreDb:
         return True
 
 
-class _BrokenMediaKeywordsDb:
-    def __init__(self, update_exc: Exception | None):
-        self._update_exc = update_exc
+def _fail_keyword_patch(monkeypatch, exc: Exception) -> None:
+    def fail(*args, **kwargs):
+        raise exc
 
-    def update_keywords_for_media(self, *, media_id: int, keywords: list[str]):
-        _ = (media_id, keywords)
-        if self._update_exc is not None:
-            raise self._update_exc
+    monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.media_db.api.patch_keywords_for_media", fail)
 
 
 def _media_detail_payload(
@@ -422,17 +419,13 @@ async def test_get_media_item_maps_database_error(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_update_media_keywords_maps_not_found_input_error(monkeypatch):
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.DB_Management.media_db.api.fetch_keywords_for_media",
-        lambda *_args, **_kwargs: ["alpha"],
-        raising=True,
-    )
+    _fail_keyword_patch(monkeypatch, InputError("Cannot update keywords: Media ID 42 not found or deleted."))
 
     with pytest.raises(HTTPException) as exc_info:
         await update_media_keywords(
             payload=MediaKeywordsUpdateRequest(keywords=["beta"], mode="add"),
             media_id=42,
-            db=_BrokenMediaKeywordsDb(InputError("Cannot update keywords: Media ID 42 not found or deleted.")),
+            db=object(),
             _current_user=User(id=1, username="tester", email=None, is_active=True),
         )
 
@@ -442,17 +435,13 @@ async def test_update_media_keywords_maps_not_found_input_error(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_update_media_keywords_maps_database_error(monkeypatch):
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.DB_Management.media_db.api.fetch_keywords_for_media",
-        lambda *_args, **_kwargs: ["alpha"],
-        raising=True,
-    )
+    _fail_keyword_patch(monkeypatch, DatabaseError("driver failed"))
 
     with pytest.raises(HTTPException) as exc_info:
         await update_media_keywords(
             payload=MediaKeywordsUpdateRequest(keywords=["beta"], mode="add"),
             media_id=42,
-            db=_BrokenMediaKeywordsDb(DatabaseError("driver failed")),
+            db=object(),
             _current_user=User(id=1, username="tester", email=None, is_active=True),
         )
 
@@ -650,17 +639,13 @@ async def test_update_media_item_sanitizes_unexpected_error_log(monkeypatch):
 @pytest.mark.asyncio
 async def test_update_media_keywords_sanitizes_unexpected_error_log(monkeypatch):
     logger_stub = _patch_endpoint_logger(monkeypatch)
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.DB_Management.media_db.api.fetch_keywords_for_media",
-        lambda *_args, **_kwargs: ["alpha"],
-        raising=True,
-    )
+    _fail_keyword_patch(monkeypatch, _unexpected_failure("keywords"))
 
     with pytest.raises(HTTPException) as exc_info:
         await update_media_keywords(
             payload=MediaKeywordsUpdateRequest(keywords=["beta"], mode="add"),
             media_id=42,
-            db=_BrokenMediaKeywordsDb(_unexpected_failure("keywords")),
+            db=object(),
             _current_user=User(id=1, username="tester", email=None, is_active=True),
         )
 
