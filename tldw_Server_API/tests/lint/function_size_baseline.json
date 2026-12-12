@@ -444,11 +444,6 @@
     "params": 13,
     "reason": null
   },
-  "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create:create_embeddings_batch": {
-    "lines": 421,
-    "params": 8,
-    "reason": null
-  },
   "tldw_Server_API.app.core.Evaluations.eval_runner:EvaluationRunner._execute_rag_pipeline_run": {
     "lines": 460,
     "params": 6,
