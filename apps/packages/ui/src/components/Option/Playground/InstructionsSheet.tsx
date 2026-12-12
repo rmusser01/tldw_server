@@ -1,4 +1,5 @@
 import { Button, Input, Modal, Tabs } from "antd"
+import type { TFunction } from "i18next"
 import React from "react"
 import { useTranslation } from "react-i18next"
 
@@ -12,10 +13,25 @@ import {
   resolveInstructionsSave,
   type InstructionsDraft,
   type InstructionsPromptRef,
+  type InstructionsSummary,
   type InstructionsWrite,
   type ServerInstructionsPick
 } from "./instructions-state"
 import { PROMPT_TEMPLATES, getPromptTemplateById } from "./SystemPromptTemplates"
+
+/** Where the instructions come from, as the sheet names it; "(edited)" is shown separately. */
+export function instructionsSourceLabel(
+  summary: InstructionsSummary,
+  t: TFunction<["playground", "common", "option"]>
+): string {
+  return {
+    template: t("playground:instructions.sourceTemplate", { defaultValue: "Template · {{title}}", title: summary.title }),
+    library: t("playground:instructions.sourceLibrary", { defaultValue: "Library · {{title}}", title: summary.title }),
+    typed: t("playground:instructions.sourceTyped", "Typed"),
+    default: t("playground:instructions.sourceDefault", "Default"),
+    none: t("playground:instructions.sourceNone", "None")
+  }[summary.kind]
+}
 
 export type InstructionsSheetProps = {
   /** The parent mounts the sheet only while it is open. */
@@ -207,15 +223,7 @@ export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
     onClose()
   }
 
-  const sourceLabel = summary
-    ? {
-        template: t("playground:instructions.sourceTemplate", { defaultValue: "Template · {{title}}", title: summary.title }),
-        library: t("playground:instructions.sourceLibrary", { defaultValue: "Library · {{title}}", title: summary.title }),
-        typed: t("playground:instructions.sourceTyped", "Typed"),
-        default: t("playground:instructions.sourceDefault", "Default"),
-        none: t("playground:instructions.sourceNone", "None")
-      }[summary.kind]
-    : null
+  const sourceLabel = summary ? instructionsSourceLabel(summary, t) : null
   const useLabel = t("playground:instructions.use", "Use")
   const inUseLabel = t("playground:instructions.inUse", "In use")
 

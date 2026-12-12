@@ -8,6 +8,7 @@ import { recordPromptUseServer } from "@/services/prompts-api"
 import { getServerPromptDetail } from "@/services/server-prompt-library"
 import { systemPromptForNonRagOption } from "@/services/tldw-server"
 import { useStoreChatModelSettings } from "@/store/model"
+import { useStoreMessageOption } from "@/store/option"
 import { scheduleFocusFirstVisibleElement } from "@/utils/focus-return"
 import {
   dispatchOpenInstructions,
@@ -18,10 +19,13 @@ import { InstructionsImprove, type InstructionsImproveProps } from "./Instructio
 import { InstructionsServerLibrary } from "./InstructionsServerLibrary"
 import { InstructionsSheet } from "./InstructionsSheet"
 import {
+  describeInstructions,
   promptSystemText,
   type InstructionsPromptRef,
+  type InstructionsSummary,
   type InstructionsWrite
 } from "./instructions-state"
+import { getPromptTemplateById } from "./SystemPromptTemplates"
 
 const TOOLBAR_BUTTON_SELECTOR = "[data-testid='composer-instructions-button']"
 
@@ -69,6 +73,21 @@ function useInstructionsSources(libraryId: string) {
     libraryResolving: ready === null,
     defaultText: ready?.defaultText ?? ""
   }
+}
+
+/** What Instructions holds now, described as its sheet describes it; null while the sources resolve. */
+export function useInstructionsSummary(): InstructionsSummary | null {
+  const libraryId = useStoreMessageOption((state) => state.selectedSystemPrompt) || ""
+  const typedText = useStoreChatModelSettings((state) => state.systemPrompt)
+  const templateId = useStoreChatModelSettings((state) => state.systemPromptTemplateId)
+  const sources = useInstructionsSources(libraryId)
+  if (sources.libraryResolving) return null
+  return describeInstructions({
+    typedText: typedText ?? "",
+    template: getPromptTemplateById(templateId),
+    library: sources.library,
+    defaultText: sources.defaultText
+  })
 }
 
 type PlaygroundInstructionsProps = {

@@ -3,6 +3,9 @@ import React from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { useStoreMessageOption } from "@/store/option"
+import { useStoreChatModelSettings } from "@/store/model"
+import { useBuddyManagementStore } from "@/store/buddy-management"
+import { PROMPT_TEMPLATES } from "../SystemPromptTemplates"
 import { useActorStore } from "@/store/actor"
 import { HistorySelectionContext, useHistorySelection } from "@/hooks/chat/useHistorySelection"
 import { createDefaultActorSettings, type ActorSettings } from "@/types/actor"
@@ -75,14 +78,37 @@ vi.mock("@/utils/safe-storage", async (original) => ({
   })
 }))
 
+const instructionsSources = vi.hoisted(() => ({ defaultText: "" }))
+vi.mock("@/services/tldw-server", async (original) => ({
+  ...(await original<typeof import("@/services/tldw-server")>()),
+  systemPromptForNonRagOption: async () => instructionsSources.defaultText
+}))
+vi.mock("@/db/dexie/helpers", async (original) => ({
+  ...(await original<typeof import("@/db/dexie/helpers")>()),
+  getPromptById: async () => null
+}))
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, fallback?: string, values?: Record<string, unknown>) =>
-      (fallback || key).replace(/\{\{(\w+)\}\}/g, (_match, token) =>
-        values?.[token] == null ? "" : String(values[token])
+    // Both call forms: t(key, fallback, values) and t(key, { defaultValue, ...values }).
+    t: (
+      key: string,
+      fallback?: string | Record<string, unknown>,
+      values?: Record<string, unknown>
+    ) => {
+      const options = typeof fallback === "object" ? fallback : values
+      const text =
+        typeof fallback === "string"
+          ? fallback
+          : typeof options?.defaultValue === "string"
+            ? options.defaultValue
+            : key
+      return text.replace(/\{\{(\w+)\}\}/g, (_match, token) =>
+        options?.[token] == null ? "" : String(options[token])
       )
+    }
   })
 }))
+const originalBuddyShow = useBuddyManagementStore.getState().show
 
 vi.mock("@/components/Common/AssistantSelect", () => ({
   AssistantSelect: () => <button data-testid="role-play-identity-select">Mira</button>
@@ -488,6 +514,10 @@ describe("RolePlaySetupDrawer", () => {
     installSettingsLocks()
     useActorStore.getState().reset()
     selectDeclaredChat("history-1", "server-1")
+    instructionsSources.defaultText = ""
+    useStoreMessageOption.setState({ selectedSystemPrompt: null })
+    useStoreChatModelSettings.setState({ systemPrompt: undefined, systemPromptTemplateId: undefined })
+    useBuddyManagementStore.setState({ hostReady: false, currentName: null, show: originalBuddyShow })
     actorSettingsMocks.captureCurrentActorSceneTarget
       .mockReset()
       .mockImplementation((_controller, commandIsCurrent) =>
@@ -573,9 +603,8 @@ describe("RolePlaySetupDrawer", () => {
     expect(screen.getAllByText("Character").length).toBeGreaterThan(0)
     expect(screen.getAllByText("Mira").length).toBeGreaterThan(0)
     expect(screen.getAllByText("Behavior").length).toBeGreaterThan(0)
-    expect(screen.getAllByText("Character Actor").length).toBeGreaterThan(0)
     expect(screen.getByTestId("role-play-identity-select")).toBeInTheDocument()
-    expect(screen.getByTestId("role-play-behavior")).toHaveTextContent("Character Actor")
+    await waitFor(() => expect(screen.getByTestId("role-play-behavior")).toHaveTextContent("None"))
     expect(screen.getByText(/\d+ tokens/)).toBeInTheDocument()
   })
 
@@ -823,12 +852,13 @@ describe("RolePlaySetupDrawer", () => {
   })
 
   it("sends behavior edits to Instructions", async () => {
+    useStoreChatModelSettings.setState({ systemPrompt: "Speak plainly." })
     const onEditInstructions = vi.fn()
     renderDrawer({ onEditInstructions })
     await screen.findByText(/\d+ tokens/)
     const behavior = screen.getByTestId("role-play-behavior")
 
-    expect(behavior).toHaveTextContent("Character Actor")
+    await waitFor(() => expect(behavior).toHaveTextContent("Typed"))
     expect(screen.queryByRole("button", { name: "Choose behavior template" })).toBeNull()
     expect(screen.queryByRole("button", { name: "Clear behavior" })).toBeNull()
     fireEvent.click(within(behavior).getByRole("button", { name: "Edit in Instructions" }))
@@ -837,9 +867,59 @@ describe("RolePlaySetupDrawer", () => {
   })
 
   it("names the default behavior when none is set", async () => {
+    instructionsSources.defaultText = "You are a helpful assistant."
     renderDrawer({ beforeState: { ...beforeState, behavior: null }, onEditInstructions: vi.fn() })
     await screen.findByText(/\d+ tokens/)
-    expect(screen.getByTestId("role-play-behavior")).toHaveTextContent("Default")
+    await waitFor(() =>
+      expect(screen.getByTestId("role-play-behavior")).toHaveTextContent("Default")
+    )
+  })
+
+  it("names the behavior as the Instructions sheet does", async () => {
+    const template = PROMPT_TEMPLATES[0]
+    const readBehavior = async (expected: string) => {
+      const view = renderDrawer({ onEditInstructions: vi.fn() })
+      const behavior = screen.getByTestId("role-play-behavior")
+      await waitFor(() => expect(behavior).toHaveTextContent(expected))
+      const text = behavior.textContent
+      view.unmount()
+      return text
+    }
+    useStoreChatModelSettings.setState({
+      systemPromptTemplateId: template.id,
+      systemPrompt: template.content + " Be terse."
+    })
+    expect(await readBehavior(`Template · ${template.title}`)).toContain("(edited)")
+    useStoreChatModelSettings.setState({ systemPromptTemplateId: undefined, systemPrompt: "Be terse." })
+    expect(await readBehavior("Typed")).not.toContain("(edited)")
+    useStoreChatModelSettings.setState({ systemPrompt: "" })
+    await readBehavior("None")
+  })
+
+  it("hides Avatar while the avatar host isn't ready", async () => {
+    renderDrawer()
+    await screen.findByText(/\d+ tokens/)
+    expect(screen.queryByRole("heading", { name: "Avatar" })).toBeNull()
+  })
+
+  it("opens Avatar settings over the sheet and keeps the draft", async () => {
+    const show = vi.fn()
+    useBuddyManagementStore.setState({ hostReady: true, currentName: "Clockwork owl", show })
+    renderDrawer()
+    await screen.findByText(/\d+ tokens/)
+    expect(screen.getByRole("heading", { name: "Avatar" })).toBeInTheDocument()
+    expect(screen.getByText("Clockwork owl")).toBeInTheDocument()
+    expect(screen.getByText("Decoration only; doesn't change the conversation")).toBeInTheDocument()
+    fireEvent.change(screen.getByRole("textbox", { name: "Scene notes" }), {
+      target: { value: "Edited scene" }
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Change" }))
+    expect(show).toHaveBeenCalledExactlyOnceWith(
+      { scope_type: "conversation", scope_id: "server-1" },
+      null
+    )
+    expect(screen.getByRole("dialog", { name: "Character & scene" })).toBeInTheDocument()
+    expect(screen.getByRole("textbox", { name: "Scene notes" })).toHaveValue("Edited scene")
   })
 
   it("applies the staged scene with one apply callback", async () => {

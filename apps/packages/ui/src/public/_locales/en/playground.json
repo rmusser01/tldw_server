@@ -959,6 +959,18 @@
   "composer_openSceneDirector": {
     "message": "Open Scene Director"
   },
+  "composer_avatar": {
+    "message": "Avatar"
+  },
+  "composer_avatarNone": {
+    "message": "No avatar"
+  },
+  "composer_avatarDecoration": {
+    "message": "Decoration only; doesn't change the conversation"
+  },
+  "composer_avatarChange": {
+    "message": "Change"
+  },
   "composer_characterScene": {
     "message": "Character & scene"
   },
