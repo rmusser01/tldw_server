@@ -2282,6 +2282,35 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     return false
   }, [ed, isOnline, message, saveUnavailable, t])
 
+  /**
+   * A paste into an empty new note created the note, then every upload failed.
+   * The server will not store an empty body, so move the note to Trash (where it
+   * can still be restored): a failed paste leaves nothing behind.
+   */
+  const trashNoteCreatedForUpload = React.useCallback(async (noteId: string): Promise<boolean> => {
+    const operation = beginNoteMutation()
+    try {
+      const version = latestEditorRef.current.selectedVersion
+      if (version == null) return false
+      const ownedRequest = await operation.requestOptions()
+      await bgRequest<any>({
+        ...ownedRequest,
+        path: `/api/v1/notes/${noteId}?expected_version=${encodeURIComponent(String(version))}` as any,
+        method: 'DELETE' as any,
+        headers: { ...ownedRequest.headers, 'expected-version': String(version) }
+      })
+      operation.requireCurrent()
+      latestEditorRef.current.removeRecentNotes([noteId])
+      void operation.refetch()
+      return true
+    } catch (error) {
+      console.warn('[NotesManagerPage] Could not move the note created for a failed paste to Trash:', error)
+      return false
+    } finally {
+      operation.release()
+    }
+  }, [beginNoteMutation])
+
   const openAttachmentPicker = React.useCallback(() => {
     if (editorDisabled || refuseNewNoteAttachment()) return
     ed.attachmentInputRef.current?.click()
@@ -2379,11 +2408,11 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       }
 
       let createdForUpload = false
+      const titleBefore = ed.title
+      const keywordsBefore = [...kw.editorKeywords]
       if (ed.selectedIdRef.current == null) {
         const draftOnlyPlaceholders =
           placeholders.reduce((text, placeholder) => text.replace(placeholder, ''), ed.contentRef.current).trim() === ''
-        const titleBefore = ed.title
-        const keywordsBefore = [...kw.editorKeywords]
         if (!ed.title.trim() && draftOnlyPlaceholders) {
           // Otherwise the server auto-titles the note "Uploading image… #…".
           flushSync(() => ed.setTitle(uploadNames[0].replace(/\.[^.]+$/, '')))
@@ -2463,6 +2492,16 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         } catch {
           // The note stays marked unsaved, as after any failed save.
         }
+      } else if (createdForUpload && String(ed.selectedIdRef.current) === noteId && inserted + notInserted === 0) {
+        // Nothing of the user's is in the note it created: put it in Trash and
+        // give back the draft as it was (same title and tags).
+        if (await trashNoteCreatedForUpload(noteId) && String(ed.selectedIdRef.current) === noteId) {
+          flushSync(() => {
+            resetEditorToEmptyState()
+            ed.setTitle(titleBefore)
+            kw.setEditorKeywords(keywordsBefore)
+          })
+        }
       }
 
       if (inserted + notInserted === 0) {
@@ -2488,7 +2527,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         }))
       }
     },
-    [ed, editorDisabled, kw, message, refuseNewNoteAttachment, t]
+    [ed, editorDisabled, kw, message, refuseNewNoteAttachment, resetEditorToEmptyState, t, trashNoteCreatedForUpload]
   )
 
   const handleAttachmentInputChange = React.useCallback(

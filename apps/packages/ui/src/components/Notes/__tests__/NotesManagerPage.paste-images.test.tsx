@@ -219,6 +219,11 @@ const createCalls = () =>
     ([request]) => request?.path === '/api/v1/notes/' && String(request?.method).toUpperCase() === 'POST'
   )
 
+const noteDeleteCalls = () =>
+  mockBgRequest.mock.calls.filter(
+    ([request]) => String(request?.path).startsWith('/api/v1/notes/22?') && String(request?.method).toUpperCase() === 'DELETE'
+  )
+
 const noteUpdateCalls = () =>
   mockBgRequest.mock.calls.filter(
     ([request]) => request?.path === '/api/v1/notes/22' && String(request?.method).toUpperCase() === 'PUT'
@@ -575,6 +580,26 @@ describe('NotesManagerPage pasting images', () => {
     await waitFor(() =>
       expect(noteUpdateCalls().some(([request]) => request?.body?.content === 'Body')).toBe(true)
     )
+    expect(noteDeleteCalls()).toHaveLength(0)
+  })
+
+  it('moves a note the paste created to Trash when its only upload fails', async () => {
+    uploadImpl = async () => {
+      throw Object.assign(new Error('Request failed (POST /api/v1/notes/22/attachments)'), {
+        status: 413,
+        details: { detail: 'Attachment exceeds maximum size' }
+      })
+    }
+    renderPage()
+
+    pasteFiles(getTextarea(), [png()])
+
+    await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith('Attachment exceeds maximum size'))
+    await waitFor(() => expect(noteDeleteCalls()).toHaveLength(1))
+    expect(noteDeleteCalls()[0][0].path).toBe('/api/v1/notes/22?expected_version=1')
+    await waitFor(() => expect(screen.getByLabelText('Note title')).toHaveValue(''))
+    expect(getTextarea().value).toBe('')
+    expect(noteUpdateCalls()).toHaveLength(0)
   })
 
   it('uses execCommand insertText for the placeholder when available', async () => {
