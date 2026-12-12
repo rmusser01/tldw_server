@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 import os
 from typing import Any
@@ -29,6 +30,8 @@ try:
 except ImportError:
     _DECRYPT_NONCRITICAL_EXCEPTIONS = (TypeError, ValueError, binascii.Error)
 
+MAX_PREVIEW_BYTES = 1024 * 1024
+
 _SCRYPT_PARAMS = {
     "n": 2**14,
     "r": 8,
@@ -42,12 +45,10 @@ class DLQEncryptionError(RuntimeError):
 
 
 def _derive_key_from_passphrase_legacy(passphrase: str) -> bytes:
-    import hashlib
     return hashlib.sha256(passphrase.encode("utf-8")).digest()
 
 
 def _derive_key_from_passphrase(passphrase: str, salt: bytes) -> tuple[bytes, str]:
-    import hashlib
     try:
         key = hashlib.scrypt(
             passphrase.encode("utf-8"),
@@ -61,7 +62,7 @@ def _derive_key_from_passphrase(passphrase: str, salt: bytes) -> tuple[bytes, st
     except (ValueError, MemoryError) as exc:
         allow_weak = env_flag_enabled("EMBEDDINGS_DLQ_ALLOW_WEAK_KDF")
         logger.warning(
-            'DLQ KDF scrypt failed; weak fallback {}. error={}',
+            "DLQ KDF scrypt failed; weak fallback {}. error={}",
             "enabled" if allow_weak else "disabled",
             f"{type(exc).__name__}: {exc}",
         )
@@ -133,56 +134,49 @@ def encrypt_payload_if_configured(payload_obj: dict[str, Any]) -> str | None:
         raise DLQEncryptionError("DLQ encryption failed") from exc
 
 
-def decrypt_payload_if_present(enc_json: str | None) -> dict[str, Any] | None:
-    """Attempt to decrypt an encrypted payload blob; returns dict or None."""
-    if not enc_json:
+def _read_key(obj: dict[str, Any], passphrase: str) -> bytes | None:
+    """Accept only the writer profile and its historical scrypt and SHA-256 formats."""
+    kdf = obj.get("kdf", "sha256")
+    if kdf == "sha256" and "kdf_params" not in obj and "salt" not in obj:
+        return _derive_key_from_passphrase_legacy(passphrase)
+    if kdf != "scrypt":
         return None
-    try:
-        obj = json.loads(enc_json)
-    except (TypeError, ValueError, json.JSONDecodeError):
+    params = obj.get("kdf_params", _SCRYPT_PARAMS)
+    if not isinstance(params, dict) or any(type(value) is not int for value in params.values()):
+        return None
+    if params not in (_SCRYPT_PARAMS, {**_SCRYPT_PARAMS, "n": 2**12}):
+        return None
+    salt = base64.b64decode(obj.get("salt") or "", validate=True)
+    if not 8 <= len(salt) <= 64:
+        return None
+    return hashlib.scrypt(passphrase.encode("utf-8"), salt=salt, **params)
+
+
+def decrypt_payload_if_present(enc_json: str | None) -> dict[str, Any] | None:
+    """Decode bounded DLQ previews. An unreadable record does not invalidate its page."""
+    if not enc_json or len(enc_json) > MAX_PREVIEW_BYTES:
         return None
     key_str = os.getenv("EMBEDDINGS_DLQ_ENCRYPTION_KEY")
     if not key_str:
-        # Without key, cannot decrypt; return None
         return None
     try:
-        kdf = obj.get("kdf")
-        if kdf == "scrypt":
-            salt_b64 = obj.get("salt") or ""
-            salt = base64.b64decode(salt_b64)
-            stored_params = obj.get("kdf_params") or {}
-            if not isinstance(stored_params, dict):
-                stored_params = {}
-            try:
-                import hashlib
-                key = hashlib.scrypt(
-                    key_str.encode("utf-8"),
-                    salt=salt,
-                    n=int(stored_params.get("n", _SCRYPT_PARAMS["n"])),
-                    r=int(stored_params.get("r", _SCRYPT_PARAMS["r"])),
-                    p=int(stored_params.get("p", _SCRYPT_PARAMS["p"])),
-                    dklen=int(stored_params.get("dklen", _SCRYPT_PARAMS["dklen"])),
-                )
-            except (ValueError, MemoryError, TypeError) as exc:
-                logger.debug(
-                    'DLQ decrypt scrypt failed, using legacy KDF: {}',
-                    type(exc).__name__,
-                )
-                key = _derive_key_from_passphrase_legacy(key_str)
+        if len(enc_json.encode("utf-8")) > MAX_PREVIEW_BYTES:
+            return None
+        obj = json.loads(enc_json)
+        if not isinstance(obj, dict):
+            return None
+        if obj.get("alg") == "none" and obj.get("b64") and "kdf" not in obj:
+            raw = base64.b64decode(obj["b64"], validate=True)
+        elif obj.get("alg") == "AESGCM" and obj.get("ct") and obj.get("nonce"):
+            key = _read_key(obj, key_str)
+            if key is None:
+                return None
+            raw = _aesgcm_decrypt(obj, key)
         else:
-            key = _derive_key_from_passphrase_legacy(key_str)
-        raw = _aesgcm_decrypt(obj, key)
+            return None
         if raw is None:
             return None
-        return json.loads(raw.decode("utf-8"))
-    except (
-        AttributeError,
-        MemoryError,
-        OSError,
-        TypeError,
-        UnicodeDecodeError,
-        ValueError,
-        json.JSONDecodeError,
-        binascii.Error,
-    ):
+        decoded = json.loads(raw.decode("utf-8"))
+        return decoded if isinstance(decoded, dict) else None
+    except (AttributeError, MemoryError, OSError, RecursionError, TypeError, ValueError, binascii.Error):
         return None

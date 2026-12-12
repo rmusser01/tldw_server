@@ -60,6 +60,8 @@
 - Error Handling:
   - 4xx for validation/policy; 429 rate limits; 5xx or 503 on provider failures (with breaker trip)
   - DLQ encryption optional via `dlq_crypto.py`
+  - Admins can list failures newest first with `GET /api/v1/embeddings/dlq`. The optional `job_id` filter applies before the `count` limit (1–500). Each call scans up to 1,000 entries. Pass `next_cursor` as `cursor` with the same stage and filter until it is null, even after an empty page. It identifies the first unseen Redis entry.
+  - The preview shows operational identifiers, retry counts, stage, failure time, recognized error categories and quarantine state. It hides raw fields outside that list, payload copies, operator notes and free-form errors. The original record remains available for requeue. Malformed payloads and envelopes larger than 1 MiB have a null preview. Two workers per process handle decoding. Supported encryption formats include legacy SHA-256 and scrypt with N of 4096 or 16384, r of 8, p of 1 and a 32-byte key.
 - Security:
   - AuthNZ on all endpoints; RBAC limiter on create; admin-only for cache/model admin ops
   - No logging of raw inputs or secrets; audit via adapters when present
