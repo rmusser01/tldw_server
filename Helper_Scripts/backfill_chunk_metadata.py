@@ -117,8 +117,8 @@ def backfill_collection(
             collection.update(ids=update_ids, metadatas=updates)
         else:
             documents = raw.get("documents")
-            embeddings = raw.get("embeddings") or []
-            if len(embeddings) < len(ids):
+            embeddings = raw.get("embeddings")
+            if embeddings is None or len(embeddings) < len(ids):
                 raise RuntimeError("Collection lacks embeddings; cannot upsert without update support.")
             emb_map = {ids[i]: embeddings[i] for i in range(len(ids))}
             batch_embs = [emb_map[i] for i in update_ids]
