@@ -1095,7 +1095,7 @@ async def test_sandbox_permission_request_refreshes_runtime_snapshot_when_policy
                 },
             )()
 
-        async def get_session(self, _session_id: str):
+        async def get_session_metadata(self, _session_id: str):
             return self.record
 
         async def update_policy_snapshot_state(self, _session_id: str, **kwargs):
@@ -1218,7 +1218,7 @@ async def test_low_risk_permission_reuses_cached_runtime_snapshot(monkeypatch) -
                 },
             )()
 
-        async def get_session(self, _session_id: str):
+        async def get_session_metadata(self, _session_id: str):
             return self.record
 
         async def update_policy_snapshot_state(self, _session_id: str, **kwargs):
