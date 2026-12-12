@@ -802,6 +802,22 @@ class McpHubRepo:
         rows = await cursor.fetchall()
         return [self._row_to_dict(row) for row in rows]
 
+    async def _insert_id(self, query: str, params: tuple[Any, ...], *, conn: Any | None = None) -> int | None:
+        """Read the primary key from this INSERT, respecting a caller-owned transaction."""
+        if getattr(self.db_pool, "pool", None) is not None:
+            returning = f"{query} RETURNING id"
+            row = (
+                await self.db_pool.fetchone(returning, params)
+                if conn is None
+                else await self._conn_fetchone(conn, returning, params)
+            )
+            return int(row["id"]) if row else None
+
+        cursor = (
+            await self.db_pool.execute(query, params) if conn is None else await self._conn_execute(conn, query, params)
+        )
+        return cursor.lastrowid
+
     async def create_governance_pack(
         self,
         *,
@@ -899,59 +915,10 @@ class McpHubRepo:
                 normalized_ir_json, is_active_install, created_by, updated_by, created_at, updated_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """
-        if conn is None:
-            await self.db_pool.execute(query, params)
-            row = await self.db_pool.fetchone(
-                """
-                SELECT id
-                FROM mcp_governance_packs
-                WHERE pack_id = ?
-                  AND pack_version = ?
-                  AND owner_scope_type = ?
-                  AND (
-                    (owner_scope_id IS NULL AND ? IS NULL)
-                    OR owner_scope_id = ?
-                  )
-                ORDER BY id DESC
-                LIMIT 1
-                """,
-                (
-                    str(pack_id or "").strip(),
-                    str(pack_version or "").strip(),
-                    scope_type,
-                    owner_scope_id,
-                    owner_scope_id,
-                ),
-            )
-        else:
-            await self._conn_execute(conn, query, params)
-            row = await self._conn_fetchone(
-                conn,
-                """
-                SELECT id
-                FROM mcp_governance_packs
-                WHERE pack_id = ?
-                  AND pack_version = ?
-                  AND owner_scope_type = ?
-                  AND (
-                    (owner_scope_id IS NULL AND ? IS NULL)
-                    OR owner_scope_id = ?
-                  )
-                ORDER BY id DESC
-                LIMIT 1
-                """,
-                (
-                    str(pack_id or "").strip(),
-                    str(pack_version or "").strip(),
-                    scope_type,
-                    owner_scope_id,
-                    owner_scope_id,
-                ),
-            )
-        if not row:
+        inserted_id = await self._insert_id(query, params, conn=conn)
+        if inserted_id is None:
             return {}
-        created = await self.get_governance_pack(int(row["id"]), conn=conn)
-        return created or {}
+        return await self.get_governance_pack(inserted_id, conn=conn) or {}
 
     async def get_governance_pack(self, governance_pack_id: int, *, conn: Any | None = None) -> dict[str, Any] | None:
         query = """
@@ -1104,8 +1071,8 @@ class McpHubRepo:
                    normalized_ir_json, is_active_install, superseded_by_governance_pack_id,
                    installed_from_upgrade_id, created_by, updated_by, created_at, updated_at
             FROM mcp_governance_packs
-            WHERE (? IS NULL OR owner_scope_type = ?)
-              AND (? IS NULL OR owner_scope_id = ?)
+            WHERE (CAST(? AS TEXT) IS NULL OR owner_scope_type = ?)
+              AND (CAST(? AS INTEGER) IS NULL OR owner_scope_id = ?)
             ORDER BY pack_id, pack_version, id
             """,
             (
@@ -1125,8 +1092,7 @@ class McpHubRepo:
             "DELETE FROM mcp_governance_packs WHERE id = ?",
             (int(governance_pack_id),),
         )
-        rowcount = getattr(cursor, "rowcount", 0)
-        return bool(rowcount and rowcount > 0)
+        return self._command_touched_rows(cursor)
 
     async def create_governance_pack_source_candidate(
         self,
@@ -1191,27 +1157,10 @@ class McpHubRepo:
                 verification_result_code, verification_warning_code, source_fetched_at, fetched_by, created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """
-        row: dict[str, Any] | None = None
-        if conn is None:
-            if getattr(self.db_pool, "pool", None) is not None:
-                row = await self.db_pool.fetchone(f"{query} RETURNING id", params)
-            else:
-                cursor = await self.db_pool.execute(query, params)
-                inserted_id = getattr(cursor, "lastrowid", None)
-                if inserted_id is not None:
-                    row = {"id": inserted_id}
-        else:
-            if getattr(self.db_pool, "pool", None) is not None:
-                row = await self._conn_fetchone(conn, f"{query} RETURNING id", params)
-            else:
-                cursor = await self._conn_execute(conn, query, params)
-                inserted_id = getattr(cursor, "lastrowid", None)
-                if inserted_id is not None:
-                    row = {"id": inserted_id}
-        if not row:
+        inserted_id = await self._insert_id(query, params, conn=conn)
+        if inserted_id is None:
             return {}
-        created = await self.get_governance_pack_source_candidate(int(row["id"]), conn=conn)
-        return created or {}
+        return await self.get_governance_pack_source_candidate(inserted_id, conn=conn) or {}
 
     async def get_governance_pack_source_candidate(
         self,
@@ -1377,27 +1326,10 @@ class McpHubRepo:
                 accepted_resolutions_json, failure_summary, planned_at, executed_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """
-        row: dict[str, Any] | None = None
-        if conn is None:
-            if getattr(self.db_pool, "pool", None) is not None:
-                row = await self.db_pool.fetchone(f"{query} RETURNING id", params)
-            else:
-                cursor = await self.db_pool.execute(query, params)
-                inserted_id = getattr(cursor, "lastrowid", None)
-                if inserted_id is not None:
-                    row = {"id": inserted_id}
-        else:
-            if getattr(self.db_pool, "pool", None) is not None:
-                row = await self._conn_fetchone(conn, f"{query} RETURNING id", params)
-            else:
-                cursor = await self._conn_execute(conn, query, params)
-                inserted_id = getattr(cursor, "lastrowid", None)
-                if inserted_id is not None:
-                    row = {"id": inserted_id}
-        if not row:
+        inserted_id = await self._insert_id(query, params, conn=conn)
+        if inserted_id is None:
             return {}
-        created = await self.get_governance_pack_upgrade(int(row["id"]), conn=conn)
-        return created or {}
+        return await self.get_governance_pack_upgrade(inserted_id, conn=conn) or {}
 
     async def get_governance_pack_upgrade(
         self,
@@ -1440,7 +1372,7 @@ class McpHubRepo:
             WHERE pack_id = ?
               AND owner_scope_type = ?
               AND (
-                (owner_scope_id IS NULL AND ? IS NULL)
+                (owner_scope_id IS NULL AND CAST(? AS INTEGER) IS NULL)
                 OR owner_scope_id = ?
               )
             ORDER BY id
@@ -1661,9 +1593,9 @@ class McpHubRepo:
                    supported_environment_requirements_json, is_active, created_by, updated_by,
                    created_at, updated_at
             FROM mcp_capability_adapter_mappings
-            WHERE (? IS NULL OR owner_scope_type = ?)
-              AND (? IS NULL OR owner_scope_id = ?)
-              AND (? IS NULL OR capability_name = ?)
+            WHERE (CAST(? AS TEXT) IS NULL OR owner_scope_type = ?)
+              AND (CAST(? AS INTEGER) IS NULL OR owner_scope_id = ?)
+              AND (CAST(? AS TEXT) IS NULL OR capability_name = ?)
             ORDER BY capability_name, mapping_id, id
             """,
             (
@@ -1809,8 +1741,7 @@ class McpHubRepo:
             "DELETE FROM mcp_capability_adapter_mappings WHERE id = ?",
             (int(capability_adapter_mapping_id),),
         )
-        rowcount = getattr(cursor, "rowcount", 0)
-        return bool(rowcount and rowcount > 0)
+        return self._command_touched_rows(cursor)
 
     async def find_active_capability_mapping(
         self,
@@ -1870,7 +1801,7 @@ class McpHubRepo:
         now = datetime.now(timezone.utc)
         ts = now if getattr(self.db_pool, "pool", None) is not None else now.isoformat()
         active_value: bool | int = is_active if getattr(self.db_pool, "pool", None) is not None else int(is_active)
-        await self.db_pool.execute(
+        inserted_id = await self._insert_id(
             """
             INSERT INTO mcp_acp_profiles (
                 name, description, owner_scope_type, owner_scope_id, profile_json, is_active,
@@ -1890,25 +1821,9 @@ class McpHubRepo:
                 ts,
             ),
         )
-        row = await self.db_pool.fetchone(
-            """
-            SELECT id
-            FROM mcp_acp_profiles
-            WHERE name = ?
-              AND owner_scope_type = ?
-              AND (
-                (owner_scope_id IS NULL AND ? IS NULL)
-                OR owner_scope_id = ?
-              )
-            ORDER BY id DESC
-            LIMIT 1
-            """,
-            (name.strip(), scope_type, owner_scope_id, owner_scope_id),
-        )
-        if not row:
+        if inserted_id is None:
             return {}
-        created = await self.get_acp_profile(int(row["id"]))
-        return created or {}
+        return await self.get_acp_profile(inserted_id) or {}
 
     async def get_acp_profile(self, profile_id: int) -> dict[str, Any] | None:
         row = await self.db_pool.fetchone(
@@ -1941,8 +1856,8 @@ class McpHubRepo:
             SELECT id, name, description, owner_scope_type, owner_scope_id, profile_json, is_active,
                    created_by, updated_by, created_at, updated_at
             FROM mcp_acp_profiles
-            WHERE (? IS NULL OR owner_scope_type = ?)
-              AND (? IS NULL OR owner_scope_id = ?)
+            WHERE (CAST(? AS TEXT) IS NULL OR owner_scope_type = ?)
+              AND (CAST(? AS INTEGER) IS NULL OR owner_scope_id = ?)
             ORDER BY name, id
             """,
             (
@@ -2019,8 +1934,7 @@ class McpHubRepo:
             "DELETE FROM mcp_acp_profiles WHERE id = ?",
             (int(profile_id),),
         )
-        rowcount = getattr(cursor, "rowcount", 0)
-        return bool(rowcount and rowcount > 0)
+        return self._command_touched_rows(cursor)
 
     async def create_permission_profile(
         self,
@@ -2066,45 +1980,10 @@ class McpHubRepo:
                 policy_document_json, is_active, is_immutable, created_by, updated_by, created_at, updated_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """
-        if conn is None:
-            await self.db_pool.execute(query, params)
-            row = await self.db_pool.fetchone(
-                """
-                SELECT id
-                FROM mcp_permission_profiles
-                WHERE name = ?
-                  AND owner_scope_type = ?
-                  AND (
-                    (owner_scope_id IS NULL AND CAST(? AS INTEGER) IS NULL)
-                    OR owner_scope_id = ?
-                  )
-                ORDER BY id DESC
-                LIMIT 1
-                """,
-                (name.strip(), scope_type, owner_scope_id, owner_scope_id),
-            )
-        else:
-            await self._conn_execute(conn, query, params)
-            row = await self._conn_fetchone(
-                conn,
-                """
-                SELECT id
-                FROM mcp_permission_profiles
-                WHERE name = ?
-                  AND owner_scope_type = ?
-                  AND (
-                    (owner_scope_id IS NULL AND CAST(? AS INTEGER) IS NULL)
-                    OR owner_scope_id = ?
-                  )
-                ORDER BY id DESC
-                LIMIT 1
-                """,
-                (name.strip(), scope_type, owner_scope_id, owner_scope_id),
-            )
-        if not row:
+        inserted_id = await self._insert_id(query, params, conn=conn)
+        if inserted_id is None:
             return {}
-        created = await self.get_permission_profile(int(row["id"]), conn=conn)
-        return created or {}
+        return await self.get_permission_profile(inserted_id, conn=conn) or {}
 
     async def get_permission_profile(self, profile_id: int, *, conn: Any | None = None) -> dict[str, Any] | None:
         query = """
@@ -2354,8 +2233,7 @@ class McpHubRepo:
             "DELETE FROM mcp_permission_profiles WHERE id = ?",
             (int(profile_id),),
         )
-        rowcount = getattr(cursor, "rowcount", 0)
-        return bool(rowcount and rowcount > 0)
+        return self._command_touched_rows(cursor)
 
     async def create_path_scope_object(
         self,
@@ -2372,7 +2250,7 @@ class McpHubRepo:
         now = datetime.now(timezone.utc)
         ts = now if getattr(self.db_pool, "pool", None) is not None else now.isoformat()
         active_value: bool | int = is_active if getattr(self.db_pool, "pool", None) is not None else int(is_active)
-        await self.db_pool.execute(
+        inserted_id = await self._insert_id(
             """
             INSERT INTO mcp_path_scope_objects (
                 name, description, owner_scope_type, owner_scope_id, path_scope_document_json, is_active,
@@ -2392,25 +2270,9 @@ class McpHubRepo:
                 ts,
             ),
         )
-        row = await self.db_pool.fetchone(
-            """
-            SELECT id
-            FROM mcp_path_scope_objects
-            WHERE name = ?
-              AND owner_scope_type = ?
-              AND (
-                (owner_scope_id IS NULL AND ? IS NULL)
-                OR owner_scope_id = ?
-              )
-            ORDER BY id DESC
-            LIMIT 1
-            """,
-            (name.strip(), scope_type, owner_scope_id, owner_scope_id),
-        )
-        if not row:
+        if inserted_id is None:
             return {}
-        created = await self.get_path_scope_object(int(row["id"]))
-        return created or {}
+        return await self.get_path_scope_object(inserted_id) or {}
 
     async def get_path_scope_object(self, path_scope_object_id: int) -> dict[str, Any] | None:
         row = await self.db_pool.fetchone(
@@ -2441,8 +2303,8 @@ class McpHubRepo:
             SELECT id, name, description, owner_scope_type, owner_scope_id, path_scope_document_json, is_active,
                    created_by, updated_by, created_at, updated_at
             FROM mcp_path_scope_objects
-            WHERE (? IS NULL OR owner_scope_type = ?)
-              AND (? IS NULL OR owner_scope_id = ?)
+            WHERE (CAST(? AS TEXT) IS NULL OR owner_scope_type = ?)
+              AND (CAST(? AS INTEGER) IS NULL OR owner_scope_id = ?)
             ORDER BY name, id
             """,
             (
@@ -2523,8 +2385,7 @@ class McpHubRepo:
             "DELETE FROM mcp_path_scope_objects WHERE id = ?",
             (int(path_scope_object_id),),
         )
-        rowcount = getattr(cursor, "rowcount", 0)
-        return bool(rowcount and rowcount > 0)
+        return self._command_touched_rows(cursor)
 
     async def create_workspace_set_object(
         self,
@@ -2550,15 +2411,10 @@ class McpHubRepo:
                 created_by, updated_by, created_at, updated_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """
-        if is_postgres:
-            row = await self.db_pool.fetchone(f"{query} RETURNING id", params)
-            inserted_id = row["id"] if row else None
-        else:
-            cursor = await self.db_pool.execute(query, params)
-            inserted_id = cursor.lastrowid
+        inserted_id = await self._insert_id(query, params)
         if inserted_id is None:
             return {}
-        return await self.get_workspace_set_object(int(inserted_id)) or {}
+        return await self.get_workspace_set_object(inserted_id) or {}
 
     async def get_workspace_set_object(self, workspace_set_object_id: int) -> dict[str, Any] | None:
         row = await self.db_pool.fetchone(
@@ -2683,7 +2539,7 @@ class McpHubRepo:
         now = datetime.now(timezone.utc)
         ts = now if getattr(self.db_pool, "pool", None) is not None else now.isoformat()
         active_value: bool | int = is_active if getattr(self.db_pool, "pool", None) is not None else int(is_active)
-        await self.db_pool.execute(
+        inserted_id = await self._insert_id(
             """
             INSERT INTO mcp_shared_workspaces (
                 workspace_id, display_name, absolute_root, owner_scope_type, owner_scope_id, is_active,
@@ -2703,25 +2559,9 @@ class McpHubRepo:
                 ts,
             ),
         )
-        row = await self.db_pool.fetchone(
-            """
-            SELECT id
-            FROM mcp_shared_workspaces
-            WHERE workspace_id = ?
-              AND owner_scope_type = ?
-              AND (
-                (owner_scope_id IS NULL AND ? IS NULL)
-                OR owner_scope_id = ?
-              )
-            ORDER BY id DESC
-            LIMIT 1
-            """,
-            (workspace_value, scope_type, owner_scope_id, owner_scope_id),
-        )
-        if not row:
+        if inserted_id is None:
             return {}
-        created = await self.get_shared_workspace_entry(int(row["id"]))
-        return created or {}
+        return await self.get_shared_workspace_entry(inserted_id) or {}
 
     async def get_shared_workspace_entry(self, shared_workspace_id: int) -> dict[str, Any] | None:
         row = await self.db_pool.fetchone(
@@ -2847,8 +2687,7 @@ class McpHubRepo:
             "DELETE FROM mcp_shared_workspaces WHERE id = ?",
             (int(shared_workspace_id),),
         )
-        rowcount = getattr(cursor, "rowcount", 0)
-        return bool(rowcount and rowcount > 0)
+        return self._command_touched_rows(cursor)
 
     async def list_workspace_set_member_ids_by_scope(
         self, *, owner_scope_type: str | None, owner_scope_id: int | None,
@@ -2979,67 +2818,10 @@ class McpHubRepo:
                 created_by, updated_by, created_at, updated_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """
-        if conn is None:
-            await self.db_pool.execute(query, params)
-            row = await self.db_pool.fetchone(
-                """
-                SELECT id
-                FROM mcp_policy_assignments
-                WHERE target_type = ?
-                  AND (
-                    (target_id IS NULL AND CAST(? AS TEXT) IS NULL)
-                    OR target_id = ?
-                  )
-                  AND owner_scope_type = ?
-                  AND (
-                    (owner_scope_id IS NULL AND CAST(? AS INTEGER) IS NULL)
-                    OR owner_scope_id = ?
-                  )
-                ORDER BY id DESC
-                LIMIT 1
-                """,
-                (
-                    normalized_target_type,
-                    normalized_target_id,
-                    normalized_target_id,
-                    scope_type,
-                    owner_scope_id,
-                    owner_scope_id,
-                ),
-            )
-        else:
-            await self._conn_execute(conn, query, params)
-            row = await self._conn_fetchone(
-                conn,
-                """
-                SELECT id
-                FROM mcp_policy_assignments
-                WHERE target_type = ?
-                  AND (
-                    (target_id IS NULL AND CAST(? AS TEXT) IS NULL)
-                    OR target_id = ?
-                  )
-                  AND owner_scope_type = ?
-                  AND (
-                    (owner_scope_id IS NULL AND CAST(? AS INTEGER) IS NULL)
-                    OR owner_scope_id = ?
-                  )
-                ORDER BY id DESC
-                LIMIT 1
-                """,
-                (
-                    normalized_target_type,
-                    normalized_target_id,
-                    normalized_target_id,
-                    scope_type,
-                    owner_scope_id,
-                    owner_scope_id,
-                ),
-            )
-        if not row:
+        inserted_id = await self._insert_id(query, params, conn=conn)
+        if inserted_id is None:
             return {}
-        created = await self.get_policy_assignment(int(row["id"]), conn=conn)
-        return created or {}
+        return await self.get_policy_assignment(inserted_id, conn=conn) or {}
 
     async def get_policy_assignment(self, assignment_id: int, *, conn: Any | None = None) -> dict[str, Any] | None:
         query = """
@@ -3230,8 +3012,7 @@ class McpHubRepo:
             "DELETE FROM mcp_policy_assignments WHERE id = ?",
             (int(assignment_id),),
         )
-        rowcount = getattr(cursor, "rowcount", 0)
-        return bool(rowcount and rowcount > 0)
+        return self._command_touched_rows(cursor)
 
     async def list_policy_assignment_workspaces(self, assignment_id: int) -> list[dict[str, Any]]:
         rows = await self.db_pool.fetchall(
@@ -3299,8 +3080,7 @@ class McpHubRepo:
             """,
             (int(assignment_id), str(workspace_id or "").strip()),
         )
-        rowcount = getattr(cursor, "rowcount", 0)
-        return bool(rowcount and rowcount > 0)
+        return self._command_touched_rows(cursor)
 
     async def get_policy_override_by_assignment(
         self,
@@ -3425,8 +3205,7 @@ class McpHubRepo:
             "DELETE FROM mcp_policy_overrides WHERE assignment_id = ?",
             (int(assignment_id),),
         )
-        rowcount = getattr(cursor, "rowcount", 0)
-        return bool(rowcount and rowcount > 0)
+        return self._command_touched_rows(cursor)
 
     async def create_approval_policy(
         self,
@@ -3470,45 +3249,10 @@ class McpHubRepo:
                 is_immutable, created_by, updated_by, created_at, updated_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """
-        if conn is None:
-            await self.db_pool.execute(query, params)
-            row = await self.db_pool.fetchone(
-                """
-                SELECT id
-                FROM mcp_approval_policies
-                WHERE name = ?
-                  AND owner_scope_type = ?
-                  AND (
-                    (owner_scope_id IS NULL AND ? IS NULL)
-                    OR owner_scope_id = ?
-                  )
-                ORDER BY id DESC
-                LIMIT 1
-                """,
-                (name.strip(), scope_type, owner_scope_id, owner_scope_id),
-            )
-        else:
-            await self._conn_execute(conn, query, params)
-            row = await self._conn_fetchone(
-                conn,
-                """
-                SELECT id
-                FROM mcp_approval_policies
-                WHERE name = ?
-                  AND owner_scope_type = ?
-                  AND (
-                    (owner_scope_id IS NULL AND ? IS NULL)
-                    OR owner_scope_id = ?
-                  )
-                ORDER BY id DESC
-                LIMIT 1
-                """,
-                (name.strip(), scope_type, owner_scope_id, owner_scope_id),
-            )
-        if not row:
+        inserted_id = await self._insert_id(query, params, conn=conn)
+        if inserted_id is None:
             return {}
-        created = await self.get_approval_policy(int(row["id"]), conn=conn)
-        return created or {}
+        return await self.get_approval_policy(inserted_id, conn=conn) or {}
 
     async def get_approval_policy(self, approval_policy_id: int, *, conn: Any | None = None) -> dict[str, Any] | None:
         query = """
@@ -3543,8 +3287,8 @@ class McpHubRepo:
                    is_immutable,
                    created_by, updated_by, created_at, updated_at
             FROM mcp_approval_policies
-            WHERE (? IS NULL OR owner_scope_type = ?)
-              AND (? IS NULL OR owner_scope_id = ?)
+            WHERE (CAST(? AS TEXT) IS NULL OR owner_scope_type = ?)
+              AND (CAST(? AS INTEGER) IS NULL OR owner_scope_id = ?)
             ORDER BY name, id
             """,
             (
@@ -3636,8 +3380,7 @@ class McpHubRepo:
             "DELETE FROM mcp_approval_policies WHERE id = ?",
             (int(approval_policy_id),),
         )
-        rowcount = getattr(cursor, "rowcount", 0)
-        return bool(rowcount and rowcount > 0)
+        return self._command_touched_rows(cursor)
 
     async def create_approval_decision(
         self,
@@ -3665,51 +3408,48 @@ class McpHubRepo:
         )
         now = datetime.now(timezone.utc)
         created_at = now if getattr(self.db_pool, "pool", None) is not None else now.isoformat()
-        await self.db_pool.execute(
-            """
+        params = (
+            approval_policy_id,
+            str(context_key).strip(),
+            str(conversation_id).strip() if conversation_id is not None else None,
+            str(tool_name).strip(),
+            str(scope_key).strip(),
+            normalized_decision,
+            consume_value,
+            normalized_expires_at,
+            None,
+            actor_id,
+            created_at,
+        )
+        query = """
             INSERT INTO mcp_approval_decisions (
                 approval_policy_id, context_key, conversation_id, tool_name, scope_key,
                 decision, consume_on_match, expires_at, consumed_at, created_by, created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                approval_policy_id,
-                str(context_key).strip(),
-                str(conversation_id).strip() if conversation_id is not None else None,
-                str(tool_name).strip(),
-                str(scope_key).strip(),
-                normalized_decision,
-                consume_value,
-                normalized_expires_at,
-                None,
-                actor_id,
-                created_at,
-            ),
-        )
-        row = await self.db_pool.fetchone(
             """
-            SELECT id, approval_policy_id, context_key, conversation_id, tool_name, scope_key,
-                   decision, consume_on_match, expires_at, consumed_at, created_by, created_at
-            FROM mcp_approval_decisions
-            WHERE context_key = ?
-              AND (
-                (conversation_id IS NULL AND ? IS NULL)
-                OR conversation_id = ?
-              )
-              AND tool_name = ?
-              AND scope_key = ?
-            ORDER BY id DESC
-            LIMIT 1
-            """,
-            (
-                str(context_key).strip(),
-                str(conversation_id).strip() if conversation_id is not None else None,
-                str(conversation_id).strip() if conversation_id is not None else None,
-                str(tool_name).strip(),
-                str(scope_key).strip(),
-            ),
-        )
-        return self._normalize_approval_decision_row(self._row_to_dict(row) if row else None) or {}
+        if getattr(self.db_pool, "pool", None) is not None:
+            row = await self.db_pool.fetchone(
+                f"""{query}
+                RETURNING id, approval_policy_id, context_key, conversation_id, tool_name, scope_key,
+                          decision, consume_on_match, expires_at, consumed_at, created_by, created_at
+                """,
+                params,
+            )
+        else:
+            # SQLite versions without RETURNING still expose this INSERT's primary key.
+            async with self.db_pool.transaction() as conn:
+                inserted_id = await self._insert_id(query, params, conn=conn)
+                row = await self._conn_fetchone(
+                    conn,
+                    """
+                    SELECT id, approval_policy_id, context_key, conversation_id, tool_name, scope_key,
+                           decision, consume_on_match, expires_at, consumed_at, created_by, created_at
+                    FROM mcp_approval_decisions
+                    WHERE id = ?
+                    """,
+                    (inserted_id,),
+                )
+        return self._normalize_approval_decision_row(row) or {}
 
     async def find_active_approval_decision(
         self,
@@ -3727,15 +3467,15 @@ class McpHubRepo:
             SELECT id, approval_policy_id, context_key, conversation_id, tool_name, scope_key,
                    decision, consume_on_match, expires_at, consumed_at, created_by, created_at
             FROM mcp_approval_decisions
-            WHERE (? IS NULL OR approval_policy_id = ?)
+            WHERE (CAST(? AS INTEGER) IS NULL OR approval_policy_id = ?)
               AND context_key = ?
               AND (
-                (? IS NULL AND conversation_id IS NULL)
+                (CAST(? AS TEXT) IS NULL AND conversation_id IS NULL)
                 OR conversation_id = ?
               )
               AND tool_name = ?
               AND scope_key = ?
-              AND (? IS NULL OR decision = ?)
+              AND (CAST(? AS TEXT) IS NULL OR decision = ?)
             ORDER BY id DESC
             """,
             (
@@ -3840,10 +3580,10 @@ class McpHubRepo:
                 SELECT id, approval_policy_id, context_key, conversation_id, tool_name, scope_key,
                        decision, consume_on_match, expires_at, consumed_at, created_by, created_at
                 FROM mcp_approval_decisions
-                WHERE (? IS NULL OR approval_policy_id = ?)
+                WHERE (CAST(? AS INTEGER) IS NULL OR approval_policy_id = ?)
                   AND context_key = ?
                   AND (
-                    (? IS NULL AND conversation_id IS NULL)
+                    (CAST(? AS TEXT) IS NULL AND conversation_id IS NULL)
                     OR conversation_id = ?
                   )
                   AND tool_name = ?
@@ -4284,8 +4024,7 @@ class McpHubRepo:
             "DELETE FROM mcp_external_server_secrets WHERE server_id = ?",
             (server_id.strip(),),
         )
-        rowcount = getattr(cursor, "rowcount", 0)
-        return bool(rowcount and rowcount > 0)
+        return self._command_touched_rows(cursor)
 
     async def create_external_server_credential_slot(
         self,
@@ -4459,8 +4198,7 @@ class McpHubRepo:
                 _normalize_slot_name(slot_name),
             ),
         )
-        rowcount = getattr(cursor, "rowcount", 0)
-        if not (rowcount and rowcount > 0):
+        if not self._command_touched_rows(cursor):
             return None
         return await self.get_external_server_credential_slot(server_id=server_id, slot_name=slot_name)
 
@@ -4478,8 +4216,7 @@ class McpHubRepo:
             """,
             (server_id.strip(), _normalize_slot_name(slot_name)),
         )
-        rowcount = getattr(cursor, "rowcount", 0)
-        return bool(rowcount and rowcount > 0)
+        return self._command_touched_rows(cursor)
 
     async def get_external_server_default_slot(
         self,
@@ -4571,8 +4308,7 @@ class McpHubRepo:
             "DELETE FROM mcp_external_server_slot_secrets WHERE slot_id = ?",
             (int(slot["id"]),),
         )
-        rowcount = getattr(cursor, "rowcount", 0)
-        return bool(rowcount and rowcount > 0)
+        return self._command_touched_rows(cursor)
 
     async def upsert_credential_binding(
         self,
@@ -4777,5 +4513,4 @@ class McpHubRepo:
                 _normalize_slot_name(slot_name, allow_blank=True),
             ),
         )
-        rowcount = getattr(cursor, "rowcount", 0)
-        return bool(rowcount and rowcount > 0)
+        return self._command_touched_rows(cursor)
