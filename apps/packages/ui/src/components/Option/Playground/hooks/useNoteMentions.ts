@@ -11,9 +11,9 @@
  * query on one account: a newer query, or another account, hides them until
  * its own search is back, so a fast Enter can't pick a stale note.
  *
- * An account refused Notes (a 403) keeps the picker's reason in place of
- * results and searches no more until the account changes (W7-9b,
- * hooks/chat/notes-read-access.ts).
+ * When the picker's own search is refused (a 403), the picker shows the
+ * reason in place of results and stops searching until the account changes
+ * or five minutes pass (W7-9b, hooks/chat/notes-read-access.ts).
  */
 import React from "react"
 import { recordNotesReadFailure, useNotesReadable } from "@/hooks/chat/notes-read-access"
@@ -135,10 +135,9 @@ export const useNoteMentions = ({
       let note: NoteRow
       try {
         note = await fetchNote(row.id, controller.signal)
-      } catch (error) {
-        if (controller.signal.aborted) return
-        recordNotesReadFailure(error)
-        setSearch({ key, status: "error", rows: [] })
+      } catch {
+        // One refused note doesn't speak for the account (W7-9b review).
+        if (!controller.signal.aborted) setSearch({ key, status: "error", rows: [] })
         return
       }
       // A newer query, draft or account makes this pick stale.

@@ -285,6 +285,21 @@ describe("ComposerTextarea note mentions", () => {
     expect(screen.queryByText(NOTES_DENIED)).toBeNull()
   })
 
+  // W7-9b review: only the picker's own search speaks for the account.
+  it("keeps searching after one note is refused", async () => {
+    io.getNote.mockRejectedValueOnce(Object.assign(new Error("Forbidden"), { status: 403 }))
+    const { props, rerender } = renderComposer({ value: "@reb", displayValue: "@reb" })
+    const textarea = typedAtEnd()
+    await screen.findByRole("option", { name: /Rebase notes/ })
+    await act(async () => { fireEvent.keyDown(textarea, { key: "Enter" }) })
+    expect((await screen.findAllByText("Couldn't search your notes.")).length).toBeGreaterThan(0)
+    rerender(<MemoryRouter><ComposerTextarea {...({ ...props, value: "@rel", displayValue: "@rel" } as any)} /></MemoryRouter>)
+    typedAtEnd()
+    await screen.findByRole("option", { name: /Release checklist/ })
+    await waitFor(() => expect(io.searchNotes).toHaveBeenCalledWith("rel", expect.anything(), expect.anything()))
+    expect(screen.queryByText(NOTES_DENIED)).toBeNull()
+  })
+
   it("is off when the server has no Notes", async () => {
     io.hasNotes = false
     renderComposer({ value: "@reb", displayValue: "@reb" })

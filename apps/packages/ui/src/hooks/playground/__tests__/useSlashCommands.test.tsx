@@ -232,6 +232,26 @@ describe("playground useSlashCommands: /new, /prompt and server commands", () =>
     expect(result.current.filteredSlashCommands.map((item) => item.command)).toContain("note")
   })
 
+  // W7-9b review: access can be granted without an account change (a token
+  // refresh, or a re-login as the same user), so a refusal lapses on its own.
+  it("offers /note again five minutes after a refusal", () => {
+    vi.useFakeTimers()
+    try {
+      const { result, rerender } = renderHook(() => useSlashCommands({ ...baseParams, currentMessage: "/no" }))
+      act(() => { recordNotesReadFailure(Object.assign(new Error("Forbidden"), { status: 403 })) })
+      rerender()
+      expect(result.current.filteredSlashCommands.map((item) => item.command)).not.toContain("note")
+      act(() => { vi.advanceTimersByTime(5 * 60 * 1000 - 1) })
+      rerender()
+      expect(result.current.filteredSlashCommands.map((item) => item.command)).not.toContain("note")
+      act(() => { vi.advanceTimersByTime(1) })
+      rerender()
+      expect(result.current.filteredSlashCommands.map((item) => item.command)).toContain("note")
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("clears the chat's saved draft before a standalone command runs, then places the text after it", () => {
     const calls: string[] = []
     const { result } = renderHook(() =>
