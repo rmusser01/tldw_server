@@ -1,6 +1,6 @@
 import { KnowledgeNoteHistory } from "./KnowledgeNoteHistory"
 import React from 'react'
-import type { InputRef } from 'antd'
+import type { InputRef, MenuProps } from 'antd'
 import { Input, Typography, Select, Button, Dropdown, Tooltip, Spin } from 'antd'
 import {
   Sparkles as SparklesIcon,
@@ -12,7 +12,9 @@ import {
   ListChecks as ListChecksIcon,
   Link2 as LinkIcon,
   Code2 as CodeIcon,
-  Paperclip as PaperclipIcon
+  Paperclip as PaperclipIcon,
+  Keyboard as KeyboardIcon,
+  ChevronDown as ChevronDownIcon
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { UNAVAILABLE_STATE_LABEL, getDesignSystemState } from '@/design-system'
@@ -621,6 +623,20 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
     }
     setInspectorChoice(open)
   }
+  const assistDisabled = editorDisabled || content.trim().length === 0
+  const assistMenuItems: MenuProps['items'] = (
+    [
+      ['summarize', 'assistSummarizeAction', 'Summarize', 'notes-assist-summarize'],
+      ['expand_outline', 'assistExpandOutlineAction', 'Expand outline', 'notes-assist-expand-outline'],
+      ['suggest_keywords', 'assistSuggestKeywordsAction', 'Suggest tags', 'notes-assist-suggest-keywords']
+    ] as const
+  ).map(([key, labelKey, defaultValue, testId]) => ({
+    key,
+    label: t(`option:notesSearch.${labelKey}`, { defaultValue }),
+    icon: (<SparklesIcon className="w-4 h-4" />),
+    disabled: assistDisabled,
+    'data-testid': testId
+  }))
   const hasSourceHistory = Boolean(onRestoreSourceHistory) || resolveKnowledgeNoteProvenance(sourceHistory).provenance != null
   const inspectorToggleRef = React.useRef<HTMLButtonElement>(null)
   const [inspectorTab, setInspectorTab] = React.useState<NotesInspectorTab>('all')
@@ -1168,15 +1184,13 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
               size="small"
               type="text"
               onClick={() => setShortcutHelpOpen(true)}
+              // An icon keeps it on the title row instead of a row of its own (R2-WRI-02).
+              icon={<KeyboardIcon className="w-4 h-4" aria-hidden="true" />}
               aria-label={t('option:notesSearch.shortcutHelpTooltip', {
                 defaultValue: 'Keyboard shortcuts'
               })}
               data-testid="notes-shortcuts-help-button"
-            >
-              {t('option:notesSearch.shortcutHelpLabel', {
-                defaultValue: 'Keyboard shortcuts'
-              })}
-            </Button>
+            />
           </Tooltip>
         </div>
         <div className="mt-3">
@@ -1414,7 +1428,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
           >
             {NOTES_WYSIWYG_INPUT_ENABLED && (
               <div
-                className="mr-2 inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-surface px-1 py-0.5"
+                className="mr-1 inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-surface px-1 py-0.5"
                 role="group"
                 aria-label={t('option:notesSearch.inputModeGroup', {
                   defaultValue: 'Input mode'
@@ -1447,11 +1461,6 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                 </Button>
               </div>
             )}
-            <MetaText className="mr-1 uppercase tracking-[0.08em]">
-              {t('option:notesSearch.formattingLabel', {
-                defaultValue: 'Formatting'
-              })}
-            </MetaText>
             <Tooltip title={t('option:notesSearch.toolbarBoldTooltip', { defaultValue: 'Bold' })}>
               <Button
                 size="small"
@@ -1547,75 +1556,30 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
             </Tooltip>
             {!hideBlankDraftChrome ? (
               <>
-                <span className="mx-1 h-4 w-px shrink-0 bg-border" aria-hidden="true" />
-                <MetaText className="mr-1 shrink-0 uppercase tracking-[0.08em]">
-                  {t('option:notesSearch.assistLabel', {
-                    defaultValue: 'Assist'
-                  })}
-                </MetaText>
-                <Tooltip
-                  title={t('option:notesSearch.assistSummarizeTooltip', {
-                    defaultValue: 'Generate a concise summary draft'
-                  })}
+                {/* One menu keeps the toolbar on one row at 1024 px (R2-WRI-02). */}
+                <Dropdown
+                  trigger={['click']}
+                  disabled={editorDisabled}
+                  menu={{
+                    items: assistMenuItems,
+                    onClick: ({ key }) => {
+                      void runAssistAction(key as NotesAssistAction)
+                    }
+                  }}
                 >
                   <Button
                     size="small"
                     type="text"
                     icon={(<SparklesIcon className="w-4 h-4" />)}
-                    onClick={() => {
-                      void runAssistAction('summarize')
-                    }}
-                    disabled={editorDisabled || content.trim().length === 0}
-                    loading={assistLoadingAction === 'summarize'}
-                    data-testid="notes-assist-summarize"
+                    loading={assistLoadingAction != null}
+                    data-testid="notes-assist-menu"
                   >
-                    {t('option:notesSearch.assistSummarizeAction', {
-                      defaultValue: 'Summarize'
+                    {t('option:notesSearch.assistLabel', {
+                      defaultValue: 'Assist'
                     })}
+                    <ChevronDownIcon className="w-3 h-3" aria-hidden="true" />
                   </Button>
-                </Tooltip>
-                <Tooltip
-                  title={t('option:notesSearch.assistExpandOutlineTooltip', {
-                    defaultValue: 'Generate an expanded outline draft'
-                  })}
-                >
-                  <Button
-                    size="small"
-                    type="text"
-                    icon={(<SparklesIcon className="w-4 h-4" />)}
-                    onClick={() => {
-                      void runAssistAction('expand_outline')
-                    }}
-                    disabled={editorDisabled || content.trim().length === 0}
-                    loading={assistLoadingAction === 'expand_outline'}
-                    data-testid="notes-assist-expand-outline"
-                  >
-                    {t('option:notesSearch.assistExpandOutlineAction', {
-                      defaultValue: 'Expand outline'
-                    })}
-                  </Button>
-                </Tooltip>
-                <Tooltip
-                  title={t('option:notesSearch.assistSuggestKeywordsTooltip', {
-                    defaultValue: 'Suggest tags from note content'
-                  })}
-                >
-                  <Button
-                    size="small"
-                    type="text"
-                    icon={(<SparklesIcon className="w-4 h-4" />)}
-                    onClick={() => {
-                      void runAssistAction('suggest_keywords')
-                    }}
-                    disabled={editorDisabled || content.trim().length === 0}
-                    loading={assistLoadingAction === 'suggest_keywords'}
-                    data-testid="notes-assist-suggest-keywords"
-                  >
-                    {t('option:notesSearch.assistSuggestKeywordsAction', {
-                      defaultValue: 'Suggest tags'
-                    })}
-                  </Button>
-                </Tooltip>
+                </Dropdown>
               </>
             ) : null}
             <input

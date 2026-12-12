@@ -228,6 +228,14 @@ describe("NotesManagerPage stage 20 accessibility shortcut discovery", () => {
     )
   })
 
+  it("keeps the shortcuts button on the title row as an icon, named for its purpose (R2-WRI-02)", () => {
+    renderPage()
+
+    const button = screen.getByRole("button", { name: "Keyboard shortcuts" })
+    expect(button).toHaveTextContent(/^$/)
+    expect(screen.getByTestId("notes-title-row")).toContainElement(button)
+  })
+
   // AX-03 took the row checkbox and pin out of the Tab order; their keys must
   // be discoverable without a screen reader.
   it("documents the notes list keys for selecting, pinning and moving between notes (AX-03)", async () => {
