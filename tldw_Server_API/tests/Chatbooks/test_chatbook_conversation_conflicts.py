@@ -104,21 +104,25 @@ def _import_chats(
     resolution: ConflictResolution,
     conversation_id_map: dict[str, str] | None = None,
 ) -> ImportJob:
-    """Import several conversation payloads from one archive, keyed by chat id as exports are."""
+    """Import several conversation payloads from one archive, keyed by chat id as exports are.
+
+    A payload without an id gets an archive-local key, as a hand-built 1.0 archive might.
+    """
     conv_dir = tmp_path / "extract" / "content" / "conversations"
     conv_dir.mkdir(parents=True, exist_ok=True)
     manifest = ChatbookManifest(version=version, name="Conflicts", description="Conflict fixture")
-    for payload in payloads:
-        file_path = f"content/conversations/conversation_{payload['id']}.json"
+    keys = [payload.get("id") or f"item-{index}" for index, payload in enumerate(payloads)]
+    for key, payload in zip(keys, payloads, strict=True):
+        file_path = f"content/conversations/conversation_{key}.json"
         (tmp_path / "extract" / file_path).write_text(json.dumps(payload), encoding="utf-8")
         manifest.content_items.append(
-            ContentItem(id=payload["id"], type=ContentType.CONVERSATION, title=payload["name"], file_path=file_path)
+            ContentItem(id=key, type=ContentType.CONVERSATION, title=payload["name"], file_path=file_path)
         )
     job = ImportJob(job_id="conflicts", user_id=CLIENT_ID, status=ImportStatus.IN_PROGRESS, chatbook_path="local")
     service._import_conversations(
         tmp_path / "extract",
         manifest,
-        [payload["id"] for payload in payloads],
+        keys,
         resolution,
         False,
         job,
@@ -552,3 +556,33 @@ def test_a_fork_message_from_another_chat_is_not_linked(service, tmp_path):
 
     new_fork = service.db.get_conversation_by_id(id_map["archive-fork"])
     assert (new_fork["parent_conversation_id"], new_fork["forked_from_message_id"]) == (local_parent, None)
+
+
+@pytest.mark.parametrize("resolution", [ConflictResolution.SKIP, ConflictResolution.RENAME])
+def test_id_less_chats_with_the_same_title_in_one_archive_all_import(service, tmp_path, resolution):
+    """A chat this import wrote is never the title conflict for a later chat without an id."""
+    chats = [_chat(SHARED_TITLE, "First chat"), _chat(SHARED_TITLE, "Second chat")]
+
+    job = _import_chats(service, tmp_path, chats, version=ChatbookVersion.V1, resolution=resolution)
+
+    assert (job.successful_items, job.skipped_items) == (2, 0), job.warnings
+    assert _local_titles(service) == [SHARED_TITLE, SHARED_TITLE]
+
+
+@pytest.mark.parametrize(
+    "resolution, expected_titles",
+    [
+        (ConflictResolution.SKIP, [SHARED_TITLE]),
+        (ConflictResolution.RENAME, [SHARED_TITLE, f"{SHARED_TITLE} (1)", f"{SHARED_TITLE} (2)"]),
+    ],
+)
+def test_id_less_chats_still_conflict_with_a_chat_that_was_already_local(
+    service, tmp_path, resolution, expected_titles
+):
+    _add_local_chat(service.db, SHARED_TITLE, ("user", "Already here"))
+    chats = [_chat(SHARED_TITLE, "First chat"), _chat(SHARED_TITLE, "Second chat")]
+
+    job = _import_chats(service, tmp_path, chats, version=ChatbookVersion.V1, resolution=resolution)
+
+    assert job.successful_items + job.skipped_items == 2, job.warnings
+    assert _local_titles(service) == expected_titles
