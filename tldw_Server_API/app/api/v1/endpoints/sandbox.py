@@ -136,6 +136,17 @@ _SANDBOX_NONCRITICAL_EXCEPTIONS = (
 )
 
 
+def _invalid_artifact_path(path: str) -> bool:
+    """Validate both the original and decoded components before storage normalizes them."""
+    from urllib.parse import unquote
+
+    return any(
+        part in ("", ".", "..")
+        for candidate in (path, unquote(path))
+        for part in candidate.replace("\\", "/").split("/")
+    )
+
+
 class SandboxArtifactGuardRoute(APIRoute):
     """APIRoute that rejects unsafe artifact paths using raw ASGI path.
 
@@ -155,17 +166,8 @@ class SandboxArtifactGuardRoute(APIRoute):
                 if "/api/v1/sandbox/runs/" in path_raw and "/../" in path_raw:
                     return JSONResponse({"detail": "invalid_path"}, status_code=400)
                 if "/api/v1/sandbox/runs/" in path_raw and "/artifacts/" in path_raw:
-                    import posixpath as _pp
-                    from urllib.parse import unquote
-                    idx = path_raw.find("/artifacts/")
-                    tail = path_raw[idx + len("/artifacts/"):]
-                    tail_unquoted = unquote(tail)
-                    if (
-                        ".." in tail_unquoted.split("/")
-                        or tail_unquoted.startswith("/")
-                        or "//" in tail
-                        or _pp.normpath(tail_unquoted) != tail_unquoted
-                    ):
+                    tail = path_raw.partition("/artifacts/")[2]
+                    if _invalid_artifact_path(tail):
                         return JSONResponse({"detail": "invalid_path"}, status_code=400)
             except _SANDBOX_NONCRITICAL_EXCEPTIONS:
                 # Fail open on guard errors
@@ -1735,14 +1737,7 @@ async def download_artifact(
         raise
     except _SANDBOX_NONCRITICAL_EXCEPTIONS:
         pass
-    raw = str(path)
-    if (
-        raw.startswith("/")
-        or raw.startswith("..")
-        or "/.." in raw
-        or "\\.." in raw
-        or ".." in raw
-    ):
+    if _invalid_artifact_path(path):
         raise HTTPException(status_code=400, detail="invalid_path")
 
     artifact_path = _sandbox_default.sandbox_service._orch.get_artifact_path(run_id, path)  # type: ignore[attr-defined]
