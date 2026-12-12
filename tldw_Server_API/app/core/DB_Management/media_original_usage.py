@@ -2,8 +2,6 @@
 
 from typing import Any
 
-from tldw_Server_API.app.core.AuthNZ.exceptions import UserNotFoundError
-
 
 async def ensure_media_original_usage(conn: Any, *, postgres: bool) -> None:
     """Upgrade pre-accounting accounts under the existing bootstrap serialization."""
@@ -22,22 +20,21 @@ async def ensure_media_original_usage(conn: Any, *, postgres: bool) -> None:
             await conn.execute("ALTER TABLE users ADD COLUMN retained_media_bytes INTEGER NOT NULL DEFAULT 0")
 
 
-async def original_usage(pool: Any, user_id: int) -> tuple[int, int]:
+async def original_usage(pool: Any, user_id: int) -> tuple[int, int] | None:
     """Read the complete legacy charge and its retained original component in bytes."""
     row = await pool.fetchone(
         "SELECT storage_used_mb, retained_media_bytes FROM users WHERE id = ?", user_id,
     )
     if row is None:
-        raise UserNotFoundError(str(user_id))
+        return None
     return round(float(row["storage_used_mb"] or 0) * 1048576), int(row["retained_media_bytes"])
 
 
-async def set_original_usage(pool: Any, user_id: int, *, total_bytes: int, original_bytes: int) -> None:
+async def set_original_usage(
+    pool: Any, user_id: int, *, gateway: Any, total_bytes: int, original_bytes: int,
+) -> None:
     """Write the reconciled counter and component with one profile-version update."""
-    from tldw_Server_API.app.core.AuthNZ.profile_version import VersionedUserWriteGateway
-
     postgres = pool.pool is not None
-    gateway = VersionedUserWriteGateway("postgres" if postgres else "sqlite")
     async with pool.acquire() as conn:
         await gateway.execute_update(
             conn,

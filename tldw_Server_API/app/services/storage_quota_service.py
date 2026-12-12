@@ -221,7 +221,10 @@ class StorageQuotaService:
 
         repo = await self.get_generated_files_repo()
         await repo.lock_quota_scopes(user_id=user_id, org_id=None, team_id=None)
-        total, charged = await original_usage(self.db_pool, user_id)
+        recorded = await original_usage(self.db_pool, user_id)
+        if recorded is None:
+            raise UserNotFoundError(str(user_id))
+        total, charged = recorded
         active, previous = MediaFilesRepository.from_legacy_db(media_db).original_usage_bytes(user_id, media_id)
         retained = active if file_size is None else active - previous + file_size
         unrelated = max(0, total - charged)
@@ -234,7 +237,10 @@ class StorageQuotaService:
                 denied = QuotaExceededError(projected, limit)
                 retained = active
         if retained != charged or total < charged:
-            await set_original_usage(self.db_pool, user_id, total_bytes=unrelated + retained, original_bytes=retained)
+            gateway = VersionedUserWriteGateway("postgres" if self.db_pool.pool is not None else "sqlite")
+            await set_original_usage(
+                self.db_pool, user_id, gateway=gateway, total_bytes=unrelated + retained, original_bytes=retained,
+            )
         return denied
 
     async def native_usage(self, user_id: int) -> dict[str, int]:
