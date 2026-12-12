@@ -29,7 +29,7 @@ import { SavedRolePlaySetupsPanel } from "./SavedRolePlaySetupsPanel"
 import { assistantSwitchStartsNewChat, type SwitchChat } from "./character-switch"
 import { openActorSettings } from "./playground-cockpit-actions"
 import { useInstructionsSummary } from "./PlaygroundInstructions"
-import { instructionsSourceLabel } from "./InstructionsSheet"
+import { instructionsSourceLabel, type InstructionsCharacter } from "./InstructionsSheet"
 import { useBuddyManagementStore } from "@/store/buddy-management"
 import { PRESETS, type PresetKey } from "./playground-features"
 import {
@@ -100,6 +100,8 @@ type RolePlaySetupDrawerProps = {
   onRenameSavedSetup?: (id: string, name: string) => void
   onDeleteSavedSetup?: (id: string) => void
   returnFocusRef?: React.RefObject<HTMLElement>
+  /** Lets Behavior say "{{name}}'s own prompt" when a saved character chat sends the character's. */
+  instructionsCharacter?: InstructionsCharacter | null
 }
 
 const recomputeActive = (state: Omit<RolePlayState, "active">): RolePlayState => ({
@@ -142,7 +144,8 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
   onSavedSetupApplied,
   onRenameSavedSetup,
   onDeleteSavedSetup,
-  returnFocusRef
+  returnFocusRef,
+  instructionsCharacter
 }) => {
   const { t } = useTranslation(["playground", "common", "option"])
   const personaGuidanceId = React.useId()
@@ -1227,7 +1230,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
               <div className="flex min-h-9 items-center justify-between gap-2 rounded-md border border-border bg-surface2 px-3 py-1.5">
                 {instructionsSummary ? (
                   <span className="flex min-w-0 items-center gap-1 text-sm text-text">
-                    <span className="truncate">{instructionsSourceLabel(instructionsSummary, t)}</span>
+                    <span className="truncate">{instructionsSourceLabel(instructionsSummary, t, instructionsCharacter)}</span>
                     {instructionsSummary.edited ? (
                       <span className="shrink-0 text-text-muted">{t("playground:instructions.edited", "(edited)")}</span>
                     ) : null}

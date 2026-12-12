@@ -54,6 +54,21 @@ describe("resolveInstructionsSave", () => {
     expect(resolveInstructionsSave({ text: "Be very brief.", templateId: null, libraryId: "p1" }, brief))
       .toEqual({ selectedSystemPrompt: "p1", systemPrompt: "Be very brief.", systemPromptTemplateId: null })
   })
+  it("keeps a saved prompt as typed text in a saved character chat", () => {
+    const draft = { text: "Be brief.", templateId: null, libraryId: "p1" }
+    expect(resolveInstructionsSave(draft, brief, { savedCharacterChat: true }))
+      .toEqual({ selectedSystemPrompt: null, systemPrompt: "Be brief.", systemPromptTemplateId: null })
+    expect(resolveInstructionsSave(draft, brief))
+      .toEqual({ selectedSystemPrompt: "p1", systemPrompt: "", systemPromptTemplateId: null })
+  })
+  it("keeps a staged server prompt as typed text in a saved character chat", () => {
+    const serverPrompt = { id: 7, title: "Server rules", text: "Follow the house style." }
+    expect(resolveInstructionsSave(
+      { text: "Follow the house style.", templateId: null, libraryId: null, serverPrompt },
+      null,
+      { savedCharacterChat: true }
+    )).toEqual({ selectedSystemPrompt: null, systemPrompt: "Follow the house style.", systemPromptTemplateId: null })
+  })
   it("saves a staged server prompt as a request to copy it", () => {
     const serverPrompt = { id: 7, title: "Server rules", text: "Follow the house style." }
     expect(resolveInstructionsSave({ text: "Follow the house style.", templateId: null, libraryId: null, serverPrompt }, null))
