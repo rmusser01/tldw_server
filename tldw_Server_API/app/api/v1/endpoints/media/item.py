@@ -276,6 +276,7 @@ async def restore_media_item(
                     status_code=status.HTTP_409_CONFLICT,
                     detail="Media could not be restored from trash",
                 )
+            _rag_cache.invalidate_rag_caches(current_user, media_id=media_id)
             logger.info(
                 "User {} restored media {} from trash",
                 getattr(current_user, "id", "?"),
