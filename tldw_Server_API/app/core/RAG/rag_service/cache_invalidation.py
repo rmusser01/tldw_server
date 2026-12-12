@@ -6,6 +6,8 @@ from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 
+from .cache_identity import partition_owner
+
 _RAG_CACHE_NONCRITICAL_EXCEPTIONS = (
     AttributeError,
     LookupError,
@@ -58,13 +60,26 @@ def invalidate_rag_caches(
 
     try:
         from tldw_Server_API.app.core.RAG.rag_service.semantic_cache import (
+            clear_owner_caches,
             clear_shared_caches,
         )
 
-        if cache_namespaces:
-            for namespace in sorted(cache_namespaces):
+        owner = getattr(current_user, "id_int", None)
+        if owner is None:
+            owner = getattr(current_user, "id", None)
+        # Embedding workers pass the trusted user ID as their sole namespace.
+        # Never infer it from a username or a mixed group of aliases.
+        if current_user is None and len(cache_namespaces) == 1:
+            candidate = next(iter(cache_namespaces))
+            if candidate.isdecimal():
+                owner = candidate
+        if owner is not None:
+            clear_owner_caches(str(owner))
+        # Legacy aliases are not trusted to name another pipeline partition.
+        for namespace in sorted(cache_namespaces):
+            if current_user is None or partition_owner(namespace) is None:
                 clear_shared_caches(namespace=namespace)
-        else:
+        if current_user is None and not cache_namespaces:
             clear_shared_caches(namespace=None)
     except (ImportError, *_RAG_CACHE_NONCRITICAL_EXCEPTIONS) as exc:
         logger.debug("RAG cache invalidation skipped: {}", exc)

@@ -28,6 +28,7 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
 )
 
 from .advanced_cache import CacheEntry
+from .cache_identity import cache_identity_digest, partition_owner
 from .types import Document
 
 _RETRIEVAL_CACHE_METADATA = {
@@ -604,6 +605,7 @@ class SemanticCache:
             with self._lock:
                 # Prepare serializable state
                 state: dict[str, Any] = {
+                    "namespace": self.namespace,
                     "cache": {},
                     "stats": {
                         "hits": self._hits,
@@ -658,6 +660,9 @@ class SemanticCache:
                 state = json.load(f)
 
             with self._lock:
+                # Never import query-only or differently scoped evidence into a partition.
+                if (partition_owner(self.namespace) or "namespace" in state) and state.get("namespace") != self.namespace:
+                    return
                 # Restore configuration
                 config = state.get("config", {})
                 self.similarity_threshold = config.get("similarity_threshold", self.similarity_threshold)
@@ -727,6 +732,16 @@ class AdaptiveCache(SemanticCache):
         # Adaptive parameters
         self._adaptive_threshold = self.similarity_threshold
         self._adaptive_ttl = self.default_ttl
+
+    def clear(self) -> None:
+        """Discard query patterns together with the cached evidence."""
+        with self._lock:
+            super().clear()
+            self._query_patterns.clear()
+            self._similarity_scores.clear()
+            self._ttl_effectiveness.clear()
+            self._adaptive_threshold = self.similarity_threshold
+            self._adaptive_ttl = self.default_ttl
 
     async def get(self, query: str, use_semantic: bool = True) -> Optional[Any]:
         """Get with pattern tracking."""
@@ -867,6 +882,16 @@ def _resolve_default_cache_dir() -> Optional[Path]:
     return None
 
 
+def _snapshot_name(namespace_key: str) -> str:
+    """Generate a bounded name that supports exact, owner-scoped snapshot removal."""
+    owner = partition_owner(namespace_key)
+    if owner:
+        safe_key = f"v2_{owner}_{hashlib.sha256(namespace_key.encode()).hexdigest()}"
+    else:
+        safe_key = _normalize_namespace_key_for_filename(namespace_key)
+    return f"semantic_cache_{safe_key}.json"
+
+
 def _default_persist_path(namespace_key: str) -> Optional[str]:
     base_dir = _resolve_default_cache_dir()
     if not base_dir:
@@ -885,9 +910,7 @@ def _default_persist_path(namespace_key: str) -> Optional[str]:
             type(exc).__name__,
         )
         raise
-    # Normalize and bound the namespace key before embedding it in the filename.
-    safe_key = _normalize_namespace_key_for_filename(namespace_key)
-    candidate = base_dir_resolved / f"semantic_cache_{safe_key}.json"
+    candidate = base_dir_resolved / _snapshot_name(namespace_key)
     try:
         full_path = candidate.resolve(strict=False)
     except (OSError, RuntimeError, ValueError) as exc:
@@ -1020,15 +1043,53 @@ def get_shared_cache(
     return cache
 
 
-def clear_shared_caches(namespace: Optional[str] = None) -> int:
-    """Clear shared semantic caches, optionally scoped to a namespace."""
+def _clear_snapshots(namespace: str | None, owner: str | None) -> None:
+    """Include unloaded pipeline partitions, never arbitrary user-supplied paths."""
+    directory = _resolve_default_cache_dir()
+    if directory is None or not directory.exists():
+        return
+    if namespace is not None:
+        # Unlink the generated name itself. Never follow a symlink to its target.
+        snapshot = directory / _snapshot_name(_raw_namespace(namespace))
+        snapshot.unlink(missing_ok=True)
+        snapshot.with_suffix(".embeddings.npz").unlink(missing_ok=True)
+        return
+
+    for snapshot in directory.iterdir():
+        match = re.fullmatch(
+            r"semantic_cache_v2_([0-9a-f]{20})_[0-9a-f]{64}\.(?:json|embeddings\.npz)",
+            snapshot.name,
+        )
+        if match and (owner is None or match[1] == owner):
+            snapshot.unlink(missing_ok=True)
+
+
+def _clear_matching(*, namespace: str | None = None, owner: str | None = None) -> int:
+    """Finish clearing healthy partitions before reporting a registry failure."""
     cleared = 0
-    namespace_key = _normalize_namespace(namespace) if namespace is not None else None
+    failure = None
     with _SHARED_CACHE_LOCK:
-        for cache_key, cache in list(_SHARED_CACHES.items()):
-            _, key_namespace, *_ = cache_key
-            if namespace_key is None or key_namespace == namespace_key:
-                with contextlib.suppress(AttributeError, RuntimeError, TypeError, ValueError):
-                    cache.clear()
+        for cache in _SHARED_CACHES.values():
+            if namespace is not None and _raw_namespace(cache.namespace) != _raw_namespace(namespace):
+                continue
+            if owner is not None and partition_owner(cache.namespace) != owner:
+                continue
+            try:
+                cache.clear()
                 cleared += 1
+            except (AttributeError, OSError, RuntimeError, TypeError, ValueError) as exc:
+                failure = exc
+        _clear_snapshots(namespace, owner)
+    if failure is not None:
+        raise RuntimeError("Failed to clear a semantic cache partition") from failure
     return cleared
+
+
+def clear_owner_caches(user_id: str) -> int:
+    """Invalidate all workspace, authorization and retrieval variants for a principal."""
+    return _clear_matching(owner=cache_identity_digest({"kind": "user", "id": user_id}))
+
+
+def clear_shared_caches(namespace: Optional[str] = None) -> int:
+    """Clear one exact namespace, or the entire process registry."""
+    return _clear_matching(namespace=namespace)

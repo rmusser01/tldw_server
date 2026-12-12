@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import time
 from dataclasses import dataclass, field
@@ -101,13 +102,13 @@ AGENTIC_CACHE = AdvancedAgenticCache()
 
 
 class _AsyncClearable:
-    """Simple async-clear wrapper to satisfy endpoints expecting an async clear()."""
-
-    def __init__(self) -> None:
-        self._mem = MemoryCache()
+    """Clear the pipeline registry without blocking the API on disk I/O."""
 
     async def clear(self) -> None:
-        self._mem.clear()
+        # semantic_cache imports CacheEntry from this module.
+        from .semantic_cache import clear_shared_caches
+
+        await asyncio.to_thread(clear_shared_caches)
 
 
 class RAGCache:
