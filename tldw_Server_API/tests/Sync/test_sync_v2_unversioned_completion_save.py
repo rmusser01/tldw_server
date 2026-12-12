@@ -33,7 +33,9 @@ from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.Chat.tool_auto_exec import ToolExecutionBatchResult, ToolExecutionRecord
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
-from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
+from tldw_Server_API.app.core.Sync.v2.adapters import StaticSyncAdapter, SyncAdapterRegistry
+from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreConfigurationError, SyncStoreError
+from tldw_Server_API.app.core.Sync.v2.models import M1_SYNC_DOMAINS, SyncDataset
 from tldw_Server_API.app.core.Sync.v2.outbox_drainer import release_owner_drain, try_claim_owner_drain
 
 pytestmark = pytest.mark.integration
@@ -78,10 +80,31 @@ def chat_db(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Characte
 class _DefaultDatasetStore:
     """The Sync store of an owner whose profile is active: it holds the default personal dataset."""
 
-    @staticmethod
-    def list_datasets_for_user(_user_id: str) -> list[SimpleNamespace]:
-        metadata = {"default_personal": True, "client_family": "chatbook"}
-        return [SimpleNamespace(scope_type="personal", metadata=metadata)]
+    def __init__(self, *, policy: str = "server_trusted_v1") -> None:
+        self.policy = policy
+
+    def list_datasets_for_user(self, _user_id: str) -> list[SyncDataset]:
+        return [
+            SyncDataset(
+                dataset_id="ds-default",
+                owner_user_id=OWNER,
+                scope_type="personal",
+                encryption_policy=self.policy,
+                domains=list(M1_SYNC_DOMAINS),
+                workspace_id=None,
+                metadata={"default_personal": True, "client_family": "chatbook"},
+                created_at="2026-12-11T00:00:00Z",
+                updated_at="2026-12-11T00:00:00Z",
+            )
+        ]
+
+
+def _profile_service(*, policy: str = "server_trusted_v1") -> SimpleNamespace:
+    """The owner's Sync service, as far as the save and its arming read it."""
+    adapters = SyncAdapterRegistry(
+        [StaticSyncAdapter(domain=domain, supported_adapter_versions={1}) for domain in M1_SYNC_DOMAINS]
+    )
+    return SimpleNamespace(store=_DefaultDatasetStore(policy=policy), adapters=adapters)
 
 
 @pytest.fixture
@@ -92,7 +115,7 @@ def sync_profile(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     only the Sync factory it calls is faked. ``service`` may be set to a real service whose
     owner has a profile, or to ``None`` for an owner without one.
     """
-    profile = SimpleNamespace(service=SimpleNamespace(store=_DefaultDatasetStore()), error=None, lookups=[])
+    profile = SimpleNamespace(service=_profile_service(), error=None, lookups=[])
 
     def storage_exists(user_id: str) -> bool:
         profile.lookups.append(user_id)
@@ -388,15 +411,42 @@ def test_media_analysis_never_arms(client, chat_db, sync_profile, monkeypatch) -
     assert sync_profile.lookups == []
 
 
-@pytest.mark.parametrize("error", [SyncStoreError("sync store unavailable"), RuntimeError("profile lookup failed")])
 @pytest.mark.parametrize("stream", [False, True])
-def test_a_failed_profile_lookup_still_saves_and_enqueues(client, chat_db, sync_profile, error, stream: bool) -> None:
-    """Sync never fails the save (decision 20): a lookup error enqueues anyway and leaves the drain to decide."""
-    sync_profile.error = error
+def test_a_failed_profile_lookup_still_saves_and_enqueues(client, chat_db, sync_profile, stream: bool) -> None:
+    """Sync never fails the save (decision 20): a lookup that failed for now enqueues anyway, and the sweep decides."""
+    sync_profile.error = SyncStoreError("sync store unavailable")
     response = _complete(client, stream=stream)
     assert response.status_code == 200, response.text
     rows = _assert_every_row_enqueued(chat_db, _conversation_id(response))
     assert any(row["sender"] == "assistant" and row["content"] == REPLY for row in rows)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        SyncStoreConfigurationError("Sync v2 is configured with a shared store while running in multi-user mode."),
+        RuntimeError("profile lookup failed"),
+    ],
+)
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_lookup_that_can_never_succeed_saves_and_enqueues_nothing(
+    client, chat_db, sync_profile, error, stream: bool
+) -> None:
+    """Every later lookup, the sweep's too, fails the same way: armed rows would never drain, so none are written."""
+    sync_profile.error = error
+    response = _complete(client, stream=stream)
+    assert response.status_code == 200, response.text
+    assert any(row["sender"] == "assistant" for row in _rows(chat_db, _conversation_id(response)))
+    assert _outbox(chat_db) == []
+
+
+def test_a_client_private_dataset_enqueues_nothing(client, chat_db, sync_profile) -> None:
+    """The server never publishes into a client-private dataset; the drain could only mark the rows failed."""
+    sync_profile.service = _profile_service(policy="client_private_v1")
+    response = _complete(client)
+    assert response.status_code == 200, response.text
+    assert any(row["sender"] == "assistant" for row in _rows(chat_db, _conversation_id(response)))
+    assert _outbox(chat_db) == []
 
 
 # ---------------------------------------------------------------------------

@@ -11,13 +11,16 @@ the reply never waits for it. The end-to-end behaviour is in
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 import threading
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from loguru import logger
 
 from tldw_Server_API.app.core.Chat.sync_outbox_arming import (
     SyncOutboxArming,
@@ -26,9 +29,21 @@ from tldw_Server_API.app.core.Chat.sync_outbox_arming import (
     drain_after_completion_save,
 )
 from tldw_Server_API.app.core.config_sections.sync_outbox import load_sync_outbox_drain_config
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.backends.base import (
+    AuthorizationDeniedError,
+    BackendType,
+    DatabaseError,
+    TransientContentionError,
+)
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError
+from tldw_Server_API.app.core.Sync.v2.adapters import StaticSyncAdapter, SyncAdapterRegistry
+from tldw_Server_API.app.core.Sync.v2.errors import (
+    SyncMaterializationBusyError,
+    SyncStoreConfigurationError,
+    SyncStoreError,
+)
+from tldw_Server_API.app.core.Sync.v2.models import M1_SYNC_DOMAINS, SyncDataset
 from tldw_Server_API.app.core.Sync.v2.outbox_drainer import release_owner_drain, try_claim_owner_drain
 
 pytestmark = pytest.mark.unit
@@ -45,20 +60,56 @@ def _isolated_context() -> Any:
 
 
 class _Lookup:
-    def __init__(self, result: object | None = None, error: BaseException | None = None) -> None:
-        self.result, self.error, self.calls = result, error, 0
+    def __init__(self, result: object | None = None, error: BaseException | None = None, delay: float = 0) -> None:
+        self.result, self.error, self.delay, self.calls = result, error, delay, 0
 
     def __call__(self) -> object | None:
         self.calls += 1
+        if self.delay:
+            time.sleep(self.delay)
         if self.error is not None:
             raise self.error
         return self.result
 
 
+_CHAT = ("chat.conversation", "chat.message")
+
+
+def _service(*, policy: str = "server_trusted_v1", domains: tuple[str, ...] = _CHAT, default: bool = True) -> Any:
+    """The owner's active Sync service, as far as the arming reads it: the default dataset and the adapters."""
+    dataset = SyncDataset(
+        dataset_id="ds-default",
+        owner_user_id="7",
+        scope_type="personal",
+        encryption_policy=policy,
+        domains=list(domains),
+        workspace_id=None,
+        metadata={"default_personal": default, "client_family": "chatbook"},
+        created_at="2026-12-11T00:00:00Z",
+        updated_at="2026-12-11T00:00:00Z",
+    )
+    return SimpleNamespace(
+        store=SimpleNamespace(list_datasets_for_user=lambda _owner: [dataset]),
+        adapters=SyncAdapterRegistry(
+            [StaticSyncAdapter(domain=domain, supported_adapter_versions={1}) for domain in M1_SYNC_DOMAINS]
+        ),
+    )
+
+
+@pytest.fixture
+def warnings_logged() -> Iterator[list[str]]:
+    messages: list[str] = []
+    sink = logger.add(lambda message: messages.append(message.record["message"]), level="WARNING")
+    yield messages
+    logger.remove(sink)
+
+
 async def test_a_global_save_by_an_owner_with_an_active_profile_is_armed() -> None:
-    lookup = _Lookup(result=object())
+    service = _service()
+    lookup = _Lookup(result=service)
     arming = await arm_completion_save(**_SAVE, lookup_active_profile=lookup)
     assert arming == SyncOutboxArming("7")
+    assert arming is not None and arming.sync_service is service
     assert current_sync_outbox_arming.get() == arming
     assert lookup.calls == 1
 
@@ -70,11 +121,78 @@ async def test_an_owner_without_an_active_profile_is_not_armed() -> None:
     assert lookup.calls == 1
 
 
-@pytest.mark.parametrize("error", [RuntimeError("store down"), OSError("disk"), KeyError("dataset")])
-async def test_a_failed_lookup_arms_so_the_drain_decides(error: BaseException) -> None:
-    lookup = _Lookup(error=error)
-    assert await arm_completion_save(**_SAVE, lookup_active_profile=lookup) == SyncOutboxArming("7")
-    assert current_sync_outbox_arming.get() == SyncOutboxArming("7")
+# ---------------------------------------------------------------------------
+# Only owners whose rows can publish are armed
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "service",
+    [
+        pytest.param(_service(policy="client_private_v1"), id="client-private"),
+        pytest.param(_service(domains=("chat.message",)), id="chat-conversation-not-enrolled"),
+        pytest.param(_service(domains=("chat.conversation",)), id="chat-message-not-enrolled"),
+        pytest.param(_service(domains=("notes.note",)), id="no-chat-domain-enrolled"),
+        pytest.param(_service(default=False), id="no-default-dataset"),
+    ],
+)
+async def test_an_owner_whose_dataset_can_never_take_the_rows_is_not_armed(service: Any) -> None:
+    """Rows the drain could only mark failed are never written: they would pile up for good."""
+    assert await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=service)) is None
+    assert current_sync_outbox_arming.get() is None
+
+
+async def test_a_lookup_past_its_bound_counts_as_a_failed_lookup() -> None:
+    """A slow Sync store never holds the completion: past the bound the save is armed for the sweep."""
+    began = time.monotonic()
+    arming = await arm_completion_save(
+        **_SAVE, lookup_active_profile=_Lookup(result=_service(), delay=2), lookup_timeout_sec=0.1
+    )
+    assert time.monotonic() - began < 1.5
+    assert arming == SyncOutboxArming("7")
+    assert arming is not None and arming.sync_service is None
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        SyncStoreError("sync store unavailable"),
+        SyncMaterializationBusyError(),
+        DatabaseError("PostgreSQL checkout unavailable"),
+        TransientContentionError("PostgreSQL query execution failed"),
+        sqlite3.OperationalError("database is locked"),
+        ConnectionError("connection refused"),
+        TimeoutError("timed out"),
+    ],
+)
+async def test_a_lookup_that_failed_for_now_arms_so_the_sweep_decides(error: BaseException) -> None:
+    """A transient failure may clear: the rows are enqueued, and the sweep publishes them once it does."""
+    arming = await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(error=error))
+    assert arming == SyncOutboxArming("7")
+    assert arming is not None and arming.sync_service is None
+    assert current_sync_outbox_arming.get() == arming
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        SyncStoreConfigurationError("Sync v2 is configured with a shared store while running in multi-user mode."),
+        AuthorizationDeniedError("PostgreSQL refused the statement"),
+        RuntimeError("Personal Context Sync domain has no strict adapter"),
+        ValueError("Sync v2 user path escapes base directory"),
+        KeyError("dataset"),
+    ],
+)
+async def test_a_lookup_that_can_never_succeed_does_not_arm(error: BaseException, warnings_logged: list[str]) -> None:
+    """A refused configuration fails every lookup, the sweep's too, so armed rows would never drain."""
+    assert await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(error=error)) is None
+    assert current_sync_outbox_arming.get() is None
+    assert any("owner 7" in message for message in warnings_logged), warnings_logged
+
+
+async def test_a_failed_lookup_names_its_owner(warnings_logged: list[str]) -> None:
+    await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(error=SyncStoreError("sync store unavailable")))
+    assert any("owner 7" in message for message in warnings_logged), warnings_logged
 
 
 @pytest.mark.parametrize(
@@ -89,7 +207,7 @@ async def test_a_failed_lookup_arms_so_the_drain_decides(error: BaseException) -
     ],
 )
 async def test_saves_that_cannot_be_armed_never_look_the_profile_up(change: dict[str, Any]) -> None:
-    lookup = _Lookup(result=object())
+    lookup = _Lookup(result=_service())
     assert await arm_completion_save(**{**_SAVE, **change}, lookup_active_profile=lookup) is None
     assert current_sync_outbox_arming.get() is None
     assert lookup.calls == 0
@@ -135,14 +253,14 @@ def test_the_arming_enqueues_in_the_callers_transaction() -> None:
 
 async def test_a_database_bound_to_another_tenant_is_not_armed() -> None:
     """On PostgreSQL an outbox row whose owner is not the session's tenant fails RLS and would take the save with it."""
-    lookup = _Lookup(result=object())
+    lookup = _Lookup(result=_service())
     assert await arm_completion_save(**_SAVE, tenant_id="8", lookup_active_profile=lookup) is None
     assert current_sync_outbox_arming.get() is None
     assert lookup.calls == 0
 
 
 async def test_a_database_bound_to_the_owner_is_armed() -> None:
-    arming = await arm_completion_save(**_SAVE, tenant_id="7", lookup_active_profile=_Lookup(result=object()))
+    arming = await arm_completion_save(**_SAVE, tenant_id="7", lookup_active_profile=_Lookup(result=_service()))
     assert arming == SyncOutboxArming("7")
 
 
@@ -214,7 +332,7 @@ async def _drained(db: Any) -> None:
 
 
 async def test_an_armed_save_drains_its_owner_with_the_service_the_arming_found(drain: _FakeDrain) -> None:
-    service, db = object(), _OwnerDb()
+    service, db = _service(), _OwnerDb()
     await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=service))
 
     await _drained(db)
@@ -229,7 +347,7 @@ async def test_the_inline_drain_takes_its_rows_bound_from_the_drain_settings(
 ) -> None:
     """``SYNC_V2_OUTBOX_DRAIN_BATCH`` bounds its rows."""
     monkeypatch.setenv("SYNC_V2_OUTBOX_DRAIN_BATCH", "7")
-    await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=object()))
+    await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=_service()))
 
     await _drained(_OwnerDb())
 
@@ -241,7 +359,7 @@ async def test_the_reply_never_waits_for_its_drain(drain: _FakeDrain, monkeypatc
     """The drain is started and left to run: not even ``..._REQUEST_WAIT_SEC``, a push's or pull's bound, holds the reply."""
     monkeypatch.setenv("SYNC_V2_OUTBOX_DRAIN_REQUEST_WAIT_SEC", "5")
     drain.release.clear()
-    await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=object()))
+    await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=_service()))
     started = time.monotonic()
 
     await drain_after_completion_save(_OwnerDb())
@@ -259,7 +377,7 @@ async def test_the_inline_drain_holds_no_default_executor_thread(
 ) -> None:
     """Message saves run on the default executor; a drain the reply started must not take one of its threads."""
     monkeypatch.setenv("SYNC_V2_OUTBOX_DRAIN_REQUEST_WAIT_SEC", "5")
-    await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=object()))
+    await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=_service()))
     drain.release.clear()
     loop = asyncio.get_running_loop()
     default_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="default-executor")
@@ -288,13 +406,13 @@ async def test_an_unarmed_request_drains_nothing(drain: _FakeDrain) -> None:
 
 async def test_a_failed_lookup_is_not_drained_inline(drain: _FakeDrain) -> None:
     """A drain given no service would drop the rows; with no answer from the lookup, the sweep decides."""
-    await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(error=RuntimeError("store down")))
+    await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(error=SyncStoreError("store down")))
     await _drained(_OwnerDb())
     assert drain.calls == []
 
 
 async def test_an_owner_with_nothing_pending_is_not_drained(drain: _FakeDrain) -> None:
-    await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=object()))
+    await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=_service()))
     await _drained(_OwnerDb(pending=False))
     assert drain.calls == []
 
@@ -306,7 +424,7 @@ async def test_a_drain_settings_error_never_fails_the_reply(drain: _FakeDrain, m
         raise RuntimeError("settings unreadable")
 
     monkeypatch.setattr("tldw_Server_API.app.core.Chat.sync_outbox_arming.load_sync_outbox_drain_config", broken_settings)
-    await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=object()))
+    await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=_service()))
     await _drained(_OwnerDb())
     assert drain.calls == []
 
@@ -314,7 +432,7 @@ async def test_a_drain_settings_error_never_fails_the_reply(drain: _FakeDrain, m
 async def test_an_owner_another_drain_holds_is_neither_drained_nor_waited_for(drain: _FakeDrain) -> None:
     """The drain holding the claim publishes the rows; the reply does not wait on its fence."""
     drain.release.clear()  # a drain started here would block until the end of the test
-    await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=object()))
+    await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=_service()))
     assert try_claim_owner_drain("7")
     try:
         started = time.monotonic()
@@ -333,7 +451,7 @@ async def test_an_owner_another_drain_holds_is_neither_drained_nor_waited_for(dr
 async def test_the_owner_is_released_after_its_drain(drain: _FakeDrain, error: BaseException | None) -> None:
     """Finished or failed, the drain releases the owner, and nothing it raises reaches the reply."""
     drain.error = error
-    await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=object()))
+    await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=_service()))
 
     await _drained(_OwnerDb())
 
@@ -349,14 +467,14 @@ async def test_a_failing_outbox_read_never_fails_the_reply(drain: _FakeDrain) ->
 
     db = _OwnerDb()
     db.sync_outbox = _Unreadable(True)
-    await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=object()))
+    await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=_service()))
     await _drained(db)
     assert drain.calls == []
 
 
 async def test_the_drain_runs_in_a_chacha_operation_of_its_own(drain: _FakeDrain) -> None:
     """The request's operation shares one connection between its threads; a drain left behind must not use it."""
-    await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=object()))
+    await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=_service()))
     with chacha_operation(independent=True) as request_operation:
         await _drained(_OwnerDb())
     [call] = drain.calls

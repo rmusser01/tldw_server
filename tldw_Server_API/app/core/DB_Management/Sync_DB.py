@@ -27,6 +27,7 @@ from tldw_Server_API.app.core.Sync_Contracts.errors import (
     SyncMaterializationBusyError,
     SyncMaterializationPredecessorError,
     SyncNoteAlreadyExistsError,
+    SyncStoreConfigurationError,
     SyncStoreError,
 )
 from tldw_Server_API.app.core.Sync_Contracts.models import (
@@ -1606,7 +1607,9 @@ def _reject_shared_sync_store_in_multi_user_mode(target: str) -> None:
 
     Adding predicates would not fix it; the columns to filter on do not exist.
     So this refuses the configuration rather than silently commingling. Single-
-    user mode is unaffected: there is only one account to isolate.
+    user mode is unaffected: there is only one account to isolate. The refusal
+    is a ``SyncStoreConfigurationError``, so callers can tell it from a store
+    that failed for now: it fails every account until the configuration changes.
     """
     from tldw_Server_API.app.core.AuthNZ.settings import is_single_user_mode
 
@@ -1616,7 +1619,7 @@ def _reject_shared_sync_store_in_multi_user_mode(target: str) -> None:
         single_user = False
     if single_user:
         return
-    raise SyncStoreError(
+    raise SyncStoreConfigurationError(
         "Sync v2 is configured with a shared store "
         f"({target!r}) while running in multi-user mode. Sync isolates accounts "
         "by storage location and its core tables carry no owner column, so a "

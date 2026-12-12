@@ -21,10 +21,19 @@ its own history, so only its new messages go in.
 
 A save is armed when it persists, is in the global scope (workspace chats are
 never routed to Sync), is neither a saved-media analysis nor a versioned
-history turn, and its owner has an active Sync v2 profile. A failed profile
-lookup arms it too, so a lookup error never loses a publication: the drain
-decides. Nothing here calls Sync, so Sync can never fail the save
-(decision 20, Q8).
+history turn, and its owner has an active Sync v2 profile whose default
+dataset can take chats: not client-private, with ``chat.conversation`` and
+``chat.message`` enrolled. Rows such a dataset refuses could only be marked
+failed, so they are never written.
+
+The profile lookup is bounded (``PROFILE_LOOKUP_TIMEOUT_SEC``). A lookup that
+failed for now (past that bound, a store or database that did not answer, busy
+contention) arms the save anyway, so a lookup error never loses a publication:
+the sweep looks the owner up again and publishes the rows. A lookup that can
+never succeed (a refused Sync storage configuration, a wiring or permission
+error) does not arm: every later lookup, the sweep's too, would fail the same
+way, and the rows would pile up undrained. Nothing here writes to Sync, so Sync
+can never fail the save (decision 20, Q8).
 
 Every unversioned completion sets the variable before its first write, so a
 value can never carry into another request's saves, even where a caller runs
@@ -47,6 +56,7 @@ device's next push or pull and the periodic sweep.
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from collections.abc import Callable, Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -55,6 +65,35 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.config_sections.sync_outbox import load_sync_outbox_drain_config
+from tldw_Server_API.app.core.DB_Management.backends.base import (
+    AuthorizationDeniedError,
+    ConstraintViolationError,
+    NotSupportedError,
+)
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
+from tldw_Server_API.app.core.DB_Management.retry_policy import is_retryable_contention
+from tldw_Server_API.app.core.Sync_Contracts.errors import SyncStoreConfigurationError, SyncStoreError
+
+# How long a completion waits for its owner's Sync profile lookup; past it, the lookup counts as failed for now.
+PROFILE_LOOKUP_TIMEOUT_SEC = 2.0
+# What an armed save enqueues; the owner's default dataset must be able to take both.
+_ARMED_DOMAINS = ("chat.conversation", "chat.message")
+# Lookup failures that may clear by themselves: a timeout, a lost connection, a store or database that did not answer.
+_TRANSIENT_LOOKUP_ERRORS: tuple[type[BaseException], ...] = (
+    TimeoutError,
+    asyncio.TimeoutError,
+    ConnectionError,
+    sqlite3.OperationalError,
+    BackendDatabaseError,
+    SyncStoreError,
+)
+# ...except these, which fail the same way every time until someone changes something.
+_PERMANENT_LOOKUP_ERRORS: tuple[type[BaseException], ...] = (
+    SyncStoreConfigurationError,
+    AuthorizationDeniedError,
+    ConstraintViolationError,
+    NotSupportedError,
+)
 
 
 @dataclass(frozen=True)
@@ -98,11 +137,14 @@ async def arm_completion_save(
     versioned: bool,
     lookup_active_profile: Callable[[], object | None],
     tenant_id: str | None = None,
+    lookup_timeout_sec: float = PROFILE_LOOKUP_TIMEOUT_SEC,
 ) -> SyncOutboxArming | None:
     """Decide whether this completion's saves are recorded in the outbox, and set it for the request.
 
     ``lookup_active_profile`` returns the owner's active Sync v2 service, or
-    ``None``. It runs only for a save that could be armed, off the event loop.
+    ``None``. It runs only for a save that could be armed, off the event loop,
+    with the check that the owner's default dataset can take chats, and the
+    completion waits for both at most ``lookup_timeout_sec``.
 
     ``tenant_id`` is the ``client_id`` of the database the save writes to. On
     PostgreSQL it is the row-level security tenant, and an outbox row for any
@@ -121,19 +163,62 @@ async def arm_completion_save(
             return None
         service: object | None = None
         try:
-            service = await asyncio.to_thread(lookup_active_profile)
-            active = service is not None
-        except Exception as exc:  # noqa: BLE001 - any lookup failure arms; the drain decides
-            logger.warning(
-                "Sync v2 profile lookup failed for a completion save; its rows are enqueued for the drain to decide "
-                "(error_type={})",
-                type(exc).__name__,
+            service = await asyncio.wait_for(
+                asyncio.to_thread(_publishable_profile, lookup_active_profile, owner_id), timeout=lookup_timeout_sec
             )
-            active = True
+            active = service is not None
+        except Exception as exc:  # noqa: BLE001 - classified below; a lookup never fails the save
+            active = _lookup_failure_arms(exc, owner_id)
         if active:
             arming = SyncOutboxArming(owner_id, sync_service=service)
     current_sync_outbox_arming.set(arming)
     return arming
+
+
+def _publishable_profile(lookup_active_profile: Callable[[], object | None], owner_id: str) -> object | None:
+    """Return the owner's active Sync service when its default dataset can take the chats a save enqueues."""
+    from tldw_Server_API.app.core.Sync.v2.server_origin import (  # Sync loads only for a save that could be armed
+        applied_capture_refusal,
+        find_default_personal_dataset,
+    )
+
+    service = lookup_active_profile()
+    if service is None:
+        return None
+    dataset = find_default_personal_dataset(service, owner_id)
+    if dataset is None:
+        return None
+    for domain in _ARMED_DOMAINS:
+        refusal = applied_capture_refusal(service, dataset, domain)
+        if refusal is not None:
+            logger.debug(
+                "Sync outbox: owner {}'s completion saves are not recorded; their dataset refuses {} ({}).",
+                owner_id,
+                domain,
+                refusal,
+            )
+            return None
+    return service
+
+
+def _lookup_failure_arms(exc: BaseException, owner_id: str) -> bool:
+    """Whether a save whose profile lookup raised ``exc`` is armed: only when the failure may clear by itself."""
+    transient = isinstance(exc, _TRANSIENT_LOOKUP_ERRORS) or is_retryable_contention(exc)
+    if transient and not isinstance(exc, _PERMANENT_LOOKUP_ERRORS):
+        logger.warning(
+            "Sync v2 profile lookup failed for now for owner {}'s completion save ({}); its rows are enqueued "
+            "for the sweep to publish.",
+            owner_id,
+            type(exc).__name__,
+        )
+        return True
+    logger.warning(
+        "Sync v2 profile lookup failed for owner {}'s completion save ({}), and would fail again; its rows are "
+        "not recorded in the Sync outbox.",
+        owner_id,
+        type(exc).__name__,
+    )
+    return False
 
 
 async def drain_after_completion_save(db: Any) -> None:
