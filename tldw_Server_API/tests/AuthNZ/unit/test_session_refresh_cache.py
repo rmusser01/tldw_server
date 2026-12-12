@@ -1,6 +1,5 @@
 import asyncio
 import json
-from collections import defaultdict
 from datetime import datetime, timedelta
 import types
 import os
@@ -13,39 +12,7 @@ from tldw_Server_API.app.core.AuthNZ.jwt_service import JWTService
 from tldw_Server_API.tests.helpers.authnz_seed import ensure_test_user
 from tldw_Server_API.app.core.AuthNZ.session_manager import SessionManager
 from tldw_Server_API.app.core.AuthNZ.settings import Settings, reset_settings
-
-
-class FakeRedis:
-    def __init__(self):
-        self.kv: dict[str, str] = {}
-        self.sets: defaultdict[str, set[int]] = defaultdict(set)
-
-    async def setex(self, key, ttl, value):
-        self.kv[key] = value
-
-    async def sadd(self, key, value):
-        self.sets[key].add(value)
-
-    async def expire(self, key, ttl):
-        # TTL tracking not required for test assertions
-        return True
-
-    async def get(self, key):
-        return self.kv.get(key)
-
-    async def exists(self, key):
-        return 1 if key in self.kv else 0
-
-    async def delete(self, key):
-        self.kv.pop(key, None)
-
-    async def scan_iter(self, pattern):
-        if pattern != "session:*":
-            return
-        # Iterate over a snapshot to allow mutation during iteration
-        for key in list(self.kv.keys()):
-            if key.startswith("session:"):
-                yield key
+from tldw_Server_API.tests.helpers.session_redis import FakeRedis
 
 
 class StubTransaction:
@@ -370,6 +337,7 @@ async def test_validate_session_rewrites_legacy_hash(monkeypatch):
             self.update_calls.append((query, params_tuple))
             if "SET token_hash" in query:
                 self.stored_hash = params_tuple[0]
+                return "UPDATE 1"
             return None
 
     class PoolStub:
@@ -379,6 +347,9 @@ async def test_validate_session_rewrites_legacy_hash(monkeypatch):
 
         def acquire(self):
 
+            return AcquireCtx(self._conn)
+
+        def acquire_statement_autocommit(self):
             return AcquireCtx(self._conn)
 
     stub_conn = LegacyConn(session_id=777, user_id=42, stored_hash=legacy_hash)
