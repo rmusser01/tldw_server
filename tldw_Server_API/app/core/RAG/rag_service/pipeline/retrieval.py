@@ -99,11 +99,21 @@ async def prepare_retriever(rcfg: RagRunConfig, state: "PipelineState") -> None:
             raise ValueError("The owner has no serving Media vector store")
         await media.vector_store.verify_existing_collection(f"user_{rcfg.scope.user_id}_media_embeddings")
 
+    # An A/B arm owns its query vector. Resolve it only when a vector source
+    # will consume it, then reuse it throughout this single retrieval.
+    arm_query_vector = None
+    if rcfg.runtime.evaluation_query_embedder is not None and state.hybrid_alpha > 0:
+        media = state.retriever.retrievers.get(up.DataSource.MEDIA_DB)
+        if media is None or media.vector_store is None:
+            raise ValueError("The evaluated arm has no Media vector store")
+        arm_query_vector = await rcfg.runtime.evaluation_query_embedder(state.retrieval_query)
+
     # Configure retrieval
     state.config = up.RetrievalConfig(
         max_results=state.retrieval_top_k,
         min_score=state.retrieval_min_score,
-        require_existing_index=rcfg.runtime.evaluation_fixed_base,
+        require_existing_index=rcfg.runtime.evaluation_fixed_base or arm_query_vector is not None,
+        query_vector=arm_query_vector,
         hybrid_alpha=state.hybrid_alpha,
         use_fts=(state.retrieval_search_mode in ["fts", "hybrid"]),
         use_vector=(state.retrieval_search_mode in ["vector", "hybrid"]),
@@ -234,10 +244,14 @@ async def prepare_retriever(rcfg: RagRunConfig, state: "PipelineState") -> None:
         allowed_note_ids=rcfg.scope.include_note_ids,
         bypass_provider_failures=rcfg.runtime.credential_runtime is not None,
     )
-    if rcfg.runtime.evaluation_fixed_base and state.source_failures:
+    if (rcfg.runtime.evaluation_fixed_base or arm_query_vector is not None) and state.source_failures:
         raise ValueError("A serving source could not be read for this fixed-index comparison")
     state.base_retrieval_executed = True
     state.documents = list(retrieved_evidence.documents)
+
+
+def _allows_lexical_fallback(state: "PipelineState") -> bool:
+    return state.retrieval_search_mode == "fts" or (state.retrieval_search_mode == "hybrid" and state.hybrid_alpha < 1)
 
 
 async def merge_hyde_and_variants(rcfg: RagRunConfig, state: "PipelineState") -> None:
@@ -246,7 +260,7 @@ async def merge_hyde_and_variants(rcfg: RagRunConfig, state: "PipelineState") ->
         (not state.documents)
         and up._scope_includes_data_source(state.resolved_data_sources, up.DataSource.MEDIA_DB)
         and (state.media_db_path or rcfg.runtime.media_db is not None)
-        and state.retrieval_search_mode in ("fts", "hybrid")
+        and _allows_lexical_fallback(state)
     ):
         try:
             from ..database_retrievers import MediaDBRetriever as _MDBR, RetrievalConfig as _RCfg  # noqa: I001 - moved from unified_pipeline.py (TASK-13950.24)
@@ -802,7 +816,7 @@ async def run_retrieval(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 (not state.result.documents)
                 and up._scope_includes_data_source(state.resolved_data_sources, up.DataSource.MEDIA_DB)
                 and (state.media_db_path or rcfg.runtime.media_db is not None)
-                and state.retrieval_search_mode in ("fts", "hybrid")
+                and _allows_lexical_fallback(state)
             ):
                 try:
                     from ..database_retrievers import MediaDBRetriever as _MDBR, RetrievalConfig as _RCfg  # noqa: I001 - moved from unified_pipeline.py (TASK-13950.24)

@@ -25,6 +25,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     get_user_chacha_db_path,
     get_user_media_db_path,
 )
+from tldw_Server_API.app.core.Evaluations.metrics_retrieval import resolve_hybrid_alpha
 from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval, unavailable_judgment
 from tldw_Server_API.app.core.Evaluations.recipes import rag_answer_quality_dataset as dataset_fields
 from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import resolve_run_dataset
@@ -465,7 +466,7 @@ def _build_frozen_live_retrieval_request(
         "sources": list(run_config.get("retrieval_sources") or ["media_db"]),
         "search_mode": str(run_config.get("search_mode") or "hybrid"),
         "fts_level": str(run_config.get("fts_level") or "media"),
-        "hybrid_alpha": float(run_config.get("hybrid_alpha") or 0.7),
+        "hybrid_alpha": resolve_hybrid_alpha(run_config.get("hybrid_alpha")),
         "top_k": int(run_config.get("top_k") or 10),
         "min_score": float(run_config.get("min_score") or 0.0),
         "enable_reranking": bool(run_config.get("enable_reranking", True)),
