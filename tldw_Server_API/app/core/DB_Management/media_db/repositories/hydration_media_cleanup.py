@@ -96,6 +96,28 @@ def hydration_media_references(db: MediaDbLike, conn: sqlite3.Connection) -> set
     )
 
 
+def hydration_media_has_library_alias(
+    conn: sqlite3.Connection, *, owner: str, media_id: int, storage_path: str, file_size: int,
+) -> bool:
+    """Check for a distinct, live personal Media item that serves this exact original."""
+    return conn.execute(
+        """SELECT 1 FROM main.MediaFiles AS alias
+           JOIN main.Media AS library ON library.id=alias.media_id
+           WHERE alias.storage_path COLLATE BINARY=? AND alias.media_id<>?
+             AND alias.file_type='original' AND alias.client_id=? AND alias.deleted=0
+             AND (alias.file_size IS NULL OR alias.file_size=?)
+             AND library.owner_user_id=? AND library.visibility='personal'
+             AND library.deleted=0 AND library.is_trash=0
+             AND library.org_id IS NULL AND library.team_id IS NULL AND library.system_operation_id IS NULL
+             AND NOT EXISTS (
+                 SELECT 1 FROM main.MediaFiles AS newer WHERE newer.media_id=alias.media_id
+                 AND newer.file_type='original' AND newer.deleted=0 AND newer.id>alias.id
+             )
+           LIMIT 1""",
+        (storage_path, media_id, owner, file_size, int(owner)),
+    ).fetchone() is not None
+
+
 def _hydration_history(
     conn: sqlite3.Connection, *, owner: str, media_id: int, identities: tuple[str, str, str],
     version_uuids: tuple[str, ...] = (), limit: int = _MAX_HISTORY, embedded: bool = False,

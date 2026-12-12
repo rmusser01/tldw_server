@@ -712,6 +712,7 @@ async def _exercise_hydration_media_inventory(
             media_type="pdf", owner_user_id=owner, visibility="personal",
         )
         file_path = storage / original["storage_path"]
+        file_before = file_path.stat()
         ids = {media["uuid"], initial["uuid"], original["uuid"]}
         assert ids <= {entry["entity_uuid"] for entry in media_db.get_sync_log_entries()}
         if cleanup_case == "cold_reopen":
@@ -724,7 +725,10 @@ async def _exercise_hydration_media_inventory(
             assert media_db.mark_as_trash(target_id)
             assert permanently_delete_item(media_db, target_id, trash_only=True)
             assert file_path.is_file()
-        if cleanup_case in {"shared", "symlink", "catalog_view", "catalog_recreated", "other_owner", "unicode_owner"}:
+        if cleanup_case in {
+            "shared", "shared_superseded", "shared_reader_root", "symlink",
+            "catalog_view", "catalog_recreated", "other_owner", "unicode_owner",
+        }:
             retained_path = original["storage_path"]
             if cleanup_case == "symlink":
                 alias = storage / db.client_id / "media" / str(unrelated_id) / "retained.pdf"
@@ -744,6 +748,14 @@ async def _exercise_hydration_media_inventory(
                 media_db.insert_media_file(
                     media_id=unrelated_id, file_type="original", storage_path=retained_path,
                 )
+                independent_original = media_db.get_media_file(unrelated_id)
+                if cleanup_case == "shared_superseded":
+                    newer = storage / db.client_id / "media" / str(unrelated_id) / "replacement.pdf"
+                    newer.parent.mkdir()
+                    newer.write_bytes(b"Independent replacement")
+                    media_db.insert_media_file(unrelated_id, "original", str(newer.relative_to(storage)))
+                if cleanup_case == "shared_reader_root":
+                    monkeypatch.setenv("FILE_STORAGE_PATH", str(tmp_path / "other-reader"))
         if cleanup_case in {"catalog_view", "catalog_recreated"}:
             with media_db.transaction() as conn:
                 definition = conn.execute("SELECT sql FROM sqlite_master WHERE name='MediaFiles'").fetchone()[0]
@@ -787,7 +799,8 @@ async def _exercise_hydration_media_inventory(
             moved = file_path.parent.parent / "relocated.pdf"
             file_path.rename(moved)
             epoch = await ensure_chat_erasure_binding(receipt)
-        if cleanup_case in {"changed_live", "shared", "symlink", "replacement", "storage_change", "renamed",
+        if cleanup_case in {"changed_live", "shared_superseded", "shared_reader_root",
+                            "symlink", "replacement", "storage_change", "renamed",
                             "catalog_view", "catalog_handle", "catalog_recreated", "other_owner",
                             "unicode_owner", "move_after_prepare"}:
             expected = "native_erasure_hydration_media_(retained|identity_mismatch|unqualified)"
@@ -838,13 +851,24 @@ async def _exercise_hydration_media_inventory(
                 assert await resolve_chat_erasure_outcome(receipt) is None
                 file_path.unlink()
             epoch, _ = await _drive_to(receipt, epoch, "reopened")
-            assert not file_path.exists()
+            if cleanup_case == "shared":
+                from tldw_Server_API.app.core.Storage import get_storage_backend
+
+                assert media_db.get_media_file(unrelated_id) == independent_original
+                with await get_storage_backend().retrieve(independent_original["storage_path"]) as retained_file:
+                    assert retained_file.read() == contents
+                assert file_path.stat().st_ino == file_before.st_ino
+                assert list(file_path.parent.iterdir()) == [file_path]
+            else:
+                assert not file_path.exists()
             assert (await resolve_chat_erasure_outcome(receipt))["completion_id"] == epoch.completion_id
             erased = service._get_import_job(accepted.job_id)
             assert erased.metadata == {"chat_erasure_terminal": receipt.subject.owner_namespace_id}
             entries = media_db.get_sync_log_entries()
             assert not (ids & {entry["entity_uuid"] for entry in entries})
             assert unrelated_uuid in {entry["entity_uuid"] for entry in entries}
+            if cleanup_case == "shared":
+                assert independent_original["uuid"] in {entry["entity_uuid"] for entry in entries}
         assert media_db.get_media_by_id(unrelated_id)["content"] == "Independent library"
         assert source.read_bytes() == contents
         return
@@ -1528,7 +1552,8 @@ async def test_postgres_hydration_media_inventory(
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Hydration cleanup uses the qualified native APFS slot guards")
 @pytest.mark.parametrize("cleanup_case", [
-    "removed", "changed_live", "shared", "replacement", "storage_change", "ack_lost", "journal_rollback", "late_copy",
+    "removed", "changed_live", "shared", "shared_superseded", "shared_reader_root",
+    "replacement", "storage_change", "ack_lost", "journal_rollback", "late_copy",
     "symlink", "renamed", "catalog_view", "catalog_handle", "catalog_recreated", "other_owner",
     "move_after_prepare", "replace_lost", "cold_reopen", "unicode_owner",
 ])
@@ -1592,6 +1617,7 @@ async def test_embedding_backed_openwebui_hydration_metadata_cleanup(
 @pytest.mark.skipif(sys.platform != "darwin", reason="Hydration cleanup uses the qualified native APFS slot guards")
 @pytest.mark.parametrize(("retention", "retained_index"), [
     ("live", 0), ("live", 1), ("trash", 0), ("alias", 0),
+    ("alias_ack_lost", 0), ("alias_removed", 0), ("alias_trashed", 0), ("alias_late_replacement", 0),
 ])
 async def test_retained_hydration_copy_does_not_block_detached_sibling_cleanup(
     sqlite_receipt_setup, jobs_manager, retention, retained_index, tmp_path, monkeypatch,
@@ -1643,43 +1669,95 @@ async def test_retained_hydration_copy_does_not_block_detached_sibling_cleanup(
     retained_file, detached_file = (media_db.get_media_file(i) for i in (retained_id, detached_id))
     retained_path, detached_path = (storage / item["storage_path"] for item in (retained_file, detached_file))
     retained_bytes = retained_path.read_bytes()
+    retained_inode = retained_path.stat().st_ino
     retained_history, detached_history = (
         set(row.values()) for row in (inventory["created"][retained_index], inventory["created"][1 - retained_index])
     )
     assert media_db.mark_as_trash(detached_id)
     assert permanently_delete_item(media_db, detached_id, trash_only=True)
-    if retention in {"trash", "alias"}:
+    retained_by_alias = retention.startswith("alias")
+    if retention == "trash" or retained_by_alias:
         assert media_db.mark_as_trash(retained_id)
-    if retention == "alias":
+    if retained_by_alias:
         assert permanently_delete_item(media_db, retained_id, trash_only=True)
         independent_id, _, _ = media_db.add_media_with_keywords(
             url="https://example.test/library", title="Library", content="Independent content",
             media_type="pdf", owner_user_id=owner, visibility="personal",
         )
         media_db.insert_media_file(independent_id, "original", retained_file["storage_path"])
+        independent_file = media_db.get_media_file(independent_id)
 
     receipt = await _accepted(setup, "mixed-hydration-retention")
     epoch = await ensure_chat_erasure_binding(receipt)
-    if retention == "alias":
-        with pytest.raises(ValueError, match="native_erasure_hydration_media_retained"):
-            await _drive_to(receipt, epoch, "reopened")
+    if retention == "alias_ack_lost":
+        def fail_ack(*args, **kwargs):
+            raise ValueError("fixture lost alias acknowledgement")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(native_import_residuals, "acknowledge_hydration_media_cleanup", fail_ack)
+            with pytest.raises(ValueError, match="fixture lost alias acknowledgement"):
+                await _drive_to(receipt, epoch, "verified")
+        assert retained_path.read_bytes() == retained_bytes
+        assert not detached_path.exists()
+        assert (retained_history | detached_history).isdisjoint(
+            entry["entity_uuid"] for entry in media_db.get_sync_log_entries()
+        )
         _assert_detached_hydration_proofs(
             service, accepted, epoch.closed_epoch, {item["media_uuid"] for item in inventory["created"]},
         )
-    else:
-        epoch, _ = await _drive_to(receipt, epoch, "verified")
+        epoch = await ensure_chat_erasure_binding(receipt)
+    epoch, _ = await _drive_to(receipt, epoch, "verified")
+    if not retained_by_alias:
         retained_version = get_document_version(media_db, retained_id)
         assert "hydration_job_id" not in json.loads(retained_version["safe_metadata"])
     assert retained_path.read_bytes() == retained_bytes
     assert not detached_path.exists()
     remaining = {entry["entity_uuid"] for entry in media_db.get_sync_log_entries()}
-    assert retained_history <= remaining
+    if retained_by_alias:
+        assert retained_history.isdisjoint(remaining)
+        assert media_db.get_media_file(independent_id) == independent_file
+    else:
+        assert retained_history <= remaining
     assert detached_history.isdisjoint(remaining)
     assert await resolve_chat_erasure_outcome(receipt) is None
 
-    if retention == "alias":
-        independent_file = media_db.get_media_file(independent_id)
+    if retention == "alias_trashed":
+        assert media_db.mark_as_trash(independent_id)
+        with pytest.raises(ValueError, match="native_erasure_hydration_media_retained"):
+            await _drive_to(receipt, epoch, "reopened")
+        assert retained_path.stat().st_ino == retained_inode
+        assert retained_path.read_bytes() == retained_bytes
+        assert media_db.get_media_file(independent_id) == independent_file
+        assert await resolve_chat_erasure_outcome(receipt) is None
+        return
+
+    if retention == "alias_removed":
         media_db.soft_delete_media_file(independent_file["id"], hard_delete=True)
+        with pytest.raises(ValueError, match="native_erasure_hydration_media_identity_mismatch"):
+            await _drive_to(receipt, epoch, "reopened")
+        assert retained_path.read_bytes() == retained_bytes
+        assert await resolve_chat_erasure_outcome(receipt) is None
+        media_db.insert_media_file(independent_id, "original", retained_file["storage_path"])
+        independent_file = media_db.get_media_file(independent_id)
+    if retention == "alias_late_replacement":
+        reopen = type(db.native_erasure).reopen_verified
+        moved = retained_path.with_suffix(".saved")
+
+        def replace_before_commit(*args, **kwargs):
+            result = reopen(*args, **kwargs)
+            retained_path.rename(moved)
+            retained_path.write_bytes(b"replacement")
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(type(db.native_erasure), "reopen_verified", replace_before_commit)
+            with pytest.raises(ValueError, match="native_erasure_hydration_media_identity_mismatch"):
+                await _drive_to(receipt, epoch, "reopened")
+        assert moved.read_bytes() == retained_bytes
+        assert retained_path.read_bytes() == b"replacement"
+        assert media_db.get_media_file(independent_id) == independent_file
+        assert await resolve_chat_erasure_outcome(receipt) is None
+        return
     epoch = await ensure_chat_erasure_binding(receipt)
     detached_path.write_bytes(b"late copy")
     with pytest.raises(ValueError, match="native_erasure_hydration_media_identity_mismatch"):
@@ -1689,10 +1767,10 @@ async def test_retained_hydration_copy_does_not_block_detached_sibling_cleanup(
     detached_path.unlink()
 
     epoch, _ = await _drive_to(receipt, await ensure_chat_erasure_binding(receipt), "reopened")
-    if retention == "alias":
-        assert not retained_path.exists()
-    else:
-        assert retained_path.read_bytes() == retained_bytes
+    assert retained_path.read_bytes() == retained_bytes
+    assert retained_path.stat().st_ino == retained_inode
+    if retained_by_alias:
+        assert media_db.get_media_file(independent_id) == independent_file
     assert not detached_path.exists()
     assert (await resolve_chat_erasure_outcome(receipt))["completion_id"] == epoch.completion_id
     assert service._get_import_job(accepted.job_id).metadata == {

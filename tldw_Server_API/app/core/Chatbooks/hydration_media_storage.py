@@ -38,6 +38,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.repositories.hydration_medi
     capture_hydration_history,
     hydration_history_for_retirement,
     hydration_media_catalog,
+    hydration_media_has_library_alias,
     hydration_media_has_ready_embeddings,
     hydration_media_is_retained,
     hydration_media_references,
@@ -408,6 +409,19 @@ def _verify_retained_original(root: Path, owner: str, copy: HydrationMediaCopy) 
                 raise ValueError(IDENTITY_MISMATCH)
 
 
+def _has_library_alias(conn: sqlite3.Connection, root: Path, owner: str, copy: HydrationMediaCopy) -> bool:
+    """Require the ordinary library reader to resolve the observed original path."""
+    backend = get_storage_backend()
+    return (
+        isinstance(backend, FileSystemStorage)
+        and backend.base_path == root == configured_hydration_media_root()
+        and hydration_media_has_library_alias(
+            conn, owner=owner, media_id=copy.media_id, storage_path=copy.storage_path(owner),
+            file_size=copy.original.signature[2],
+        )
+    )
+
+
 def prepare_hydration_metadata(
     owner: str, copies: tuple[HydrationMediaCopy, ...], *, planned: dict[str, RetainedHydrationMetadataProof],
 ) -> dict[str, RetainedHydrationMetadataProof]:
@@ -498,15 +512,26 @@ def _hydration_media_settlement(
     provenance = {value for _, proofs in inventories for proof in proofs.values() for value in proof.provenance}
     embedding_updates: dict[str, str] = {}
     expected_projections: dict[int, str] = {}
+    retained_aliases: list[HydrationMediaCopy] = []
     with (
         guard_hydration_embeddings(owner, tuple(copy.media_id for copy in all_copies)) as audit,
         _hydration_writer(owner, all_copies) as (db, conn, recheck_media),
     ):
         recheck_embeddings = audit.recheck
 
-        def recheck() -> None:
+        def recheck_stores() -> None:
             recheck_media()
             recheck_embeddings()
+
+        def recheck() -> None:
+            recheck_stores()
+            for copy in retained_aliases:
+                if (
+                    not _has_library_alias(conn, root, owner, copy)
+                    or hydration_media_is_retained(conn, media_id=copy.media_id, identities=copy.identities)
+                ):
+                    raise ValueError(RETAINED)
+                _verify_retained_original(root, owner, copy)
 
         paths, inodes = _registered_file_identities(root, owner, hydration_media_references(db, conn))
         for copies, proofs in inventories:
@@ -545,9 +570,11 @@ def _hydration_media_settlement(
                     )
                     _verify_retained_original(root, owner, copy)
                     continue
-                if (
-                    exists or _storage_key(root / copy.storage_path(owner)) in paths
-                    or copy.original.signature[:2] in inodes
+                shared = (
+                    _storage_key(root / copy.storage_path(owner)) in paths or copy.original.signature[:2] in inodes
+                )
+                if exists or (
+                    shared and (proof is None or not proof.detached or not _has_library_alias(conn, root, owner, copy))
                 ):
                     retained = True
                     continue
@@ -555,8 +582,12 @@ def _hydration_media_settlement(
                     conn, owner=owner, media_id=copy.media_id, identities=copy.identities,
                     creation_digest=copy.history_digest, verify=verify, retained_metadata=proof,
                 )
-                recheck()
-                _settle_original(root, owner, copy, remove=bool(entries))
+                recheck_stores()
+                if shared:
+                    _verify_retained_original(root, owner, copy)
+                    retained_aliases.append(copy)
+                else:
+                    _settle_original(root, owner, copy, remove=bool(entries))
                 if entries:
                     retire_hydration_history(conn, entries)
         if verify and retained:
