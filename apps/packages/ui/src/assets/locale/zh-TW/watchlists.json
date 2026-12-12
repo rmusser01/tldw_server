@@ -176,7 +176,9 @@
     },
     "boundaries": {
       "alerts": "內容比對提醒將於之後設定。此設定定義監視清單及其初始收集範圍。"
-    }
+    },
+    "dailyName": "每日簡報",
+    "startDaily": "建立每日簡報"
   },
   "orientation": {
     "showTabGuidance": "顯示分頁導引",
@@ -516,7 +518,8 @@
       "briefing": {
         "question": "您要製作什麼？",
         "help": "請選擇編輯形式。每個選項都以您選擇的訂閱來源為依據。",
-        "advanced": "進階簡報設定"
+        "advanced": "進階簡報設定",
+        "relevance": "這些設定影響寫作風格。若要限制主題，請在進階模式開啟監控器 → 篩選器。"
       },
       "formats": {
         "concise_briefing": "精簡簡報",
@@ -644,11 +647,14 @@
           "skipped": "已略過",
           "cancelled": "已取消"
         },
-        "turnOffAudio": "關閉音訊"
+        "turnOffAudio": "關閉音訊",
+        "manualReady": "測試完成。儲存為手動模式，然後在監控器選擇立即執行。",
+        "manualReview": "儲存不會自動執行。在監控器選擇立即執行，即可依所選傳送設定產生報告。"
       },
       "activate": {
         "ready": "排程已啟用。",
-        "failed": "無法啟用排程。草稿已儲存。{{message}}"
+        "failed": "無法啟用排程。草稿已儲存。{{message}}",
+        "saveFailed": "無法儲存監控器。{{message}}"
       },
       "validation": {
         "sourcesRequired": "請至少選擇一個訂閱來源再繼續。",
@@ -668,7 +674,18 @@
         "audioMinutesInvalid": "請輸入 1 到 60 分鐘的時間。",
         "emailInvalid": "請輸入至少一個有效的電子郵件地址。"
       },
-      "validationError": "請檢查醒目顯示的欄位再繼續。"
+      "validationError": "請檢查醒目顯示的欄位再繼續。",
+      "manualSaved": "已儲存為手動模式。請在監控器選擇立即執行。",
+      "feedSearch": "依名稱或網址搜尋訂閱來源",
+      "feedCount": "已顯示 {{visible}} / {{total}} · 已選 {{count}}",
+      "processing": {
+        "text": "依名稱載入範本 {{template}}。變更可能影響未來的報告。可能無須語言模型。",
+        "audio": "語音服務 {{provider}} · 模型 {{model}} · 試聽最長 60 秒。只需文字時請關閉音訊。",
+        "default": "伺服器預設值",
+        "noSpeech": "純文字測試不使用語音合成。",
+        "unknown": "費用與記憶體用量未知。服務可用性和本機處理尚未驗證。外部服務可能收到來源內容。"
+      },
+      "manualSave": "儲存為手動模式"
     },
     "setupComplete": {
       "title": "設定完成",
@@ -880,7 +897,13 @@
       "monitorsActive": "已啟用 {{active}} 個，共 {{total}} 個",
       "unread": "{{count}} 則未讀",
       "running": "{{count}} 個執行中"
-    }
+    },
+    "manualSaved": "已儲存供手動執行，不會自動檢查。若要建立報告，請在「監控器」中選擇「立即執行」。",
+    "scheduledNext": "已排定簡報。下次檢查時間為當地時間 {{date}}。可在「報告」中查看各期簡報。",
+    "scheduledSaved": "已排定簡報。請在「監控器」中查看下次執行時間，在「報告」中查看各期簡報。",
+    "editFuture": "編輯後續簡報",
+    "openMonitors": "開啟監控器",
+    "dismissReceipt": "關閉"
   },
   "guide": {
     "title": "監視清單導覽",
@@ -1214,7 +1237,47 @@
     "selectRuleAria": "Select rule {{name}}",
     "toggleRuleAria": "Toggle rule {{name}}",
     "editRuleAria": "Edit rule {{name}}",
-    "deleteRuleAria": "Delete rule {{name}}"
+    "deleteRuleAria": "Delete rule {{name}}",
+    "trial": {
+      "action": "使用最近的項目測試",
+      "limit": "最多測試最近收集的 50 個項目。不會建立規則、收件匣紀錄或通知。",
+      "error": "無法執行測試。請檢查比對模式，簡化規則運算式後再試一次。",
+      "counts": "已檢查 {{checked}} 項 · 範圍內 {{eligible}} 項 · 符合 {{matched}} 項",
+      "empty": "最近沒有輸入資料。請在「活動」中查看監控器執行紀錄。",
+      "scope": "樣本中沒有符合限制的訂閱來源。請檢查標籤與訂閱來源 ID。",
+      "quiet": "樣本中沒有符合的項目。請試試較短的詞組或「包含」。"
+    },
+    "feedIds": "訂閱來源 ID",
+    "feedTypes": "訂閱來源類型",
+    "urlContains": "訂閱來源網址包含",
+    "fixedScope": "訂閱來源限制（唯讀）",
+    "monitoringDescription": "收集新項目時會檢查規則。嚴重程度表示重要性，不會影響排程。收件匣中有符合的項目，並不代表通知已送達。暫停後，須重新啟用規則才會繼續比對。",
+    "checkMonitors": "檢查監控器排程",
+    "checkActivity": "查看活動",
+    "matchHelp": "「實體」和「分類」是文字標籤。在任一欄位選擇「規則運算式」即可啟用。「包含」和「規則運算式」預設不分大小寫。比對時會用換行字元串接標題、摘要、內文、網址和項目標籤。以逗號分隔訂閱來源標籤，符合其中一個即可。",
+    "resume": "恢復通知",
+    "snooze": "靜音 24 小時",
+    "until": "通知已靜音至 {{time}}",
+    "muteHint": "儲存後生效。暫停通知期間，符合的項目仍會顯示在收件匣。",
+    "history": "比對紀錄",
+    "ruleSaved": "規則已儲存 · {{name}}",
+    "expired": "已過期 · {{time}}",
+    "expires": "到期時間 · {{time}}",
+    "stopMatching": "停止比對時間（UTC）",
+    "stopHint": "留白表示不設期限。到期後，收件匣將不再新增符合的項目，也會停止通知。",
+    "notifier": {
+      "logged": "已記錄於本機",
+      "failed": "本機記錄失敗",
+      "skipped": "未達嚴重程度門檻，已略過",
+      "batched": "已加入摘要佇列",
+      "error": "通知服務發生錯誤",
+      "snoozed": "比對相符時通知已暫停",
+      "unknown": "結果不明",
+      "label": "通知"
+    },
+    "invalidExpiry": "請選擇未來的 UTC 時間或清除結束日期。",
+    "exactHint": "比對合併後的完整文字，區分大小寫",
+    "caseHint": "預設不區分大小寫。"
   },
   "healthBar": {
     "toggleLabel": "切換狀態列",
@@ -1861,7 +1924,8 @@
         "legacy": "舊版監視清單範本",
         "outputs": "報告範本"
       },
-      "updateOutputPreset": "更新所選"
+      "updateOutputPreset": "更新所選",
+      "templateResolution": "排程報告會依名稱載入範本。即使先前已儲存版本，變更該範本仍會影響後續報告。"
     },
     "noFeeds": "未選取訂閱來源",
     "scope": {
@@ -1881,7 +1945,8 @@
         "groupCount_other": "{{count}} 個群組",
         "tagCount_one": "{{count}} 個標籤",
         "tagCount_other": "{{count}} 個標籤"
-      }
+      },
+      "incomplete": "部分訂閱來源無法載入，清單可能不完整。"
     },
     "preview": {
       "button": "預覽",
@@ -1931,7 +1996,8 @@
         "regex": "規則運算式"
       }
     },
-    "tableAria": "監視器表格"
+    "tableAria": "監視器表格",
+    "cloneReview": "已建立暫停中的副本，保留原有範圍、篩選條件、排程和輸出設定。已清除電子郵件收件者，並關閉電子郵件與 Chatbook 傳送功能。啟用前請先檢查。"
   },
   "filters": {
     "noFilters": "未設定篩選器。將包含所有項目。",
@@ -1989,7 +2055,16 @@
     "moveUp": "上移",
     "presets": "預設",
     "priority": "優先順序",
-    "selectPreset": "選擇預設"
+    "selectPreset": "選擇預設",
+    "conditionalSummary": "待收集 {{ingestable}} 項，已篩除 {{filtered}} 項，{{count}} 項取決於繼承的納入原則。",
+    "noMatch": "沒有符合的規則",
+    "dependent": "{{count}} 個樣本取決於繼承的納入原則。請在「篩選器」中選擇原則以決定處理方式。",
+    "includePolicy": "有納入規則時",
+    "inherit": "繼承組織或伺服器的原則",
+    "require": "必須符合納入規則",
+    "optional": "允許不符合規則的項目",
+    "policyHelp": "依優先順序套用第一個符合的規則。加上旗標不算納入。停用的納入規則仍會觸發原則。本機估算只使用樣本欄位。伺服器的規則運算式與日期比對結果可能不同。",
+    "policyUnknown": "Depends on inherited policy"
   },
   "schedule": {
     "presets": "排程預設值",
@@ -2421,7 +2496,11 @@
       "confirmSelectedUnreadTitle": "Mark selected updates as unread?",
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
-      "queueSelected": "Queue for briefing"
+      "queueSelected": "Queue for briefing",
+      "report": "以 {{count}} 項建立報告",
+      "pageOnly": "切換頁面或篩選條件會清除勾選。報告佇列會保留。",
+      "singleRun": "請選擇同一次執行的更新來建立報告。",
+      "chooseScope": "要合併多次執行的更新，請先選擇追蹤清單。"
     },
     "savedViews": {
       "label": "已儲存的檢視",
@@ -2535,7 +2614,15 @@
     "showPipelineFilters": "Show pipeline filters",
     "bulkToolsToggle": "Bulk actions",
     "previousUpdate": "Previous update",
-    "nextUpdate": "Next update"
+    "nextUpdate": "Next update",
+    "reportIncluded": "已加入報告佇列。",
+    "reportRemoved": "已從報告佇列移除。",
+    "reportQueueError": "更新報告佇列失敗。",
+    "reportQueue": "報告佇列",
+    "removeFromReportQueue": "從報告佇列移除",
+    "addToReportQueue": "加入報告佇列",
+    "seedAlert": "從文章建立提醒",
+    "descriptionRows": "說明列數"
   },
   "reports": {
     "builder": {
@@ -2576,7 +2663,10 @@
       "allowWeakEvidence": "Allow weak evidence",
       "queueErrorTitle": "Failed to load queued updates",
       "selectedOfTotal": "{{selected}} of {{total}} selected",
-      "queueUnavailable": "Queued updates unavailable"
+      "queueUnavailable": "Queued updates unavailable",
+      "queuedCount": "佇列中有 {{count}} 則更新",
+      "sourceCount": "{{count}} 個來源",
+      "excludedCount": "{{count}} 則更新未加入佇列"
     },
     "presets": {
       "cti": "威脅情資 / 開源情資",
@@ -2626,8 +2716,28 @@
         "link": "連結"
       },
       "errorFallback": "Evidence snapshot could not be loaded.",
-      "openInUpdates": "Open in Updates"
-    }
+      "openInUpdates": "Open in Updates",
+      "origin": "{{source}} · 執行 #{{run}} · 監控器 #{{job}}"
+    },
+    "only": "僅儲存到報告。郵件、Chatbook 和音訊已關閉。",
+    "templateMissing": "範本無法使用。請選擇其他範本或還原所選版本。",
+    "uncertain": "無法確認是否已產生報告。重試前請先查看「報告」。",
+    "changed": "報告輸入內容已變更或無法載入。產生前請檢查所有選取項目。",
+    "refreshInputs": "重新載入更新",
+    "sample": "顯示 {{shown}} 項，共 {{total}} 項",
+    "less": "顯示前八項",
+    "all": "顯示所有更新",
+    "fixedCount": "已選取 {{count}} 則更新",
+    "coverage": "有內文 {{text}} 項 · 僅摘要 {{summaries}} 項 · 無文字 {{missing}} 項 · 缺少網址 {{origin}} 項",
+    "unverified": "產生後請查看證據快照。相關說法尚未查證。",
+    "basicChecks": "通過基本檢查",
+    "otherUpdates": "選取範圍外 {{count}} 項",
+    "reviewSelection": "在「更新」中檢查所選項目",
+    "combined": "共執行 {{count}} 次（{{runs}}）。儲存於執行 #{{primary}} 下。只包含勾選的文章。",
+    "itemRun": "執行 #{{id}}",
+    "combined_one": "共執行 {{count}} 次（{{runs}}）。儲存於執行 #{{primary}} 下。只包含勾選的文章。",
+    "sourceChoice": "這份報告應包含哪些更新？",
+    "fixedCount_one": "已選取 {{count}} 則更新"
   },
   "outputs": {
     "title": "報告",
@@ -2759,7 +2869,14 @@
     "retryDeliveryAdapter": "Retry {{adapter}} delivery",
     "pageIndicator": "Page {{page}} of {{total}}",
     "deliveryIssuesShowIssues": "Show issues",
-    "deliveryIssuesOpenActivity": "Open Activity"
+    "deliveryIssuesOpenActivity": "Open Activity",
+    "audioRetry": "開啟「活動」查看原始音訊處理階段，並在可以重試時再試一次。",
+    "openActivity": "開啟活動",
+    "loadingOriginals": "正在檢查原始輸入…",
+    "missingOriginals": "無法使用原始輸入。請重新選擇更新以建立新報告。",
+    "reselect": "選擇更新",
+    "sameInputs": "原始更新 {{count}} 則 · 無增刪 · {{format}} · 範本版本 {{version}}",
+    "latest": "最新／預設"
   },
   "templates": {
     "title": "範本",
@@ -3215,5 +3332,39 @@
     "appliedSummaryWithExisting_one": "已將 {{count}} 個新訂閱來源新增至 {{name}}（{{existing}} 個已在追蹤）。",
     "appliedSummaryWithExisting_other": "已將 {{count}} 個新訂閱來源新增至 {{name}}（{{existing}} 個已在追蹤）。",
     "discoverMoreWithAi": "使用 AI 探索更多"
+  },
+  "setup": {
+    "scheduledSuccess": "已排定簡報。可在「監控器」中編輯訂閱來源、篩選條件或傳送設定。",
+    "savedSuccess": "已儲存監控器。可在「監控器」中執行或編輯。"
+  },
+  "assist": {
+    "loading": "正在檢查已設定的模型…",
+    "unavailable": "沒有可用的模型。請手動輸入詞組或檢查模型設定。",
+    "retry": "重試",
+    "privacy": "只會將下方的問題傳送給所選模型。模型可能由外部業者提供，使用時可能收費。請勿包含私人資訊。",
+    "model": "服務供應商與模型",
+    "choose": "選擇模型",
+    "question": "想追蹤什麼？",
+    "send": "傳送問題",
+    "failed": "沒有可用的建議。請簡化問題或自行輸入詞組。",
+    "review": "選擇一個詞組取代比對模式，並使用「關鍵字」和「包含」。不支援排除、定時或複合條件。儲存前請先測試。",
+    "phrase": "建議詞組 {{number}}",
+    "use": "使用詞組",
+    "remove": "移除",
+    "close": "關閉建議",
+    "open": "請 AI 建議詞組"
+  },
+  "draft": {
+    "unavailable": "無法儲存草稿。請讓編輯器保持開啟以保留變更。",
+    "unsafe": "儲存草稿前請移除登入憑證或私人連結。",
+    "invalid": "這份草稿已過期或失效。",
+    "restored": "已還原草稿。送出前請檢查變更。",
+    "notice": "草稿會在這個瀏覽器分頁中保留最多 24 小時。請勿包含機密資訊。",
+    "save": "將草稿儲存在這個分頁",
+    "resume": "繼續編輯草稿",
+    "discard": "捨棄草稿",
+    "saved": "草稿已於 {{date}} 儲存。",
+    "reportFields": "儲存標題與報告設定。重新開啟本次執行或勾選相同的文章即可繼續。產生報告前請檢查目前的輸入內容。",
+    "briefingFields": "儲存已選取的現有訂閱來源、排程與寫作設定。還原後請檢查訂閱來源。網址、傳送設定、語音、服務供應商及測試結果不會儲存。新增前，請在「監控器」中查看已測試的草稿。"
   }
 }

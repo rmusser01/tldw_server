@@ -790,7 +790,7 @@ async def run_watchlist_job(
             if getattr(job, "job_filters_json", None):
                 raw = json.loads(job.job_filters_json or "{}")
                 job_filters = normalize_filters(raw)
-                if isinstance(raw, dict) and "require_include" in raw:
+                if isinstance(raw, dict) and raw.get("require_include") is not None:
                     try:
                         job_require_include = bool(raw.get("require_include"))
                     except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:

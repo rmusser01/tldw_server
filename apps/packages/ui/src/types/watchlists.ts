@@ -915,6 +915,8 @@ export interface WatchlistReportEvidenceAlert {
 }
 
 export interface WatchlistReportEvidenceItem {
+  run_id?: number | null
+  job_id?: number | null
   id: number
   title?: string | null
   url?: string | null
@@ -982,6 +984,7 @@ export interface WatchlistOutput {
 }
 
 export interface WatchlistOutputCreate {
+  selection_watchlist_id?: number
   run_id: number
   item_ids?: number[]
   title?: string

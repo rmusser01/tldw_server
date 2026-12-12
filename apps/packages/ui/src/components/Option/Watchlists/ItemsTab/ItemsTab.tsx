@@ -42,7 +42,7 @@ import type { TFunction } from "i18next"
 import {
   batchUpdateScrapedItems,
   createWatchlistItemView,
-  createWatchlistOutput,
+  fetchWatchlists,
   deleteWatchlistItemView,
   checkWatchlistSourcesNow,
   fetchScrapedItemSmartCounts,
@@ -58,7 +58,7 @@ import {
 } from "@/services/watchlists"
 import type { FetchItemsParams } from "@/services/watchlists"
 import { Badge, type BadgeVariant } from "@/components/ui/primitives"
-import { useInvalidateWatchlists, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
+import { useInvalidateWatchlists, useWatchlistsAccountGeneration, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import { useWatchlistsStore } from "@/store/watchlists"
 import type {
   ScrapedItem,
@@ -106,6 +106,7 @@ import {
   stripHtmlToText,
   toServerItemSortMode
 } from "./items-utils"
+import { ReportBuilderDrawer } from "../OutputsTab/ReportBuilderDrawer"
 import { getSourceStatusVisual } from "../SourcesTab/sourceStatus"
 import { isDialogOpen } from "../shared/useWatchlistsKeyboardShortcuts"
 import {
@@ -434,10 +435,13 @@ export const ItemsTab: React.FC = () => {
   } | null>(null)
   const [undoingBatch, setUndoingBatch] = useState(false)
   const [sourceSearch, setSourceSearch] = useState("")
-  const [queueRunFilter, setQueueRunFilter] = useState<number | null>(selectedRunId)
+  const accountGeneration = useWatchlistsAccountGeneration()
+  const selection = useWatchlistsStore(s => s.reportSelection)
+  const handoff = selection?.generation === accountGeneration ? selection : null
+  const [queueRunFilter, setQueueRunFilter] = useState<number | null>(() => handoff ? handoff.queueRun : selectedRunId)
   const [visibleSourceCount, setVisibleSourceCount] = useState(SOURCE_LIST_INITIAL_RENDER_COUNT)
   const [selectedItemId, setSelectedItemId] = useState<number | null>(null)
-  const [itemsPage, setItemsPage] = useState(1)
+  const [itemsPage, setItemsPage] = useState(() => handoff?.page ?? 1)
   const [itemsPageSize, setItemsPageSize] = useState<number>(() =>
     loadPersistedItemPageSize(
       typeof window !== "undefined" ? window.localStorage : undefined
@@ -452,8 +456,15 @@ export const ItemsTab: React.FC = () => {
     () => typeof window !== "undefined" && window.localStorage.getItem(ITEMS_GROUP_STORIES_STORAGE_KEY) === "1"
   )
   const [updatingItemId, setUpdatingItemId] = useState<number | null>(null)
-  const [queueGenerating, setQueueGenerating] = useState(false)
-  const [selectedItemIds, setSelectedItemIds] = useState<number[]>([])
+  const setAlertSeed = useWatchlistsStore((s) => s.setAlertSeed)
+  const [report, setReport] = useState<{ runId: number, ids?: number[], combined?: ScrapedItem[] } | null>(null)
+  useEffect(() => setReport(null), [selectedWatchlistId, accountGeneration])
+  const containers = useWatchlistsQuery("containers", { page: 1, size: 100 },
+    ({ signal }) => fetchWatchlists({ page: 1, size: 100 }, signal), { enabled: !!report })
+  const setReportSelection = useWatchlistsStore(s => s.setReportSelection)
+  const [selectedItemIds, setSelectedItemIds] = useState<number[]>(() =>
+    handoff?.items.map(item => item.id) ?? []
+  )
   const [batchReviewScope, setBatchReviewScope] = useState<BatchReviewScope | null>(null)
   const [batchReviewProgress, setBatchReviewProgress] = useState<BatchReviewProgress | null>(null)
   const [collectingAllFiltered, setCollectingAllFiltered] = useState(false)
@@ -979,22 +990,30 @@ export const ItemsTab: React.FC = () => {
   }, [saveViewModalOpen])
 
   useEffect(() => {
+    if (itemsLoading) return
     const visibleIds = new Set(sortedItems.map((item) => item.id))
     setSelectedItemIds((prev) => {
       if (prev.length === 0) return prev
       const filtered = prev.filter((id) => visibleIds.has(id))
       return filtered.length === prev.length ? prev : filtered
     })
-  }, [sortedItems])
+  }, [sortedItems, itemsLoading])
 
   useEffect(() => {
     if (itemsLoading) return
     setSelectedItemId((prev) => resolveSelectedItemId(prev, sortedItems))
   }, [itemsLoading, sortedItems])
 
+  const pageScope = JSON.stringify([
+    accountGeneration, selectedWatchlistId, selectedSourceId, smartFilter, statusFilter,
+    searchQuery, itemsPage, itemsPageSize, smartFilter === "queued" ? queueRunFilter : null
+  ])
+  const previousScope = useRef(pageScope)
   useEffect(() => {
-    setSelectedItemIds((prev) => (prev.length === 0 ? prev : []))
-  }, [selectedWatchlistId, selectedSourceId, smartFilter, statusFilter, searchQuery, itemsPage])
+    if (previousScope.current === pageScope) return
+    previousScope.current = pageScope
+    setSelectedItemIds(prev => prev.length ? [] : prev)
+  }, [pageScope])
 
   useEffect(() => {
     if (selectedRunId && queueRunFilter == null) {
@@ -1129,103 +1148,27 @@ export const ItemsTab: React.FC = () => {
       message.success(
         !isQueued
           ? t(
-              "watchlists:items.briefingIncluded",
-              "Added to the next briefing queue."
+              "watchlists:items.reportIncluded",
+              "Added to the report queue."
             )
           : t(
-              "watchlists:items.briefingRemoved",
-              "Removed from the briefing queue."
+              "watchlists:items.reportRemoved",
+              "Removed from the report queue."
             )
       )
       void invalidateWatchlists("items", "items-counts", "overview")
     } catch (error) {
-      console.error("Failed to update watchlist item briefing queue:", error)
+      console.error("Failed to update watchlist item report queue:", error)
       message.error(
         t(
-          "watchlists:items.briefingIncludeError",
-          "Failed to include item in briefing."
+          "watchlists:items.reportQueueError",
+          "Failed to update report queue."
         )
       )
     } finally {
       setUpdatingItemId(null)
     }
   }, [invalidateWatchlists, t])
-
-  const handleGenerateReportFromQueue = useCallback(async () => {
-    const runId = queueRunFilter
-    if (!runId) {
-      message.info(
-        t(
-          "watchlists:items.queue.runRequired",
-          "Select a run to generate a queued report."
-        )
-      )
-      return
-    }
-
-    setQueueGenerating(true)
-    try {
-      const queuePageSize = 200
-      const queuedItems: ScrapedItem[] = []
-      let page = 1
-
-      while (true) {
-        const response = await fetchScrapedItems({
-          run_id: runId,
-          queued_for_briefing: true,
-          page,
-          size: queuePageSize
-        })
-        const batch = Array.isArray(response.items) ? response.items : []
-        queuedItems.push(...batch)
-        if (batch.length < queuePageSize || queuedItems.length >= Number(response.total || 0)) {
-          break
-        }
-        page += 1
-      }
-
-      if (queuedItems.length === 0) {
-        message.info(
-          t(
-            "watchlists:items.queue.empty",
-            "No queued items found for this run."
-          )
-        )
-        return
-      }
-
-      await createWatchlistOutput({
-        run_id: runId,
-        item_ids: queuedItems.map((item) => item.id)
-      })
-      message.success(
-        t(
-          "watchlists:items.queue.generated",
-          "Created report from {{count}} queued items.",
-          { count: queuedItems.length }
-        )
-      )
-
-      await invalidateWatchlists("outputs")
-      void invalidateWatchlists("runs", "overview")
-      setOutputsRunFilter(runId)
-      const jobId = queuedItems[0]?.job_id
-      if (typeof jobId === "number") {
-        setOutputsJobFilter(jobId)
-      }
-      setActiveTab("outputs")
-    } catch (error) {
-      console.error("Failed to generate queued watchlist report:", error)
-      message.error(
-        t(
-          "watchlists:items.queue.generateError",
-          "Failed to generate report from queued items."
-        )
-      )
-    } finally {
-      setQueueGenerating(false)
-    }
-  }, [invalidateWatchlists, queueRunFilter, setActiveTab, setOutputsJobFilter, setOutputsRunFilter, t])
 
   const pageItemIds = useMemo(() => sortedItems.map((item) => item.id), [sortedItems])
 
@@ -1238,6 +1181,18 @@ export const ItemsTab: React.FC = () => {
     () => new Set(selectedItemIds),
     [selectedItemIds]
   )
+
+  const checkedUpdates = useMemo(() => items.filter(item => selectedItemIdSet.has(item.id)), [items, selectedItemIdSet])
+  useEffect(() => {
+    if (itemsLoading && selectedItemIds.length) return
+    setReportSelection(checkedUpdates.length ? {
+      generation: accountGeneration, page: itemsPage, queueRun: queueRunFilter, items: checkedUpdates
+    } : null)
+  }, [accountGeneration, checkedUpdates, itemsLoading, itemsPage, queueRunFilter, selectedItemIds.length, setReportSelection])
+  const checkedRun = checkedUpdates[0]?.run_id
+  const combinesRuns = checkedUpdates.some(item => item.run_id !== checkedRun)
+  const canReport = !!checkedRun && checkedUpdates.length === selectedItemIds.length &&
+    (!combinesRuns || selectedWatchlistId != null)
 
   const selectedUnreviewedItemIds = useMemo(
     () =>
@@ -2404,7 +2359,7 @@ export const ItemsTab: React.FC = () => {
     },
     {
       key: "queued",
-      label: t("watchlists:items.queuedForBriefing", "Queued for briefing"),
+      label: t("watchlists:items.reportQueue", "Report queue"),
       count: smartCounts.queued,
       icon: <Bookmark className="h-4 w-4" />
     },
@@ -2527,13 +2482,19 @@ export const ItemsTab: React.FC = () => {
             >
               {isStarred
                 ? t(
-                    "watchlists:items.removeFromBriefingQueue",
-                    "Remove from briefing queue"
+                    "watchlists:items.removeFromReportQueue",
+                    "Remove from report queue"
                   )
                 : t(
-                    "watchlists:items.includeInNextBriefing",
-                    "Include in next briefing"
+                    "watchlists:items.addToReportQueue",
+                    "Add to report queue"
                   )}
+            </Button>
+            <Button size="small" onClick={() => {
+              setAlertSeed({ title: articleItem.title || "", sourceId: articleItem.source_id })
+              setActiveTab("alerts")
+            }}>
+              {t("watchlists:items.seedAlert", "Create alert from article")}
             </Button>
             {articleItem.url && (
               <Tooltip title={articleItem.url}>
@@ -2705,6 +2666,24 @@ export const ItemsTab: React.FC = () => {
   return (
     <div className="space-y-3" data-testid="watchlists-items-tab">
       {modalContextHolder}
+      {report && (
+        <ReportBuilderDrawer
+          open
+          selectedWatchlist={containers.data?.items.find(item => item.id === selectedWatchlistId)}
+          scopeId={selectedWatchlistId ?? undefined}
+          defaultRunId={report.runId}
+          fixedItemIds={report.ids}
+          combinedItems={report.combined}
+          onClose={() => setReport(null)}
+          onCreated={output => {
+            setReport(null)
+            void invalidateWatchlists("outputs", "runs", "overview")
+            setOutputsRunFilter(output.run_id)
+            setOutputsJobFilter(output.job_id ?? null)
+            setActiveTab("outputs")
+          }}
+        />
+      )}
       <div
         role="status"
         aria-live="polite"
@@ -2978,7 +2957,7 @@ export const ItemsTab: React.FC = () => {
             className="flex min-h-0 flex-col border-b border-border p-3 lg:border-b-0 lg:border-r"
             aria-label={t("watchlists:items.articleListRegionAria", "Updates list and triage controls")}
             data-testid="watchlists-items-list-pane">
-            <div className="mb-2 space-y-2">
+            <div className="mb-2 space-y-2 lg:max-h-[55%] lg:overflow-y-auto">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-baseline gap-2">
                   <h3 className="truncate text-lg font-semibold text-text">{selectedSourceName}</h3>
@@ -3120,8 +3099,8 @@ export const ItemsTab: React.FC = () => {
                   <Button
                     size="small"
                     data-testid="watchlists-items-queue-generate-report"
-                    loading={queueGenerating}
-                    onClick={() => void handleGenerateReportFromQueue()}
+                    disabled={!queueRunFilter}
+                    onClick={() => queueRunFilter && setReport({ runId: queueRunFilter })}
                   >
                     {t("watchlists:items.queue.generateReport", "Generate report from queue")}
                   </Button>
@@ -3191,15 +3170,33 @@ export const ItemsTab: React.FC = () => {
 
                   <span
                     className="text-xs text-text-muted"
+                    role="status"
                     data-testid="watchlists-items-selected-count"
                   >
                     {t("watchlists:items.batch.selectedCount", "{{count}} selected", {
                       count: selectedItemIds.length
                     })}
                   </span>
+                  {selectedItemIds.length > 0 && (
+                    <Button type="primary" size="small" disabled={!canReport} data-testid="watchlists-items-report-selected"
+                      onClick={() => canReport && setReport({
+                        runId: checkedRun,
+                        ids: checkedUpdates.map(item => item.id),
+                        combined: combinesRuns ? checkedUpdates : undefined
+                      })}>
+                      {t("watchlists:items.batch.report", "Report from {{count}}", { count: selectedItemIds.length })}
+                    </Button>
+                  )}
                 </div>
 
                 <div className="mt-2 flex flex-wrap items-center gap-2">
+                  {selectedItemIds.length > 0 && (
+                    <p role="status" className="text-xs text-text-muted">
+                      {canReport
+                        ? t("watchlists:items.batch.pageOnly", "Changing page or filters clears checks. Your report queue stays saved.")
+                        : t("watchlists:items.batch.chooseScope", "Choose a Watchlist before combining updates across runs.")}
+                    </p>
+                  )}
                   <Button
                     size="small"
                     onClick={handleMarkSelectedReviewed}

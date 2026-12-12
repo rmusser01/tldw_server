@@ -176,7 +176,9 @@
     },
     "boundaries": {
       "alerts": "コンテンツ一致アラートは後で設定します。この設定ではウォッチリストと初期収集範囲を定義します。"
-    }
+    },
+    "dailyName": "毎日のまとめ",
+    "startDaily": "毎日のまとめを作成"
   },
   "orientation": {
     "showTabGuidance": "タブのガイドを表示",
@@ -516,7 +518,8 @@
       "briefing": {
         "question": "何を作成しますか？",
         "help": "編集形式を選択してください。どの選択肢も、選択したフィードに基づきます。",
-        "advanced": "ブリーフィングの詳細設定"
+        "advanced": "ブリーフィングの詳細設定",
+        "relevance": "文章の設定です。トピックは詳細モードの「モニター」→「フィルター」で絞り込めます。"
       },
       "formats": {
         "concise_briefing": "簡潔なブリーフィング",
@@ -644,11 +647,14 @@
           "skipped": "スキップ",
           "cancelled": "キャンセル"
         },
-        "turnOffAudio": "音声をオフにする"
+        "turnOffAudio": "音声をオフにする",
+        "manualReady": "テスト完了。手動用に保存し、モニターで「今すぐ実行」を選択してください。",
+        "manualReview": "保存しても自動実行されません。モニターで「今すぐ実行」を選ぶと、指定した配信設定でレポートを作成します。"
       },
       "activate": {
         "ready": "スケジュールを有効化しました。",
-        "failed": "スケジュールを有効化できませんでした。下書きは保存されています。{{message}}"
+        "failed": "スケジュールを有効化できませんでした。下書きは保存されています。{{message}}",
+        "saveFailed": "モニターを保存できませんでした。{{message}}"
       },
       "validation": {
         "sourcesRequired": "続行する前にフィードを 1 つ以上選択してください。",
@@ -668,7 +674,18 @@
         "audioMinutesInvalid": "1 分から 60 分の時間を入力してください。",
         "emailInvalid": "有効なメールアドレスを 1 件以上入力してください。"
       },
-      "validationError": "続行する前に、強調表示された項目を確認してください。"
+      "validationError": "続行する前に、強調表示された項目を確認してください。",
+      "manualSaved": "手動用に保存しました。モニターで「今すぐ実行」を選択してください。",
+      "feedSearch": "名前またはURLでフィードを検索",
+      "feedCount": "表示 {{visible}} / {{total}} · 選択 {{count}}",
+      "processing": {
+        "text": "テンプレート {{template}} を名前で読み込みます。変更は今後のレポートに影響します。言語モデルが不要な場合があります。",
+        "audio": "音声サービス {{provider}} · モデル {{model}} · 試聴は最大60秒。テキストのみの場合は音声をオフにしてください。",
+        "default": "サーバーの既定値",
+        "noSpeech": "テキストのみのテストでは音声合成を使いません。",
+        "unknown": "費用とメモリ使用量は不明です。利用可否とローカル処理は未確認です。外部サービスにソース内容が送信される場合があります。"
+      },
+      "manualSave": "手動用に保存"
     },
     "setupComplete": {
       "title": "設定完了",
@@ -880,7 +897,13 @@
       "monitorsActive": "{{total}} 件中 {{active}} 件が有効",
       "unread": "未読 {{count}} 件",
       "running": "実行中 {{count}} 件"
-    }
+    },
+    "manualSaved": "手動実行用に保存しました。自動チェックは行いません。レポートを作成するには「モニター」で「今すぐ実行」を選択してください。",
+    "scheduledNext": "ブリーフィングを予約しました。次回のチェックは現地時間 {{date}} です。各号は「レポート」で確認できます。",
+    "scheduledSaved": "ブリーフィングを予約しました。次回の実行は「モニター」、各号は「レポート」で確認できます。",
+    "editFuture": "今後のブリーフィングを編集",
+    "openMonitors": "モニターを開く",
+    "dismissReceipt": "閉じる"
   },
   "guide": {
     "title": "ウォッチリストのガイドツアー",
@@ -1214,7 +1237,47 @@
     "selectRuleAria": "Select rule {{name}}",
     "toggleRuleAria": "Toggle rule {{name}}",
     "editRuleAria": "Edit rule {{name}}",
-    "deleteRuleAria": "Delete rule {{name}}"
+    "deleteRuleAria": "Delete rule {{name}}",
+    "trial": {
+      "action": "最近の項目でテスト",
+      "limit": "最近収集した項目を最大 50 件テストします。ルールや受信トレイの項目、通知は作成されません。",
+      "error": "テストを実行できませんでした。パターンを確認し、正規表現を簡略化して再試行してください。",
+      "counts": "確認 {{checked}} 件 · 対象 {{eligible}} 件 · 一致 {{matched}} 件",
+      "empty": "最近の入力がありません。「アクティビティ」でモニターの実行状況を確認してください。",
+      "scope": "サンプルに条件を満たすフィードがありません。タグとフィード ID を確認してください。",
+      "quiet": "このサンプルに一致する項目はありません。短いフレーズか「含む」をお試しください。"
+    },
+    "feedIds": "フィード ID",
+    "feedTypes": "フィードの種類",
+    "urlContains": "フィード URL に含まれる文字列",
+    "fixedScope": "フィードの制限（読み取り専用）",
+    "monitoringDescription": "ルールは新着項目の収集時に照合されます。重要度はスケジュールに影響しません。受信トレイの一致記録だけでは配信の成否はわかりません。一時停止すると、再び有効にするまで新しい照合は行われません。",
+    "checkMonitors": "モニターのスケジュールを確認",
+    "checkActivity": "アクティビティを確認",
+    "matchHelp": "「エンティティ」と「分類」はテキストラベルです。どちらかの欄で「正規表現」を選ぶと有効になります。「含む」と「正規表現」は既定で大文字と小文字を区別しません。タイトル、要約、本文、URL、項目タグを改行でつないで照合します。フィードタグをカンマで区切ると、いずれかに一致するものが対象です。",
+    "resume": "通知を再開",
+    "snooze": "24時間ミュート",
+    "until": "{{time}} まで通知を一時停止",
+    "muteHint": "保存すると適用されます。通知の一時停止中も一致した項目は受信トレイに表示されます。",
+    "history": "一致履歴",
+    "ruleSaved": "ルールを保存しました · {{name}}",
+    "expired": "期限切れ · {{time}}",
+    "expires": "有効期限 · {{time}}",
+    "stopMatching": "照合の終了日時（UTC）",
+    "stopHint": "期限を設けない場合は空欄にします。期限を過ぎると受信トレイへの追加と通知が停止します。",
+    "notifier": {
+      "logged": "ローカルに記録済み",
+      "failed": "ローカルへの記録に失敗",
+      "skipped": "重要度が基準未満のためスキップ",
+      "batched": "ダイジェストに追加済み",
+      "error": "通知サービスのエラー",
+      "snoozed": "一致時は通知を一時停止中",
+      "unknown": "結果不明",
+      "label": "通知"
+    },
+    "invalidExpiry": "UTC で未来の日時を指定するか、終了日時を消去してください。",
+    "exactHint": "結合した全文に一致（大文字と小文字を区別）",
+    "caseHint": "既定では大文字と小文字を区別しません。"
   },
   "healthBar": {
     "toggleLabel": "状態バーの表示を切り替え",
@@ -1861,7 +1924,8 @@
         "legacy": "旧ウォッチリストのテンプレート",
         "outputs": "レポートのテンプレート"
       },
-      "updateOutputPreset": "選択したものを更新"
+      "updateOutputPreset": "選択したものを更新",
+      "templateResolution": "定期レポートは名前でテンプレートを読み込みます。以前にバージョンを保存していても、テンプレートの変更は今後のレポートに反映されます。"
     },
     "noFeeds": "フィードが選択されていません",
     "scope": {
@@ -1881,7 +1945,8 @@
         "groupCount_other": "グループ {{count}} 件",
         "tagCount_one": "タグ {{count}} 件",
         "tagCount_other": "タグ {{count}} 件"
-      }
+      },
+      "incomplete": "一部のフィードを読み込めませんでした。一覧に漏れがある可能性があります。"
     },
     "preview": {
       "button": "プレビュー",
@@ -1931,7 +1996,8 @@
         "regex": "正規表現"
       }
     },
-    "tableAria": "モニターの表"
+    "tableAria": "モニターの表",
+    "cloneReview": "対象範囲、フィルター、スケジュール、出力を引き継いだコピーを一時停止状態で作成しました。メールの宛先は消去し、メールと Chatbook への配信はオフにしました。有効にする前に確認してください。"
   },
   "filters": {
     "noFilters": "フィルターは設定されていません。すべての項目が含まれます。",
@@ -1989,7 +2055,16 @@
     "moveUp": "上へ移動",
     "presets": "プリセット",
     "priority": "優先度",
-    "selectPreset": "プリセットを選択"
+    "selectPreset": "プリセットを選択",
+    "conditionalSummary": "収集予定 {{ingestable}} 件、除外 {{filtered}} 件、継承した取り込み方針により決まる項目 {{count}} 件。",
+    "noMatch": "一致するルールなし",
+    "dependent": "サンプル {{count}} 件の扱いは継承した取り込み方針で決まります。「フィルター」で方針を選択してください。",
+    "includePolicy": "取り込みルールがある場合",
+    "inherit": "組織またはサーバーの方針を継承",
+    "require": "取り込みルールへの一致を必須にする",
+    "optional": "一致しない項目も許可",
+    "policyHelp": "優先順に最初に一致したルールを適用します。フラグは取り込みに含まれません。無効な取り込みルールがあっても方針は適用されます。この端末での推定にはサンプルの項目のみを使用します。サーバーでは正規表現や日付の照合結果が異なる場合があります。",
+    "policyUnknown": "Depends on inherited policy"
   },
   "schedule": {
     "presets": "スケジュールのプリセット",
@@ -2421,7 +2496,11 @@
       "confirmSelectedUnreadTitle": "Mark selected updates as unread?",
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
-      "queueSelected": "Queue for briefing"
+      "queueSelected": "Queue for briefing",
+      "report": "{{count}} 件からレポートを作成",
+      "pageOnly": "ページやフィルターを変更するとチェックは解除されます。レポートキューは保持されます。",
+      "singleRun": "レポートを作成するには、同じ実行の更新項目を選択してください。",
+      "chooseScope": "複数の実行結果をまとめるには、先にウォッチリストを選択してください。"
     },
     "savedViews": {
       "label": "保存済みビュー",
@@ -2535,7 +2614,15 @@
     "showPipelineFilters": "Show pipeline filters",
     "bulkToolsToggle": "Bulk actions",
     "previousUpdate": "Previous update",
-    "nextUpdate": "Next update"
+    "nextUpdate": "Next update",
+    "reportIncluded": "レポートキューに追加しました。",
+    "reportRemoved": "レポートキューから削除しました。",
+    "reportQueueError": "レポートキューを更新できませんでした。",
+    "reportQueue": "レポートキュー",
+    "removeFromReportQueue": "レポートキューから削除",
+    "addToReportQueue": "レポートキューに追加",
+    "seedAlert": "記事からアラートを作成",
+    "descriptionRows": "説明の行数"
   },
   "reports": {
     "builder": {
@@ -2576,7 +2663,10 @@
       "allowWeakEvidence": "Allow weak evidence",
       "queueErrorTitle": "Failed to load queued updates",
       "selectedOfTotal": "{{selected}} of {{total}} selected",
-      "queueUnavailable": "Queued updates unavailable"
+      "queueUnavailable": "Queued updates unavailable",
+      "queuedCount": "キュー内の更新 {{count}} 件",
+      "sourceCount": "ソース {{count}} 件",
+      "excludedCount": "キューに未追加の更新 {{count}} 件"
     },
     "presets": {
       "cti": "CTI / OSINT（脅威情報）",
@@ -2626,8 +2716,28 @@
         "link": "リンク"
       },
       "errorFallback": "Evidence snapshot could not be loaded.",
-      "openInUpdates": "Open in Updates"
-    }
+      "openInUpdates": "Open in Updates",
+      "origin": "{{source}} · 実行 #{{run}} · モニター #{{job}}"
+    },
+    "only": "レポートにのみ保存します。メール、Chatbook、音声はオフです。",
+    "templateMissing": "テンプレートを利用できません。別のテンプレートを選ぶか、選択したバージョンを復元してください。",
+    "uncertain": "生成を確認できませんでした。再試行する前に「レポート」を確認してください。",
+    "changed": "レポートの入力が変更されたか、読み込めませんでした。生成前に選択内容をすべて確認してください。",
+    "refreshInputs": "更新を再読み込み",
+    "sample": "全 {{total}} 件中 {{shown}} 件を表示",
+    "less": "先頭 8 件を表示",
+    "all": "すべての更新を表示",
+    "fixedCount": "選択した更新 {{count}} 件",
+    "coverage": "本文あり {{text}} 件 · 要約のみ {{summaries}} 件 · テキストなし {{missing}} 件 · URL なし {{origin}} 件",
+    "unverified": "生成後に根拠のスナップショットを確認してください。記述の真偽は検証されていません。",
+    "basicChecks": "基本チェックに合格",
+    "otherUpdates": "選択範囲外 {{count}} 件",
+    "reviewSelection": "「更新」で選択内容を確認",
+    "combined": "実行 {{count}} 件（{{runs}}）。実行 #{{primary}} に保存されます。チェックした記事のみが対象です。",
+    "itemRun": "実行 #{{id}}",
+    "combined_one": "実行 {{count}} 件（{{runs}}）。実行 #{{primary}} に保存されます。チェックした記事のみが対象です。",
+    "sourceChoice": "どの更新をレポートに含めますか？",
+    "fixedCount_one": "選択した更新 {{count}} 件"
   },
   "outputs": {
     "title": "レポート",
@@ -2759,7 +2869,14 @@
     "retryDeliveryAdapter": "Retry {{adapter}} delivery",
     "pageIndicator": "Page {{page}} of {{total}}",
     "deliveryIssuesShowIssues": "Show issues",
-    "deliveryIssuesOpenActivity": "Open Activity"
+    "deliveryIssuesOpenActivity": "Open Activity",
+    "audioRetry": "「アクティビティ」で元の音声処理を確認し、再試行が可能になったら実行してください。",
+    "openActivity": "アクティビティを開く",
+    "loadingOriginals": "元の入力を確認中…",
+    "missingOriginals": "元の入力を利用できません。更新を選択し直して新しいレポートを作成してください。",
+    "reselect": "更新を選択",
+    "sameInputs": "元の更新 {{count}} 件 · 追加・削除なし · {{format}} · テンプレートのバージョン {{version}}",
+    "latest": "最新／既定"
   },
   "templates": {
     "title": "テンプレート",
@@ -3215,5 +3332,39 @@
     "appliedSummaryWithExisting_one": "{{count}} 件の新しいフィード（{{existing}} 件は追跡済み）を {{name}} に追加しました。",
     "appliedSummaryWithExisting_other": "{{count}} 件の新しいフィード（{{existing}} 件は追跡済み）を {{name}} に追加しました。",
     "discoverMoreWithAi": "AI でさらに探す"
+  },
+  "setup": {
+    "scheduledSuccess": "ブリーフィングを予約しました。フィード、フィルター、配信は「モニター」で編集できます。",
+    "savedSuccess": "モニターを保存しました。「モニター」で実行または編集できます。"
+  },
+  "assist": {
+    "loading": "設定済みのモデルを確認中…",
+    "unavailable": "利用できるモデルがありません。フレーズを直接入力するか、モデル設定を確認してください。",
+    "retry": "再試行",
+    "privacy": "選択したモデルに以下の質問だけを送信します。外部の提供元に送信され、料金が発生する場合があります。個人情報や機密情報は含めないでください。",
+    "model": "提供元とモデル",
+    "choose": "モデルを選択",
+    "question": "何を追跡しますか？",
+    "send": "質問を送信",
+    "failed": "使える候補がありません。質問を簡単にするか、フレーズを直接入力してください。",
+    "review": "フレーズを 1 つ選ぶとパターンを置き換え、「キーワード」と「含む」に設定します。除外、時間指定、複合条件には対応していません。保存前にテストしてください。",
+    "phrase": "候補のフレーズ {{number}}",
+    "use": "このフレーズを使う",
+    "remove": "削除",
+    "close": "候補を閉じる",
+    "open": "AI にフレーズを提案してもらう"
+  },
+  "draft": {
+    "unavailable": "下書きを保存できません。変更を保持するには、この編集画面を開いたままにしてください。",
+    "unsafe": "下書きを保存する前に認証情報や非公開リンクを削除してください。",
+    "invalid": "この下書きは期限切れか、無効になっています。",
+    "restored": "下書きを復元しました。送信前に変更内容を確認してください。",
+    "notice": "下書きはブラウザーのこのタブに最長 24 時間保存されます。機密情報は含めないでください。",
+    "save": "このタブに下書きを保存",
+    "resume": "下書きを再開",
+    "discard": "下書きを破棄",
+    "saved": "下書きの保存日時は {{date}} です。",
+    "reportFields": "タイトルとレポート設定を保存します。再開するにはこの実行を開き直すか、同じ記事にチェックを入れてください。生成前に現在の入力内容を確認してください。",
+    "briefingFields": "選択済みの既存フィード、スケジュール、執筆設定を保存します。復元後にフィードを確認してください。URL、配信、音声、提供元、テスト結果は保存されません。新規作成前に、テスト済みの下書きが「モニター」にないか確認してください。"
   }
 }

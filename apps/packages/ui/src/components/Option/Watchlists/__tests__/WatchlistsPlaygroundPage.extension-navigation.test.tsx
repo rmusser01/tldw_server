@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import React from "react"
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { render } from "@/components/Option/Watchlists/shared/__tests__/render-with-watchlists-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { WatchlistsPlaygroundPage } from "../WatchlistsPlaygroundPage"
@@ -353,6 +353,25 @@ describe("WatchlistsPlaygroundPage extension navigation", () => {
     expect(await screen.findByText("Settings tab")).toBeInTheDocument()
     expect(screen.queryByTestId("watchlists-settings-drawer")).not.toBeInTheDocument()
     expect(screen.getAllByText("Settings tab")).toHaveLength(1)
+  })
+
+  it("keeps the active editor mounted when switching to mobile navigation", async () => {
+    setViewport(1024)
+    const listeners: Array<(event: MediaQueryListEvent) => void> = []
+    const match = window.matchMedia
+    window.matchMedia = (query) => {
+      const media = match(query)
+      if (query.includes("max-width")) {
+        media.addEventListener = vi.fn((_event, listener) => listeners.push(listener as (event: MediaQueryListEvent) => void))
+      }
+      return media
+    }
+    render(<WatchlistsPlaygroundPage />)
+    const editor = await screen.findByText("Sources tab")
+    act(() => listeners.forEach(change => change({ matches: true } as MediaQueryListEvent)))
+    expect(await screen.findByTestId("watchlists-constrained-nav-trigger")).toBeInTheDocument()
+    expect(screen.getByText("Sources tab")).toBe(editor)
+    expect(screen.getByTestId("watchlists-create-container").parentElement).toHaveClass("flex-wrap")
   })
 
   it("keeps the desktop tab layout above the constrained breakpoint", async () => {

@@ -7036,5 +7036,422 @@
   },
   "setupWizard_startModes_starterPack": {
     "message": "스타터 팩에서 시작"
+  },
+  "setupWizard_dailyName": {
+    "message": "일일 브리핑"
+  },
+  "setupWizard_startDaily": {
+    "message": "일일 브리핑 만들기"
+  },
+  "overview_pipelineSetup_briefing_relevance": {
+    "message": "문체 설정입니다. 주제는 고급 모드의 모니터 → 필터에서 제한하세요."
+  },
+  "overview_pipelineSetup_test_manualReady": {
+    "message": "테스트 완료. 수동으로 저장한 후 모니터에서 지금 실행을 선택하세요."
+  },
+  "overview_pipelineSetup_test_manualReview": {
+    "message": "저장해도 자동으로 실행되지 않습니다. 모니터에서 지금 실행을 선택하면 지정한 전송 설정으로 보고서를 만듭니다."
+  },
+  "overview_pipelineSetup_activate_saveFailed": {
+    "message": "모니터를 저장하지 못했습니다. {{message}}"
+  },
+  "overview_pipelineSetup_manualSaved": {
+    "message": "수동으로 저장했습니다. 모니터에서 지금 실행을 선택하세요."
+  },
+  "overview_pipelineSetup_feedSearch": {
+    "message": "이름 또는 URL로 피드 검색"
+  },
+  "overview_pipelineSetup_feedCount": {
+    "message": "표시 {{visible}} / {{total}} · 선택 {{count}}"
+  },
+  "overview_pipelineSetup_processing_text": {
+    "message": "이름으로 템플릿 {{template}} 불러오기. 변경 사항은 이후 보고서에 영향을 줄 수 있습니다. 언어 모델이 필요하지 않을 수 있습니다."
+  },
+  "overview_pipelineSetup_processing_audio": {
+    "message": "음성 제공자 {{provider}} · 모델 {{model}} · 샘플 최대 60초. 텍스트만 보려면 오디오를 끄세요."
+  },
+  "overview_pipelineSetup_processing_default": {
+    "message": "서버 기본값"
+  },
+  "overview_pipelineSetup_processing_noSpeech": {
+    "message": "텍스트 테스트에는 음성 합성을 사용하지 않습니다."
+  },
+  "overview_pipelineSetup_processing_unknown": {
+    "message": "비용과 메모리 사용량은 알 수 없습니다. 가용성과 로컬 처리 여부는 미확인입니다. 외부 서비스로 원문이 전송될 수 있습니다."
+  },
+  "overview_pipelineSetup_manualSave": {
+    "message": "수동으로 저장"
+  },
+  "overview_manualSaved": {
+    "message": "수동 실행용으로 저장했습니다. 자동 확인은 하지 않습니다. 보고서를 만들려면 모니터에서 ‘지금 실행’을 선택하세요."
+  },
+  "overview_scheduledNext": {
+    "message": "브리핑을 예약했습니다. 다음 확인 시각은 현지 시간 {{date}}입니다. 각 호는 보고서에서 볼 수 있습니다."
+  },
+  "overview_scheduledSaved": {
+    "message": "브리핑을 예약했습니다. 다음 실행은 모니터에서, 각 호는 보고서에서 확인하세요."
+  },
+  "overview_editFuture": {
+    "message": "향후 브리핑 편집"
+  },
+  "overview_openMonitors": {
+    "message": "모니터 열기"
+  },
+  "overview_dismissReceipt": {
+    "message": "닫기"
+  },
+  "alerts_trial_action": {
+    "message": "최근 항목으로 테스트"
+  },
+  "alerts_trial_limit": {
+    "message": "최근 수집한 항목을 최대 50개 테스트합니다. 규칙, 받은편지함 항목, 알림은 생성되지 않습니다."
+  },
+  "alerts_trial_error": {
+    "message": "테스트할 수 없습니다. 패턴을 확인하고 정규식을 단순화한 후 다시 시도하세요."
+  },
+  "alerts_trial_counts": {
+    "message": "검사 {{checked}}개 · 범위 내 {{eligible}}개 · 일치 {{matched}}개"
+  },
+  "alerts_trial_empty": {
+    "message": "최근 입력이 없습니다. 활동에서 모니터 실행을 확인하세요."
+  },
+  "alerts_trial_scope": {
+    "message": "표본 중 제한 조건을 충족하는 피드가 없습니다. 태그와 피드 ID를 확인하세요."
+  },
+  "alerts_trial_quiet": {
+    "message": "이 표본에 일치하는 항목이 없습니다. 더 짧은 문구나 ‘포함’을 사용해 보세요."
+  },
+  "alerts_feedIds": {
+    "message": "피드 ID"
+  },
+  "alerts_feedTypes": {
+    "message": "피드 유형"
+  },
+  "alerts_urlContains": {
+    "message": "피드 URL에 포함된 문자열"
+  },
+  "alerts_fixedScope": {
+    "message": "피드 제한(읽기 전용)"
+  },
+  "alerts_monitoringDescription": {
+    "message": "새 항목을 수집할 때 규칙을 검사합니다. 심각도는 중요도를 나타내며 일정에 영향을 주지 않습니다. 받은편지함의 일치 기록만으로는 전송 여부를 알 수 없습니다. 규칙을 일시 중지하면 다시 활성화할 때까지 새 항목을 검사하지 않습니다."
+  },
+  "alerts_checkMonitors": {
+    "message": "모니터 일정 확인"
+  },
+  "alerts_checkActivity": {
+    "message": "활동 검토"
+  },
+  "alerts_matchHelp": {
+    "message": "‘개체’와 ‘분류’는 텍스트 레이블입니다. 두 필드 중 하나에서 ‘정규식’을 선택하면 정규식이 활성화됩니다. ‘포함’과 ‘정규식’은 기본적으로 대소문자를 구분하지 않습니다. 제목, 요약, 본문, URL, 항목 태그를 줄바꿈으로 연결해 검사합니다. 피드 태그를 쉼표로 구분하면 하나만 일치해도 허용됩니다."
+  },
+  "alerts_resume": {
+    "message": "알림 재개"
+  },
+  "alerts_snooze": {
+    "message": "24시간 무음"
+  },
+  "alerts_until": {
+    "message": "{{time}}까지 알림 중지"
+  },
+  "alerts_muteHint": {
+    "message": "저장하면 적용됩니다. 알림을 중지해도 일치 항목은 받은편지함에 표시됩니다."
+  },
+  "alerts_history": {
+    "message": "일치 기록"
+  },
+  "jobs_form_templateResolution": {
+    "message": "예약 보고서는 이름으로 템플릿을 불러옵니다. 이전에 버전을 저장했더라도 템플릿을 변경하면 향후 보고서에 반영됩니다."
+  },
+  "jobs_scope_incomplete": {
+    "message": "일부 피드를 불러올 수 없습니다. 목록이 불완전할 수 있습니다."
+  },
+  "jobs_cloneReview": {
+    "message": "범위, 필터, 일정, 출력이 같은 복사본을 일시 중지 상태로 만들었습니다. 이메일 수신자를 지우고 이메일 및 Chatbook 전송을 껐습니다. 활성화 전에 검토하세요."
+  },
+  "filters_conditionalSummary": {
+    "message": "수집 예정 {{ingestable}}개, 필터로 제외 {{filtered}}개, 상속된 포함 정책에 따라 결정 {{count}}개."
+  },
+  "filters_noMatch": {
+    "message": "일치하는 규칙 없음"
+  },
+  "filters_dependent": {
+    "message": "표본 {{count}}개의 처리 방식은 상속된 포함 정책에 따라 달라집니다. 필터에서 정책을 선택하세요."
+  },
+  "filters_includePolicy": {
+    "message": "포함 규칙이 있을 때"
+  },
+  "filters_inherit": {
+    "message": "조직 또는 서버 정책 상속"
+  },
+  "filters_require": {
+    "message": "포함 규칙 일치 필수"
+  },
+  "filters_optional": {
+    "message": "일치하지 않는 항목 허용"
+  },
+  "filters_policyHelp": {
+    "message": "우선순위에 따라 처음 일치한 규칙이 적용됩니다. 플래그는 포함으로 간주되지 않습니다. 비활성화된 포함 규칙도 정책을 적용합니다. 이 로컬 추정치는 표본의 필드만 사용합니다. 서버의 정규식 및 날짜 검사 결과는 다를 수 있습니다."
+  },
+  "items_batch_report": {
+    "message": "{{count}}개로 보고서 만들기"
+  },
+  "items_batch_pageOnly": {
+    "message": "페이지나 필터를 바꾸면 체크가 해제됩니다. 보고서 대기열은 유지됩니다."
+  },
+  "items_batch_singleRun": {
+    "message": "보고서를 만들려면 한 실행에서 업데이트를 선택하세요."
+  },
+  "items_reportIncluded": {
+    "message": "보고서 대기열에 추가했습니다."
+  },
+  "items_reportRemoved": {
+    "message": "보고서 대기열에서 제거했습니다."
+  },
+  "items_reportQueueError": {
+    "message": "보고서 대기열 업데이트에 실패했습니다."
+  },
+  "items_reportQueue": {
+    "message": "보고서 대기열"
+  },
+  "items_removeFromReportQueue": {
+    "message": "보고서 대기열에서 제거"
+  },
+  "items_addToReportQueue": {
+    "message": "보고서 대기열에 추가"
+  },
+  "items_seedAlert": {
+    "message": "기사에서 알림 만들기"
+  },
+  "reports_builder_queuedCount": {
+    "message": "대기열의 업데이트 {{count}}개"
+  },
+  "reports_builder_sourceCount": {
+    "message": "출처 {{count}}개"
+  },
+  "reports_builder_excludedCount": {
+    "message": "대기열에 없는 업데이트 {{count}}개"
+  },
+  "reports_only": {
+    "message": "보고서에만 저장합니다. 이메일, Chatbook, 오디오는 꺼져 있습니다."
+  },
+  "reports_templateMissing": {
+    "message": "템플릿을 사용할 수 없습니다. 다른 템플릿을 선택하거나 선택한 버전을 복원하세요."
+  },
+  "reports_uncertain": {
+    "message": "생성 여부를 확인할 수 없습니다. 다시 시도하기 전에 보고서를 확인하세요."
+  },
+  "reports_changed": {
+    "message": "보고서 입력이 변경되었거나 불러올 수 없습니다. 생성 전에 선택한 항목 전체를 검토하세요."
+  },
+  "reports_refreshInputs": {
+    "message": "업데이트 다시 불러오기"
+  },
+  "reports_sample": {
+    "message": "총 {{total}}개 중 {{shown}}개 표시"
+  },
+  "reports_less": {
+    "message": "처음 8개 표시"
+  },
+  "reports_all": {
+    "message": "모든 업데이트 표시"
+  },
+  "reports_fixedCount": {
+    "message": "선택한 업데이트 {{count}}개"
+  },
+  "reports_coverage": {
+    "message": "본문 있음 {{text}}개 · 요약만 있음 {{summaries}}개 · 텍스트 없음 {{missing}}개 · URL 없음 {{origin}}개"
+  },
+  "reports_unverified": {
+    "message": "생성 후 근거 스냅샷을 확인하세요. 주장은 검증되지 않았습니다."
+  },
+  "reports_basicChecks": {
+    "message": "기본 검사 통과"
+  },
+  "reports_otherUpdates": {
+    "message": "선택 범위 밖 {{count}}개"
+  },
+  "outputs_audioRetry": {
+    "message": "활동을 열어 원래 오디오 처리 단계를 확인하고 가능할 때 다시 시도하세요."
+  },
+  "outputs_openActivity": {
+    "message": "활동 열기"
+  },
+  "outputs_loadingOriginals": {
+    "message": "원래 입력 확인 중…"
+  },
+  "outputs_missingOriginals": {
+    "message": "원래 입력을 사용할 수 없습니다. 업데이트를 다시 선택해 새 보고서를 만드세요."
+  },
+  "outputs_reselect": {
+    "message": "업데이트 선택"
+  },
+  "outputs_sameInputs": {
+    "message": "원래 업데이트 {{count}}개 · 추가 및 삭제 없음 · {{format}} · 템플릿 버전 {{version}}"
+  },
+  "outputs_latest": {
+    "message": "최신/기본값"
+  },
+  "setup_scheduledSuccess": {
+    "message": "브리핑을 예약했습니다. 모니터에서 피드, 필터 또는 전송 설정을 편집하세요."
+  },
+  "setup_savedSuccess": {
+    "message": "모니터를 저장했습니다. 모니터에서 실행하거나 편집하세요."
+  },
+  "items_descriptionRows": {
+    "message": "설명 행"
+  },
+  "alerts_ruleSaved": {
+    "message": "규칙 저장됨 · {{name}}"
+  },
+  "alerts_expired": {
+    "message": "만료됨 · {{time}}"
+  },
+  "alerts_expires": {
+    "message": "만료 예정 · {{time}}"
+  },
+  "alerts_stopMatching": {
+    "message": "일치 검사 종료 시각(UTC)"
+  },
+  "alerts_stopHint": {
+    "message": "종료일이 없으면 비워 두세요. 만료되면 받은편지함에 일치 항목이 추가되지 않고 알림도 중지됩니다."
+  },
+  "alerts_notifier_logged": {
+    "message": "로컬에 기록됨"
+  },
+  "alerts_notifier_failed": {
+    "message": "로컬 기록 실패"
+  },
+  "alerts_notifier_skipped": {
+    "message": "심각도 기준 미달로 건너뜀"
+  },
+  "alerts_notifier_batched": {
+    "message": "요약 알림 대기열에 추가됨"
+  },
+  "alerts_notifier_error": {
+    "message": "알림 서비스 오류"
+  },
+  "alerts_notifier_snoozed": {
+    "message": "일치 당시 알림 일시 중지 상태"
+  },
+  "alerts_notifier_unknown": {
+    "message": "결과 알 수 없음"
+  },
+  "alerts_notifier_label": {
+    "message": "알림"
+  },
+  "alerts_invalidExpiry": {
+    "message": "UTC 기준으로 미래 시각을 선택하거나 종료일을 지우세요."
+  },
+  "items_batch_chooseScope": {
+    "message": "여러 실행의 업데이트를 합치려면 먼저 관심 목록을 선택하세요."
+  },
+  "reports_evidence_origin": {
+    "message": "{{source}} · 실행 #{{run}} · 모니터 #{{job}}"
+  },
+  "reports_reviewSelection": {
+    "message": "업데이트에서 선택 항목 검토"
+  },
+  "reports_combined": {
+    "message": "실행 {{count}}건({{runs}}). 실행 #{{primary}}에 저장됩니다. 체크한 기사만 포함됩니다."
+  },
+  "reports_itemRun": {
+    "message": "실행 #{{id}}"
+  },
+  "assist_loading": {
+    "message": "설정된 모델 확인 중…"
+  },
+  "assist_unavailable": {
+    "message": "사용 가능한 모델이 없습니다. 문구를 직접 입력하거나 모델 설정을 확인하세요."
+  },
+  "assist_retry": {
+    "message": "다시 시도"
+  },
+  "assist_privacy": {
+    "message": "아래 질문만 선택한 모델로 보냅니다. 외부 제공업체일 수 있으며 사용료가 부과될 수 있습니다. 비공개 정보는 제외하세요."
+  },
+  "assist_model": {
+    "message": "제공업체 및 모델"
+  },
+  "assist_choose": {
+    "message": "모델 선택"
+  },
+  "assist_question": {
+    "message": "어떤 주제를 추적할까요?"
+  },
+  "assist_send": {
+    "message": "질문 보내기"
+  },
+  "assist_failed": {
+    "message": "사용할 수 있는 제안이 없습니다. 더 간단하게 질문하거나 문구를 직접 입력하세요."
+  },
+  "assist_review": {
+    "message": "문구 하나를 선택하면 패턴이 바뀌고 ‘키워드’와 ‘포함’으로 설정됩니다. 제외, 시간 지정, 복합 조건은 지원하지 않습니다. 저장 전에 테스트하세요."
+  },
+  "assist_phrase": {
+    "message": "추천 문구 {{number}}"
+  },
+  "assist_use": {
+    "message": "문구 사용"
+  },
+  "assist_remove": {
+    "message": "삭제"
+  },
+  "assist_close": {
+    "message": "제안 닫기"
+  },
+  "assist_open": {
+    "message": "AI로 문구 추천받기"
+  },
+  "draft_unavailable": {
+    "message": "초안을 저장할 수 없습니다. 변경 사항을 유지하려면 편집기를 열어 두세요."
+  },
+  "draft_unsafe": {
+    "message": "초안을 저장하기 전에 인증 정보나 비공개 링크를 삭제하세요."
+  },
+  "draft_invalid": {
+    "message": "초안이 만료되었거나 더 이상 유효하지 않습니다."
+  },
+  "draft_restored": {
+    "message": "초안을 복원했습니다. 제출 전에 변경 사항을 검토하세요."
+  },
+  "draft_notice": {
+    "message": "초안은 이 브라우저 탭에 최대 24시간 저장됩니다. 기밀 정보는 제외하세요."
+  },
+  "draft_save": {
+    "message": "이 탭에 초안 저장"
+  },
+  "draft_resume": {
+    "message": "초안 이어서 작성"
+  },
+  "draft_discard": {
+    "message": "초안 삭제"
+  },
+  "draft_saved": {
+    "message": "{{date}}에 초안을 저장했습니다."
+  },
+  "draft_reportFields": {
+    "message": "제목과 보고서 설정을 저장합니다. 이어서 작성하려면 이 실행을 다시 열거나 같은 기사를 체크하세요. 생성 전에 현재 입력을 검토하세요."
+  },
+  "draft_briefingFields": {
+    "message": "기존 피드 선택, 일정, 작성 설정을 저장합니다. 복원 후 피드를 확인하세요. URL, 전송 설정, 음성, 제공업체, 테스트 결과는 저장되지 않습니다. 새로 만들기 전에 모니터에서 이전에 테스트한 초안을 확인하세요."
+  },
+  "reports_combined_one": {
+    "message": "실행 {{count}}건({{runs}}). 실행 #{{primary}}에 저장됩니다. 체크한 기사만 포함됩니다."
+  },
+  "reports_sourceChoice": {
+    "message": "보고서에 어떤 업데이트를 포함할까요?"
+  },
+  "alerts_exactHint": {
+    "message": "합친 전체 텍스트 일치, 대소문자 구분"
+  },
+  "alerts_caseHint": {
+    "message": "기본적으로 대소문자를 구분하지 않습니다."
+  },
+  "reports_fixedCount_one": {
+    "message": "선택한 업데이트 {{count}}개"
+  },
+  "filters_policyUnknown": {
+    "message": "Depends on inherited policy"
   }
 }

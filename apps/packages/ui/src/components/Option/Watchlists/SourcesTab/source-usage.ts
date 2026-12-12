@@ -1,47 +1,29 @@
-import type { JobScope, WatchlistJob } from "@/types/watchlists"
+import type { WatchlistJob, WatchlistSource } from "@/types/watchlists"
 
 export interface SourceUsage {
   id: number
   name: string
 }
 
-const extractScopeSourceIds = (scope: JobScope | null | undefined): number[] => {
-  if (!scope || !Array.isArray(scope.sources)) return []
-  return scope.sources
-    .filter((value): value is number => typeof value === "number" && Number.isFinite(value))
-    .map((value) => Math.floor(value))
+type Monitor = Pick<WatchlistJob, "id" | "name" | "active" | "scope">
+type Feed = Pick<WatchlistSource, "id" | "group_ids" | "tags"> | number
+const tagKey = (tag: string) => tag.trim().normalize("NFC").toLowerCase()
+
+// The pipeline unions explicit feeds, any selected group and the intersection of all tags.
+export const findActiveSourceUsage = (jobs: Monitor[], source: Feed): SourceUsage[] => {
+  const feed = typeof source === "number" ? { id: source, tags: [], group_ids: [] } : source
+  const tags = new Set((feed.tags ?? []).map(tagKey))
+  return jobs
+    .filter(({ active, scope }) => active && (
+      scope?.sources?.includes(feed.id) ||
+      scope?.groups?.some(id => feed.group_ids?.includes(id)) ||
+      (scope?.tags?.length && scope.tags.every(tag => tags.has(tagKey(tag))))
+    ))
+    .map(({ id, name }) => ({ id, name }))
 }
 
-export const findActiveSourceUsage = (
-  jobs: Pick<WatchlistJob, "id" | "name" | "active" | "scope">[],
-  sourceId: number
-): SourceUsage[] => (
-  jobs
-    .filter((job) => job.active)
-    .filter((job) => extractScopeSourceIds(job.scope).includes(sourceId))
-    .map((job) => ({ id: job.id, name: job.name }))
-)
-
-export const mapActiveSourceUsage = (
-  jobs: Pick<WatchlistJob, "id" | "name" | "active" | "scope">[],
-  sourceIds: number[]
-): Map<number, SourceUsage[]> => {
-  const usageMap = new Map<number, SourceUsage[]>()
-  const sourceIdSet = new Set(sourceIds)
-
-  sourceIds.forEach((sourceId) => usageMap.set(sourceId, []))
-
-  jobs
-    .filter((job) => job.active)
-    .forEach((job) => {
-      const scopedSourceIds = extractScopeSourceIds(job.scope)
-      scopedSourceIds.forEach((scopedSourceId) => {
-        if (!sourceIdSet.has(scopedSourceId)) return
-        const existing = usageMap.get(scopedSourceId) || []
-        existing.push({ id: job.id, name: job.name })
-        usageMap.set(scopedSourceId, existing)
-      })
-    })
-
-  return usageMap
-}
+export const mapActiveSourceUsage = (jobs: Monitor[], feeds: Feed[]): Map<number, SourceUsage[]> =>
+  new Map(feeds.map(feed => [
+    typeof feed === "number" ? feed : feed.id,
+    findActiveSourceUsage(jobs, feed)
+  ]))

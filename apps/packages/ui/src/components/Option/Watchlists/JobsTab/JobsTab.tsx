@@ -362,8 +362,8 @@ export const JobsTab: React.FC = () => {
       await createWatchlistJob(buildClonedWatchlistJobPayload(job))
       message.success(
         t(
-          "watchlists:jobs.cloneSuccess",
-          "Monitor cloned as a paused copy. Review and enable it when ready."
+          "watchlists:jobs.cloneReview",
+          "Paused copy created with the same scope, filters, schedule and output. Email recipients were cleared and email and Chatbook delivery are off. Review before enabling."
         )
       )
       void invalidateWatchlists("jobs", "overview")

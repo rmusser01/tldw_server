@@ -7036,5 +7036,422 @@
   },
   "setupWizard_startModes_starterPack": {
     "message": "شروع از یک بستهٔ آماده"
+  },
+  "setupWizard_dailyName": {
+    "message": "خلاصه روزانه"
+  },
+  "setupWizard_startDaily": {
+    "message": "ساخت خلاصه روزانه"
+  },
+  "overview_pipelineSetup_briefing_relevance": {
+    "message": "این تنظیمات سبک نوشتار را تغییر می‌دهند. موضوع‌ها را در حالت پیشرفته از پایشگرها ← فیلترها محدود کنید."
+  },
+  "overview_pipelineSetup_test_manualReady": {
+    "message": "آزمون تمام شد. برای اجرای دستی ذخیره کنید و در پایشگرها اجرای فوری را بزنید."
+  },
+  "overview_pipelineSetup_test_manualReview": {
+    "message": "ذخیره بررسی خودکار را آغاز نمی‌کند. اجرای فوری در پایشگرها گزارش را با روش تحویل انتخابی می‌سازد."
+  },
+  "overview_pipelineSetup_activate_saveFailed": {
+    "message": "ذخیره پایشگر ناموفق بود. {{message}}"
+  },
+  "overview_pipelineSetup_manualSaved": {
+    "message": "برای اجرای دستی ذخیره شد. در پایشگرها اجرای فوری را بزنید."
+  },
+  "overview_pipelineSetup_feedSearch": {
+    "message": "جستجوی خوراک با نام یا نشانی"
+  },
+  "overview_pipelineSetup_feedCount": {
+    "message": "نمایش {{visible}} / {{total}} · انتخاب {{count}}"
+  },
+  "overview_pipelineSetup_processing_text": {
+    "message": "قالب {{template}} با نام بارگذاری می‌شود. تغییرات می‌تواند بر گزارش‌های بعدی اثر بگذارد. شاید مدل زبانی لازم نباشد."
+  },
+  "overview_pipelineSetup_processing_audio": {
+    "message": "خدمات گفتار {{provider}} · مدل {{model}} · نمونه تا ۶۰ ثانیه. برای متن تنها صدا را خاموش کنید."
+  },
+  "overview_pipelineSetup_processing_default": {
+    "message": "پیش‌فرض سرور"
+  },
+  "overview_pipelineSetup_processing_noSpeech": {
+    "message": "آزمون متنی از تبدیل متن به گفتار استفاده نمی‌کند."
+  },
+  "overview_pipelineSetup_processing_unknown": {
+    "message": "هزینه و حافظه نامشخص است. دسترسی و پردازش محلی تأیید نشده است. خدمات خارجی ممکن است محتوای منابع را دریافت کنند."
+  },
+  "overview_pipelineSetup_manualSave": {
+    "message": "ذخیره برای اجرای دستی"
+  },
+  "overview_manualSaved": {
+    "message": "برای اجرای دستی ذخیره شد. بررسی خودکار ندارد. برای ساخت گزارش در پایشگرها اجرای فوری را انتخاب کنید."
+  },
+  "overview_scheduledNext": {
+    "message": "خلاصه زمان‌بندی شد. بررسی بعدی به وقت محلی {{date}}. نسخه‌ها در گزارش‌ها هستند."
+  },
+  "overview_scheduledSaved": {
+    "message": "خلاصه زمان‌بندی شد. اجرای بعدی را در پایشگرها و نسخه‌ها را در گزارش‌ها ببینید."
+  },
+  "overview_editFuture": {
+    "message": "ویرایش خلاصه‌های آینده"
+  },
+  "overview_openMonitors": {
+    "message": "باز کردن پایشگرها"
+  },
+  "overview_dismissReceipt": {
+    "message": "بستن"
+  },
+  "alerts_trial_action": {
+    "message": "آزمون روی موارد اخیر"
+  },
+  "alerts_trial_limit": {
+    "message": "حداکثر ۵۰ مورد تازه را بدون ایجاد قانون، پیام در صندوق یا اعلان آزمایش می‌کند."
+  },
+  "alerts_trial_error": {
+    "message": "آزمون انجام نشد. الگو را بررسی و عبارت منظم را ساده‌تر کنید و دوباره تلاش کنید."
+  },
+  "alerts_trial_counts": {
+    "message": "بررسی‌شده {{checked}} · در محدوده {{eligible}} · مطابق {{matched}}"
+  },
+  "alerts_trial_empty": {
+    "message": "ورودی تازه‌ای نیست. اجرای پایشگرها را در فعالیت بررسی کنید."
+  },
+  "alerts_trial_scope": {
+    "message": "هیچ خوراک نمونه‌ای با این محدودیت‌ها سازگار نیست. برچسب‌ها و شناسه‌ها را بررسی کنید."
+  },
+  "alerts_trial_quiet": {
+    "message": "در این نمونه تطبیقی نیست. عبارت کوتاه‌تر یا «شامل» را امتحان کنید."
+  },
+  "alerts_feedIds": {
+    "message": "شناسه خوراک‌ها"
+  },
+  "alerts_feedTypes": {
+    "message": "نوع خوراک‌ها"
+  },
+  "alerts_urlContains": {
+    "message": "نشانی خوراک شامل"
+  },
+  "alerts_fixedScope": {
+    "message": "محدودیت خوراک‌ها (فقط خواندنی)"
+  },
+  "alerts_monitoringDescription": {
+    "message": "قوانین هنگام گردآوری موارد جدید را بررسی می‌کنند. شدت، اهمیت را مشخص می‌کند و زمان‌بندی را تغییر نمی‌دهد. تطبیق در صندوق به معنای تأیید تحویل نیست. توقف تا فعال‌سازی دوباره مانع تطبیق‌های تازه می‌شود."
+  },
+  "alerts_checkMonitors": {
+    "message": "بررسی زمان‌بندی پایشگرها"
+  },
+  "alerts_checkActivity": {
+    "message": "بررسی فعالیت"
+  },
+  "alerts_matchHelp": {
+    "message": "موجودیت و طبقه‌بندی برچسب متنی هستند. انتخاب Regex در هر یک از فیلدها عبارت منظم را فعال می‌کند. «شامل» و Regex به‌طور پیش‌فرض به بزرگی حروف حساس نیستند. عنوان، خلاصه، محتوا، نشانی و برچسب‌ها با سطر جدید به هم متصل می‌شوند. برچسب‌های خوراک را با ویرگول انگلیسی جدا کنید تا هر یک پذیرفته شود."
+  },
+  "alerts_resume": {
+    "message": "ادامه اعلان‌ها"
+  },
+  "alerts_snooze": {
+    "message": "بی‌صدا برای ۲۴ ساعت"
+  },
+  "alerts_until": {
+    "message": "اعلان‌ها تا {{time}} بی‌صدا هستند"
+  },
+  "alerts_muteHint": {
+    "message": "برای اعمال ذخیره کنید. هنگام سکوت هم تطبیق‌ها در صندوق نمایش داده می‌شوند."
+  },
+  "alerts_history": {
+    "message": "تاریخچه تطبیق"
+  },
+  "jobs_form_templateResolution": {
+    "message": "گزارش‌های زمان‌بندی‌شده قالب را با نام می‌خوانند. تغییرات آن حتی در صورت ذخیره نسخه قبلی بر گزارش‌های بعدی اثر دارند."
+  },
+  "jobs_scope_incomplete": {
+    "message": "برخی خوراک‌ها بارگیری نشدند. ممکن است فهرست ناقص باشد."
+  },
+  "jobs_cloneReview": {
+    "message": "رونوشت متوقف با همان محدوده، فیلترها، زمان‌بندی و خروجی ساخته شد. گیرندگان ایمیل حذف و تحویل با ایمیل و Chatbook غیرفعال شد. پیش از فعال‌سازی بررسی کنید."
+  },
+  "filters_conditionalSummary": {
+    "message": "برای گردآوری {{ingestable}}، فیلترشده {{filtered}}، وابسته به سیاست شمول ارثی {{count}}."
+  },
+  "filters_noMatch": {
+    "message": "قانون مطابقی نیست"
+  },
+  "filters_dependent": {
+    "message": "{{count}} نمونه به سیاست شمول ارثی وابسته‌اند. در فیلترها سیاست را تعیین کنید."
+  },
+  "filters_includePolicy": {
+    "message": "در صورت وجود قانون شمول"
+  },
+  "filters_inherit": {
+    "message": "پیروی از سیاست سازمان یا سرور"
+  },
+  "filters_require": {
+    "message": "الزام تطبیق با قانون شمول"
+  },
+  "filters_optional": {
+    "message": "پذیرش موارد بدون تطبیق"
+  },
+  "filters_policyHelp": {
+    "message": "اولین تطبیق به ترتیب اولویت اعمال می‌شود. پرچم به معنی شمول نیست. قوانین غیرفعال هم سیاست شمول را فعال می‌کنند. این برآورد محلی فقط از فیلدهای نمونه استفاده می‌کند. تطبیق تاریخ و عبارت منظم در سرور ممکن است فرق کند."
+  },
+  "items_batch_report": {
+    "message": "گزارش از {{count}} مورد"
+  },
+  "items_batch_pageOnly": {
+    "message": "تغییر صفحه یا فیلترها انتخاب را پاک می‌کند. صف گزارش حفظ می‌شود."
+  },
+  "items_batch_singleRun": {
+    "message": "برای ساخت گزارش به‌روزرسانی‌های یک اجرا را انتخاب کنید."
+  },
+  "items_reportIncluded": {
+    "message": "به صف گزارش افزوده شد."
+  },
+  "items_reportRemoved": {
+    "message": "از صف گزارش حذف شد."
+  },
+  "items_reportQueueError": {
+    "message": "به‌روزرسانی صف گزارش ناموفق بود."
+  },
+  "items_reportQueue": {
+    "message": "صف گزارش"
+  },
+  "items_removeFromReportQueue": {
+    "message": "حذف از صف گزارش"
+  },
+  "items_addToReportQueue": {
+    "message": "افزودن به صف گزارش"
+  },
+  "items_seedAlert": {
+    "message": "ساخت هشدار از مقاله"
+  },
+  "reports_builder_queuedCount": {
+    "message": "{{count}} به‌روزرسانی در صف"
+  },
+  "reports_builder_sourceCount": {
+    "message": "{{count}} منبع"
+  },
+  "reports_builder_excludedCount": {
+    "message": "{{count}} به‌روزرسانی خارج از صف"
+  },
+  "reports_only": {
+    "message": "فقط در گزارش‌ها ذخیره شود. ایمیل، Chatbook و صدا خاموش‌اند."
+  },
+  "reports_templateMissing": {
+    "message": "قالب در دسترس نیست. قالب دیگری انتخاب کنید یا نسخه انتخابی را بازیابی کنید."
+  },
+  "reports_uncertain": {
+    "message": "ساخت تأیید نشد. پیش از تلاش مجدد گزارش‌ها را بررسی کنید."
+  },
+  "reports_changed": {
+    "message": "ورودی‌های گزارش تغییر کردند یا بارگیری نشدند. پیش از ساخت همه موارد انتخابی را بررسی کنید."
+  },
+  "reports_refreshInputs": {
+    "message": "بارگیری دوباره به‌روزرسانی‌ها"
+  },
+  "reports_sample": {
+    "message": "نمایش {{shown}} از {{total}}"
+  },
+  "reports_less": {
+    "message": "نمایش هشت مورد اول"
+  },
+  "reports_all": {
+    "message": "نمایش همه به‌روزرسانی‌ها"
+  },
+  "reports_fixedCount": {
+    "message": "{{count}} به‌روزرسانی انتخابی"
+  },
+  "reports_coverage": {
+    "message": "متن مقاله {{text}} · فقط خلاصه {{summaries}} · بدون متن {{missing}} · بدون نشانی {{origin}}"
+  },
+  "reports_unverified": {
+    "message": "پس از ساخت تصویر شواهد را بررسی کنید. ادعاها تأیید نشده‌اند."
+  },
+  "reports_basicChecks": {
+    "message": "بررسی اولیه موفق بود"
+  },
+  "reports_otherUpdates": {
+    "message": "{{count}} خارج از انتخاب"
+  },
+  "outputs_audioRetry": {
+    "message": "برای بررسی مرحله اصلی صدا و تلاش مجدد در صورت امکان، فعالیت را باز کنید."
+  },
+  "outputs_openActivity": {
+    "message": "باز کردن فعالیت"
+  },
+  "outputs_loadingOriginals": {
+    "message": "در حال بررسی ورودی‌های اصلی…"
+  },
+  "outputs_missingOriginals": {
+    "message": "ورودی‌های اصلی در دسترس نیستند. برای ساخت گزارش تازه به‌روزرسانی‌ها را دوباره انتخاب کنید."
+  },
+  "outputs_reselect": {
+    "message": "انتخاب به‌روزرسانی‌ها"
+  },
+  "outputs_sameInputs": {
+    "message": "{{count}} به‌روزرسانی اصلی · بدون حذف یا افزودن · {{format}} · نسخه قالب {{version}}"
+  },
+  "outputs_latest": {
+    "message": "آخرین/پیش‌فرض"
+  },
+  "setup_scheduledSuccess": {
+    "message": "خلاصه زمان‌بندی شد. خوراک‌ها، فیلترها یا تحویل را در پایشگرها ویرایش کنید."
+  },
+  "setup_savedSuccess": {
+    "message": "پایشگر ذخیره شد. در پایشگرها آن را اجرا یا ویرایش کنید."
+  },
+  "items_descriptionRows": {
+    "message": "ردیف‌های توضیح"
+  },
+  "alerts_ruleSaved": {
+    "message": "قانون ذخیره شد · {{name}}"
+  },
+  "alerts_expired": {
+    "message": "منقضی شده · {{time}}"
+  },
+  "alerts_expires": {
+    "message": "انقضا · {{time}}"
+  },
+  "alerts_stopMatching": {
+    "message": "پایان تطبیق (UTC)"
+  },
+  "alerts_stopHint": {
+    "message": "برای ادامه بدون محدودیت خالی بگذارید. انقضا هم ثبت تطبیق در صندوق و هم اعلان‌ها را متوقف می‌کند."
+  },
+  "alerts_notifier_logged": {
+    "message": "ثبت محلی انجام شد"
+  },
+  "alerts_notifier_failed": {
+    "message": "ثبت محلی ناموفق بود"
+  },
+  "alerts_notifier_skipped": {
+    "message": "به دلیل آستانه شدت رد شد"
+  },
+  "alerts_notifier_batched": {
+    "message": "در صف خلاصه"
+  },
+  "alerts_notifier_error": {
+    "message": "خطای سرویس اعلان"
+  },
+  "alerts_notifier_snoozed": {
+    "message": "هنگام تطبیق بی‌صدا بود"
+  },
+  "alerts_notifier_unknown": {
+    "message": "نتیجه نامعلوم"
+  },
+  "alerts_notifier_label": {
+    "message": "اعلان"
+  },
+  "alerts_invalidExpiry": {
+    "message": "زمانی در آینده بر حسب UTC انتخاب کنید یا تاریخ پایان را پاک کنید."
+  },
+  "items_batch_chooseScope": {
+    "message": "پیش از ترکیب به‌روزرسانی‌های چند اجرا، یک فهرست پایش انتخاب کنید."
+  },
+  "reports_evidence_origin": {
+    "message": "{{source}} · اجرای شماره {{run}} · پایشگر شماره {{job}}"
+  },
+  "reports_reviewSelection": {
+    "message": "بررسی انتخاب در به‌روزرسانی‌ها"
+  },
+  "reports_combined": {
+    "message": "{{count}} اجرا ({{runs}}). زیر اجرای شماره {{primary}} ذخیره می‌شود. فقط مقاله‌های انتخابی در گزارش می‌آیند."
+  },
+  "reports_itemRun": {
+    "message": "اجرای شماره {{id}}"
+  },
+  "assist_loading": {
+    "message": "در حال بررسی مدل‌های تنظیم‌شده…"
+  },
+  "assist_unavailable": {
+    "message": "مدل تنظیم‌شده‌ای در دسترس نیست. عبارتی وارد کنید یا تنظیمات مدل را بررسی کنید."
+  },
+  "assist_retry": {
+    "message": "تلاش مجدد"
+  },
+  "assist_privacy": {
+    "message": "فقط پرسش زیر به مدل انتخابی فرستاده می‌شود. ارائه‌دهنده ممکن است خارجی باشد و هزینه دریافت کند. اطلاعات خصوصی را وارد نکنید."
+  },
+  "assist_model": {
+    "message": "ارائه‌دهنده و مدل"
+  },
+  "assist_choose": {
+    "message": "انتخاب مدل"
+  },
+  "assist_question": {
+    "message": "چه چیزی را می‌خواهید دنبال کنید؟"
+  },
+  "assist_send": {
+    "message": "ارسال پرسش"
+  },
+  "assist_failed": {
+    "message": "پیشنهاد مناسبی یافت نشد. پرسش ساده‌تری بپرسید یا عبارتی بنویسید."
+  },
+  "assist_review": {
+    "message": "یک عبارت برای جایگزینی الگو با کلیدواژه و «شامل» انتخاب کنید. استثنا، زمان‌بندی و شرط ترکیبی پشتیبانی نمی‌شود. پیش از ذخیره آزمایش کنید."
+  },
+  "assist_phrase": {
+    "message": "عبارت پیشنهادی {{number}}"
+  },
+  "assist_use": {
+    "message": "استفاده از عبارت"
+  },
+  "assist_remove": {
+    "message": "حذف"
+  },
+  "assist_close": {
+    "message": "بستن پیشنهادها"
+  },
+  "assist_open": {
+    "message": "پیشنهاد عبارت با هوش مصنوعی"
+  },
+  "draft_unavailable": {
+    "message": "ذخیره پیش‌نویس در دسترس نیست. برای حفظ تغییرات ویرایشگر را باز نگه دارید."
+  },
+  "draft_unsafe": {
+    "message": "پیش از ذخیره پیش‌نویس اطلاعات ورود و پیوندهای خصوصی را حذف کنید."
+  },
+  "draft_invalid": {
+    "message": "این پیش‌نویس منقضی یا نامعتبر است."
+  },
+  "draft_restored": {
+    "message": "پیش‌نویس بازیابی شد. پیش از ارسال تغییرات را بررسی کنید."
+  },
+  "draft_notice": {
+    "message": "پیش‌نویس‌ها تا ۲۴ ساعت در این برگه مرورگر می‌مانند. اطلاعات محرمانه را وارد نکنید."
+  },
+  "draft_save": {
+    "message": "ذخیره پیش‌نویس در این برگه"
+  },
+  "draft_resume": {
+    "message": "ادامه پیش‌نویس"
+  },
+  "draft_discard": {
+    "message": "حذف پیش‌نویس"
+  },
+  "draft_saved": {
+    "message": "پیش‌نویس در {{date}} ذخیره شد."
+  },
+  "draft_reportFields": {
+    "message": "عنوان و تنظیمات گزارش ذخیره می‌شوند. برای ادامه همین اجرا را باز کنید یا همان مقاله‌ها را انتخاب کنید. پیش از ساخت ورودی‌ها را بررسی کنید."
+  },
+  "draft_briefingFields": {
+    "message": "انتخاب خوراک‌های موجود، زمان‌بندی و تنظیمات نگارش ذخیره می‌شوند. پس از بازیابی خوراک‌ها را بررسی کنید. نشانی‌ها، تحویل، صداها، ارائه‌دهندگان و نتایج آزمون ذخیره نمی‌شوند. پیش از ایجاد پیش‌نویس دیگر، موارد آزمایش‌شده را در پایشگرها ببینید."
+  },
+  "reports_combined_one": {
+    "message": "{{count}} اجرا ({{runs}}). زیر اجرای شماره {{primary}} ذخیره می‌شود. فقط مقاله‌های انتخابی در گزارش می‌آیند."
+  },
+  "reports_sourceChoice": {
+    "message": "کدام به‌روزرسانی‌ها در گزارش قرار بگیرند؟"
+  },
+  "alerts_exactHint": {
+    "message": "کل متن ترکیبی، حساس به بزرگی و کوچکی حروف"
+  },
+  "alerts_caseHint": {
+    "message": "به‌طور پیش‌فرض بزرگی و کوچکی حروف نادیده گرفته می‌شود."
+  },
+  "reports_fixedCount_one": {
+    "message": "{{count}} به‌روزرسانی انتخاب‌شده"
+  },
+  "filters_policyUnknown": {
+    "message": "Depends on inherited policy"
   }
 }

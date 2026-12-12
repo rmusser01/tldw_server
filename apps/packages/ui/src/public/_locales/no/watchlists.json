@@ -7036,5 +7036,422 @@
   },
   "setupWizard_startModes_starterPack": {
     "message": "Start fra en startpakke"
+  },
+  "setupWizard_dailyName": {
+    "message": "Daglig oversikt"
+  },
+  "setupWizard_startDaily": {
+    "message": "Opprett en daglig oversikt"
+  },
+  "overview_pipelineSetup_briefing_relevance": {
+    "message": "Valgene endrer teksten. Avgrens emner under Overvåking → Filtre i avansert modus."
+  },
+  "overview_pipelineSetup_test_manualReady": {
+    "message": "Test fullført. Lagre for manuell bruk og velg Kjør nå under Overvåking."
+  },
+  "overview_pipelineSetup_test_manualReview": {
+    "message": "Ingen automatisk sjekk ved lagring. Kjør nå under Overvåking oppretter rapporten med valgt levering."
+  },
+  "overview_pipelineSetup_activate_saveFailed": {
+    "message": "Kunne ikke lagre overvåkingen. {{message}}"
+  },
+  "overview_pipelineSetup_manualSaved": {
+    "message": "Lagret for manuell bruk. Velg Kjør nå under Overvåking."
+  },
+  "overview_pipelineSetup_feedSearch": {
+    "message": "Søk etter navn eller URL"
+  },
+  "overview_pipelineSetup_feedCount": {
+    "message": "{{visible}} / {{total}} vist · {{count}} valgt"
+  },
+  "overview_pipelineSetup_processing_text": {
+    "message": "Malen {{template}} hentes etter navn. Endringer kan påvirke senere rapporter. En språkmodell er kanskje unødvendig."
+  },
+  "overview_pipelineSetup_processing_audio": {
+    "message": "Taletjeneste {{provider}} · Modell {{model}} · Prøve opptil 60 s. Slå av lyd for bare tekst."
+  },
+  "overview_pipelineSetup_processing_default": {
+    "message": "Serverstandard"
+  },
+  "overview_pipelineSetup_processing_noSpeech": {
+    "message": "Teksttester bruker ikke talesyntese."
+  },
+  "overview_pipelineSetup_processing_unknown": {
+    "message": "Pris og minnebruk er ukjent. Tilgjengelighet og lokal behandling er ubekreftet. Eksterne tjenester kan motta kildeinnhold."
+  },
+  "overview_pipelineSetup_manualSave": {
+    "message": "Lagre for manuell bruk"
+  },
+  "overview_manualSaved": {
+    "message": "Lagret for manuell bruk uten automatiske kontroller. Velg Kjør nå i Monitorer for å lage en rapport."
+  },
+  "overview_scheduledNext": {
+    "message": "Orienteringen er planlagt. Neste kontroll i lokal tid er {{date}}. Finn utgavene i Rapporter."
+  },
+  "overview_scheduledSaved": {
+    "message": "Orienteringen er planlagt. Se neste kjøring i Monitorer og utgavene i Rapporter."
+  },
+  "overview_editFuture": {
+    "message": "Rediger kommende orienteringer"
+  },
+  "overview_openMonitors": {
+    "message": "Åpne Monitorer"
+  },
+  "overview_dismissReceipt": {
+    "message": "Lukk"
+  },
+  "alerts_trial_action": {
+    "message": "Test på nylige elementer"
+  },
+  "alerts_trial_limit": {
+    "message": "Tester opptil 50 nylig innsamlede elementer. Det opprettes ingen regel, innboksoppføring eller varsling."
+  },
+  "alerts_trial_error": {
+    "message": "Kunne ikke kjøre testen. Sjekk mønsteret, forenkle eventuelle regulære uttrykk og prøv igjen."
+  },
+  "alerts_trial_counts": {
+    "message": "{{checked}} sjekket · {{eligible}} innenfor utvalget · {{matched}} treff"
+  },
+  "alerts_trial_empty": {
+    "message": "Ingen nye data. Sjekk monitorkjøringer i Aktivitet."
+  },
+  "alerts_trial_scope": {
+    "message": "Ingen av feedene i utvalget oppfyller kravene. Sjekk tagger og feed-ID-er."
+  },
+  "alerts_trial_quiet": {
+    "message": "Ingen treff i utvalget. Prøv en kortere frase eller Inneholder."
+  },
+  "alerts_feedIds": {
+    "message": "Feed-ID-er"
+  },
+  "alerts_feedTypes": {
+    "message": "Feedtyper"
+  },
+  "alerts_urlContains": {
+    "message": "Nettadressen til feeden inneholder"
+  },
+  "alerts_fixedScope": {
+    "message": "Feedbegrensninger (skrivebeskyttet)"
+  },
+  "alerts_monitoringDescription": {
+    "message": "Regler sjekker nye elementer når de samles inn. Alvorlighetsgrad angir viktighet og endrer ikke tidsplanen. Treff i innboksen bekrefter ikke levering. En pause stopper nye treff til du aktiverer regelen igjen."
+  },
+  "alerts_checkMonitors": {
+    "message": "Sjekk tidsplanene for monitorene"
+  },
+  "alerts_checkActivity": {
+    "message": "Se gjennom Aktivitet"
+  },
+  "alerts_matchHelp": {
+    "message": "Entitet og Klassifisering er tekstetiketter. Regex i ett av feltene aktiverer regulære uttrykk. Inneholder og Regex skiller som standard ikke mellom store og små bokstaver. Søket kombinerer tittel, sammendrag, innhold, nettadresse og tagger med linjeskift. Skill feedtagger med komma for å godta treff på minst én av dem."
+  },
+  "alerts_resume": {
+    "message": "Gjenoppta varsler"
+  },
+  "alerts_snooze": {
+    "message": "Demp i 24 timer"
+  },
+  "alerts_until": {
+    "message": "Varsler dempet til {{time}}"
+  },
+  "alerts_muteHint": {
+    "message": "Lagre for å ta i bruk. Treff vises fortsatt i innboksen mens varsler er dempet."
+  },
+  "alerts_history": {
+    "message": "Treffhistorikk"
+  },
+  "jobs_form_templateResolution": {
+    "message": "Planlagte rapporter henter malen etter navn. Endringer i malen påvirker fremtidige rapporter selv om en versjon er lagret tidligere."
+  },
+  "jobs_scope_incomplete": {
+    "message": "Noen feeder kunne ikke lastes inn. Listen kan være ufullstendig."
+  },
+  "jobs_cloneReview": {
+    "message": "Kopi opprettet på pause med samme omfang, filtre, tidsplan og resultatinnstillinger. E-postmottakere er fjernet, og levering via e-post og Chatbook er slått av. Sjekk kopien før aktivering."
+  },
+  "filters_conditionalSummary": {
+    "message": "{{ingestable}} skal samles inn, {{filtered}} filtrert ut, {{count}} avhenger av de arvede reglene for inkludering."
+  },
+  "filters_noMatch": {
+    "message": "Ingen regel ga treff"
+  },
+  "filters_dependent": {
+    "message": "{{count}} eksempler avhenger av de arvede reglene for inkludering. Velg en praksis i Filtre for å avklare dem."
+  },
+  "filters_includePolicy": {
+    "message": "Når det finnes inkluderingsregler"
+  },
+  "filters_inherit": {
+    "message": "Bruk organisasjonens eller serverens praksis"
+  },
+  "filters_require": {
+    "message": "Krev treff på en inkluderingsregel"
+  },
+  "filters_optional": {
+    "message": "Tillat elementer uten treff"
+  },
+  "filters_policyHelp": {
+    "message": "Første treff i prioritert rekkefølge gjelder. Et flagg teller ikke som inkludering. Også deaktiverte inkluderingsregler utløser denne praksisen. Det lokale anslaget bruker bare felter fra utvalget. Serverens søk etter regulære uttrykk og datoer kan gi andre treff."
+  },
+  "items_batch_report": {
+    "message": "Rapport fra {{count}}"
+  },
+  "items_batch_pageOnly": {
+    "message": "Bytte av side eller filtre fjerner avmerkingene. Rapportkøen forblir lagret."
+  },
+  "items_batch_singleRun": {
+    "message": "Velg oppdateringer fra én kjøring for å lage en rapport."
+  },
+  "items_reportIncluded": {
+    "message": "Lagt til i rapportkøen."
+  },
+  "items_reportRemoved": {
+    "message": "Fjernet fra rapportkøen."
+  },
+  "items_reportQueueError": {
+    "message": "Kunne ikke oppdatere rapportkøen."
+  },
+  "items_reportQueue": {
+    "message": "Rapportkø"
+  },
+  "items_removeFromReportQueue": {
+    "message": "Fjern fra rapportkø"
+  },
+  "items_addToReportQueue": {
+    "message": "Legg til i rapportkø"
+  },
+  "items_seedAlert": {
+    "message": "Opprett varsel fra artikkel"
+  },
+  "reports_builder_queuedCount": {
+    "message": "{{count}} oppdateringer i kø"
+  },
+  "reports_builder_sourceCount": {
+    "message": "{{count}} kilder"
+  },
+  "reports_builder_excludedCount": {
+    "message": "{{count}} oppdateringer utenfor køen"
+  },
+  "reports_only": {
+    "message": "Lagre bare i Rapporter. E-post, Chatbook og lyd er slått av."
+  },
+  "reports_templateMissing": {
+    "message": "Malen er ikke tilgjengelig. Velg en annen mal eller gjenopprett den valgte versjonen."
+  },
+  "reports_uncertain": {
+    "message": "Kunne ikke bekrefte at rapporten ble opprettet. Sjekk Rapporter før du prøver igjen."
+  },
+  "reports_changed": {
+    "message": "Rapportgrunnlaget er endret eller kunne ikke lastes inn. Sjekk hele utvalget før du lager rapporten."
+  },
+  "reports_refreshInputs": {
+    "message": "Last inn oppdateringer på nytt"
+  },
+  "reports_sample": {
+    "message": "Viser {{shown}} av {{total}}"
+  },
+  "reports_less": {
+    "message": "Vis de første åtte"
+  },
+  "reports_all": {
+    "message": "Vis alle oppdateringer"
+  },
+  "reports_fixedCount": {
+    "message": "{{count}} valgte oppdateringer"
+  },
+  "reports_coverage": {
+    "message": "Artikkeltekst tilgjengelig {{text}} · Bare sammendrag {{summaries}} · Ingen tekst {{missing}} · Mangler nettadresse {{origin}}"
+  },
+  "reports_unverified": {
+    "message": "Sjekk det lagrede kildegrunnlaget etter at rapporten er opprettet. Påstandene er ikke bekreftet."
+  },
+  "reports_basicChecks": {
+    "message": "Grunnleggende kontroller bestått"
+  },
+  "reports_otherUpdates": {
+    "message": "{{count}} utenfor utvalget"
+  },
+  "outputs_audioRetry": {
+    "message": "Åpne Aktivitet for å se det opprinnelige lydtrinnet og prøve på nytt når det er mulig."
+  },
+  "outputs_openActivity": {
+    "message": "Åpne Aktivitet"
+  },
+  "outputs_loadingOriginals": {
+    "message": "Sjekker det opprinnelige grunnlaget…"
+  },
+  "outputs_missingOriginals": {
+    "message": "Det opprinnelige grunnlaget er ikke tilgjengelig. Velg oppdateringer på nytt for å lage en ny rapport."
+  },
+  "outputs_reselect": {
+    "message": "Velg oppdateringer"
+  },
+  "outputs_sameInputs": {
+    "message": "{{count}} opprinnelige oppdateringer · Ingen tillegg eller fjerninger · {{format}} · Malversjon {{version}}"
+  },
+  "outputs_latest": {
+    "message": "nyeste/standard"
+  },
+  "setup_scheduledSuccess": {
+    "message": "Orienteringen er planlagt. Rediger feeder, filtre eller levering i Monitorer."
+  },
+  "setup_savedSuccess": {
+    "message": "Monitor lagret. Kjør eller rediger den i Monitorer."
+  },
+  "items_descriptionRows": {
+    "message": "Beskrivelseslinjer"
+  },
+  "alerts_ruleSaved": {
+    "message": "Regel lagret · {{name}}"
+  },
+  "alerts_expired": {
+    "message": "Utløpt · {{time}}"
+  },
+  "alerts_expires": {
+    "message": "Utløper · {{time}}"
+  },
+  "alerts_stopMatching": {
+    "message": "Stopp søk etter treff (UTC)"
+  },
+  "alerts_stopHint": {
+    "message": "La feltet stå tomt for å unngå sluttdato. Når regelen utløper, stopper både nye treff i innboksen og varsler."
+  },
+  "alerts_notifier_logged": {
+    "message": "Logget lokalt"
+  },
+  "alerts_notifier_failed": {
+    "message": "Lokal logging mislyktes"
+  },
+  "alerts_notifier_skipped": {
+    "message": "Hoppet over på grunn av grensen for alvorlighetsgrad"
+  },
+  "alerts_notifier_batched": {
+    "message": "I kø til sammendrag"
+  },
+  "alerts_notifier_error": {
+    "message": "Feil i varslingstjenesten"
+  },
+  "alerts_notifier_snoozed": {
+    "message": "Varsler var satt på pause da treffet kom"
+  },
+  "alerts_notifier_unknown": {
+    "message": "Ukjent resultat"
+  },
+  "alerts_notifier_label": {
+    "message": "Varsel"
+  },
+  "alerts_invalidExpiry": {
+    "message": "Velg et fremtidig tidspunkt i UTC, eller fjern sluttdatoen."
+  },
+  "items_batch_chooseScope": {
+    "message": "Velg en overvåkingsliste før du kombinerer oppdateringer fra flere kjøringer."
+  },
+  "reports_evidence_origin": {
+    "message": "{{source}} · Kjøring nr. {{run}} · Monitor nr. {{job}}"
+  },
+  "reports_reviewSelection": {
+    "message": "Se gjennom utvalget i Oppdateringer"
+  },
+  "reports_combined": {
+    "message": "{{count}} kjøringer ({{runs}}). Lagres under kjøring nr. {{primary}}. Bare avmerkede artikler tas med."
+  },
+  "reports_itemRun": {
+    "message": "Kjøring nr. {{id}}"
+  },
+  "assist_loading": {
+    "message": "Sjekker konfigurerte modeller…"
+  },
+  "assist_unavailable": {
+    "message": "Ingen konfigurert modell er tilgjengelig. Skriv inn en frase selv, eller sjekk modellinnstillingene."
+  },
+  "assist_retry": {
+    "message": "Prøv igjen"
+  },
+  "assist_privacy": {
+    "message": "Bare spørsmålet nedenfor sendes til den valgte modellen. Leverandøren kan være ekstern og ta betalt for bruken. Utelat private opplysninger."
+  },
+  "assist_model": {
+    "message": "Leverandør og modell"
+  },
+  "assist_choose": {
+    "message": "Velg modell"
+  },
+  "assist_question": {
+    "message": "Hva vil du følge med på?"
+  },
+  "assist_send": {
+    "message": "Send spørsmål"
+  },
+  "assist_failed": {
+    "message": "Ingen brukbare forslag. Prøv et enklere spørsmål eller skriv en frase selv."
+  },
+  "assist_review": {
+    "message": "Velg én frase for å erstatte mønsteret med Nøkkelord og Inneholder. Unntak, tidsstyring og kombinerte vilkår støttes ikke. Test før du lagrer."
+  },
+  "assist_phrase": {
+    "message": "Foreslått frase {{number}}"
+  },
+  "assist_use": {
+    "message": "Bruk frase"
+  },
+  "assist_remove": {
+    "message": "Fjern"
+  },
+  "assist_close": {
+    "message": "Lukk forslag"
+  },
+  "assist_open": {
+    "message": "Få KI til å foreslå en frase"
+  },
+  "draft_unavailable": {
+    "message": "Utkast kan ikke lagres. Hold redigeringsvinduet åpent for å beholde endringene."
+  },
+  "draft_unsafe": {
+    "message": "Fjern påloggingsinformasjon og private lenker før du lagrer et utkast."
+  },
+  "draft_invalid": {
+    "message": "Utkastet er utløpt eller ikke lenger gyldig."
+  },
+  "draft_restored": {
+    "message": "Utkast gjenopprettet. Se gjennom endringene før du sender inn."
+  },
+  "draft_notice": {
+    "message": "Lagrede utkast blir i denne nettleserfanen i opptil 24 timer. Utelat hemmelige opplysninger."
+  },
+  "draft_save": {
+    "message": "Lagre utkast i denne fanen"
+  },
+  "draft_resume": {
+    "message": "Fortsett med utkast"
+  },
+  "draft_discard": {
+    "message": "Forkast utkast"
+  },
+  "draft_saved": {
+    "message": "Utkast lagret {{date}}."
+  },
+  "draft_reportFields": {
+    "message": "Lagrer tittel og rapportinnstillinger. Åpne kjøringen igjen eller merk av de samme artiklene for å fortsette. Sjekk det gjeldende grunnlaget før du lager rapporten."
+  },
+  "draft_briefingFields": {
+    "message": "Lagre valgte feeder, tidsplan og skriveinnstillinger. Sjekk feedene etter gjenoppretting. Nettadresser, levering, stemmer, leverandører og testresultater utelates. Se etter tidligere testede utkast i Monitorer før du oppretter et nytt."
+  },
+  "reports_combined_one": {
+    "message": "{{count}} kjøring ({{runs}}). Lagres under kjøring nr. {{primary}}. Bare avmerkede artikler tas med."
+  },
+  "reports_sourceChoice": {
+    "message": "Hvilke oppdateringer skal rapporten inneholde?"
+  },
+  "alerts_exactHint": {
+    "message": "Hele den samlede teksten, skiller mellom store og små bokstaver"
+  },
+  "alerts_caseHint": {
+    "message": "Skiller som standard ikke mellom store og små bokstaver."
+  },
+  "reports_fixedCount_one": {
+    "message": "{{count}} valgt oppdatering"
+  },
+  "filters_policyUnknown": {
+    "message": "Depends on inherited policy"
   }
 }

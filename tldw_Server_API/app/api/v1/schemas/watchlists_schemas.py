@@ -223,6 +223,23 @@ class WatchlistsListResponse(BaseModel):
         return _default_offset_pagination_aliases(self)
 
 
+class WatchlistContentAlertExample(BaseModel):
+    """A bounded excerpt from a matching historical item."""
+
+    item_id: int
+    title: str | None
+    snippet: str
+
+
+class WatchlistContentAlertPreview(BaseModel):
+    """Sample counts before and after applying feed constraints and text matching."""
+
+    checked: int
+    eligible: int
+    matched: int
+    examples: list[WatchlistContentAlertExample]
+
+
 class WatchlistContentAlertRuleCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=200)
     rule_kind: WatchlistContentAlertRuleKind
@@ -1019,6 +1036,8 @@ class WatchlistReportEvidenceAlert(BaseModel):
 
 class WatchlistReportEvidenceItem(BaseModel):
     id: int
+    run_id: int | None = None
+    job_id: int | None = None
     title: str | None = None
     url: str | None = None
     source_id: int | None = None
@@ -1291,6 +1310,9 @@ class WatchlistBriefingRetryRequest(BaseModel):
 
 
 class WatchlistOutputCreateRequest(BaseModel):
+    selection_watchlist_id: int | None = Field(
+        None, ge=1, description="Combine exact item_ids across runs in this Watchlist. Private text only."
+    )
     run_id: int = Field(..., description="Run identifier the output is based on")
     item_ids: list[int] | None = Field(None, description="Explicit list of scraped item IDs to include")
     title: str | None = Field(None, description="Optional title to embed in the generated output")
@@ -1401,6 +1423,30 @@ class WatchlistOutputCreateRequest(BaseModel):
         default=None,
         description="Briefing-level LLM summary configuration (always async)",
     )
+
+    @model_validator(mode="after")
+    def _validate_combined_selection(self) -> WatchlistOutputCreateRequest:
+        """Allow combined evidence only for explicit, private text reports."""
+        if self.selection_watchlist_id is None:
+            return self
+        if not self.item_ids or len(set(self.item_ids)) != len(self.item_ids):
+            raise ValueError("invalid_report_selection")
+        channels = (self.deliveries.email, self.deliveries.chatbook) if self.deliveries else ()
+        if (
+            any(channel and channel.enabled for channel in channels)
+            or self.type != "briefing_markdown"
+            or self.metadata
+            or self.generate_tts
+            or self.generate_audio
+            or self.generate_mece
+            or self.ingest_to_media_db
+            or self.summarize
+            or self.persona_summarize
+            or self.briefing_summary
+            or self.grouping
+        ):
+            raise ValueError("combined_report_requires_private_text")
+        return self
 
 
 class WatchlistOutput(BaseModel):

@@ -26,7 +26,7 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
 }) => {
   const { t } = useTranslation(["watchlists"])
 
-  const { sources, loading: sourcesLoading } = useScopeSources(watchlistId)
+  const { sources, loading: sourcesLoading, isError: sourcesError } = useScopeSources(watchlistId)
   const groupsQuery = useWatchlistsQuery("groups", CATALOG_PARAMS, ({ signal }) => fetchWatchlistGroups(CATALOG_PARAMS, signal))
   const tagsQuery = useWatchlistsQuery("tags", CATALOG_PARAMS, ({ signal }) => fetchWatchlistTags(CATALOG_PARAMS, signal))
 
@@ -93,7 +93,9 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
       ),
       children: (
         <div className="space-y-1.5">
+          {sourcesError && <p role="alert">{t("watchlists:jobs.scope.incomplete", "Some feeds could not be loaded. The list may be incomplete.")}</p>}
           <Select
+            aria-label={t("watchlists:jobs.scope.sources", "Feeds")}
             mode="multiple"
             placeholder={t("watchlists:jobs.scope.selectSources", "Select feeds to include")}
             value={value.sources || []}
