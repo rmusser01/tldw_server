@@ -63,6 +63,7 @@ def mock_user():
 def mock_db(tmp_path):
     db = MagicMock()
     db.db_path_str = str(tmp_path / "test_media.db")
+    db.execute_query.return_value.fetchone.return_value = {"uuid": "document", "version": 1}
     return db
 
 

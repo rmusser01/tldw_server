@@ -22,6 +22,7 @@ from tldw_Server_API.app.api.v1.schemas.document_insights import (
 from tldw_Server_API.app.api.v1.utils.cache import (
     cache_response,
 )
+from tldw_Server_API.app.api.v1.utils.document_cache import active_document_cache_scope
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     get_latest_transcription,
@@ -50,11 +51,6 @@ router = APIRouter(tags=["Document Workspace"])
 
 # Default maximum content length for analysis
 DEFAULT_MAX_CONTENT_LENGTH = 5000
-
-
-def _get_db_scope(db: Any) -> str:
-    """Return a stable scope identifier for the active MediaDatabase."""
-    return getattr(db, "db_path_str", None) or str(getattr(db, "db_path", ""))
 
 
 def _build_insights_cache_key(
@@ -184,7 +180,7 @@ async def generate_document_insights(
         request = GenerateInsightsRequest()
 
     max_content_length = request.max_content_length or DEFAULT_MAX_CONTENT_LENGTH
-    db_scope = _get_db_scope(db)
+    db_scope = await active_document_cache_scope(db, media_id)
 
     # Resolve before cache lookup so edits cannot reuse old-guidance results.
     try:

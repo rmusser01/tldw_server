@@ -25,6 +25,7 @@ from tldw_Server_API.app.api.v1.schemas.document_references import (
     ReferenceEntry,
 )
 from tldw_Server_API.app.api.v1.utils.cache import cache_response
+from tldw_Server_API.app.api.v1.utils.document_cache import active_document_cache_scope
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     get_latest_transcription,
@@ -88,11 +89,6 @@ URL_PATTERN = r"https?://[^\s\]\)>\"']+"
 # Year extraction pattern
 # Include 18xx so classic works (e.g., Darwin-era citations) are not discarded.
 YEAR_PATTERN = r"\b(18\d{2}|19\d{2}|20[0-3]\d)\b"
-
-
-def _get_db_scope(db: Any) -> str:
-    """Return a stable scope identifier for the active MediaDatabase."""
-    return getattr(db, "db_path_str", None) or str(getattr(db, "db_path", ""))
 
 
 def _build_references_cache_key(
@@ -1320,7 +1316,7 @@ async def get_document_references(
     long response times.
     """
     user_id = str(getattr(current_user, "id", "anonymous"))
-    db_scope = _get_db_scope(db)
+    db_scope = await active_document_cache_scope(db, media_id)
     cache_key = _build_references_cache_key(
         media_id,
         enrich=enrich,
