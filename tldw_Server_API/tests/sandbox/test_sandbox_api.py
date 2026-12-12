@@ -252,6 +252,7 @@ def test_session_backed_run_inherits_session_defaults(monkeypatch) -> None:
             json={
                 "spec_version": "1.0",
                 "session_id": session_id,
+                "files": [{"path": "dir/blob", "content_b64": "AP8="}],
                 "command": ["python", "-c", "print('hello')"],
             },
         )
@@ -260,6 +261,7 @@ def test_session_backed_run_inherits_session_defaults(monkeypatch) -> None:
 
     spec = captured["spec"]
     assert spec.session_id == session_id
+    assert spec.files_inline == [("dir/blob", bytes([0, 255]))]
     assert spec.runtime == RuntimeType.docker
     assert spec.base_image == "python:3.12-slim"
     assert spec.cpu == 1.5
@@ -566,3 +568,26 @@ def test_clone_session_sanitizes_oserror(monkeypatch) -> None:
 
     assert response.status_code == 500
     assert response.json()["detail"] == "Failed to clone session"
+
+
+def test_inline_files_rejected_before_run_admission(monkeypatch):
+    from tldw_Server_API.app.core.Sandbox import default_service
+
+    def unexpected_run(**kwargs):
+        raise AssertionError("invalid inline input reached run admission")
+
+    monkeypatch.setattr(default_service.sandbox_service, "start_run_scaffold", unexpected_run)
+    file = {"path": "x", "content_b64": "YQ=="}
+    payload = {"base_image": "python", "command": ["echo"]}
+    # Two 768 KiB files fit individually, but exceed the configured 1 MiB workspace.
+    pair = [{"path": name, "content_b64": "YWFh" * (256 * 1024)} for name in ("a", "b")]
+    with _client(monkeypatch) as client:
+        monkeypatch.setattr(default_service.sandbox_service.policy.cfg, "workspace_cap_mb", 1)
+        response = client.post("/api/v1/sandbox/runs", json={**payload, "files": pair})
+        assert response.status_code == 422
+        assert response.json()["detail"]["error"]["message"] == "inline files exceed the byte limit"
+        for files in ([{**file, "content_b64": "!"}], [file] * 33, [{**file, "path": "../bad"}]):
+            response = client.post("/api/v1/sandbox/runs", json={**payload, "files": files})
+            assert response.status_code == 422
+            if len(files) == 1:
+                assert response.json()["detail"]["error"]["code"] == "invalid_inline_file"

@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
-import binascii
 import contextlib
 import hashlib
 import os
@@ -32,6 +30,7 @@ from tldw_Server_API.app.core.testing import is_truthy
 
 from .audit_metadata import build_run_completion_audit_metadata
 from .image_store import ImageStoreValidationError, SandboxImageStore
+from .inline_files import decode_inline_files
 from .limits import build_limit_audit_metadata, limit_event_actions
 from .macos_diagnostics import collect_macos_diagnostics, probe_helper
 from .macos_virtualization.helper_client import (
@@ -1902,18 +1901,8 @@ class SandboxService:
             return False
 
     def parse_inline_files(self, files: list[dict] | None) -> list[tuple[str, bytes]]:
-        results: list[tuple[str, bytes]] = []
-        if not files:
-            return results
-        for index, f in enumerate(files):
-            try:
-                p = str(f.get("path", ""))
-                b64 = str(f.get("content_b64", ""))
-                data = base64.b64decode(b64, validate=True)
-                results.append((p, data))
-            except (binascii.Error, ValueError, TypeError, AttributeError) as e:
-                raise ValueError(f"invalid inline file at index {index}") from e
-        return results
+        """Preflight the whole batch against this service's policy before decoding."""
+        return decode_inline_files(files, self.policy.cfg)
 
     def _run_field_explicit(self, explicit_fields: set[str] | None, *field_names: str) -> bool:
         if explicit_fields is None:
