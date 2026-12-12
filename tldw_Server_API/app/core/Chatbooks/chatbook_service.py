@@ -6875,10 +6875,16 @@ class ChatbookService:
         # No local chat has this id. A same-title chat is a different chat unless it
         # holds the same messages: then it is an earlier import of this one.
         earlier_import = self._find_earlier_conversation_import(conv_name, incoming_messages, claimed_local_ids)
-        return (
-            *self._title_conflict_disposition(earlier_import is not None, conv_name, conflict_resolution, status),
-            earlier_import,
+        disposition, overwrite_target_id, conv_name = self._title_conflict_disposition(
+            earlier_import is not None, conv_name, conflict_resolution, status
         )
+        if earlier_import is not None:
+            outcome = "skipped" if disposition == "skip" else f"imported as duplicate '{conv_name}'"
+            status.warnings.append(
+                f"Earlier import detected for canonical conversation ID {canonical_id} "
+                f"(local conversation {earlier_import.conversation_id}); {outcome}."
+            )
+        return disposition, overwrite_target_id, conv_name, earlier_import
 
     def _id_conflict_disposition(
         self,

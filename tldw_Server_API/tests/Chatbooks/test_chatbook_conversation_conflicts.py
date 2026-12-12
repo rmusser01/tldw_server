@@ -434,3 +434,22 @@ def test_a_changed_fork_keeps_its_parent_when_the_parent_was_imported_before(ser
     # Like a parent skipped by id, the skipped parent is not this import's write, so
     # other archive content that points at it is not linked to the local chat.
     assert "archive-parent" not in second_map
+
+
+@pytest.mark.parametrize(
+    "resolution, outcome",
+    [
+        (ConflictResolution.SKIP, "skipped"),
+        (ConflictResolution.RENAME, f"imported as duplicate '{SHARED_TITLE} (1)'"),
+    ],
+)
+def test_an_earlier_import_is_reported_with_the_local_chat_it_matched(service, tmp_path, resolution, outcome):
+    """Like a divergent chat skipped by id, the job says what happened and to which local chat."""
+    local_id = _add_local_chat(service.db, SHARED_TITLE, *TURNS)
+    archive = _chat(SHARED_TITLE, "", chat_id="remote-chat-1", messages=_exported_messages(*TURNS))
+
+    job = _import_one_chat(service, tmp_path, archive, version=ChatbookVersion.V1, resolution=resolution)
+
+    assert job.warnings == [
+        f"Earlier import detected for canonical conversation ID remote-chat-1 (local conversation {local_id}); {outcome}."
+    ]
