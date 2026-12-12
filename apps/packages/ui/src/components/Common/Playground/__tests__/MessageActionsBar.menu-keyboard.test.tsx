@@ -143,14 +143,15 @@ describe("message More actions menu pattern", () => {
     }
   })
 
-  it("closes on Tab and returns focus to the trigger", async () => {
+  it.each([false, true])("lets Tab continue from the trigger (Shift held: %s)", async (shiftKey) => {
     mount()
-    const { user, trigger, menu } = await openMenu()
-    await waitFor(() => expect(within(menu).getAllByRole("menuitem")[0]).toHaveFocus())
+    const { trigger, menu } = await openMenu()
+    const [firstItem] = within(menu).getAllByRole("menuitem")
+    await waitFor(() => expect(firstItem).toHaveFocus())
 
-    await user.tab()
-    await waitFor(() => expect(trigger).toHaveAttribute("aria-expanded", "false"))
+    expect(fireEvent.keyDown(firstItem, { key: "Tab", shiftKey })).toBe(true)
     expect(trigger).toHaveFocus()
+    expect(trigger).toHaveAttribute("aria-expanded", "false")
   })
 
   it("closes when focus leaves it for another control, which keeps focus", async () => {

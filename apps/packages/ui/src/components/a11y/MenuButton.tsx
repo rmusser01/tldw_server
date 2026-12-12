@@ -1,6 +1,7 @@
 import React from "react"
 import { Dropdown, type DropdownProps } from "antd"
 import { getFirstVisibleFocusableElement } from "@/utils/focus-return"
+import { dismissMenuOnKeyDown } from "@/utils/menu-keyboard"
 
 type MenuTriggerProps = {
   ref: React.RefCallback<HTMLElement>
@@ -87,12 +88,10 @@ export function MenuButton({
         },
         onKeyDown: (event) => {
           menu.onKeyDown?.(event)
-          if (event.defaultPrevented || (event.key !== "Escape" && event.key !== "Tab")) return
-          event.stopPropagation()
-          // Tab continues from the trigger in document order, outside the portal.
-          if (event.key === "Escape") event.preventDefault()
-          focusTrigger()
-          changeOpen(false)
+          dismissMenuOnKeyDown(event, () => {
+            focusTrigger()
+            changeOpen(false)
+          })
         }
       }}>
       {children({
