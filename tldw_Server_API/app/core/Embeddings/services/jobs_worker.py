@@ -570,14 +570,36 @@ def _storage_artifact_path(base_dir: Path) -> Path:
 
 
 def _write_json(path: Path, payload: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as handle:
-        json.dump(payload, handle, ensure_ascii=True)
+    """Publish a complete sibling or leave the prior checkpoint untouched."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, delete_on_close=False
+        ) as handle:
+            json.dump(payload, handle, ensure_ascii=True)
+            handle.flush()
+            os.fsync(handle.fileno())
+            handle.close()
+            os.replace(handle.name, path)
+    except OSError as exc:
+        raise EmbeddingsJobError("Could not publish embeddings checkpoint", retryable=True) from exc
 
 
-def _read_json(path: Path) -> Any:
-    with path.open("r", encoding="utf-8") as handle:
-        return json.load(handle)
+def _read_json(path: Path, *, required_stage: str | None = None) -> Any:
+    """Only a stage's own output can be rebuilt. Never synthesize upstream inputs."""
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        if required_stage:
+            raise EmbeddingsJobError(
+                f"Embeddings artifacts missing or incomplete, rerun the {required_stage} stage"
+            ) from exc
+        if not isinstance(exc, FileNotFoundError):
+            logger.warning("Rebuilding an incomplete embeddings checkpoint")
+        return None
+    except OSError as exc:
+        raise EmbeddingsJobError("Could not read embeddings checkpoint", retryable=True) from exc
 
 
 def _extract_content_text(media_content: dict[str, Any]) -> str:
@@ -792,10 +814,10 @@ async def _handle_chunking_job(
     chunks_path = _resolve_artifact_path(artifact_dir, payload, "chunks_path", _chunk_artifact_path(artifact_dir))
 
     generation = _media_generation(payload, artifact_dir, root_uuid=root_uuid, job=job, user_id=user_id)
-    if chunks_path.exists() and not force_regenerate:
-        chunks = _read_json(chunks_path)
-        count = len(chunks) if isinstance(chunks, list) else 0
-        if chunks != []:
+    chunks = None if force_regenerate else _read_json(chunks_path)
+    if isinstance(chunks, list):
+        if chunks:
+            count = len(chunks)
             _update_root_result(root_uuid, result={"total_chunks": count})
             _update_root_progress(root_uuid, progress_percent=33.0, progress_message="chunking completed")
             return {"chunks_path": str(chunks_path), "total_chunks": count,
@@ -850,8 +872,9 @@ async def _handle_embedding_job(
     force_regenerate = _coerce_bool(payload.get("force_regenerate"))
     artifact_dir = _artifact_dir(user_id, root_uuid, media_id, str(job.get("uuid") or job.get("id")))
     chunks_path = _resolve_artifact_path(artifact_dir, payload, "chunks_path", _chunk_artifact_path(artifact_dir))
-    if not chunks_path.exists():
-        raise EmbeddingsJobError("Chunk artifacts missing for embedding stage", retryable=False)
+    chunks = _read_json(chunks_path, required_stage="chunking")
+    if not isinstance(chunks, list):
+        raise EmbeddingsJobError("Chunk payload invalid for embedding stage", retryable=False)
 
     embeddings_path = _resolve_artifact_path(
         artifact_dir,
@@ -859,8 +882,8 @@ async def _handle_embedding_job(
         "embeddings_path",
         _embedding_artifact_path(artifact_dir),
     )
-    if embeddings_path.exists() and not force_regenerate:
-        stored = _read_json(embeddings_path)
+    stored = None if force_regenerate else _read_json(embeddings_path)
+    if stored is not None:
         if isinstance(stored, dict):
             embeddings = stored.get("embeddings") or []
             embedding_model = stored.get("embedding_model") or embedding_model
@@ -881,9 +904,8 @@ async def _handle_embedding_job(
             "idempotent": True,
         }
 
-    chunks = _read_json(chunks_path)
-    if not isinstance(chunks, list):
-        raise EmbeddingsJobError("Chunk payload invalid for embedding stage", retryable=False)
+    # Replacing a legacy file changes its mtime. Pin the original publication order first.
+    _media_generation(payload, artifact_dir, root_uuid=root_uuid, job=job, user_id=user_id)
     chunk_texts = []
     for chunk in chunks:
         if not isinstance(chunk, dict):
@@ -971,8 +993,8 @@ async def _handle_storage_job(
     )
     storage_path = _resolve_artifact_path(artifact_dir, payload, "storage_path", _storage_artifact_path(artifact_dir))
 
-    if storage_path.exists() and not force_regenerate:
-        stored = _read_json(storage_path)
+    stored = None if force_regenerate else _read_json(storage_path)
+    if stored is not None:
         if isinstance(stored, dict):
             return stored
         raise EmbeddingsJobError(
@@ -980,13 +1002,10 @@ async def _handle_storage_job(
             retryable=False,
         )
 
-    if not chunks_path.exists() or not embeddings_path.exists():
-        raise EmbeddingsJobError("Embeddings artifacts missing for storage stage", retryable=False)
-
-    chunks = _read_json(chunks_path)
+    chunks = _read_json(chunks_path, required_stage="chunking")
     if not isinstance(chunks, list):
         raise EmbeddingsJobError("Chunk payload invalid for storage stage", retryable=False)
-    stored_embeddings = _read_json(embeddings_path)
+    stored_embeddings = _read_json(embeddings_path, required_stage="embedding")
     if isinstance(stored_embeddings, dict):
         embeddings = stored_embeddings.get("embeddings") or []
         embedding_model = stored_embeddings.get("embedding_model") or embedding_model
