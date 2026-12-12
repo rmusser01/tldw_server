@@ -37,7 +37,8 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
+from tldw_Server_API.app.api.v1.endpoints import character_messages
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError, ConflictError
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
 from tldw_Server_API.app.core.Sync.v2 import server_origin
 from tldw_Server_API.app.core.Sync.v2.errors import SyncMaterializationPredecessorError, SyncStoreError
@@ -721,6 +722,31 @@ def test_a_direct_message_delete_and_its_outbox_record_commit_together(
     refused = _delete_message(client, chacha_db, LEGACY_QUESTION)
 
     assert refused.status_code == 500, refused.text
+    # The outbox is a ChaChaNotes table written with the delete, not a Sync call: the
+    # error is the owner database's, and never claims that Sync failed.
+    assert refused.json()["detail"] == "Failed to delete message"
+    assert not _is_deleted(chacha_db, LEGACY_QUESTION)
+    assert _log(sync_service) == []
+    assert _outbox(chacha_db) == []
+
+
+def test_a_direct_message_delete_that_loses_to_a_concurrent_edit_answers_409(
+    monkeypatch: pytest.MonkeyPatch,
+    client: TestClient,
+    sync_service: SyncV2Service,
+    chacha_db: CharactersRAGDB,
+) -> None:
+    """A stale version found by the delete itself is the owner database's conflict, as without Sync."""
+    _legacy_chat(chacha_db, messages=(LEGACY_QUESTION,))
+
+    def changed_meanwhile(*_args, **_kwargs):
+        raise ConflictError("the message changed since it was read")
+
+    monkeypatch.setattr(character_messages._Character_Chat_Lib_facade, "remove_message_from_conversation", changed_meanwhile)
+
+    refused = _delete_message(client, chacha_db, LEGACY_QUESTION)
+
+    assert refused.status_code == 409, refused.text
     assert not _is_deleted(chacha_db, LEGACY_QUESTION)
     assert _log(sync_service) == []
     assert _outbox(chacha_db) == []

@@ -1481,6 +1481,10 @@ async def delete_message(
                     )
             except HTTPException:
                 raise
+            except (ConflictError, CharactersRAGDBError):
+                # The owner database refused the delete or its outbox record (one ChaChaNotes
+                # transaction): its own answer below, not a Sync failure (as the chat delete does).
+                raise
             except Exception as sync_exc:
                 raise _message_sync_http_error(sync_exc) from sync_exc
         else:
