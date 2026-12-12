@@ -116,66 +116,32 @@ async def hand_off(
     worker_id: str,
     result: dict[str, Any] | None = None,
 ) -> _StageFailure | None:
-    """Queue the next stage, then complete this one with ``result``. Return the failure to record, or None.
-
-    The next stage is queued first, so a failed hand-off fails this stage instead of completing it with nothing
-    after it. The key makes a re-run stage reuse the next stage it already queued, which also makes a repeated
-    enqueue safe. The next stage continues this job, so it is exempt from the per-user fair-share limit and the
-    submit quotas, and it keeps the pipeline's batch_group. If this stage was cancelled while it ran, the stage
-    just queued is cancelled too, so the pipeline stops here.
-
-    Once the next stage is queued, a transient error completing this one is retried in place, and an error
-    checking for a cancel is logged, so neither runs this stage again.
-    """
+    """Publish the next stage and complete this live attempt in one Jobs transaction."""
     next_queue = _next_stage_queue(next_type)
     for delay in (*_ENQUEUE_RETRY_DELAYS, None):
         try:
-            next_job = jm.create_job(
-                domain=DOMAIN,
+            await asyncio.to_thread(
+                jm.complete_audio_stage,
+                job,
+                worker_id=worker_id,
+                next_type=next_type,
                 queue=next_queue,
-                job_type=next_type,
                 payload=payload,
-                owner_user_id=str(job.get("owner_user_id")),
-                batch_group=job.get("batch_group"),
-                priority=5,
-                idempotency_key=f"audio-stage:{job['id']}:{next_type}",
-                fair_share_exempt=True,
-                quota_exempt=True,
+                result=result,
             )
-            break
-        except (TypeError, ValueError) as e:
-            # A refusal (a payload over JOBS_MAX_JSON_BYTES or not JSON, a queue or job type that is not allowed,
-            # a JOBS_SECRET_REJECT match) repeats every time: fail now instead of running the stage again.
-            # The log names only the error type; the job row's error keeps the detail.
-            logger.warning("Audio job {}: could not queue {} ({})", job["id"], next_type, type(e).__name__)
+            return None
+        except (TypeError, ValueError) as exc:
+            logger.warning("Audio job {}: could not queue {} ({})", job["id"], next_type, type(exc).__name__)
             return _StageFailure(
-                f"could not queue {next_type}: {e}", failure_code="next_stage_enqueue_failed", retryable=False
+                f"could not queue {next_type}: {exc}", failure_code="next_stage_enqueue_failed", retryable=False
             )
-        except Exception as e:  # noqa: BLE001 - any other error may pass when the enqueue alone is retried
-            logger.warning("Audio job {}: could not queue {} ({})", job["id"], next_type, type(e).__name__)
+        except Exception as exc:  # noqa: BLE001 - ambiguous commits replay by the accepted attempt
+            logger.warning("Audio job {}: handoff to {} failed ({})", job["id"], next_type, type(exc).__name__)
             if delay is None:
                 return _StageFailure(
-                    f"could not queue {next_type}: {e}", failure_code="next_stage_enqueue_failed", retryable=True
+                    f"could not queue {next_type}: {exc}", failure_code="next_stage_enqueue_failed", retryable=True
                 )
             await asyncio.sleep(delay)
-    lease_id = str(job.get("lease_id"))
-    for delay in (*_ENQUEUE_RETRY_DELAYS, None):
-        try:
-            completed = jm.complete_job(
-                int(job["id"]), result=result, worker_id=worker_id, lease_id=lease_id, completion_token=lease_id
-            )
-            break
-        except Exception as e:  # noqa: BLE001 - the completion token makes a repeated complete safe
-            logger.warning("Audio job {}: could not complete it ({})", job["id"], type(e).__name__)
-            if delay is None:
-                raise
-            await asyncio.sleep(delay)
-    if not completed:
-        try:
-            if (jm.get_job(int(job["id"])) or {}).get("status") == "cancelled":
-                jm.cancel_job(int(next_job["id"]), reason="pipeline_cancelled")
-        except Exception as e:  # noqa: BLE001 - this stage is over; raising would only run it again
-            logger.warning("Audio job {}: could not check for a cancel ({})", job["id"], type(e).__name__)
     return None
 
 
@@ -519,7 +485,7 @@ async def run_audio_jobs_worker(stop_event: asyncio.Event | None = None) -> None
                     from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib import (
                         convert_to_wav,
                     )
-                    out_path = await asyncio.to_thread(convert_to_wav, path, 0, False)
+                    out_path = await asyncio.to_thread(convert_to_wav, path, offset=0, overwrite=False)
                     updated_payload["wav_path"] = out_path
                     next_type = "audio_transcribe"
                 elif jtype == "audio_transcribe":
