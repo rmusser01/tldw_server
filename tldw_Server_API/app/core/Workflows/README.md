@@ -21,6 +21,12 @@ Define, run, and monitor multi‑step workflows. Includes definition/versioning,
   - RBAC checks on run listing and control; optional virtual keys for scheduled runs; audit events on key lifecycle operations.
   - Webhook DLQ replay and artifact GC both append workflow evidence events (`webhook_delivery` and `artifact_gc`).
 
+### Research workflow inputs
+
+- `literature_review` uses the supplied papers in order, stopping at `max_papers` (default 20, maximum 100) or before the next excerpt would exceed the 16,000-character user prompt. This includes the topic, style instructions and ordered `sections`. Choose `narrative` (default), `systematic` or `scoping`. Existing workflows can still use `brief`, `detailed` and `comparative`.
+- `paper_count` counts the papers sent to the model. Compare it with `supplied_paper_count` and `omitted_paper_count`. The `truncated` flag indicates omitted papers. Each excerpt includes up to three authors and 500 abstract characters. `abstracts_truncated` counts shortened abstracts separately. If no excerpt fits, the step returns `review_prompt_too_large` without calling the model.
+- `reference_parse` accepts `reference`. Pass its `parsed` output or the `metadata` from `doi_resolve` to `bibtex_generate` as `source`, with an optional citation `key`. The generator also reads either output from the preceding step and accepts CSL publication dates and journal names. Existing `citation`, `metadata` and `cite_key` inputs remain supported.
+
 ### Media workflow inputs
 
 `GET /api/v1/workflows/step-types` publishes the worker schemas for the following media steps.
