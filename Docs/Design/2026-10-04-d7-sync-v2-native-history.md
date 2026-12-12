@@ -1,7 +1,7 @@
 # D7: native history for Sync v2 owners
 
 - **Date:** 2026-10-04
-- **Status:** §3 is implemented on `feat/chat-sync-v2-native-history`. §5.2 and §5.3 are fixed on `fix/sync-v2-unenrolled-delete` (#3181, #3182). The migration in §5.3 and the tombstone rule in §5.4 are on `fix/sync-v2-placeholder-and-device-tombstone`. The owner's decisions Q7 and Q8 of 2026-10-19 (the §5.4 rule for chats and notes, and the id-only tombstone of a direct delete in §5.2) are on `fix/sync-v2-satisfied-tombstones-all`. §4.2 (the outbox) and the fix for §5.1 are built in Wave 12 of #3101 (#3182, `ux/burndown-wave12`), with decision 35's durable tombstones for §5.2; the periodic sweep and the push/pull drain (lane 12D) are being added to the same wave. The rest of §4 is proposed: §4.1 is Wave 12b, and the other writers that skip Sync are Wave 12c. §6 records what the owner has decided and what is still open.
+- **Status:** §3 is implemented on `feat/chat-sync-v2-native-history`. §5.2 and §5.3 are fixed on `fix/sync-v2-unenrolled-delete` (#3181, #3182). The migration in §5.3 and the tombstone rule in §5.4 are on `fix/sync-v2-placeholder-and-device-tombstone`. The owner's decisions Q7 and Q8 of 2026-10-19 (the §5.4 rule for chats and notes, and the id-only tombstone of a direct delete in §5.2) are on `fix/sync-v2-satisfied-tombstones-all`. §4.2 (the outbox) and the fix for §5.1 are built in Wave 12 of #3101 (#3182, `ux/burndown-wave12`), with decision 35's durable tombstones for §5.2, the periodic sweep and the drain at a device's push or pull. The rest of §4 is proposed: §4.1 is Wave 12b, and the other writers that skip Sync are Wave 12c. §6 records what the owner has decided and what is still open.
 - **Tracking:** epic #3101 · E2 #3126 · D7 design PR #3165, §8 Q4 ("Sync v2 users are in scope")
 - **Builds on:** P3 (PR #3174, client-supplied chat id). Independent of P1 (#3171) and P2; see §8 for the merge.
 - **Code base:** `origin/feat/chat-idempotent-create-p3 @ a96114f238`. Line numbers are on that commit.
@@ -194,8 +194,18 @@ Unchanged. With no active profile the same code path runs the owner write direct
 
 **When it runs.**
 
-- **Inline, after a completion's last save:** after the non-streamed reply (and its tool loop), and at the end of the stream's finalizer, after the tool rows. It drains at most 50 rows, and the reply waits for it at most 2 seconds; a drain past that finishes on its own. It never fails the reply, and it runs in its own ChaCha operation. It does not run after a provider failure, or when the profile lookup failed; those rows wait.
-- **On a device's push and pull, and by a periodic sweep:** lane 12D of Wave 12, in progress.
+- **Inline, after a completion's last save:** after the non-streamed reply (and its tool loop), and at the end of the stream's finalizer, after the tool rows. It does not run after a provider failure, or when the profile lookup failed; those rows wait.
+- **At the start of a device's push or pull,** for the owner's default personal dataset, so the device receives those rows in the same exchange (`SyncV2Service`, with the drainer the Sync factory injects).
+- **By a periodic sweep** over every owner with an active profile (`services/sync_outbox_drain_service.py`), for what neither published: a blocked dataset, a busy fence, a Sync outage. It is on by default and off under pytest (`SYNC_V2_OUTBOX_DRAIN_ENABLED`), runs every 300 seconds, and warns once about a row pending for a day.
+
+The inline drain and the push/pull drain are the same drainer (`api/core/Sync/v2/outbox_drainer.py`):
+
+- It reads at most `SYNC_V2_OUTBOX_DRAIN_BATCH` rows (200).
+- The reply or the exchange waits for it at most `SYNC_V2_OUTBOX_DRAIN_REQUEST_WAIT_SEC` (2 seconds); a drain still running then finishes in the background.
+- In each process an owner is drained by one drain at a time. A drain that finds the owner claimed leaves the rows to the drain holding it and does not wait.
+- Each drain runs in its own ChaCha operation and never fails the save, the reply, the push or the pull.
+
+The settings are in `Docs/Operations/Env_Vars.md`.
 
 **What it does not cover.** The client-managed turn (§3.4) still relies on its retry. Enrollment of rows that predate the profile is §4.3.
 
