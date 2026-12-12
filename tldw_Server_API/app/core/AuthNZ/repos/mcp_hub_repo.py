@@ -344,6 +344,13 @@ class _WorkspaceHubReadPool:
         return rows
 
 
+# SQLite datetime() drops fractions. Compare instants at full precision and
+# keep timezone-less approval expiries ineligible, as in the original lookup.
+_SQLITE_APPROVAL_UNEXPIRED = """
+    (substr(expires_at, 11) GLOB '*[+Z-]*' AND tldw_utc_iso(expires_at) > ?)
+"""
+
+
 @dataclass
 class McpHubRepo:
     """Data access for MCP Hub ACP profiles and external server configuration."""
@@ -3693,7 +3700,7 @@ class McpHubRepo:
             FROM mcp_approval_decisions
             WHERE context_key = ?
               AND (
-                (conversation_id IS NULL AND ? IS NULL)
+                (conversation_id IS NULL AND CAST(? AS TEXT) IS NULL)
                 OR conversation_id = ?
               )
               AND tool_name = ?
@@ -3722,53 +3729,45 @@ class McpHubRepo:
         decision: str | None = None,
         now: datetime | None = None,
     ) -> dict[str, Any] | None:
-        rows = await self.db_pool.fetchall(
-            """
+        """Read the latest eligible decision without claiming a one-shot approval."""
+        current = now or datetime.now(timezone.utc)
+        conversation = str(conversation_id).strip() if conversation_id is not None else None
+        outcome = str(decision).strip().lower() if decision is not None else None
+        query = """
             SELECT id, approval_policy_id, context_key, conversation_id, tool_name, scope_key,
                    decision, consume_on_match, expires_at, consumed_at, created_by, created_at
             FROM mcp_approval_decisions
-            WHERE (? IS NULL OR approval_policy_id = ?)
+            WHERE (CAST(? AS INTEGER) IS NULL OR approval_policy_id = ?)
               AND context_key = ?
               AND (
-                (? IS NULL AND conversation_id IS NULL)
+                (CAST(? AS TEXT) IS NULL AND conversation_id IS NULL)
                 OR conversation_id = ?
               )
               AND tool_name = ?
               AND scope_key = ?
-              AND (? IS NULL OR decision = ?)
+              AND (CAST(? AS TEXT) IS NULL OR decision = ?)
+              AND consumed_at IS NULL
+              AND (expires_at IS NULL OR {unexpired})
             ORDER BY id DESC
-            """,
-            (
-                approval_policy_id,
-                approval_policy_id,
-                str(context_key).strip(),
-                str(conversation_id).strip() if conversation_id is not None else None,
-                str(conversation_id).strip() if conversation_id is not None else None,
-                str(tool_name).strip(),
-                str(scope_key).strip(),
-                str(decision).strip().lower() if decision is not None else None,
-                str(decision).strip().lower() if decision is not None else None,
-            ),
-        )
-        current = now or datetime.now(timezone.utc)
-        for row in rows:
-            normalized = self._normalize_approval_decision_row(self._row_to_dict(row)) or {}
-            if normalized.get("consumed_at") is not None:
-                continue
-            expires_at = normalized.get("expires_at")
-            if expires_at:
-                try:
-                    expiry_dt = (
-                        expires_at
-                        if isinstance(expires_at, datetime)
-                        else datetime.fromisoformat(str(expires_at).replace("Z", "+00:00"))
-                    )
-                    if expiry_dt <= current:
-                        continue
-                except (TypeError, ValueError):
-                    continue
-            return normalized
-        return None
+            LIMIT 1
+        """
+        cutoff: datetime | str = current
+        unexpired = "expires_at > ?"
+        async with self.db_pool.acquire() as conn:
+            if getattr(self.db_pool, "pool", None) is None:
+                await conn.enable_utc_timestamp_comparison()
+                unexpired = _SQLITE_APPROVAL_UNEXPIRED
+                cutoff = current.astimezone(timezone.utc).isoformat(timespec="microseconds")
+            row = await self._conn_fetchone(
+                conn,
+                query.replace("{unexpired}", unexpired),
+                (
+                    approval_policy_id, approval_policy_id, str(context_key).strip(),
+                    conversation, conversation, str(tool_name).strip(), str(scope_key).strip(),
+                    outcome, outcome, cutoff,
+                ),
+            )
+        return self._normalize_approval_decision_row(row)
 
     async def consume_active_approval_decision(
         self,
@@ -3835,8 +3834,8 @@ class McpHubRepo:
                 return item
 
         async with self.db_pool.transaction() as conn:
-            cursor = await conn.execute(
-                """
+            await conn.enable_utc_timestamp_comparison()
+            query = """
                 SELECT id, approval_policy_id, context_key, conversation_id, tool_name, scope_key,
                        decision, consume_on_match, expires_at, consumed_at, created_by, created_at
                 FROM mcp_approval_decisions
@@ -3851,10 +3850,12 @@ class McpHubRepo:
                   AND decision = 'approved'
                   AND consume_on_match = 1
                   AND consumed_at IS NULL
-                  AND (expires_at IS NULL OR datetime(expires_at) > datetime(?))
+                  AND (expires_at IS NULL OR {unexpired})
                 ORDER BY id DESC
                 LIMIT 1
-                """,
+            """
+            cursor = await conn.execute(
+                query.replace("{unexpired}", _SQLITE_APPROVAL_UNEXPIRED),
                 (
                     approval_policy_id,
                     approval_policy_id,
@@ -3863,7 +3864,7 @@ class McpHubRepo:
                     conversation_value,
                     str(tool_name).strip(),
                     str(scope_key).strip(),
-                    consume_time.isoformat(),
+                    consume_time.astimezone(timezone.utc).isoformat(timespec="microseconds"),
                 ),
             )
             row = await cursor.fetchone()
