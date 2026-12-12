@@ -454,3 +454,24 @@ def test_summary_compression_controls_bind_both_sides_to_the_same_passages(runne
         for case in (positive, negative, revision):
             unit, = _units(case["text"])
             assert unit["evidence_ids"] == [item["id"] for item in case["evidence"]]
+
+
+def test_proposition_controls_keep_heading_and_evidence_bound(runner_module):
+    """Actor, condition and heading changes must be judged on identical passages."""
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _units
+
+    path = CONFIGS / "political_pdf_propositions.v1.json"
+    cases, _ = runner_module.load_verification_regressions({
+        "source": {"sha256": SOURCE_SHA256},
+        "verification_regressions": {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()},
+    })
+    assert len(cases) == 8
+    for negative, positive in zip(cases[::2], cases[1::2], strict=True):
+        assert negative["evidence"] == positive["evidence"]
+        assert negative["expected_statuses"] == ["unsupported", "contradicted"]
+        assert positive["expected_statuses"] == ["supported"]
+        for case in (negative, positive):
+            unit, = _units(case["text"])
+            assert unit["text"] == case["text"]
+            assert unit["evidence_ids"] == [item["id"] for item in case["evidence"]]
+    assert cases[5]["text"].split("\n\n")[1] == cases[4]["text"].split("\n\n")[1]

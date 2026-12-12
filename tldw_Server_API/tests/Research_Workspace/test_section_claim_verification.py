@@ -131,7 +131,7 @@ def report(text, *, status="unsupported", reason="Buying at least 64 is not main
         "findings": [{"id": "C1", "text": text, "start": 0, "end": len(text),
                       "evidence_ids": list(evidence) if evaluated else [], "status": status, "reason": reason}],
         "evidence": {key: {"text_sha256": hashlib.sha256(value["text"].encode()).hexdigest()} for key, value in evidence.items()},
-        "limits": {}, "context": {},
+        "limits": {}, "context": {"support_protocol": "propositions-v1"},
     }
 
 
@@ -257,6 +257,8 @@ def test_changed_source_or_attribution_invalidates_completed_verification():
     evidence = {"E1": {"text": "A proposal", "attribution_context": "A wrote the chapter."}}
     receipt = {**report(text, evidence=evidence), "evidence_sha256": evidence_digest(evidence)}
     assert verification_is_current(receipt, text, evidence, provider="openai", model="test-model")
+    legacy = {**receipt, "context": {}}
+    assert not verification_is_current(legacy, text, evidence, provider="openai", model="test-model")
     evidence["E1"]["attribution_context"] = "The chapter disclaims individual responsibility."
     assert not verification_is_current(receipt, text, evidence, provider="openai", model="test-model")
 
@@ -270,18 +272,18 @@ async def test_resume_retains_terminal_receipts_without_rejudging(generation, mo
     if status == "uncited":
         original_chat = mod.perform_chat_api_call_async
 
-        async def with_heading(**kwargs):
+        async def with_uncited_claim(**kwargs):
             response = await original_chat(**kwargs)
             message = response["choices"][0]["message"]
             if "SOURCE:" in kwargs["messages_payload"][0]["content"]:
                 parsed = json.loads(message["content"])
-                parsed["evidence"][0]["claim"] = "# Extracted claim\n\n" + parsed["evidence"][0]["claim"]
+                parsed["evidence"][0]["claim"] = "A separate uncited assertion.\n\n" + parsed["evidence"][0]["claim"]
                 message["content"] = json.dumps(parsed)
             else:
-                message["content"] = "# Policy overview\n\n" + message["content"]
+                message["content"] = "A separate uncited assertion.\n\n" + message["content"]
             return response
 
-        monkeypatch.setattr(mod, "perform_chat_api_call_async", with_heading)
+        monkeypatch.setattr(mod, "perform_chat_api_call_async", with_uncited_claim)
 
     async def verify(text, evidence_by_id, **kwargs):
         if status == "uncited":
@@ -292,7 +294,10 @@ async def test_resume_retains_terminal_receipts_without_rejudging(generation, mo
                     "label": "refuted", "confidence": 0.98, "rationale": "Buying differs from maintaining.",
                 })}}]}
 
-            return await verify_cited_text(text, evidence_by_id, provider="openai", model="test-model", analyze_fn=judge)
+            return await verify_cited_text(
+                text, evidence_by_id, provider="openai", model="test-model", analyze_fn=judge,
+                context={"support_protocol": "propositions-v1"},
+            )
         return report(text, status=status, reason=reason, evidence=evidence_by_id)
 
     monkeypatch.setattr(mod, "verify_section_text", verify)

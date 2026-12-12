@@ -38,7 +38,7 @@ def client(tmp_path, monkeypatch):
     async def analyze(*args, **kwargs):
         calls.append(args[2])
         return {"choices": [{"finish_reason": "stop", "message": {"content":
-            '{"actors_match":true,"conditions_preserved":true,"scope_preserved":true,"rationale":"All propositions checked against cited bytes.","label":"supported","confidence":0.9}'}}]}
+            '{"propositions":[{"claim":"Action","evidence":"Action","supported":true}],"actors_match":true,"conditions_preserved":true,"scope_preserved":true,"rationale":"All propositions checked against cited bytes.","label":"supported","confidence":0.9}'}}]}
 
     monkeypatch.setattr(workspace_citations, "load_navigation_sections", load)
     app = FastAPI()

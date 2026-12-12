@@ -72,6 +72,9 @@ def evidence_digest(evidence: dict[str, Any]) -> str:
     return hashlib.sha256(serialized.encode()).hexdigest()
 
 
+_SUPPORT_PROTOCOL = "propositions-v1"
+
+
 def verification_is_current(
     report: Any, text: str, evidence: dict[str, Any], *, provider: str | None, model: str | None,
 ) -> bool:
@@ -81,7 +84,8 @@ def verification_is_current(
     except ValueError:
         return False
     if (
-        not report["findings"] or report["provider"] != provider or report["model"] != model
+        report.get("context", {}).get("support_protocol") != _SUPPORT_PROTOCOL
+        or not report["findings"] or report["provider"] != provider or report["model"] != model
         or report["text_sha256"] != hashlib.sha256(text.encode()).hexdigest()
         or report.get("evidence_sha256") != evidence_digest(evidence)
     ):
@@ -134,7 +138,8 @@ async def verify_section_text(
         return response
 
     return await verify_cited_text(
-        text, evidence_by_id, provider=settings.provider, model=settings.model, analyze_fn=analyze, context=context,
+        text, evidence_by_id, provider=settings.provider, model=settings.model, analyze_fn=analyze,
+        context={**(context or {}), "support_protocol": _SUPPORT_PROTOCOL},
     )
 
 

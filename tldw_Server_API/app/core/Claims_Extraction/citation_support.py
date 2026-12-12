@@ -12,7 +12,7 @@ import threading
 from collections.abc import Iterator, Mapping
 from typing import Any
 
-from tldw_Server_API.app.core.RAG.rag_service.types import Document
+from tldw_Server_API.app.core.RAG.rag_service.types import Document, VerificationStatus
 from tldw_Server_API.app.core.Sync_Contracts.citation_support_types import MAX_CLAIM_VERIFICATION_BYTES
 
 from .analyze_types import ClaimsAnalyzeCallable
@@ -41,7 +41,7 @@ def _unit(text: str, start: int, end: int, ids: list[str]) -> dict[str, Any] | N
     return {"text": text[start:end], "start": start, "end": end, "evidence_ids": ids}
 
 
-def _iter_units(text: str) -> Iterator[dict[str, Any]]:
+def _paragraph_units(text: str) -> Iterator[dict[str, Any]]:
     """Keep paragraph/bullet boundaries and literal IDs; never infer range interiors."""
     for paragraph in _PARAGRAPH.finditer(text):
         cursor = paragraph.start()
@@ -53,6 +53,24 @@ def _iter_units(text: str) -> Iterator[dict[str, Any]]:
         tail = _unit(text, cursor, paragraph.end(), [])
         if tail:
             yield tail
+
+
+def _iter_units(text: str) -> Iterator[dict[str, Any]]:
+    """Keep heading context and exact offsets without granting a heading its own citation."""
+    pending = []
+    for unit in _paragraph_units(text):
+        if not unit["evidence_ids"] and re.fullmatch(r"#{1,6}[ \t]+[^\r\n]+", unit["text"]):
+            pending.append(unit)
+            continue
+        if pending:
+            if any(c.isalnum() for c in _CITATIONS.sub("", unit["text"])):
+                unit["start"] = pending[0]["start"]
+                unit["text"] = text[unit["start"]:unit["end"]]
+            else:
+                yield from pending
+            pending.clear()
+        yield unit
+    yield from pending
 
 
 def _units(text: str, max_units: int | None = None) -> list[dict[str, Any]]:
@@ -113,7 +131,7 @@ def _strict_response(raw: Any) -> dict[str, Any]:
         parsed = json.loads(content)
     except (ValueError, TypeError):
         raise ValueError("judge_response_invalid") from None
-    if not isinstance(parsed, dict) or parsed.get("label") not in {"supported", "refuted", "nei"}:
+    if not isinstance(parsed, dict) or parsed.get("label") not in ("supported", "refuted", "nei"):
         raise ValueError("judge_response_invalid")
     confidence = parsed.get("confidence")
     if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not math.isfinite(confidence) or not 0 <= confidence <= 1:
@@ -124,9 +142,18 @@ def _strict_response(raw: Any) -> dict[str, Any]:
         if any(type(parsed.get(key)) is not bool for key in CITATION_CHECKS):
             raise ValueError("judge_response_invalid")
         failed = [key for key in CITATION_CHECKS if not parsed[key]]
+        comparisons = parsed.get("propositions")
+        if not isinstance(comparisons, list) or not comparisons:
+            raise ValueError("judge_response_invalid")
+        for item in comparisons:
+            if (not isinstance(item, dict) or type(item.get("supported")) is not bool
+                    or not all(isinstance(item.get(k), str) and item[k].strip() for k in ("claim", "evidence"))):
+                raise ValueError("judge_response_invalid")
+            if not item["supported"]:
+                failed.append(f"{item['claim']} vs. {item['evidence']}")
         if failed:
             parsed["label"] = "nei"
-            parsed["rationale"] = "Failed checks: " + ", ".join(failed) + ". " + parsed["rationale"]
+            parsed["rationale"] = "Failed checks: " + ", ".join(failed) + "."
     return parsed
 
 
@@ -208,7 +235,15 @@ async def _verify_unit(
         status = "supported"
     elif judgment["label"] == "refuted" and judgment["confidence"] >= 0.7:
         status = "contradicted"
-    return {**unit, "status": status, "reason": judgment["rationale"][:2048]}
+    reason = judgment["rationale"]
+    if status == "unsupported" and judgment["label"] == "supported":
+        if verification.status == VerificationStatus.NUMERICAL_ERROR:
+            reason = "The numeric check found a mismatch in the cited figures. Review the amounts."
+        elif judgment["confidence"] < 0.7:
+            reason = "Support was not confirmed at the required confidence. " + reason
+        else:
+            reason = "The verification checks disagreed. Review the cited passage."
+    return {**unit, "status": status, "reason": reason[:2048]}
 
 
 def _receipt_evidence(evidence: Mapping[str, Any], findings: list[dict[str, Any]]) -> dict[str, Any]:

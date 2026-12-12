@@ -31,3 +31,17 @@ Resolve the 54 conflicts in the PR branch, preserving the workspace store, reque
 Review the six disagreements, test ordinary summary compression separately from actor, scope and trigger changes, and compare the frozen positive and negative controls before retaining a change. Keep the pilot out of prompt tuning. Report both improvements and regressions.
 
 The dev merge in 16ec95880b restored PR check scheduling. Local CI contracts passed after sharing the identical platform matrix without changing parsed YAML. The [follow-up comparison](../../Reviews/POLITICAL_PDF_CLAIMS_SCOPE_2026_12_11.md#follow-up-after-integrating-dev) records the discarded verifier experiment, the writer change and the limits of the paired replay. See TASK-15505.6 for verification.
+
+## Stage 7: Reproduce review errors (complete)
+
+TASK-15505.6. Check the Job 8 actor error and heading-only findings against the retained PDF. Add paired bad and corrected statements on the same citations. ADR required: no. The proposed ADR-152 contract remains unchanged.
+
+## Stage 8: Check propositions and headings (complete)
+
+Require an explicit comparison for each assertion. Keep heading text and source offsets in the next verification unit without attaching unrelated prose or silently discarding assertions. Invalidate old cached checks on resume.
+
+## Stage 9: Compare and publish (local checks complete, CI pending)
+
+Replay the frozen document and regression cases through Luna. Report false approvals, rejected positives and unchecked items separately. Run local tests, static checks and PR checks.
+
+[Replay results](../../Reviews/POLITICAL_PDF_PROPOSITIONS_2026_12_11.md). The 419 targeted tests and Ruff passed. Bandit found no production issues.

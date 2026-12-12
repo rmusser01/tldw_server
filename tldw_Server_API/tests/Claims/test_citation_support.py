@@ -11,6 +11,7 @@ from tldw_Server_API.app.core.Claims_Extraction.citation_support import verify_c
 
 def response(label="supported", confidence=0.95, finish="stop"):
     return {"choices": [{"finish_reason": finish, "message": {"content": json.dumps({
+        "propositions": [{"claim": "Action", "evidence": "Action", "supported": True}],
         "actors_match": True, "conditions_preserved": True, "scope_preserved": True,
         "label": label, "confidence": confidence, "rationale": "Checked the whole cited unit.",
     })}}]}
@@ -341,6 +342,7 @@ async def test_report_byte_overflow_replaces_judgments_with_one_exact_unchecked_
     async def analyze(*args, **kwargs):
         rationale = "𐐀" * 2048 if overflow == "rationales" else "Exact support."
         return {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps({
+            "propositions": [{"claim": "Action", "evidence": "Action", "supported": True}],
             "actors_match": True, "conditions_preserved": True, "scope_preserved": True,
             "label": "supported", "confidence": 0.95, "rationale": rationale}, ensure_ascii=False)}}]}
 
@@ -571,7 +573,10 @@ async def test_unknown_annotation_or_identifier_never_silently_authorizes_suppor
 @pytest.mark.parametrize("value", [False, None, "true", 1])
 async def test_positive_label_requires_each_explicit_support_check(field, value):
     """A confident overall label must never override a missing or failed check."""
-    checks = {"actors_match": True, "conditions_preserved": True, "scope_preserved": True}
+    checks = {
+        "propositions": [{"claim": "Action", "evidence": "Action", "supported": True}],
+        "actors_match": True, "conditions_preserved": True, "scope_preserved": True,
+    }
     if value is None:
         checks.pop(field)
     else:
@@ -606,6 +611,115 @@ async def test_strict_judge_requests_the_checks_its_parser_requires(monkeypatch)
     )
     assert report["verdict"] == "supported"
     schema, = schemas
+    assert "propositions" in schema["required"]
+    assert schema["properties"]["propositions"]["items"]["required"] == ["claim", "evidence", "supported"]
     for field in ("actors_match", "conditions_preserved", "scope_preserved"):
         assert field in schema["required"]
         assert schema["properties"][field] == {"type": "boolean"}
+
+
+def test_headings_stay_in_cited_unit_without_losing_offsets():
+    """A heading remains visible to the judge and does not count as a separate uncited claim."""
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _units
+
+    text = "## Budget\n\n### Staff\n\n- Hold staffing flat. [P1]\n- Hire later. [P2]"
+    first, second = _units(text)
+    assert first["text"] == text[:text.index("\n- Hire")]
+    assert first["evidence_ids"] == ["P1"]
+    assert second["text"] == "- Hire later. [P2]"
+    assert second["start"] == text.index("- Hire")
+
+
+@pytest.mark.parametrize("prefix", ["## Heading\n\nUncited claim.", "## Heading\n\n[P2]", "## Heading"])
+def test_heading_does_not_hide_uncited_text_or_supply_a_missing_claim(prefix):
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _units
+
+    assert not _units(prefix)[0]["evidence_ids"]
+
+
+@pytest.mark.asyncio
+async def test_rejected_action_overrides_positive_overall_judgment():
+    """A correct first verb cannot excuse a change of actor in the second."""
+    async def analyze(*args, **kwargs):
+        raw = response()
+        message = raw["choices"][0]["message"]
+        message["content"] = json.dumps({**json.loads(message["content"]), "propositions": [
+            {"claim": "DOJ prosecutes", "evidence": "DOJ prosecutes", "supported": True},
+            {"claim": "DOJ appoints", "evidence": "President appoints", "supported": False},
+        ]})
+        return raw
+
+    report = await verify_cited_text("DOJ prosecutes and appoints. [P1]",
+        {"P1": {"text": "DOJ prosecutes. The President appoints."}},
+        provider="openai", model="test", analyze_fn=analyze)
+    finding, = report["findings"]
+    assert finding["status"] == "unsupported"
+    assert "President appoints" in finding["reason"]
+
+
+@pytest.mark.parametrize("comparisons", [
+    None, [], [{}], [{"claim": "A", "evidence": "", "supported": True}],
+    [{"claim": "A", "evidence": "A", "supported": "false"}],
+])
+def test_approval_requires_well_formed_comparisons(comparisons):
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _strict_response
+
+    raw = response()
+    message = raw["choices"][0]["message"]
+    message["content"] = json.dumps({**json.loads(message["content"]), "propositions": comparisons})
+    with pytest.raises(ValueError, match="judge_response_invalid"):
+        _strict_response(raw)
+
+
+@pytest.mark.asyncio
+async def test_low_confidence_approval_explains_review():
+    report = await verify_cited_text(
+        "## Budget\n\nHold the budget flat. [P1]", {"P1": {"text": "Hold the budget flat."}},
+        provider="openai", model="test", analyze_fn=lambda *a, **kw: response(confidence=0.6),
+    )
+    finding, = report["findings"]
+    assert finding["status"] == "unsupported"
+    assert "confidence" in finding["reason"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("amount,expected", [(1, "supported"), (3, "unsupported")])
+async def test_numeric_guard_checks_amount_without_treating_citation_ids_as_data(amount, expected):
+    report = await verify_cited_text(
+        f"The budget is roughly ${amount} billion. [E25.2.19] [E25.2.20]",
+        {"E25.2.19": {"text": "Proposed spending."}, "E25.2.20": {"text": "The budget is $1 billion."}},
+        provider="openai", model="test", analyze_fn=lambda *a, **kw: response(),
+    )
+    finding, = report["findings"]
+    assert finding["status"] == expected
+    if amount == 3:
+        assert "numeric" in finding["reason"].lower()
+
+
+@pytest.mark.parametrize("sentence,explicit", [
+    ("ABC should inspect records, audit accounts, and preserve archives.", True),
+    ("ABC should inspect records, audit accounts, and XYZ should preserve archives.", False),
+])
+def test_shared_subject_prompt_does_not_reassign_an_explicit_actor(sentence, explicit):
+    from tldw_Server_API.app.core.Claims_Extraction.claims_engine import HybridClaimVerifier
+
+    verifier = HybridClaimVerifier(None, strict_citation_support=True)
+    prompt = verifier._judge_prompt(sentence, "XYZ should preserve archives.")
+    assert ("ABC should preserve archives" in prompt) is explicit
+
+
+def test_uncited_body_with_a_heading_is_one_missing_citation():
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _units
+
+    text = "## Attribution\n\nThe chapter has two contributors."
+    finding, = _units(text)
+    assert finding["text"] == text
+    assert finding["evidence_ids"] == []
+
+
+def test_strict_judge_checks_quoted_contribution_and_author_together():
+    from tldw_Server_API.app.core.Claims_Extraction.claims_engine import HybridClaimVerifier
+
+    verifier = HybridClaimVerifier(None, strict_citation_support=True, attribution_context="Chapter A by Jay")
+    prompt = verifier._judge_prompt('In “Chapter B,” Jay proposes changes.', "Changes are proposed.")
+    assert "quoted contribution title and author" in prompt
