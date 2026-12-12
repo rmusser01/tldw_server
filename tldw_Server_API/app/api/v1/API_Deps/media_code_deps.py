@@ -14,9 +14,11 @@ except AttributeError:  # Starlette < 0.27
 async def get_process_code_form(
     urls: list[str] | None = Form(None),
     perform_chunking: bool = Form(True),
-    chunk_method: str | None = Form("code"),
-    chunk_size: int = Form(4000),
-    chunk_overlap: int = Form(200),
+    chunk_method: str = Form("code", description="code (structure-aware) or lines"),
+    chunk_size: int = Form(4000, gt=0),
+    chunk_overlap: int | None = Form(
+        None, ge=0, description="Less than chunk_size. Defaults to the smaller of 200 and chunk_size - 1."
+    ),
 ) -> ProcessCodeForm:
     """
     Dependency that parses multipart/form-data into a ProcessCodeForm.
@@ -30,7 +32,7 @@ async def get_process_code_form(
             perform_chunking=perform_chunking,
             chunk_method=chunk_method,
             chunk_size=chunk_size,
-            chunk_overlap=chunk_overlap,
+            **({"chunk_overlap": chunk_overlap} if chunk_overlap is not None else {}),
         )
     except ValidationError as exc:
         serializable_errors = []
