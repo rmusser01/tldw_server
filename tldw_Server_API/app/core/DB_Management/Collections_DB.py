@@ -6360,6 +6360,59 @@ class CollectionsDatabase:
             raise KeyError("output_not_found")
         return CollectionsDatabase.OutputArtifactRow(**row)
 
+    def find_subtitle_render(self, title_prefix: str, format_: str) -> OutputArtifactRow | None:
+        """Look up one reusable render, including historical unscoped cache titles."""
+        row = self.backend.execute(
+            "SELECT id, user_id, job_id, run_id, type, title, format, storage_path, metadata_json, "
+            "workspace_tag, created_at, media_item_id, chatbook_path, idempotency_key "
+            "FROM outputs WHERE user_id = ? AND type = 'audiobook_subtitle' AND format = ? AND deleted = 0 "
+            "AND (title = ? OR title LIKE ? ESCAPE '^') ORDER BY title LIMIT 1",
+            (self.user_id, format_, title_prefix, title_prefix.replace("_", "^_") + "^_%"),
+        ).first
+        return CollectionsDatabase.OutputArtifactRow(**row) if row else None
+
+    def refresh_subtitle_export(
+        self,
+        output_id: int,
+        *,
+        metadata: dict[str, Any],
+        retention_until: str | None,
+    ) -> None:
+        """Renew one live subtitle output and synchronize its destination link in the same transaction."""
+        encoded = json.dumps(metadata)
+        project = None
+        if metadata.get("project_id"):
+            try:
+                project = self.get_audiobook_project_by_project_id(str(metadata["project_id"]))
+            except KeyError:
+                # Exports may precede project creation. A retry can attach the link later.
+                project = None
+        with self.transaction() as conn:
+            # Updating first serializes retries before checking for a missing link.
+            result = self.backend.execute(
+                "UPDATE outputs SET metadata_json = ?, retention_until = COALESCE(?, retention_until) "
+                "WHERE id = ? AND user_id = ? AND type = 'audiobook_subtitle' AND deleted = 0",
+                (encoded, retention_until, output_id, self.user_id),
+                connection=conn,
+            )
+            if not result.rowcount:
+                raise KeyError("output_not_found")
+            if project is None:
+                return
+            updated = self.backend.execute(
+                "UPDATE audiobook_artifacts SET metadata_json = ? "
+                "WHERE output_id = ? AND project_id = ? AND artifact_type = 'subtitle'",
+                (encoded, output_id, project.id),
+                connection=conn,
+            )
+            if not updated.rowcount:
+                self.backend.execute(
+                    "INSERT INTO audiobook_artifacts (project_id, artifact_type, format, output_id, metadata_json) "
+                    "VALUES (?, 'subtitle', ?, ?, ?)",
+                    (project.id, metadata["format"], output_id, encoded),
+                    connection=conn,
+                )
+
     def list_output_artifacts(
         self,
         *,
