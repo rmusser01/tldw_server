@@ -234,7 +234,9 @@ async def test_semantic_is_local_off_loop_and_ignores_stale_concepts(strategies,
 async def test_switching_explicit_strategies_ignores_warm_rewrites(rewrite_cache_path, monkeypatch):
     query = "fast 2024-03-29"
     assert await _retrieve(query, None) == [query, f"{query} quick 2024-03-29"]
-    assert rewrite_cache_path.stat().st_size > 0
+    from tldw_Server_API.app.core.RAG.rag_service.rewrite_cache import RewriteCache
+
+    assert RewriteCache(user_id="41").db_path.stat().st_size > 0
     assert await _retrieve(query, ["entity"]) == [query, f"{query} {query} events"]
     calls = await _retrieve(query, ["entity"], limit=3)
     assert calls == [query, f"{query} {query} events"]
@@ -321,3 +323,29 @@ def test_lazy_nltk_corpus_loader_serializes_concurrent_cold_start():
 
 if __name__ == "__main__":
     print(json.dumps(_ordered_rewrites()))
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_query_expansion_runs_all_rewrite_cache_io_off_loop(monkeypatch, rewrite_cache_path):
+    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
+
+    calls = []
+    event_loop = threading.get_ident()
+
+    class Cache:
+        def __init__(self, *, user_id):
+            calls.append(("open", threading.get_ident(), str(user_id)))
+
+        def get(self, *args, **kwargs):
+            calls.append(("get", threading.get_ident(), None))
+            return ["cached"]
+
+        def put(self, *args, **kwargs):
+            calls.append(("put", threading.get_ident(), None))
+
+    monkeypatch.setattr(unified_pipeline, "RewriteCache", Cache)
+    assert "cached" in await _retrieve("fast", ["synonym"], limit=4)
+    assert [call[0] for call in calls] == ["open", "get", "put"]
+    assert calls[0][2] == "41"
+    assert all(thread != event_loop for _, thread, _ in calls)

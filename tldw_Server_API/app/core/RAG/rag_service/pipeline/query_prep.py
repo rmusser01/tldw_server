@@ -414,8 +414,9 @@ async def run_query_expansion(rcfg: RagRunConfig, state: "PipelineState") -> Non
             cached_rewrites: list[str] = []
             if use_general_rewrites and up.RewriteCache and rcfg.scope.user_id:
                 try:
-                    cache = up.RewriteCache(user_id=rcfg.scope.user_id)
-                    cached_rewrites = cache.get(
+                    cache = await asyncio.to_thread(up.RewriteCache, user_id=rcfg.scope.user_id)
+                    cached_rewrites = await asyncio.to_thread(
+                        cache.get,
                         state.retrieval_query,
                         intent=state.analysis_intent_val,
                         corpus=state.query_expansion_corpus,
@@ -463,7 +464,8 @@ async def run_query_expansion(rcfg: RagRunConfig, state: "PipelineState") -> Non
             state.result.expanded_queries = state.expanded_queries[1:]
             if cache and state.result.expanded_queries:
                 try:
-                    cache.put(
+                    await asyncio.to_thread(
+                        cache.put,
                         state.retrieval_query,
                         rewrites=state.result.expanded_queries[:5],
                         intent=state.analysis_intent_val,

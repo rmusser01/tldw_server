@@ -151,15 +151,13 @@ def test_put_persist_failure_log_omits_raw_exception_details(tmp_path, monkeypat
     messages: list[str] = []
     sink_id = logger.add(messages.append, format="{message}")
 
-    original_open = Path.open
+    from tldw_Server_API.app.core.DB_Management import rewrite_store
 
-    def fail_open(self, *args, **kwargs):
-        if self == secret_path:
-            raise OSError(f"cannot write {secret_path}")
-        return original_open(self, *args, **kwargs)
+    def fail_open(*args, **kwargs):
+        raise OSError(f"cannot write {secret_path}")
 
     monkeypatch.setenv("RAG_REWRITE_CACHE_PATH", str(secret_path))
-    monkeypatch.setattr(Path, "open", fail_open)
+    monkeypatch.setattr(rewrite_store, "open_versioned_sqlite_connection", fail_open)
     rc = RewriteCache()
 
     try:

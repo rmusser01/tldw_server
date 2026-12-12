@@ -125,7 +125,8 @@ Config file overrides (`Config_Files/config.txt`)
 - `RAG_TRANSFORMERS_RERANKER_MODEL`: Cross-encoder model id for fast reranking (stage 1). Default `BAAI/bge-reranker-v2-m3`.
 - `RAG_FLASHRANK_CACHE_DIR`: Cache directory for FlashRank model bundles. Default resolves to repo-local `models/flashrank`.
 - `RAG_FLASHRANK_MODEL_NAME`: FlashRank model directory name. Default `ms-marco-TinyBERT-L-2-v2`.
-- `RAG_REWRITE_CACHE_PATH`: Optional override for query→rewrite cache JSONL. When unset, cache is per-user under `<USER_DB_BASE_DIR>/<user_id>/Rewrite_Cache/rewrite_cache.jsonl` (deprecated alias: `USER_DB_BASE`).
+- `RAG_REWRITE_CACHE_PATH` sets the base path for the query rewrite cache. The default is `<USER_DB_BASE_DIR>/<user_id>/Rewrite_Cache/rewrite_cache.jsonl`. The legacy `USER_DB_BASE` alias still works. New entries go to a SQLite file with `.sqlite3` appended to the path, partitioned by authentication mode and user. On first use, per-user history is imported once. A shared override imports old JSONL entries only in single-user mode for `SINGLE_USER_FIXED_ID`. Multi-user deployments ignore unowned override history. The old file stays unchanged.
+- `RAG_REWRITE_CACHE_TTL_HOURS` optionally expires rewrites after this many hours since the last write. Reads and writes reclaim expired rows in bounded batches. Each key retains up to 20 distinct rewrites and returns up to five in insertion order.
 - `RAG_PRECOMPUTED_SPANS_MAX_VECTORS_PER_CORPUS`: Cap on stored span vectors per corpus (default `200000`). Config key: `[RAG] precomputed_spans_max_vectors_per_corpus`.
 - `RAG_PRECOMPUTED_SPANS_MAX_MB_PER_CORPUS`: Cap on precomputed span storage per corpus in MB (default `512`). Config key: `[RAG] precomputed_spans_max_mb_per_corpus`.
 - `RAG_PRECOMPUTED_SPANS_RETENTION_DAYS`: Retention window for precomputed spans before GC (default `30`). Config key: `[RAG] precomputed_spans_retention_days`.
