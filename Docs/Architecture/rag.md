@@ -54,6 +54,14 @@ Sources normalize to `media_db, notes, chats, characters, kanban, prompts, world
 
 Request-level dominates: `search_mode` (fts|vector|hybrid), `fts_level`, `hybrid_alpha` (0.7), `top_k`, `min_score`, `reranking_strategy` + rerank keys, `enable_hyde` / `enable_prf` (+ params), `enable_query_decomposition`, `rag_profile`, `index_namespace`/`corpus`, `require_hard_citations`, `enable_numeric_fidelity`, `enable_claims` (+ extractor/verifier/top-k/confidence), `enable_post_verification` (+ adaptive family). File config `[RAG]`: `flashrank_model_name`, `flashrank_cache_dir`, `vector_store_type` (chromadb default; pgvector/postgres accepted), `pgvector.*`.
 
+### Post-generation verification
+
+With `enable_post_verification`, targeted media lookups honor the resolved sources, selected media IDs, workspace and index namespace. Requests with keyword, date or knowledge-strip filters reuse the filtered documents. Missing backends and empty searches keep the base evidence.
+
+A repair replaces the answer only after a nonempty set of judgments supports it within the configured threshold. The returned claims, counts and citations describe the replacement. `post_verification.original` preserves the original judgments. A check with no factual claims reports `no_claims`.
+
+`adaptive_time_budget_sec` covers the initial check, rewrites, retrieval, generation and recheck together. Zero skips provider work. Expiry keeps the original answer and reports `time_budget_exhausted` with verification unavailable. A provider call already in flight can finish cleanup after the timeout.
+
 ## Verified gotchas
 
 1. `hybrid_alpha = 0.7` weights **vector** 0.7 — not FTS (the classic misreading).
