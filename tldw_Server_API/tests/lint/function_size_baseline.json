@@ -624,11 +624,6 @@
     "params": 2,
     "reason": "TASK-13950.27 PR H: a moderation refusal is an IGNORE ExpectedToolFailure like a quota refusal (+5 lines)"
   },
-  "tldw_Server_API.app.core.MCP_unified.tool_execution.security:ToolExecutionSecurity.prepare_tool_call": {
-    "lines": 381,
-    "params": 5,
-    "reason": null
-  },
   "tldw_Server_API.app.core.Metrics.metrics_manager:MetricsRegistry._register_standard_metrics": {
     "lines": 1596,
     "params": 1,
