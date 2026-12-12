@@ -16,7 +16,6 @@ import asyncio
 import gc
 import importlib.util
 import re
-import sys
 from datetime import datetime
 from typing import Any, Callable, Optional, Union
 
@@ -118,9 +117,10 @@ def _sanitize_ocr_backend_details_for_output(details: dict[str, Any]) -> dict[st
 
 
 def _is_usable_torch_module_for_docling() -> bool:
-    """Best-effort guard to distinguish real torch from lightweight test stubs."""
-    torch_mod = sys.modules.get("torch")
-    if torch_mod is None:
+    """Load Torch only for Docling and reject incomplete runtime stubs."""
+    try:
+        torch_mod = importlib.import_module("torch")
+    except (ImportError, OSError, RuntimeError):
         return False
 
     spec = getattr(torch_mod, "__spec__", None)
@@ -343,9 +343,9 @@ def extract_text_and_format_from_pdf(pdf_path):
                                 elif font_size > 14:
                                     text = f"### {text}"
 
-                                if font_flags & 2 ** 0:  # Bold
+                                if font_flags & pymupdf.TEXT_FONT_BOLD:
                                     text = f"**{text}**"
-                                if font_flags & 2 ** 1:  # Italic
+                                if font_flags & pymupdf.TEXT_FONT_ITALIC:
                                     text = f"*{text}*"
 
                                 line_text += text + " "
