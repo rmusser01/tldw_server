@@ -166,6 +166,15 @@ class StorageSession:
             raise ChromaStorageError("vector_mixed_access", retryable=False)
         self._mode = existing_only
 
+    def quiesce_existing_sdk(self) -> None:
+        """Drop the existing-only binding under exclusion before catalog settlement."""
+        self.check_process()
+        if self._depth != 1 or self._mode is not True or self._stop is not None:
+            raise ChromaStorageError("vector_mixed_access", retryable=False)
+        # The validated raw binding uses its destructor, as in __exit__.
+        self.sdk = None
+        self.epoch += 1
+
     def _open_persistent(self, factory):
         """Retain partial SDK startup for shutdown before leaving the lock.
 

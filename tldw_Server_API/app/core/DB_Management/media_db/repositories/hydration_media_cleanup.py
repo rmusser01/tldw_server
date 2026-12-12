@@ -254,6 +254,7 @@ class RetainedHydrationMetadataProof:
     through: int | None = None
     embedding: str | None = None
     detached: bool = False
+    embedding_after: str | None = None
 
     def to_metadata(self) -> dict:
         encoded = {"history": self.history, "provenance": list(self.provenance)}
@@ -263,6 +264,8 @@ class RetainedHydrationMetadataProof:
             encoded["embedding"] = self.embedding
         if self.detached:
             encoded["detached"] = True
+        if self.embedding_after is not None:
+            encoded["embedding_after"] = self.embedding_after
         return encoded
 
     @classmethod
@@ -270,6 +273,7 @@ class RetainedHydrationMetadataProof:
         if type(raw) is not dict or raw.keys() not in (
             {"history", "provenance"}, {"history", "provenance", "before", "through"},
             {"history", "provenance", "before", "through", "embedding"},
+            {"history", "provenance", "before", "through", "embedding", "embedding_after"},
             {"history", "provenance", "detached"},
         ):
             raise ValueError(UNQUALIFIED)
@@ -291,7 +295,13 @@ class RetainedHydrationMetadataProof:
             raise ValueError(UNQUALIFIED)
         if "detached" in raw and raw["detached"] is not True:
             raise ValueError(UNQUALIFIED)
-        return cls(history, tuple(provenance), before, through, embedding, raw.get("detached", False))
+        embedding_after = raw.get("embedding_after")
+        if "embedding_after" in raw and (
+            type(embedding_after) is not str or re.fullmatch(r"[a-f0-9]{64}", embedding_after) is None
+            or embedding_after == embedding
+        ):
+            raise ValueError(UNQUALIFIED)
+        return cls(history, tuple(provenance), before, through, embedding, raw.get("detached", False), embedding_after)
 
 
 @dataclass(frozen=True)

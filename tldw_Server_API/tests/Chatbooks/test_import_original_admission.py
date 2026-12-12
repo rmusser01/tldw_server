@@ -597,11 +597,15 @@ async def _exercise_hydration_media_inventory(
         }},
     )
     if retained_metadata:
-        db.upsert_conversation_settings(conversation, {"openwebui_import": {"metadata": {"row_id": "source-chat-a"}}})
+        numeric_source = cleanup_case in {"metadata_embedded_numeric", "metadata_embedded_ambiguous"}
+        source_chat_id = "12.5" if numeric_source else "source-chat-a"
+        db.upsert_conversation_settings(conversation, {"openwebui_import": {"metadata": {"row_id": source_chat_id}}})
         with closing(sqlite3.connect(data_root / "webui.db")) as source_db, source_db:
+            if numeric_source:
+                source_db.execute("UPDATE chat SET id=? WHERE id='source-chat-a'", (source_chat_id,))
             source_db.execute(
                 "INSERT INTO chat_file (id,chat_id,file_id,message_id,user_id) VALUES (?,?,?,?,?)",
-                ("link-one", "source-chat-a", "file-one", "source-msg-a", "ow-user"),
+                ("link-one", source_chat_id, "file-one", "source-msg-a", "ow-user"),
             )
             if second_conversation is not None:
                 source_db.execute(
@@ -1195,6 +1199,8 @@ async def _exercise_evolved_hydration_metadata(setup, service, accepted, media_i
 
 
 async def _exercise_embedded_hydration_metadata(setup, service, accepted, media_id, source, storage, case, monkeypatch):
+    from ast import literal_eval
+
     from tldw_Server_API.app.core.Chatbooks.hydration_embedding_storage import guard_hydration_embeddings
     from tldw_Server_API.app.core.DB_Management.media_db.legacy_state import mark_media_as_processed
     from tldw_Server_API.app.core.DB_Management.media_vector_publication import reserve_media_generation
@@ -1208,7 +1214,8 @@ async def _exercise_embedded_hydration_metadata(setup, service, accepted, media_
     original_path = storage / original["storage_path"]
     original_stat = original_path.stat()
     metadata = json.loads(get_document_version(media_db, media_id)["safe_metadata"])
-    assert metadata["source_chat_id"] == "source-chat-a"
+    numeric_source = case in {"metadata_embedded_numeric", "metadata_embedded_ambiguous"}
+    assert metadata["source_chat_id"] == ("12.5" if numeric_source else "source-chat-a")
     chat_fields = {key: metadata[key] for key in ("source_chat_id", "source_message_id", "hydration_job_id")}
     vector_meta = {"media_id": str(media_id), "title": "Library vector"}
     config = {
@@ -1220,7 +1227,7 @@ async def _exercise_embedded_hydration_metadata(setup, service, accepted, media_
     collection_name = f"user_{owner}_media_embeddings"
     row_id = f"media_{media_id}_chunk_0"
     late_publication = case == "metadata_embedded_late_publication"
-    materialized = case == "metadata_embedded_materialized"
+    materialized = case in {"metadata_embedded_materialized", "metadata_embedded_retry"}
     with ChromaDBManager(owner, config) as chroma:
         assert chroma.is_persistent
         if case == "metadata_embedded_detached_alias":
@@ -1229,13 +1236,10 @@ async def _exercise_embedded_hydration_metadata(setup, service, accepted, media_
             assert permanently_delete_item(media_db, media_id, trash_only=True)
             receipt = await _accepted(setup, "detached-hydration-with-native-metadata")
             epoch = await ensure_chat_erasure_binding(receipt)
-            with pytest.raises(ValueError, match="native_erasure_hydration_media_"):
-                await _drive_to(receipt, epoch, "reopened")
-            assert await resolve_chat_erasure_outcome(receipt) is None
-            assert (await ensure_chat_erasure_binding(receipt)).phase == "verify"
+            epoch, _ = await _drive_to(receipt, epoch, "reopened")
+            assert (await resolve_chat_erasure_outcome(receipt))["completion_id"] == epoch.completion_id
             assert not original_path.exists()
-            tagged = chroma.get_collection("another_collection").get(ids=["tagged"], include=["metadatas"])
-            assert tagged["metadatas"] == [{"source_chat_id": [chat_fields["source_chat_id"]]}]
+            _assert_retained_hydration_array(chroma)
             return
         versions = DocumentVersionsRepository.from_legacy_db(media_db)
         assert versions.update_metadata(media_id, {"library_note": "Retained embedding document"}, version_number=1)
@@ -1267,11 +1271,26 @@ async def _exercise_embedded_hydration_metadata(setup, service, accepted, media_
             vectors = [tuple(float(value) for value in vector) for vector in row["embeddings"]]
             return row["ids"], row["documents"], vectors, row["metadatas"]
 
+        tagged = {
+            "metadata_embedded_copied", "metadata_embedded_unready",
+            "metadata_embedded_retry", "metadata_embedded_foreign_writer",
+        }
+        keep = {"library_color": "blue"}
+        fields = vector_meta
         if case == "metadata_embedded_replay":
-            publish({**vector_meta, "extra": chat_fields})
-        tagged = {"metadata_embedded_copied", "metadata_embedded_unready"}
+            publish({**vector_meta, "extra": {**keep, **chat_fields}})
+            fields = {**vector_meta, "extra": keep}
+        elif case == "metadata_embedded_tombstone":
+            publish({**vector_meta, "source_chat_id": "independent-chat"})
+            fields = {**vector_meta, "source_chat_id": chat_fields["source_chat_id"]}
+        elif case in tagged:
+            fields = {**vector_meta, "extra": {**keep, **chat_fields}}
+        elif case == "metadata_embedded_uncertain":
+            fields = {**vector_meta, "extra": "{'source_chat_id': 'source-chat-a'"}
+        elif case == "metadata_embedded_numeric":
+            fields = {**vector_meta, "source_chat_id": 12.5, "library_score": 2.75}
         if not late_publication:
-            publish({**vector_meta, "extra": chat_fields} if case in tagged else vector_meta)
+            publish(fields)
         if initial_collection_id is not None:
             assert str(chroma.get_collection(collection_name).id) != initial_collection_id
         if materialized:
@@ -1279,6 +1298,16 @@ async def _exercise_embedded_hydration_metadata(setup, service, accepted, media_
                 assert audit.snapshot.collections[collection_name].kind == "materialized"
         if case == "metadata_embedded_array":
             _store_purged_hydration_array(chroma, chat_fields["source_chat_id"])
+        if case == "metadata_embedded_ambiguous":
+            chroma.store_in_chroma(
+                "another_collection", ["Independent library text"], [[0.5, 0.5]],
+                ["typed-copy"], [{"source_chat_id": "independent-chat"}], "fixture-embedding",
+            )
+            catalog = chroma.user_chroma_path / "chroma.sqlite3"
+            with chroma.storage_access(), closing(sqlite3.connect(catalog)) as conn, conn:
+                assert conn.execute(
+                    "UPDATE embedding_metadata SET float_value=12.5 WHERE key='source_chat_id'",
+                ).rowcount == 1
         if case == "metadata_embedded_replaced":
             chroma.store_in_chroma(
                 collection_name, ["Legacy Collections text"], [[0.0, 1.0]], [row_id], [vector_meta], "fixture-embedding",
@@ -1288,6 +1317,7 @@ async def _exercise_embedded_hydration_metadata(setup, service, accepted, media_
         elif case != "metadata_embedded_unready" and not late_publication:
             mark_media_as_processed(media_db, media_id)
         retained = vector_snapshot() if not late_publication else None
+        queue_before = _hydration_chroma_queue(chroma)
 
         if case == "metadata_embedded_pending":
             collection_id = str(chroma.get_collection(collection_name).id)
@@ -1304,6 +1334,42 @@ async def _exercise_embedded_hydration_metadata(setup, service, accepted, media_
         }
         receipt = await _accepted(setup, "embedding-backed-hydration-metadata")
         epoch = await ensure_chat_erasure_binding(receipt)
+        if case == "metadata_embedded_foreign_writer":
+            from types import SimpleNamespace
+
+            from tldw_Server_API.app.core.DB_Management import chroma_hydration_metadata
+
+            catalog = chroma.user_chroma_path / "chroma.sqlite3"
+            foreign = storage / "foreign-chroma.sqlite3"
+            with chroma.storage_access(), closing(sqlite3.connect(catalog.as_uri() + "?mode=ro", uri=True)) as current:
+                with closing(sqlite3.connect(foreign)) as backup:
+                    current.backup(backup)
+            original_before = catalog.read_bytes()
+            foreign_before = foreign.read_bytes()
+            redirected = SimpleNamespace(**dict(vars(sqlite3), connect=lambda _, **opts: sqlite3.connect(
+                foreign.as_uri() + "?mode=rw", **opts,
+            )))
+            with monkeypatch.context() as patch:
+                patch.setattr(chroma_hydration_metadata, "sqlite3", redirected)
+                with pytest.raises(ValueError, match="native_erasure_hydration_media_"):
+                    await _drive_to(receipt, epoch, "reopened")
+            assert foreign.read_bytes() == foreign_before
+            assert catalog.read_bytes() == original_before
+            assert await resolve_chat_erasure_outcome(receipt) is None
+            epoch = await ensure_chat_erasure_binding(receipt)
+        if case == "metadata_embedded_retry":
+            epoch, _ = await _drive_to(receipt, epoch, "verify")
+
+            def lose_catalog_commit_ack(*args, **kwargs):
+                raise ValueError("fixture lost Chroma commitment acknowledgement")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(type(setup["db"].native_erasure), "mark_verified", lose_catalog_commit_ack)
+                with pytest.raises(ValueError, match="fixture lost Chroma commitment acknowledgement"):
+                    await _drive_to(receipt, epoch, "reopened")
+            assert await resolve_chat_erasure_outcome(receipt) is None
+            assert all(literal_eval(meta["extra"]) == keep for meta in vector_snapshot()[3])
+            epoch = await ensure_chat_erasure_binding(receipt)
         if case == "metadata_embedded_late_copy" or late_publication:
             epoch, _ = await _drive_to(receipt, epoch, "verified")
             verify_assets = native_chat_erasure._verify_settled_assets
@@ -1323,7 +1389,7 @@ async def _exercise_embedded_hydration_metadata(setup, service, accepted, media_
                 with pytest.raises(ValueError, match="native_erasure_hydration_media_"):
                     await _drive_to(receipt, epoch, "reopened")
             assert await resolve_chat_erasure_outcome(receipt) is None
-        elif case in untouched | {"metadata_embedded_copied", "metadata_embedded_replay", "metadata_embedded_array"}:
+        elif case in untouched | {"metadata_embedded_uncertain", "metadata_embedded_ambiguous"}:
             with pytest.raises(ValueError, match="native_erasure_hydration_media_"):
                 await _drive_to(receipt, epoch, "reopened")
             assert await resolve_chat_erasure_outcome(receipt) is None
@@ -1341,9 +1407,33 @@ async def _exercise_embedded_hydration_metadata(setup, service, accepted, media_
             with chroma.storage_access(), chroma.media_publication_database() as journal:
                 assert journal.execute("SELECT media FROM pending").fetchone() == (media_id,)
         elif not late_publication:
-            assert vector_snapshot() == retained
+            cleaned = vector_snapshot()
+            assert cleaned[:3] == retained[:3]
+            if case in {"metadata_embedded_copied", "metadata_embedded_retry", "metadata_embedded_foreign_writer"}:
+                assert cleaned[3] == [{**vector_meta, "extra": repr(keep)}] * len(retained[0])
+            elif case == "metadata_embedded_tombstone":
+                assert cleaned[3] == [vector_meta]
+            elif case == "metadata_embedded_numeric":
+                assert cleaned[3] == [{**vector_meta, "library_score": 2.75}]
+            else:
+                assert cleaned[3] == retained[3]
         else:
             assert vector_snapshot()[3][0]["extra"]
+        if case == "metadata_embedded_array":
+            _assert_retained_hydration_array(chroma)
+        if case == "metadata_embedded_ambiguous":
+            with chroma.storage_access(), closing(sqlite3.connect(catalog.as_uri() + "?mode=ro", uri=True)) as conn:
+                assert conn.execute(
+                    "SELECT string_value,float_value FROM embedding_metadata WHERE key='source_chat_id'",
+                ).fetchall() == [("independent-chat", 12.5)]
+        if case == "metadata_embedded_numeric":
+            assert [json.loads(raw)["source_chat_id"] for *_, raw in _hydration_chroma_queue(chroma) if raw] == [None]
+        if case in {"metadata_embedded_copied", "metadata_embedded_tombstone", "metadata_embedded_replay"}:
+            queue_after = _hydration_chroma_queue(chroma)
+            assert [row[:-1] for row in queue_after] == [row[:-1] for row in queue_before]
+            assert all(value not in raw for *_, raw in queue_after if raw for value in chat_fields.values())
+            if case == "metadata_embedded_tombstone":
+                assert [json.loads(raw)["source_chat_id"] for *_, raw in queue_after] == ["independent-chat", None]
         if case not in untouched:
             expected = {key: value for key, value in json.loads(prior["safe_metadata"]).items() if key not in chat_fields}
             assert json.loads(version["safe_metadata"]) == expected
@@ -1372,10 +1462,11 @@ def _store_purged_hydration_array(chroma, source_chat_id):
     with chroma.storage_access():
         collection = chroma.client.create_collection(
             name, embedding_function=None, configuration={"hnsw": {"batch_size": 2, "sync_threshold": 2}},
+            metadata={"source_chat_id": source_chat_id, "library_color": "blue"},
         )
         collection.upsert(
             ids=["tagged", "plain", "last"], embeddings=[[1.0, 0.0], [0.0, 1.0], [0.5, 0.5]],
-            metadatas=[{"source_chat_id": [source_chat_id]}, {"other": "value"}, {"other": "value"}],
+            metadatas=[{"source_chat_id": [source_chat_id, "independent-chat"]}, {"other": "value"}, {"other": "value"}],
         )
         collection_id = str(collection.id)
     path = chroma.user_chroma_path / "chroma.sqlite3"
@@ -1391,12 +1482,28 @@ def _store_purged_hydration_array(chroma, source_chat_id):
             (f"persistent://default/default/{collection_id}", checkpoint[0]),
         )
         assert conn.execute(
-            "SELECT string_value FROM embedding_metadata_array WHERE key='source_chat_id'",
-        ).fetchall() == [(source_chat_id,)]
+            "SELECT string_value FROM embedding_metadata_array WHERE key='source_chat_id' ORDER BY rowid",
+        ).fetchall() == [(source_chat_id,), ("independent-chat",)]
         assert conn.execute(
             "SELECT 1 FROM embeddings_queue WHERE topic=? AND id='tagged'",
             (f"persistent://default/default/{collection_id}",),
         ).fetchone() is None
+
+
+def _assert_retained_hydration_array(chroma):
+    collection = chroma.get_collection("another_collection")
+    tagged = collection.get(ids=["tagged"], include=["embeddings", "metadatas"])
+    assert list(tagged["embeddings"][0]) == [1.0, 0.0]
+    assert tagged["metadatas"] == [{"source_chat_id": ["independent-chat"]}]
+    assert collection.metadata == {"library_color": "blue"}
+
+
+def _hydration_chroma_queue(chroma):
+    path = chroma.user_chroma_path / "chroma.sqlite3"
+    with chroma.storage_access(), closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
+        return conn.execute(
+            "SELECT seq_id,operation,topic,id,vector,encoding,metadata FROM embeddings_queue ORDER BY seq_id",
+        ).fetchall()
 
 @pytest.mark.parametrize(("scenario", "consumer"), [
     ("image", "sdk"), ("wrong_claim", "sdk"), ("fresh", "core"), ("reuse", "sdk"), ("partial", "sdk"),
@@ -1469,6 +1576,9 @@ async def test_evolved_openwebui_hydration_metadata_cleanup(
     "metadata_embedded_pending", "metadata_embedded_late_copy", "metadata_embedded_replaced", "metadata_embedded_unready",
     "metadata_embedded_array", "metadata_embedded_materialized", "metadata_embedded_late_publication",
     "metadata_embedded_legacy_receipt", "metadata_embedded_recreated", "metadata_embedded_detached_alias",
+    "metadata_embedded_tombstone", "metadata_embedded_retry", "metadata_embedded_uncertain",
+    "metadata_embedded_foreign_writer",
+    "metadata_embedded_numeric", "metadata_embedded_ambiguous",
 ])
 async def test_embedding_backed_openwebui_hydration_metadata_cleanup(
     sqlite_receipt_setup, jobs_manager, case, tmp_path, monkeypatch,

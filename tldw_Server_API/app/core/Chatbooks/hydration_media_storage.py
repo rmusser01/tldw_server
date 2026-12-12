@@ -461,31 +461,43 @@ def _prepare_metadata(
 _HydrationInventory = tuple[tuple[HydrationMediaCopy, ...], dict[str, RetainedHydrationMetadataProof]]
 
 
+@dataclass(frozen=True)
+class HydrationMediaSettlement:
+    """Prepared catalog evidence and actions under the acquired storage guards."""
+
+    embedding_updates: dict[str, str]
+    finish: Callable[[], None]
+    recheck: Callable[[], None]
+
+
 def settle_hydration_media(
     owner: str, copies: tuple[HydrationMediaCopy, ...], *,
     metadata_proofs: dict[str, RetainedHydrationMetadataProof] | None = None, verify: bool = False,
 ) -> None:
     """Verify the original library files and settle the exact local copies."""
-    with _hydration_media_settlement(owner, ((copies, metadata_proofs or {}),), verify=verify):
-        pass
+    with _hydration_media_settlement(owner, ((copies, metadata_proofs or {}),), verify=verify) as settlement:
+        settlement.finish()
 
 
 @contextmanager
 def guard_verified_hydration_media(
-    owner: str, inventories: tuple[_HydrationInventory, ...],
-) -> Iterator[Callable[[], None]]:
+    owner: str, inventories: tuple[_HydrationInventory, ...], *, clean_chroma: bool,
+) -> Iterator[HydrationMediaSettlement]:
     """Hold the qualified storage scopes through the caller's local transition."""
-    with _hydration_media_settlement(owner, inventories, verify=True) as recheck:
-        yield recheck
+    with _hydration_media_settlement(owner, inventories, verify=True, clean_chroma=clean_chroma) as settlement:
+        yield settlement
 
 
 @contextmanager
 def _hydration_media_settlement(
-    owner: str, inventories: tuple[_HydrationInventory, ...], *, verify: bool,
-) -> Iterator[Callable[[], None]]:
+    owner: str, inventories: tuple[_HydrationInventory, ...], *, verify: bool, clean_chroma: bool = False,
+) -> Iterator[HydrationMediaSettlement]:
     root = configured_hydration_media_root()
     retained = False
     all_copies = tuple(copy for copies, _ in inventories for copy in copies)
+    provenance = {value for _, proofs in inventories for proof in proofs.values() for value in proof.provenance}
+    embedding_updates: dict[str, str] = {}
+    expected_projections: dict[int, str] = {}
     with (
         guard_hydration_embeddings(owner, tuple(copy.media_id for copy in all_copies)) as audit,
         _hydration_writer(owner, all_copies) as (db, conn, recheck_media),
@@ -502,8 +514,20 @@ def _hydration_media_settlement(
                 proof = proofs.get(copy.identities[0])
                 exists = hydration_media_is_retained(conn, media_id=copy.media_id, identities=copy.identities)
                 if proof is not None and proof.embedding is not None:
-                    if not exists or audit.projection_digest(copy.media_id) != proof.embedding:
+                    if not exists:
                         raise ValueError(RETAINED)
+                    current, projected = audit.projection_digests(copy.media_id, provenance if clean_chroma else None)
+                    expected = proof.embedding_after or proof.embedding
+                    if current != expected and (
+                        not clean_chroma or current != proof.embedding or projected != expected
+                    ):
+                        raise ValueError(RETAINED)
+                    if clean_chroma and current != projected:
+                        if proof.embedding_after is None:
+                            embedding_updates[copy.identities[0]] = projected
+                        elif projected != expected:
+                            raise ValueError(RETAINED)
+                    expected_projections[copy.media_id] = projected
                 elif audit.has_media_projection(copy.media_id):
                     retained = True
                     continue
@@ -537,13 +561,23 @@ def _hydration_media_settlement(
                     retire_hydration_history(conn, entries)
         if verify and retained:
             raise ValueError(RETAINED)
-        if verify:
-            provenance = {value for _, proofs in inventories for proof in proofs.values() for value in proof.provenance}
-            if provenance:
-                verify_hydration_metadata_provenance(conn, provenance)
+        if verify and provenance:
+            verify_hydration_metadata_provenance(conn, provenance)
+
+        def finish() -> None:
+            nonlocal recheck_embeddings
+            if not verify:
+                return
+            if embedding_updates:
+                raise ValueError(UNQUALIFIED)
+            if clean_chroma and audit.settle_provenance(provenance):
+                for media_id, projected in expected_projections.items():
+                    if audit.projection_digest(media_id) != projected:
+                        raise ValueError(RETAINED)
             recheck_embeddings = audit.verify_provenance(provenance)
+
         recheck()
-        yield recheck
+        yield HydrationMediaSettlement(embedding_updates, finish, recheck)
     # Commit verified sibling removals before leaving the job pending on retained copies.
     if retained:
         raise ValueError(RETAINED)

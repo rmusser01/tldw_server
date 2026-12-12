@@ -80,6 +80,13 @@ def _uuid(value: str) -> None:
         raise invalid()
 
 
+def validate_existing_chroma_schema(db, budget: ReadBudget) -> None:
+    """Check exact native tables and triggers on the SQLite handle being used."""
+    shape = budget.rows(db, "SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY name", 128)
+    if hashlib.sha256(json.dumps(shape, separators=(",", ":")).encode()).hexdigest() != _SCHEMA_155:
+        raise invalid()
+
+
 def preflight_existing_chroma(path: Path, *, limits: ChromaPreflightLimits) -> ExistingSnapshot:
     """Validate at most the aggregate ceilings, without provisioning anything."""
     import chromadb
@@ -93,9 +100,7 @@ def preflight_existing_chroma(path: Path, *, limits: ChromaPreflightLimits) -> E
         require_no_chroma_sidecars(path)
         with existing_sqlite(path, budget) as db:
             rows = budget.rows
-            shape = rows(db, "SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY name", 128)
-            if hashlib.sha256(json.dumps(shape, separators=(",", ":")).encode()).hexdigest() != _SCHEMA_155:
-                raise invalid()
+            validate_existing_chroma_schema(db, budget)
             expected = {
                 (directory, i + 1): digest
                 for directory, hashes in _MIGRATIONS_155.items()
@@ -259,29 +264,6 @@ def media_embedding_revisions(
     ):
         raise invalid()
     return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode("utf-8")).hexdigest()
-
-
-def read_chroma_provenance_metadata(snapshot: ExistingSnapshot) -> list[tuple]:
-    """Read metadata fields from live collections and the replayable SQLite queue."""
-    with existing_sqlite(snapshot.path, snapshot.budget) as conn:
-        return snapshot.budget.rows(
-            conn,
-            """SELECT key,coalesce(string_value,int_value) FROM embedding_metadata
-               WHERE (string_value IS NOT NULL OR int_value IS NOT NULL) AND key <> 'chroma:document'
-               UNION ALL
-               SELECT key,coalesce(string_value,int_value) FROM embedding_metadata_array
-               WHERE string_value IS NOT NULL OR int_value IS NOT NULL
-               UNION ALL
-               SELECT key,coalesce(str_value,int_value) FROM collection_metadata
-               WHERE str_value IS NOT NULL OR int_value IS NOT NULL
-               UNION ALL
-               SELECT key,coalesce(str_value,int_value) FROM segment_metadata
-               WHERE str_value IS NOT NULL OR int_value IS NOT NULL
-               UNION ALL
-               SELECT field.key, field.value FROM embeddings_queue entry, json_each(entry.metadata) field
-               WHERE field.type IN ('text','object','array','integer') AND field.key <> 'chroma:document'""",
-            snapshot.budget.limits.elements,
-        )
 
 
 def read_logical_vectors(snapshot: ExistingSnapshot, state: CollectionState) -> dict[str, tuple[float, ...]]:

@@ -488,6 +488,38 @@ def clear_hydration_media_retirements(db: CharactersRAGDB, subject: FrozenChatSu
         )
 
 
+def record_hydration_embedding_posts(
+    subject: FrozenChatSubject, retirements: tuple[HydrationMediaCleanup, ...],
+    expected_posts: dict[str, str], *, conn: Any,
+) -> None:
+    """Bind the expected catalog post-images to the exact closed retirement receipts."""
+    recorded = set()
+    for cleanup in retirements:
+        metadata = json.loads(cleanup.raw)
+        receipt = metadata[HYDRATION_MEDIA_RETIREMENT_KEY]
+        proofs = receipt.get("metadata_proofs", {})
+        targets = expected_posts.keys() & proofs.keys()
+        if not targets:
+            continue
+        for uid in targets:
+            proof = proofs[uid]
+            if "embedding" not in proof or "embedding_after" in proof:
+                raise ValueError(_UNQUALIFIED)
+            proof["embedding_after"] = expected_posts[uid]
+        recorded.update(targets)
+        del receipt["digest"]
+        receipt["digest"] = _retirement_digest(subject, cleanup.job_id, receipt)
+        updated = execution_json(metadata)
+        if len(updated) > 65536 or conn.execute(
+            "UPDATE import_jobs SET metadata=? WHERE user_id=? AND job_id=? AND status='completed' "
+            "AND chatbook_path='' AND metadata=?",
+            (updated, subject.client_id, cleanup.job_id, cleanup.raw),
+        ).rowcount != 1:
+            raise ValueError(_UNQUALIFIED)
+    if recorded != expected_posts.keys():
+        raise ValueError(_UNQUALIFIED)
+
+
 def require_hydration_retirements_unchanged(
     subject: FrozenChatSubject, expected: tuple[HydrationMediaCleanup, ...], *, conn: Any,
 ) -> None:

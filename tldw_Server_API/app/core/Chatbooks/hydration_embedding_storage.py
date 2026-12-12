@@ -1,34 +1,35 @@
-"""Read-only verification of retained OpenWebUI media embeddings."""
+"""Guarded verification and metadata settlement for retained OpenWebUI vectors."""
 
 from __future__ import annotations
 
-import ast
 import hashlib
-import json
 import math
 import os
 import sqlite3
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import execution_json
+from tldw_Server_API.app.core.Chat.native_storage_provisioning import _PinnedTree, _qualified_filesystem, _require_owned
 from tldw_Server_API.app.core.DB_Management.chroma_existing_state import (
     ExistingSnapshot,
     chroma_catalog_identity,
     media_embedding_revisions,
-    read_chroma_provenance_metadata,
     read_media_embedding_metadata,
     require_no_chroma_sidecars,
+)
+from tldw_Server_API.app.core.DB_Management.chroma_hydration_metadata import (
+    has_chroma_hydration_provenance,
+    projected_media_metadata,
+    settle_chroma_hydration_metadata,
 )
 from tldw_Server_API.app.core.DB_Management.chroma_storage_errors import ChromaStorageError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.hydration_media_cleanup import (
-    _CHAT_METADATA_FIELDS,
     RETAINED,
-    _provenance_digest,
 )
 from tldw_Server_API.app.core.DB_Management.media_vector_publication import (
     MediaPublication,
@@ -67,7 +68,7 @@ def _journal_identity(path: Path) -> tuple[int, int] | None:
         return None
 
 
-@dataclass(frozen=True)
+@dataclass
 class HydrationEmbeddingAudit:
     """An existing Chroma catalog and publication receipts under the owner's storage lock."""
 
@@ -101,6 +102,10 @@ class HydrationEmbeddingAudit:
 
     def projection_digest(self, media_id: int) -> str:
         """Bind the complete current media projection without modifying its vectors."""
+        return self.projection_digests(media_id)[0]
+
+    def projection_digests(self, media_id: int, provenance: set[str] | None = None) -> tuple[str, str]:
+        """Read the exact current and expected sanitized projection digests."""
         self.recheck()
         if self.snapshot is None or self.client is None:
             raise _unqualified()
@@ -137,9 +142,47 @@ class HydrationEmbeddingAudit:
         if any(len(vector) != state.dimension or not all(map(math.isfinite, vector)) for _, vector in vectors):
             raise _unqualified()
         self.recheck()
-        return hashlib.sha256(execution_json([
-            self.snapshot.identity, self.journal, state.collection_id, publication.generation, revisions, metadata, vectors,
-        ]).encode("utf-8")).hexdigest()
+
+        def digest(fields: list[tuple]) -> str:
+            return hashlib.sha256(execution_json([
+                self.snapshot.identity, self.journal, state.collection_id, publication.generation, revisions, fields, vectors,
+            ]).encode("utf-8")).hexdigest()
+
+        current = digest(metadata)
+        return current, digest(projected_media_metadata(metadata, provenance)) if provenance else current
+
+    def settle_provenance(self, provenance: set[str]) -> bool:
+        """Clear qualified copies after the caller checks the closed owner receipt."""
+        self.recheck()
+        if (
+            self.snapshot is None or self.client is None
+            or not has_chroma_hydration_provenance(self.snapshot, provenance)
+        ):
+            return False
+        self.client.session.quiesce_existing_sdk()
+        self.recheck()
+        with ExitStack() as stack:
+            tree = _PinnedTree(stack, self.path)
+            _qualified_filesystem(self.path, tree.parent)
+            root = _require_owned(tree.parent, directory=True)
+            file = tree.open_file(tree.parent, "chroma.sqlite3")
+            bound = (*self.snapshot.identity, self.journal)
+
+            def recheck() -> None:
+                tree.recheck()
+                info = _require_owned(file.fileno(), directory=False)
+                owner_path = DatabasePaths.resolve_user_chroma_directory(self.owner)
+                if (
+                    info.st_dev != root.st_dev or owner_path != self.path
+                    or (root.st_dev, root.st_ino, info.st_dev, info.st_ino, _journal_identity(self.path)) != bound
+                ):
+                    raise _unqualified()
+
+            recheck()
+            settle_chroma_hydration_metadata(self.snapshot, provenance, recheck=recheck)
+        self.recheck()
+        self.snapshot = self.client.validated_snapshot()
+        return True
 
     def verify_provenance(self, provenance: set[str]) -> Callable[[], None]:
         """Check live and replayable metadata in the complete configured owner catalog."""
@@ -147,10 +190,7 @@ class HydrationEmbeddingAudit:
         if self.snapshot is None:
             return self.recheck
         stamp = self._catalog_stamp()
-        if provenance and any(
-            _contains_provenance(key, value, provenance)
-            for key, value in read_chroma_provenance_metadata(self.snapshot)
-        ):
+        if has_chroma_hydration_provenance(self.snapshot, provenance):
             raise ChromaStorageError("hydration_embedding_metadata_retained", retryable=False)
 
         def recheck() -> None:
@@ -166,29 +206,6 @@ class HydrationEmbeddingAudit:
         # version from the subsequent metadata scan through the local commit.
         info = (self.path / "chroma.sqlite3").lstat()
         return info.st_size, info.st_mtime_ns, info.st_ctime_ns
-
-
-def _contains_provenance(key: object, value: object, provenance: set[str]) -> bool:
-    if isinstance(value, dict):
-        return any(_contains_provenance(name, item, provenance) for name, item in value.items())
-    if isinstance(value, (tuple, list)):
-        return any(_contains_provenance(key, item, provenance) for item in value)
-    if isinstance(key, str) and key in _CHAT_METADATA_FIELDS and type(value) in (str, int):
-        if _provenance_digest(key, str(value)) in provenance:
-            return True
-    if not isinstance(value, str):
-        return False
-    if not value.lstrip().startswith(("{", "[")):
-        return False
-    try:
-        decoded = json.loads(value)
-    except ValueError:
-        # The normal Chroma writer stringifies non-primitive metadata values.
-        try:
-            decoded = ast.literal_eval(value)
-        except (ValueError, SyntaxError):
-            return any(field in value for field in _CHAT_METADATA_FIELDS)
-    return _contains_provenance(key, decoded, provenance)
 
 
 @contextmanager

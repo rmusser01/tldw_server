@@ -279,14 +279,13 @@ async def _require_single_hydration_owner(receipt: DsrExecutionReceipt, pool: Da
         raise ValueError("native_erasure_hydration_media_retained")
 
 
-async def _verify_hydration_media(
+async def _load_hydration_retirements(
     db: CharactersRAGDB, receipt: DsrExecutionReceipt, epoch: ChatErasureEpoch, pool: DatabasePool,
 ) -> tuple[HydrationMediaCleanup, ...]:
-    from tldw_Server_API.app.core.Chatbooks.hydration_media_storage import settle_hydration_media
     from tldw_Server_API.app.core.DB_Management.chacha.native_import_residuals import hydration_media_retirements
 
     after = ""
-    verified = []
+    retirements = []
     while True:
         with chacha_operation(independent=True), db.transaction() as conn:
             _require_phase(db, receipt, epoch.closed_epoch, epoch.revision, conn=conn)
@@ -295,14 +294,9 @@ async def _verify_hydration_media(
             )
         if page and not after:
             await _require_single_hydration_owner(receipt, pool)
-        for cleanup in page:
-            await asyncio.to_thread(
-                settle_hydration_media, receipt.subject.client_id, cleanup.copies,
-                metadata_proofs=cleanup.metadata_proofs, verify=True,
-            )
-            verified.append(cleanup)
+        retirements.extend(page)
         if len(page) < _BATCH_LIMIT:
-            return tuple(verified)
+            return tuple(retirements)
         after = page[-1].job_id
 
 
@@ -313,23 +307,33 @@ def _commit_erasure_finish(
     from tldw_Server_API.app.core.Chatbooks.hydration_media_storage import guard_verified_hydration_media
     from tldw_Server_API.app.core.DB_Management.chacha.native_import_residuals import (
         clear_hydration_media_retirements,
+        record_hydration_embedding_posts,
         require_hydration_retirements_unchanged,
     )
 
     subject, closed_epoch = receipt.subject, epoch.closed_epoch
     inventories = tuple((cleanup.copies, cleanup.metadata_proofs or {}) for cleanup in retirements)
-    guard = guard_verified_hydration_media(subject.client_id, inventories) if inventories else nullcontext()
+    guard = (
+        guard_verified_hydration_media(subject.client_id, inventories, clean_chroma=epoch.phase == "verify")
+        if inventories else nullcontext()
+    )
     # Hold Chroma and MediaDB in that order before ChaCha, after external awaits.
-    with guard as recheck, chacha_operation(independent=True), db.transaction() as conn:
+    with guard as settlement, chacha_operation(independent=True), db.transaction() as conn:
         _verify_local_inventory(db, receipt, epoch, conn=conn)
         require_hydration_retirements_unchanged(subject, retirements, conn=conn)
+        if settlement is not None:
+            if settlement.embedding_updates:
+                record_hydration_embedding_posts(subject, retirements, settlement.embedding_updates, conn=conn)
+                settlement.recheck()
+                return epoch
+            settlement.finish()
         if epoch.phase == "verify":
             result = db.native_erasure.mark_verified(closed_epoch, expected_revision=epoch.revision, conn=conn)
         else:
             clear_hydration_media_retirements(db, subject, conn=conn)
             result = db.native_erasure.reopen_verified(closed_epoch, completion_id=epoch.completion_id, conn=conn)
-        if recheck is not None:
-            recheck()
+        if settlement is not None:
+            settlement.recheck()
         return result
 
 
@@ -338,7 +342,7 @@ async def _finish_epoch(
 ) -> ChatErasureEpoch:
     subject, closed_epoch = receipt.subject, epoch.closed_epoch
     stores = await _copy_stores(receipt)
-    retirements = await _verify_hydration_media(db, receipt, epoch, pool)
+    retirements = await _load_hydration_retirements(db, receipt, epoch, pool)
     if epoch.phase == "verify":
         for store in stores:
             await store.verify_owner_chat_copy_fence(subject, closed_epoch=closed_epoch)
