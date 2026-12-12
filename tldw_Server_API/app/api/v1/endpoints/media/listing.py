@@ -44,6 +44,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     DatabaseError,
     InputError,
 )
+from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import exception_type_for_log
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Utils.metadata_utils import normalize_safe_metadata
 
@@ -1213,30 +1214,20 @@ async def search_media_items(
                 headers={"ETag": etag},
             )
         except Exception as ve:
-            logger.debug(
-                "Data causing validation error in search: items_count={}, " "pagination={}",
-                len(formatted_items),
-                pagination_info.model_dump_json(indent=2) if pagination_info else "None",
-            )
             logger.error(
-                f"Pydantic validation error creating MediaListResponse for search: {ve}",
-                exc_info=True,
+                "Media search response creation failed (result_count={}, error_type={})",
+                len(formatted_items),
+                exception_type_for_log(ve),
             )
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Internal server error: Response creation failed.",
             ) from ve
     except InputError as exc:
-        logger.warning(
-            f"Invalid email operator query for media search bridge: {exc}",
-            exc_info=True,
-        )
-        raise map_db_error_to_http(exc) from exc
+        logger.warning("Invalid email operator query for media search (error_type={})", exception_type_for_log(exc))
+        raise map_db_error_to_http(exc, log_error=False) from exc
     except ValueError as ve:
-        logger.warning(
-            f"Invalid parameters for media search: {ve}",
-            exc_info=True,
-        )
+        logger.warning("Invalid media search parameters (error_type={})", exception_type_for_log(ve))
         raise HTTPException(
             status_code=HTTP_422_UNPROCESSABLE,
             detail=str(ve),
@@ -1246,14 +1237,12 @@ async def search_media_items(
         raise map_db_error_to_http(
             exc,
             default_detail="A database error occurred during the search.",
+            log_error=False,
         ) from exc
     except HTTPException:
         raise
     except Exception as exc:
-        logger.error(
-            f"Unexpected error in search_media_items endpoint: {exc}",
-            exc_info=True,
-        )
+        logger.error("Unexpected media search failure (error_type={})", exception_type_for_log(exc))
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="An unexpected internal server error occurred.",
