@@ -9,6 +9,7 @@ from tldw_Server_API.app.core.Embeddings import redis_pipeline
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.testing import is_truthy
 
+_ROOT_READ_BATCH = 128
 _EMBEDDINGS_DOMAIN = "embeddings"
 _EMBEDDINGS_ROOT_JOB_TYPE = "embeddings_pipeline"
 _VALID_STAGES = {"chunking", "embedding", "storage"}
@@ -276,27 +277,47 @@ class EmbeddingsJobsAdapter:
         limit: int,
         offset: int,
     ) -> list[dict[str, Any]]:
+        """Page visible pipeline roots in descending creation time and id order."""
         desired = str(status).lower() if status else None
-        status_filter = desired if desired in {"completed", "failed", "cancelled"} else None
-        raw_limit = max(0, int(limit) + int(offset))
-        jobs = self._jm.list_jobs(
-            domain=_EMBEDDINGS_DOMAIN,
-            queue=None,
-            status=status_filter,
-            owner_user_id=str(user_id),
-            job_type=_EMBEDDINGS_ROOT_JOB_TYPE,
-            limit=raw_limit or 1,
-        )
-        filtered: list[dict[str, Any]] = []
-        for job in jobs:
-            derived = _derive_root_status(job)
-            if desired and derived != desired:
-                continue
-            filtered.append(self._format_job(job, status_override=derived))
-        if jobs:
-            sliced = filtered[int(offset):int(offset) + int(limit)]
-            return sliced
-        return []
+        limit, offset = int(limit), max(0, int(offset))
+        if limit <= 0 or desired not in {None, "completed", "cancelled", "queued", "processing", "failed"}:
+            return []
+
+        scope = {
+            "domain": _EMBEDDINGS_DOMAIN,
+            "owner_user_id": str(user_id),
+            "job_type": _EMBEDDINGS_ROOT_JOB_TYPE,
+        }
+        # These filters are exact in storage. Skip older pages before decoding payloads.
+        if desired in {None, "completed", "cancelled"}:
+            jobs = self._jm.list_jobs(**scope, status=desired, limit=limit, offset=offset)
+            return [self._format_job(job, status_override=_derive_root_status(job)) for job in jobs]
+
+        # Progress can promote queued roots to processing. Failed also includes
+        # quarantined roots. Advance past every scanned row, counting only matches.
+        page: list[dict[str, Any]] = []
+        created_before = None
+        before_id = None
+        while True:
+            jobs = self._jm.list_jobs(
+                **scope,
+                status="queued" if desired == "queued" else None,
+                created_before=created_before,
+                before_id=before_id,
+                limit=_ROOT_READ_BATCH,
+            )
+            for job in jobs:
+                if _derive_root_status(job) != desired:
+                    continue
+                if offset:
+                    offset -= 1
+                    continue
+                page.append(self._format_job(job, status_override=desired))
+                if len(page) == limit:
+                    return page
+            if len(jobs) < _ROOT_READ_BATCH:
+                return page
+            created_before, before_id = jobs[-1]["created_at"], jobs[-1]["id"]
 
     def _format_job(self, job: dict[str, Any], *, status_override: str | None = None) -> dict[str, Any]:
         payload = _normalize_payload(job.get("payload"))

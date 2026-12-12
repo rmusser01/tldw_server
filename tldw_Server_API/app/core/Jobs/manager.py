@@ -6085,6 +6085,7 @@ class JobManager:
         after_id: int | None = None,
         before_id: int | None = None,
         limit: int = 100,
+        offset: int = 0,
         sort_by: str = "created_at",
         sort_order: str = "desc",
     ) -> list[dict[str, Any]]:
@@ -6099,6 +6100,7 @@ class JobManager:
             missing_batch_group: Keep only rows with no batch group (jobs created
                 before the column was populated).
             limit: Max rows to return (default 100).
+            offset: Rows to skip after filtering and ordering, before decoding.
             after_id: Exclusive (created_after, id) cursor when listing oldest first.
             before_id: Exclusive (created_before, id) cursor when listing newest first.
             Dates without a cursor id are inclusive.
@@ -6157,6 +6159,9 @@ class JobManager:
                 else:
                     query += f" ORDER BY {sort_col} {sort_ord} LIMIT %s"
                 params.append(limit)
+                if offset:
+                    query += " OFFSET %s"
+                    params.append(max(0, int(offset)))
                 with self._pg_cursor(conn) as cur:
                     cur.execute(query, params)
                     rows = cur.fetchall()
@@ -6220,6 +6225,9 @@ class JobManager:
                 else:
                     query += f" ORDER BY {sort_col} {sort_ord} LIMIT ?"
                 params.append(limit)
+                if offset:
+                    query += " OFFSET ?"
+                    params.append(max(0, int(offset)))
                 try:
                     rows = conn.execute(query, params).fetchall()
                 except sqlite3.OperationalError as exc:
