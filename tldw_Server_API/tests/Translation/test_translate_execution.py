@@ -14,7 +14,7 @@ from tldw_Server_API.app.api.v1.endpoints import translate
 from tldw_Server_API.app.api.v1.schemas.translate_schemas import TranslateRequest
 from tldw_Server_API.app.core import config
 from tldw_Server_API.app.core.LLM_Calls import Summarization_General_Lib as analysis
-from tldw_Server_API.app.core.LLM_Calls import bounded_daemon
+from tldw_Server_API.app.core.LLM_Calls import adapter_utils, bounded_daemon
 from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_user_id, llm_call_context
 
 pytestmark = pytest.mark.asyncio
@@ -82,7 +82,7 @@ async def test_translation_config_failure_does_not_dispatch(monkeypatch: pytest.
     def fail() -> None:
         raise OSError("private config path")
 
-    monkeypatch.setattr(translate, "load_and_log_configs", fail)
+    monkeypatch.setattr(config, "load_and_log_configs", fail)
     monkeypatch.setattr(analysis, "analyze", lambda **_: pytest.fail("unexpected provider call"))
     with pytest.raises(HTTPException) as exc:
         await translate.translate_text(TranslateRequest(text="hello"), SimpleNamespace(id=1), _PromptDatabase())
@@ -106,7 +106,7 @@ async def test_translation_allows_heartbeat_and_unrelated_request(monkeypatch: p
         loop.call_soon_threadsafe(entered.set)
         return "Bonjour" if release.wait(timeout=5) else "Error: heartbeat stalled"
 
-    monkeypatch.setattr(translate, "load_and_log_configs", load_config)
+    monkeypatch.setattr(config, "load_and_log_configs", load_config)
     monkeypatch.setattr(analysis, "analyze", wait_for_loop)
     app = FastAPI()
     app.include_router(translate.router)
@@ -185,7 +185,7 @@ async def test_unavailable_or_private_model_identifier_is_unknown(
     """A server-local path is not a public model identifier."""
     monkeypatch.delenv("DEFAULT_MODEL_OLLAMA", raising=False)
     monkeypatch.setattr(
-        translate, "load_and_log_configs", lambda: {"default_api": "ollama", "ollama_api": {"model": model}}
+        config, "load_and_log_configs", lambda: {"default_api": "ollama", "ollama_api": {"model": model}}
     )
     monkeypatch.setattr(analysis, "analyze", lambda **_: "Bonjour")
     response = await translate.translate_text(TranslateRequest(text="Hello"), SimpleNamespace(id=1), _PromptDatabase())
@@ -198,9 +198,10 @@ async def test_translation_explicit_openai_default_does_not_redirect_to_another_
 ) -> None:
     """An explicit choice matching the loader fallback still wins over legacy discovery."""
     settings = ConfigParser()
+    monkeypatch.setenv("DEFAULT_LLM_PROVIDER", "ollama")
     settings["API"] = {"default_api": "openai", "deepseek_api_key": "fixture-key"}
     monkeypatch.setattr(config, "load_comprehensive_config", lambda: settings)
-    monkeypatch.setattr(translate, "resolve_provider_api_key_from_config", lambda *_: pytest.fail("key scan"))
+    monkeypatch.setattr(adapter_utils, "resolve_provider_api_key_from_config", lambda *_: pytest.fail("key scan"))
     monkeypatch.setattr(analysis, "analyze", lambda **options: options["api_name"])
     response = await translate.translate_text(TranslateRequest(text="Hello"), SimpleNamespace(id=1), _PromptDatabase())
     assert response.translated_text == "openai"
@@ -219,7 +220,7 @@ async def test_translation_cancellation_during_configuration_skips_provider(monk
         release.wait(timeout=5)
         return {"default_api": "ollama", "ollama_api": {"model": "local-model"}}
 
-    monkeypatch.setattr(translate, "load_and_log_configs", load_config)
+    monkeypatch.setattr(config, "load_and_log_configs", load_config)
     monkeypatch.setattr(analysis, "analyze", lambda **_: calls.append("called"))
     request = asyncio.create_task(
         translate.translate_text(TranslateRequest(text="Hello"), SimpleNamespace(id=1), _PromptDatabase())
@@ -272,7 +273,7 @@ async def test_translation_scoped_credentials_keep_their_model_and_timeout(monke
     try:
         handle = await runtime.resolve("openai")
         monkeypatch.setattr(analysis, "get_registry", lambda: SimpleNamespace(get_adapter=lambda _: Adapter()))
-        monkeypatch.setattr(translate, "load_and_log_configs", lambda: None)
+        monkeypatch.setattr(config, "load_and_log_configs", lambda: None)
         with llm_call_context(user_id=41, provider_credentials=handle):
             response = await translate.translate_text(
                 TranslateRequest(text="Hello", provider="openai"), SimpleNamespace(id=41), _PromptDatabase()

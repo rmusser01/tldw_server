@@ -31,3 +31,5 @@ def test_default_translation_uses_provider_with_configured_key(monkeypatch: pyte
     monkeypatch.setattr(llm_provider_overrides, "get_llm_provider_override", get_override)
 
     assert _get_default_provider() == "deepseek"
+    monkeypatch.setenv("DEFAULT_LLM_PROVIDER", "  Ollama  ")
+    assert _get_default_provider() == "ollama"

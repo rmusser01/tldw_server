@@ -3,7 +3,6 @@
 #
 from __future__ import annotations
 
-import os
 import threading
 from contextvars import copy_context
 from typing import Any
@@ -23,14 +22,9 @@ from tldw_Server_API.app.api.v1.schemas.translate_schemas import (
     TranslateResponse,
 )
 from tldw_Server_API.app.core import config as server_config
-from tldw_Server_API.app.core.config import load_and_log_configs
-from tldw_Server_API.app.core.config_llm_providers import config_default_llm_provider
+from tldw_Server_API.app.core import config_llm_providers
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import PromptsDatabase
-from tldw_Server_API.app.core.LLM_Calls import bounded_daemon
-from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
-    resolve_provider_api_key_from_config,
-    resolve_provider_model,
-)
+from tldw_Server_API.app.core.LLM_Calls import adapter_utils, bounded_daemon
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
 from tldw_Server_API.app.core.Prompt_Management.service_prompts import (
     render_service_prompt_part,
@@ -43,7 +37,7 @@ router = APIRouter(tags=["Translation"])
 
 def _translation_config() -> dict[str, Any]:
     """Fail closed on load errors instead of sending text to a fallback provider."""
-    config = load_and_log_configs()
+    config = server_config.load_and_log_configs()
     if config is None:
         raise RuntimeError("Translation configuration unavailable")
     return config
@@ -53,18 +47,23 @@ def _get_default_provider(config: dict[str, Any] | None = None) -> str:
     """Honor the server default before legacy key discovery on unconfigured installs."""
     if config is None:
         config = _translation_config()
-    configured = canonical_provider_name(config_default_llm_provider(config) or config.get("default_api") or "")
+    configured = canonical_provider_name(
+        config_llm_providers.config_default_llm_provider(config) or config.get("default_api") or ""
+    )
     # The assembled snapshot supplies "openai" even when the option is absent.
     # Consult its cached source only for that ambiguous value.
-    if configured and (
-        configured != "openai" or server_config.load_comprehensive_config().has_option("API", "default_api")
-    ):
-        return configured
-    fallback = (os.getenv("DEFAULT_LLM_PROVIDER") or "").strip()
-    if fallback:
-        return canonical_provider_name(fallback)
+    if configured == "openai" and not server_config.load_comprehensive_config().has_option("API", "default_api"):
+        configured = ""
+    # Translation uses key discovery after the configured and environment defaults.
+    provider = config_llm_providers.get_default_provider(
+        config_resolver=lambda: configured,
+        test_mode_resolver=lambda: False,
+        fallback_provider="",
+    )
+    if provider:
+        return canonical_provider_name(provider)
     for provider in ("openai", "anthropic", "openrouter", "groq", "deepseek"):
-        api_key = resolve_provider_api_key_from_config(provider, config)
+        api_key = adapter_utils.resolve_provider_api_key_from_config(provider, config)
         if isinstance(api_key, str) and api_key.strip():
             return provider
     return "openai"
@@ -175,7 +174,7 @@ def _translate_sync(
                 if config is None:
                     config = _translation_config()
                 options["app_config"] = config
-            model = model or resolve_provider_model(provider, config)
+            model = model or adapter_utils.resolve_provider_model(provider, config)
 
         if cancelled.is_set():
             return None
