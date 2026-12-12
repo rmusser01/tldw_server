@@ -195,15 +195,14 @@ def _should_join_without_space(prev_text: str, next_text: str) -> bool:
     return bool(_CJK_CHAR_RE.match(prev_char) and _CJK_CHAR_RE.match(next_char))
 
 
-def _join_wrapped_line(prev_text: str, next_text: str) -> str:
-    collapsed_next = _collapse_inline_whitespace(next_text)
-    if not collapsed_next:
-        return prev_text
-    if prev_text.endswith("-") and _LOWERCASE_START_RE.match(collapsed_next):
-        return prev_text[:-1] + collapsed_next
-    if _should_join_without_space(prev_text, collapsed_next):
-        return f"{prev_text}{collapsed_next}"
-    return f"{prev_text} {collapsed_next}"
+def _append_wrapped_line(parts: list[str], line: str) -> None:
+    """Join a normalized line by inspecting only the preceding fragment."""
+    previous = parts[-1]
+    if previous.endswith("-") and _LOWERCASE_START_RE.match(line):
+        parts[-1] = previous[:-1]
+    elif not _should_join_without_space(previous, line):
+        parts.append(" ")
+    parts.append(line)
 
 
 def _is_artifact_heavy_block(lines: list[str]) -> bool:
@@ -224,10 +223,10 @@ def _reflow_paragraph_lines(lines: list[str]) -> str:
     if _is_artifact_heavy_block(cleaned_lines):
         return "\n".join(cleaned_lines)
 
-    output = cleaned_lines[0]
+    parts = [cleaned_lines[0]]
     for line in cleaned_lines[1:]:
-        output = _join_wrapped_line(output, line)
-    return _collapse_inline_whitespace(output)
+        _append_wrapped_line(parts, line)
+    return _collapse_inline_whitespace("".join(parts))
 
 
 def normalize_pdf_text_for_storage(text: str) -> str:
@@ -248,63 +247,60 @@ def normalize_pdf_text_for_storage(text: str) -> str:
     output_lines: list[str] = []
     paragraph_buffer: list[str] = []
     in_code_fence = False
-    in_list_context = False
+    list_parts: list[str] = []
 
-    def _flush_paragraph_buffer() -> None:
-        nonlocal paragraph_buffer
+    def _flush_pending_lines() -> None:
+        if list_parts:
+            output_lines.append("".join(list_parts))
+            list_parts.clear()
         if not paragraph_buffer:
             return
         reflowed = _reflow_paragraph_lines(paragraph_buffer)
         if reflowed:
             output_lines.append(reflowed)
-        paragraph_buffer = []
+        paragraph_buffer.clear()
 
     for raw_line in raw_lines:
         line = raw_line.rstrip()
         stripped = line.strip()
 
         if _CODE_FENCE_RE.match(stripped):
-            _flush_paragraph_buffer()
+            _flush_pending_lines()
             output_lines.append(line)
             in_code_fence = not in_code_fence
-            in_list_context = False
             continue
 
         if in_code_fence:
-            _flush_paragraph_buffer()
+            _flush_pending_lines()
             output_lines.append(line)
-            in_list_context = False
             continue
 
         if not stripped:
-            _flush_paragraph_buffer()
+            _flush_pending_lines()
             if output_lines and output_lines[-1] != "":
                 output_lines.append("")
-            in_list_context = False
             continue
 
         if _is_structural_line(line):
-            _flush_paragraph_buffer()
-            output_lines.append(line)
-            in_list_context = _is_list_item_line(line)
+            _flush_pending_lines()
+            if _is_list_item_line(line):
+                list_parts.append(line)
+            else:
+                output_lines.append(line)
             continue
 
-        # Preserve list continuation indentation when directly following a list item.
-        if in_list_context and _LIST_CONTINUATION_RE.match(line):
-            _flush_paragraph_buffer()
-            output_lines.append(line)
-            continue
-
-        # Treat non-structural unindented lines after list items as wrapped continuations.
-        if in_list_context and output_lines and output_lines[-1] != "":
-            _flush_paragraph_buffer()
-            output_lines[-1] = _join_wrapped_line(output_lines[-1], line)
+        if list_parts:
+            if _LIST_CONTINUATION_RE.match(line):
+                # Indented continuations start their own line, keeping indentation.
+                _flush_pending_lines()
+                list_parts.append(line)
+            else:
+                _append_wrapped_line(list_parts, _collapse_inline_whitespace(line))
             continue
 
         paragraph_buffer.append(line)
-        in_list_context = False
 
-    _flush_paragraph_buffer()
+    _flush_pending_lines()
     while output_lines and output_lines[-1] == "":
         output_lines.pop()
 
