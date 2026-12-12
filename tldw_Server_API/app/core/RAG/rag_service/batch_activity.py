@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from threading import Lock
 from typing import Any
 
+from tldw_Server_API.app.core.Utils.app_services import app_services
+
 from .batch_processing import BatchStatus
 
 _HISTORY_LIMIT = 20
@@ -140,13 +142,11 @@ class BatchActivity:
                 self._succeeded += int(status == BatchStatus.COMPLETED)
 
 
-_activity = BatchActivity()
-
-
 def _reset_worker() -> None:
     """A prefork server must not inherit the parent's lock, history or worker ID."""
-    global _activity
-    _activity = BatchActivity()
+    services = app_services()
+    services.rag_batch_lock = Lock()
+    services.rag_batch_activity = None
 
 
 if hasattr(os, "register_at_fork"):
@@ -155,12 +155,14 @@ if hasattr(os, "register_at_fork"):
 
 def get_batch_activity() -> BatchActivity:
     """Use one live registry for both submission and management routes in a worker."""
-    return _activity
+    services = app_services()
+    with services.rag_batch_lock:
+        if services.rag_batch_activity is None:
+            services.rag_batch_activity = BatchActivity()
+        return services.rag_batch_activity
 
 
-async def run_observed_batch(
-    pipeline: Callable[..., Awaitable[list[Any]]], **kwargs: Any
-) -> tuple[str, list[Any]]:
+async def run_observed_batch(pipeline: Callable[..., Awaitable[list[Any]]], **kwargs: Any) -> tuple[str, list[Any]]:
     """Assign each new or resumed execution a unique ID in the current worker."""
     job_id = uuid.uuid4().hex
     results = await get_batch_activity().run(pipeline, job_id=job_id, **kwargs)
