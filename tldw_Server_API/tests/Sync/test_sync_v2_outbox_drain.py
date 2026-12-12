@@ -1,0 +1,989 @@
+"""The Sync v2 outbox drain (#3182, Wave 12 lane 12B; sync doc §4.2).
+
+A save outside the log (the unversioned ``/chat/completions`` save, and later
+the direct deletes of decision 35) records in its own ChaChaNotes transaction
+that an object still has to be published. The drain publishes each such object
+as the envelope a routed write emits: a first-revision ``server-origin``
+envelope, accepted and already applied, with object state, read back from the
+stored row. No materializer runs, so the owner's rows are never rewritten.
+
+Three commits are involved, and each gap is covered here:
+
+1. the owner's row and its outbox row (one ChaChaNotes transaction);
+2. the Sync record, inside the dataset projection fence;
+3. the delete of the outbox row.
+
+Between 1 and 2 the row may be deleted (it is then published by id only,
+#3198) or published by a routed write (the outbox row is dropped). If 2 is
+lost, the rows stay pending and the next drain publishes them. If 3 is lost,
+the next drain finds the history and drops the rows. A tombstone that upgrades
+a create between 2 and 3 survives and is published next.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tldw_Server_API.app.api.v1.endpoints.character_chat_sessions import _conversation_sync_payload
+from tldw_Server_API.app.api.v1.endpoints.character_messages import _applied_message_object
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
+from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
+from tldw_Server_API.app.core.Sync.v2.adapters import AdapterDeferred, AdapterRejected
+from tldw_Server_API.app.core.Sync.v2.chat_payloads import (
+    conversation_sync_payload,
+    message_sync_payload,
+    message_tombstone_payload,
+)
+from tldw_Server_API.app.core.Sync.v2.errors import SyncMaterializationBusyError
+from tldw_Server_API.app.core.Sync.v2.models import SyncEnvelope, SyncEnvelopeCreate
+from tldw_Server_API.app.core.Sync.v2.outbox import SyncOutboxDrainResult, drain_sync_outbox
+from tldw_Server_API.app.core.Sync.v2.server_origin import (
+    CLIENT_PRIVATE_SERVER_FRONTEND_LIMITATION_CODE,
+    SERVER_ORIGIN_DEVICE_ID,
+    AppliedServerOriginObject,
+    delete_unenrolled_server_origin_objects,
+)
+from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
+from tldw_Server_API.tests.Sync.test_sync_v2_native_history_capture import (
+    USER,
+    _block_dataset,
+    _dataset_id,
+    _pull,
+)
+from tldw_Server_API.tests.Sync.test_sync_v2_native_history_capture import _apply_to_replica as _apply_appends
+from tldw_Server_API.tests.Sync.test_sync_v2_native_history_capture import chacha_db as chacha_db
+from tldw_Server_API.tests.Sync.test_sync_v2_native_history_capture import projection_db as projection_db
+from tldw_Server_API.tests.Sync.test_sync_v2_native_history_capture import sync_service as sync_service
+from tldw_Server_API.tests.Sync.test_sync_v2_unenrolled_delete import (
+    LEGACY_CHAT,
+    LEGACY_QUESTION,
+    _blocker,
+    _deliver,
+    _leave_the_old_bug_behind,
+    _legacy_chat,
+)
+from tldw_Server_API.tests.Sync.test_sync_v2_unenrolled_delete import replica as replica
+
+pytestmark = pytest.mark.integration
+
+CHAT = "outbox-chat"
+SYSTEM = "outbox-system"
+QUESTION = "outbox-question"
+ANSWER = "outbox-answer"
+TURN = [CHAT, SYSTEM, QUESTION, ANSWER]
+DOMAINS = ["chat.conversation", "chat.message", "notes.note"]
+
+
+# ---------------------------------------------------------------------------
+# Helpers: what lane 12C's save writes, and what the log and the outbox hold
+# ---------------------------------------------------------------------------
+
+
+def _save_chat(db: CharactersRAGDB, chat_id: str = CHAT, *, enqueue: bool = True, **fields: Any) -> str:
+    """Create a chat and its outbox row in one transaction, as the completion save does."""
+    with db.transaction() as conn:
+        db.add_conversation({"id": chat_id, "title": "Saved by a completion", "client_id": USER, **fields}, conn=conn)
+        if enqueue:
+            db.sync_outbox.enqueue(conn, owner_id=USER, domain="chat.conversation", object_id=chat_id)
+    return chat_id
+
+
+def _save_message(
+    db: CharactersRAGDB,
+    message_id: str,
+    *,
+    chat_id: str = CHAT,
+    sender: str = "user",
+    parent: str | None = None,
+    enqueue: bool = True,
+    **fields: Any,
+) -> str:
+    """Save a message and its outbox row in one transaction, as the completion save does."""
+    with db.transaction() as conn:
+        db.add_message(
+            {
+                "id": message_id,
+                "conversation_id": chat_id,
+                "sender": sender,
+                "content": f"{message_id} text",
+                "parent_message_id": parent,
+                **fields,
+            },
+            conn=conn,
+        )
+        if enqueue:
+            db.sync_outbox.enqueue(
+                conn, owner_id=USER, domain="chat.message", object_id=message_id, conversation_id=chat_id
+            )
+    return message_id
+
+
+def _save_turn(db: CharactersRAGDB) -> None:
+    """A completion's turn: the chat, its system row, the question and the answer."""
+    _save_chat(db)
+    _save_message(db, SYSTEM, sender="system")
+    _save_message(db, QUESTION, sender="user", parent=SYSTEM)
+    _save_message(db, ANSWER, sender="assistant", parent=QUESTION)
+
+
+def _enqueue_tombstone(db: CharactersRAGDB, domain: str, object_id: str, payload: dict[str, object], **kwargs: Any) -> None:
+    with db.transaction() as conn:
+        db.sync_outbox.enqueue(conn, owner_id=USER, domain=domain, object_id=object_id, tombstone_payload=payload, **kwargs)
+
+
+def _drain(db: CharactersRAGDB, service: SyncV2Service | None, limit: int = 50) -> SyncOutboxDrainResult:
+    return drain_sync_outbox(db, user_id=USER, sync_service=service, limit=limit)
+
+
+def _result(published: int = 0, dropped: int = 0, failed: int = 0, pending: int = 0) -> SyncOutboxDrainResult:
+    return SyncOutboxDrainResult(published=published, dropped=dropped, failed=failed, pending=pending)
+
+
+def _envelopes(service: SyncV2Service) -> list[SyncEnvelope]:
+    return service.store.list_envelopes_after(_dataset_id(service), 0, domains=DOMAINS, limit=200)
+
+
+def _log(service: SyncV2Service) -> list[tuple[str, str, str, str]]:
+    return [(item.domain, item.operation, item.object_id, item.apply_status) for item in _envelopes(service)]
+
+
+def _published_turn() -> list[tuple[str, str, str, str]]:
+    return [
+        ("chat.conversation", "upsert", CHAT, "applied"),
+        ("chat.message", "append", SYSTEM, "applied"),
+        ("chat.message", "append", QUESTION, "applied"),
+        ("chat.message", "append", ANSWER, "applied"),
+    ]
+
+
+def _outbox(db: CharactersRAGDB) -> list[dict[str, Any]]:
+    """Every outbox row of the owner, failed ones too, in sequence order."""
+    rows = db.execute_query(
+        "SELECT object_domain, object_id, kind, state, attempts, last_error_code FROM sync_outbox "
+        "WHERE owner_id = ? ORDER BY seq",
+        (USER,),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def _outbox_ids(db: CharactersRAGDB) -> list[str]:
+    return [row["object_id"] for row in _outbox(db)]
+
+
+def _state(service: SyncV2Service, domain: str, object_id: str):
+    return service.store.get_object_state(_dataset_id(service), domain, object_id)
+
+
+def _resolve_blocker(service: SyncV2Service) -> None:
+    blocker = _blocker(service)
+    service.resolve_conflict(
+        user_id=USER, conflict_id=blocker.conflict_id, dataset_id=_dataset_id(service), action="skip"
+    )
+    assert _blocker(service) is None
+
+
+@contextmanager
+def _patched(target: Any, name: str, replacement: Callable[..., Any]) -> Iterator[None]:
+    original = getattr(target, name)
+    setattr(target, name, replacement)
+    try:
+        yield
+    finally:
+        setattr(target, name, original)
+
+
+# ---------------------------------------------------------------------------
+# Publication
+# ---------------------------------------------------------------------------
+
+
+def test_a_saved_turn_publishes_as_applied_server_origin_envelopes_in_outbox_order(
+    chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    _save_turn(chacha_db)
+    assert _log(sync_service) == []  # gap 1-2: saved, not published yet
+    assert _outbox_ids(chacha_db) == TURN
+
+    result = _drain(chacha_db, sync_service)
+
+    assert result == _result(published=4)
+    assert _log(sync_service) == _published_turn()
+    for envelope in _envelopes(sync_service):
+        assert envelope.device_id == SERVER_ORIGIN_DEVICE_ID
+        assert envelope.status == "accepted"
+        assert (envelope.object_revision, envelope.base_server_cursor, envelope.base_object_hash) == (1, None, None)
+        assert envelope.routing_metadata["source"] == "sync_outbox"
+        assert envelope.routing_metadata["server_owner_user_id"] == USER
+        state = _state(sync_service, envelope.domain, envelope.object_id)
+        assert (state.object_revision, state.object_hash, state.latest_server_cursor, state.deleted) == (
+            1,
+            envelope.payload_hash,
+            envelope.server_cursor,
+            False,
+        )
+    messages = [item for item in _envelopes(sync_service) if item.domain == "chat.message"]
+    assert {item.parent_id for item in messages} == {CHAT}
+    assert _outbox(chacha_db) == []
+    assert _blocker(sync_service) is None
+
+
+def test_the_payloads_are_the_ones_the_routed_builders_produce(
+    chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    _save_turn(chacha_db)
+
+    _drain(chacha_db, sync_service)
+
+    conversation, *messages = _envelopes(sync_service)
+    stored_chat = chacha_db.get_conversation_by_id(CHAT)
+    assert conversation.payload == conversation_sync_payload(stored_chat) == _conversation_sync_payload(stored_chat)
+    assert conversation.payload["scope_type"] == "global"
+    for envelope in messages:
+        stored = chacha_db.get_message_by_id(envelope.object_id)
+        assert envelope.payload == message_sync_payload(stored, USER)
+        assert envelope.payload == _applied_message_object(chacha_db, envelope.object_id, USER).payload
+    assert [item.payload["parent_message_id"] for item in messages] == [None, SYSTEM, QUESTION]
+    assert [item.payload["sender"] for item in messages] == ["system", "user", "assistant"]
+
+
+def test_a_message_is_published_as_its_stored_text_without_image_bytes(
+    chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    """Owner decision 34: rows M1 cannot fully carry go as text; image bytes stay on the server."""
+    _save_chat(chacha_db)
+    _save_message(chacha_db, QUESTION, content="what is this?", image_data=b"\x89PNG-bytes", image_mime_type="image/png")
+    _save_message(chacha_db, ANSWER, sender="tool", content='{"result": 42}', parent=QUESTION)
+
+    assert _drain(chacha_db, sync_service) == _result(published=3)
+
+    _conversation, question, tool = _envelopes(sync_service)
+    assert question.payload["content"] == "what is this?"
+    assert "image" not in str(question.payload)
+    assert (tool.payload["sender"], tool.payload["content"]) == ("tool", '{"result": 42}')
+
+
+def test_a_second_device_pulls_and_applies_the_turn(
+    tmp_path: Path, chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    _save_turn(chacha_db)
+    _drain(chacha_db, sync_service)
+
+    pulled = _pull(sync_service)
+
+    assert [(item.domain, item.operation, item.object_id) for item in pulled] == [
+        (domain, operation, object_id) for domain, operation, object_id, _status in _published_turn()
+    ]
+    device = CharactersRAGDB(db_path=str(tmp_path / "device" / "ChaChaNotes.db"), client_id="offline-device")
+    try:
+        _apply_appends(device, pulled)
+        assert device.get_conversation_by_id(CHAT)["title"] == "Saved by a completion"
+        fields = ("id", "conversation_id", "parent_message_id", "sender", "content", "timestamp")
+        assert [{key: row[key] for key in fields} for row in device.get_messages_for_conversation(CHAT)] == [
+            {key: row[key] for key in fields} for row in chacha_db.get_messages_for_conversation(CHAT)
+        ]
+    finally:
+        device.close_all_connections()
+
+
+def test_repair_leaves_the_owners_rows_untouched(chacha_db: CharactersRAGDB, sync_service: SyncV2Service) -> None:
+    """No materializer ran and none rewrites the rows on replay: no ``sync_v2`` metadata is stamped."""
+    _save_turn(chacha_db)
+    _drain(chacha_db, sync_service)
+    chat_before = chacha_db.get_conversation_by_id(CHAT)
+    messages_before = [chacha_db.get_message_by_id(message_id) for message_id in TURN[1:]]
+
+    report = sync_service.repair(
+        user_id=USER, dataset_id=_dataset_id(sync_service), domains=["chat.conversation", "chat.message"]
+    )
+
+    assert (report.applied_count, report.failed_count, report.conflict_count) == (4, 0, 0)
+    assert chacha_db.get_conversation_by_id(CHAT) == chat_before
+    assert [chacha_db.get_message_by_id(message_id) for message_id in TURN[1:]] == messages_before
+    assert [chacha_db.get_message_metadata(message_id) for message_id in TURN[1:]] == [None, None, None]
+    assert chacha_db.count_messages_for_conversation(CHAT) == 3
+
+
+def test_the_limit_bounds_a_pass_and_the_next_pass_goes_on_in_order(
+    chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    _save_turn(chacha_db)
+
+    assert _drain(chacha_db, sync_service, limit=2) == _result(published=2)
+    assert _log(sync_service) == _published_turn()[:2]
+    assert _outbox_ids(chacha_db) == [QUESTION, ANSWER]
+
+    assert _drain(chacha_db, sync_service, limit=2) == _result(published=2)
+    assert _log(sync_service) == _published_turn()
+    assert _outbox(chacha_db) == []
+
+
+def test_an_empty_outbox_is_a_no_op(chacha_db: CharactersRAGDB, sync_service: SyncV2Service) -> None:
+    assert _drain(chacha_db, sync_service) == _result()
+    assert _log(sync_service) == []
+
+
+# ---------------------------------------------------------------------------
+# Idempotency, and the gaps between the three commits
+# ---------------------------------------------------------------------------
+
+
+def test_a_second_drain_publishes_nothing(chacha_db: CharactersRAGDB, sync_service: SyncV2Service) -> None:
+    _save_turn(chacha_db)
+    _drain(chacha_db, sync_service)
+
+    assert _drain(chacha_db, sync_service) == _result()
+    assert _log(sync_service) == _published_turn()
+
+
+def test_a_row_whose_object_already_has_history_is_dropped_without_publishing(
+    chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    _save_turn(chacha_db)
+    _drain(chacha_db, sync_service)
+    for object_id in TURN:
+        with chacha_db.transaction() as conn:
+            domain = "chat.conversation" if object_id == CHAT else "chat.message"
+            chacha_db.sync_outbox.enqueue(
+                conn, owner_id=USER, domain=domain, object_id=object_id, conversation_id=None if object_id == CHAT else CHAT
+            )
+
+    assert _drain(chacha_db, sync_service) == _result(dropped=4)
+    assert _log(sync_service) == _published_turn()
+    assert _outbox(chacha_db) == []
+
+
+def test_a_lost_sync_commit_leaves_the_rows_pending_and_the_next_drain_publishes_them(
+    chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    """Gap 2: the Sync transaction fails after recording the objects, so it records none of them."""
+    from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+
+    _save_turn(chacha_db)
+    original = SyncDatabase.materialization_transaction
+
+    @contextmanager
+    def failing_commit(self, keys, **kwargs):
+        with original(self, keys, **kwargs) as connection:
+            yield connection
+            raise DatabaseError("SQLite transaction commit failed")
+
+    with _patched(SyncDatabase, "materialization_transaction", failing_commit):
+        result = _drain(chacha_db, sync_service)
+
+    assert result == _result(pending=4)
+    assert _log(sync_service) == []
+    assert all(_state(sync_service, "chat.message", object_id) is None for object_id in TURN[1:])
+    first, *rest = _outbox(chacha_db)
+    assert (first["object_id"], first["state"], first["attempts"]) == (CHAT, "pending", 1)
+    assert first["last_error_code"]
+    assert [(row["state"], row["attempts"]) for row in rest] == [("pending", 0)] * 3
+
+    assert _drain(chacha_db, sync_service) == _result(published=4)
+    assert _log(sync_service) == _published_turn()
+    assert _outbox(chacha_db) == []
+
+
+def test_a_lost_outbox_delete_is_cleaned_up_by_the_next_drain(
+    chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    """Gap 3: the Sync record committed and the outbox delete did not."""
+    _save_turn(chacha_db)
+
+    def lost_delete(*_args: Any, **_kwargs: Any) -> int:
+        raise CharactersRAGDBError("ChaChaNotes write failed")
+
+    with _patched(chacha_db.sync_outbox, "delete", lost_delete):
+        assert _drain(chacha_db, sync_service) == _result(published=4)
+    assert _log(sync_service) == _published_turn()
+    assert _outbox_ids(chacha_db) == TURN
+
+    assert _drain(chacha_db, sync_service) == _result(dropped=4)
+    assert _log(sync_service) == _published_turn()
+    assert _outbox(chacha_db) == []
+
+
+def test_a_tombstone_that_upgrades_a_create_between_the_sync_commit_and_the_outbox_delete_is_published_next(
+    chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    """The kind guard keeps the tombstone; its object now has a live head, which the next drain tombstones."""
+    _save_turn(chacha_db)
+    real_delete = chacha_db.sync_outbox.delete
+    tombstone = message_tombstone_payload(ANSWER, CHAT, USER)
+
+    def delete_after_a_direct_delete(seqs: Any, *, kind: str | None = None) -> int:
+        # The owner deletes the answer between commits 2 and 3, and the delete records its tombstone.
+        if chacha_db.get_message_by_id(ANSWER) is not None:
+            with chacha_db.transaction() as conn:
+                chacha_db.soft_delete_message(ANSWER, 1, conn=conn)
+                chacha_db.sync_outbox.enqueue(
+                    conn,
+                    owner_id=USER,
+                    domain="chat.message",
+                    object_id=ANSWER,
+                    conversation_id=CHAT,
+                    tombstone_payload=tombstone,
+                )
+        return real_delete(seqs, kind=kind)
+
+    with _patched(chacha_db.sync_outbox, "delete", delete_after_a_direct_delete):
+        assert _drain(chacha_db, sync_service) == _result(published=4)
+    assert [(row["object_id"], row["kind"], row["state"]) for row in _outbox(chacha_db)] == [
+        (ANSWER, "tombstone", "pending")
+    ]
+
+    assert _drain(chacha_db, sync_service) == _result(published=1)
+
+    assert _log(sync_service) == [*_published_turn(), ("chat.message", "tombstone", ANSWER, "applied")]
+    append, deleted = [item for item in _envelopes(sync_service) if item.object_id == ANSWER]
+    assert (deleted.base_server_cursor, deleted.base_object_revision, deleted.base_object_hash) == (
+        append.server_cursor,
+        1,
+        append.payload_hash,
+    )
+    assert (deleted.object_revision, deleted.parent_id, deleted.payload) == (2, CHAT, tombstone)
+    state = _state(sync_service, "chat.message", ANSWER)
+    assert (state.object_revision, state.deleted, state.latest_server_cursor) == (2, True, deleted.server_cursor)
+    assert _outbox(chacha_db) == []
+    assert _blocker(sync_service) is None
+
+
+def test_two_overlapping_drains_publish_each_object_once(
+    chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    """The second drain runs completely while the first holds rows it already listed."""
+    _save_turn(chacha_db)
+    real_list = chacha_db.sync_outbox.list_pending
+    overlapped: list[SyncOutboxDrainResult] = []
+
+    def list_then_let_another_drain_run(owner_id: str, limit: int):
+        rows = real_list(owner_id, limit)
+        if not overlapped:
+            overlapped.append(SyncOutboxDrainResult(0, 0, 0, 0))
+            with _patched(chacha_db.sync_outbox, "list_pending", real_list):
+                overlapped[0] = _drain(chacha_db, sync_service)
+        return rows
+
+    with _patched(chacha_db.sync_outbox, "list_pending", list_then_let_another_drain_run):
+        first = _drain(chacha_db, sync_service)
+
+    assert overlapped == [_result(published=4)]
+    assert first == _result(dropped=4)
+    assert _log(sync_service) == _published_turn()
+    assert _outbox(chacha_db) == []
+
+
+def test_two_concurrent_drains_publish_each_object_once(
+    chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    _save_turn(chacha_db)
+    start = threading.Barrier(2)
+    errors: list[BaseException] = []
+
+    def drain() -> None:
+        try:
+            start.wait()
+            _drain(chacha_db, sync_service)
+        except BaseException as exc:  # noqa: BLE001 - surfaced by the assertion below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=drain) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+
+    assert errors == []
+    _drain(chacha_db, sync_service)  # whatever a busy fence left pending
+    assert _log(sync_service) == _published_turn()
+    assert _outbox(chacha_db) == []
+
+
+# ---------------------------------------------------------------------------
+# Blocked, busy and failing (Q8: a save never waits on Sync)
+# ---------------------------------------------------------------------------
+
+
+def test_a_blocked_dataset_publishes_nothing_until_the_conflict_is_resolved(
+    chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    _save_turn(chacha_db)
+    _block_dataset(sync_service)
+    before = _log(sync_service)
+
+    assert _drain(chacha_db, sync_service) == _result(pending=4)
+    assert _drain(chacha_db, sync_service) == _result(pending=4)
+
+    assert _log(sync_service) == before
+    first, *rest = _outbox(chacha_db)
+    assert (first["object_id"], first["state"], first["attempts"], first["last_error_code"]) == (
+        CHAT,
+        "pending",
+        2,
+        "sync_projection_predecessor_unresolved",
+    )
+    assert [row["attempts"] for row in rest] == [0, 0, 0]
+
+    _resolve_blocker(sync_service)
+    assert _drain(chacha_db, sync_service) == _result(published=4)
+    assert _log(sync_service)[len(before) :] == _published_turn()
+    assert _outbox(chacha_db) == []
+
+
+def test_a_blocked_dataset_still_drops_rows_that_need_nothing_new(
+    chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    """Rows before the first one that needs new history settle; the pass stops there."""
+    _save_chat(chacha_db)
+    _save_message(chacha_db, QUESTION)
+    _drain(chacha_db, sync_service)
+    with chacha_db.transaction() as conn:
+        chacha_db.sync_outbox.enqueue(conn, owner_id=USER, domain="chat.conversation", object_id=CHAT)
+    _save_message(chacha_db, ANSWER, sender="assistant", parent=QUESTION)
+    _block_dataset(sync_service)
+
+    assert _drain(chacha_db, sync_service) == _result(dropped=1, pending=1)
+    assert _outbox_ids(chacha_db) == [ANSWER]
+
+
+def test_a_stranded_server_tombstone_is_settled_before_publishing(
+    chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    _legacy_chat(chacha_db, messages=(LEGACY_QUESTION,))
+    _leave_the_old_bug_behind(sync_service, LEGACY_QUESTION, LEGACY_CHAT)
+    assert _blocker(sync_service) is not None
+    _save_turn(chacha_db)
+
+    assert _drain(chacha_db, sync_service) == _result(published=4)
+
+    assert _blocker(sync_service) is None
+    assert [entry for entry in _log(sync_service) if entry[2] in TURN] == _published_turn()
+    assert _outbox(chacha_db) == []
+
+
+def test_a_busy_fence_leaves_the_rows_pending(chacha_db: CharactersRAGDB, sync_service: SyncV2Service) -> None:
+    _save_turn(chacha_db)
+
+    @contextmanager
+    def busy(self, keys, **kwargs):
+        raise SyncMaterializationBusyError()
+        yield  # pragma: no cover
+
+    with _patched(SyncDatabase, "materialization_transaction", busy):
+        assert _drain(chacha_db, sync_service) == _result(pending=4)
+
+    assert _log(sync_service) == []
+    assert [(row["attempts"], row["last_error_code"]) for row in _outbox(chacha_db)] == [
+        (1, "sync_projection_busy"),
+        (0, None),
+        (0, None),
+        (0, None),
+    ]
+    assert _drain(chacha_db, sync_service) == _result(published=4)
+
+
+def test_a_sync_store_that_cannot_be_read_leaves_the_rows_pending(
+    monkeypatch: pytest.MonkeyPatch, chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    _save_turn(chacha_db)
+
+    def outage(_user_id: str, **_kwargs: Any):
+        raise RuntimeError("Sync store unavailable")
+
+    monkeypatch.setattr(sync_service.store, "list_datasets_for_user", outage)
+
+    assert _drain(chacha_db, sync_service) == _result(pending=4)
+    assert [row["attempts"] for row in _outbox(chacha_db)] == [1, 0, 0, 0]
+    assert all(row["state"] == "pending" for row in _outbox(chacha_db))
+
+
+def test_a_client_private_dataset_marks_the_rows_failed(
+    monkeypatch: pytest.MonkeyPatch, chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    _save_turn(chacha_db)
+    private = replace(sync_service.store.list_datasets_for_user(USER)[0], encryption_policy="client_private_v1")
+    monkeypatch.setattr(sync_service.store, "list_datasets_for_user", lambda user_id, **_kwargs: [private])
+
+    assert _drain(chacha_db, sync_service) == _result(failed=4)
+
+    assert _log(sync_service) == []
+    assert {(row["state"], row["attempts"], row["last_error_code"]) for row in _outbox(chacha_db)} == {
+        ("failed", 1, CLIENT_PRIVATE_SERVER_FRONTEND_LIMITATION_CODE)
+    }
+    assert _drain(chacha_db, sync_service) == _result()  # kept for diagnosis, never retried
+
+
+def test_a_domain_that_is_not_enrolled_marks_its_rows_failed_and_later_rows_go_on(
+    monkeypatch: pytest.MonkeyPatch, chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    _save_turn(chacha_db)
+    dataset = sync_service.store.list_datasets_for_user(USER)[0]
+    narrowed = replace(dataset, domains=[domain for domain in dataset.domains if domain != "chat.conversation"])
+    monkeypatch.setattr(sync_service.store, "list_datasets_for_user", lambda user_id, **_kwargs: [narrowed])
+
+    assert _drain(chacha_db, sync_service) == _result(published=3, failed=1)
+
+    assert _log(sync_service) == _published_turn()[1:]
+    assert [(row["object_id"], row["state"], row["last_error_code"]) for row in _outbox(chacha_db)] == [
+        (CHAT, "failed", "sync_domain_not_enrolled")
+    ]
+
+
+def test_an_adapter_refusal_marks_the_row_failed_and_later_rows_go_on(
+    monkeypatch: pytest.MonkeyPatch, chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    _save_turn(chacha_db)
+    evaluate = sync_service._evaluate_envelope
+
+    def refuse_the_question(dataset, envelope: SyncEnvelopeCreate, **kwargs: Any):
+        if envelope.object_id == QUESTION:
+            return AdapterRejected(
+                client_envelope_id=envelope.client_envelope_id, error_code="chat_payload_invalid", message="no"
+            )
+        return evaluate(dataset, envelope, **kwargs)
+
+    monkeypatch.setattr(sync_service, "_evaluate_envelope", refuse_the_question)
+
+    assert _drain(chacha_db, sync_service) == _result(published=3, failed=1)
+
+    assert [entry[2] for entry in _log(sync_service)] == [CHAT, SYSTEM, ANSWER]
+    assert [(row["object_id"], row["state"], row["attempts"], row["last_error_code"]) for row in _outbox(chacha_db)] == [
+        (QUESTION, "failed", 1, "chat_payload_invalid")
+    ]
+
+
+def test_an_adapter_that_asks_to_retry_stops_the_pass_and_keeps_what_went_before(
+    monkeypatch: pytest.MonkeyPatch, chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    _save_turn(chacha_db)
+    evaluate = sync_service._evaluate_envelope
+    defer = [True]
+
+    def defer_the_question(dataset, envelope: SyncEnvelopeCreate, **kwargs: Any):
+        if envelope.object_id == QUESTION and defer[0]:
+            return AdapterDeferred(client_envelope_id=envelope.client_envelope_id, message="later")
+        return evaluate(dataset, envelope, **kwargs)
+
+    monkeypatch.setattr(sync_service, "_evaluate_envelope", defer_the_question)
+
+    assert _drain(chacha_db, sync_service) == _result(published=2, pending=2)
+    assert _log(sync_service) == _published_turn()[:2]
+    assert [(row["object_id"], row["attempts"], row["last_error_code"]) for row in _outbox(chacha_db)] == [
+        (QUESTION, 1, "sync_adapter_deferred"),
+        (ANSWER, 0, None),
+    ]
+
+    defer[0] = False
+    assert _drain(chacha_db, sync_service) == _result(published=2)
+    assert _log(sync_service) == _published_turn()
+
+
+def test_a_stored_row_that_cannot_be_read_publishes_nothing_of_the_pass(
+    monkeypatch: pytest.MonkeyPatch, chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    """The Sync transaction is all or nothing: rows read before the failure are not published either."""
+    _save_turn(chacha_db)
+    read = chacha_db.get_message_by_id
+
+    def unreadable_answer(message_id: str, *args: Any, **kwargs: Any):
+        if message_id == ANSWER:
+            raise CharactersRAGDBError("ChaChaNotes read failed")
+        return read(message_id, *args, **kwargs)
+
+    monkeypatch.setattr(chacha_db, "get_message_by_id", unreadable_answer)
+    assert _drain(chacha_db, sync_service) == _result(pending=4)
+    assert _log(sync_service) == []
+
+    monkeypatch.setattr(chacha_db, "get_message_by_id", read)
+    assert _drain(chacha_db, sync_service) == _result(published=4)
+    assert _log(sync_service) == _published_turn()
+
+
+def test_a_tombstone_row_whose_history_is_not_applied_is_kept_as_failed(
+    chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    """No tombstone can build on an envelope that never applied; the row is kept for diagnosis."""
+    _legacy_chat(chacha_db, messages=(LEGACY_QUESTION,))
+    sync_service.store.insert_envelope(
+        SyncEnvelopeCreate(
+            dataset_id=_dataset_id(sync_service),
+            client_envelope_id="env-device-pending",
+            domain="chat.message",
+            operation="append",
+            object_id=LEGACY_QUESTION,
+            device_id="offline-device",
+            client_sequence=1,
+            object_revision=1,
+            parent_id=LEGACY_CHAT,
+            payload={"conversation_id": LEGACY_CHAT, "sender": "user", "content": "never applied"},
+            payload_hash="sha256:pending",
+            encryption_metadata={"policy": "server_trusted_v1"},
+            status="accepted",
+        )
+    )
+    with chacha_db.transaction() as conn:
+        chacha_db.soft_delete_message(LEGACY_QUESTION, 1, conn=conn)
+        chacha_db.sync_outbox.enqueue(
+            conn,
+            owner_id=USER,
+            domain="chat.message",
+            object_id=LEGACY_QUESTION,
+            conversation_id=LEGACY_CHAT,
+            tombstone_payload=message_tombstone_payload(LEGACY_QUESTION, LEGACY_CHAT, USER),
+        )
+    before = _log(sync_service)
+
+    assert _drain(chacha_db, sync_service) == _result(failed=1)
+
+    assert _log(sync_service) == before
+    assert [(row["state"], row["last_error_code"]) for row in _outbox(chacha_db)] == [
+        ("failed", "sync_object_history_not_applied")
+    ]
+
+
+def test_an_owner_without_an_active_profile_has_their_rows_dropped(
+    monkeypatch: pytest.MonkeyPatch, chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    _save_turn(chacha_db)
+    monkeypatch.setattr(sync_service.store, "list_datasets_for_user", lambda user_id, **_kwargs: [])
+
+    assert _drain(chacha_db, sync_service) == _result(dropped=4)
+
+    assert _log(sync_service) == []
+    assert _outbox(chacha_db) == []
+
+
+def test_without_a_sync_service_the_rows_are_dropped(chacha_db: CharactersRAGDB, sync_service: SyncV2Service) -> None:
+    """The caller found no active profile for the owner (not a lookup failure)."""
+    _save_turn(chacha_db)
+
+    assert _drain(chacha_db, None) == _result(dropped=4)
+
+    assert _outbox(chacha_db) == []
+    assert _log(sync_service) == []
+
+
+# ---------------------------------------------------------------------------
+# Deletes (#3198, decision 35)
+# ---------------------------------------------------------------------------
+
+
+def test_a_row_deleted_before_its_drain_is_published_by_id_and_a_device_applies_it_as_a_no_op(
+    chacha_db: CharactersRAGDB,
+    sync_service: SyncV2Service,
+    replica: tuple[SyncV2Service, CharactersRAGDB],
+) -> None:
+    _save_turn(chacha_db)
+    assert chacha_db.soft_delete_message(ANSWER, 1) is True  # deleted outside Sync, before the drain
+
+    assert _drain(chacha_db, sync_service) == _result(published=4)
+
+    assert _log(sync_service) == [*_published_turn()[:3], ("chat.message", "tombstone", ANSWER, "applied")]
+    tombstone = _envelopes(sync_service)[-1]
+    assert tombstone.payload == message_tombstone_payload(ANSWER, CHAT, USER)
+    assert "content" not in tombstone.payload
+    assert ANSWER + " text" not in str([item.payload for item in _envelopes(sync_service)])
+    assert (tombstone.object_revision, tombstone.base_server_cursor, tombstone.parent_id) == (1, None, CHAT)
+    assert _state(sync_service, "chat.message", ANSWER).deleted is True
+
+    replica_service, replica_db = replica
+    delivered = _deliver(replica_service, _pull(sync_service))
+    assert [item.apply_status for item in delivered.accepted] == ["applied"] * 4, (
+        delivered.rejected,
+        delivered.conflicts,
+    )
+    assert replica_db.get_message_by_id(ANSWER, include_deleted=True) is None
+    assert _blocker(replica_service) is None
+
+
+def test_a_chat_deleted_before_its_drain_publishes_only_ids(
+    chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    _save_turn(chacha_db)
+    assert chacha_db.soft_delete_conversation(CHAT, 1) is True
+
+    assert _drain(chacha_db, sync_service) == _result(published=4)
+
+    assert _log(sync_service) == [
+        ("chat.conversation", "tombstone", CHAT, "applied"),
+        ("chat.message", "tombstone", SYSTEM, "applied"),
+        ("chat.message", "tombstone", QUESTION, "applied"),
+        ("chat.message", "tombstone", ANSWER, "applied"),
+    ]
+    payloads = str([item.payload for item in _envelopes(sync_service)])
+    assert "Saved by a completion" not in payloads
+    assert " text" not in payloads
+
+
+def test_a_row_a_routed_delete_already_tombstoned_is_dropped(
+    chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    """The delete route published the id-only tombstone between the save and the drain; its content never goes."""
+    _save_turn(chacha_db)
+    delete_unenrolled_server_origin_objects(
+        sync_service,
+        user_id=USER,
+        objects=[("chat.message", ANSWER)],
+        delete=lambda _objects: chacha_db.soft_delete_message(ANSWER, 1),
+        tombstones=[
+            AppliedServerOriginObject(
+                domain="chat.message",
+                operation="tombstone",
+                object_id=ANSWER,
+                parent_id=CHAT,
+                payload=message_tombstone_payload(ANSWER, CHAT, USER),
+            )
+        ],
+    )
+
+    assert _drain(chacha_db, sync_service) == _result(published=3, dropped=1)
+
+    assert _log(sync_service) == [("chat.message", "tombstone", ANSWER, "applied"), *_published_turn()[:3]]
+    assert _outbox(chacha_db) == []
+
+
+def test_a_tombstone_row_of_an_object_sync_never_saw_is_published_with_its_own_payload(
+    chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    """Decision 35: a direct delete that could not publish (blocked, or Sync failed) left its tombstone here."""
+    _legacy_chat(chacha_db, messages=(LEGACY_QUESTION,))
+    payload = message_tombstone_payload(LEGACY_QUESTION, LEGACY_CHAT, USER)
+    with chacha_db.transaction() as conn:
+        chacha_db.soft_delete_message(LEGACY_QUESTION, 1, conn=conn)
+        chacha_db.sync_outbox.enqueue(
+            conn,
+            owner_id=USER,
+            domain="chat.message",
+            object_id=LEGACY_QUESTION,
+            conversation_id=LEGACY_CHAT,
+            tombstone_payload=payload,
+        )
+
+    assert _drain(chacha_db, sync_service) == _result(published=1)
+
+    [tombstone] = _envelopes(sync_service)
+    assert (tombstone.operation, tombstone.object_id, tombstone.parent_id, tombstone.payload) == (
+        "tombstone",
+        LEGACY_QUESTION,
+        LEGACY_CHAT,
+        payload,
+    )
+    assert tombstone.apply_status == "applied"
+    assert _state(sync_service, "chat.message", LEGACY_QUESTION).deleted is True
+
+
+def test_a_tombstone_row_whose_row_is_still_live_publishes_nothing(
+    chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    """A delete never publishes a row the owner still holds; such a record is stale and goes."""
+    _legacy_chat(chacha_db, messages=(LEGACY_QUESTION,))
+    _enqueue_tombstone(
+        chacha_db,
+        "chat.message",
+        LEGACY_QUESTION,
+        message_tombstone_payload(LEGACY_QUESTION, LEGACY_CHAT, USER),
+        conversation_id=LEGACY_CHAT,
+    )
+
+    assert _drain(chacha_db, sync_service) == _result(dropped=1)
+    assert _log(sync_service) == []
+    assert _outbox(chacha_db) == []
+
+
+def test_a_note_purge_that_could_not_publish_is_published_by_id(
+    chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    payload = {"deleted_at": "2026-12-11T10:00:00+00:00", "reason": "user_purged"}
+    _enqueue_tombstone(chacha_db, "notes.note", "purged-note", payload)
+
+    assert _drain(chacha_db, sync_service) == _result(published=1)
+
+    [tombstone] = _envelopes(sync_service)
+    assert (tombstone.domain, tombstone.operation, tombstone.object_id, tombstone.payload) == (
+        "notes.note",
+        "tombstone",
+        "purged-note",
+        payload,
+    )
+    assert _state(sync_service, "notes.note", "purged-note").deleted is True
+
+
+def test_a_note_create_row_is_kept_as_failed(chacha_db: CharactersRAGDB, sync_service: SyncV2Service) -> None:
+    """No Wave 12 writer enqueues a note create; the drain does not guess its payload."""
+    with chacha_db.transaction() as conn:
+        chacha_db.sync_outbox.enqueue(conn, owner_id=USER, domain="notes.note", object_id="note-1")
+
+    assert _drain(chacha_db, sync_service) == _result(failed=1)
+    assert [(row["state"], row["last_error_code"]) for row in _outbox(chacha_db)] == [
+        ("failed", "sync_outbox_create_unsupported")
+    ]
+    assert _log(sync_service) == []
+
+
+# ---------------------------------------------------------------------------
+# What is never published
+# ---------------------------------------------------------------------------
+
+
+def test_a_message_in_a_chat_another_dataset_holds_is_not_published(
+    chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    """Q9: that chat's history belongs to the other dataset (§5.2, route 3)."""
+    sync_service.enroll_dataset(user_id=USER, dataset_id="second-dataset", domains=["chat.conversation", "chat.message"])
+    pushed = sync_service.push(
+        user_id=USER,
+        dataset_id="second-dataset",
+        device_id="offline-device",
+        envelopes=[
+            SyncEnvelopeCreate(
+                dataset_id="second-dataset",
+                client_envelope_id="env-second-chat",
+                domain="chat.conversation",
+                operation="upsert",
+                object_id="second-chat",
+                device_id="offline-device",
+                client_sequence=1,
+                object_revision=1,
+                payload={"title": "From the other dataset"},
+                payload_hash="sha256:second-chat",
+                encryption_metadata={"policy": "server_trusted_v1"},
+            )
+        ],
+    )
+    assert [item.apply_status for item in pushed.accepted] == ["applied"], (pushed.rejected, pushed.conflicts)
+    _save_message(chacha_db, QUESTION, chat_id="second-chat")
+
+    assert _drain(chacha_db, sync_service) == _result(dropped=1)
+
+    assert _log(sync_service) == []
+    assert _outbox(chacha_db) == []
+    assert chacha_db.get_message_by_id(QUESTION) is not None
+
+
+def test_a_workspace_chat_is_never_published(chacha_db: CharactersRAGDB, sync_service: SyncV2Service) -> None:
+    chacha_db.workspace_store.upsert_workspace("outbox-workspace", "Outbox workspace")
+    _save_chat(chacha_db, scope_type="workspace", workspace_id="outbox-workspace")
+    _save_message(chacha_db, QUESTION)
+
+    assert _drain(chacha_db, sync_service) == _result(dropped=2)
+
+    assert _log(sync_service) == []
+    assert _outbox(chacha_db) == []
+
+
+def test_another_owners_rows_are_not_drained(chacha_db: CharactersRAGDB, sync_service: SyncV2Service) -> None:
+    _save_turn(chacha_db)
+    with chacha_db.transaction() as conn:
+        chacha_db.sync_outbox.enqueue(conn, owner_id="user-2", domain="notes.note", object_id="their-note")
+
+    assert _drain(chacha_db, sync_service) == _result(published=4)
+
+    [theirs] = chacha_db.sync_outbox.list_pending("user-2", 10)
+    assert (theirs["object_id"], theirs["attempts"]) == ("their-note", 0)
+    assert _log(sync_service) == _published_turn()

@@ -6,7 +6,7 @@ import hashlib
 import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import TypeVar
+from typing import Literal, TypeVar
 from uuid import uuid4
 
 from loguru import logger
@@ -24,6 +24,7 @@ from .models import (
     CLIENT_PRIVATE_SERVER_FRONTEND_LIMITATION_CODE,
     CLIENT_PRIVATE_SERVER_FRONTEND_LIMITATION_MESSAGE,
     DEFAULT_M1_ENCRYPTION_POLICY,
+    SyncConflict,
     SyncDataset,
     SyncDomain,
     SyncEnvelope,
@@ -115,6 +116,34 @@ class SyncServerOriginBaseChangedError(SyncStoreError):
         super().__init__("The Sync object changed since its state was read.")
         self.object_id = object_id
         self.error_code = "sync_server_origin_base_changed"
+
+
+class SyncServerOriginRefusedError(SyncStoreError):
+    """Raised when the domain adapter refuses an applied capture, before anything is stored.
+
+    ``retryable`` is set for an adapter that asks to be retried later (deferred,
+    or a rejection it marks retryable); any other refusal stands.
+    """
+
+    def __init__(self, outcome: AdapterRejected | AdapterDeferred | AdapterConflict | object) -> None:
+        if isinstance(outcome, (AdapterRejected, AdapterDeferred)):
+            message = outcome.message
+        elif isinstance(outcome, AdapterConflict):
+            message = outcome.message or "Sync server-origin mutation conflicted"
+        else:
+            message = "Sync server-origin mutation was not accepted"
+        super().__init__(message)
+        if isinstance(outcome, AdapterRejected):
+            self.error_code = outcome.error_code
+        elif isinstance(outcome, AdapterConflict):
+            self.error_code = outcome.conflict_type
+        elif isinstance(outcome, AdapterDeferred):
+            self.error_code = "sync_adapter_deferred"
+        else:
+            self.error_code = "sync_adapter_not_accepted"
+        self.retryable = isinstance(outcome, AdapterDeferred) or (
+            isinstance(outcome, AdapterRejected) and outcome.retryable
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -664,6 +693,284 @@ def delete_unenrolled_server_origin_objects(
     return enrolled
 
 
+@dataclass(frozen=True, slots=True)
+class UnpublishedServerOriginObject:
+    """An object the owner's database holds, or held, that Sync may never have recorded.
+
+    Attributes:
+        domain: The object's domain.
+        object_id: The object's id.
+        parent_id: The chat of a ``chat.message``.
+        deleted: The owner deleted it: only its id may be published (#3198).
+    """
+
+    domain: SyncDomain
+    object_id: str
+    parent_id: str | None = None
+    deleted: bool = False
+
+
+UnpublishedObjectOutcome = Literal[
+    "published",
+    "already_published",
+    "held_by_another_dataset",
+    "withheld",
+    "refused",
+    "blocked",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class UnpublishedObjectResult:
+    """What :func:`publish_unpublished_server_origin_objects` did with one object.
+
+    ``outcome`` is one of:
+
+    * ``published``: recorded in the log, already applied.
+    * ``already_published``: the log already holds it (a create that has any
+      history, or a delete that is already a tombstone there). Nothing new.
+    * ``held_by_another_dataset``: another dataset of the owner holds it, or
+      the chat of a message (Q9). Nothing is published.
+    * ``withheld``: ``describe`` returned nothing to publish.
+    * ``refused``: it cannot be published as it stands; ``error_code`` says
+      why (the adapter refused it, or its history is not applied).
+    * ``blocked``: it needs new history and the dataset cannot take any now
+      (an unresolved conflict, or an adapter that asks to retry). ``error_code``
+      says which. Nothing after it was looked at.
+    """
+
+    item: UnpublishedServerOriginObject
+    outcome: UnpublishedObjectOutcome
+    error_code: str | None = None
+
+
+def applied_capture_refusal(service: SyncV2Service, dataset: SyncDataset, domain: SyncDomain) -> str | None:
+    """Return why an applied capture can never publish ``domain`` into ``dataset``, or ``None`` if it can.
+
+    These hold for as long as the dataset's policy, enrollment and adapters do,
+    so waiting does not help.
+    """
+
+    if not server_frontend_mutation_enabled_for_policy(dataset.encryption_policy):
+        return CLIENT_PRIVATE_SERVER_FRONTEND_LIMITATION_CODE
+    if domain not in dataset.domains:
+        return "sync_domain_not_enrolled"
+    if not service.adapters.has_domain(domain) or not service.adapters.supports_version(
+        domain, _APPLIED_CAPTURE_ADAPTER_VERSION
+    ):
+        return "unsupported_adapter_version"
+    return None
+
+
+def publish_unpublished_server_origin_objects(
+    service: SyncV2Service,
+    *,
+    user_id: str,
+    source: str,
+    objects: Sequence[UnpublishedServerOriginObject],
+    describe: Callable[[UnpublishedServerOriginObject], AppliedServerOriginObject | None],
+) -> list[UnpublishedObjectResult]:
+    """Publish, in order, objects the owner saved or deleted outside the log, as already applied.
+
+    This is the outbox drain's half of an applied capture (sync doc §4.2): the
+    owner write committed earlier, in its own transaction, and here each object
+    is recorded as the envelope a routed write would have produced, with object
+    state, already applied. No materializer runs, so the owner's rows are never
+    rewritten.
+
+    Everything happens in one Sync transaction that holds the dataset projection
+    fence. ``describe`` reads the owner's row inside it, so a routed delete or
+    rename of the same id is serialized against the publication. Per object:
+
+    * **It has Sync history** (a head or object state). A create is
+      ``already_published``: the object id is the identity, so nothing is
+      published twice. A delete whose object is already a tombstone in the log
+      is ``already_published`` too. A delete of an object the log still holds
+      live (it was published, then the owner deleted it) is recorded as a
+      tombstone on that applied state; if that history is not applied, it is
+      ``refused``.
+    * **It has none.** If another dataset of the owner holds it, or the chat
+      of a message, it is ``held_by_another_dataset`` (Q9, §5.2 route 3).
+      Otherwise ``describe`` returns what to publish: the create read back from
+      the stored row, or, for a row deleted since, its id-only tombstone, never
+      its content (#3198, §5.4). It is recorded as the object's first revision.
+
+    Before anything, a stranded tombstone that blocks the dataset is settled (as
+    ``_require_claims_publishable`` does). While another unresolved conflict
+    blocks it, objects that need new history are not published: the first such
+    object is ``blocked`` and the pass stops there, so a message never goes
+    ahead of its chat. Objects before it that need nothing new still settle.
+
+    Args:
+        service: The owner's active Sync service.
+        user_id: The owner.
+        source: Routing label of the envelopes; it also keys their ids.
+        objects: The objects, parents first.
+        describe: Builds the object to publish from the owner's database:
+            ``upsert`` or ``append`` for a live row, ``tombstone`` with an
+            id-only payload for a deleted one, or ``None`` to publish nothing.
+            For an object marked ``deleted`` only a tombstone is accepted.
+
+    Returns:
+        One result per object looked at, in order. After a ``blocked`` result
+        the remaining objects were not looked at.
+
+    Raises:
+        SyncStoreError: No active default personal dataset, a domain that is
+            not enrolled or a policy that refuses server-origin writes (check
+            :func:`applied_capture_refusal` first), the fence is unavailable or
+            busy (``SyncMaterializationBusyError``), ``describe`` raised (the
+            error is chained), or the Sync transaction failed. Nothing was
+            published.
+    """
+
+    items = list(objects)
+    if not items:
+        return []
+    domains = list(dict.fromkeys(item.domain for item in items))
+    dataset = _active_default_personal_dataset(service, user_id)
+    for domain in domains:
+        refusal = applied_capture_refusal(service, dataset, domain)
+        if refusal == CLIENT_PRIVATE_SERVER_FRONTEND_LIMITATION_CODE:
+            raise SyncServerOriginMutationNotSupportedError(dataset, domain)
+        if refusal is not None:
+            raise SyncStoreError(f"Sync cannot publish {domain} into this dataset: {refusal}")
+
+    results: list[UnpublishedObjectResult] = []
+    published: list[tuple[SyncDomain, str]] = []
+    phase = "fence"
+    try:
+        with service.store.projection_fence(dataset.dataset_id, domains) as guarded:
+            phase = "publish"
+            blocker, _settled = service.settle_stranded_tombstones(
+                user_id=user_id, dataset_id=dataset.dataset_id, store=guarded
+            )
+            others = other_datasets_of_owner(guarded, dataset.dataset_id)
+            context = SyncAdapterContext(
+                get_head=lambda domain, object_id: guarded.get_current_head(dataset.dataset_id, domain, object_id),
+                list_heads=lambda domain: service._list_current_heads_for_adapter(
+                    dataset.dataset_id, domain, store=guarded
+                ),
+            )
+            for item in items:
+                result = _publish_one_unpublished_object(
+                    service,
+                    guarded,
+                    dataset,
+                    item,
+                    user_id=user_id,
+                    source=source,
+                    blocker=blocker,
+                    others=others,
+                    context=context,
+                    describe=describe,
+                )
+                results.append(result)
+                if result.outcome == "published":
+                    published.append((item.domain, item.object_id))
+                if result.outcome == "blocked":
+                    break
+    except Exception as exc:
+        # The Sync transaction rolled back as a whole: nothing in it was published.
+        if isinstance(exc, SyncStoreError):
+            raise
+        raise SyncStoreError(
+            "Sync could not publish the unpublished objects" if phase == "publish" else "Sync projection fence is unavailable"
+        ) from exc
+    if published:
+        logger.info(
+            "Sync published objects saved outside the log, as already applied. dataset={} source={} objects={}",
+            dataset.dataset_id,
+            source,
+            published,
+        )
+    return results
+
+
+def _publish_one_unpublished_object(
+    service: SyncV2Service,
+    guarded: SyncV2Store,
+    dataset: SyncDataset,
+    item: UnpublishedServerOriginObject,
+    *,
+    user_id: str,
+    source: str,
+    blocker: SyncConflict | None,
+    others: Sequence[SyncDataset],
+    context: SyncAdapterContext,
+    describe: Callable[[UnpublishedServerOriginObject], AppliedServerOriginObject | None],
+) -> UnpublishedObjectResult:
+    """Decide and record one object inside the fence of :func:`publish_unpublished_server_origin_objects`."""
+
+    head = guarded.get_current_head(dataset.dataset_id, item.domain, item.object_id)
+    state = guarded.get_object_state(dataset.dataset_id, item.domain, item.object_id)
+    base: SyncObjectState | None = None
+    if head is not None or state is not None:
+        if not item.deleted or _is_tombstoned(head, state):
+            return UnpublishedObjectResult(item, "already_published")
+        if (
+            head is None
+            or state is None
+            or head.apply_status != "applied"
+            or head.server_cursor != state.latest_server_cursor
+        ):
+            # No tombstone can build on history that is not applied.
+            return UnpublishedObjectResult(item, "refused", "sync_object_history_not_applied")
+        base = state
+    elif _held_by_another_dataset(guarded, dataset, item, others):
+        return UnpublishedObjectResult(item, "held_by_another_dataset")
+    if blocker is not None:
+        return UnpublishedObjectResult(item, "blocked", SyncMaterializationPredecessorError.error_code)
+
+    described = describe(item)
+    if described is None:
+        return UnpublishedObjectResult(item, "withheld")
+    if (described.domain, described.object_id) != (item.domain, item.object_id):
+        raise SyncStoreError("Sync can publish only the object it was asked about")
+    if (item.deleted or base is not None) and described.operation != "tombstone":
+        raise SyncStoreError("Sync publishes only the id-only tombstone of an object the owner deleted")
+    if base is None and described.operation not in {*_APPLIED_CAPTURE_OPERATIONS, "tombstone"}:
+        raise SyncStoreError("Sync applied capture records only newly created or deleted objects")
+    try:
+        _record_applied_object(
+            service, guarded, dataset, described, user_id=user_id, source=source, context=context, base=base
+        )
+    except SyncServerOriginRefusedError as exc:
+        return UnpublishedObjectResult(item, "blocked" if exc.retryable else "refused", exc.error_code)
+    return UnpublishedObjectResult(item, "published")
+
+
+def _is_tombstoned(head: SyncEnvelope | None, state: SyncObjectState | None) -> bool:
+    if head is not None:
+        return head.deleted or head.operation == "tombstone"
+    return state is not None and state.deleted
+
+
+def _held_by_another_dataset(
+    guarded: SyncV2Store,
+    dataset: SyncDataset,
+    item: UnpublishedServerOriginObject,
+    others: Sequence[SyncDataset],
+) -> bool:
+    """Q9: the object, or the chat of a message, came from another dataset of the owner."""
+
+    if held_by_another_dataset(
+        guarded, dataset_id=dataset.dataset_id, domain=item.domain, object_id=item.object_id, others=others
+    ):
+        return True
+    return (
+        item.domain == "chat.message"
+        and item.parent_id is not None
+        and held_by_another_dataset(
+            guarded,
+            dataset_id=dataset.dataset_id,
+            domain="chat.conversation",
+            object_id=item.parent_id,
+            others=others,
+        )
+    )
+
+
 def default_dataset_object_state(
     service: SyncV2Service,
     *,
@@ -751,15 +1058,28 @@ def _record_applied_object(
     user_id: str,
     source: str,
     context: SyncAdapterContext,
+    base: SyncObjectState | None = None,
 ) -> SyncEnvelope:
-    """Append one first-revision envelope and mark it applied in the guarded transaction.
+    """Append one envelope the server already projected and mark it applied in the guarded transaction.
 
-    The object has no Sync history, so the envelope has no base. A tombstone
-    (the id-only delete of a row the server deleted directly) is recorded as a
-    deleted object.
+    Without ``base`` the object has no Sync history, so the envelope is its
+    first revision and has no base. A tombstone (the id-only delete of a row the
+    server deleted directly) is recorded as a deleted object.
+
+    With ``base``, the applied state of an object the server deleted since it
+    was published, the tombstone builds on it as the next revision. Only a
+    tombstone can, because the server's row is already deleted and no
+    materializer runs.
+
+    Raises:
+        SyncServerOriginRefusedError: The domain adapter refused the envelope.
+            Nothing was stored.
     """
 
     deleted = item.operation == "tombstone"
+    if base is not None and not deleted:
+        raise SyncStoreError("Sync records only a tombstone on top of an object's applied state")
+    object_revision = 1 if base is None else base.object_revision + 1
     payload_hash, payload_size = canonical_payload_hash(item.payload)
     envelope = SyncEnvelopeCreate(
         dataset_id=dataset.dataset_id,
@@ -775,7 +1095,10 @@ def _record_applied_object(
         object_id=item.object_id,
         device_id=SERVER_ORIGIN_DEVICE_ID,
         client_sequence=None,
-        object_revision=1,
+        base_server_cursor=None if base is None else base.latest_server_cursor,
+        base_object_revision=None if base is None else base.object_revision,
+        base_object_hash=None if base is None else base.object_hash,
+        object_revision=object_revision,
         parent_id=item.parent_id,
         schema_version=_APPLIED_CAPTURE_ADAPTER_VERSION,
         payload=dict(item.payload),
@@ -798,12 +1121,8 @@ def _record_applied_object(
         ),
     )
     outcome = service._evaluate_envelope(dataset, envelope, context=context)
-    if isinstance(outcome, (AdapterRejected, AdapterDeferred)):
-        raise SyncStoreError(outcome.message)
-    if isinstance(outcome, AdapterConflict):
-        raise SyncStoreError(outcome.message or "Sync server-origin mutation conflicted")
     if not isinstance(outcome, AdapterAccepted):
-        raise SyncStoreError("Sync server-origin mutation was not accepted")
+        raise SyncServerOriginRefusedError(outcome)
 
     inserted = guarded.insert_envelope(envelope)
     if inserted.server_cursor is None:
@@ -813,7 +1132,7 @@ def _record_applied_object(
             dataset_id=dataset.dataset_id,
             domain=item.domain,
             object_id=item.object_id,
-            object_revision=1,
+            object_revision=object_revision,
             object_hash=payload_hash,
             latest_server_cursor=inserted.server_cursor,
             deleted=deleted,
@@ -973,7 +1292,13 @@ def _payload_matches_idempotent_replay(
     return accepted_without_timestamp == replay_without_timestamp
 
 
-def _active_default_personal_dataset(service: SyncV2Service, user_id: str) -> SyncDataset:
+def find_default_personal_dataset(service: SyncV2Service, user_id: str) -> SyncDataset | None:
+    """Return the owner's active default personal dataset, the one server-origin writes go to.
+
+    ``None`` means the owner has no active profile: no such dataset, or it is
+    archived. A Sync store that cannot be read raises.
+    """
+
     for dataset in service.store.list_datasets_for_user(user_id):
         if (
             dataset.scope_type == "personal"
@@ -981,7 +1306,14 @@ def _active_default_personal_dataset(service: SyncV2Service, user_id: str) -> Sy
             and dataset.metadata.get("client_family") == "chatbook"
         ):
             return dataset
-    raise SyncStoreError("Sync default personal dataset was not found or is not accessible")
+    return None
+
+
+def _active_default_personal_dataset(service: SyncV2Service, user_id: str) -> SyncDataset:
+    dataset = find_default_personal_dataset(service, user_id)
+    if dataset is None:
+        raise SyncStoreError("Sync default personal dataset was not found or is not accessible")
+    return dataset
 
 
 __all__ = [
@@ -991,7 +1323,14 @@ __all__ = [
     "ServerOriginCaptureResult",
     "CLIENT_PRIVATE_SERVER_FRONTEND_LIMITATION_CODE",
     "SyncServerOriginBaseChangedError",
+    "SyncServerOriginRefusedError",
+    "UnpublishedObjectOutcome",
+    "UnpublishedObjectResult",
+    "UnpublishedServerOriginObject",
+    "applied_capture_refusal",
     "complete_server_origin_capture",
+    "find_default_personal_dataset",
+    "publish_unpublished_server_origin_objects",
     "default_dataset_object_head",
     "SyncServerOriginMaterializationError",
     "SyncServerOriginMutationNotSupportedError",
