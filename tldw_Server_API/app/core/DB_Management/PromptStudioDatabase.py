@@ -616,6 +616,7 @@ class _BackendPromptStudioDatabase(PromptStudioSessionOps, BackendPromptStudioDa
     """PostgreSQL-backed Prompt Studio database implementation."""
 
     _SCHEMA_VERSION = 1
+    _STRUCTURED_MIGRATION = "006_prompt_studio_structured_prompts.sql"
     _MIGRATION_FILES_SQL = [
         "001_prompt_studio_schema.sql",
         "003_prompt_studio_iterations.sql",
@@ -623,7 +624,7 @@ class _BackendPromptStudioDatabase(PromptStudioSessionOps, BackendPromptStudioDa
         # 003 triggers file intentionally omitted (no-op placeholder)
         # 004 FTS handled via backend abstraction
         "005_add_chunking_templates.sql",
-        "006_prompt_studio_structured_prompts.sql",
+        _STRUCTURED_MIGRATION,
     ]
 
     _FTS_CONFIG = (
@@ -711,6 +712,17 @@ class _BackendPromptStudioDatabase(PromptStudioSessionOps, BackendPromptStudioDa
             self._ensure_extensions(conn)
             if not self.backend.table_exists('prompt_studio_projects', connection=conn):
                 self._apply_postgres_migrations(conn, scripts)
+            else:
+                structured_columns = self.backend.execute(
+                    "SELECT attname FROM pg_attribute WHERE attrelid = 'prompt_studio_prompts'::regclass "
+                    "AND attname IN ('prompt_format', 'prompt_schema_version', 'prompt_definition') "
+                    "AND NOT attisdropped",
+                    connection=conn,
+                )
+                if len(structured_columns.rows) < 3:
+                    self._apply_postgres_migrations(
+                        conn, {self._STRUCTURED_MIGRATION: scripts[self._STRUCTURED_MIGRATION]}
+                    )
             tag_column = self.backend.execute(
                 "SELECT 1 FROM pg_attribute WHERE attrelid = 'prompt_studio_test_cases'::regclass "
                 "AND attname = 'tag_list_json' AND NOT attisdropped",
@@ -763,69 +775,8 @@ class _BackendPromptStudioDatabase(PromptStudioSessionOps, BackendPromptStudioDa
                     "ALTER TABLE prompt_studio_optimizations ADD COLUMN IF NOT EXISTS test_case_ids JSONB",
                     connection=conn,
                 )
-            except BackendDatabaseError:
-                # Older Postgres versions may not support IF NOT EXISTS on ADD COLUMN; fall back
-                try:
-                    # Probe column existence; if missing, add without IF NOT EXISTS
-                    self.backend.execute(
-                        "SELECT leased_until FROM prompt_studio_job_queue LIMIT 1",
-                        connection=conn,
-                    )
-                except BackendDatabaseError:
-                    self.backend.execute(
-                        "ALTER TABLE prompt_studio_job_queue ADD COLUMN leased_until TIMESTAMPTZ",
-                        connection=conn,
-                    )
-                try:
-                    self.backend.execute(
-                        "SELECT lease_owner FROM prompt_studio_job_queue LIMIT 1",
-                        connection=conn,
-                    )
-                except BackendDatabaseError:
-                    self.backend.execute(
-                        "ALTER TABLE prompt_studio_job_queue ADD COLUMN lease_owner TEXT",
-                        connection=conn,
-                    )
-                try:
-                    self.backend.execute(
-                        "SELECT test_case_ids FROM prompt_studio_optimizations LIMIT 1",
-                        connection=conn,
-                    )
-                except BackendDatabaseError:
-                    self.backend.execute(
-                        "ALTER TABLE prompt_studio_optimizations ADD COLUMN test_case_ids JSONB",
-                        connection=conn,
-                    )
-                try:
-                    self.backend.execute(
-                        "SELECT prompt_format FROM prompt_studio_prompts LIMIT 1",
-                        connection=conn,
-                    )
-                except BackendDatabaseError:
-                    self.backend.execute(
-                        "ALTER TABLE prompt_studio_prompts ADD COLUMN prompt_format TEXT NOT NULL DEFAULT 'legacy'",
-                        connection=conn,
-                    )
-                try:
-                    self.backend.execute(
-                        "SELECT prompt_schema_version FROM prompt_studio_prompts LIMIT 1",
-                        connection=conn,
-                    )
-                except BackendDatabaseError:
-                    self.backend.execute(
-                        "ALTER TABLE prompt_studio_prompts ADD COLUMN prompt_schema_version INTEGER",
-                        connection=conn,
-                    )
-                try:
-                    self.backend.execute(
-                        "SELECT prompt_definition FROM prompt_studio_prompts LIMIT 1",
-                        connection=conn,
-                    )
-                except BackendDatabaseError:
-                    self.backend.execute(
-                        "ALTER TABLE prompt_studio_prompts ADD COLUMN prompt_definition JSONB",
-                        connection=conn,
-                    )
+            except BackendDatabaseError as exc:
+                raise SchemaError(f"Failed to ensure Prompt Studio job and optimization columns: {exc}") from exc  # noqa: TRY003
         self._ensure_postgres_fts()
 
     def _ensure_extensions(self, conn) -> None:
@@ -924,6 +875,11 @@ class _BackendPromptStudioDatabase(PromptStudioSessionOps, BackendPromptStudioDa
 
         # Normalize whitespace for easier regex handling
         stmt = re.sub(r'\s+', ' ', stmt)
+
+        # PostgreSQL can replay additive migrations on a partially upgraded table.
+        stmt = re.sub(
+            r"^(ALTER TABLE \w+ ADD COLUMN )(?!IF NOT EXISTS )", r"\1IF NOT EXISTS ", stmt, flags=re.IGNORECASE
+        )
 
         # Column conversions
         stmt = re.sub(
