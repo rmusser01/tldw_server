@@ -10,7 +10,11 @@ from typing import Any, Optional, Union
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.fts_translator import FTSQueryTranslator
-from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories._common import DB_ERRORS, is_unique_violation
+from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories._common import (
+    DB_ERRORS,
+    is_unique_violation,
+    json_or_none,
+)
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import ConflictError, DatabaseError, InputError
 from tldw_Server_API.app.core.DB_Management.retry_policy import run_with_contention_retry
 
@@ -83,11 +87,6 @@ def _format_record(record: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]
     return normalised
 
 
-def _json_unless_empty(value: Any) -> Optional[str]:
-    """Callers treat empty outputs as absent (see test_case_generator/test_case_io)."""
-    return json.dumps(value) if value else None
-
-
 class TestCasesRepository:
     __test__ = False  # not a pytest class
 
@@ -131,8 +130,8 @@ class TestCasesRepository:
             name,
             case.get("description"),
             json.dumps(case.get("inputs") or {}),
-            _json_unless_empty(case.get("expected_outputs")),
-            _json_unless_empty(case.get("actual_outputs")),
+            json_or_none(case.get("expected_outputs")),
+            json_or_none(case.get("actual_outputs")),
             *_tag_columns(case.get("tags")),
             bool(case.get("is_golden", False)),
             bool(case.get("is_generated", False)),
