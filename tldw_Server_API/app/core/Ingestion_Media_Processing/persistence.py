@@ -3129,7 +3129,6 @@ async def add_media_orchestrate(
                 temp_dir_path,
                 validator=file_validator_instance,
                 allowed_extensions=allowed_exts,
-                preserve_original=form_data.keep_original_file and form_data.media_type == "document",
                 skip_archive_scanning=(
                     str(form_data.media_type).lower() == "email" and bool(getattr(form_data, "accept_archives", False))
                 ),

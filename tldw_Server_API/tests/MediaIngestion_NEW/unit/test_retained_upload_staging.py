@@ -26,7 +26,7 @@ def _upload(content=SOURCE):
 async def test_colliding_filenames_keep_distinct_originals_and_derivatives(tmp_path):
     bodies = [SOURCE, SOURCE.replace(b"Cedar", b"Oak")]
     saved, errors = await input_sourcing.save_uploaded_files(
-        [_upload(body) for body in bodies], tmp_path, FileValidator(), preserve_original=True
+        [_upload(body) for body in bodies], tmp_path, FileValidator()
     )
     assert not errors
     assert [item["original_path"].read_bytes() for item in saved] == bodies
@@ -46,7 +46,7 @@ async def test_failed_derivative_write_rejects_upload_without_leaving_partial_fi
 
     monkeypatch.setattr(Path, "open", fail_write)
     saved, errors = await input_sourcing.save_uploaded_files(
-        [_upload()], tmp_path, FileValidator(), preserve_original=True
+        [_upload()], tmp_path, FileValidator()
     )
     assert not saved
     assert len(errors) == 1

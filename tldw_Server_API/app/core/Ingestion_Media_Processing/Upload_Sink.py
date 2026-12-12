@@ -1219,19 +1219,6 @@ class FileValidator:
             return xml_content
 
 
-_default_file_validator: Optional["FileValidator"] = None
-
-
-def get_default_file_validator() -> FileValidator:
-    """The process-wide validator ingestion uses unless a caller injects its own."""
-    global _default_file_validator
-    if _default_file_validator is None:
-        from tldw_Server_API.app.core.config import YARA_RULES_PATH
-
-        _default_file_validator = FileValidator(yara_rules_path=YARA_RULES_PATH)
-    return _default_file_validator
-
-
 def _write_sanitized_copy(source: Path, text: str) -> Path:
     """Keep the validated upload intact and preserve its filename for document parsers."""
     directory = Path(tempfile.mkdtemp(prefix="sanitized_", dir=source.parent))
@@ -1244,6 +1231,19 @@ def _write_sanitized_copy(source: Path, text: str) -> Path:
         derivative.unlink(missing_ok=True)
         directory.rmdir()
         raise
+
+
+_default_file_validator: Optional["FileValidator"] = None
+
+
+def get_default_file_validator() -> FileValidator:
+    """The process-wide validator ingestion uses unless a caller injects its own."""
+    global _default_file_validator
+    if _default_file_validator is None:
+        from tldw_Server_API.app.core.config import YARA_RULES_PATH
+
+        _default_file_validator = FileValidator(yara_rules_path=YARA_RULES_PATH)
+    return _default_file_validator
 
 
 def process_and_validate_file(

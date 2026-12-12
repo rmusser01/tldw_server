@@ -96,7 +96,6 @@ async def save_uploaded_files(
     *,
     skip_archive_scanning: bool = False,
     max_upload_bytes: int | None = None,
-    preserve_original: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """
     Save uploaded files to a temporary directory, validating them via FileValidator.
@@ -107,7 +106,6 @@ async def save_uploaded_files(
         validator: Shared `FileValidator` instance.
         expected_media_type_key: Optional media-type key hint used for validation.
         allowed_extensions: Optional list of allowed file extensions.
-        preserve_original: Return the unmodified upload path alongside a sanitized working copy.
         skip_archive_scanning: When True, relaxes deep archive scanning for some types.
         max_upload_bytes: Optional server-derived bound in addition to media policy.
 
@@ -471,7 +469,7 @@ async def save_uploaded_files(
                         validator,
                         original_filename=original_filename,
                         media_type_key_override=media_key_override,
-                        preserve_original=preserve_original,
+                        preserve_original=True,
                     )
             except FileValidationError as validation_err:
                 issues = getattr(validation_err, "issues", None) or [str(validation_err)]
@@ -517,7 +515,7 @@ async def save_uploaded_files(
                 continue
 
             working_path = local_file_path
-            if preserve_original and isinstance(getattr(validation_result, "file_path", None), Path):
+            if isinstance(getattr(validation_result, "file_path", None), Path):
                 working_path = validation_result.file_path
             saved = {"path": working_path, "original_filename": original_filename, "input_ref": input_ref}
             if working_path != local_file_path:
