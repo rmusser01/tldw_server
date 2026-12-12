@@ -1840,8 +1840,8 @@ def test_rotate_encryption_keys_respects_filters_sqlite(jobs_db, monkeypatch):
     from tldw_Server_API.app.core.Security.crypto import encrypt_json_blob
 
     monkeypatch.setenv("JOBS_ENCRYPT", "true")
-    old_key = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo0NTY3ODkwMTIzNDU2Nzg5MDEy"[:44]
-    new_key = "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwQUJDREVGR0hJSktMTU5PUFFSU1RVVldY"[:44]
+    old_key = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE="
+    new_key = "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI="
     monkeypatch.setenv("WORKFLOWS_ARTIFACT_ENC_KEY", old_key)
     if encrypt_json_blob({"probe": True}) is None:
         pytest.skip("Crypto backend unavailable; skipping encryption test")
