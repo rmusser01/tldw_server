@@ -39,17 +39,21 @@ class OCRBackend(ABC):
         """
         Best-effort structured OCR result. Backends can override for richer output.
         """
-        text = self.ocr_image(image_bytes, lang)
-        fmt = normalize_ocr_format(output_format)
-        if fmt == "unknown":
-            fmt = "text"
+        return self._text_result(self.ocr_image(image_bytes, lang), output_format, prompt_preset)
+
+    def _text_result(self, text: str, output_format: str | None, prompt_preset: str | None) -> OCRResult:
+        """Keep the requested format as context, never as a claim about unparsed text."""
+        requested = normalize_ocr_format(output_format)
+        warnings = []
+        if requested not in ("text", "unknown"):
+            warnings.append(f"{self.name} returned plain text. Requested {requested} output is unsupported.")
         return OCRResult(
             text=text or "",
-            format=fmt,
-            raw=None,
+            format="text",
             meta={
-                "backend": getattr(self, "name", type(self).__name__),
+                "backend": self.name,
                 "prompt_preset": prompt_preset,
                 "output_format": output_format,
             },
+            warnings=warnings,
         )
