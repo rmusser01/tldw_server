@@ -25,6 +25,7 @@ from tldw_Server_API.app.core.TTS.kokoro_voice_mix import (
     MixTerm,
     describe_kokoro_voice,
     format_recipe,
+    is_recipe,
     normalize_voice_mix_config,
     parse_recipe,
 )
@@ -102,10 +103,7 @@ def _recipe_from_config(config: Any) -> tuple[str, dict[str, Any]] | None:
 
 def _explicit_weights(recipe: str) -> str:
     """Single-voice recipes get ``(w)`` so they never pass as a bare voice id for non-Kokoro providers."""
-    terms = parse_recipe(recipe)
-    if len(terms) == 1:
-        return f"{terms[0].voice_id}({terms[0].weight:g})"
-    return recipe
+    return recipe if is_recipe(recipe) else f"{recipe}(1)"
 
 
 def _db_path(user_id: int) -> str:

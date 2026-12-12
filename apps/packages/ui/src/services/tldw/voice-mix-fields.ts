@@ -11,4 +11,3 @@ export const pickMixFields = (value: unknown): { kind?: string; starter?: boolea
   if (typeof value.speed === "number" && Number.isFinite(value.speed)) out.speed = value.speed
   return out
 }
-
