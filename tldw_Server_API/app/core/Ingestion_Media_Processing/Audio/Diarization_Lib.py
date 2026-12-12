@@ -1048,107 +1048,26 @@ class DiarizationService:
                 logger.warning("onnxruntime or NumPy unavailable; using fallback full-span for diarization VAD")
                 return _fallback_full_span()
 
+            from .silero_frames import UnsupportedSignature, load_predictor, probability_spans
+
             try:
-                # Convert waveform to 1-D float32 numpy array
-                if hasattr(waveform, "detach") and hasattr(waveform, "cpu"):
-                    try:
-                        audio_np = waveform.detach().cpu().numpy().astype("float32")
-                    except _DIARIZATION_NONCRITICAL_EXCEPTIONS:
-                        audio_np = np_mod.asarray(waveform, dtype=np_mod.float32).reshape(-1)
-                else:
-                    audio_np = np_mod.asarray(waveform, dtype=np_mod.float32).reshape(-1)
-
-                if audio_np.ndim != 1:
-                    audio_np = audio_np.reshape(-1)
-
-                model_path_cfg = self.config.get('onnx_model_path') or "models/silero_vad/silero_vad_v6.onnx"
-                model_path = Path(model_path_cfg).expanduser()
-                if not model_path.is_absolute():
-                    model_path = (Path.cwd() / model_path).resolve()
-                if not model_path.is_file():
-                    logger.warning(f"Silero ONNX VAD model not found at {model_path}; using fallback full-span")
-                    return _fallback_full_span()
-
-                session = ort.InferenceSession(str(model_path), providers=ort.get_available_providers())
-                input_meta = session.get_inputs()[0]
-                input_name = input_meta.name
-
-                # Common Silero layout is [batch, channels, samples]; accept 2D or 3D as well.
-                if len(input_meta.shape) == 3:
-                    audio_in = audio_np.reshape(1, 1, -1)
-                elif len(input_meta.shape) == 2:
-                    audio_in = audio_np.reshape(1, -1)
-                else:
-                    # Some ONNX exports use dynamic dimensions (None) for one or
-                    # more axes. In those cases, reshaping to input_meta.shape
-                    # would fail. Fall back to a simple [batch, samples] layout.
-                    audio_in = audio_np.reshape(1, -1)
-
-                outputs = session.run(None, {input_name: audio_in})
-                if not outputs:
-                    logger.debug("ONNX VAD session returned no outputs; using fallback full-span")
-                    return _fallback_full_span()
-
-                probs = np_mod.asarray(outputs[0]).reshape(-1)
-                if probs.size == 0:
-                    logger.debug("ONNX VAD returned empty probability array; using fallback full-span")
-                    return _fallback_full_span()
-
-                # Derive window size from total samples and probability frames.
-                num_frames = int(probs.size)
-                window_size_samples = max(1, int(len(audio_np) / num_frames))
-
-                threshold = float(self.config.get('vad_threshold', DEFAULT_VAD_THRESHOLD))
-                min_silence_secs = float(self.config.get('vad_min_silence_duration', 0.25))
-                speech_pad_ms = int(self.config.get('speech_pad_ms', 400))
-                min_silence_frames = max(1, int((min_silence_secs * sample_rate) / window_size_samples))
-                pad_samples = int((speech_pad_ms / 1000.0) * sample_rate)
-
-                speech_timestamps: list[dict[str, float]] = []
-                in_speech = False
-                start_frame = 0
-                silence_run = 0
-
-                for idx, p in enumerate(probs):
-                    if p >= threshold:
-                        if not in_speech:
-                            in_speech = True
-                            start_frame = idx
-                        silence_run = 0
-                    else:
-                        if in_speech:
-                            silence_run += 1
-                            if silence_run >= min_silence_frames:
-                                # Close current speech region
-                                end_frame = max(start_frame, idx - silence_run)
-                                start_sample = max(0, start_frame * window_size_samples - pad_samples)
-                                end_sample = min(len(audio_np), (end_frame + 1) * window_size_samples + pad_samples)
-                                if end_sample > start_sample:
-                                    speech_timestamps.append({
-                                        'start': float(start_sample) / sample_rate,
-                                        'end': float(end_sample) / sample_rate,
-                                    })
-                                in_speech = False
-                                silence_run = 0
-
-                # Flush trailing region if still in speech
-                if in_speech:
-                    start_sample = max(0, start_frame * window_size_samples - pad_samples)
-                    end_sample = len(audio_np)
-                    if end_sample > start_sample:
-                        speech_timestamps.append({
-                            'start': float(start_sample) / sample_rate,
-                            'end': float(end_sample) / sample_rate,
-                        })
-
-                if not speech_timestamps:
-                    logger.debug("ONNX VAD produced no speech regions; using fallback full-span")
-                    return _fallback_full_span()
-
-                return speech_timestamps
-
-            except _DIARIZATION_NONCRITICAL_EXCEPTIONS as outer_onnx:
-                logger.warning(f"ONNX-based VAD detection failed: {outer_onnx}; using fallback full-span")
+                model_path = self.config.get("onnx_model_path") or "models/silero_vad/silero_vad_v6.onnx"
+                predictor = load_predictor(ort, Path(model_path).expanduser().resolve(), sample_rate)
+                if hasattr(waveform, "detach"):
+                    waveform = waveform.detach().cpu().numpy()
+                return probability_spans(
+                    predictor, np_mod.asarray(waveform, dtype=np_mod.float32).reshape(-1), sample_rate,
+                    float(self.config.get("vad_threshold", DEFAULT_VAD_THRESHOLD)),
+                    float(self.config.get("vad_min_silence_duration", 0.25)),
+                    int(self.config.get("speech_pad_ms", 400)),
+                )
+            except UnsupportedSignature as exc:
+                if not allow_fallback:
+                    raise DiarizationError("unsupported_onnx_signature") from exc
+                logger.warning("ONNX Silero unavailable reason=unsupported_onnx_signature")
+                return _fallback_full_span()
+            except _DIARIZATION_NONCRITICAL_EXCEPTIONS as exc:
+                logger.warning("ONNX Silero detection failed error_type={}", type(exc).__name__)
                 return _fallback_full_span()
 
         try:
@@ -1161,46 +1080,33 @@ class DiarizationService:
                         raise
                     return _fallback_full_span()
 
-            # Validate VAD utilities are loaded
-            if not self._vad_utils or 'get_speech_timestamps' not in self._vad_utils:
-                logger.debug("VAD utilities missing get_speech_timestamps; using fallback")
-                return _fallback_full_span()
-
-            if streaming and 'VADIterator' in self._vad_utils:
-                # Use streaming VAD for lower memory usage
+            if streaming and self._vad_utils and 'VADIterator' in self._vad_utils:
                 try:
+                    from copy import deepcopy
+
+                    from .silero_frames import iterator_spans
+
                     VADIterator = self._get_vad_utility('VADIterator')
                     vad_iterator = VADIterator(
-                        model=self._vad_model,
+                        model=deepcopy(self._vad_model) if hasattr(self._vad_model, "reset_states") else self._vad_model,
                         threshold=self.config['vad_threshold'],
                         sampling_rate=sample_rate,
                         min_silence_duration_ms=int(self.config['vad_min_silence_duration'] * 1000),
                         speech_pad_ms=int(self.config.get('vad_speech_pad_ms', 30))
                     )
 
-                    # Process in chunks for streaming
-                    chunk_size = int(sample_rate * 10)  # 10 second chunks
-                    speech_timestamps = []
-
-                    for i in range(0, len(waveform), chunk_size):
-                        chunk = waveform[i:i + chunk_size]
-                        speech_dict = vad_iterator(chunk, return_seconds=False)
-
-                        if speech_dict:
-                            # Adjust timestamps for chunk offset
-                            for ts in speech_dict.get('speech_timestamps', []):
-                                ts['start'] = ts['start'] + i
-                                ts['end'] = ts['end'] + i
-                                speech_timestamps.append(ts)
-
-                    # Reset iterator
-                    vad_iterator.reset_states()
+                    speech_timestamps = iterator_spans(vad_iterator, waveform, sample_rate)
 
                 except _DIARIZATION_NONCRITICAL_EXCEPTIONS as e:
                     logger.warning(f"Streaming VAD failed, falling back to standard VAD: {e}")
                     streaming = False
 
+            else:
+                streaming = False
+
             if not streaming:
+                if not self._vad_utils or 'get_speech_timestamps' not in self._vad_utils:
+                    return _fallback_full_span()
                 # Standard (non-streaming) VAD
                 # Get the speech detection function using safe getter
                 get_speech_timestamps = self._get_vad_utility('get_speech_timestamps')
