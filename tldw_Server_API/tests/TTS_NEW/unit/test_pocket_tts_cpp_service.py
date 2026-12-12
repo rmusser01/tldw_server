@@ -556,8 +556,11 @@ async def test_pocket_tts_cpp_fallback_validation_failure_revokes_lease_but_keep
 
 
 @pytest.mark.asyncio
-async def test_pocket_tts_cpp_validation_failure_cleans_transient_direct_reference(tmp_path, monkeypatch):
-    service = TTSServiceV2()
+@pytest.mark.parametrize("limit_scope", ["global", "provider"])
+async def test_pocket_tts_cpp_validation_failure_cleans_transient_direct_reference(
+    tmp_path, monkeypatch, limit_scope,
+):
+    """Reject global excess before lookup and release transient audio after provider rejection."""
 
     class _DirectReferenceVoiceManager:
         def get_user_voices_path(self, user_id: int) -> Path:
@@ -595,22 +598,25 @@ async def test_pocket_tts_cpp_validation_failure_cleans_transient_direct_referen
         def get_provider_for_model(self, _model):
             return "pocket_tts_cpp"
 
-    service._ensure_factory = AsyncMock(return_value=_FactoryWithPocketRuntimeConfig())
-    service._get_adapter = AsyncMock()
+    factory = _FactoryWithPocketRuntimeConfig()
+    config = factory.registry.config
+    limits = config if limit_scope == "global" else config["providers"]["pocket_tts_cpp"]
+    limits["max_text_length"] = 4
+    service = TTSServiceV2(factory=factory)
+    adapter = AsyncMock(provider_key="pocket_tts_cpp")
+    runtime_dir = tmp_path / "voices" / "providers" / "pocket_tts_cpp"
+
+    async def lookup_adapter(*args, **kwargs):
+        assert list(runtime_dir.glob("ref_*.wav"))
+        return adapter
+
+    service._get_adapter = AsyncMock(side_effect=lookup_adapter)
     converted_wav = _make_wav_bytes(b"\x02\x03" * 8)
 
     async def _fake_convert(input_path: Path, output_path: Path, sample_rate: int, channels: int, bit_depth: int) -> bool:
         output_path.write_bytes(converted_wav)
         return True
 
-    def _raise_validation(*args, **kwargs):
-        raise TTSValidationError("synthetic validation failure", provider="pocket_tts_cpp")
-
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.TTS.tts_service_v2.validate_tts_request",
-        _raise_validation,
-        raising=True,
-    )
     monkeypatch.setattr(
         "tldw_Server_API.app.core.TTS.adapters.pocket_tts_cpp_runtime.AudioConverter.convert_to_wav",
         _fake_convert,
@@ -627,13 +633,16 @@ async def test_pocket_tts_cpp_validation_failure_cleans_transient_direct_referen
         extra_params={"reference_text": "direct reference text"},
     )
 
-    with pytest.raises(TTSValidationError):
+    with pytest.raises(TTSValidationError, match="TTS request validation failed"):
         async for _ in service.generate_speech(request, user_id=1, fallback=False):
             pass
 
-    runtime_dir = tmp_path / "voices" / "providers" / "pocket_tts_cpp"
     assert list(runtime_dir.glob("ref_*.wav")) == []
-    service._get_adapter.assert_not_called()
+    if limit_scope == "global":
+        service._get_adapter.assert_not_called()
+    else:
+        service._get_adapter.assert_awaited_once()
+    adapter.generate.assert_not_called()
 
 
 @pytest.mark.asyncio
