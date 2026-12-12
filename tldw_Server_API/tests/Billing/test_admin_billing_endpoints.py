@@ -218,6 +218,143 @@ async def test_partial_billing_schema_keeps_operational_errors_visible(billing_a
     assert events.json() == {"items": [], "total": 0}
 
 
+async def test_analytics_preserves_metrics_without_hydrating_subscriptions(billing_api, monkeypatch) -> None:
+    """One row per plan/status even for mixed cycles, without any limit decoding."""
+    from tldw_Server_API.app.core.AuthNZ.repos import billing_repo
+
+    client, conn = billing_api
+    monkeypatch.setattr("tldw_Server_API.app.core.Billing.runtime_flags.is_billing_enabled", lambda: True)
+    conn.execute("UPDATE subscription_plans SET price_usd_monthly = 12.345, price_usd_yearly = 100.01")
+    conn.execute(
+        "INSERT INTO subscription_plans (id, name, display_name, price_usd_monthly, price_usd_yearly)"
+        " VALUES (20, 'Starter', '', 2.5, 'invalid'), (30, 'legacy', 'Starter', NULL, 240)"
+    )
+    conn.executemany(
+        "INSERT INTO org_subscriptions (org_id, plan_id, status, billing_cycle, trial_end, created_at)"
+        " VALUES (?, 10, ' ACTIVE ', ?, ?, '2026-01-01')",
+        [(i, "YEARLY" if i % 2 else "monthly", "2025-11-01" if i < 2 else "") for i in range(120)],
+    )
+    conn.executemany(
+        "INSERT INTO org_subscriptions (org_id, plan_id, status, billing_cycle, trial_end, created_at)"
+        " VALUES (?, 20, 'trialing', 'monthly', '2026-12-31', '2026-02-01')",
+        [(i,) for i in range(120, 235)],
+    )
+    conn.execute(
+        "INSERT INTO org_subscriptions (org_id, plan_id, status, billing_cycle, created_at) VALUES"
+        " (235, 20, 'past_due', NULL, '2025-12-31'), (236, 20, 'canceled', NULL, '2025-12-31'),"
+        " (237, 20, 'other', NULL, '2025-12-31'), (238, 20, 'active', 'yearly', '2025-12-31'),"
+        " (239, 30, 'active', 'yearly', '2025-12-31')"
+    )
+    conn.commit()
+
+    mapped = 0
+    original_mapper = AuthnzBillingRepo._subscription_row_to_dict
+
+    def track_mapping(repo, row):
+        nonlocal mapped
+        mapped += 1
+        return original_mapper(repo, row)
+
+    monkeypatch.setattr(AuthnzBillingRepo, "_subscription_row_to_dict", track_mapping)
+    original = billing_repo.fetch_all
+    sizes = []
+
+    async def measure(*args, **kwargs):
+        rows = await original(*args, **kwargs)
+        sizes.append(len(rows))
+        return rows
+
+    monkeypatch.setattr(billing_repo, "fetch_all", measure)
+    response = await client.get("/api/v1/admin/billing/analytics")
+    assert response.status_code == 200, response.text
+    assert mapped == 0
+    assert sizes == [7]
+    assert response.json() == {
+        "mrr_cents": 60 * (1234 + 833) + 250,
+        "subscriber_count": 238,
+        "active_count": 122,
+        "trialing_count": 115,
+        "past_due_count": 1,
+        "canceled_count": 1,
+        "plan_distribution": [{"plan_name": "Starter", "count": 120}, {"plan_name": "Pro", "count": 120}],
+        "trial_conversion_rate_pct": 1.7,
+    }
+
+
+async def test_analytics_breaks_equal_timestamp_ties_by_lowest_group_id(billing_api, monkeypatch) -> None:
+    """The old creation-time ordering did not define this last tie."""
+    client, conn = billing_api
+    monkeypatch.setattr("tldw_Server_API.app.core.Billing.runtime_flags.is_billing_enabled", lambda: True)
+    conn.execute("INSERT INTO subscription_plans (id, name, price_usd_monthly) VALUES (20, '', 'invalid')")
+    for org_id, plan, created in (
+        (1, 20, "2026-01-01"),
+        (2, 10, "2026-01-02"),
+        (3, 10, "2026-01-02"),
+        (4, 20, "2026-01-02"),
+    ):
+        _seed_subscription(conn, org_id=org_id, status="active", created_at=created, plan_id=plan)
+    conn.commit()
+    response = await client.get("/api/v1/admin/billing/analytics")
+    assert response.status_code == 200, response.text
+    assert response.json()["plan_distribution"] == [
+        {"plan_name": "Unknown", "count": 2},
+        {"plan_name": "Pro", "count": 2},
+    ]
+    assert response.json()["mrr_cents"] == 4000
+
+
+async def test_analytics_empty_and_failed_ledger_are_distinct(billing_api, monkeypatch) -> None:
+    client, conn = billing_api
+    monkeypatch.setattr("tldw_Server_API.app.core.Billing.runtime_flags.is_billing_enabled", lambda: True)
+    path = "/api/v1/admin/billing/analytics"
+    response = await client.get(path)
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "mrr_cents": 0,
+        "subscriber_count": 0,
+        "active_count": 0,
+        "trialing_count": 0,
+        "past_due_count": 0,
+        "canceled_count": 0,
+        "plan_distribution": [],
+        "trial_conversion_rate_pct": 0.0,
+    }
+    conn.execute("DROP TABLE subscription_plans")
+    conn.commit()
+    failed = await client.get(path)
+    assert failed.status_code == 503
+    assert "subscription_plans" not in failed.text
+
+
+@pytest.mark.integration
+async def test_postgres_analytics_uses_only_grouped_columns(pg_temp_db) -> None:
+    """Hosted tables intentionally omit all limits, customer IDs and other details."""
+    pool = DatabasePool(Settings(AUTH_MODE="multi_user", DATABASE_URL=pg_temp_db["dsn"]))
+    await pool.initialize()
+    try:
+        await pool.execute(
+            "CREATE TABLE subscription_plans (id INTEGER PRIMARY KEY, name TEXT, display_name TEXT,"
+            " price_usd_monthly NUMERIC, price_usd_yearly NUMERIC)"
+        )
+        await pool.execute(
+            "CREATE TABLE org_subscriptions (id INTEGER PRIMARY KEY, plan_id INTEGER, status TEXT,"
+            " billing_cycle TEXT, trial_end TIMESTAMPTZ, created_at TIMESTAMPTZ)"
+        )
+        await pool.execute("INSERT INTO subscription_plans VALUES (1, 'basic', 'Basic', 9.99, 100.01)")
+        await pool.execute(
+            "INSERT INTO org_subscriptions SELECT n, 1, 'active',"
+            " CASE WHEN n % 2 = 0 THEN 'yearly' ELSE 'other' END,"
+            " CASE WHEN n <= 20 THEN NOW() END, NOW() FROM generate_series(1, 500) AS n"
+        )
+        groups = await AuthnzBillingRepo(pool).list_subscription_analytics()
+        assert len(groups) == 1
+        assert groups[0]["subscription_count"] == 500
+        assert groups[0]["yearly_count"] == 250
+        assert groups[0]["trial_count"] == 20
+    finally:
+        await pool.close()
+
+
 @pytest.mark.integration
 async def test_postgres_recognizes_newly_provisioned_billing(pg_temp_db) -> None:
     """The same pool detects hosted relations when provisioning follows startup."""
