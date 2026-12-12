@@ -18,8 +18,9 @@ pytestmark = pytest.mark.integration
 
 
 def grant(db, value):
+    admission = db.capture_chat_write_admission()
     with db.transaction() as conn:
-        return db.native_forks.claim_retention_attempt(owner(), value, conn=conn)
+        return db.native_forks.claim_retention_attempt(owner(), value, admission=admission, conn=conn)
 
 
 def test_typed_grant_assigns_one_lease_and_live_repeat_stays_pending(native_fork_db):
@@ -55,8 +56,9 @@ def test_actual_fractional_stored_generation_never_creates_attempt(native_fork_d
     if db.backend_type.value != "sqlite":
         pytest.skip("PostgreSQL INTEGER cannot store a fractional generation")
     value = original_request(db)
+    admission = db.capture_chat_write_admission()
     with db.transaction() as conn:
-        db.native_forks.reserve_retention_operation(owner(), value, conn=conn)
+        db.native_forks.reserve_retention_operation(owner(), value, admission=admission, conn=conn)
         conn.execute("UPDATE native_chat_operations SET attempt_generation = 0.5")
     before = row(db)
     with pytest.raises(ValueError):
@@ -77,10 +79,11 @@ def test_post_grant_error_rolls_back_new_key_and_preserves_caller_work(native_fo
         raise RuntimeError("lease update interrupted")
 
     monkeypatch.setattr(db.native_forks, "claim_attempt", fail_after)
+    admission = db.capture_chat_write_admission()
     with db.transaction() as conn:
         caller = db.add_conversation({"character_id": None, "title": "Caller survives"}, conn=conn)
         with pytest.raises(RuntimeError, match="lease update interrupted"):
-            db.native_forks.claim_retention_attempt(owner(), value, conn=conn)
+            db.native_forks.claim_retention_attempt(owner(), value, admission=admission, conn=conn)
     assert row(db) is None and db.get_conversation_by_id(caller)["title"] == "Caller survives"
 
 
@@ -104,8 +107,9 @@ def test_original_saved_result_never_calls_preparation_clock_or_claim(native_for
     monkeypatch.setattr(
         db.native_forks, "read_retention_source_revision", lambda *a, **k: pytest.fail("committed source rechecked")
     )
+    admission = db.capture_chat_write_admission()
     with db.transaction() as conn:
-        returned = db.native_forks.claim_retention_attempt(authorized, value, conn=conn)
+        returned = db.native_forks.claim_retention_attempt(authorized, value, admission=admission, conn=conn)
     assert returned.state == ("gone" if terminal else "committed")
     if not terminal:
         assert returned.receipt == result

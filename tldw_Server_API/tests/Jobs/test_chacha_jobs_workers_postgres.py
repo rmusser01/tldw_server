@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject
 from tldw_Server_API.app.core.Chat_Macros import jobs as chat_macro_jobs
 from tldw_Server_API.app.core.Chat_Macros.branch_runner import BranchPromptResult
 from tldw_Server_API.app.core.Chat_Macros.repository import ChatMacroRepository
@@ -82,6 +83,7 @@ def pending_wrapup_run(pg_owner):
         repository.ensure_ready()
         run = repository.create_run(
             user_id="1",
+            admission=pg_owner.db.capture_chat_write_admission(),
             macro_name="wrapup",
             macro_command="wrapup",
             macro_source="builtin",
@@ -100,7 +102,7 @@ def pending_wrapup_run(pg_owner):
             },
             model_selection={"api_provider": "openai", "model": "gpt-test"},
         )
-    return run.run_id
+    return run
 
 
 class _AnsweringBranchRunner:
@@ -188,23 +190,45 @@ async def test_a_cached_handle_used_off_the_loop_and_closed_at_job_end(pg_owner,
     assert pg_owner.outstanding() == []
 
 
-async def test_a_cancel_check_that_reads_the_owners_handle(pg_owner, monkeypatch):
-    """Family: Chat_Macros' cancel check mirrors the cancellation into the owner's database."""
-    monkeypatch.setattr(chat_macro_jobs, "get_chacha_db_for_user_id", pg_owner.owner_database)
-    cancelled = SimpleNamespace(
-        get_job=lambda _job_id: {"status": "processing", "cancel_requested_at": "now", "payload": {}},
-        finalize_cancelled=lambda *_args, **_kwargs: None,
-    )
+@pytest.fixture
+def macro_job_payload(pg_owner, pending_wrapup_run, monkeypatch):
+    """Use the actual run token with a separately exercised AuthNZ locator lookup."""
+    from tldw_Server_API.app.core.AuthNZ import database
+    from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import AuthnzNativeStorageRepo
 
+    run = pending_wrapup_run
+    native = ChatMacroRepository(pg_owner.db).original_admission(run)
+
+    async def pool():
+        return object()
+
+    async def resolve(_repo, *, client_id, owner_namespace_id):
+        assert (client_id, owner_namespace_id) == (native.client_id, native.owner_namespace_id)
+        return FrozenChatSubject(1, "owner-pool", client_id, owner_namespace_id)
+
+    async def configured(user_id, *, expected_owner_namespace_id):
+        assert user_id == 1
+        pg_owner.db.require_owner_namespace(expected_owner_namespace_id)
+        return pg_owner.db
+
+    monkeypatch.setattr(database, "get_db_pool", pool)
+    monkeypatch.setattr(AuthnzNativeStorageRepo, "resolve_original_chat_subject", resolve)
+    monkeypatch.setattr(chat_macro_jobs, "get_chacha_db_for_owner", configured)
+    return {"macro_run_id": run.run_id, "chat_admission_json": run.chat_admission_json}
+
+
+async def test_a_cancel_check_that_reads_the_owners_handle(pg_owner, macro_job_payload):
+    """Family: Chat_Macros' cancel check mirrors the cancellation into the owner's database."""
     async def cancel_check(job):
-        return await chat_macro_jobs.should_cancel_chat_macro_job(job, job_manager=cancelled)
+        pg_owner.jobs.cancel_job(job["id"], reason="test cancel")
+        return await chat_macro_jobs.should_cancel_chat_macro_job(job, job_manager=pg_owner.jobs)
 
     async def never_runs(_job):
         raise AssertionError("a cancelled job must not be handled")
 
     stored = await _run(
         pg_owner.jobs, domain="chat_macros", handler=never_runs, cancel_check=cancel_check,
-        payload={"macro_run_id": "run-1", "user_id": "1"},
+        job_type=chat_macro_jobs.CHAT_MACROS_JOB_TYPE, payload=macro_job_payload,
     )
 
     assert stored["status"] == "cancelled"
@@ -231,9 +255,8 @@ async def test_a_handle_the_worker_keeps_and_never_closes(pg_owner, chatbooks_ca
     assert pg_owner.outstanding() == []
 
 
-async def test_a_macro_run_whose_branches_write_concurrently(pg_owner, pending_wrapup_run, monkeypatch):
+async def test_a_macro_run_whose_branches_write_concurrently(pg_owner, macro_job_payload, monkeypatch):
     """Family: Chat_Macros runs its branches with asyncio.gather; each branch writes its own row."""
-    monkeypatch.setattr(chat_macro_jobs, "get_chacha_db_for_user_id", pg_owner.owner_database)
     during_branches = []
     monkeypatch.setattr(
         chat_macro_jobs, "ChatMacroLLMBranchRunner", lambda: _AnsweringBranchRunner(pg_owner.outstanding, during_branches)
@@ -242,13 +265,14 @@ async def test_a_macro_run_whose_branches_write_concurrently(pg_owner, pending_w
 
     stored = await _run(
         pg_owner.jobs, domain=chat_macro_jobs.CHAT_MACROS_DOMAIN, handler=chat_macro_jobs.handle_chat_macro_job,
-        job_type=chat_macro_jobs.CHAT_MACROS_JOB_TYPE, payload={"macro_run_id": pending_wrapup_run, "user_id": "1"},
+        job_type=chat_macro_jobs.CHAT_MACROS_JOB_TYPE, payload=macro_job_payload,
     )
 
     assert stored["status"] == "completed", stored.get("error_message")
     with chacha_operation(independent=True):  # read what the job committed, on a fresh checkout
         repository = ChatMacroRepository(pg_owner.db)
-        saved = (repository.get_run(pending_wrapup_run).status, sorted(b.step_id for b in repository.list_branches(pending_wrapup_run)))
+        run_id = macro_job_payload["macro_run_id"]
+        saved = (repository.get_run(run_id).status, sorted(b.step_id for b in repository.list_branches(run_id)))
     assert saved == ("completed", WRAPUP_BRANCHES)
     assert [held for held in during_branches if "MainThread" in held] == []
     assert pg_owner.outstanding() == []

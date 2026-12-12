@@ -1984,7 +1984,7 @@ async def test_packaging_job_writes_bundle_and_completes_session(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_packaging_job_inserts_completion_message_into_linked_chat(tmp_path, monkeypatch):
+async def test_packaging_job_leaves_tokenless_chat_handoff_unpublished(tmp_path, monkeypatch):
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
     from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
     from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
@@ -2051,28 +2051,17 @@ async def test_packaging_job_inserts_completion_message_into_linked_chat(tmp_pat
         handoff = db.get_chat_handoff(session.id)
 
         assistant_messages = [message for message in messages if message.get("sender") == "assistant"]
-        assert len(assistant_messages) == 1
-        assert session.query in str(assistant_messages[0].get("content") or "")
-        assert f"/research?run={session.id}" in str(assistant_messages[0].get("content") or "")
-        message_metadata = chat_db.get_message_metadata(assistant_messages[0]["id"])
+        assert assistant_messages == []
         assert handoff is not None
-        assert handoff.handoff_status == "chat_inserted"
-        assert handoff.delivered_chat_message_id == assistant_messages[0]["id"]
+        assert handoff.handoff_status == "pending"
+        assert handoff.delivered_chat_message_id is None
         assert handoff.delivered_notification_id is None
-        assert message_metadata is not None
-        assert message_metadata.get("extra") == {
-            "deep_research_completion": {
-                "run_id": session.id,
-                "query": session.query,
-                "kind": "completion_handoff",
-            }
-        }
     finally:
         _restore_user_db_base(previous_user_db_base)
 
 
 @pytest.mark.asyncio
-async def test_packaging_job_falls_back_to_deduped_notification_when_chat_missing(tmp_path, monkeypatch):
+async def test_packaging_job_does_not_notify_for_missing_tokenless_chat(tmp_path, monkeypatch):
     from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
     from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
     from tldw_Server_API.app.core.Research.artifact_store import ResearchArtifactStore
@@ -2131,36 +2120,23 @@ async def test_packaging_job_falls_back_to_deduped_notification_when_chat_missin
         notifications = notifications_db.list_user_notifications(limit=10, offset=0)
         handoff = db.get_chat_handoff(session.id)
 
-        assert len(notifications) == 1
-        assert notifications[0].kind == "deep_research_completed"
-        assert notifications[0].dedupe_key == f"deep_research_completed:{session.id}"
-        assert notifications[0].link_url == f"/research?run={session.id}"
+        assert notifications == []
         assert handoff is not None
-        assert handoff.handoff_status == "notification_only"
-        assert handoff.delivered_notification_id == notifications[0].id
+        assert handoff.handoff_status == "pending"
+        assert handoff.delivered_notification_id is None
         assert handoff.delivered_chat_message_id is None
     finally:
         _restore_user_db_base(previous_user_db_base)
 
 
 @pytest.mark.asyncio
-async def test_packaging_job_bridge_failure_does_not_fail_completed_run(tmp_path, monkeypatch):
+async def test_direct_packaging_cannot_deliver_even_a_stamped_handoff(tmp_path, monkeypatch):
     from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
-    from tldw_Server_API.app.core.Research import jobs as research_jobs
     from tldw_Server_API.app.core.Research.artifact_store import ResearchArtifactStore
     from tldw_Server_API.app.core.Research.jobs import handle_research_phase_job
 
     previous_user_db_base = _set_user_db_base(monkeypatch, tmp_path / "user_databases")
     try:
-        calls: list[str] = []
-
-        def _boom(*, session_id: str, **kwargs):
-            _ = kwargs
-            calls.append(session_id)
-            raise RuntimeError("handoff bridge exploded")
-
-        monkeypatch.setattr(research_jobs, "deliver_research_chat_handoff", _boom, raising=False)
-
         db = ResearchSessionsDB(tmp_path / "research.db")
         session = db.create_session(
             owner_user_id="1",
@@ -2176,6 +2152,8 @@ async def test_packaging_job_bridge_failure_does_not_fail_completed_run(tmp_path
             owner_user_id="1",
             chat_id="chat_123",
             launch_message_id="msg_456",
+            chat_admission_json='{"client_id":"1","epoch":0,"owner_namespace_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","version":1}',
+            chat_subject_json='{"client_id":"1","owner_namespace_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","user_id":1,"user_pool_id":"pool"}',
         )
         store = ResearchArtifactStore(base_dir=tmp_path / "outputs", db=db)
         _seed_packaging_artifacts(store=store, session=session)
@@ -2197,13 +2175,12 @@ async def test_packaging_job_bridge_failure_does_not_fail_completed_run(tmp_path
         updated = db.get_session(session.id)
         handoff = db.get_chat_handoff(session.id)
 
-        assert calls == [session.id]
         assert updated is not None
         assert updated.status == "completed"
         assert result["phase"] == "completed"
         assert handoff is not None
-        assert handoff.handoff_status == "failed"
-        assert "handoff bridge exploded" in str(handoff.last_error or "")
+        assert handoff.handoff_status == "pending"
+        assert updated.phase_dispatch_json == {}
     finally:
         _restore_user_db_base(previous_user_db_base)
 

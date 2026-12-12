@@ -156,7 +156,7 @@ class MediaFilesRepository:
         return {int(row["owner_user_id"]) for row in rows}
 
     def storage_references(
-        self, conn: Any, *, shared_owner: int | None, for_removal: bool
+        self, conn: Any, *, shared_owner: int | None, for_removal: bool, strict_relative: bool = False,
     ) -> set[str]:
         """Read every registration in the owner scope, including recoverable files."""
         if shared_owner is None:
@@ -187,6 +187,8 @@ class MediaFilesRepository:
             path = row["storage_path"]
             if not isinstance(path, str) or not path.strip():
                 raise DatabaseError("Incomplete media storage path")
+            if strict_relative and "\\" in path:
+                raise DatabaseError("Ambiguous media storage path")
             parts = path.replace("\\", "/").split("/")
             if any(part in ("", ".", "..") for part in parts):
                 raise DatabaseError("Invalid relative media storage path")

@@ -12,7 +12,7 @@ import pytest
 from tldw_Server_API.app.core.Chat_Macros.exceptions import MacroStorageError
 from tldw_Server_API.app.core.Chat_Macros.repository import ChatMacroRepository
 from tldw_Server_API.app.core.DB_Management.chacha import postgres_schema
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 
 pytestmark = pytest.mark.unit
 
@@ -95,7 +95,8 @@ def test_failed_settings_mutation_rolls_back(repo: ChatMacroRepository) -> None:
 
 def test_create_run_final_post_and_branch_round_trip(repo):
     run = repo.create_run(
-        user_id="1",
+        admission=repo.db.capture_chat_write_admission(),
+        user_id=repo.db.client_id,
         macro_name="wrapup",
         macro_command="wrapup",
         normalized_args={},
@@ -128,13 +129,15 @@ def test_create_run_final_post_and_branch_round_trip(repo):
 
 def test_mark_final_posted_allows_same_post_idempotency_key_on_different_runs(repo):
     first = repo.create_run(
-        user_id="1",
+        admission=repo.db.capture_chat_write_admission(),
+        user_id=repo.db.client_id,
         macro_name="wrapup",
         macro_command="wrapup",
         normalized_args={},
     )
     second = repo.create_run(
-        user_id="1",
+        admission=repo.db.capture_chat_write_admission(),
+        user_id=repo.db.client_id,
         macro_name="wrapup",
         macro_command="wrapup",
         normalized_args={},
@@ -157,7 +160,8 @@ def test_mark_final_posted_allows_same_post_idempotency_key_on_different_runs(re
 
 def test_mark_final_posted_is_idempotent_for_same_run_key_and_message(repo):
     run = repo.create_run(
-        user_id="1",
+        admission=repo.db.capture_chat_write_admission(),
+        user_id=repo.db.client_id,
         macro_name="wrapup",
         macro_command="wrapup",
         normalized_args={},
@@ -181,7 +185,8 @@ def test_mark_final_posted_is_idempotent_for_same_run_key_and_message(repo):
 
 def test_mark_final_posted_rejects_same_key_with_different_message(repo):
     run = repo.create_run(
-        user_id="1",
+        admission=repo.db.capture_chat_write_admission(),
+        user_id=repo.db.client_id,
         macro_name="wrapup",
         macro_command="wrapup",
         normalized_args={},
@@ -204,7 +209,8 @@ def test_mark_final_posted_rejects_same_key_with_different_message(repo):
 
 def test_mark_final_posted_rejects_different_key_after_posted(repo):
     run = repo.create_run(
-        user_id="1",
+        admission=repo.db.capture_chat_write_admission(),
+        user_id=repo.db.client_id,
         macro_name="wrapup",
         macro_command="wrapup",
         normalized_args={},
@@ -227,7 +233,8 @@ def test_mark_final_posted_rejects_different_key_after_posted(repo):
 
 def test_request_cancel_records_timestamp_and_status(repo):
     run = repo.create_run(
-        user_id="1",
+        admission=repo.db.capture_chat_write_admission(),
+        user_id=repo.db.client_id,
         macro_name="wrapup",
         macro_command="wrapup",
         normalized_args={},
@@ -242,7 +249,8 @@ def test_request_cancel_records_timestamp_and_status(repo):
 
 def test_cancel_request_is_noop_for_terminal_runs(repo):
     run = repo.create_run(
-        user_id="1",
+        admission=repo.db.capture_chat_write_admission(),
+        user_id=repo.db.client_id,
         macro_name="wrapup",
         macro_command="wrapup",
         normalized_args={},
@@ -257,7 +265,8 @@ def test_cancel_request_is_noop_for_terminal_runs(repo):
 
 def test_cancel_requested_run_cannot_be_started_or_completed(repo):
     run = repo.create_run(
-        user_id="1",
+        admission=repo.db.capture_chat_write_admission(),
+        user_id=repo.db.client_id,
         macro_name="wrapup",
         macro_command="wrapup",
         normalized_args={},
@@ -271,7 +280,8 @@ def test_cancel_requested_run_cannot_be_started_or_completed(repo):
 
 def test_terminal_run_cannot_be_changed_to_cancel_requested(repo):
     run = repo.create_run(
-        user_id="1",
+        admission=repo.db.capture_chat_write_admission(),
+        user_id=repo.db.client_id,
         macro_name="wrapup",
         macro_command="wrapup",
         normalized_args={},
@@ -286,7 +296,8 @@ def test_terminal_run_cannot_be_changed_to_cancel_requested(repo):
 
 def test_final_post_cannot_be_reassigned(repo):
     run = repo.create_run(
-        user_id="1",
+        admission=repo.db.capture_chat_write_admission(),
+        user_id=repo.db.client_id,
         macro_name="wrapup",
         macro_command="wrapup",
         normalized_args={},
@@ -345,7 +356,8 @@ def test_registry_settings_and_status_methods(repo):
     assert repo.get_settings("1") == {"output_profiles": [{"name": "brief"}]}
 
     run = repo.create_run(
-        user_id="1",
+        admission=repo.db.capture_chat_write_admission(),
+        user_id=repo.db.client_id,
         macro_name="wrapup",
         macro_command="wrapup",
         normalized_args={"mode": "foreground"},
@@ -374,28 +386,29 @@ def test_fresh_db_creates_chat_macro_tables_and_indexes(raw_db):
     assert "run_id, post_idempotency_key" in index_sql
 
 
-def test_current_schema_self_heals_missing_chat_macro_tables(tmp_path):
+@pytest.mark.parametrize("lost", ["chat_macro_runs", "chat_macro_run_branches"])
+def test_current_schema_refuses_missing_chat_macro_authority(tmp_path, lost):
     db_path = tmp_path / "drifted.db"
     db = CharactersRAGDB(str(db_path), client_id="test_client")
     db.close_connection()
-
     with sqlite3.connect(str(db_path)) as conn:
-        conn.executescript(
-            """
-            DROP TABLE IF EXISTS chat_macro_run_branches;
-            DROP TABLE IF EXISTS chat_macro_runs;
-            DROP TABLE IF EXISTS chat_macro_settings;
-            DROP TABLE IF EXISTS chat_macro_registry;
-            """
-        )
+        conn.execute(f"DROP TABLE {lost}")
+    with pytest.raises(Exception, match="native_owner_macro_catalog_invalid"):
+        CharactersRAGDB(str(db_path), client_id="test_client")
 
-    healed = CharactersRAGDB(str(db_path), client_id="test_client")
+
+def test_current_schema_still_repairs_authored_macro_tables(tmp_path):
+    db_path = tmp_path / "authored.db"
+    db = CharactersRAGDB(str(db_path), client_id="test_client")
+    db.close_connection()
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.execute("DROP TABLE chat_macro_settings")
+        conn.execute("DROP TABLE chat_macro_registry")
+    reopened = CharactersRAGDB(str(db_path), client_id="test_client")
     try:
-        assert _schema_version(healed) == CharactersRAGDB._CURRENT_SCHEMA_VERSION
-        assert "chat_macro_runs" in _table_names(healed)
-        assert "idx_chat_macro_runs_run_post_idempotency_key_unique" in _index_names(healed)
+        assert {"chat_macro_settings", "chat_macro_registry"}.issubset(_table_names(reopened))
     finally:
-        healed.close_connection()
+        reopened.close_connection()
 
 
 def test_postgres_chat_macro_schema_extension_contract_and_routing():
@@ -457,7 +470,8 @@ def test_row_mapping_normalizes_datetime_timestamps():
 
 def test_malformed_run_json_raises_macro_storage_error(repo):
     run = repo.create_run(
-        user_id="1",
+        admission=repo.db.capture_chat_write_admission(),
+        user_id=repo.db.client_id,
         macro_name="wrapup",
         macro_command="wrapup",
         normalized_args={},
@@ -470,3 +484,30 @@ def test_malformed_run_json_raises_macro_storage_error(repo):
 
     with pytest.raises(MacroStorageError, match="normalized_args"):
         repo.get_run(run.run_id)
+
+
+def test_legacy_macro_detail_does_not_provision_owner_lifecycle(raw_db, repo, monkeypatch):
+    monkeypatch.delenv("CHAT_ERASURE_ENABLED", raising=False)
+    with raw_db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO chat_macro_runs(run_id,user_id,macro_name,macro_command) VALUES ('legacy',?,'saved','saved')",
+            (raw_db.client_id,),
+        )
+
+    run, branches = repo.get_pre_cutover_detail("legacy")
+    assert (run.run_id, branches) == ("legacy", [])
+    with raw_db.transaction() as conn:
+        assert conn.execute(
+            "SELECT 1 FROM native_chat_owner_lifecycle WHERE client_id=?", (raw_db.client_id,),
+        ).fetchone() is None
+
+
+def test_macro_catalog_refuses_case_insensitive_temp_shadow(raw_db, repo):
+    with raw_db.transaction() as conn:
+        conn.execute("CREATE TEMP TABLE CHAT_MACRO_RUNS (run_id TEXT)")
+    try:
+        with pytest.raises(ConflictError, match="native_owner_macro_catalog_invalid"):
+            repo.ensure_ready()
+    finally:
+        with raw_db.transaction() as conn:
+            conn.execute("DROP TABLE temp.CHAT_MACRO_RUNS")

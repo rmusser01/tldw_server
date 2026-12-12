@@ -3090,6 +3090,18 @@ def _ensure_character_cards_fts_triggers_sqlite(ctx, conn: sqlite3.Connection) -
         raise SchemaError(f"Failed ensuring character_cards FTS triggers: {exc}") from exc  # noqa: TRY003
 
 
+CHAT_FTS_DELETE_TRIGGERS = {
+    "messages": """CREATE TRIGGER messages_ad AFTER DELETE ON messages BEGIN
+        INSERT INTO messages_fts(messages_fts,rowid,content)
+        SELECT 'delete',old.rowid,old.content WHERE old.deleted = 0;
+        END""",
+    "conversations": """CREATE TRIGGER conversations_ad AFTER DELETE ON conversations BEGIN
+        INSERT INTO conversations_fts(conversations_fts,rowid,title)
+        SELECT 'delete',old.rowid,old.title WHERE old.deleted = 0 AND old.title IS NOT NULL;
+        END""",
+}
+
+
 def _ensure_messages_fts_triggers_sqlite(ctx, conn: sqlite3.Connection) -> None:
     """Normalize message triggers so only indexed live rows relinquish FTS terms."""
     try:
@@ -3107,10 +3119,7 @@ def _ensure_messages_fts_triggers_sqlite(ctx, conn: sqlite3.Connection) -> None:
                     INSERT INTO messages_fts(rowid,content)
                     SELECT new.rowid,new.content WHERE new.deleted = 0;
                     END""")
-            conn.execute("""CREATE TRIGGER messages_ad AFTER DELETE ON messages BEGIN
-                    INSERT INTO messages_fts(messages_fts,rowid,content)
-                    SELECT 'delete',old.rowid,old.content WHERE old.deleted = 0;
-                    END""")
+            conn.execute(CHAT_FTS_DELETE_TRIGGERS["messages"])
     except sqlite3.Error as exc:
         raise SchemaError(f"Failed ensuring messages FTS triggers: {exc}") from exc  # noqa: TRY003
 
@@ -3127,7 +3136,7 @@ def _ensure_conversations_fts_triggers_sqlite(ctx, conn: sqlite3.Connection) -> 
 
     try:
         conn.executescript(
-            """
+            f"""
                 CREATE VIRTUAL TABLE IF NOT EXISTS conversations_fts
                 USING fts5(
                   title,
@@ -3161,12 +3170,7 @@ def _ensure_conversations_fts_triggers_sqlite(ctx, conn: sqlite3.Connection) -> 
                     AND (old.title IS NOT new.title OR old.deleted IS NOT new.deleted);
                 END;
 
-                CREATE TRIGGER conversations_ad
-                AFTER DELETE ON conversations BEGIN
-                  INSERT INTO conversations_fts(conversations_fts,rowid,title)
-                  SELECT 'delete',old.rowid,old.title
-                  WHERE old.deleted = 0 AND old.title IS NOT NULL;
-                END;
+                {CHAT_FTS_DELETE_TRIGGERS["conversations"]};
                 """
         )
     except sqlite3.Error as exc:

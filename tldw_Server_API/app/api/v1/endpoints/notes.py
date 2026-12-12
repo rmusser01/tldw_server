@@ -5135,6 +5135,56 @@ async def list_conversation_keyword_links_endpoint(
         handle_db_errors(e, "conversation-keyword link")
 
 
+def _set_conversation_keyword_link(
+    db: CharactersRAGDB,
+    current_user: User,
+    conversation_id: str,
+    keyword_id: int,
+    idempotency_key: str | None,
+    *,
+    present: bool,
+) -> bool:
+    admission = db.capture_chat_write_admission()
+    target = db.conversation_store.capture_write_target(conversation_id)
+    coordinator = _active_notes_organization_coordinator(db, current_user)
+    if target.source_incarnation_id is None:
+        if present or coordinator is not None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+        return False
+
+    request_key = _organization_request_key(idempotency_key)
+    with _organization_capture.conversation_keyword_link_transaction(
+        db, coordinator, admission=admission, target=target, key=request_key,
+    ) as scoped:
+        if scoped is None and not present:
+            return db.unlink_conversation_from_keyword(conversation_id, keyword_id)
+
+        keyword = db.get_keyword_by_id(keyword_id)
+        if not keyword:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Keyword not found")
+        if scoped is None:
+            return db.link_conversation_to_keyword(conversation_id, keyword_id)
+
+        plan = scoped.plan_relationship(
+            "notes.keyword_link",
+            {
+                "subject_type": "conversation",
+                "subject_id": conversation_id,
+                "keyword_sync_id": str(keyword["sync_id"]),
+            },
+            present,
+            source="notes-api",
+            idempotency_key=request_key,
+            conversation_authority={
+                "incarnation": target.source_incarnation_id,
+                "owner_epoch": admission.epoch,
+                "owner_namespace_id": admission.owner_namespace_id,
+            },
+        )
+        linked = _capture_notes_organization_plan(scoped, plan, idempotency_key=request_key, source="notes-api")
+        return present or not bool(linked)
+
+
 @router.post(
     "/conversations/{conversation_id}/keywords/{keyword_id}",
     dependencies=[Depends(require_expected_user)],
@@ -5164,39 +5214,9 @@ async def link_conversation_to_keyword_endpoint(
                 headers={"Retry-After": str(meta.get("retry_after", 60))}
             )
 
-        conv = db.get_conversation_by_id(conversation_id)
-        if not conv:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
-        keyword = db.get_keyword_by_id(keyword_id)
-        if not keyword:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Keyword not found")
-
-        coordinator = _active_notes_organization_coordinator(db, current_user)
-        if coordinator is not None:
-            request_key = _organization_request_key(idempotency_key)
-            plan = coordinator.plan_relationship(
-                "notes.keyword_link",
-                {
-                    "subject_type": "conversation",
-                    "subject_id": conversation_id,
-                    "keyword_sync_id": str(keyword["sync_id"]),
-                },
-                True,
-                source="notes-api",
-                idempotency_key=idempotency_key,
-            )
-            _capture_notes_organization_plan(
-                coordinator,
-                plan,
-                idempotency_key=request_key,
-                source="notes-api",
-            )
-            return ConversationKeywordLinkResponse(
-                success=True,
-                message="Keyword linked to conversation.",
-            )
-
-        linked = db.link_conversation_to_keyword(conversation_id=conversation_id, keyword_id=keyword_id)
+        linked = _set_conversation_keyword_link(
+            db, current_user, conversation_id, keyword_id, idempotency_key, present=True,
+        )
         msg = "Keyword linked to conversation." if linked else "Link already exists or was created."
         return ConversationKeywordLinkResponse(success=True, message=msg)
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
@@ -5230,37 +5250,9 @@ async def unlink_conversation_from_keyword_endpoint(
                 detail="Rate limit exceeded for notes.unlink_keyword",
                 headers={"Retry-After": str(meta.get("retry_after", 60))}
             )
-        coordinator = _active_notes_organization_coordinator(db, current_user)
-        if coordinator is not None:
-            conv = db.get_conversation_by_id(conversation_id)
-            keyword = db.get_keyword_by_id(keyword_id)
-            if not conv:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
-            if not keyword:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Keyword not found")
-            request_key = _organization_request_key(idempotency_key)
-            plan = coordinator.plan_relationship(
-                "notes.keyword_link",
-                {
-                    "subject_type": "conversation",
-                    "subject_id": conversation_id,
-                    "keyword_sync_id": str(keyword["sync_id"]),
-                },
-                False,
-                source="notes-api",
-                idempotency_key=idempotency_key,
-            )
-            present = _capture_notes_organization_plan(
-                coordinator,
-                plan,
-                idempotency_key=request_key,
-                source="notes-api",
-            )
-            return ConversationKeywordLinkResponse(
-                success=not bool(present),
-                message="Keyword unlinked from conversation.",
-            )
-        success = db.unlink_conversation_from_keyword(conversation_id=conversation_id, keyword_id=keyword_id)
+        success = _set_conversation_keyword_link(
+            db, current_user, conversation_id, keyword_id, idempotency_key, present=False,
+        )
         msg = "Keyword unlinked from conversation." if success else "Link not found or no action taken."
         return ConversationKeywordLinkResponse(success=success, message=msg)
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:

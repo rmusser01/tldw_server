@@ -29,6 +29,7 @@ from loguru import logger  # noqa: F401 - retained for future use/debug parity
 from tldw_Server_API.app.core.Character_Chat.constants import DEFAULT_CHARACTER_NAME
 from tldw_Server_API.app.core.Chat.chat_helpers import lookup_default_character_card_cached
 from tldw_Server_API.app.core.Chat.message_utils import should_persist_message_role
+from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import NativeAdmission
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -36,6 +37,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     InputError,
 )
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
+from tldw_Server_API.app.core.Sync.v2 import server_origin
 from tldw_Server_API.app.core.Utils.Utils import generate_unique_filename, logging
 
 HistoryList = list[Union[tuple[Optional[str], Optional[str]], dict[str, Any]]]
@@ -50,6 +52,8 @@ def save_chat_history_to_db_wrapper(
     media_name_for_char_assoc: str | None = None,
     character_name_for_chat: str | None = None,
     owner_user_id: int | str | None = None,
+    *,
+    admission: NativeAdmission | None = None,
 ) -> tuple[str | None, str]:
     """
     Persist a chat history into the ChaChaNotes database, creating or updating a conversation record.
@@ -69,6 +73,13 @@ def save_chat_history_to_db_wrapper(
     )
 
     try:
+        if admission is None:
+            admission = db.capture_chat_write_admission()
+        else:
+            db.require_idle_chat_write_connection()
+        target = db.conversation_store.capture_write_target(conversation_id) if conversation_id else None
+        if server_origin.get_active_server_origin_sync_service_for_user(db.client_id) is not None:
+            return conversation_id, "Error: Legacy history writes are unavailable while Sync is active."
         associated_character_id: int | None = None
         final_character_name_for_title = "Unknown Character"
 
@@ -138,43 +149,44 @@ def save_chat_history_to_db_wrapper(
         current_conversation_id = conversation_id
         is_new_conversation = not current_conversation_id
 
-        if is_new_conversation:
-            conv_title_base = f"Chat with {final_character_name_for_title}"
-            timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
-            conversation_title = f"{conv_title_base} ({timestamp_str})"
-
-            conv_data = {
-                "character_id": associated_character_id,
-                "title": conversation_title,
-                "client_id": db.client_id,
-            }
-
-            try:
-                current_conversation_id = db.add_conversation(conv_data)
-                if not current_conversation_id:
-                    return None, "Failed to create new conversation in DB."
-                logging.info(
-                    "Created new conversation %s for character '%s'.",
-                    current_conversation_id,
-                    final_character_name_for_title,
-                )
-            except (InputError, ConflictError, CharactersRAGDBError) as exc:
-                logging.error("Error creating new conversation: %s", exc, exc_info=True)
-                return None, f"Error creating conversation: {exc}"
-        else:
-            logging.info(
-                "Resaving history for existing conv ID: %s. Char context ID: %s ('%s')",
-                current_conversation_id,
-                associated_character_id,
-                final_character_name_for_title,
-            )
-
         try:
             conv_version_for_update: int | None = None
             conv_title_for_update: str | None = None
 
-            with db.transaction():
-                if not is_new_conversation:
+            with db.savepoint_transaction() as conn:
+                db.require_chat_write_admission(admission, conn=conn)
+                if is_new_conversation:
+                    conv_title_base = f"Chat with {final_character_name_for_title}"
+                    timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+                    conversation_title = f"{conv_title_base} ({timestamp_str})"
+
+                    conv_data = {
+                        "character_id": associated_character_id,
+                        "title": conversation_title,
+                        "client_id": db.client_id,
+                    }
+
+                    try:
+                        current_conversation_id = db.add_conversation(conv_data)
+                        if not current_conversation_id:
+                            return None, "Failed to create new conversation in DB."
+                        target = db.conversation_store.capture_write_target(current_conversation_id, conn=conn)
+                        logging.info(
+                            "Created new conversation %s for character '%s'.",
+                            current_conversation_id,
+                            final_character_name_for_title,
+                        )
+                    except (InputError, ConflictError, CharactersRAGDBError) as exc:
+                        logging.error("Error creating new conversation: %s", exc, exc_info=True)
+                        return None, f"Error creating conversation: {exc}"
+                else:
+                    logging.info(
+                        "Resaving history for existing conv ID: %s. Char context ID: %s ('%s')",
+                        current_conversation_id,
+                        associated_character_id,
+                        final_character_name_for_title,
+                    )
+
                     existing_conv_details = db.get_conversation_by_id(current_conversation_id)
                     if not existing_conv_details:
                         logging.error("Cannot resave: Conversation %s not found.", current_conversation_id)
@@ -183,6 +195,7 @@ def save_chat_history_to_db_wrapper(
                             f"Error: Conversation {current_conversation_id} not found for resaving.",
                         )
 
+                    db.conversation_store.require_write_target(target, conn=conn)
                     if existing_conv_details.get("character_id") != associated_character_id:
                         existing_char = db.get_character_card_by_id(existing_conv_details.get("character_id"))
                         existing_char_name = (
@@ -345,22 +358,23 @@ def save_chat_history_to_db_wrapper(
                                     max_retries,
                                 )
 
-                if message_save_count > 0:
-                    try:
-                        from tldw_Server_API.app.core.Chat.conversation_enrichment import schedule_auto_tagging
+            if message_save_count > 0:
+                try:
+                    from tldw_Server_API.app.core.Chat.conversation_enrichment import schedule_auto_tagging
 
-                        if owner_user_id is not None:
-                            schedule_auto_tagging(
-                                db,
-                                current_conversation_id,
-                                owner_user_id=owner_user_id,
-                            )
-                    except Exception as exc:
-                        logging.debug(
-                            "Auto-tagging trigger skipped for conversation %s: %s",
+                    if owner_user_id is not None:
+                        schedule_auto_tagging(
+                            db,
                             current_conversation_id,
-                            exc,
+                            owner_user_id=owner_user_id,
+                            admission=admission, target=target,
                         )
+                except Exception as exc:
+                    logging.debug(
+                        "Auto-tagging trigger skipped for conversation %s: %s",
+                        current_conversation_id,
+                        exc,
+                    )
 
         except (InputError, ConflictError, CharactersRAGDBError) as exc:
             logging.error("Error saving messages to conversation %s: %s", current_conversation_id, exc, exc_info=True)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from types import SimpleNamespace
 from uuid import uuid4
@@ -1330,6 +1330,8 @@ def test_conversation_keyword_retry_after_store_commit_failure(tmp_path, monkeyp
     version = db.get_conversation_by_id(cid)["version"]
     dataset = store.list_datasets_for_user("user-1")[0]
 
+    admission = db.capture_chat_write_admission()
+
     def edit(state="resolved"):
         with conversation_keyword_update(
             db,
@@ -1338,7 +1340,7 @@ def test_conversation_keyword_retry_after_store_commit_failure(tmp_path, monkeyp
             version,
             ["new"],
             owner_user_id="user-1",
-            source="chat-api",
+            source="chat-api", admission=admission,
         ):
             pass
 
@@ -1469,9 +1471,10 @@ def test_auto_tag_recovers_an_interrupted_product_commit(tmp_path, monkeypatch, 
     cid = _conversation(db, service)
     for _ in range(3):
         last = db.add_message({"conversation_id": cid, "sender": "user", "content": "billing invoices"})
+    admission = db.capture_chat_write_admission()
     with _failed_store_commit(monkeypatch, db, "transaction"):
         with pytest.raises(RuntimeError, match="injected store commit failure"):
-            auto_tag_conversation(db, cid, owner_user_id="user-1", trigger_clustering=False)
+            auto_tag_conversation(db, cid, owner_user_id="user-1", trigger_clustering=False, admission=admission)
     assert db.get_conversation_by_id(cid)["topic_last_tagged_message_id"] is None
     for _ in range(new_turns):
         last = db.add_message({"conversation_id": cid, "sender": "user", "content": "budget taxes"})
@@ -1533,6 +1536,7 @@ def test_recover_conversation_update_contains_nested_conflict_and_failure(tmp_pa
     version = db.get_conversation_by_id(cid)["version"]
     dataset = store.list_datasets_for_user("user-1")[0]
 
+    admission = db.capture_chat_write_admission()
     with _failed_store_commit(monkeypatch, db, "transaction"):
         with pytest.raises(RuntimeError, match="injected store commit failure"):
             with conversation_keyword_update(
@@ -1542,7 +1546,7 @@ def test_recover_conversation_update_contains_nested_conflict_and_failure(tmp_pa
                 version,
                 ["new"],
                 owner_user_id="user-1",
-                source="chat-api",
+                source="chat-api", admission=admission,
             ):
                 pass
 
@@ -1722,3 +1726,100 @@ def test_insert_envelopes_atomic_rolls_back_partial_writes_with_outer_connection
         "RELEASE SAVEPOINT sync_insert_envelopes_atomic",
     ]
     assert len(store.list_mutation_group(dataset.dataset_id, group_id)) == 2
+
+
+@pytest.mark.parametrize("scenario", ["owner_reopened", "missing_intent", "replaced_chat"])
+def test_interrupted_auto_tag_cannot_replay_after_owner_reopens(tmp_path, monkeypatch, scenario):
+    from tldw_Server_API.app.core.Sync.v2.server_origin_batch import (
+        resume_server_origin_mutation_group,
+    )
+
+    db, store, service = build_ready_notes_sync_stack(tmp_path)
+    _patch_active_service(monkeypatch, service)
+    cid = _conversation(db, service)
+    interop = NotesInteropService(tmp_path / "interop-keyword", "workflow-engine")
+    monkeypatch.setattr(interop, "_get_db", lambda _user_id: db)
+    interop.add_keyword(db.client_id, "invoices")
+    for _ in range(3):
+        db.add_message({"conversation_id": cid, "sender": "user", "content": "private invoices"})
+    original = db.capture_chat_write_admission()
+    with _failed_store_commit(monkeypatch, db, "transaction"):
+        with pytest.raises(RuntimeError, match="injected store commit failure"):
+            auto_tag_conversation(db, cid, owner_user_id=db.client_id, trigger_clustering=False, admission=original)
+    dataset = store.list_datasets_for_user(db.client_id)[0]
+    group = next(e.mutation_group_id for e in store.list_envelopes_after(dataset.dataset_id, 0, limit=100)
+                 if e.domain == "notes.keyword_link")
+    if scenario == "missing_intent":
+        with store.db.backend.transaction() as journal_conn:
+            store.db.clear_conversation_keyword_intent(dataset.dataset_id, group, connection=journal_conn)
+    if scenario == "replaced_chat":
+        assert db.hard_delete_conversation(cid)
+        assert db.add_conversation({"id": cid, "title": "Replacement", "assistant_kind": "persona", "assistant_id": "p"})
+    else:
+        with db.transaction() as conn:
+            closed = db.native_owners.close_admission(db.client_id, expected_epoch=original.epoch, conn=conn)
+            db.native_owners.reopen_admission(db.client_id, closed_epoch=closed, conn=conn)
+    result = resume_server_origin_mutation_group(service=service, dataset_id=dataset.dataset_id, mutation_group_id=group)
+    assert all(envelope.apply_status == "superseded" for envelope in result.envelopes)
+    assert all(store.get_current_head(dataset.dataset_id, e.domain, e.object_id) is None for e in result.envelopes)
+    assert db.get_conversation_by_id(cid)["topic_last_tagged_message_id"] is None
+    assert db.get_keywords_for_conversation(cid) == []
+    # The rejected chat work must not block later, unrelated Notes projections.
+    coordinator = NotesOrganizationCoordinator(service=service, note_db=db, user_id=db.client_id)
+    note_id = str(uuid4())
+    capture_note_upsert(coordinator, note_id=note_id, title="Independent", content="keep", source="test")
+    assert db.get_note_by_id(note_id)["content"] == "keep"
+    db.add_message({"conversation_id": cid, "sender": "user", "content": "fresh invoices"})
+    assert auto_tag_conversation(db, cid, owner_user_id=db.client_id, force=True, trigger_clustering=False).updated
+
+
+@pytest.mark.parametrize("product_committed", [True, False])
+def test_stale_group_preserves_only_committed_standalone_keyword(tmp_path, monkeypatch, product_committed):
+    from tldw_Server_API.app.core.Notes import organization_capture
+    from tldw_Server_API.app.core.Sync.v2.server_origin_batch import resume_server_origin_mutation_group
+
+    db, store, service = build_ready_notes_sync_stack(tmp_path)
+    _patch_active_service(monkeypatch, service)
+    cid = _conversation(db, service)
+    db.add_message({"conversation_id": cid, "sender": "user", "content": "invoices"})
+
+    admission = db.capture_chat_write_admission()
+
+    def interrupt_checkpoint(**kwargs):
+        raise RuntimeError("interrupted before checkpoint")
+
+    with monkeypatch.context() as patch:
+        if product_committed:
+            patch.setattr(organization_capture, "resume_server_origin_mutation_group", interrupt_checkpoint)
+            failure = nullcontext()
+        else:
+            failure = _failed_store_commit(patch, db, "transaction")
+        with failure, pytest.raises(RuntimeError, match="interrupted before checkpoint|injected store commit failure"):
+            auto_tag_conversation(db, cid, owner_user_id=db.client_id, force=True, trigger_clustering=False, admission=admission)
+    dataset = store.list_datasets_for_user(db.client_id)[0]
+    keyword = next(e for e in store.list_envelopes_after(dataset.dataset_id, 0, limit=100) if e.domain == "notes.keyword")
+    assert keyword.apply_status == "pending"
+    assert bool(db.get_keyword_by_text("invoices")) == product_committed
+    assert db.hard_delete_conversation(cid)
+    assert db.add_conversation({"id": cid, "title": "Fresh chat", "assistant_kind": "persona", "assistant_id": "p"})
+    result = resume_server_origin_mutation_group(
+        service=service, dataset_id=dataset.dataset_id, mutation_group_id=keyword.mutation_group_id,
+    )
+    assert [e.apply_status for e in result.envelopes] == [
+        "applied" if product_committed else "superseded", "superseded",
+    ]
+    canonical = store.get_current_head(dataset.dataset_id, keyword.domain, keyword.object_id)
+    state = store.get_object_state(dataset.dataset_id, keyword.domain, keyword.object_id)
+    if product_committed:
+        assert canonical.server_cursor == state.latest_server_cursor == keyword.server_cursor
+        assert state.object_hash == keyword.payload_hash
+    else:
+        assert canonical is state is None
+    assert not db.get_keywords_for_conversation(cid)
+    assert db.get_conversation_by_id(cid)["topic_label"] is None
+    db.add_message({"conversation_id": cid, "sender": "user", "content": "invoices"})
+    assert auto_tag_conversation(db, cid, owner_user_id=db.client_id, force=True, trigger_clustering=False).updated
+    [linked] = db.get_keywords_for_conversation(cid)
+    assert linked["keyword"] == "invoices"
+    if product_committed:
+        assert linked["sync_id"] == keyword.object_id

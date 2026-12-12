@@ -4,21 +4,21 @@ import asyncio
 import contextlib
 import math
 import os
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from loguru import logger
 
 from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
     FULL_ACCOUNT_EXPORT_MODE,
-    ConflictResolution,
     ContentType,
     ExportStatus,
-    ImportStatus,
     coerce_chatbook_export_version,
-    queued_import_content_selections,
 )
-from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService, record_failed_import_result
+from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
+from tldw_Server_API.app.core.Chatbooks.openwebui_hydration_jobs import OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
@@ -92,72 +92,75 @@ def _safe_remove_export_file(export_dir: str | Path, path_value: str | None) -> 
         logger.debug(f"Core Jobs Worker: failed to remove cancelled export file {path_value}: {cleanup_err}")
 
 
-async def _run_foreign_import(
-    svc: ChatbookService, payload: dict, job: dict, jm: JobManager,
-    worker_id: str, lease_id: str, chatbooks_job_id: str | None,
-    action: str, start_renewal,
+async def _run_accepted_chatbook_job(
+    job: dict[str, Any],
+    jm: JobManager,
+    worker_id: str,
+    lease_id: str | None,
+    start_renewal: Callable[[int], Awaitable[asyncio.Task[None]]],
 ) -> None:
-    from tldw_Server_API.app.core.Chatbooks.services.jobs_worker import (
-        _handle_import,
-        _handle_openwebui_attachment_hydration,
-    )
+    """Run an accepted import or hydration and settle its exact Jobs lease."""
+    from tldw_Server_API.app.core.Chatbooks.services.jobs_worker import _handle_accepted_job
+    from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerLeaseLost
 
-    _renew_task = None
+    job_id = int(job["id"])
+    expected_uuid = str(job["uuid"])
+
+    def cancel_requested() -> bool:
+        current = jm.get_job(job_id) or {}
+        return str(current.get("uuid") or "") == expected_uuid and (
+            bool(current.get("cancel_requested_at")) or str(current.get("status") or "").lower() == "cancelled"
+        )
+
+    current = jm.get_job(job_id) or {}
+    if str(current.get("status") or "").lower() != "processing":
+        return
+
+    renew_task = await start_renewal(job_id)
     result, failure = None, None
     try:
-        current = jm.get_job(int(job["id"])) or {}
+        try:
+            result = await _handle_accepted_job(job, jm, cancel_requested=cancel_requested)
+        except WorkerLeaseLost:
+            return
+        except Exception as exc:  # noqa: BLE001 -- Settle one leased job and let worker cancellation propagate.
+            failure = exc
+
+        current = jm.get_job(job_id) or {}
         if str(current.get("status") or "").lower() != "processing":
             return
-        ij = svc._get_import_job(chatbooks_job_id) if action == "import" else None
-        if not current.get("cancel_requested_at") and not (ij and ij.status == ImportStatus.CANCELLED):
-            _renew_task = await start_renewal(int(job["id"]))
-            try:
-                if action == "import":
-                    result = await _handle_import(svc, payload, chatbooks_job_id)
-                else:
-                    result = await _handle_openwebui_attachment_hydration(svc, payload, job)
-            except Exception as exc:  # noqa: BLE001 -- Finalize one leased job; never swallow worker cancellation.
-                failure = exc
-        current = jm.get_job(int(job["id"])) or {}
-        # Public cancellation persists the linked import before its core cancel request.
-        ij = svc._get_import_job(chatbooks_job_id) if action == "import" else None
-        if current.get("cancel_requested_at") or (ij and ij.status == ImportStatus.CANCELLED):
-            if ij:
-                ij.status = ImportStatus.CANCELLED
-                ij.completed_at = datetime.now(timezone.utc)
-                svc._save_import_job(ij)
+        if current.get("cancel_requested_at") or (result and result.get("status") == "cancelled"):
             jm.finalize_cancelled(
-                int(job["id"]),
+                job_id,
                 reason="cancel requested during processing",
-                expected_uuid=str(job["uuid"]),
+                expected_uuid=expected_uuid,
                 worker_id=worker_id,
                 lease_id=str(lease_id),
             )
-        elif str(current.get("status") or "").lower() != "processing":
-            return
         elif failure is not None:
             jm.fail_job(
-                int(job["id"]),
+                job_id,
                 error=str(failure),
                 retryable=bool(getattr(failure, "retryable", True)),
                 backoff_seconds=getattr(failure, "backoff_seconds", 1) or 1,
                 worker_id=worker_id,
                 lease_id=str(lease_id),
                 completion_token=str(lease_id),
+                expected_uuid=expected_uuid,
             )
         else:
             jm.complete_job(
-                int(job["id"]),
+                job_id,
                 result=result,
                 worker_id=worker_id,
                 lease_id=str(lease_id),
                 completion_token=str(lease_id),
+                expected_uuid=expected_uuid,
             )
     finally:
-        if _renew_task is not None:
-            _renew_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await _renew_task
+        renew_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await renew_task
 
 
 async def _acquire_chatbooks_job(jm: JobManager, *, lease_seconds: int, worker_id: str) -> dict[str, object] | None:
@@ -227,36 +230,40 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                 continue
             backoff = poll_sleep
 
-            owner = job.get("owner_user_id") or (job.get("payload") or {}).get("user_id")
-            if not owner:
-                jm.fail_job(int(job["id"]), error="missing owner_user_id", retryable=False, worker_id=worker_id, lease_id=str(job.get("lease_id")))
-                continue
+            payload: dict = job.get("payload") or {}
+            if not isinstance(payload, dict):
+                payload = {}
+            action = payload.get("action") or job.get("job_type")
+            accepted_types = ("import", OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE)
+            is_accepted = str(action).lower() in accepted_types or job.get("job_type") in accepted_types
             lease_id = job.get("lease_id")
-            # Build a per-user service
             # This job owns the ChaCha checkouts it takes, on whichever thread.
             job_scope.enter_context(chacha_operation(independent=True))
-            try:
-                db = _build_chacha_db_for_user(str(owner))
-            except (TypeError, ValueError) as e:
-                err_msg = f"invalid owner_user_id: {e}"
-                logger.warning(f"Core Jobs Worker: {err_msg}")
-                jm.fail_job(
-                    int(job["id"]),
-                    error=err_msg,
-                    retryable=False,
-                    worker_id=worker_id,
-                    lease_id=str(lease_id),
-                )
-                continue
-            owner_int: int | None = None
-            try:
-                owner_int = int(owner)
-            except (TypeError, ValueError):
-                owner_int = None
-            svc = ChatbookService(owner, db, user_id_int=owner_int)
+            if not is_accepted:
+                owner = job.get("owner_user_id") or payload.get("user_id")
+                if not owner:
+                    jm.fail_job(int(job["id"]), error="missing owner_user_id", retryable=False, worker_id=worker_id, lease_id=str(lease_id))
+                    continue
+                try:
+                    db = _build_chacha_db_for_user(str(owner))
+                except (TypeError, ValueError) as e:
+                    err_msg = f"invalid owner_user_id: {e}"
+                    logger.warning(f"Core Jobs Worker: {err_msg}")
+                    jm.fail_job(
+                        int(job["id"]),
+                        error=err_msg,
+                        retryable=False,
+                        worker_id=worker_id,
+                        lease_id=str(lease_id),
+                    )
+                    continue
+                owner_int: int | None = None
+                try:
+                    owner_int = int(owner)
+                except (TypeError, ValueError):
+                    owner_int = None
+                svc = ChatbookService(owner, db, user_id_int=owner_int)
 
-            payload: dict = job.get("payload") or {}
-            action = payload.get("action") or job.get("job_type")
             chatbooks_job_id = payload.get("chatbooks_job_id")
             async def _start_renewal(job_id: int, _lease_seconds=lease_seconds, _lease_id=lease_id, _renew_interval=renew_interval, _renew_jitter=renew_jitter):
                 async def _loop():
@@ -281,11 +288,8 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                 return asyncio.create_task(_loop())
 
 
-            source_format = str(payload.get("source_format") or "chatbook").strip().lower()
-            if action == "openwebui_attachment_hydration" or (action == "import" and source_format != "chatbook"):
-                await _run_foreign_import(
-                    svc, payload, job, jm, worker_id, lease_id, chatbooks_job_id, action, _start_renewal,
-                )
+            if is_accepted:
+                await _run_accepted_chatbook_job(job, jm, worker_id, lease_id, _start_renewal)
                 continue
 
             if action == "export":
@@ -466,160 +470,6 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                                 )
                             except _CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS:
                                 logger.debug("metrics increment failed for renew_task_cancel_failed")
-            elif action == "import":
-                result = None
-                file_ref = payload.get("file_token") or payload.get("file_path")
-                _renew_task = None
-                try:
-                    ij = svc._get_import_job(chatbooks_job_id)
-                    if ij:
-                        ij.status = ImportStatus.IN_PROGRESS
-                        ij.started_at = datetime.now(timezone.utc)
-                        svc._save_import_job(ij)
-                    # Pre-flight cancel check
-                    cur = jm.get_job(int(job["id"])) or {}
-                    if cur.get("cancel_requested_at"):
-                        if ij:
-                            ij.status = ImportStatus.CANCELLED
-                            ij.completed_at = datetime.now(timezone.utc)
-                            svc._save_import_job(ij)
-                        jm.finalize_cancelled(
-                            int(job["id"]),
-                            reason="cancel requested before start",
-                            expected_uuid=str(job["uuid"]),
-                            worker_id=worker_id,
-                            lease_id=str(lease_id),
-                        )
-                        continue
-                    raw_content_selections = queued_import_content_selections(payload)
-                    cs = None if raw_content_selections is None else {}
-                    if cs is not None:
-                        for k, v in raw_content_selections.items():
-                            try:
-                                cs[ContentType(k)] = v
-                            except _CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS as e:
-                                logger.debug(f"Core Jobs Worker: invalid content type {k}: {e}")
-                                try:
-                                    get_metrics_registry().increment(
-                                        "app_warning_events_total",
-                                        labels={"component": "core_jobs_worker", "event": "invalid_content_type"},
-                                    )
-                                except _CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS:
-                                    logger.debug("metrics increment failed for invalid_content_type")
-                    conf_val = payload.get("conflict_resolution", "skip")
-                    try:
-                        conf = ConflictResolution(conf_val)
-                    except _CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS as e:
-                        logger.debug(f"Core Jobs Worker: invalid conflict_resolution {conf_val}: {e}; defaulting to SKIP")
-                        conf = ConflictResolution.SKIP
-                    import_media = bool(payload.get("import_media", False))
-                    import_embeddings = bool(payload.get("import_embeddings", False))
-                    unsupported_conflicts = {ConflictResolution.OVERWRITE, ConflictResolution.MERGE, ConflictResolution.ASK}
-                    if conf in unsupported_conflicts:
-                        ok = False
-                        msg = (
-                            f"Conflict resolution '{conf.value}' is not supported yet. "
-                            "Use 'skip' or 'rename'."
-                        )
-                    else:
-                        _renew_task = await _start_renewal(int(job["id"]))
-                        ok, msg, result = await asyncio.to_thread(
-                            svc._import_chatbook_sync,
-                            file_ref, cs,
-                            conf,
-                            bool(payload.get("prefix_imported", False)),
-                            import_media,
-                            import_embeddings,
-                        )
-                        ok, msg, result = await svc.finalize_account_restore(ok, msg, result)
-                    ij = svc._get_import_job(chatbooks_job_id)
-                    if ok:
-                        # Mid-flight cancel check (honor cancellation request or terminal state)
-                        cur = jm.get_job(int(job["id"])) or {}
-                        if cur.get("cancel_requested_at") or (cur.get("status") and str(cur.get("status")).lower() != "processing"):
-                            if ij:
-                                ij.status = ImportStatus.CANCELLED
-                                ij.completed_at = datetime.now(timezone.utc)
-                                svc._save_import_job(ij)
-                            jm.finalize_cancelled(
-                                int(job["id"]),
-                                reason="cancel requested during processing",
-                                expected_uuid=str(job["uuid"]),
-                                worker_id=worker_id,
-                                lease_id=str(lease_id),
-                            )
-                            continue
-                        if ij and ij.status != ImportStatus.CANCELLED:
-                            ij.status = ImportStatus.COMPLETED
-                            ij.completed_at = datetime.now(timezone.utc)
-                            ij.progress_percentage = 100
-                            if isinstance(result, dict):
-                                imported_items = (
-                                    result.get("imported_items")
-                                    if isinstance(result.get("imported_items"), dict)
-                                    else {}
-                                )
-                                skipped_non_restorable = (
-                                    result.get("skipped_non_restorable")
-                                    if isinstance(result.get("skipped_non_restorable"), dict)
-                                    else {}
-                                )
-                                successful_count = _count_result_items(imported_items)
-                                skipped_count = _count_result_items(skipped_non_restorable)
-                                total_items = successful_count + skipped_count
-                                ij.total_items = total_items
-                                ij.processed_items = total_items
-                                ij.successful_items = successful_count
-                                ij.skipped_items = skipped_count
-                                result_warnings = (
-                                    result.get("warnings")
-                                    if isinstance(result.get("warnings"), list)
-                                    else []
-                                )
-                                ij.warnings = list(ij.warnings or []) + [
-                                    warning
-                                    for warning in result_warnings
-                                    if warning not in (ij.warnings or [])
-                                ]
-                                ij.metadata = {
-                                    **(ij.metadata if isinstance(ij.metadata, dict) else {}),
-                                    "imported_items": imported_items,
-                                    "inventory_summary": result.get("inventory_summary"),
-                                    "skipped_non_restorable": skipped_non_restorable,
-                                }
-                            else:
-                                ij.total_items = 0
-                                ij.processed_items = 0
-                            svc._save_import_job(ij)
-                        jm.complete_job(int(job["id"]), worker_id=worker_id, lease_id=str(lease_id), completion_token=str(lease_id))
-                    else:
-                        if ij and ij.status != ImportStatus.CANCELLED:
-                            record_failed_import_result(ij, result)
-                            ij.status = ImportStatus.FAILED
-                            ij.completed_at = datetime.now(timezone.utc)
-                            ij.error_message = msg
-                            svc._save_import_job(ij)
-                        jm.fail_job(int(job["id"]), error=str(msg), retryable=False, worker_id=worker_id, lease_id=str(lease_id), completion_token=str(lease_id))
-                finally:
-                    if _renew_task is not None:
-                        try:
-                            _renew_task.cancel()
-                        except _CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS as e:
-                            logger.debug(f"Core Jobs Worker: failed to cancel renew task (import): {e}")
-                            try:
-                                get_metrics_registry().increment(
-                                    "app_warning_events_total",
-                                    labels={"component": "core_jobs_worker", "event": "renew_task_cancel_failed"},
-                                )
-                            except _CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS:
-                                logger.debug("metrics increment failed for renew_task_cancel_failed")
-                    if file_ref:
-                        try:
-                            cleanup_path = svc._resolve_import_archive_path(file_ref)
-                            if cleanup_path.exists() and cleanup_path.is_file():
-                                cleanup_path.unlink()
-                        except _CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS as cleanup_err:
-                            logger.debug(f"Core Jobs Worker: failed to remove import archive {file_ref}: {cleanup_err}")
             else:
                 jm.fail_job(int(job["id"]), error="unknown action", retryable=False, worker_id=worker_id, lease_id=str(lease_id), completion_token=str(lease_id))
         except asyncio.CancelledError:

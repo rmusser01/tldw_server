@@ -98,9 +98,10 @@ def test_clustering_projection_and_batched_writes(chacha_db, monkeypatch) -> Non
 
     monkeypatch.setattr(chacha_db, "get_conversation_by_id", counting_get)
 
+    admission = chacha_db.capture_chat_write_admission()
     conn = chacha_db.get_connection()
     with count_statements(conn) as counter:
-        result = cluster_conversations_for_user(chacha_db)
+        result = cluster_conversations_for_user(chacha_db, admission=admission)
 
     statements = [statement.strip().upper() for statement in counter.statements]
 
@@ -111,10 +112,10 @@ def test_clustering_projection_and_batched_writes(chacha_db, monkeypatch) -> Non
     assert result.skipped_opt_out == opt_out_count
     assert result.clusters_written == 3  # billing + refund + unclustered
 
-    # Reads bounded and CONSTANT in conversation count (measured 8 for 1005
-    # rows: projection SELECT + per-execute liveness pings + 3 upsert
-    # lookups). Any per-conversation read pushes this past 1000 instantly.
-    assert counter.count_matching("SELECT") <= 10
+    # Allow the six fixed catalog and owner reads for admission in addition to
+    # the existing projection and metadata budget. Reads stay bounded as the
+    # number of conversations grows.
+    assert counter.count_matching("SELECT") <= 16
     assert not any("SELECT C.*" in statement for statement in statements)
     assert not any(statement.startswith("SELECT * FROM CONVERSATIONS") for statement in statements)
     assert per_row_fetches["count"] == 0
@@ -135,7 +136,7 @@ def test_clustering_projection_and_batched_writes(chacha_db, monkeypatch) -> Non
 
     # Idempotency preserved: rerunning issues no conversation UPDATEs.
     with count_statements(conn) as rerun_counter:
-        rerun_result = cluster_conversations_for_user(chacha_db)
+        rerun_result = cluster_conversations_for_user(chacha_db, admission=admission)
     assert rerun_result.updated_conversations == 0
     rerun_statements = {statement.strip().upper() for statement in rerun_counter.statements}
     assert not any(s.startswith("UPDATE CONVERSATIONS SET CLUSTER_ID") for s in rerun_statements)

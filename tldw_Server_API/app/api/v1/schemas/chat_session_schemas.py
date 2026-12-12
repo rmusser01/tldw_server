@@ -230,6 +230,12 @@ class ChatSessionListItem(BaseModel):
     last_modified: datetime = Field(..., description="Last modification timestamp")
     message_count: Optional[int] = Field(0, description="Number of messages in the chat")
     version: int = Field(1, description="Version number for optimistic locking")
+    source_incarnation_id: str | None = Field(
+        None,
+        description="Opaque identity of the trashed chat for permanent-delete preconditions.",
+        exclude_if=lambda value: value is None,
+        json_schema_extra={"readOnly": True},
+    )
     parent_conversation_id: Optional[str] = Field(None, description="Parent conversation ID when forked")
     root_id: Optional[str] = Field(None, description="Root conversation ID for fork trees")
     forked_from_message_id: Optional[str] = Field(None, description="Source message ID for forked chats")

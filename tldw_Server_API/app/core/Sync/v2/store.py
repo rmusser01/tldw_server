@@ -2,17 +2,31 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from copy import copy
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from time import monotonic_ns
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
+from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject
+from tldw_Server_API.app.core.DB_Management.chacha.chat_copy_authority import ChatCopyAuthority
+from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import (
+    NativeAdmission,
+    decode_native_admission,
+)
 from tldw_Server_API.app.core.DB_Management.Sync_DB import (
     PersonalContextHistoryShredReceipt,
     SyncDatabase,
     SyncRetentionAcknowledgments,
+)
+from tldw_Server_API.app.core.DB_Management.Sync_DB_chat_erasure import (
+    CHAT_COPY_DOMAINS,
+    ChatCopyOriginal,
+    SyncChatAuthorityError,
+    is_chat_copy,
 )
 
 from .errors import SyncStoreError
@@ -108,15 +122,105 @@ def _personal_context_row_is_structurally_shredded(
     )
 
 
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+
+
 class SyncV2Store:
     """Core Sync v2 persistence interface backed by DB_Management."""
 
     def __init__(self, db: SyncDatabase, *, connection: Any | None = None) -> None:
         self.db = db
         self._connection = connection
+        self._configured_user_id: str | None = None
+        self._chat_authority: ChatCopyOriginal | None = None
+        self._chat_db: CharactersRAGDB | None = None
+        self._chat_product_guarded: tuple[NativeAdmission, ...] = ()
+        self._scoped_chat_write = False
+        self._chat_h4_path: Path | None = None
         self._defer_projection_checkpoints = False
         self._trusted_notes_task_bootstrap_id: str | None = None
         self._trusted_notes_task_coordinator = False
+
+    def for_chat_owner(
+        self, chat_db: CharactersRAGDB, authority: ChatCopyOriginal | None,
+    ) -> SyncV2Store:
+        """Keep request/worker authority off cached services and base stores."""
+        guarded = copy(self)
+        guarded._chat_db = chat_db
+        guarded._chat_authority = authority
+        guarded._scoped_chat_write = True
+        return guarded
+
+    @contextmanager
+    def _chat_product_guard(
+        self, originals: Sequence[tuple[str, ChatCopyOriginal | None]],
+    ) -> Iterator[tuple[NativeAdmission, ...]]:
+        authorities = tuple({authority for _, authority in originals if authority is not None})
+        if not authorities:
+            yield ()
+            return
+        from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError
+
+        admissions = {
+            original.admission if isinstance(original, ChatCopyAuthority) else original for original in authorities
+        }
+        if self._chat_db is None or any(admission.client_id != self._chat_db.client_id for admission in admissions):
+            raise SyncChatAuthorityError("authority_mismatch")
+        try:
+            with self._chat_db.savepoint_transaction() as conn:
+                for admission in sorted(admissions, key=lambda item: item.epoch):
+                    self._chat_db.require_chat_write_admission(admission, conn=conn)
+                yield tuple(admissions)
+        except ConflictError as exc:
+            code = exc.args[0] if exc.args else None
+            if isinstance(code, str) and code in {
+                "native_owner_epoch_stale", "native_owner_namespace_stale",
+                "native_owner_admission_required", "native_owner_admission_closed",
+            }:
+                raise SyncChatAuthorityError(code.removeprefix("native_owner_")) from None
+            raise
+
+    @contextmanager
+    def _chat_projection_transaction(
+        self,
+        originals: Sequence[tuple[str, ChatCopyOriginal | None]],
+        sync_transaction: AbstractContextManager[Any],
+    ) -> Iterator[tuple[Any, tuple[NativeAdmission, ...]]]:
+        with ExitStack() as product:
+            admissions = product.enter_context(self._chat_product_guard(originals))
+            with sync_transaction as connection:
+                yield connection, admissions
+                # A failed product commit must leave the accepted Sync copy
+                # pending so replay can retry its projection.
+                product.close()
+
+    def _projection_original(
+        self, envelope: SyncEnvelope | SyncEnvelopeCreate,
+    ) -> tuple[str, ChatCopyOriginal | None] | None:
+        if isinstance(envelope, SyncEnvelope) and envelope.server_cursor is not None:
+            if envelope.domain in CHAT_COPY_DOMAINS | {"notes.keyword_link"}:
+                original = self.db.chat_envelope_original(envelope.server_cursor, connection=self._connection)
+                if original is not None:
+                    return original
+            if envelope.domain == "notes.keyword" and envelope.mutation_group_id:
+                intent = self.get_conversation_keyword_intent(envelope.dataset_id, envelope.mutation_group_id)
+                if intent is not None:
+                    dataset = self.get_dataset(envelope.dataset_id)
+                    if dataset is None:
+                        raise SyncChatAuthorityError("authority_mismatch")
+                    try:
+                        admission = decode_native_admission(intent.get("chat_admission"), expected_client_id=dataset.owner_user_id)
+                    except ValueError:
+                        raise SyncChatAuthorityError("authority_invalid") from None
+                    return dataset.owner_user_id, admission
+            return None
+        if is_chat_copy(envelope.domain, envelope.payload):
+            dataset = self.get_dataset(envelope.dataset_id)
+            if dataset is None:
+                raise SyncChatAuthorityError("authority_mismatch")
+            return dataset.owner_user_id, self._chat_authority
+        return None
 
     @contextmanager
     def materialization_guard(
@@ -129,7 +233,14 @@ class SyncV2Store:
     ) -> Iterator[SyncV2Store]:
         """Hold the durable dataset lock and one Sync transaction for projection."""
 
+        observed = [self._projection_original(envelope) for envelope in envelopes]
+        originals = [original for original in observed if original is not None]
         if self._connection is not None:
+            for owner, authority in originals:
+                admission = authority.admission if isinstance(authority, ChatCopyAuthority) else authority
+                if admission is not None and admission not in self._chat_product_guarded:
+                    raise SyncChatAuthorityError("authority_required")
+                self.db.chat_copies.require_write(owner, authority, connection=self._connection)
             if require_predecessors:
                 self.db.require_materialization_predecessors_applied(
                     envelopes,
@@ -145,13 +256,19 @@ class SyncV2Store:
             (envelope.dataset_id, envelope.domain, envelope.object_id)
             for envelope in envelopes
         ]
-        with self.db.materialization_transaction(
+        sync_transaction = self.db.materialization_transaction(
             keys,
             trusted_notes_task_bootstrap_id=trusted_notes_task_bootstrap_id,
             trusted_notes_task_coordinator=trusted_notes_task_coordinator,
-        ) as connection:
+        )
+        with self._chat_projection_transaction(originals, sync_transaction) as (connection, authorities):
             guarded = copy(self)
             guarded._connection = connection
+            guarded._chat_product_guarded = authorities
+            for owner, authority in originals:
+                self.db.chat_copies.require_write(owner, authority, connection=connection)
+            if [guarded._projection_original(envelope) for envelope in envelopes] != observed:
+                raise SyncChatAuthorityError("authority_mismatch")
             guarded._trusted_notes_task_bootstrap_id = (
                 trusted_notes_task_bootstrap_id
             )
@@ -183,20 +300,41 @@ class SyncV2Store:
         if self._connection is not None:
             yield self
             return
+        originals = []
+        if any(domain in CHAT_COPY_DOMAINS for domain in domains) or self._chat_authority is not None:
+            dataset = self.get_dataset(dataset_id)
+            if dataset is None:
+                raise SyncChatAuthorityError("authority_mismatch")
+            if self._scoped_chat_write and self._chat_authority is None:
+                raise SyncChatAuthorityError("authority_required")
+            originals.append((dataset.owner_user_id, self._chat_authority))
         keys = [(dataset_id, domain, "*") for domain in domains]
-        with self.db.materialization_transaction(keys) as connection:
+        with self._chat_projection_transaction(originals, self.db.materialization_transaction(keys)) as (connection, authorities):
             guarded = copy(self)
             guarded._connection = connection
+            guarded._chat_product_guarded = authorities
+            for owner, authority in originals:
+                self.db.chat_copies.require_write(owner, authority, connection=connection)
             guarded._defer_projection_checkpoints = defer_projection_checkpoints
             yield guarded
 
     @contextmanager
-    def conflict_resolution_guard(self, dataset_id: str) -> Iterator[SyncV2Store]:
+    def conflict_resolution_guard(
+        self, dataset_id: str, *, chat_sources: Sequence[SyncEnvelope] = (),
+    ) -> Iterator[SyncV2Store]:
         """Hold one dataset snapshot and projection fence for a resolution batch."""
 
-        with self.db.conflict_resolution_transaction(dataset_id) as connection:
+        observed = [self._projection_original(envelope) for envelope in chat_sources]
+        originals = [entry for entry in observed if entry is not None]
+        sync_transaction = self.db.conflict_resolution_transaction(dataset_id)
+        with self._chat_projection_transaction(originals, sync_transaction) as (connection, authorities):
             guarded = copy(self)
             guarded._connection = connection
+            guarded._chat_product_guarded = authorities
+            for owner, authority in originals:
+                self.db.chat_copies.require_write(owner, authority, connection=connection)
+            if [guarded._projection_original(envelope) for envelope in chat_sources] != observed:
+                raise SyncChatAuthorityError("authority_mismatch")
             yield guarded
 
     @contextmanager
@@ -205,7 +343,11 @@ class SyncV2Store:
 
         if self._connection is None:
             raise SyncStoreError("Sync conflict resolution guard is required")
-        with self.db.conflict_resolution_savepoint(connection=self._connection):
+        product = (
+            self._chat_db.savepoint_transaction()
+            if self._chat_db is not None and self._chat_product_guarded else nullcontext()
+        )
+        with self.db.conflict_resolution_savepoint(connection=self._connection), product:
             yield self
 
     @contextmanager
@@ -1022,7 +1164,35 @@ class SyncV2Store:
             source_key_hash=source_key_hash,
         )
 
-    def insert_envelope(self, envelope: SyncEnvelopeCreate) -> SyncEnvelope:
+    async def close_owner_chat_copy_fence(self, subject: FrozenChatSubject, *, closed_epoch: int) -> None:
+        """Persist closure in the configured journal before sweeping copies."""
+        await asyncio.to_thread(self.db.chat_copies.close, subject, closed_epoch)
+
+    async def reopen_owner_chat_copy_fence(self, subject: FrozenChatSubject, *, closed_epoch: int) -> None:
+        """Reopen only the verified original closure."""
+        self._require_supported_chat_copy_stores()
+        await asyncio.to_thread(self.db.chat_copies.reopen, subject, closed_epoch)
+
+    async def redact_owner_chat_payloads(
+        self, subject: FrozenChatSubject, *, closed_epoch: int, limit: int,
+    ) -> int:
+        """Redact a bounded batch of managed copies owned by the original subject."""
+        return await asyncio.to_thread(self.db.chat_copies.redact, subject, closed_epoch, limit)
+
+    async def verify_owner_chat_copy_fence(self, subject: FrozenChatSubject, *, closed_epoch: int) -> None:
+        """Require the exact closed fence and a fresh scan of its retained copies."""
+        await asyncio.to_thread(self.db.chat_copies.verify, subject, closed_epoch)
+        self._require_supported_chat_copy_stores()
+
+    def _require_supported_chat_copy_stores(self) -> None:
+        if self._chat_h4_path is not None:
+            from .chat_h4_continuity import require_no_h4_chat_copies
+
+            require_no_h4_chat_copies(self._chat_h4_path)
+
+    def insert_envelope(
+        self, envelope: SyncEnvelopeCreate, *, chat_authority: ChatCopyOriginal | None = None,
+    ) -> SyncEnvelope:
         from .notes_provenance import expand_provenance_tombstone
         if envelope.domain == "notes.note" and envelope.operation == "tombstone":
             existing = self.get_existing_envelope_for_idempotency(envelope)
@@ -1030,8 +1200,15 @@ class SyncV2Store:
                 return existing
         plan = expand_provenance_tombstone(envelope, store=self)
         if plan is not None:
-            return self.insert_envelopes_atomic(plan)[0]
-        return self.db.insert_envelope(envelope, connection=self._connection)
+            return self.insert_envelopes_atomic(plan, chat_authority=chat_authority)[0]
+        original = chat_authority or self._chat_authority
+        if self._connection is None and self._chat_db is not None and is_chat_copy(envelope.domain, envelope.payload):
+            existing = self.get_existing_envelope_for_idempotency(envelope)
+            with self.materialization_guard([existing or envelope], require_predecessors=False) as guarded:
+                return guarded.insert_envelope(envelope, chat_authority=original)
+        return self.db.insert_envelope(
+            envelope, connection=self._connection, chat_authority=original, require_chat_authority=self._scoped_chat_write,
+        )
 
     def insert_claimed_conflict_resolution_envelope(
         self,
@@ -1102,6 +1279,7 @@ class SyncV2Store:
         self,
         envelopes: Sequence[SyncEnvelopeCreate],
         *,
+        chat_authority: ChatCopyOriginal | None = None,
         trusted_notes_organization_bootstrap_id: str | None = None,
         trusted_notes_task_bootstrap_id: str | None = None,
         trusted_notes_task_coordinator: bool = False,
@@ -1109,9 +1287,30 @@ class SyncV2Store:
     ) -> list[SyncEnvelope]:
         """Insert one complete validated group or return its exact stored replay."""
 
+        if (
+            self._connection is None
+            and self._chat_db is not None
+            and any(is_chat_copy(envelope.domain, envelope.payload) for envelope in envelopes)
+        ):
+            first = envelopes[0]
+            existing = self.list_mutation_group(first.dataset_id, first.mutation_group_id) if first.mutation_group_id else []
+            with self.materialization_guard(
+                existing or envelopes, require_predecessors=False,
+                trusted_notes_task_bootstrap_id=trusted_notes_task_bootstrap_id,
+                trusted_notes_task_coordinator=trusted_notes_task_coordinator,
+            ) as guarded:
+                return guarded.insert_envelopes_atomic(
+                    envelopes, chat_authority=chat_authority,
+                    trusted_notes_organization_bootstrap_id=trusted_notes_organization_bootstrap_id,
+                    trusted_notes_task_bootstrap_id=trusted_notes_task_bootstrap_id,
+                    trusted_notes_task_coordinator=trusted_notes_task_coordinator,
+                    trusted_notes_provenance_bootstrap=trusted_notes_provenance_bootstrap,
+                )
         return self.db.insert_envelopes_atomic(
             envelopes,
             connection=self._connection,
+            chat_authority=chat_authority or self._chat_authority,
+            require_chat_authority=self._scoped_chat_write,
             trusted_notes_organization_bootstrap_id=trusted_notes_organization_bootstrap_id,
             trusted_notes_provenance_bootstrap=trusted_notes_provenance_bootstrap,
             trusted_notes_task_bootstrap_id=trusted_notes_task_bootstrap_id,
@@ -1134,7 +1333,9 @@ class SyncV2Store:
     def put_conversation_keyword_intent(self, dataset_id: str, group_id: str, intent: Mapping[str, Any]) -> None:
         if self._connection is None:
             raise SyncStoreError("Conversation recovery intent requires the dataset fence")
-        self.db.put_conversation_keyword_intent(dataset_id, group_id, intent, connection=self._connection)
+        self.db.put_conversation_keyword_intent(
+            dataset_id, group_id, intent, connection=self._connection, chat_authority=self._chat_authority,
+        )
 
     @property
     def projection_checkpoints_deferred(self) -> bool:

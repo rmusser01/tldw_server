@@ -67,7 +67,7 @@ def test_db_path(tmp_path):
 @pytest.fixture
 def test_db(test_db_path):
     """Create a real test database."""
-    db = CharactersRAGDB(db_path=test_db_path, client_id="test_client")
+    db = CharactersRAGDB(db_path=test_db_path, client_id="test_user")
 
     yield db
 

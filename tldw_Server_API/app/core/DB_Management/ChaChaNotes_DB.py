@@ -53,6 +53,8 @@ from datetime import datetime, timedelta, timezone  # noqa: E402
 from functools import cached_property, wraps  # noqa: E402
 from pathlib import Path  # noqa: E402
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Protocol, TypeAlias, overload  # noqa: E402
+from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import NativeAdmission
+
 
 from loguru import logger  # noqa: E402
 
@@ -1117,7 +1119,9 @@ class CharactersRAGDB:
 
         def get_keywords_for_notes(self, note_ids: list[str]) -> dict[str, list[dict[str, Any]]]: ...
 
-        def get_message_conversation_id(self, message_id: str) -> str | None: ...
+        def get_message_conversation_id(
+            self, message_id: str, *, include_deleted: bool = False, conn: Any | None = None
+        ) -> str | None: ...
 
         def get_message_rag_context(self, message_id: str) -> dict[str, Any] | None: ...
 
@@ -1141,7 +1145,16 @@ class CharactersRAGDB:
 
         def get_notes_for_keyword(self, keyword_id: int, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]: ...
 
-        def hard_delete_conversation(self, conversation_id: str) -> bool: ...
+        def hard_delete_conversation(
+            self,
+            conversation_id: str,
+            *,
+            expected_incarnation_id: str | None = None,
+            expected_scope_epoch: int | None = None,
+            expected_scope: tuple[str, str | None] | None = None,
+            require_deleted: bool = False,
+            expected_version: int | None = None,
+        ) -> bool: ...
 
         def link_collection_to_keyword(self, collection_id: int, keyword_id: int) -> bool: ...
 
@@ -1302,8 +1315,8 @@ class CharactersRAGDB:
             semantic_dataset_id: str | None = None,
         ) -> bool: ...
 
-    _CURRENT_SCHEMA_VERSION = 92  # Server-side pins on notes and conversations (NL-10)
-    _POSTGRES_SCHEMA_VERSION = 98
+    _CURRENT_SCHEMA_VERSION = 96  # Original macro admission and erased execution identities
+    _POSTGRES_SCHEMA_VERSION = 102
     _SCHEMA_NAME = "rag_char_chat_schema"  # Used for the db_schema_version table
     runtime_schema_version: int | None = None  # the bootstrap writes it; a DB built without init reads None (R29)
     from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (  # noqa: F401
@@ -1496,7 +1509,7 @@ class CharactersRAGDB:
     def _sqlite_allowed_roots(cls) -> tuple[Path, ...]:
         roots: list[Path] = [Path(tempfile.gettempdir()).resolve(strict=False), Path.cwd().resolve(strict=False)]
         try:
-            roots.append(DatabasePaths.get_user_db_base_dir().resolve(strict=False))
+            roots.append(DatabasePaths.resolve_user_db_base_dir().resolve(strict=False))
         except _CHACHA_NONCRITICAL_EXCEPTIONS:
             pass
 
@@ -1549,6 +1562,7 @@ class CharactersRAGDB:
         config: ConfigParser | None = None,
         owner_user_id: str | None = None,
         require_existing_sqlite: bool = False,
+        expected_owner_namespace_id: str | None = None,
     ) -> None:
         """
         Initializes the CharactersRAGDB instance.
@@ -1586,7 +1600,9 @@ class CharactersRAGDB:
             raise ValueError("require_existing_sqlite must be a boolean.")  # noqa: TRY003
         self.client_id = client_id
         self._owner_user_id = str(client_id if owner_user_id is None else owner_user_id)
-        self._require_existing_sqlite = require_existing_sqlite
+        self._expected_owner_namespace_id = expected_owner_namespace_id
+        self._expected_sqlite_file_identity: tuple[int, int] | None = None
+        self._require_existing_sqlite = require_existing_sqlite or expected_owner_namespace_id is not None
         self._local = threading.local()
         self._schema_lock = threading.RLock()
         self._bootstrapped_backend_targets: set[str] = set()
@@ -1652,6 +1668,11 @@ class CharactersRAGDB:
         ctx = self.ctx  # one context, built before the stores that share it
         self.character_store = CharacterStore(self)
         self.conversation_store = ConversationStore(ctx)
+        from tldw_Server_API.app.core.DB_Management.chacha.native_erasure_store import NativeErasureStore
+        from tldw_Server_API.app.core.DB_Management.chacha.native_owner_store import NativeOwnerStore
+
+        self.native_owners = NativeOwnerStore(self)
+        self.native_erasure = NativeErasureStore(self)
         self.native_forks = NativeForkStore(self)
         self.workspace_chat_startups = WorkspaceChatStartupStore(self)
         self.native_assets = NativeChatAssetStore(self)
@@ -1679,6 +1700,9 @@ class CharactersRAGDB:
         self.study_assistant_store = StudyAssistantStore(self)
         self.note_clipper_store = NoteClipperStore(self)
 
+        if expected_owner_namespace_id is not None:
+            self._require_existing_owner_namespace(self._backend, expected_owner_namespace_id)
+            self._isolate_frozen_sqlite_backend()
         if self.backend_type != BackendType.SQLITE:
             self.is_memory_db = False
 
@@ -1705,7 +1729,10 @@ class CharactersRAGDB:
             f"[Client ID: {self.client_id}] (backend={self.backend_type.value})"
         )
         try:
-            self._initialize_schema()
+            if expected_owner_namespace_id is not None:
+                self.require_owner_namespace(expected_owner_namespace_id)
+            else:
+                self._initialize_schema()
             self._mark_backend_bootstrapped(self._backend)
             if self._owner_managed_backend and self.backend_type == BackendType.SQLITE and not self.is_memory_db:
                 # File bootstrap owns this checkout; runtime work opens its own.
@@ -1714,12 +1741,257 @@ class CharactersRAGDB:
         except (CharactersRAGDBError, sqlite3.Error) as e:
             logger.critical(f"FATAL: DB Initialization failed for {self.db_path_str}: {e}", exc_info=True)
             self.close_connection()  # Attempt to clean up
+            if expected_owner_namespace_id is not None and isinstance(e, ConflictError):
+                raise
             raise CharactersRAGDBError(f"Database initialization failed: {e}") from e  # noqa: TRY003
         except _CHACHA_NONCRITICAL_EXCEPTIONS as e:
             logger.critical(f"FATAL: Unexpected error during DB Initialization for {self.db_path_str}: {e}",
                             exc_info=True)
             self.close_connection()
             raise CharactersRAGDBError(f"Unexpected database initialization error: {e}") from e  # noqa: TRY003
+
+    @classmethod
+    def open_existing_sqlite_for_owner(cls, db_path: Path, client_id: str) -> CharactersRAGDB:
+        """Reopen the exact recorded SQLite owner without running migrations."""
+        from .sqlite_policy import _sqlite_readonly_uri
+
+        if not db_path.is_absolute() or db_path != db_path.resolve() or not db_path.is_file():
+            raise ConflictError("native_owner_namespace_missing", entity="conversations")
+        try:
+            with contextlib.closing(sqlite3.connect(_sqlite_readonly_uri(db_path), uri=True)) as conn:
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA foreign_keys=ON")
+                conn.execute("PRAGMA query_only=ON")
+                conn.execute("BEGIN")
+                cls._require_current_native_catalog(conn, postgres=False)
+                row = conn.execute(
+                    "SELECT owner_namespace_id FROM native_chat_owner_lifecycle WHERE client_id = ?",
+                    (client_id,),
+                ).fetchone()
+        except (sqlite3.Error, ValueError):
+            raise ConflictError("native_erasure_catalog_unqualified", entity="conversations") from None
+        if row is None:
+            raise ConflictError("native_owner_namespace_missing", entity="conversations")
+        backend = SQLiteBackend(DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(db_path)))
+        return cls(db_path, client_id, backend=backend, expected_owner_namespace_id=row[0])
+
+    def require_idle_chat_write_connection(self) -> None:
+        """Require a clean admission boundary without finalizing caller-owned work."""
+        if self.backend_type == BackendType.SQLITE:
+            nested = bool(self.get_connection().in_transaction)
+        else:
+            connection = self.get_connection()
+            raw = connection._connection
+            transaction_status = getattr(getattr(raw, "info", None), "transaction_status", None)
+            nested = bool(
+                getattr(self._connection_state(), "tx_depth", 0)
+                or connection._backend._tx_depth(raw)
+                or getattr(transaction_status, "name", None) != "IDLE"
+            )
+        if nested:
+            raise ConflictError("native_owner_admission_required", entity="conversations")
+
+    def capture_chat_write_admission(self) -> NativeAdmission:
+        """Capture original trusted namespace/epoch before accepting asynchronous work."""
+        from tldw_Server_API.app.core.DB_Management.chacha.native_fork_store import NativeForkStoreError
+
+        self.require_idle_chat_write_connection()
+        try:
+            with self.transaction() as conn:
+                return self.native_owners.capture(self.client_id, conn=conn)
+        except NativeForkStoreError as exc:
+            raise ConflictError(exc.code, entity="conversations") from exc
+
+    def require_chat_write_admission(self, admission: NativeAdmission, *, conn: Any) -> None:
+        """Fence ordinary writes on the caller's real transaction connection."""
+        from tldw_Server_API.app.core.DB_Management.chacha.native_fork_store import NativeForkStoreError
+
+        try:
+            self.native_owners.require_open(admission, conn=conn)
+        except NativeForkStoreError as exc:
+            raise ConflictError(exc.code, entity="conversations") from exc
+
+    def require_owner_namespace(self, expected_owner_namespace_id: str) -> None:
+        """Validate cached ownership without provisioning a missing owner row."""
+        from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import NativeAdmission
+
+        NativeAdmission(self.client_id, 0, expected_owner_namespace_id)
+        if self._expected_owner_namespace_id not in (None, expected_owner_namespace_id):
+            raise ConflictError("native_owner_namespace_stale", entity="conversations")
+        backend = self.backend
+        state = self._connection_state()
+        held_pg = (
+            backend.backend_type == BackendType.POSTGRESQL
+            and getattr(state, "conn", None) is not None and not state.conn.closed
+        )
+        if held_pg:
+            if getattr(state, "backend_ref", None) is not self._backend:
+                raise ConflictError("native_owner_namespace_stale", entity="conversations")
+        else:
+            self._require_existing_owner_namespace(backend, expected_owner_namespace_id)
+        with self.transaction(preserve_existing=True) as conn:
+            # Exact catalog and tenant on the same handle as the caller. A
+            # one-slot pool may already have lent its sole connection to us.
+            if self.client_id != self.owner_user_id:
+                raise ConflictError("native_owner_mismatch", entity="conversations")
+            if backend.backend_type == BackendType.SQLITE:
+                self._verify_existing_sqlite_handle(conn, expected=expected_owner_namespace_id)
+            else:
+                self.native_owners._qualify(conn)
+                row = conn.execute(
+                    "SELECT owner_namespace_id FROM native_chat_owner_lifecycle WHERE client_id = ?", (self.client_id,)
+                ).fetchone()
+                if row is None:
+                    raise ConflictError("native_owner_namespace_missing", entity="conversations")
+                if row["owner_namespace_id"] != expected_owner_namespace_id:
+                    raise ConflictError("native_owner_namespace_stale", entity="conversations")
+        self._expected_owner_namespace_id = expected_owner_namespace_id
+        self._isolate_frozen_sqlite_backend()
+
+    def _isolate_frozen_sqlite_backend(self) -> None:
+        """Give this wrapper verified future opens while preserving an injected caller's existing pool."""
+        if self._backend.backend_type == BackendType.SQLITE and not self._owner_managed_backend:
+            from dataclasses import replace
+
+            config = replace(self._backend.config, sqlite_path=self.db_path.as_uri() + "?mode=rw")
+            self._require_existing_sqlite = True
+            self._backend = SQLiteBackend(
+                config, open_existing=self._open_verified_sqlite_connection,
+                verify_existing=self._verify_existing_sqlite_handle,
+            )
+            self._owner_managed_backend = True
+
+    def _open_verified_sqlite_connection(self) -> sqlite3.Connection | None:
+        """Open the eventual recovery handle without creation and verify it before pool tuning."""
+        expected = self._expected_owner_namespace_id
+        if expected is None:
+            return None
+        from .backends.sqlite_backend import FileIdentitySQLiteConnection
+
+        self._sqlite_file_identity()
+        conn = sqlite3.connect(
+            self.db_path.as_uri() + "?mode=rw", uri=True, check_same_thread=False,
+            isolation_level=None, factory=FileIdentitySQLiteConnection,
+        )
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys=ON")
+            self._verify_existing_sqlite_handle(conn)
+            return conn
+        except BaseException:
+            conn.close()
+            raise
+
+    def _sqlite_file_identity(self) -> tuple[int, int]:
+        """Reject a missing or renamed recovery target even while an older handle remains open."""
+        try:
+            stat = self.db_path.stat()
+        except FileNotFoundError as exc:
+            raise ConflictError("native_owner_namespace_missing", entity="conversations") from exc
+        identity = (stat.st_dev, stat.st_ino)
+        if self._expected_sqlite_file_identity not in (None, identity):
+            raise ConflictError("native_owner_namespace_stale", entity="conversations")
+        return identity
+
+    def _verify_existing_sqlite_handle(self, conn: sqlite3.Connection, *, expected: str | None = None) -> None:
+        """Check the actual handle without ending an existing caller transaction."""
+        expected = self._expected_owner_namespace_id if expected is None else expected
+        if expected is None:
+            return
+        identity = self._sqlite_file_identity()
+        if getattr(conn, "file_identity", None) != identity:
+            raise ConflictError("native_owner_namespace_stale", entity="conversations")
+        started = not conn.in_transaction
+        if started:
+            conn.execute("BEGIN")
+        try:
+            self._require_current_native_catalog(conn, postgres=False)
+            row = conn.execute(
+                "SELECT owner_namespace_id FROM main.native_chat_owner_lifecycle WHERE client_id = ?", (self.client_id,)
+            ).fetchone()
+            if row is None or row[0] != expected or identity != self._sqlite_file_identity():
+                raise ConflictError("native_owner_namespace_stale", entity="conversations")
+        finally:
+            if started:
+                conn.rollback()
+
+    def _require_existing_owner_namespace(self, backend, expected: str) -> None:
+        """Inspect frozen configured authority before schema writes or store creation."""
+        from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import NativeAdmission
+
+        NativeAdmission(self.client_id, 0, expected)
+        if self.client_id != self.owner_user_id:
+            raise ConflictError("native_owner_mismatch", entity="conversations")
+        if backend.backend_type == BackendType.SQLITE:
+            from urllib.parse import unquote, urlsplit
+
+            from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import _classify_sqlite_path
+            from tldw_Server_API.app.core.DB_Management.sqlite_policy import _sqlite_readonly_uri
+
+            if self.is_memory_db or not self.db_path.is_file():
+                raise ConflictError("native_owner_namespace_missing", entity="conversations")
+            identity = self._sqlite_file_identity()
+            current_handle = getattr(self._local, "conn", None)
+            if current_handle is not None and getattr(current_handle, "file_identity", None) != identity:
+                raise ConflictError("native_owner_namespace_stale", entity="conversations")
+            targets = [backend.config.sqlite_path]
+            pool = getattr(backend, "_pool", None)
+            if pool is not None:
+                targets.append(pool.db_path)
+            for target in targets:
+                memory, uri = _classify_sqlite_path(target)
+                if not target or memory:
+                    raise ConflictError("native_owner_namespace_missing", entity="conversations")
+                if uri:
+                    try:
+                        # Frozen recovery accepts only unambiguous absolute file targets.
+                        if not target.startswith("file:/") or any(ord(c) < 32 or ord(c) == 127 for c in target):
+                            raise ValueError("noncanonical_sqlite_uri")
+                        parsed = urlsplit(target)
+                        internal_existing = (
+                            self._owner_managed_backend and self._require_existing_sqlite
+                            and target == self.db_path.as_uri() + "?mode=rw"
+                        )
+                        if (parsed.netloc not in ("", "localhost") or not parsed.path.startswith("/")
+                            or parsed.fragment or (parsed.query and not internal_existing)):
+                            raise ValueError("noncanonical_sqlite_uri")
+                        if re.search(r"%(?![0-9A-Fa-f]{2})", parsed.path):
+                            raise ValueError("malformed_sqlite_uri_escape")
+                        decoded = unquote(parsed.path, errors="strict")
+                        if "\x00" in decoded:
+                            raise ValueError("null_sqlite_uri_path")
+                        path = Path(decoded).resolve()
+                    except (ValueError, UnicodeError) as exc:
+                        raise ConflictError("native_owner_namespace_stale", entity="conversations") from exc
+                else:
+                    path = Path(target).resolve()
+                if path != self.db_path:
+                    raise ConflictError("native_owner_namespace_stale", entity="conversations")
+            with contextlib.closing(sqlite3.connect(_sqlite_readonly_uri(self.db_path), uri=True)) as conn:
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA foreign_keys=ON")
+                conn.execute("PRAGMA query_only=ON")
+                conn.execute("BEGIN")
+                self._require_current_native_catalog(conn, postgres=False)
+                row = conn.execute(
+                    "SELECT owner_namespace_id FROM native_chat_owner_lifecycle WHERE client_id = ?", (self.client_id,)
+                ).fetchone()
+        else:
+            with backend.transaction() as conn:
+                conn.execute("SET TRANSACTION READ ONLY")
+                conn.execute("SELECT set_config('app.current_user_id', %s, true)", (self.client_id,))
+                self._require_current_native_catalog(conn, postgres=True)
+                row = conn.execute(
+                    "SELECT owner_namespace_id FROM native_chat_owner_lifecycle WHERE client_id = %s", (self.client_id,)
+                ).fetchone()
+        if row is None:
+            raise ConflictError("native_owner_namespace_missing", entity="conversations")
+        if row["owner_namespace_id"] != expected:
+            raise ConflictError("native_owner_namespace_stale", entity="conversations")
+        if backend.backend_type == BackendType.SQLITE:
+            if self._sqlite_file_identity() != identity:
+                raise ConflictError("native_owner_namespace_stale", entity="conversations")
+            self._expected_sqlite_file_identity = identity
 
     @property
     def owner_user_id(self) -> str:
@@ -1750,9 +2022,16 @@ class CharactersRAGDB:
             try:
                 parser = load_comprehensive_config()
             except _CHACHA_NONCRITICAL_EXCEPTIONS:
+                if self._expected_owner_namespace_id is not None:
+                    raise
                 parser = None
 
         if parser is not None:
+            if self._expected_owner_namespace_id is not None:
+                from .content_backend import load_content_db_settings
+
+                if load_content_db_settings(parser).backend_type not in (BackendType.SQLITE, BackendType.POSTGRESQL):
+                    raise ConflictError("native_owner_backend_unqualified", entity="conversations")
             candidate = get_content_backend(parser)
             if candidate and candidate.backend_type == BackendType.POSTGRESQL:
                 self._owner_managed_backend = False
@@ -1770,7 +2049,10 @@ class CharactersRAGDB:
             # isolated from the global factory registry. This wrapper owns cleanup for
             # that backend and it is not affected by factory-wide reset/close calls.
             self._owner_managed_backend = True
-            return SQLiteBackend(fallback_config), False
+            return SQLiteBackend(
+                fallback_config, open_existing=self._open_verified_sqlite_connection,
+                verify_existing=self._verify_existing_sqlite_handle,
+            ), False
         self._owner_managed_backend = False
         return DatabaseBackendFactory.create_backend(fallback_config), False
 
@@ -1817,7 +2099,10 @@ class CharactersRAGDB:
         self._backend_refresh_suspended = True
         try:
             self._backend = backend
-            self._initialize_schema()
+            if self._expected_owner_namespace_id is not None:
+                self._require_existing_owner_namespace(backend, self._expected_owner_namespace_id)
+            else:
+                self._initialize_schema()
         finally:
             self._backend_refresh_suspended = previous_suspend
         if key:
@@ -1843,6 +2128,8 @@ class CharactersRAGDB:
 
             current_key = self._backend_target_key(self._backend)
             refreshed_backend, uses_shared_backend = self._resolve_backend(backend=None, config=None)
+            if self._expected_owner_namespace_id is not None and self._backend is not refreshed_backend:
+                raise ConflictError("native_owner_namespace_stale", entity="conversations")
             self._uses_shared_content_backend = uses_shared_backend
             self._backend = refreshed_backend
             refreshed_key = self._backend_target_key(refreshed_backend)
@@ -2053,8 +2340,10 @@ class CharactersRAGDB:
         if backend.backend_type == BackendType.SQLITE:
             pool = backend.get_pool()
             if conn is not None:
+                checkout_pool = getattr(state, "sqlite_checkout_pool", pool)
                 try:
                     conn.execute("SELECT 1")
+                    self._verify_existing_sqlite_handle(conn)
                     return conn  # noqa: TRY300
                 except (sqlite3.ProgrammingError, sqlite3.OperationalError):
                     logger.warning(
@@ -2067,8 +2356,8 @@ class CharactersRAGDB:
                         logger.warning("Failed to close database connection: {}", exc)
                     try:
                         # Prefer public helper to clear thread-local connection state
-                        if hasattr(pool, 'clear_thread_local_connection'):
-                            pool.clear_thread_local_connection()
+                        if hasattr(checkout_pool, 'clear_thread_local_connection'):
+                            checkout_pool.clear_thread_local_connection()
                     except _CHACHA_NONCRITICAL_EXCEPTIONS:
                         # Best-effort; ignore if pool doesn't expose the helper
                         pass
@@ -2078,6 +2367,7 @@ class CharactersRAGDB:
             if conn is None:
                 conn = self._open_new_connection(backend)
                 state.conn = conn
+                state.sqlite_checkout_pool = pool
                 logger.debug(
                     'Opened/Reopened SQLite connection to {} for thread {}',
                     self.db_path_str,
@@ -2199,7 +2489,8 @@ class CharactersRAGDB:
                 self._local.backend_ref = None
             if backend.backend_type == BackendType.SQLITE:
                 try:
-                    pool = backend.get_pool()
+                    pool = getattr(self._local, "sqlite_checkout_pool", None) or backend.get_pool()
+                    self._local.sqlite_checkout_pool = None
                     if hasattr(pool, 'clear_thread_local_connection'):
                         pool.clear_thread_local_connection()
                 except _CHACHA_NONCRITICAL_EXCEPTIONS:
@@ -3195,6 +3486,40 @@ class CharactersRAGDB:
         )
         return any(marker in message for marker in missing_markers)
 
+    @classmethod
+    def _require_current_native_catalog(cls, conn: Any, *, postgres: bool) -> None:
+        """Verify the native catalog required by the configured schema version."""
+        from .chacha.macro_admission_schema import (
+            POSTGRES_MACRO_ADMISSION_VERSION,
+            SQLITE_MACRO_ADMISSION_VERSION,
+            require_macro_admission_catalog,
+        )
+        from .chacha.native_catalog_convergence import qualify_chat_catalogs
+        from .chacha.native_settlement_schema import POSTGRES_SETTLEMENT_VERSION, SQLITE_SETTLEMENT_VERSION
+
+        version = cls._POSTGRES_SCHEMA_VERSION if postgres else cls._CURRENT_SCHEMA_VERSION
+        macro_version = POSTGRES_MACRO_ADMISSION_VERSION if postgres else SQLITE_MACRO_ADMISSION_VERSION
+        if version >= macro_version:
+            require_macro_admission_catalog(conn, postgres=postgres, base_ddl=cls._CHAT_MACROS_SCHEMA_SQL)
+        qualify_chat_catalogs(
+            conn, postgres=postgres, require_storage=True, require_erasure=True,
+            require_settlement=version >= (POSTGRES_SETTLEMENT_VERSION if postgres else SQLITE_SETTLEMENT_VERSION),
+        )
+
+    def _qualify_current_native_catalog_for_open(self, conn: Any, *, postgres: bool) -> bool:
+        """Recognize an exact-current ordinary store without adopting damaged native authority."""
+        try:
+            self._require_current_native_catalog(conn, postgres=postgres)
+        except ValueError as exc:
+            if self._expected_owner_namespace_id is not None or str(exc) not in {
+                "chat_catalog_convergence_unqualified", "native_file_lifecycle_unqualified",
+                "native_erasure_catalog_unqualified",
+            }:
+                raise
+            logger.warning("Current native chat catalog is unqualified. Ordinary reads remain available.")
+            return False
+        return True
+
     def _initialize_schema_sqlite(self) -> None:
         """Finish legacy initialization before transactionally applying post-v67 migrations.
 
@@ -3205,12 +3530,43 @@ class CharactersRAGDB:
         conn = self.get_connection()
         target_version = self._CURRENT_SCHEMA_VERSION
         current_db_version = sqlite_schema._get_db_version(self.ctx, conn)
+        if 72 <= current_db_version < 86 and target_version >= 93:
+            from .chacha.native_catalog_convergence import refuse_parallel_ownership_lineage
+            refuse_parallel_ownership_lineage(conn, postgres=False)
         if target_version > 67 and current_db_version == target_version:
             with TransactionContextManager(self):
                 missing_core_tables = sqlite_schema._missing_current_schema_core_tables_sqlite(self.ctx, conn)
                 if missing_core_tables:
                     sqlite_schema._reset_empty_partial_current_schema_marker_sqlite(self.ctx, conn, missing_core_tables)
                     current_db_version = 0
+                elif target_version >= 93 and not self._qualify_current_native_catalog_for_open(conn, postgres=False):
+                    # No compatibility DDL, native repair or version publication on this branch.
+                    from .chacha.persona_transcript_store import verify_persona_transcript_sqlite
+                    from .chacha.shared_chat_catalog import require_shared_chat_catalog
+
+                    require_shared_chat_catalog(
+                        conn, version=current_db_version, require_admission=current_db_version >= 94,
+                    )
+                    sqlite_schema._verify_notes_moodboard_studio_schema_sqlite(self.ctx, conn)
+                    sqlite_schema._ensure_note_graph_suggestion_schema_sqlite(self.ctx, conn)
+                    sqlite_schema._ensure_note_semantic_schema_sqlite(self.ctx, conn)
+                    sqlite_schema._verify_required_fts_tables_sqlite(self.ctx, conn)
+                    verify_persona_transcript_sqlite(conn)
+                    return
+        if current_db_version == 95 and target_version >= 96:
+            from .chacha.macro_admission_schema import require_macro_admission_catalog
+
+            require_macro_admission_catalog(
+                conn, postgres=False, base_ddl=self._CHAT_MACROS_SCHEMA_SQL, predecessor=True,
+            )
+        if 86 <= current_db_version < target_version and target_version >= 93:
+            from .chacha.native_catalog_convergence import qualify_chat_catalogs
+            from .chacha.native_settlement_schema import SQLITE_SETTLEMENT_VERSION
+
+            qualify_chat_catalogs(
+                conn, postgres=False, require_erasure=current_db_version >= 93,
+                require_settlement=current_db_version >= SQLITE_SETTLEMENT_VERSION,
+            )
         legacy_target = target_version
         if target_version > 67 and current_db_version < target_version:
             legacy_target = max(67, current_db_version)
@@ -3453,89 +3809,74 @@ class CharactersRAGDB:
             logger.warning(f"get_conversation_citations failed for conversation {conversation_id}: {e}")
             return []
 
-    def backfill_tool_calls_from_inline(self, strip_inline: bool = False, limit: int | None = None) -> dict[str, int]:
-        """Scan assistant messages for an inline "[tool_calls]: <json>" suffix and backfill message_metadata.
-
-        - Extracts JSON array/object after the last occurrence of "[tool_calls]:" (case-sensitive).
-        - Persists it into `message_metadata.tool_calls_json`.
-        - If `strip_inline=True`, removes the suffix from message content using optimistic locking.
-
-        Returns counts: { scanned, matched, backfilled, stripped }
-        """
+    def backfill_tool_calls_from_inline(
+        self,
+        strip_inline: bool = False,
+        limit: int | None = None,
+        *,
+        admission: NativeAdmission,
+    ) -> dict[str, int]:
+        """Backfill owned live assistant messages under the maintenance admission."""
         counts = {"scanned": 0, "matched": 0, "backfilled": 0, "stripped": 0}
         pattern = re.compile(r"\[tool_calls\]\s*:\s*(\{.*|\[.*)$", re.DOTALL)
-
-        def _extract(content: str) -> dict[str, Any] | None:
-            if not content:
-                return None
-            m = pattern.search(content)
-            if not m:
-                return None
-            json_str = m.group(1).strip()
-            try:
-                data = json.loads(json_str)
-                # Normalize: ensure list for tool_calls when object provided
-                tool_calls = data.get('tool_calls') if isinstance(data, dict) and 'tool_calls' in data else data
-                if isinstance(tool_calls, (list, dict)):
-                    return {"tool_calls": tool_calls, "prefix_end": m.start(), "json_end": m.end()}
-                return None  # noqa: TRY300
-            except _CHACHA_NONCRITICAL_EXCEPTIONS:
-                return None
-
-        try:
-            rows: list[dict[str, Any]] = []
-            params: tuple[str] | tuple[str, int]
-            if self.backend_type == BackendType.SQLITE:
-                query = "SELECT id, content, version FROM messages WHERE sender = ? AND deleted = 0"
-                params = ("assistant",)
-                if limit and isinstance(limit, int):
-                    query += " LIMIT ?"
-                    params = ("assistant", limit)
-                cur = self.execute_query(query, params)
-                rows = [dict(r) for r in cur.fetchall()]
-            else:
-                q = "SELECT id, content, version FROM messages WHERE sender = %s AND deleted = false"
-                params = ("assistant",)
-                if limit and isinstance(limit, int):
-                    q += " LIMIT %s"
-                    params = ("assistant", limit)
-                res = self.backend.execute(q, params)
-                fetched = res.rows
-                # The backend normalizes native result rows to named dictionaries.
-                for r in fetched:
-                    with contextlib.suppress(*_CHACHA_NONCRITICAL_EXCEPTIONS):
-                        rows.append({"id": r["id"], "content": r["content"], "version": r["version"]})
-
+        with self.savepoint_transaction() as conn:
+            self.require_chat_write_admission(admission, conn=conn)
+            query = (
+                "SELECT m.id, m.conversation_id, m.content, m.version, c.source_incarnation_id "
+                "FROM messages m JOIN conversations c ON c.id = m.conversation_id "
+                "WHERE m.client_id = ? AND c.client_id = ? AND m.sender = 'assistant' "
+                "AND m.deleted = FALSE AND c.deleted = FALSE "
+                "ORDER BY m.conversation_id, m.id"
+            )
+            params: tuple[str, str] | tuple[str, str, int] = (self.client_id, self.client_id)
+            if limit and isinstance(limit, int):
+                query += " LIMIT ?"
+                params = (*params, limit)
+            rows = self.execute_query(query, params, read_only=True).fetchall()
             for row in rows:
                 counts["scanned"] += 1
-                mid = row.get('id')
-                if not isinstance(mid, str) or not mid:
+                message_id = row["id"]
+                if not isinstance(message_id, str) or not message_id:
                     continue
-                content = row.get('content') or ""
-                version = row.get('version') or 1
-                extracted = _extract(content)
-                if not extracted:
+                content = row["content"] or ""
+                match = pattern.search(content)
+                if match is None:
+                    continue
+                try:
+                    data = json.loads(match[1].strip())
+                except (ValueError, RecursionError):
+                    continue
+                tool_calls = data.get("tool_calls", data) if isinstance(data, dict) else data
+                if not isinstance(tool_calls, (list, dict)):
                     continue
                 counts["matched"] += 1
-                tool_calls = extracted.get('tool_calls')
-                # Persist tool_calls array/object
-                try:
-                    if self.add_message_metadata(mid, tool_calls=tool_calls):
-                        counts["backfilled"] += 1
-                except _CHACHA_NONCRITICAL_EXCEPTIONS:
-                    pass
-                # Optionally strip inline suffix
+
+                conversation = self.workspace_chat_startups.lock_conversation(row["conversation_id"], conn=conn)
+                if (
+                    conversation is None or conversation["deleted"] or conversation["client_id"] != self.client_id
+                    or conversation["source_incarnation_id"] != row["source_incarnation_id"]
+                ):
+                    continue
+                current = conn.execute(
+                    "SELECT 1 FROM messages WHERE id = ? AND conversation_id = ? AND client_id = ? "
+                    "AND version = ? AND content = ? AND deleted = FALSE",
+                    (message_id, row["conversation_id"], self.client_id, row["version"], content),
+                ).fetchone()
+                if current is None:
+                    continue
                 if strip_inline:
-                    try:
-                        # Trim content up to prefix_end
-                        new_content = content[: int(extracted.get('prefix_end') or len(content))].rstrip()
-                        self.update_message(mid, {"content": new_content}, expected_version=version)
-                        counts["stripped"] += 1
-                    except _CHACHA_NONCRITICAL_EXCEPTIONS:
-                        # If version changed, skip silently
-                        pass
-        except _CHACHA_NONCRITICAL_EXCEPTIONS as e:
-            logger.warning(f"backfill_tool_calls_from_inline encountered an error: {e}")
+                    # The metadata writer may advance the message version. Both
+                    # edits roll back together if either write fails.
+                    if not self.update_message(
+                        message_id, {"content": content[:match.start()].rstrip()}, row["version"], conn=conn,
+                    ):
+                        raise CharactersRAGDBError("Tool-call backfill could not update the inline content.")
+                    counts["stripped"] += 1
+                stored = self.message_store._get_message_metadata_for_merge(message_id, conn)
+                extra = stored.get("extra") if stored else None
+                if not self.message_store._add_message_metadata_with_conn(message_id, tool_calls, extra, conn):
+                    raise CharactersRAGDBError("Tool-call backfill could not persist metadata.")
+                counts["backfilled"] += 1
         return counts
 
     def _apply_postgres_migration_script(self, script: str, conn, *, expected_version: int) -> None:
@@ -4573,7 +4914,8 @@ class CharactersRAGDB:
                 "title = EXCLUDED.title, centroid = EXCLUDED.centroid, size = EXCLUDED.size, "
                 "updated_at = NOW()"
             )
-            self.backend.execute(query, (cluster_id, title, centroid, int(size)))
+            with self.transaction(preserve_existing=True) as conn:
+                conn.execute(query, (cluster_id, title, centroid, int(size)))
             return True  # noqa: TRY300
         except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
             logger.error("Failed to upsert conversation cluster {}: {}", cluster_id, exc)

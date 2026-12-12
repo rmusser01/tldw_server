@@ -14,6 +14,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.Character_Chat import chacha_db_provider
+from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import capture_owner_chat_write_admission as capture_owner_chat_write_admission
 from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import (
     DEFAULT_CHARACTER_NAME as DEFAULT_CHARACTER_NAME,
 )
@@ -193,11 +194,13 @@ async def get_chacha_db_for_user(current_user: User = Depends(get_request_user))
     return await _as_http(chacha_db_provider.get_chacha_db_for_user_id(current_user.id))
 
 
-async def get_chacha_db_for_owner(owner_user_id: int) -> CharactersRAGDB:
+async def get_chacha_db_for_owner(owner_user_id: int, *, expected_owner_namespace_id: str | None = None) -> CharactersRAGDB:
     """
     Return a CharactersRAGDB for an arbitrary user (the workspace owner).
 
     Used by the sharing module to read sources from the owner's DB
     while the accessor chats with their own DB.
     """
-    return await _as_http(chacha_db_provider.get_chacha_db_for_owner(owner_user_id))
+    if expected_owner_namespace_id is None:
+        return await _as_http(chacha_db_provider.get_chacha_db_for_owner(owner_user_id))
+    return await _as_http(chacha_db_provider.get_chacha_db_for_owner(owner_user_id, expected_owner_namespace_id=expected_owner_namespace_id))

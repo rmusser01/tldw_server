@@ -11,6 +11,10 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.chat_assets_jobs_repository import (
+    CHAT_COPY_DOMAINS,
+    managed_job_copy_eligible_sql,
+)
 from tldw_Server_API.app.core.DB_Management.jobs_sql_fragments import (
     apply_postgres_job_counter_transition,
 )
@@ -450,6 +454,8 @@ def _candidate_sql(command: AcquireJobCommand) -> tuple[str, list[Any]]:
         "AND status = 'queued' AND (available_at IS NULL OR available_at <= NOW())"
     )
     sql += _dependency_condition()
+    if command.domain in CHAT_COPY_DOMAINS:
+        sql += " AND " + managed_job_copy_eligible_sql(postgres=True)
     params: list[Any] = [command.domain, command.queue]
     if command.owner_user_id:
         sql += " AND owner_user_id = %s"

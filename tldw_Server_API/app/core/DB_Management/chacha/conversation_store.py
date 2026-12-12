@@ -22,6 +22,7 @@ from tldw_Server_API.app.core.DB_Management.chacha.conversation_search_snippets 
     build_match_snippet,
     extract_search_terms,
 )
+from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import ConversationWriteTarget
 from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (
     RETIRED_SYNC_PLACEHOLDER_ASSISTANT_ID,
     RETIRED_SYNC_PLACEHOLDER_ASSISTANT_KIND,
@@ -117,6 +118,10 @@ def _sync_cannot_carry_conversation(row: dict[str, Any]) -> bool:
 
 class _ReceiptAdmissionChanged(ConflictError):
     """A stale preflight may retry only after its independently owned rollback."""
+
+
+class _NativePurgeBindingsChanged(ConflictError):
+    """The whole purge must acquire a new native operation lock set."""
 
 
 _SHA256_HEX_CHARS = frozenset("0123456789abcdef")
@@ -757,6 +762,8 @@ class ConversationStore:
         try:
             transaction = nullcontext(conn) if conn is not None else self._ctx.transaction()
             with transaction as transaction_conn:
+                if workspace_id is not None and not self._lock_open_workspace_for_chat(workspace_id, conn=transaction_conn):
+                    raise ConflictError("workspace_chat_admission_unavailable", entity="workspaces", entity_id=workspace_id)
                 transaction_conn.execute(query, params)
             logger.info(f"Added conversation ID: {conv_id}.")
             return conv_id
@@ -794,6 +801,31 @@ class ConversationStore:
             and str(row["client_id"]).strip() == owner_id
             and (row["scope_type"] or "global") == "global"
         )
+
+    def capture_write_target(self, conversation_id: str, *, conn: Any | None = None) -> ConversationWriteTarget:
+        """Read a live owned incarnation, locking it when a writer supplies its transaction."""
+        query = "SELECT source_incarnation_id FROM conversations WHERE id = ? AND client_id = ? AND NOT deleted"
+        params = (conversation_id, self._ctx.client_id)
+        if conn is None:
+            cursor = self._ctx.execute_query(query, params, read_only=True)
+        else:
+            if self._ctx.backend_type == BackendType.POSTGRESQL:
+                query += " FOR UPDATE"
+            cursor = conn.execute(query, params)
+        row = cursor.fetchone()
+        return ConversationWriteTarget(conversation_id, row["source_incarnation_id"] if row else None)
+
+    def require_write_target(self, target: ConversationWriteTarget, *, conn: Any) -> None:
+        """Refuse to publish into a missing, replaced or previously absent conversation."""
+        if not target.source_incarnation_id or self.capture_write_target(target.conversation_id, conn=conn) != target:
+            raise ConflictError("native_source_incarnation_stale", entity="conversations", entity_id=target.conversation_id)
+
+    def lock_cluster_candidates(self, *, conn: Any) -> list[dict[str, Any]]:
+        """Lock the current live membership snapshot before deriving owner-wide clusters."""
+        query = "SELECT id, source_incarnation_id, topic_label, cluster_id FROM conversations WHERE client_id = ? AND NOT deleted ORDER BY id"
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE"
+        return [dict(row) for row in conn.execute(query, (self._ctx.client_id,)).fetchall()]
 
     def get_conversation_by_id(
         self,
@@ -949,19 +981,25 @@ class ConversationStore:
         ).fetchall()
         return [dict(row) for row in rows]
 
+    def _lock_open_workspace_for_chat(self, workspace_id: str, *, conn: Any) -> bool:
+        """Lock the owned workspace before admitting a chat or acquiring its row lock."""
+        workspace = self._ctx.db.workspace_chat_startups.lock_receipt_workspace(workspace_id, conn=conn)
+        return workspace is not None and not (
+            workspace["deleted"] or workspace["native_chat_admission_closed"]
+            or workspace["system_operation_state"] is not None
+        )
+
     def _lock_receipt_admission(
         self, conversation_id: str, destination: tuple[str, str | None], *, conn: Any,
     ) -> bool:
         """Fence receipt-bound admission before any explicit or implicit chat lock."""
         store = self._ctx.db.workspace_chat_startups
         associated = store.has_receipt(conversation_id, conn=conn)
-        if associated and destination[0] == "workspace":
-            workspace = store.lock_receipt_workspace(destination[1], conn=conn)
-            if (
-                workspace is None or workspace["deleted"]
-                or workspace["native_chat_admission_closed"] or workspace["system_operation_state"] is not None
-            ):
-                raise ConflictError("workspace_chat_admission_unavailable", entity="workspaces", entity_id=destination[1])
+        workspace_id = destination[1]
+        if associated and destination[0] == "workspace" and (
+            workspace_id is None or not self._lock_open_workspace_for_chat(workspace_id, conn=conn)
+        ):
+            raise ConflictError("workspace_chat_admission_unavailable", entity="workspaces", entity_id=workspace_id)
         return associated
 
     def _run_receipt_admission(self, mutation: Callable[[Any], Any]) -> Any:
@@ -1087,12 +1125,24 @@ class ConversationStore:
                 associated = self._lock_receipt_admission(
                     normalized_id, (normalized_scope_type, normalized_workspace_id), conn=conn,
                 )
-                inserted = conn.execute(query, params)
-                if inserted.rowcount == 0:
+                # A closing Workspace permits the legacy path for an existing
+                # binding only. Never attempt an insert when that gate is closed.
+                existing_only = (
+                    not associated and normalized_workspace_id is not None
+                    and not self._lock_open_workspace_for_chat(normalized_workspace_id, conn=conn)
+                )
+                if existing_only or conn.execute(query, params).rowcount == 0:
                     current_query = "SELECT * FROM conversations WHERE id = ?"
                     if self._ctx.backend_type == BackendType.POSTGRESQL:
                         current_query += " FOR UPDATE"
                     current = conn.execute(current_query, (normalized_id,)).fetchone()
+                    if existing_only and (
+                        current is None
+                        or (current["scope_type"], current["workspace_id"]) != (normalized_scope_type, normalized_workspace_id)
+                    ):
+                        raise ConflictError(
+                            "workspace_chat_admission_unavailable", entity="workspaces", entity_id=normalized_workspace_id,
+                        )
                     if current is None:
                         raise ConflictError(
                             "Conversation disappeared during Sync replacement; retry the operation.",
@@ -2242,21 +2292,123 @@ class ConversationStore:
         except CharactersRAGDBError:
             raise
 
-    def hard_delete_conversation(self, conversation_id: str) -> bool:
-        """Burn native and Workspace receipts in their shared lock order before deletion."""
+    def hard_delete_conversation(
+        self,
+        conversation_id: str,
+        *,
+        expected_incarnation_id: str | None = None,
+        expected_scope_epoch: int | None = None,
+        expected_scope: tuple[str, str | None] | None = None,
+        require_deleted: bool = False,
+        expected_version: int | None = None,
+        erasure_epoch: int | None = None,
+    ) -> bool:
+        """Purge a verified owned conversation and atomically retain cleanup work."""
+        from .native_fork_store import NativeForkStoreError
+        from .workspace_chat_startup_store import WorkspaceStartupError
+
+        db, client_id = self._ctx.db, self._ctx.client_id
         try:
-            with self._ctx.transaction() as conn:
-                self._ctx.db.native_forks.mark_child_gone(self._ctx.client_id, conversation_id, conn=conn)
-                self._ctx.db.workspace_chat_startups.lock_conversation(conversation_id, conn=conn)
-                self._ctx.db.workspace_chat_startups.mark_hard_deleted(conversation_id, conn=conn)
-                rowcount = conn.execute(
-                    "DELETE FROM conversations WHERE id = ?",
-                    (conversation_id,),
-                ).rowcount
-                return bool(rowcount and rowcount > 0)
-        except CharactersRAGDBError as exc:
-            logger.error(f"Database error hard-deleting conversation ID {conversation_id}: {exc}", exc_info=True)
-            raise
+            db.workspace_chat_startups.require_outermost()
+        except WorkspaceStartupError:
+            if erasure_epoch is not None:
+                raise
+            outermost = False
+        else:
+            outermost = True
+        row = self._ctx.execute_query(
+            "SELECT * FROM conversations WHERE id = ? AND client_id = ?",
+            (conversation_id, client_id), read_only=True,
+        ).fetchone()
+        if row is None:
+            return False
+        target = dict(row)
+        if expected_scope_epoch is None:
+            # Historical stores lack this column. When present, direct callers
+            # must keep the first observation across the whole purge.
+            expected_scope_epoch = target.get("scope_epoch")
+        if (
+            expected_incarnation_id is not None and target["source_incarnation_id"] != expected_incarnation_id
+        ) or (
+            expected_scope is not None and (target["scope_type"] or "global", target["workspace_id"]) != expected_scope
+        ):
+            raise ConflictError("native_purge_target_changed", entity="conversations", entity_id=conversation_id)
+        for attempt in range(3):
+            try:
+                with self._ctx.savepoint_transaction() as conn:
+                    return self._purge_owned_conversation(
+                        conversation_id, target, outermost=outermost, require_deleted=require_deleted,
+                        expected_version=expected_version, expected_scope_epoch=expected_scope_epoch,
+                        erasure_epoch=erasure_epoch, conn=conn,
+                    )
+            except _NativePurgeBindingsChanged as exc:
+                if not outermost or attempt == 2:
+                    raise
+                try:
+                    db.workspace_chat_startups.require_outermost()
+                except WorkspaceStartupError:
+                    raise exc from None
+            except NativeForkStoreError as exc:
+                raise ConflictError(exc.code, entity="conversations", entity_id=conversation_id) from exc
+        raise AssertionError("Native purge retry exhausted")
+
+    def _purge_owned_conversation(
+        self, conversation_id: str, target: Any, *, outermost: bool, require_deleted: bool,
+        expected_version: int | None, expected_scope_epoch: int | None, erasure_epoch: int | None, conn: Any,
+    ) -> bool:
+        """Acquire operation, owner, workspace, conversation, then asset graph locks."""
+        db, client_id = self._ctx.db, self._ctx.client_id
+        operations = db.native_forks.hard_purge_operation_bindings(
+            client_id, conversation_id, conn=conn, lock=outermost,
+        )
+        native = bool(operations) or db.native_assets.has_conversation_assets(conversation_id, conn=conn)
+        erasure = (
+            db.native_erasure._settlement_epoch(erasure_epoch, phase="purge", conn=conn)
+            if erasure_epoch is not None else None
+        )
+        if native:
+            if not outermost:
+                raise ConflictError("native_purge_transaction_required", entity="conversations")
+            namespaces = {namespace for _, _, namespace in operations}
+            # Legacy graph cleanup can establish a discovery namespace without
+            # claiming that it owns any historical files or quota.
+            lifecycle = db.native_owners.lock(client_id, conn=conn, create=namespaces == {None})
+            if namespaces - {None, lifecycle["owner_namespace_id"]}:
+                raise ConflictError("native_owner_namespace_stale", entity="conversations")
+
+        if target["workspace_id"] is not None:
+            db.workspace_chat_startups.lock_receipt_workspace(target["workspace_id"], conn=conn)
+        current = db.workspace_chat_startups.lock_conversation(conversation_id, conn=conn)
+        if current is None or current["client_id"] != client_id:
+            return False
+        if any(current[field] != target[field] for field in ("scope_type", "workspace_id", "source_incarnation_id")):
+            raise ConflictError("native_purge_target_changed", entity="conversations", entity_id=conversation_id)
+        if require_deleted and not current["deleted"]:
+            raise ConflictError("native_purge_target_restored", entity="conversations", entity_id=conversation_id)
+        if current.get("scope_epoch") != expected_scope_epoch or (
+            expected_version is not None and current["version"] != expected_version
+        ):
+            raise ConflictError("native_purge_target_changed", entity="conversations", entity_id=conversation_id)
+        if operations != db.native_forks.hard_purge_operation_bindings(client_id, conversation_id, conn=conn) or (
+            not native and db.native_assets.has_conversation_assets(conversation_id, conn=conn)
+        ):
+            raise _NativePurgeBindingsChanged("native_purge_operation_bindings_changed", entity="conversations")
+        if native:
+            released = db.native_assets.release_conversation(client_id, conversation_id, conn=conn)
+            for candidate_id, generation in released.candidates:
+                db.native_erasure.ensure_candidate_work(candidate_id, generation, conn=conn)
+            db.native_forks.mark_child_gone(client_id, conversation_id, conn=conn)
+        if erasure is not None:
+            count = conn.execute(
+                "SELECT COUNT(*) AS n FROM messages WHERE conversation_id=?", (conversation_id,),
+            ).fetchone()["n"]
+        db.workspace_chat_startups.mark_hard_deleted(conversation_id, conn=conn)
+        removed = conn.execute(
+            "DELETE FROM conversations WHERE id = ? AND client_id = ?", (conversation_id, client_id),
+        ).rowcount == 1
+        if removed and erasure is not None:
+            db.native_erasure._count_purged_messages(erasure, count, conn=conn)
+        return removed
 
     def search_conversations_by_title(
         self,
@@ -2767,7 +2919,7 @@ class ConversationStore:
                 base_query += " AND " + " AND ".join(filters)
             base_query += order_sql + pagination_sql
             params.extend(pagination_params)
-            cursor = self._ctx.execute_query(base_query, tuple(params))
+            cursor = self._ctx.execute_query(base_query, tuple(params), read_only=True)
             return [dict(row) for row in cursor.fetchall()]
 
         date_expr = "c.created_at" if date_field == "created_at" else "COALESCE(NULLIF(c.last_modified,''), c.created_at)"

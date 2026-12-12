@@ -117,6 +117,23 @@ def test_create_session_enqueues_planning_job(tmp_path):
     assert captured["payload"]["session_id"] == session.id
 
 
+def _test_chat_authority(chat_id, owner="1"):
+    from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.Research.handoff_authority import AcceptedResearchChat
+
+    chat = CharactersRAGDB(str(DatabasePaths.get_chacha_db_path(owner)), client_id=owner)
+    admission = chat.capture_chat_write_admission()
+    return AcceptedResearchChat(
+        chat_id,
+        admission,
+        FrozenChatSubject(int(owner), "pool", owner, admission.owner_namespace_id),
+        chat.get_conversation_by_id(chat_id)["source_incarnation_id"],
+        chat,
+    )
+
+
 def test_create_session_persists_chat_handoff_linkage(tmp_path, monkeypatch):
     from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
     from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
@@ -145,6 +162,7 @@ def test_create_session_persists_chat_handoff_linkage(tmp_path, monkeypatch):
             query="Investigate regulatory timeline",
             source_policy="balanced",
             autonomy_mode="checkpointed",
+            chat_authority=_test_chat_authority("chat_123"),
             chat_handoff={
                 "chat_id": "chat_123",
                 "launch_message_id": "msg_456",
@@ -166,7 +184,50 @@ def test_create_session_persists_chat_handoff_linkage(tmp_path, monkeypatch):
     assert handoff.delivered_notification_id is None
 
 
-def test_get_session_returns_validated_chat_id_for_linked_run(tmp_path, monkeypatch):
+def test_create_session_rolls_back_on_handoff_insert_failure(tmp_path, monkeypatch):
+    import sqlite3
+
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
+    from tldw_Server_API.app.core.Research.service import ResearchService
+
+    path = tmp_path / "research.db"
+    jobs = _RecordingJobs()
+    service = ResearchService(research_db_path=path, outputs_dir=tmp_path / "outputs", job_manager=jobs)
+    original_connect = ResearchSessionsDB._connect
+
+    def deny_handoff_insert(action, table, *_):
+        if action == sqlite3.SQLITE_INSERT and table == "research_chat_handoffs":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    def connect_with_insert_failure(db):
+        conn = original_connect(db)
+        if db.db_path == path:
+            conn.set_authorizer(deny_handoff_insert)
+        return conn
+
+    previous_user_db_base = _set_user_db_base(monkeypatch, tmp_path / "user_dbs")
+    try:
+        chat_id = _seed_chat_thread(owner_user_id="1", chat_db_path=DatabasePaths.get_chacha_db_path("1"))
+        monkeypatch.setattr(ResearchSessionsDB, "_connect", connect_with_insert_failure)
+        with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+            service.create_session(
+                owner_user_id="1",
+                query="Investigate this conversation",
+                source_policy="balanced",
+                autonomy_mode="checkpointed",
+                chat_authority=_test_chat_authority(chat_id),
+                chat_handoff={"chat_id": chat_id},
+            )
+    finally:
+        _restore_user_db_base(previous_user_db_base)
+
+    assert ResearchSessionsDB(path).list_sessions("1") == []
+    assert jobs.created_jobs == []
+
+
+def test_get_session_chat_handoff_returns_the_owned_receipt(tmp_path, monkeypatch):
     from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
     from tldw_Server_API.app.core.Research.service import ResearchService
 
@@ -193,9 +254,10 @@ def test_get_session_returns_validated_chat_id_for_linked_run(tmp_path, monkeypa
             query="Investigate regulatory timeline",
             source_policy="balanced",
             autonomy_mode="checkpointed",
+            chat_authority=_test_chat_authority("chat_123"),
             chat_handoff={"chat_id": "chat_123"},
         )
-        loaded = service.get_session(owner_user_id="1", session_id=created.id)
+        loaded = service.get_session_chat_handoff(owner_user_id="1", session_id=created.id)
     finally:
         _restore_user_db_base(previous_user_db_base)
 
@@ -231,6 +293,7 @@ def test_create_session_retains_pending_authority_when_enqueue_ack_fails(tmp_pat
                 query="Investigate regulatory timeline",
                 source_policy="balanced",
                 autonomy_mode="checkpointed",
+                chat_authority=_test_chat_authority("chat_123"),
                 chat_handoff={"chat_id": "chat_123"},
             )
     finally:
@@ -268,7 +331,7 @@ def test_get_session_returns_null_chat_id_for_unlinked_run(tmp_path):
     assert loaded.chat_id is None
 
 
-def test_get_session_nulls_stale_chat_handoff_linkage(tmp_path, monkeypatch):
+def test_sync_session_read_keeps_optional_chat_presentation_unresolved(tmp_path, monkeypatch):
     import sqlite3
 
     from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
@@ -298,6 +361,7 @@ def test_get_session_nulls_stale_chat_handoff_linkage(tmp_path, monkeypatch):
             query="Investigate regulatory timeline",
             source_policy="balanced",
             autonomy_mode="checkpointed",
+            chat_authority=_test_chat_authority("chat_123"),
             chat_handoff={"chat_id": "chat_123"},
         )
         with sqlite3.connect(chat_db_path) as conn:
@@ -418,6 +482,7 @@ def test_create_session_rejects_foreign_chat_handoff_chat_id(tmp_path, monkeypat
             query="Investigate regulatory timeline",
             source_policy="balanced",
             autonomy_mode="checkpointed",
+            chat_authority=_test_chat_authority(owned_chat_id),
             chat_handoff={"chat_id": owned_chat_id},
         )
         assert owned_session.owner_user_id == "1"
@@ -428,13 +493,14 @@ def test_create_session_rejects_foreign_chat_handoff_chat_id(tmp_path, monkeypat
                 query="Investigate regulatory timeline",
                 source_policy="balanced",
                 autonomy_mode="checkpointed",
+                chat_authority=_test_chat_authority(foreign_chat_id, "2"),
                 chat_handoff={"chat_id": foreign_chat_id},
             )
     finally:
         _restore_user_db_base(previous_user_db_base)
 
 
-def test_create_session_rejects_unknown_chat_handoff_chat_id(tmp_path, monkeypatch):
+def test_create_session_rejects_unstamped_chat_link(tmp_path, monkeypatch):
     from tldw_Server_API.app.core.Research.service import ResearchService
 
     previous_user_db_base = _set_user_db_base(monkeypatch, tmp_path / "user_dbs")
@@ -488,86 +554,67 @@ def test_create_session_without_chat_handoff_has_no_linkage(tmp_path):
     assert db.get_chat_handoff(session.id) is None
 
 
-def test_list_chat_linked_runs_returns_compact_bounded_rows_ordered_by_session_update(tmp_path, monkeypatch):
-    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+def test_list_chat_linked_runs_returns_compact_bounded_rows_ordered_by_session_update(tmp_path):
+    from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject
+    from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import (
+        NativeAdmission,
+        encode_native_admission,
+    )
     from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
+    from tldw_Server_API.app.core.Research.handoff_authority import OriginalResearchChat
     from tldw_Server_API.app.core.Research.service import ResearchService
-
-    previous_user_db_base = _set_user_db_base(monkeypatch, tmp_path / "user_dbs")
-
-    class DummyJobs:
-        def create_job(self, **kwargs):
-            return {"id": 21, "uuid": "job-21", "status": "queued"}
 
     service = ResearchService(
         research_db_path=tmp_path / "research.db",
         outputs_dir=tmp_path / "outputs",
-        job_manager=DummyJobs(),
+        job_manager=None,
     )
     db = ResearchSessionsDB(tmp_path / "research.db")
 
-    try:
-        _seed_chat_thread(
-            owner_user_id="owner-1",
-            chat_db_path=DatabasePaths.get_chacha_db_path("owner-1"),
-            chat_id="chat_123",
-        )
-        _seed_chat_thread(
-            owner_user_id="owner-2",
-            chat_db_path=DatabasePaths.get_chacha_db_path("owner-2"),
-            chat_id="chat_123",
-        )
-        terminal_ids: list[str] = []
-        for index in range(12):
-            session = service.create_session(
-                owner_user_id="owner-1",
-                query=f"terminal query {index}",
-                source_policy="balanced",
-                autonomy_mode="checkpointed",
-                chat_handoff={"chat_id": "chat_123"},
-            )
-            terminal_ids.append(session.id)
-            db.update_phase(
-                session.id,
-                phase="completed",
-                status="completed",
-                completed_at=f"2026-03-08T00:00:{index:02d}+00:00",
-                active_job_id=None,
-            )
-
-        active = service.create_session(
-            owner_user_id="owner-1",
-            query="active query",
+    def linked_session(owner, query, incarnation):
+        session = db.create_session(
+            owner_user_id=owner,
+            query=query,
             source_policy="balanced",
             autonomy_mode="checkpointed",
-            chat_handoff={"chat_id": "chat_123"},
+            limits_json={},
         )
-        db.update_phase(
-            active.id,
-            phase="collecting",
-            status="running",
-            active_job_id="22",
+        receipt = None
+        if incarnation is not None:
+            token = NativeAdmission(owner, 0, "1" * 32)
+            subject = FrozenChatSubject(int(owner), "test-pool", owner, token.owner_namespace_id)
+            receipt = OriginalResearchChat("chat_123", token, subject, incarnation)
+        db.create_chat_handoff(
+            session_id=session.id,
+            owner_user_id=owner,
+            chat_id="chat_123",
+            chat_admission_json=encode_native_admission(receipt.admission) if receipt else None,
+            chat_subject_json=receipt.encode_subject() if receipt else None,
         )
+        return session
 
-        other_user = service.create_session(
-            owner_user_id="owner-2",
-            query="other user query",
-            source_policy="balanced",
-            autonomy_mode="checkpointed",
-            chat_handoff={"chat_id": "chat_123"},
-        )
+    terminal_ids: list[str] = []
+    for index in range(12):
+        session = linked_session("1", f"terminal query {index}", "live-incarnation")
+        terminal_ids.append(session.id)
         db.update_phase(
-            other_user.id,
+            session.id,
             phase="completed",
             status="completed",
-            completed_at="2026-03-08T00:02:00+00:00",
+            completed_at=f"2026-03-08T00:00:{index:02d}+00:00",
             active_job_id=None,
         )
 
-        runs = service.list_chat_linked_runs(owner_user_id="owner-1", chat_id="chat_123")
-    finally:
-        _restore_user_db_base(previous_user_db_base)
+    active = linked_session("1", "active query", "live-incarnation")
+    db.update_phase(active.id, phase="collecting", status="running", active_job_id="22")
+    # Later unrelated receipts must not consume space in the terminal window.
+    for owner, incarnation in (("2", "live-incarnation"), ("1", "prior-incarnation"), ("1", None)):
+        unrelated = linked_session(owner, "unrelated query", incarnation)
+        db.update_phase(
+            unrelated.id, phase="completed", status="completed", completed_at="2026-03-08T00:02:00+00:00",
+        )
 
+    runs = service.list_chat_linked_runs(owner_user_id="1", chat_id="chat_123", source_incarnation_id="live-incarnation")
     assert [run.run_id for run in runs] == [
         active.id,
         terminal_ids[-1],
@@ -582,7 +629,6 @@ def test_list_chat_linked_runs_returns_compact_bounded_rows_ordered_by_session_u
         terminal_ids[-10],
     ]
     assert all(run.run_id != terminal_ids[0] for run in runs)
-    assert all(run.run_id != other_user.id for run in runs)
     assert all(
         set(run.__dict__) == {
             "run_id",
@@ -606,7 +652,9 @@ def test_list_chat_linked_runs_returns_empty_list_when_chat_has_no_runs(tmp_path
         job_manager=None,
     )
 
-    assert service.list_chat_linked_runs(owner_user_id="owner-1", chat_id="missing-chat") == []
+    assert service.list_chat_linked_runs(
+        owner_user_id="1", chat_id="missing-chat", source_incarnation_id="unused-incarnation",
+    ) == []
 
 
 def test_approve_plan_review_enqueues_collecting_job(tmp_path):

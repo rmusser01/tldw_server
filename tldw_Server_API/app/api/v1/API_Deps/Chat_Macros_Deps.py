@@ -8,10 +8,11 @@ from fastapi import Depends, HTTPException, status
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import CurrentPrincipal
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
+from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
 from tldw_Server_API.app.core.Chat_Macros.repository import ChatMacroRepository
 from tldw_Server_API.app.core.Chat_Macros.service import ChatMacrosService
 from tldw_Server_API.app.core.Chat_Macros.storage import ChatMacroStorage
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
 
@@ -32,7 +33,10 @@ async def get_chat_macros_service(
         principal.user_id,
     )
     repository = ChatMacroRepository(chacha_db)
-    await asyncio.to_thread(repository.ensure_ready)
+    try:
+        await asyncio.to_thread(repository.ensure_ready)
+    except ConflictError as exc:
+        raise map_db_error_to_http(exc) from exc
     return ChatMacrosService(
         user_id=user_id,
         storage=ChatMacroStorage(user_base_dir),

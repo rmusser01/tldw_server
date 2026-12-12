@@ -46,9 +46,9 @@ def _schema_version(db: CharactersRAGDB) -> int:
     return int(row["version"])
 
 
-def test_current_versions_add_the_pin_migration() -> None:
-    assert CharactersRAGDB._CURRENT_SCHEMA_VERSION == 92  # nosec B101
-    assert CharactersRAGDB._POSTGRES_SCHEMA_VERSION == 98  # nosec B101
+def test_current_versions_include_the_pin_migration() -> None:
+    assert CharactersRAGDB._CURRENT_SCHEMA_VERSION >= 92  # nosec B101
+    assert CharactersRAGDB._POSTGRES_SCHEMA_VERSION >= 98  # nosec B101
 
 
 def test_pin_migration_keeps_existing_rows_and_starts_them_unpinned(
@@ -71,7 +71,7 @@ def test_pin_migration_keeps_existing_rows_and_starts_them_unpinned(
         old.close_all_connections()
 
     db = db_factory()
-    expected = 98 if db.backend_type.value == "postgresql" else 92
+    expected = db.ctx.postgres_schema_version if db.backend_type.value == "postgresql" else db.ctx.code_schema_version
     assert _schema_version(db) == expected
 
     note = db.get_note_by_id(note_id)
@@ -85,6 +85,26 @@ def test_pin_migration_keeps_existing_rows_and_starts_them_unpinned(
         assert trashed[field] == trashed_before[field], field
     for field in _UNCHANGED_CONVERSATION_FIELDS:
         assert conversation[field] == conversation_before[field], field
+
+
+def test_native_migrations_preserve_the_deployed_pin_catalog(
+    db_factory: Callable[[], CharactersRAGDB], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with monkeypatch.context() as pinned_version:
+        pinned_version.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", 92)
+        pinned_version.setattr(CharactersRAGDB, "_POSTGRES_SCHEMA_VERSION", 98)
+        old = db_factory()
+        note_id = old.add_note(title="Pinned before native migrations", content="Preserve this note")
+        pinned_at = old.note_store.set_note_pinned(note_id, True)["pinned_at"]
+        assert pinned_at is not None
+        old.close_all_connections()
+
+    db = db_factory()
+    expected = db.ctx.postgres_schema_version if db.backend_type.value == "postgresql" else db.ctx.code_schema_version
+    assert _schema_version(db) == expected
+    note = db.get_note_by_id(note_id)
+    assert note["pinned_at"] == pinned_at
+    assert note["content"] == "Preserve this note"
 
 
 def test_fresh_database_has_nullable_pin_columns(db_factory: Callable[[], CharactersRAGDB]) -> None:

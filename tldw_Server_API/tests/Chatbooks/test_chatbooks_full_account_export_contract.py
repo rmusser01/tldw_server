@@ -328,7 +328,7 @@ async def test_full_account_character_image_round_trips_with_complete_manifest(
     assert manifest.total_characters == 2  # Account export also includes the seeded default character.
     assert any(item.file_path == character_path for item in manifest.content_items)
     assert payload["image_encoding"] == "base64"
-    restored_db = CharactersRAGDB(db_path=str(tmp_path / "destination.db"), client_id="image-destination")
+    restored_db = CharactersRAGDB(db_path=str(tmp_path / "destination.db"), client_id="1", owner_user_id="1")
     restored_service = ChatbookService(user_id="1", db=restored_db, user_id_int=1)
     import_path = restored_service.import_dir / "image-restore.chatbook"
     import_path.write_bytes(Path(archive_path).read_bytes())
@@ -338,6 +338,7 @@ async def test_full_account_character_image_round_trips_with_complete_manifest(
         content_selections={ContentType.CHARACTER: [str(character_id)]},
         conflict_resolution=ConflictResolution.SKIP,
         async_mode=False,
+        admission=restored_db.capture_chat_write_admission(),
     )
 
     assert success is True, message
@@ -364,7 +365,7 @@ def test_mounted_portrait_and_plain_character_round_trip(
     backend = request.getfixturevalue("pg_restricted_backend") if storage == "postgres" else None
     with ExitStack() as cleanup, scoped_context(user_id=1, is_admin=False):
         source = CharactersRAGDB(tmp_path / "source.db", client_id="1", owner_user_id="1", backend=backend)
-        destination = CharactersRAGDB(tmp_path / "destination.db", client_id="2")
+        destination = CharactersRAGDB(tmp_path / "destination.db", client_id="1", owner_user_id="1")
         cleanup.callback(source.close_all_connections)
         cleanup.callback(destination.close_all_connections)
         source.add_keyword("Portraits")
@@ -411,6 +412,11 @@ def test_mounted_portrait_and_plain_character_round_trip(
                     assert base64.b64decode(card["image"], validate=True) == images[card["name"]]  # nosec B101
 
         client.app.dependency_overrides[database_dep] = lambda: destination
+
+        async def capture_admission(_owner, db):
+            return db.capture_chat_write_admission()
+
+        monkeypatch.setattr(chatbooks_endpoints, "capture_owner_chat_write_admission", capture_admission)
         restored = client.post(
             "/api/v1/chatbooks/import",
             files={"file": ("cards.chatbook", download.content)},
@@ -525,7 +531,7 @@ async def test_failed_character_export_does_not_leave_partial_files(tmp_path, mo
 @pytest.mark.asyncio
 async def test_character_import_rejects_invalid_binary_encoding_before_insert(tmp_path, monkeypatch, image_payload):
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
-    db = CharactersRAGDB(db_path=str(tmp_path / "destination.db"), client_id="invalid-image-destination")
+    db = CharactersRAGDB(db_path=str(tmp_path / "destination.db"), client_id="1", owner_user_id="1")
     service = ChatbookService(user_id="1", db=db, user_id_int=1)
     character_path = "content/characters/character_1.json"
     manifest = ChatbookManifest(ChatbookVersion.V1, "invalid", "invalid")
@@ -541,6 +547,7 @@ async def test_character_import_rejects_invalid_binary_encoding_before_insert(tm
         content_selections={ContentType.CHARACTER: ["1"]},
         conflict_resolution=ConflictResolution.SKIP,
         async_mode=False,
+        admission=db.capture_chat_write_admission(),
     )
 
     assert success is False

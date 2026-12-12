@@ -11,6 +11,8 @@ from uuid import uuid4
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.Sync_DB_chat_erasure import SyncChatAuthorityError, is_chat_copy
+
 from .adapters import (
     AdapterAccepted,
     AdapterConflict,
@@ -213,6 +215,8 @@ def _append_server_origin_mutation(
         )
         if existing:
             accepted = existing[0]
+            if accepted.status == "erased":
+                raise SyncChatAuthorityError("copy_erased")
             if (
                 accepted.operation != operation
                 or accepted.object_id != object_id
@@ -289,11 +293,18 @@ def _require_capture_applied(
 ) -> SyncEnvelope:
     """Retry replayable capture debt and return only a durably applied envelope."""
 
+    if envelope.status == "erased":
+        raise SyncChatAuthorityError("copy_erased")
     if envelope.apply_status in {"conflict", "superseded"}:
         raise SyncServerOriginMaterializationError(envelope)
     if envelope.apply_status != "applied":
-        service._materialize_envelope(envelope)
+        status = service._materialize_envelope(envelope)
+        if status.error_code and status.error_code.startswith("native_owner_sync_"):
+            raise SyncChatAuthorityError(status.error_code.removeprefix("native_owner_sync_"))
         envelope = service._envelope_snapshot(envelope)
+    elif is_chat_copy(envelope.domain, envelope.payload):
+        with service.store.materialization_guard([envelope], require_predecessors=False):
+            pass
     if envelope.apply_status != "applied":
         raise SyncServerOriginMaterializationError(envelope)
     return envelope
@@ -630,6 +641,8 @@ def delete_unenrolled_server_origin_objects(
                         published.append((item.domain, item.object_id))
                 phase = "deleted"
     except Exception as exc:
+        if isinstance(exc, SyncChatAuthorityError):
+            raise
         if phase == "delete":
             raise
         if phase in {"publish", "deleted"}:

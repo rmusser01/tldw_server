@@ -1065,18 +1065,21 @@ def test_inline_tool_call_backfill_skips_corrupt_identity_before_matching(db, mo
     execute_query = instance.execute_query
 
     def corrupt_scanner_read(query, params=None, **kwargs):
-        if query == "SELECT id, content, version FROM messages WHERE sender = ? AND deleted = 0":
+        if query.startswith("SELECT m.id, m.conversation_id, m.content, m.version, c.source_incarnation_id"):
             # Corrupt only scanner input; real metadata and optimistic writers remain intact.
             return execute_query(
-                "SELECT ? AS id, ? AS content, 1 AS version "
-                "UNION ALL SELECT id, content, version FROM messages WHERE id = ?",
+                "SELECT ? AS id, NULL AS conversation_id, ? AS content, 1 AS version, NULL AS source_incarnation_id "
+                "UNION ALL SELECT m.id, m.conversation_id, m.content, m.version, c.source_incarnation_id "
+                "FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE m.id = ?",
                 (invalid_message_id, inline_content, message_id),
             )
         return execute_query(query, params, **kwargs)
 
     monkeypatch.setattr(instance, "execute_query", corrupt_scanner_read)
 
-    counts = instance.backfill_tool_calls_from_inline(strip_inline=True)
+    counts = instance.backfill_tool_calls_from_inline(
+        strip_inline=True, admission=instance.capture_chat_write_admission(),
+    )
 
     assert counts == {"scanned": 2, "matched": 1, "backfilled": 1, "stripped": 1}
     metadata = instance.get_message_metadata(message_id)

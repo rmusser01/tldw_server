@@ -65,8 +65,11 @@ from tldw_Server_API.app.core.custom_openai_providers import (
     custom_openai_provider_number,
     custom_openai_section_name,
 )
+from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import NativeAdmission
 from tldw_Server_API.app.core.DB_Management.chacha.shared_workspace_chat_store import (
+    SharedWorkspaceChatStore,
     SharedWorkspaceCursorInputError,
+    StaleSharedWorkspaceChatClaim,
 )
 from tldw_Server_API.app.core.Jobs.operations.contracts import (
     IdempotentOperationConflict,
@@ -703,12 +706,15 @@ class _RecipientChatResources:
     chat_service: SharedWorkspaceChatService
 
 
-async def _load_recipient_chat_store(context: Any) -> Any:
-    """Open only recipient-owned persistence for thread and receipt handling."""
+async def _load_recipient_chat_store(context: Any) -> tuple[SharedWorkspaceChatStore, NativeAdmission]:
+    """Capture the authenticated recipient's admission before submitting work."""
+    from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import capture_owner_chat_write_admission
+
     from ..API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user_id
 
     recipient_db = await get_chacha_db_for_user_id(context.recipient_user_id)
-    return recipient_db.shared_workspace_chat_store
+    admission = await capture_owner_chat_write_admission(context.recipient_user_id, recipient_db)
+    return recipient_db.shared_workspace_chat_store, admission
 
 
 @asynccontextmanager
@@ -980,13 +986,15 @@ async def _orchestrate_shared_workspace_chat(
         recipient_user_id=recipient_user_id,
     )
     try:
-        store = await store_loader(context)
+        store, admission = await store_loader(context)
         thread = await run_in_threadpool(
             store.get_or_create_thread,
             share_id=share_id,
             owner_user_id=str(context.owner_user_id),
             workspace_id=context.workspace_id,
             workspace_name=str(context.workspace.get("name") or "Shared workspace"),
+            admission=admission,
+            repair_existing=False,
         )
         claim = await run_in_threadpool(
             store.claim_request,
@@ -996,7 +1004,10 @@ async def _orchestrate_shared_workspace_chat(
             conversation_id=thread.conversation_id,
             lease_seconds=_shared_chat_lease_seconds(body),
             now=datetime.now(timezone.utc),
+            admission=admission,
         )
+    except StaleSharedWorkspaceChatClaim as exc:
+        raise _recipient_http_error(409, "request_id_conflict") from exc
     except Exception as exc:
         raise _recipient_http_error(503, "shared_workspace_unavailable") from exc
 

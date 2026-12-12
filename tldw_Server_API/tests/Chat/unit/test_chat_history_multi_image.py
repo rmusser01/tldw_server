@@ -8,7 +8,23 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 class DummyDB:
     def __init__(self):
         self.client_id = "client"
+        self.conversation_store = self
         self.added_messages = []
+
+    def capture_write_target(self, conversation_id, *, conn=None):
+        return conversation_id
+
+    def require_write_target(self, target, *, conn):
+        assert target is not None
+
+    def capture_chat_write_admission(self):
+        return object()
+
+    def require_chat_write_admission(self, admission, *, conn):
+        assert admission is not None
+
+    def savepoint_transaction(self):
+        return self.transaction()
 
     def get_character_card_by_name(self, name):
         return {"id": 1, "name": name}

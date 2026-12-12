@@ -5,7 +5,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import os
+import tempfile
 import threading
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
@@ -117,6 +122,181 @@ async def test_prepares_actual_pdf_original(native_fork_db, tmp_path, monkeypatc
     )
     assert (await prepare(adapter, generation, payload, "source.pdf")).state == "prepared"
     assert (root / "chat_assets" / row(native_fork_db)["storage_key"]).read_bytes() == payload
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "representation_mime", ["application/json", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+    ids=["spaced-json", "docx"],
+)
+async def test_document_original_preserves_detected_mime_with_a_generic_filename(
+    native_fork_db, tmp_path, monkeypatch, representation_mime,
+):
+    if representation_mime == "application/json":
+        payload = b' \n {"sample": true}'
+    else:
+        sample = Path(__file__).parents[1] / "Media_Ingestion_Modification/test_media/sample.docx"
+        payload = sample.read_bytes()
+    adapter, generation, root = case(
+        native_fork_db, tmp_path, monkeypatch, payload, representation_mime, "document_original_v1",
+    )
+    assert (await prepare(adapter, generation, payload, "source.txt")).state == "prepared"
+    assert (root / "chat_assets" / row(native_fork_db)["storage_key"]).read_bytes() == payload
+
+
+@pytest.mark.asyncio
+async def test_generic_zip_is_not_a_word_document(native_fork_db, tmp_path, monkeypatch):
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("payload.txt", b"synthetic text")
+    payload = stream.getvalue()
+    adapter, generation, root = case(
+        native_fork_db, tmp_path, monkeypatch, payload,
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "document_original_v1",
+    )
+    with pytest.raises(ValueError, match="native_asset_mime_mismatch|native_upload_validation_failed"):
+        await prepare(adapter, generation, payload, "source.docx")
+    assert row(native_fork_db)["state"] == "reserved"
+    assert not list(root.glob("chat_assets/blobs/**/*.blob"))
+
+
+@pytest.mark.asyncio
+async def test_office_package_with_epub_marker_remains_an_office_document(native_fork_db, tmp_path, monkeypatch):
+    source = Path(__file__).parents[1] / "Media_Ingestion_Modification/test_media/sample.docx"
+    stream = io.BytesIO(source.read_bytes())
+    with zipfile.ZipFile(stream, "a") as archive:
+        archive.writestr("mimetype", b"application/epub+zip")
+    payload = stream.getvalue()
+    adapter, generation, root = case(
+        native_fork_db, tmp_path, monkeypatch, payload, "application/epub+zip", "document_original_v1",
+    )
+    with pytest.raises(ValueError, match="native_upload_validation_failed"):
+        await prepare(adapter, generation, payload, "source.epub")
+    assert row(native_fork_db)["state"] == "reserved"
+    assert not list(root.glob("chat_assets/blobs/**/*.blob"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "expanded_entry,uses_default",
+    [("[Content_Types].xml", False), ("_rels/.rels", True), ("_rels/.rels", False)],
+    ids=["manifest", "required-relationships", "unused-relationships"],
+)
+async def test_native_zip_metadata_is_bounded_before_open(
+    native_fork_db, tmp_path, monkeypatch, expanded_entry, uses_default,
+):
+    from tldw_Server_API.app.core import config
+
+    limit = 2048
+    mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    declaration = 'Default Extension="xml"' if uses_default else 'Override PartName="/word/document.xml"'
+    entries = {
+        "[Content_Types].xml": (
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            f'<{declaration} ContentType="{mime}.main+xml"/></Types>'
+        ).encode(),
+        "_rels/.rels": (
+            b'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            b'<Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"'
+            b' Target="word/document.xml"/></Relationships>'
+        ),
+        "word/document.xml": b"<document/>",
+    }
+    entries[expanded_entry] = b"<!--" + b" " * (limit * 2) + b"-->" + entries[expanded_entry]
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, data in entries.items():
+            archive.writestr(name, data)
+    payload = stream.getvalue()
+    assert len(payload) < limit < len(entries[expanded_entry])
+    adapter, generation, root = case(
+        native_fork_db, tmp_path, monkeypatch, payload, mime, "document_original_v1",
+    )
+    get_config_value = config.get_config_value
+    open_entry = zipfile.ZipFile.open
+    opened = []
+
+    def configured_limit(section, key, *args, **kwargs):
+        if (section, key) == ("Media-Processing", "max_document_file_size_mb"):
+            return str(limit / (1024 * 1024))
+        return get_config_value(section, key, *args, **kwargs)
+
+    def observed_open(archive, member, *args, **kwargs):
+        if getattr(member, "filename", member) == expanded_entry:
+            opened.append(expanded_entry)
+        return open_entry(archive, member, *args, **kwargs)
+
+    monkeypatch.setattr(config, "get_config_value", configured_limit)
+    monkeypatch.setattr(zipfile.ZipFile, "open", observed_open)
+    if expanded_entry == "_rels/.rels" and not uses_default:
+        assert (await prepare(adapter, generation, payload, "reviewed.docx")).state == "prepared"
+    else:
+        with pytest.raises(ValueError, match="native_asset_mime_mismatch"):
+            await prepare(adapter, generation, payload, "reviewed.docx")
+        assert row(native_fork_db)["state"] == "reserved"
+        assert not list(root.glob("chat_assets/blobs/**/*.blob"))
+    assert not opened
+
+
+@pytest.mark.parametrize("compression", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA])
+@pytest.mark.parametrize("member", ["[Content_Types].xml", "mimetype"])
+def test_native_zip_detection_opens_only_bounded_metadata_compression(monkeypatch, compression, member):
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", compression=compression) as archive:
+        archive.writestr(member, b"application/epub+zip" if member == "mimetype" else b"<Types/>")
+    opened = []
+    open_entry = zipfile.ZipFile.open
+
+    def observed_open(archive, entry, *args, **kwargs):
+        opened.append(getattr(entry, "filename", entry))
+        return open_entry(archive, entry, *args, **kwargs)
+
+    monkeypatch.setattr(zipfile.ZipFile, "open", observed_open)
+    assert sink._zip_buffer_mime(stream.getvalue(), 2048) == "application/zip"
+    assert member not in opened
+
+
+@pytest.mark.asyncio
+async def test_compound_excel_stream_distinguishes_its_mime_from_word(native_fork_db, tmp_path, monkeypatch):
+    header = bytearray(512)
+    header[:8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+    header[24:32] = b"\x3e\x00\x03\x00\xfe\xff\x09\x00"
+    directory = bytearray(512)
+    for index, stream_name in enumerate(("Root Entry", "Workbook")):
+        offset = index * 128
+        name = (stream_name + "\0").encode("utf-16-le")
+        directory[offset:offset + len(name)] = name
+        directory[offset + 64:offset + 66] = len(name).to_bytes(2, "little")
+        directory[offset + 66] = 5 if index == 0 else 2
+    payload = bytes(header + directory)
+    adapter, generation, root = case(
+        native_fork_db, tmp_path, monkeypatch, payload, "application/vnd.ms-excel", "document_original_v1",
+    )
+    assert (await prepare(adapter, generation, payload, "reviewed.txt")).state == "prepared"
+    assert (root / "chat_assets" / row(native_fork_db)["storage_key"]).read_bytes() == payload
+
+
+@pytest.mark.asyncio
+async def test_native_upload_passes_content_to_configured_yara_before_writes(native_fork_db, tmp_path, monkeypatch):
+    payload = b"synthetic content"
+    scanned = []
+
+    class Rules:
+        def match(self, *, data):
+            scanned.append(data)
+            return [SimpleNamespace(rule="test_match", namespace="test", tags=(), meta={})]
+
+    validator = sink.FileValidator()
+    monkeypatch.setattr(validator, "yara_available", True)
+    monkeypatch.setattr(validator, "compiled_yara_rules", Rules())
+    monkeypatch.setattr(sink, "_default_file_validator", validator)
+    adapter, generation, root = case(
+        native_fork_db, tmp_path, monkeypatch, payload, "text/plain", "document_text_v1",
+    )
+    with pytest.raises(ValueError, match="native_upload_validation_failed"):
+        await prepare(adapter, generation, payload, "processed.txt")
+    assert scanned == [payload]
+    assert not (root / "chat_assets" / "_uploads").exists()
 
 
 @pytest.mark.asyncio
@@ -259,17 +439,15 @@ async def test_publication_failure_retries_same_candidate(native_fork_db, tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_cancelled_request_keeps_staging_until_worker_drains(native_fork_db, tmp_path, monkeypatch):
+async def test_cancelled_request_waits_until_worker_drains(native_fork_db, tmp_path, monkeypatch):
     payload = b"exact text"
     adapter, generation, root = case(
         native_fork_db, tmp_path, monkeypatch, payload, "text/plain", "document_text_v1", require_storage=False
     )
     started, release, finished = threading.Event(), threading.Event(), threading.Event()
-    paths = []
     original = adapter._prepare_upload
 
     def held(*args):
-        paths.append(args[6])
         started.set()
         assert release.wait(15)
         try:
@@ -285,13 +463,13 @@ async def test_cancelled_request_keeps_staging_until_worker_drains(native_fork_d
         await asyncio.sleep(0)
         work.cancel()
         await asyncio.sleep(0)
-        staged_exists = paths[0].exists()
+        waiting_for_worker = not work.done()
     finally:
         release.set()
         with pytest.raises(asyncio.CancelledError):
             await work
         assert await asyncio.to_thread(finished.wait, 10)
-    assert staged_exists
+    assert waiting_for_worker
     assert row(native_fork_db)["state"] == "reserved"
     assert not list(root.glob("chat_assets/blobs/**/*.blob"))
 
@@ -456,17 +634,13 @@ async def test_cancellation_after_last_chunk_refuses_final_publication(native_fo
 @pytest.mark.asyncio
 @pytest.mark.parametrize("marker", [True, False], ids=["epub-marker", "missing-marker"])
 async def test_real_epub_container_preserves_house_marker_validation(native_fork_db, tmp_path, monkeypatch, marker):
-    import zipfile
-
     stream = io.BytesIO()
-    with zipfile.ZipFile(stream, "w") as archive:
+    with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         if marker:
             archive.writestr("mimetype", "application/epub+zip")
         archive.writestr("META-INF/container.xml", '<container version="1.0"/>')
         archive.writestr("chapter.xhtml", '<html xmlns="http://www.w3.org/1999/xhtml"><body>Original</body></html>')
     payload = stream.getvalue()
-    monkeypatch.setattr(sink.puremagic, "from_file", lambda *args, **kwargs: "application/zip")
-    monkeypatch.setattr(sink, "_default_file_validator", sink.FileValidator())
     adapter, generation, root = case(
         native_fork_db, tmp_path, monkeypatch, payload, "application/epub+zip", "document_original_v1", require_storage=marker
     )
@@ -589,3 +763,103 @@ async def test_cancellation_during_admission_refuses_next_byte_call(native_fork_
     assert row(native_fork_db)["state"] == "reserved"
     assert not list(root.glob("chat_assets/blobs/**/*.blob"))
     assert written == ([] if phase == "chunk" else [0])
+
+
+@pytest.fixture
+def native_upload_scratch(tmp_path, monkeypatch):
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    return scratch
+
+
+@pytest.mark.asyncio
+async def test_interrupted_native_upload_stages_no_content_in_system_scratch(
+    native_fork_db, tmp_path, monkeypatch, native_upload_scratch,
+):
+    first_block = b"p" * (32 * 1024)
+    adapter, generation, root = case(
+        native_fork_db, tmp_path, monkeypatch, first_block + b"tail", "text/plain", "document_text_v1",
+    )
+    waiting_for_tail = asyncio.Event()
+    never_complete = asyncio.Event()
+
+    class InterruptedUpload:
+        filename = "processed.txt"
+        sent = False
+        closed = False
+
+        async def read(self, count):
+            if not self.sent:
+                assert count >= len(first_block)
+                self.sent = True
+                return first_block
+            waiting_for_tail.set()
+            await never_complete.wait()
+            return b"tail"
+
+        async def close(self):
+            self.closed = True
+
+    upload = InterruptedUpload()
+    work = asyncio.create_task(adapter.prepare_upload(
+        owner(), "native_fork_v1", "fork-one", "sha256:one", generation, "candidate-one", upload=upload,
+    ))
+    try:
+        await asyncio.wait_for(waiting_for_tail.wait(), timeout=10)
+        staged_in_scratch = [
+            file.relative_to(native_upload_scratch)
+            for file in native_upload_scratch.rglob("*") if file.is_file() and file.stat().st_size
+        ]
+    finally:
+        work.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await work
+
+    assert upload.closed
+    assert row(native_fork_db)["state"] == "reserved"
+    assert not list(root.glob("chat_assets/blobs/**/*.blob"))
+    assert not staged_in_scratch
+
+
+@pytest.mark.asyncio
+async def test_terminal_native_upload_refusal_stages_no_content_in_system_scratch(
+    native_fork_db, tmp_path, monkeypatch, native_upload_scratch,
+):
+    from tldw_Server_API.app.core.Sync.v2.blob_store import SyncBlobStoreError
+    from tldw_Server_API.tests.Chat.test_native_asset_erasure_metadata import _identity
+
+    payload = b"p" * (32 * 1024)
+    adapter, generation, user = case(native_fork_db, tmp_path, monkeypatch, payload, "text/plain", "document_text_v1")
+    identity = _identity(native_fork_db, generation)
+    with adapter._guard(owner(), identity.candidate_id, durable=True) as (root, check):
+        root_stat = os.fstat(root)
+        root_identity = (root_stat.st_dev, root_stat.st_ino)
+        guard_identity = check()
+    adapter._seal_erased_asset_anchor(
+        owner(), identity, expected_root=root_identity, expected_guard=guard_identity,
+    )
+    anchor = user / "chat_assets" / ".native" / "erased" / (identity.namespace_id + ".json")
+    original_anchor = anchor.read_bytes()
+    staged_in_scratch = []
+
+    class ObservedUpload(UploadFile):
+        async def read(self, size=-1):
+            staged_in_scratch.extend(
+                file.relative_to(native_upload_scratch)
+                for file in native_upload_scratch.rglob("*") if file.is_file() and file.stat().st_size
+            )
+            return await super().read(size)
+
+    upload = ObservedUpload(file=io.BytesIO(payload), filename="processed.txt")
+    try:
+        with pytest.raises(SyncBlobStoreError, match="native_asset_erased"):
+            await adapter.prepare_upload(
+                owner(), "native_fork_v1", "fork-one", "sha256:one", generation, identity.candidate_id, upload=upload,
+            )
+    finally:
+        await upload.close()
+
+    assert anchor.read_bytes() == original_anchor
+    assert not (user / "chat_assets" / "_uploads" / identity.upload_id).exists()
+    assert not staged_in_scratch

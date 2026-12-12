@@ -169,6 +169,18 @@ def test_unknown_search_in_is_a_client_error(ctx: SimpleNamespace, search_in: st
     assert "search fields" in response.json()["detail"]
 
 
+def test_trash_search_returns_the_trashed_chat_incarnation(ctx: SimpleNamespace) -> None:
+    active_id = _add_chat(ctx.db, "current", "Weekly live chat")
+    trashed_id = _add_chat(ctx.db, "trashed", "Weekly trashed chat")
+    assert ctx.db.soft_delete_conversation(trashed_id, 1)
+    incarnation = ctx.db.get_conversation_by_id(trashed_id, include_deleted=True)["source_incarnation_id"]
+
+    response = ctx.client.get("/api/v1/chats/conversations", params={"query": "Weekly", "include_deleted": True})
+    by_id = {item["id"]: item for item in _items(response)}
+    assert by_id[trashed_id]["source_incarnation_id"] == incarnation
+    assert "source_incarnation_id" not in by_id[active_id]
+
+
 def test_content_search_is_labelled_in_search_metrics(ctx: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
     """Content searches are distinguishable from title searches when watching latency."""
     registry = _FakeMetricsRegistry()

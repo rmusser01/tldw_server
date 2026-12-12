@@ -300,6 +300,9 @@ def reconcile_terminal_job(
 
 def needs_phase_recovery(session: ResearchSessionRow) -> bool:
     """A legacy binding has no descriptor but can still have a pending cancellation."""
+    if session.status == "completed":
+        # The terminal delivery worker owns its retained dispatch independently.
+        return False
     return bool(session.phase_dispatch_json or (session.control_state == "cancel_requested" and session.active_job_id))
 
 

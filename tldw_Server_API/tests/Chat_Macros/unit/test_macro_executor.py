@@ -162,7 +162,8 @@ def _create_run(
     output_profile: str = "default",
 ):
     return repo.create_run(
-        user_id="1",
+        admission=repo.db.capture_chat_write_admission(),
+        user_id=repo.db.client_id,
         macro_name=definition.name,
         macro_command=definition.command,
         macro_source="builtin",
@@ -659,7 +660,23 @@ async def test_sync_mode_runs_only_under_configured_thresholds(repo, wrapup_defi
 
 @pytest.mark.asyncio
 async def test_branches_run_up_to_max_concurrency(repo, wrapup_definition):
-    runner = RecordingBranchRunner(delay_seconds=0.01)
+    both_started = asyncio.Event()
+    release = asyncio.Event()
+
+    class BarrierRunner:
+        active = 0
+        max_active = 0
+
+        async def run_branch(self, **kwargs):
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+            if self.active == 2:
+                both_started.set()
+            await release.wait()
+            self.active -= 1
+            return BranchPromptResult(text="controlled branch")
+
+    runner = BarrierRunner()
     run = _create_run(repo, wrapup_definition)
     executor = _executor(
         repo,
@@ -668,7 +685,12 @@ async def test_branches_run_up_to_max_concurrency(repo, wrapup_definition):
         settings=MacroExecutorSettings(max_concurrency=2),
     )
 
-    await executor.execute_run(run.run_id)
+    task = asyncio.create_task(executor.execute_run(run.run_id))
+    try:
+        await asyncio.wait_for(both_started.wait(), timeout=10)
+    finally:
+        release.set()
+    await task
 
     assert runner.max_active == 2
 

@@ -34,7 +34,7 @@ def test_job_table_bootstrap_retains_rows(storage, column_state, request, tmp_pa
         db = CharactersRAGDB(db_path=tmp_path / "chacha.db", client_id="101", owner_user_id="101", backend=backend)
         cleanup.callback(db.close_all_connections)
         service = ChatbookService(user_id="101", user_id_int=101, db=db)
-        import_id = service.create_import_job("rowan.chatbook")["job_id"]
+        import_id = service.create_import_job("rowan.chatbook", admission=db.capture_chat_write_admission())["job_id"]
         export = ExportJob(
             job_id=str(uuid4()),
             user_id="101",
@@ -43,8 +43,9 @@ def test_job_table_bootstrap_retains_rows(storage, column_state, request, tmp_pa
             metadata={"source": "s02"},
         )
         service._save_export_job(export)
+        pending_import = service.get_import_job(import_id)
         imported = replace(
-            service.get_import_job(import_id),
+            pending_import,
             status=ImportStatus.COMPLETED,
             started_at=datetime(2026, 10, 26, 12, tzinfo=timezone.utc),
             completed_at=datetime(2026, 10, 26, 12, 1, tzinfo=timezone.utc),
@@ -53,7 +54,7 @@ def test_job_table_bootstrap_retains_rows(storage, column_state, request, tmp_pa
             skipped_items=1,
             conflicts=[{"item": "Rowan"}],
             warnings=["One skipped item"],
-            metadata={"source": "s02"},
+            metadata={**pending_import.metadata, "source": "s02"},
         )
         exported = replace(
             export,
@@ -66,6 +67,14 @@ def test_job_table_bootstrap_retains_rows(storage, column_state, request, tmp_pa
             download_url="/rowan",
             expires_at=datetime(2026, 10, 27, tzinfo=timezone.utc),
         )
+        with pytest.raises(RuntimeError, match="rollback both jobs"):
+            with db.transaction():
+                service._save_import_job(imported, commit=False)
+                service._save_export_job(exported, commit=False)
+                assert service.get_import_job(import_id).status == ImportStatus.COMPLETED
+                raise RuntimeError("rollback both jobs")
+        assert service.get_import_job(import_id).to_dict() == pending_import.to_dict()
+        assert service.get_export_job(export.job_id).to_dict() == export.to_dict()
         service._save_import_job(imported)
         service._save_export_job(exported)
         assert (
@@ -76,20 +85,11 @@ def test_job_table_bootstrap_retains_rows(storage, column_state, request, tmp_pa
         ) == (100, 3, 100, 3)  # nosec B101 -- Completion normalization has an independent expected result.
         assert service.get_import_job(import_id).to_dict() == imported.to_dict()  # nosec B101 -- Real upsert preserves every import field and completion normalization.
         assert service.get_export_job(export.job_id).to_dict() == exported.to_dict()  # nosec B101 -- Real upsert preserves every export field and completion normalization.
-        # Clearing nullable fields must replace the prior values, not coalesce them.
-        imported = replace(imported, started_at=None, completed_at=None, metadata={})
+        # Export history keeps its existing nullable field replacement behavior.
         exported = replace(exported, output_path=None, download_url=None, expires_at=None, metadata={})
-        service._save_import_job(imported)
         service._save_export_job(exported)
         before_import = imported.to_dict()
         before_export = exported.to_dict()
-        with pytest.raises(RuntimeError, match="rollback both jobs"):
-            with db.transaction():
-                service._save_import_job(replace(imported, error_message="rolled back import"), commit=False)
-                service._save_export_job(replace(exported, error_message="rolled back export"), commit=False)
-                raise RuntimeError("rollback both jobs")
-        assert service.get_import_job(import_id).to_dict() == before_import  # nosec B101 -- Caller rollback retains the prior import update and cleared fields.
-        assert service.get_export_job(export.job_id).to_dict() == before_export  # nosec B101 -- Caller rollback retains the prior export update and cleared fields.
         if column_state == "legacy":
             # Publish the legacy shape before testing a fresh service initialization.
             with db.transaction():

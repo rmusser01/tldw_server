@@ -6592,6 +6592,9 @@ def get_authnz_migrations() -> list[Migration]:
         Migration(111, "Retain revocable recipient share links", migration_111_create_share_library_links),
         Migration(112, "Index users.previous_email for the previous-address lookups", migration_112_add_users_previous_email_index),
         Migration(113, "Track MCP Hub permission profile revisions", migration_113_mcp_permission_profile_revisions),
+        Migration(114, "Freeze DSR execution and retain chat subject pools", migration_114_create_dsr_execution_schema),
+        Migration(115, "Retain redacted native quota terminal identities", migration_115_native_quota_erasure),
+        Migration(116, "Retain original native chat storage authorities", migration_116_native_storage_authority_registry),
     ]
 
 
@@ -7112,3 +7115,27 @@ def migration_102_native_chat_quota_reservations(conn: sqlite3.Connection) -> No
     from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import native_quota_schema_statements
     for statement in native_quota_schema_statements(postgres=False):
         conn.execute(statement)
+
+
+def migration_114_create_dsr_execution_schema(conn: sqlite3.Connection) -> None:
+    """Install chat subject pools, backfill accounts once, and add frozen execution receipts."""
+    from .dsr_execution_schema import ensure_dsr_execution_schema_sqlite, verify_sqlite_migration_catalog
+    from .native_storage_schema import install_subject_pools_sqlite
+
+    install_subject_pools_sqlite(conn)
+    ensure_dsr_execution_schema_sqlite(conn)
+    verify_sqlite_migration_catalog(conn)
+
+
+def migration_115_native_quota_erasure(conn: sqlite3.Connection) -> None:
+    """Retain the existing quota ledger and add verified terminal redaction."""
+    from .native_quota_erasure_schema import install_native_quota_erasure_sqlite
+
+    install_native_quota_erasure_sqlite(conn)
+
+
+def migration_116_native_storage_authority_registry(conn: sqlite3.Connection) -> None:
+    """Add an empty original-root registry without inferring storage authority."""
+    from .native_storage_authority_schema import install_native_storage_authority_sqlite
+
+    install_native_storage_authority_sqlite(conn)

@@ -32,19 +32,21 @@ from tldw_Server_API.app.api.v1.schemas.chat_macros import (
     ChatMacroValidateRequest,
     ChatMacroValidateResponse,
 )
+from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
 from tldw_Server_API.app.core.Chat_Macros.context_snapshot import build_macro_context_snapshot
 from tldw_Server_API.app.core.Chat_Macros.exceptions import (
     MacroNotFoundError,
     MacroStorageError,
     MacroValidationError,
 )
-from tldw_Server_API.app.core.Chat_Macros.jobs import enqueue_chat_macro_run_job
+from tldw_Server_API.app.core.Chat_Macros.jobs import capture_macro_admission, enqueue_chat_macro_run_job
 from tldw_Server_API.app.core.Chat_Macros.models import MacroBranchRecord, MacroRunRecord
 from tldw_Server_API.app.core.Chat_Macros.parser import (
     enforce_background_execution,
     normalize_structured_macro_args,
 )
 from tldw_Server_API.app.core.Chat_Macros.service import ChatMacroCatalogItem, ChatMacrosService
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError
 
 router = APIRouter(dependencies=[Depends(check_rate_limit)])
 
@@ -140,6 +142,10 @@ def _run_response(run: MacroRunRecord) -> ChatMacroRunResponse:
 
 def _run_record_response(run: MacroRunRecord) -> ChatMacroRunRecordResponse:
     """Map a durable run to the public status record."""
+    if run.erased_epoch is not None:
+        return ChatMacroRunRecordResponse(
+            run_id=run.run_id, macro_name="", macro_command="", status="cancelled", normalized_args={}
+        )
     return ChatMacroRunRecordResponse(
         run_id=run.run_id,
         macro_name=run.macro_name,
@@ -290,6 +296,7 @@ async def create_chat_macro_run(
 ) -> ChatMacroRunResponse:
     """Create a durable macro run and enqueue it for background execution."""
     try:
+        authority = await capture_macro_admission(int(service.user_id), service.repository.db)
         item = await asyncio.to_thread(service.get_macro, request.macro_name)
         if not item.enabled:
             raise MacroValidationError("macro is disabled")
@@ -318,6 +325,7 @@ async def create_chat_macro_run(
         )
         run = await asyncio.to_thread(
             service.repository.create_run,
+            admission=authority.admission,
             user_id=service.user_id,
             macro_name=item.name,
             macro_command=item.command,
@@ -339,9 +347,8 @@ async def create_chat_macro_run(
                 await asyncio.to_thread(
                     enqueue_chat_macro_run_job,
                     macro_run_id=run.run_id,
-                    user_id=service.user_id,
-                    macro_digest=item.digest,
-                    normalized_args=normalized_args,
+                    repository=service.repository,
+                    subject=authority.subject,
                     job_manager=job_manager,
                 )
             except (MacroStorageError, TypeError, ValueError, RuntimeError) as exc:
@@ -358,6 +365,8 @@ async def create_chat_macro_run(
                     detail="Failed to enqueue macro run.",
                 ) from exc
         return _run_response(run)
+    except ConflictError as exc:
+        raise map_db_error_to_http(exc) from exc
     except (MacroNotFoundError, MacroStorageError, MacroValidationError) as exc:
         _raise_macro_http(exc)
 
@@ -370,11 +379,20 @@ async def get_chat_macro_run(
     """Return a user-owned macro run and its branch records."""
     try:
         run = await asyncio.to_thread(_get_user_run, service, run_id)
-        stored_branches = await asyncio.to_thread(service.repository.list_branches, run_id)
+        if run.erased_epoch is not None:
+            return ChatMacroRunDetailResponse(run=_run_record_response(run), branches=[])
+        read_detail = (
+            service.repository.get_pre_cutover_detail
+            if run.chat_admission_json is None
+            else service.repository.get_publishable_detail
+        )
+        run, stored_branches = await asyncio.to_thread(read_detail, run_id)
         branches = [_branch_summary(branch) for branch in stored_branches]
         return ChatMacroRunDetailResponse(run=_run_record_response(run), branches=branches)
     except HTTPException:
         raise
+    except ConflictError as exc:
+        raise map_db_error_to_http(exc) from exc
     except MacroStorageError as exc:
         _raise_macro_http(exc)
 
@@ -395,6 +413,8 @@ async def cancel_chat_macro_run(
         )
     except HTTPException:
         raise
+    except ConflictError as exc:
+        raise map_db_error_to_http(exc) from exc
     except MacroStorageError as exc:
         _raise_macro_http(exc)
 

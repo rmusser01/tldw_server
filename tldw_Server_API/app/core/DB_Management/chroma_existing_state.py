@@ -27,14 +27,25 @@ from tldw_Server_API.app.core.DB_Management.chroma_read_validation import (
 from tldw_Server_API.app.core.DB_Management.chroma_storage_errors import ChromaStorageError
 
 
-def _identity(path: Path) -> tuple[int, ...]:
+def chroma_catalog_identity(path: Path, *, require_single_link: bool = False) -> tuple[int, int, int, int]:
+    """Identify the local directory and catalog. Ownership receipts require an unaliased catalog."""
     root = path.lstat()
     if not stat.S_ISDIR(root.st_mode):
         raise invalid()
     database = (path / "chroma.sqlite3").lstat()
-    if not stat.S_ISREG(database.st_mode):
+    if not stat.S_ISREG(database.st_mode) or (require_single_link and database.st_nlink != 1):
         raise invalid()
     return root.st_dev, root.st_ino, database.st_dev, database.st_ino
+
+
+def require_no_chroma_sidecars(path: Path) -> None:
+    """Refuse catalogs with unverified SQLite journals or WAL state."""
+    for suffix in ("-wal", "-shm", "-journal"):
+        try:
+            (path / f"chroma.sqlite3{suffix}").lstat()
+        except FileNotFoundError:
+            continue
+        raise invalid()
 
 
 @dataclass(frozen=True)
@@ -58,7 +69,7 @@ class ExistingSnapshot:
 
     def check_identity(self) -> None:
         try:
-            if _identity(self.path) != self.identity:
+            if chroma_catalog_identity(self.path) != self.identity:
                 raise ChromaStorageError("vector_source_changed", retryable=True)
         except FileNotFoundError as exc:
             raise ChromaStorageError("vector_source_changed", retryable=True) from exc
@@ -66,6 +77,13 @@ class ExistingSnapshot:
 
 def _uuid(value: str) -> None:
     if str(UUID(value)) != value:
+        raise invalid()
+
+
+def validate_existing_chroma_schema(db, budget: ReadBudget) -> None:
+    """Check exact native tables and triggers on the SQLite handle being used."""
+    shape = budget.rows(db, "SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY name", 128)
+    if hashlib.sha256(json.dumps(shape, separators=(",", ":")).encode()).hexdigest() != _SCHEMA_155:
         raise invalid()
 
 
@@ -78,18 +96,11 @@ def preflight_existing_chroma(path: Path, *, limits: ChromaPreflightLimits) -> E
         raise ChromaStorageError("vector_unsupported_sdk", retryable=False)
     budget = ReadBudget(limits)
     try:
-        identity = _identity(path)
-        for suffix in ("-wal", "-shm", "-journal"):
-            try:
-                (path / f"chroma.sqlite3{suffix}").lstat()
-            except FileNotFoundError:
-                continue
-            raise invalid()
+        identity = chroma_catalog_identity(path)
+        require_no_chroma_sidecars(path)
         with existing_sqlite(path, budget) as db:
             rows = budget.rows
-            shape = rows(db, "SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY name", 128)
-            if hashlib.sha256(json.dumps(shape, separators=(",", ":")).encode()).hexdigest() != _SCHEMA_155:
-                raise invalid()
+            validate_existing_chroma_schema(db, budget)
             expected = {
                 (directory, i + 1): digest
                 for directory, hashes in _MIGRATIONS_155.items()
@@ -194,6 +205,65 @@ def preflight_existing_chroma(path: Path, *, limits: ChromaPreflightLimits) -> E
         raise invalid() from exc
     except OSError as exc:
         raise ChromaStorageError("vector_access", retryable=True) from exc
+
+
+def read_media_embedding_metadata(snapshot: ExistingSnapshot, state: CollectionState, media_id: int) -> list[tuple]:
+    """Read the live per-media metadata projection within a held storage session."""
+    prefix = f"media_{media_id}_chunk_"
+    with existing_sqlite(snapshot.path, snapshot.budget) as conn:
+        return snapshot.budget.rows(
+            conn,
+            """WITH targets AS (
+                   SELECT item.id,item.embedding_id FROM embeddings item
+                   WHERE item.segment_id=?1 AND (
+                       item.embedding_id GLOB ?2 OR EXISTS (
+                           SELECT 1 FROM embedding_metadata owner WHERE owner.id=item.id AND owner.key='media_id'
+                           AND (owner.string_value=?3 OR owner.int_value=?4 OR owner.float_value=?4)
+                           UNION ALL
+                           SELECT 1 FROM embedding_metadata_array owner
+                           WHERE owner.id=item.id AND owner.key='media_id'
+                           AND (owner.string_value=?3 OR owner.int_value=?4 OR owner.float_value=?4)
+                       )
+                   )
+               )
+               SELECT item.embedding_id,field.key,field.string_value,field.int_value,
+                      field.float_value,field.bool_value,'scalar'
+               FROM targets item LEFT JOIN embedding_metadata field ON field.id=item.id
+               UNION ALL
+               SELECT item.embedding_id,field.key,field.string_value,field.int_value,
+                      field.float_value,field.bool_value,'array'
+               FROM targets item JOIN embedding_metadata_array field ON field.id=item.id
+               ORDER BY 1,2,7,3,4,5,6""",
+            snapshot.budget.limits.elements,
+            (state.metadata_segment, f"{prefix}*", str(media_id), media_id),
+        )
+
+
+def media_embedding_revisions(
+    path: Path, collection_id: str, media_id: int, count: int, *, budget: ReadBudget | None = None,
+) -> str:
+    """Bind exact native row sequences while the caller holds the storage session."""
+    budget = budget or ReadBudget(ChromaPreflightLimits())
+    if not 0 < count <= budget.limits.elements:
+        raise resource_limit()
+    require_no_chroma_sidecars(path)
+    prefix = f"media_{media_id}_chunk_"
+    with existing_sqlite(path, budget) as conn:
+        rows = budget.rows(
+            conn,
+            """SELECT item.embedding_id,item.seq_id FROM segments segment
+               JOIN embeddings item ON item.segment_id=segment.id
+               WHERE segment.collection=? AND segment.scope='METADATA' AND item.embedding_id GLOB ?
+               ORDER BY item.embedding_id""",
+            count,
+            (collection_id, f"{prefix}*"),
+        )
+    if (
+        {key for key, _ in rows} != {f"{prefix}{index}" for index in range(count)}
+        or any(type(revision) is not int or revision <= 0 for _, revision in rows)
+    ):
+        raise invalid()
+    return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
 def read_logical_vectors(snapshot: ExistingSnapshot, state: CollectionState) -> dict[str, tuple[float, ...]]:

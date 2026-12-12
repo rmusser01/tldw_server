@@ -347,6 +347,28 @@ def test_legacy_history_export_and_import_do_not_transport_local_startup(db: Cha
     ]
 
 
+@pytest.mark.integration
+def test_legacy_file_import_does_not_recapture_admission_after_preparation(db: CharactersRAGDB, monkeypatch) -> None:
+    from tldw_Server_API.app.core.Character_Chat.modules import character_chat
+
+    character_id = db.add_character_card({"name": "Legacy import guard"})
+    original = db.capture_chat_write_admission()
+    start_chat = character_chat.start_new_chat_session
+
+    def reopen_then_start(*args, **kwargs):
+        with db.transaction() as conn:
+            closed = db.native_owners.close_admission(db.client_id, expected_epoch=original.epoch, conn=conn)
+            db.native_owners.reopen_admission(db.client_id, closed_epoch=closed, conn=conn)
+        return start_chat(*args, **kwargs)
+
+    monkeypatch.setattr(character_chat, "start_new_chat_session", reopen_then_start)
+    result = load_chat_history_from_file_and_save_to_db(
+        db, character_id, file_content='{"messages":[{"role":"user","content":"Previous epoch"}]}',
+        title="Held legacy import",
+    )
+    assert result == (None, None)
+
+
 # --- Pytest Fixture for Capturing Logs (using standard logging) ---
 @pytest.fixture
 def caplog_handler(caplog):

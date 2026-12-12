@@ -164,6 +164,8 @@ def test_burst_coalesces_schedules_and_processes_last_turn(chat, monkeypatch):
 def test_busy_owners_share_a_bounded_worker_count(monkeypatch):
     from types import SimpleNamespace
 
+    from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import NativeAdmission
+
     monkeypatch.setattr(enrichment, "_should_run_inline", lambda: False)
     monkeypatch.setattr(enrichment, "_MAX_ENRICHMENT_WORKERS", 2)
     entered, release, finished = threading.Event(), threading.Event(), threading.Event()
@@ -189,7 +191,7 @@ def test_busy_owners_share_a_bounded_worker_count(monkeypatch):
     try:
         for n in range(8):
             db = SimpleNamespace(client_id=str(n), db_path_str=str(n), is_memory_db=False)
-            enrichment.schedule_conversation_clustering(db)
+            enrichment.schedule_conversation_clustering(db, admission=NativeAdmission(str(n), 0, "0" * 32))
         assert entered.wait(10)
         assert len(seen) == 2
     finally:
@@ -290,3 +292,121 @@ def test_failed_worker_start_keeps_pending_work_for_next_worker(chat, monkeypatc
     enrichment.schedule_auto_tagging(db, "another", owner_user_id="user-1")
     assert finished.wait(5)
     assert calls == [(cid, True), ("another", False)]
+
+
+@pytest.mark.parametrize("producer", ["character", "manual_topic"])
+@pytest.mark.parametrize("replace_chat", [False, True])
+def test_committed_producer_cannot_schedule_against_reopened_owner(chat, monkeypatch, producer, replace_chat):
+    from tldw_Server_API.app.core.Character_Chat.modules.character_chat import post_message_to_conversation
+
+    db, cid = chat
+    original = db.capture_chat_write_admission()
+    fn = "schedule_auto_tagging" if producer == "character" else "schedule_conversation_clustering"
+    schedule = getattr(enrichment, fn)
+    for _ in range(2):
+        db.add_message({"conversation_id": cid, "sender": "user", "content": "existing invoices"})
+    called = []
+
+    def reopen_before_schedule(*args, **kwargs):
+        called.append(True)
+        if replace_chat:
+            assert db.hard_delete_conversation(cid)
+            assert db.add_conversation({"id": cid, "title": "Replacement", "assistant_kind": "persona", "assistant_id": "p"})
+            for _ in range(3):
+                db.add_message({"conversation_id": cid, "sender": "user", "content": "fresh conversation"})
+        else:
+            with db.transaction() as conn:
+                closed = db.native_owners.close_admission(db.client_id, expected_epoch=original.epoch, conn=conn)
+                db.native_owners.reopen_admission(db.client_id, closed_epoch=closed, conn=conn)
+        schedule(*args, **kwargs)
+
+    monkeypatch.setattr(enrichment, fn, reopen_before_schedule)
+    if producer == "character":
+        assert post_message_to_conversation(
+            db, cid, "Character", "invoice receipt", False, owner_user_id=db.client_id,
+        )
+    else:
+        version = db.get_conversation_by_id(cid)["version"]
+        with _build_app(db) as client:
+            response = client.patch(f"/api/v1/chat/conversations/{cid}", json={"version": version, "topic_label": "Topic"})
+        assert response.status_code == 200, response.text
+    assert called
+    row = db.get_conversation_by_id(cid)
+    assert row["cluster_id"] is None
+    assert db.get_keywords_for_conversation(cid) == []
+
+
+@pytest.mark.parametrize("replace_chat", [False, True])
+def test_history_replacement_fences_before_character_lookup(chat, monkeypatch, replace_chat):
+    from tldw_Server_API.app.core.Chat.chat_history import save_chat_history_to_db_wrapper
+
+    db, _ = chat
+    character_id = db.add_character_card({"name": "History", "description": "Fixture"})
+    cid = db.add_conversation({"character_id": character_id, "title": "History"})
+    mid = db.add_message({"conversation_id": cid, "sender": "user", "content": "keep this message"})
+    original = db.capture_chat_write_admission()
+    lookup = db.get_character_card_by_name
+
+    def reopen(name):
+        nonlocal mid
+        if replace_chat:
+            assert db.hard_delete_conversation(cid)
+            assert db.add_conversation({"id": cid, "character_id": character_id, "title": "Replacement"})
+            mid = db.add_message({"conversation_id": cid, "sender": "user", "content": "replacement history"})
+        else:
+            with db.transaction() as conn:
+                closed = db.native_owners.close_admission(db.client_id, expected_epoch=original.epoch, conn=conn)
+                db.native_owners.reopen_admission(db.client_id, closed_epoch=closed, conn=conn)
+        return lookup(name)
+
+    monkeypatch.setattr(db, "get_character_card_by_name", reopen)
+    _, status = save_chat_history_to_db_wrapper(
+        db, [{"role": "user", "content": "stale replacement"}], cid, None,
+        character_name_for_chat="History", owner_user_id=db.client_id,
+    )
+    assert ("native_source_incarnation_stale" if replace_chat else "native_owner_epoch_stale") in status
+    assert [row["id"] for row in db.get_messages_for_conversation(cid)] == [mid]
+
+
+def test_legacy_history_cannot_overwrite_active_sync_history(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.Chat.chat_history import save_chat_history_to_db_wrapper
+    from tldw_Server_API.tests.Notes.test_notes_organization_sync_surfaces import _patch_active_service
+    from tldw_Server_API.tests.Sync.notes_organization_test_support import build_ready_notes_sync_stack
+
+    db, _, service = build_ready_notes_sync_stack(tmp_path)
+    _patch_active_service(monkeypatch, service)
+    character = db.add_character_card({"name": "History"})
+    cid = db.add_conversation({"character_id": character, "title": "Existing"})
+    mid = db.add_message({"conversation_id": cid, "sender": "user", "content": "original"})
+    _, status = save_chat_history_to_db_wrapper(
+        db, [{"role": "user", "content": "replacement"}], cid, None,
+        character_name_for_chat="History", owner_user_id=db.client_id,
+    )
+    assert "Sync" in status
+    assert [row["id"] for row in db.get_messages_for_conversation(cid)] == [mid]
+
+
+def test_tagging_refuses_foreign_keyword_owner(chat):
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError
+
+    db, cid = chat
+    db.add_message({"conversation_id": cid, "sender": "user", "content": "billing invoice"})
+    with pytest.raises(ConflictError, match="native_owner_mismatch"):
+        enrichment.auto_tag_conversation(db, cid, owner_user_id="other", force=True)
+    assert keywords(db, cid) == []
+
+
+
+def test_history_with_original_admission_requires_idle_caller(chat):
+    from tldw_Server_API.app.core.Chat.chat_history import save_chat_history_to_db_wrapper
+
+    db, cid = chat
+    db.add_character_card({"name": "History"})
+    token = db.capture_chat_write_admission()
+    with db.transaction():
+        _, status = save_chat_history_to_db_wrapper(
+            db, [{"role": "user", "content": "Uncommitted history"}], cid, None,
+            character_name_for_chat="History", admission=token,
+        )
+        assert "native_owner_admission_required" in status
+        assert db.get_messages_for_conversation(cid) == []

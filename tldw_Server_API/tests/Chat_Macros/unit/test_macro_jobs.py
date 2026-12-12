@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 from importlib import import_module
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject
 from tldw_Server_API.app.core.Chat_Macros.context_snapshot import MacroContextSnapshot
 from tldw_Server_API.app.core.Chat_Macros.repository import ChatMacroRepository
+from tldw_Server_API.app.core.DB_Management.chacha.chat_copy_authority import ChatCopyAuthority
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.tests.DB_Management.test_native_erasure_epochs import sqlite_receipt_setup as sqlite_receipt_setup
 
 pytestmark = pytest.mark.unit
 
@@ -33,16 +35,27 @@ class _FakeJobManager:
 
 def test_enqueue_chat_macro_run_job_uses_chat_macro_domain_type_and_minimal_payload(
     monkeypatch: pytest.MonkeyPatch,
+    chat_db,
 ) -> None:
     jobs = _jobs_module()
+    repository = ChatMacroRepository(chat_db)
+    admission = chat_db.capture_chat_write_admission()
+    subject = FrozenChatSubject(42, "test-pool", "42", admission.owner_namespace_id)
+    run = repository.create_run(
+        run_id="run-1",
+        user_id="42",
+        macro_name="one",
+        macro_command="one",
+        normalized_args={},
+        admission=admission,
+    )
     fake_manager = _FakeJobManager()
     monkeypatch.delenv("CHAT_MACROS_JOBS_QUEUE", raising=False)
 
     created = jobs.enqueue_chat_macro_run_job(
         macro_run_id="run-1",
-        user_id="42",
-        macro_digest="digest-1",
-        normalized_args={"preset": "dev_handoff", "question": ["What changed?"]},
+        repository=repository,
+        subject=subject,
         job_manager=fake_manager,
     )
 
@@ -53,14 +66,13 @@ def test_enqueue_chat_macro_run_job_uses_chat_macro_domain_type_and_minimal_payl
         "job_type": jobs.CHAT_MACROS_JOB_TYPE,
         "payload": {
             "macro_run_id": "run-1",
-            "user_id": "42",
-            "macro_digest": "digest-1",
-            "normalized_args": {"preset": "dev_handoff", "question": ["What changed?"]},
+            "chat_admission_json": run.chat_admission_json,
         },
         "owner_user_id": "42",
         "priority": 5,
         "max_retries": 1,
         "idempotency_key": "chat_macro_run:run-1",
+        "chat_copy_admission": ChatCopyAuthority(subject, admission),
     }
 
 
@@ -144,186 +156,111 @@ async def test_handle_chat_macro_job_rejects_wrong_domain_or_type() -> None:
         )
 
 
-@pytest.mark.asyncio
-async def test_handle_chat_macro_job_loads_user_db_and_executes_macro_run(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def _configured_delivery(setup, tmp_path):
+    from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import AuthnzNativeStorageRepo
+    from tldw_Server_API.app.core.Chat_Macros.service import ChatMacrosService
+    from tldw_Server_API.app.core.Chat_Macros.storage import ChatMacroStorage
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
     jobs = _jobs_module()
-    fake_db = object()
-    captured: dict[str, Any] = {}
-
-    async def fake_get_db_for_user(user_id: int, client_id: str | None = None) -> object:
-        captured["user_id"] = user_id
-        captured["client_id"] = client_id
-        return fake_db
-
-    class _FakeExecutor:
-        async def execute_run(self, run_id: str) -> SimpleNamespace:
-            captured["run_id"] = run_id
-            return SimpleNamespace(run_id=run_id, status="completed")
-
-    def fake_build_executor(**kwargs: Any) -> _FakeExecutor:
-        captured["executor_kwargs"] = kwargs
-        return _FakeExecutor()
-
-    monkeypatch.setattr(jobs, "get_chacha_db_for_user_id", fake_get_db_for_user)
-    monkeypatch.setattr(jobs, "build_chat_macro_executor", fake_build_executor)
-    monkeypatch.setattr(jobs, "_close_worker_database", lambda db: captured.setdefault("closed_db", db))
-
-    result = await jobs.handle_chat_macro_job(
-        {
-            "id": 3,
-            "domain": jobs.CHAT_MACROS_DOMAIN,
-            "job_type": jobs.CHAT_MACROS_JOB_TYPE,
-            "owner_user_id": "42",
-            "payload": {
-                "macro_run_id": "run-1",
-                "user_id": "42",
-                "macro_digest": "digest-1",
-                "normalized_args": {"preset": "dev_handoff"},
-            },
-        }
+    db = setup["db"]
+    repository = ChatMacroRepository(db)
+    service = ChatMacrosService(
+        user_id=db.client_id,
+        repository=repository,
+        storage=ChatMacroStorage(DatabasePaths.get_user_base_directory(setup["user_id"])),
     )
+    item = service.create_macro(
+        "one",
+        "schema_version: 1\nname: one\ncommand: one\nsteps:\n  - id: one\n    type: branch_prompt\n    output: one\n    prompt: private\n",
+    )
+    admission = db.capture_chat_write_admission()
+    subject = await AuthnzNativeStorageRepo(setup["pool"]).resolve_original_chat_subject(
+        client_id=db.client_id, owner_namespace_id=admission.owner_namespace_id,
+    )
+    run = repository.create_run(
+        user_id=db.client_id,
+        macro_name=item.name,
+        macro_command=item.command,
+        macro_digest=item.digest,
+        normalized_args={},
+        admission=admission,
+    )
+    manager = JobManager(tmp_path / "delivery.db")
+    job = jobs.enqueue_chat_macro_run_job(
+        repository=repository, subject=subject, macro_run_id=run.run_id, job_manager=manager,
+    )
+    return repository, run, manager, manager.get_job(job["id"])
 
-    assert result == {"macro_run_id": "run-1", "status": "completed"}
-    assert captured["user_id"] == 42
-    assert captured["client_id"] == "chat-macro-worker-42"
-    assert captured["executor_kwargs"]["chat_db"] is fake_db
-    assert captured["executor_kwargs"]["user_id"] == "42"
-    assert captured["run_id"] == "run-1"
-    assert captured["closed_db"] is fake_db
+
+@pytest.mark.asyncio
+async def test_handle_chat_macro_job_loads_user_db_and_executes_macro_run(sqlite_receipt_setup, tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.Chat_Macros.branch_runner import BranchPromptResult
+
+    jobs = _jobs_module()
+    repository, run, _manager, job = await _configured_delivery(sqlite_receipt_setup, tmp_path)
+    build = jobs.build_chat_macro_executor
+
+    class Runner:
+        async def run_branch(self, **kwargs):
+            return BranchPromptResult(text="controlled answer")
+
+    monkeypatch.setattr(jobs, "build_chat_macro_executor", lambda **kwargs: build(**kwargs, branch_runner=Runner()))
+    result = await jobs.handle_chat_macro_job(job)
+    assert result == {"macro_run_id": run.run_id, "status": "completed"}
+    assert repository.list_branches(run.run_id)[0].output_text == "controlled answer"
 
 
 @pytest.mark.asyncio
 async def test_handle_chat_macro_job_marks_run_failed_on_unexpected_executor_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+    sqlite_receipt_setup, tmp_path, monkeypatch
+):
     jobs = _jobs_module()
-    fake_db = object()
-    status_updates: list[tuple[str, dict[str, Any]]] = []
+    repository, run, _manager, job = await _configured_delivery(sqlite_receipt_setup, tmp_path)
+    build = jobs.build_chat_macro_executor
 
-    class _FakeRepository:
-        def update_run_status(self, run_id: str, **kwargs: Any) -> SimpleNamespace:
-            status_updates.append((run_id, kwargs))
-            return SimpleNamespace(run_id=run_id, status=kwargs["status"])
+    def failing_executor(**kwargs):
+        executor = build(**kwargs)
 
-    class _FakeExecutor:
-        repository = _FakeRepository()
+        async def fail(run_id):
+            raise RuntimeError("unexpected execution failure")
 
-        async def execute_run(self, run_id: str) -> SimpleNamespace:
-            raise RuntimeError(f"unexpected failure for {run_id}")
+        executor.execute_run = fail
+        return executor
 
-    async def fake_get_db_for_user(_user_id: int, client_id: str | None = None) -> object:
-        return fake_db
-
-    monkeypatch.setattr(jobs, "get_chacha_db_for_user_id", fake_get_db_for_user)
-    monkeypatch.setattr(jobs, "build_chat_macro_executor", lambda **_kwargs: _FakeExecutor())
-    monkeypatch.setattr(jobs, "_close_worker_database", lambda _db: None)
-
-    with pytest.raises(RuntimeError, match="unexpected failure"):
-        await jobs.handle_chat_macro_job(
-            {
-                "id": 4,
-                "domain": jobs.CHAT_MACROS_DOMAIN,
-                "job_type": jobs.CHAT_MACROS_JOB_TYPE,
-                "payload": {"macro_run_id": "run-1", "user_id": "42", "normalized_args": {}},
-            }
-        )
-
-    assert status_updates == [
-        (
-            "run-1",
-            {
-                "status": "failed",
-                "error_code": "unexpected_execution_error",
-                "error_message": "Macro execution failed unexpectedly.",
-            },
-        )
-    ]
+    monkeypatch.setattr(jobs, "build_chat_macro_executor", failing_executor)
+    with pytest.raises(RuntimeError, match="unexpected execution failure"):
+        await jobs.handle_chat_macro_job(job)
+    failed = repository.get_run(run.run_id)
+    assert failed.status == "failed"
+    assert failed.error_code == "unexpected_execution_error"
 
 
 @pytest.mark.asyncio
-async def test_should_cancel_chat_macro_job_finalizes_job_and_marks_run_cancelled() -> None:
+async def test_should_cancel_chat_macro_job_finalizes_job_and_marks_run_cancelled(sqlite_receipt_setup, tmp_path):
     jobs = _jobs_module()
-
-    class _FakeCancelManager:
-        def __init__(self) -> None:
-            self.finalized: tuple[int, str] | None = None
-
-        def get_job(self, job_id: int) -> dict[str, Any]:
-            return {
-                "id": job_id,
-                "status": "processing",
-                "cancel_requested_at": "2026-07-03T00:00:00Z",
-                "cancellation_reason": "user requested",
-            }
-
-        def finalize_cancelled(self, job_id: int, *, reason: str | None = None) -> bool:
-            self.finalized = (job_id, reason or "")
-            return True
-
-    class _FakeRepository:
-        def __init__(self) -> None:
-            self.cancel_requested_for: str | None = None
-            self.status_updates: list[tuple[str, dict[str, Any]]] = []
-
-        def request_cancel(self, run_id: str) -> SimpleNamespace:
-            self.cancel_requested_for = run_id
-            return SimpleNamespace(run_id=run_id, status="cancel_requested")
-
-        def update_run_status(self, run_id: str, **kwargs: Any) -> SimpleNamespace:
-            self.status_updates.append((run_id, kwargs))
-            return SimpleNamespace(run_id=run_id, status=kwargs["status"])
-
-    manager = _FakeCancelManager()
-    repository = _FakeRepository()
-
-    should_cancel = await jobs.should_cancel_chat_macro_job(
-        {"id": 9, "payload": {"macro_run_id": "run-1"}},
-        job_manager=manager,
-        repository=repository,
-    )
-
-    assert should_cancel is True
-    assert manager.finalized == (9, "user requested")
-    assert repository.cancel_requested_for == "run-1"
-    assert repository.status_updates == [
-        (
-            "run-1",
-            {
-                "status": "cancelled",
-                "error_code": "cancelled",
-                "error_message": "Macro job was cancelled before execution completed.",
-            },
-        )
-    ]
+    repository, run, manager, job = await _configured_delivery(sqlite_receipt_setup, tmp_path)
+    manager.cancel_job(job["id"], reason="user requested")
+    assert await jobs.should_cancel_chat_macro_job(job, job_manager=manager)
+    assert repository.get_run(run.run_id).status == "cancelled"
+    assert manager.get_job(job["id"])["status"] == "cancelled"
 
 
 @pytest.mark.asyncio
-async def test_should_cancel_chat_macro_job_tolerates_missing_user_payload() -> None:
+async def test_should_cancel_chat_macro_job_refuses_legacy_payload(sqlite_receipt_setup, tmp_path):
     jobs = _jobs_module()
-
-    class _FakeCancelManager:
-        def get_job(self, job_id: int) -> dict[str, Any]:
-            return {
-                "id": job_id,
-                "status": "processing",
-                "cancel_requested_at": "2026-07-03T00:00:00Z",
-                "cancellation_reason": "user requested",
-            }
-
-        def finalize_cancelled(self, job_id: int, *, reason: str | None = None) -> bool:
-            return True
-
-    assert await jobs.should_cancel_chat_macro_job(
-        {"id": 10, "payload": {"macro_run_id": "run-1"}},
-        job_manager=_FakeCancelManager(),
-    )
+    repository, run, manager, job = await _configured_delivery(sqlite_receipt_setup, tmp_path)
+    manager.cancel_job(job["id"], reason="requested")
+    job["payload"] = {"macro_run_id": run.run_id}
+    with pytest.raises(ValueError, match="invalid_chat_macro_job_payload"):
+        await jobs.should_cancel_chat_macro_job(job, job_manager=manager)
+    assert repository.get_run(run.run_id).status == "pending"
 
 
 @pytest.fixture
 def chat_db(tmp_path):
-    db = CharactersRAGDB(str(tmp_path / "chat-macro-jobs.db"), client_id="chat-macro-jobs-test")
+    db = CharactersRAGDB(str(tmp_path / "chat-macro-jobs.db"), client_id="42", owner_user_id="42")
     try:
         yield db
     finally:
@@ -360,6 +297,7 @@ def test_post_chat_macro_final_output_persists_visible_assistant_message_with_me
     repository.ensure_ready()
     conversation_id = _conversation_id(chat_db)
     run = repository.create_run(
+        admission=chat_db.capture_chat_write_admission(),
         run_id="run-1",
         user_id="42",
         macro_name="wrapup",
@@ -405,6 +343,7 @@ def test_post_chat_macro_final_output_without_conversation_is_a_noop(
     jobs = _jobs_module()
     repository = ChatMacroRepository(chat_db)
     run = repository.create_run(
+        admission=chat_db.capture_chat_write_admission(),
         run_id="run-without-conversation",
         user_id="42",
         macro_name="wrapup",
@@ -437,6 +376,7 @@ def test_duplicate_chat_macro_postback_reuses_existing_message_for_idempotency_k
     repository.ensure_ready()
     conversation_id = _conversation_id(chat_db)
     run = repository.create_run(
+        admission=chat_db.capture_chat_write_admission(),
         run_id="run-2",
         user_id="42",
         macro_name="wrapup",
@@ -480,6 +420,7 @@ def test_postback_metadata_retry_reuses_created_message(
     repository = ChatMacroRepository(chat_db)
     conversation_id = _conversation_id(chat_db)
     run = repository.create_run(
+        admission=chat_db.capture_chat_write_admission(),
         run_id="run-metadata-retry",
         user_id="42",
         macro_name="wrapup",
@@ -529,6 +470,7 @@ def test_postback_marker_failure_rolls_back_visible_message(chat_db, monkeypatch
     repository = ChatMacroRepository(chat_db)
     conversation_id = _conversation_id(chat_db)
     run = repository.create_run(
+        admission=chat_db.capture_chat_write_admission(),
         run_id="run-marker-retry",
         user_id="42",
         macro_name="wrapup",
@@ -543,13 +485,13 @@ def test_postback_marker_failure_rolls_back_visible_message(chat_db, monkeypatch
         raise RuntimeError("marker unavailable")
 
     monkeypatch.setattr(repository, "mark_final_posted", fail_marker)
-    kwargs = dict(
-        chat_db=chat_db,
-        repository=repository,
-        run_id=run.run_id,
-        final_output="Final wrapup.",
-        post_idempotency_key="marker-retry",
-    )
+    kwargs = {
+        "chat_db": chat_db,
+        "repository": repository,
+        "run_id": run.run_id,
+        "final_output": "Final wrapup.",
+        "post_idempotency_key": "marker-retry",
+    }
     with pytest.raises(RuntimeError, match="marker unavailable"):
         jobs.post_chat_macro_final_output(**kwargs)
     assert chat_db.get_messages_for_conversation(conversation_id) == []
@@ -568,3 +510,113 @@ def test_postback_rejects_repository_using_another_database(chat_db):
             final_output="answer",
             post_idempotency_key="key",
         )
+
+
+@pytest.mark.asyncio
+async def test_worker_fallback_preserves_original_conflict_after_executor_error(
+    sqlite_receipt_setup, tmp_path, monkeypatch
+):
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError
+
+    jobs = _jobs_module()
+    repository, run, _manager, job = await _configured_delivery(sqlite_receipt_setup, tmp_path)
+    build = jobs.build_chat_macro_executor
+    db = repository.db
+    original = repository.original_admission(run)
+
+    def failing_executor(**kwargs):
+        executor = build(**kwargs)
+
+        async def fail(run_id):
+            with db.transaction() as conn:
+                closed = db.native_owners.close_admission(db.client_id, expected_epoch=original.epoch, conn=conn)
+                db.native_owners.reopen_admission(db.client_id, closed_epoch=closed, conn=conn)
+            raise RuntimeError("late executor failure")
+
+        executor.execute_run = fail
+        return executor
+
+    monkeypatch.setattr(jobs, "build_chat_macro_executor", failing_executor)
+    with pytest.raises(ConflictError, match="native_owner_epoch_stale"):
+        await jobs.handle_chat_macro_job(job)
+    assert repository.get_run(run.run_id).error_message is None
+
+
+def test_duplicate_postback_cannot_republish_existing_message_after_reopen(chat_db):
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError
+
+    jobs = _jobs_module()
+    repository = ChatMacroRepository(chat_db)
+    conversation_id = _conversation_id(chat_db)
+    original = chat_db.capture_chat_write_admission()
+    run = repository.create_run(
+        user_id=chat_db.client_id,
+        macro_name="one",
+        macro_command="one",
+        normalized_args={},
+        conversation_id=conversation_id,
+        status="completed",
+        admission=original,
+    )
+    kwargs = {
+        "chat_db": chat_db,
+        "repository": repository,
+        "run_id": run.run_id,
+        "final_output": "private answer",
+        "post_idempotency_key": "same-key",
+    }
+    first = jobs.post_chat_macro_final_output(**kwargs)
+    with chat_db.transaction() as conn:
+        closed = chat_db.native_owners.close_admission(chat_db.client_id, expected_epoch=original.epoch, conn=conn)
+        chat_db.native_owners.reopen_admission(chat_db.client_id, closed_epoch=closed, conn=conn)
+    with pytest.raises(ConflictError, match="native_owner_epoch_stale"):
+        jobs.post_chat_macro_final_output(**kwargs)
+    assert repository.get_run(run.run_id).final_message_id == first
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("already_posted", [False, True])
+async def test_actual_final_post_after_graph_and_run_erasure_cannot_recreate(chat_db, already_posted):
+    from tldw_Server_API.app.core.Chat_Macros.executor import ChatMacroExecutor
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError
+
+    jobs = _jobs_module()
+    repository = ChatMacroRepository(chat_db)
+    conversation_id = _conversation_id(chat_db)
+    original = chat_db.capture_chat_write_admission()
+    run = repository.create_run(
+        user_id=chat_db.client_id,
+        macro_name="one",
+        macro_command="one",
+        normalized_args={},
+        conversation_id=conversation_id,
+        status="completed",
+        admission=original,
+    )
+    repository.store_final_output(run.run_id, final_output="private final", final_output_format="markdown")
+    if already_posted:
+        jobs.post_chat_macro_final_output(
+            chat_db=chat_db,
+            repository=repository,
+            run_id=run.run_id,
+            final_output="private final",
+            post_idempotency_key=f"chat_macro:{run.run_id}:final",
+        )
+
+    def late_post(**kwargs):
+        with chat_db.transaction() as conn:
+            closed = chat_db.native_owners.close_admission(chat_db.client_id, expected_epoch=original.epoch, conn=conn)
+            repository.mark_run_erased(run.run_id, closed_epoch=closed, conn=conn)
+            # This is exact test-owned graph cleanup, not an owner-wide erasure implementation.
+            conn.execute("DELETE FROM messages WHERE conversation_id=?", (conversation_id,))
+            conn.execute("DELETE FROM conversations WHERE id=?", (conversation_id,))
+            chat_db.native_owners.reopen_admission(chat_db.client_id, closed_epoch=closed, conn=conn)
+        return jobs.post_chat_macro_final_output(chat_db=chat_db, repository=repository, **kwargs)
+
+    executor = ChatMacroExecutor(
+        repository=repository, macro_loader=lambda run: None, branch_runner=None, post_back=late_post
+    )
+    with pytest.raises(ConflictError, match="native_owner_epoch_stale"):
+        await executor.execute_run(run.run_id)
+    assert chat_db.get_conversation_by_id(conversation_id) is None
+    assert repository.get_run(run.run_id).final_output is None

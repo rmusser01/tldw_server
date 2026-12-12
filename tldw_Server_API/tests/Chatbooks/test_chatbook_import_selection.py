@@ -4,6 +4,7 @@ import asyncio
 import io
 import json
 import zipfile
+from functools import partial
 from unittest.mock import AsyncMock
 
 import pytest
@@ -22,11 +23,13 @@ from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
 )
 from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
 from tldw_Server_API.app.core.Chatbooks.services import jobs_worker
+from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import encode_native_admission
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
 from tldw_Server_API.app.services import core_jobs_worker
+from tldw_Server_API.tests.Chatbooks.test_chatbook_service import bind_test_chat_copy_identity
 
 pytestmark = pytest.mark.integration
 
@@ -58,8 +61,7 @@ def destination(tmp_path, monkeypatch):
     db = CharactersRAGDB(DatabasePaths.get_chacha_db_path(1), client_id="1")
     try:
         service = ChatbookService("1", db, user_id_int=1)
-        # Keep worker cache entries scoped to this test's database.
-        monkeypatch.setitem(jobs_worker._SERVICE_CACHE, "1", service)
+        bind_test_chat_copy_identity(monkeypatch, service)
         yield service
     finally:
         db.close_all_connections()
@@ -84,7 +86,8 @@ async def _consume_job(worker, job_id):
         async def stop_after_completion(*_args):
             sdk.stop()
 
-        await asyncio.wait_for(sdk.run(handler=jobs_worker._handle_job, on_completed=stop_after_completion), timeout=10)
+        handler = partial(jobs_worker._handle_job, jobs_manager=manager)
+        await asyncio.wait_for(sdk.run(handler=handler, on_completed=stop_after_completion), timeout=10)
     else:
         stop = asyncio.Event()
 
@@ -147,8 +150,20 @@ async def test_uploaded_archive_selection(
 async def test_staged_import_selection(destination, archive, selection, notes, conversations, counts):
     path = destination.import_dir / "staged.chatbook"
     path.write_bytes(archive)
-    job = ImportJob(job_id="staged", user_id="1", status=ImportStatus.PENDING, chatbook_path=str(path))
-    destination._save_import_job(job)
+    original = destination.db.capture_chat_write_admission()
+    token = destination._build_import_file_token(path)
+    job = destination._accept_import_job(ImportJob(
+        job_id="staged", user_id="1", status=ImportStatus.PENDING, chatbook_path=token,
+        metadata={
+            "chat_write_admission": encode_native_admission(original),
+            "import_parameters": {
+                "file_token": token, "source_format": "chatbook", "content_selections": selection,
+                "selection_mode": "all" if selection is None else "allowlist",
+                "conflict_resolution": "skip", "prefix_imported": False,
+                "import_media": True, "import_embeddings": True,
+            },
+        },
+    ))
     await destination._import_chatbook_async(
         job.job_id, str(path), selection, ConflictResolution.SKIP, False, True, True
     )
@@ -180,23 +195,24 @@ async def test_staged_import_selection(destination, archive, selection, notes, c
     ],
 )
 async def test_legacy_queued_archive_selection(
-    destination, archive, worker, legacy_fields, notes, conversations, counts
+    destination, archive, worker, legacy_fields, notes, conversations, counts, monkeypatch
 ):
     path = destination.import_dir / "queued.chatbook"
     path.write_bytes(archive)
-    job = ImportJob(job_id="old", user_id="1", status=ImportStatus.PENDING, chatbook_path=str(path))
-    destination._save_import_job(job)
-    queued = JobManager().create_job(
-        domain="chatbooks",
-        queue="default",
-        job_type="import",
-        owner_user_id="1",
-        payload={
-            "action": "import",
-            "chatbooks_job_id": job.job_id,
-            "file_token": f"import/{path.name}",
-            **legacy_fields,
+    authority = bind_test_chat_copy_identity(monkeypatch, destination)
+    token = destination._build_import_file_token(path)
+    job = destination._accept_import_job(ImportJob(
+        job_id="old", user_id="1", status=ImportStatus.PENDING, chatbook_path=token,
+        metadata={
+            "chat_write_admission": encode_native_admission(authority.admission),
+            "import_parameters": {"source_format": "chatbook", "file_token": token, **legacy_fields},
         },
+    ))
+    queued = JobManager().create_job(
+        domain="chatbooks", queue="default", job_type="import", owner_user_id="1",
+        idempotency_key="chatbooks:import:legacy-selection",
+        chat_copy_admission=authority,
+        payload=destination._import_delivery_payload(job.job_id, "import", authority.admission),
     )
     await _consume_job(worker, queued["id"])
     _assert_job(destination, job.job_id, counts)

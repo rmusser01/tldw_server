@@ -5,10 +5,12 @@
 import asyncio
 import json
 from dataclasses import asdict
+from functools import partial
 from typing import Any
 
 #
 # 3rd-party imports
+from anyio import from_thread
 from fastapi import (
     APIRouter,
     Body,
@@ -22,6 +24,7 @@ from fastapi.responses import StreamingResponse
 from loguru import logger
 from pydantic import ValidationError
 
+import tldw_Server_API.app.core.Sync.v2.factory as _factory
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     User,
     check_rate_limit,
@@ -102,6 +105,11 @@ from tldw_Server_API.app.api.v1.schemas.sync_v2_models import (
     SyncV2Envelope,
     SyncV2EnvelopeResponse,
 )
+from tldw_Server_API.app.core.DB_Management.Sync_DB_chat_erasure import (
+    CHAT_COPY_DOMAINS,
+    SyncChatAuthorityError,
+    is_chat_copy,
+)
 from tldw_Server_API.app.core.Sync.server_sync_processor import ServerSyncProcessor  # noqa: F401 - re-exported for callers of the old path
 from tldw_Server_API.app.core.Sync.v2.errors import (
     SyncIdempotencyConflictError,
@@ -127,7 +135,6 @@ from tldw_Server_API.app.core.Sync.v2.security import (
 )
 from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
-import tldw_Server_API.app.core.Sync.v2.factory as _factory
 
 #
 #
@@ -178,6 +185,8 @@ def _safe_sync_v2_http_error(exc: Exception, **context: object) -> HTTPException
     logger.bind(error_type=type(exc).__name__, **safe_context).warning(
         "Sync v2 request failed"
     )
+    if isinstance(exc, SyncChatAuthorityError):
+        return HTTPException(status_code=409, detail={"error_code": exc.error_code, "message": exc.error_code})
     if isinstance(exc, SyncIdempotencyConflictError):
         return HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -1616,8 +1625,16 @@ def repair_sync_v2_projections(
     service: SyncV2Service = Depends(get_sync_v2_service),
 ):
     try:
+        user_id = _sync_user_id(user)
+        dataset = service.store.get_dataset(request.dataset_id, owner_user_id=user_id)
+        if (
+            service.store._configured_user_id is not None
+            and dataset is not None
+            and set(request.domains or dataset.domains) & (CHAT_COPY_DOMAINS | {"notes.keyword_link"})
+        ):
+            service = from_thread.run(_factory.scoped_chat_sync_service, service, user_id)
         result = service.repair(
-            user_id=_sync_user_id(user),
+            user_id=user_id,
             dataset_id=request.dataset_id,
             device_id=request.device_id,
             domains=request.domains,
@@ -1647,11 +1664,18 @@ def push_sync_v2_envelopes(
     service: SyncV2Service = Depends(get_sync_v2_service),
 ):
     try:
+        user_id = _sync_user_id(user)
+        envelopes = [_core_envelope_from_api(envelope) for envelope in request.envelopes]
+        if service.store._configured_user_id is not None:
+            dataset = service.store.get_dataset(request.dataset_id, owner_user_id=user_id)
+            if dataset is not None and set(dataset.domains) & (CHAT_COPY_DOMAINS | {"notes.keyword_link"}):
+                capture = any(is_chat_copy(envelope.domain, envelope.payload) for envelope in envelopes)
+                service = from_thread.run(partial(_factory.scoped_chat_sync_service, service, user_id, capture=capture))
         result = service.push(
-            user_id=_sync_user_id(user),
+            user_id=user_id,
             dataset_id=request.dataset_id,
             device_id=request.device_id,
-            envelopes=[_core_envelope_from_api(envelope) for envelope in request.envelopes],
+            envelopes=envelopes,
             base_server_cursor=request.base_server_cursor,
             stop_on_conflict=request.options.stop_on_conflict,
             personal_context_exchange=request.personal_context_exchange,
@@ -1877,6 +1901,13 @@ def resolve_sync_v2_conflicts(
             )
             for resolution in request.resolutions
         ]
+        dataset = service.store.get_dataset(request.dataset_id, owner_user_id=user_id)
+        if (
+            service.store._configured_user_id is not None
+            and dataset is not None
+            and set(dataset.domains) & (CHAT_COPY_DOMAINS | {"notes.keyword_link"})
+        ):
+            service = from_thread.run(_factory.scoped_chat_sync_service, service, user_id)
         resolution_results, rejected_indexes, verified_exchange = (
             service.resolve_conflicts_batch(
                 user_id=user_id,

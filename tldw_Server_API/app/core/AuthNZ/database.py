@@ -68,6 +68,7 @@ from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
     configure_sqlite_connection_async,
 )
 from tldw_Server_API.app.core.exceptions import (
+    PGNativeQuotaGrantsError,
     SchemaReadinessError,
     TransactionPassthroughError,
     exception_type_chain,
@@ -1048,6 +1049,8 @@ class DatabasePool:
                     operation="database_pool_initialize",
                     exception_type=type(e).__name__,
                 ).error("Failed to initialize database pool")
+                if isinstance(e, PGNativeQuotaGrantsError):
+                    raise
                 if "profile_version" in str(e).lower():
                     raise DatabaseError(
                         "AuthNZ users.profile_version readiness validation failed"
@@ -1195,7 +1198,12 @@ class DatabasePool:
                             validate_postgres_auth_runtime,
                         )
 
+                        from .dsr_execution_schema import require_execution_catalog
+                        from .native_quota_erasure_schema import require_native_quota_erasure_catalog
+
                         await validate_postgres_auth_runtime(conn)
+                        await require_execution_catalog(conn, postgres=True)
+                        await require_native_quota_erasure_catalog(conn, postgres=True)
                         await validate_postgres_profile_version_on_connection(conn)
                         await validate_postgres_profile_candidate_schema(conn)
                         return
@@ -1223,10 +1231,19 @@ class DatabasePool:
                     )
                     for statement in native_quota_schema_statements(postgres=True):
                         await conn.execute(statement)
+                    from .native_quota_erasure_schema import install_native_quota_erasure_pg
+                    from .native_storage_authority_schema import install_native_storage_authority_pg
+                    from .pg_migrations_extra import _ensure_dsr_schema_on_connection_pg
+
+                    await _ensure_dsr_schema_on_connection_pg(conn)
+                    await install_native_quota_erasure_pg(conn)
+                    await install_native_storage_authority_pg(conn)
                     await ensure_postgres_profile_version_on_connection(conn)
                     await repair_postgres_profile_candidate_timestamps(conn)
                     await validate_postgres_profile_candidate_schema(conn)
 
+        except PGNativeQuotaGrantsError:
+            raise
         except Exception as exc:  # noqa: BLE001 - sanitize bootstrap failures
             logger.bind(
                 backend="postgres",
@@ -1280,6 +1297,10 @@ class DatabasePool:
                 await migrate_sqlite_ingestion_sources(conn)
                 for statement in native_quota_schema_statements(postgres=False):
                     await conn.execute(statement)
+                if self._sqlite_fs_path == ":memory:":
+                    from .native_quota_erasure_schema import install_native_quota_erasure_memory
+
+                    await install_native_quota_erasure_memory(conn)
                 await conn.commit()
 
             # Ensure AuthNZ migrations are up to date (handles legacy columns)
@@ -1314,6 +1335,16 @@ class DatabasePool:
                 validate_sqlite_profile_version_database,
                 self._sqlite_fs_path,
             )
+
+            from .dsr_execution_schema import require_execution_catalog
+            from .native_quota_erasure_schema import require_native_quota_erasure_catalog
+            from .native_storage_schema import subject_pool_catalog_installed
+
+            async with aiosqlite.connect(self.db_path or self._sqlite_fs_path, uri=self._sqlite_uri) as conn:
+                await configure_sqlite_connection_async(conn)
+                if await subject_pool_catalog_installed(conn, postgres=False):
+                    await require_execution_catalog(conn, postgres=False)
+                    await require_native_quota_erasure_catalog(conn, postgres=False)
 
     @asynccontextmanager
     async def transaction(

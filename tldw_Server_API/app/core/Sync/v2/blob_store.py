@@ -677,7 +677,7 @@ def _temporary_file_at(directory: int, *, prefix: str) -> Iterator[tuple[str, Bi
             logger.warning("Failed to remove temporary native blob {}: {}", name, exc)
 
 
-def _open_lock_file_at(directory: int, name: str) -> int:
+def _open_lock_file_at(directory: int, name: str, *, create: bool = True) -> int:
     """Open a stable regular lock file relative to an anchored directory."""
 
     lock_name = _safe_segment(name, field_name="lock file name")
@@ -690,6 +690,8 @@ def _open_lock_file_at(directory: int, name: str) -> int:
         try:
             expected = os.stat(lock_name, dir_fd=directory, follow_symlinks=False)
         except FileNotFoundError:
+            if not create:
+                raise
             try:
                 descriptor = os.open(
                     lock_name,
@@ -747,10 +749,10 @@ def _open_lock_file_at(directory: int, name: str) -> int:
 
 
 @contextmanager
-def _lock_file_at(directory: int, name: str, *, timeout: float) -> Iterator[int]:
+def _lock_file_at(directory: int, name: str, *, timeout: float, create: bool = True) -> Iterator[int]:
     """Lock a no-follow file descriptor without reopening its pathname."""
 
-    descriptor = _open_lock_file_at(directory, name)
+    descriptor = _open_lock_file_at(directory, name, create=create)
     deadline = time.monotonic() + timeout
     acquired = False
     try:

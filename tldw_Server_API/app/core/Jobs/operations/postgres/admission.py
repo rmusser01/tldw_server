@@ -7,10 +7,15 @@ import json
 from collections.abc import Callable
 from contextlib import AbstractContextManager, contextmanager
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.chat_assets_jobs_repository import (
+    UNQUALIFIED,
+    ChatJobsCopyError,
+    ChatJobsCopyRepository,
+)
 from tldw_Server_API.app.core.DB_Management.jobs_failed_requeue import count_recent_job_admissions
 from tldw_Server_API.app.core.Jobs.operations.contracts import (
     AdmissionRejectionReason,
@@ -25,6 +30,9 @@ from ...resource_contracts import ResourceAdmission, ResourceAdmissionRequest
 from ...resource_policy import reject_resource_required, validate_resource_command
 from ..resource import ResourceCreation, lookup_resource_admission
 from .resource import PostgresResourceAdmissionStore
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.chacha.chat_copy_authority import ChatCopyAuthority
 
 _MAX_QUEUED_MESSAGE = "Quota exceeded: max queued per user/domain"
 _SUBMITS_PER_MINUTE_MESSAGE = "Quota exceeded: submits per minute"
@@ -351,6 +359,7 @@ def create_job_admission(
     pre_admission_lookup: Callable[[Any], dict[str, Any] | None] | None = None,
     resource_request: ResourceAdmissionRequest | None = None,
     prepare_command: Callable[[CreateJobCommand], CreateJobCommand | AdmissionResult] | None = None,
+    chat_copy_admission: ChatCopyAuthority | None = None,
 ) -> AdmissionResult | ResourceAdmission:
     """Create or replay a queued job admission inside a Postgres transaction."""
 
@@ -366,8 +375,18 @@ def create_job_admission(
     available_at = _future_available_at(command.available_at, now=now)
     quota_enabled = bool(command.owner_user_id and (max_queued_quota or submits_per_minute_quota))
 
-    with _read_committed_quota_transaction(conn, enabled=quota_enabled or resource_request is not None or replay_only_error is not None), conn:
+    commit_scope = (
+        quota_enabled or resource_request is not None
+        or replay_only_error is not None or chat_copy_admission is not None
+    )
+    with _read_committed_quota_transaction(conn, enabled=commit_scope), conn:
         with cursor_factory(conn) as cur:
+            chat_copies = None
+            if chat_copy_admission is not None:
+                chat_copies = ChatJobsCopyRepository(cur, postgres=True)
+                existing = chat_copies.prepare_admission(command, chat_copy_admission)
+                if existing is not None:
+                    return AdmissionResult.existing(row=existing)
             if resource_request is not None:
                 cur.execute("SAVEPOINT jobs_resource_admission")
                 store = PostgresResourceAdmissionStore(cur)
@@ -417,6 +436,8 @@ def create_job_admission(
                         return ResourceAdmission("rejected", None, quota_result)
                     return quota_result
 
+            if chat_copy_admission is not None and chat_copies is not None:
+                chat_copies.register(command, chat_copy_admission, job_uuid=uuid_value)
             if command.idempotency_key:
                 row, inserted = _insert_or_lock_idempotent_job(
                     cur,
@@ -425,6 +446,10 @@ def create_job_admission(
                     payload_json=payload_json,
                     available_at=available_at,
                 )
+                if chat_copies is not None:
+                    if not inserted:
+                        raise ChatJobsCopyError(UNQUALIFIED)
+                    chat_copies.attach(job_uuid=uuid_value, job_id=row["id"])
                 if not inserted and not _execution_controls_match(row, command):
                     return AdmissionResult(
                         outcome=OperationOutcome.BACKEND_CONFLICT,
@@ -453,6 +478,10 @@ def create_job_admission(
                 idempotent_insert=False,
                 **({"resource_creation": resource_creation} if resource_creation is not None else {}),
             )
+            if chat_copies is not None:
+                if not row:
+                    raise ChatJobsCopyError(UNQUALIFIED)
+                chat_copies.attach(job_uuid=uuid_value, job_id=row["id"])
             if not row:
                 row = {
                     "uuid": uuid_value,

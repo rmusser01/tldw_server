@@ -29,7 +29,7 @@ pytestmark = pytest.mark.unit
 def openwebui_service(tmp_path):
     db = CharactersRAGDB(
         db_path=str(tmp_path / "openwebui-import.sqlite"),
-        client_id="openwebui-import-user",
+        client_id="1",
     )
     db.add_character_card({"name": "OpenWebUI Import Assistant"})
     service = ChatbookService(user_id="1", db=db)
@@ -113,7 +113,14 @@ def test_openwebui_metadata_merge_uses_settings_version_cas():
                 "settings_version": 6,
             }
 
-        def transaction(self):
+        def capture_chat_write_admission(self):
+            return "original-unit-admission"
+
+        def require_chat_write_admission(self, admission, *, conn):
+            assert admission == "original-unit-admission"
+            assert conn is self
+
+        def transaction(self, **kwargs):
             return nullcontext(self)
 
         def get_roleplay_resume_state(
@@ -167,7 +174,14 @@ def test_openwebui_metadata_merge_converts_cas_conflict_to_controlled_failure():
         def get_conversation_settings(self, conversation_id: str):
             return {"settings": {}, "settings_version": 6}
 
-        def transaction(self):
+        def capture_chat_write_admission(self):
+            return "original-unit-admission"
+
+        def require_chat_write_admission(self, admission, *, conn):
+            assert admission == "original-unit-admission"
+            assert conn is self
+
+        def transaction(self, **kwargs):
             return nullcontext(self)
 
         def get_roleplay_resume_state(
@@ -710,7 +724,8 @@ async def test_import_chatbook_dispatches_openwebui_db_selected_user(openwebui_s
     path = _write_openwebui_db(openwebui_service)
 
     success, message, result = await openwebui_service.import_chatbook(
-        path,
+        admission=openwebui_service.db.capture_chat_write_admission(),
+        file_path=path,
         source_format="openwebui_db",
         selected_openwebui_user_id="user-a",
         conflict_resolution=ConflictResolution.SKIP,
@@ -752,7 +767,8 @@ async def test_import_openwebui_db_unsafe_path_reports_import_file_error(openweb
     outside_path.write_bytes(b"SQLite format 3\x00")
 
     success, message, result = await openwebui_service.import_chatbook(
-        str(outside_path),
+        admission=openwebui_service.db.capture_chat_write_admission(),
+        file_path=str(outside_path),
         source_format="openwebui_db",
         selected_openwebui_user_id="user-a",
         conflict_resolution=ConflictResolution.SKIP,
@@ -769,10 +785,10 @@ def test_import_openwebui_json_rolls_back_when_message_insert_fails(openwebui_se
 
     original_add_message = openwebui_service.db.add_message
 
-    def flaky_add_message(message_data):
+    def flaky_add_message(message_data, *, conn=None):
         if message_data["content"] == "Use keyword search first.":
             return None
-        return original_add_message(message_data)
+        return original_add_message(message_data, conn=conn)
 
     monkeypatch.setattr(openwebui_service.db, "add_message", flaky_add_message)
 
@@ -841,6 +857,47 @@ def test_import_openwebui_json_rolls_back_conversation_when_chat_fails_after_cre
         client_id=openwebui_service.db.client_id,
         include_deleted=True,
     ) is None
+
+
+@pytest.mark.parametrize("source_format", ["json", "db"])
+def test_failed_openwebui_import_keeps_same_id_replacement(openwebui_service, monkeypatch, source_format):
+    service = openwebui_service
+    db = service.db
+    replaced = []
+    store_settings = service._store_openwebui_conversation_settings
+
+    def reject_after_replacement(conversation_id, *args, **kwargs):
+        if replaced:
+            return store_settings(conversation_id, *args, **kwargs)
+        original = db.get_conversation_by_id(conversation_id)
+        assert db.hard_delete_conversation(conversation_id)
+        assert db.add_conversation({"id": conversation_id, "title": "Replacement"}) == conversation_id
+        message_id = db.add_message(
+            {"conversation_id": conversation_id, "sender": "user", "content": "Preserve replacement history"},
+        )
+        replaced.append((conversation_id, original["source_incarnation_id"], message_id))
+        return False
+
+    monkeypatch.setattr(service, "_store_openwebui_conversation_settings", reject_after_replacement)
+    if source_format == "json":
+        first = _branched_export()[0]
+        second = {**first, "id": "subsequent-chat"}
+        success, _, result = service.import_openwebui_json(_write_export(service, [first, second]))
+    else:
+        source = _write_openwebui_db(service)
+        with sqlite3.connect(source) as conn:
+            conn.execute("UPDATE chat SET user_id = ? WHERE id = ?", ("user-a", "chat-b"))
+        success, _, result = service.import_openwebui_db(source, selected_user_id="user-a")
+
+    assert not success and result["failed_chats"] == 1
+    assert result["imported_chats"] == 1
+    assert result["imported_messages"] == 3
+    (conversation_id, old_incarnation, message_id), = replaced
+    replacement = db.get_conversation_by_id(conversation_id)
+    assert replacement is not None
+    assert replacement["title"] == "Replacement"
+    assert replacement["source_incarnation_id"] != old_incarnation
+    assert db.get_message_by_id(message_id)["content"] == "Preserve replacement history"
 
 
 def test_openwebui_copy_title_lookup_uses_db_title_abstraction():

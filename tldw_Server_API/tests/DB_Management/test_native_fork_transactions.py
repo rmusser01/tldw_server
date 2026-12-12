@@ -50,9 +50,10 @@ def workspace_owner() -> AuthorizedNativeOwner:
 def reserve(
     db: CharactersRAGDB, digest: str = "sha256:one", operation_id: str = "fork-one"
 ) -> NativeOperationResult:
+    admission = db.capture_chat_write_admission()
     with db.transaction() as conn:
         return db.native_forks.reserve_operation(
-            owner(), "native_fork_v1", operation_id, digest, {"title": "A"}, conn=conn
+            owner(), "native_fork_v1", operation_id, digest, {"title": "A"}, admission=admission, conn=conn
         )
 
 
@@ -61,10 +62,11 @@ def test_same_key_replays_original_receipt_and_changed_digest_conflicts(native_f
     original = reserve(db)
     assert original.state == "preparing"
     assert reserve(db) == original
+    admission = db.capture_chat_write_admission()
     with db.transaction() as conn:
         with pytest.raises(NativeForkStoreError, match="operation_id_conflict") as conflict:
             db.native_forks.reserve_operation(
-                owner(), "native_fork_v1", "fork-one", "sha256:changed", {"title": "A"}, conn=conn
+                owner(), "native_fork_v1", "fork-one", "sha256:changed", {"title": "A"}, admission=admission, conn=conn
             )
         assert conflict.value.code == "operation_id_conflict"
         with pytest.raises(ValueError, match="operation_owner_mismatch"):
@@ -75,8 +77,9 @@ def test_same_key_replays_original_receipt_and_changed_digest_conflicts(native_f
 def test_reservation_rollback_leaves_key_unrecorded(native_fork_db: CharactersRAGDB) -> None:
     db = native_fork_db
     with pytest.raises(RuntimeError, match="rollback"):
+        admission = db.capture_chat_write_admission()
         with db.transaction() as conn:
-            db.native_forks.reserve_operation(owner(), "native_fork_v1", "rolled-back", "sha256:one", {}, conn=conn)
+            db.native_forks.reserve_operation(owner(), "native_fork_v1", "rolled-back", "sha256:one", {}, admission=admission, conn=conn)
             raise RuntimeError("rollback")
     with db.transaction() as conn:
         result = db.native_forks.resolve_operation(owner(), "native_fork_v1", "rolled-back", "sha256:one", conn=conn)
@@ -484,9 +487,10 @@ def test_gone_adopted_candidate_waits_for_claim_release_even_after_workspace_clo
     db.workspace_store.upsert_workspace("workspace-one", "Workspace One")
     authorized = workspace_owner()
     now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    admission = db.capture_chat_write_admission()
     with db.transaction() as conn:
         db.native_forks.reserve_operation(
-            authorized, "native_fork_v1", "fork-one", "sha256:one", {}, conn=conn
+            authorized, "native_fork_v1", "fork-one", "sha256:one", {}, admission=admission, conn=conn
         )
         attempt = db.native_forks.claim_attempt(
             authorized, "native_fork_v1", "fork-one", "sha256:one", now=now, conn=conn
@@ -539,9 +543,10 @@ def test_workspace_candidate_admission_requires_open_owned_scope(native_fork_db:
     db.workspace_store.upsert_workspace("workspace-one", "Workspace One")
     authorized = workspace_owner()
     now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    admission = db.capture_chat_write_admission()
     with db.transaction() as conn:
         db.native_forks.reserve_operation(
-            authorized, "native_fork_v1", "fork-one", "sha256:one", {}, conn=conn
+            authorized, "native_fork_v1", "fork-one", "sha256:one", {}, admission=admission, conn=conn
         )
         attempt = db.native_forks.claim_attempt(
             authorized, "native_fork_v1", "fork-one", "sha256:one", now=now, conn=conn
@@ -580,9 +585,10 @@ def test_workspace_closure_blocks_prepared_transition(native_fork_db: Characters
     db.workspace_store.upsert_workspace("workspace-one", "Workspace One")
     authorized = workspace_owner()
     now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    admission = db.capture_chat_write_admission()
     with db.transaction() as conn:
         db.native_forks.reserve_operation(
-            authorized, "native_fork_v1", "fork-one", "sha256:one", {}, conn=conn
+            authorized, "native_fork_v1", "fork-one", "sha256:one", {}, admission=admission, conn=conn
         )
         attempt = db.native_forks.claim_attempt(
             authorized, "native_fork_v1", "fork-one", "sha256:one", now=now, conn=conn
@@ -625,10 +631,11 @@ def test_unavailable_workspace_rejects_new_operation_without_reserving_key(nativ
             other.workspace_store.upsert_workspace("workspace-one", "Bob's workspace")
         finally:
             other.close_connection()
+    admission = db.capture_chat_write_admission()
     with db.transaction() as conn:
         with pytest.raises(ValueError, match="workspace_native_unavailable"):
             db.native_forks.reserve_operation(
-                workspace_owner(), "native_fork_v1", "fork-one", "sha256:one", {}, conn=conn
+                workspace_owner(), "native_fork_v1", "fork-one", "sha256:one", {}, admission=admission, conn=conn
             )
         assert conn.execute(
             "SELECT COUNT(*) AS n FROM native_chat_operations WHERE operation_id = 'fork-one'"
@@ -640,18 +647,20 @@ def test_closed_workspace_cannot_claim_another_attempt(native_fork_db: Character
     db.workspace_store.upsert_workspace("workspace-one", "Workspace One")
     authorized = workspace_owner()
     now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    admission = db.capture_chat_write_admission()
     with db.transaction() as conn:
         db.native_forks.reserve_operation(
-            authorized, "native_fork_v1", "fork-one", "sha256:one", {}, conn=conn
+            authorized, "native_fork_v1", "fork-one", "sha256:one", {}, admission=admission, conn=conn
         )
     with db.transaction() as conn:
         conn.execute(
             "UPDATE workspaces SET native_chat_admission_closed = ? WHERE id = ?",
             (True, "workspace-one"),
         )
+    admission = db.capture_chat_write_admission()
     with db.transaction() as conn:
         assert db.native_forks.reserve_operation(
-            authorized, "native_fork_v1", "fork-one", "sha256:one", {}, conn=conn
+            authorized, "native_fork_v1", "fork-one", "sha256:one", {}, admission=admission, conn=conn
         ).state == "preparing"
         with pytest.raises(ValueError, match="workspace_native_unavailable"):
             db.native_forks.claim_attempt(
@@ -668,9 +677,10 @@ def test_postgres_candidate_admission_serializes_with_workspace_closure(pg_datab
     db.workspace_store.upsert_workspace("workspace-one", "Workspace One")
     authorized = workspace_owner()
     now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    admission = db.capture_chat_write_admission()
     with db.transaction() as conn:
         db.native_forks.reserve_operation(
-            authorized, "native_fork_v1", "fork-one", "sha256:one", {}, conn=conn
+            authorized, "native_fork_v1", "fork-one", "sha256:one", {}, admission=admission, conn=conn
         )
         attempt = db.native_forks.claim_attempt(
             authorized, "native_fork_v1", "fork-one", "sha256:one", now=now, conn=conn

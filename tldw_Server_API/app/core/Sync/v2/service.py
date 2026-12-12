@@ -20,6 +20,7 @@ from loguru import logger
 from tldw_profile_core import SERIALIZED_SCHEMA_VERSION
 from tldw_profile_core.canonical import canonical_json_bytes
 
+from tldw_Server_API.app.core.DB_Management.Sync_DB_chat_erasure import SyncChatAuthorityError, is_chat_copy
 from tldw_Server_API.app.core.Notes.attachment_policy import (
     NoteAttachmentPolicyError,
     canonicalize_note_attachment_file_name,
@@ -4898,6 +4899,9 @@ class SyncV2Service:
                 and existing.status == "accepted"
                 and existing.apply_status in {"applied", "superseded"}
             ):
+                if is_chat_copy(existing.domain, existing.payload):
+                    with self.store.materialization_guard([existing], require_predecessors=False):
+                        pass
                 accepted.append(self._push_accepted_from_envelope(existing))
                 continue
             recorded_personal_context_conflict = False
@@ -6945,7 +6949,16 @@ class SyncV2Service:
         """Resolve one ordered batch from a single guarded conflict snapshot."""
 
         relay_profile_id = None
-        with self.store.conflict_resolution_guard(dataset_id) as guarded_store:
+        chat_sources = []
+        if self.store._chat_db is not None:
+            self._require_dataset_access(user_id=user_id, dataset_id=dataset_id)
+            for conflict_id in sorted({item[0] for item in resolutions}):
+                conflict = self.store.get_conflict(conflict_id, dataset_id=dataset_id)
+                if conflict is not None and conflict.server_sequence is not None:
+                    source = self.store.get_envelope_by_server_cursor(conflict.server_sequence)
+                    if source is not None and (is_chat_copy(source.domain, source.payload) or source.status == "erased"):
+                        chat_sources.append(source)
+        with self.store.conflict_resolution_guard(dataset_id, chat_sources=chat_sources) as guarded_store:
             dataset = self._require_dataset_access(
                 user_id=user_id,
                 dataset_id=dataset_id,
@@ -9906,6 +9919,8 @@ class SyncV2Service:
                     error_code="sync_projection_predecessor_unresolved",
                     message="An earlier projection must finish first",
                 )
+            except SyncChatAuthorityError as exc:
+                return MaterializationResult(status="failed", error_code=exc.error_code, message=exc.error_code)
             except Exception as exc:  # noqa: BLE001 - commit/lock failures are retryable.
                 if isinstance(exc, SyncStoreError) and str(exc) == "personal_context_activation_required":
                     raise

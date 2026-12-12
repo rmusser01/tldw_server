@@ -20,7 +20,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from functools import lru_cache, partial
 from types import SimpleNamespace
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 
 from fastapi import (
     APIRouter,
@@ -267,6 +267,10 @@ from tldw_Server_API.app.core.Chat.streaming_utils import (
 from tldw_Server_API.app.core.config import settings as app_settings
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.chacha.message_store import MAX_CHAT_ATTACHMENT_READ_BYTES
+from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import (
+    ConversationWriteTarget,
+    NativeAdmission,
+)
 from tldw_Server_API.app.core.DB_Management.chacha.workspace_chat_startup_store import WorkspaceStartupError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
@@ -276,6 +280,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
 )
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
+from tldw_Server_API.app.core.DB_Management.Sync_DB_chat_erasure import SyncChatAuthorityError
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import provider_auth_is_resolved
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
 from tldw_Server_API.app.core.LLM_Calls.routing import (
@@ -304,6 +309,7 @@ from tldw_Server_API.app.core.Research.service import ResearchService
 # Completion schemas centralized in schemas/chat_session_schemas.py
 from tldw_Server_API.app.core.Streaming.streams import SSEStream
 from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
+from tldw_Server_API.app.core.Sync.v2.factory import scoped_chat_sync_service
 from tldw_Server_API.app.core.Sync.v2.server_origin import (
     AppliedServerOriginObject,
     SyncServerOriginIdempotencyConflictError,
@@ -892,6 +898,8 @@ def _safe_replace_placeholders(value: Any, char_name: str, user_name: str) -> st
 
 
 def _chat_sync_http_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, SyncChatAuthorityError):
+        return HTTPException(status_code=409, detail={"error_code": exc.error_code, "message": exc.error_code})
     if isinstance(exc, SyncServerOriginIdempotencyConflictError):
         envelope = exc.envelope
         return HTTPException(
@@ -1724,22 +1732,27 @@ def _apply_stream_persist_side_effects(
     db: CharactersRAGDB,
     *,
     chat_id: str,
+    admission: NativeAdmission,
+    target: ConversationWriteTarget,
     assistant_message_id: str,
     tool_calls: Any,
     metadata_extra: dict[str, Any],
     chat_rating: int | float | None,
 ) -> None:
-    _try_store_stream_persist_metadata(
-        db,
-        assistant_message_id=assistant_message_id,
-        tool_calls=tool_calls,
-        metadata_extra=metadata_extra,
-    )
-    _update_chat_rating_after_stream_persist(
-        db,
-        chat_id=chat_id,
-        chat_rating=chat_rating,
-    )
+    with db.savepoint_transaction() as conn:
+        db.require_chat_write_admission(admission, conn=conn)
+        db.conversation_store.require_write_target(target, conn=conn)
+        _try_store_stream_persist_metadata(
+            db,
+            assistant_message_id=assistant_message_id,
+            tool_calls=tool_calls,
+            metadata_extra=metadata_extra,
+        )
+        _update_chat_rating_after_stream_persist(
+            db,
+            chat_id=chat_id,
+            chat_rating=chat_rating,
+        )
 
 
 # Legacy local SSE helpers removed — unified streams handle normalization
@@ -1962,6 +1975,7 @@ def _conversation_list_item_fields(
         "created_at": conv_data.get('created_at', datetime.now(timezone.utc)),
         "last_modified": conv_data.get('last_modified', datetime.now(timezone.utc)),
         "version": conv_data.get('version', 1),
+        "source_incarnation_id": conv_data.get("source_incarnation_id") if conv_data.get("deleted") else None,
         "parent_conversation_id": conv_data.get('parent_conversation_id'),
         "root_id": conv_data.get('root_id'),
         "forked_from_message_id": conv_data.get('forked_from_message_id'),
@@ -4689,6 +4703,7 @@ async def create_chat_session(
     create_fingerprint: str | None = None
     sync_service: SyncV2Service | None = None
     try:
+        greeting_admission = db.capture_chat_write_admission() if seed_first_message else None
         scope = _resolve_chat_scope(session_data.scope_type, session_data.workspace_id)
         if document and scope.scope_type != "global":
             raise document_chat_unavailable()
@@ -4706,6 +4721,11 @@ async def create_chat_session(
         sync_service = _active_chat_sync_service(current_user, scope)
         if document and sync_service is not None:
             raise HTTPException(409, detail={"code": "sync_owner_unsupported", "message": "Document chats cannot be saved with this Sync v2 profile."})
+        if sync_service is not None:
+            try:
+                sync_service = await scoped_chat_sync_service(sync_service, owner_id, db=db, capture=True)
+            except SyncChatAuthorityError as exc:
+                raise _chat_sync_http_error(exc) from exc
         if client_chat_id is not None:
             create_fingerprint = conversation_create_fingerprint(
                 session_data.model_dump(mode="json", exclude_unset=True, exclude={"id"}),
@@ -4980,6 +5000,8 @@ async def create_chat_session(
                         message_content=content,
                         is_user_message=False,
                         owner_user_id=current_user.id,
+                        admission=greeting_admission,
+                        target=ConversationWriteTarget(created_id, created_conv["source_incarnation_id"]),
                     )
                     # Update in-memory message count (best-effort)
                     with contextlib.suppress(_CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS):
@@ -5025,6 +5047,8 @@ async def create_chat_session(
     except HTTPException:
         raise
     except ConflictError as e:
+        if e.entity == "workspaces" and e.args == ("workspace_chat_admission_unavailable",):
+            raise map_db_error_to_http(e, conflict_detail="Workspace is unavailable for new chats.", log_error=False) from e
         if (
             create_fingerprint is None
             or getattr(e, "entity", None) != "conversations"
@@ -5706,12 +5730,12 @@ async def list_chat_linked_research_runs(
 ):
     """Return compact deep research run status rows linked to the chat thread."""
     try:
-        conversation = db.get_conversation_by_id(chat_id)
-        _verify_chat_ownership(conversation, current_user.id, chat_id)
+        conversation = _verify_chat_ownership(db.get_conversation_by_id(chat_id), current_user.id, chat_id)
 
         runs = research_service.list_chat_linked_runs(
             owner_user_id=str(current_user.id),
             chat_id=chat_id,
+            source_incarnation_id=conversation["source_incarnation_id"],
             terminal_limit=10,
         )
         return ChatLinkedResearchRunsListResponse(runs=runs)
@@ -7036,6 +7060,18 @@ async def character_chat_completion(
                 http_request,
             )
 
+        stream_requested = bool(body.stream)
+        save_to_db = body.save_to_db
+        if save_to_db is None:
+            # Default from Chat API settings when not specified explicitly.
+            try:
+                from tldw_Server_API.app.api.v1.endpoints.chat import DEFAULT_SAVE_TO_DB as CHAT_DEFAULT_SAVE
+                save_to_db = CHAT_DEFAULT_SAVE
+            except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
+                save_to_db = False
+        will_persist = bool(save_to_db) and not stream_requested
+        admission = db.capture_chat_write_admission() if will_persist else None
+
         # Validate and ownership
         conversation = db.get_conversation_by_id(chat_id)
         _verify_chat_ownership(conversation, current_user.id, chat_id)
@@ -7051,8 +7087,6 @@ async def character_chat_completion(
         include_ctx = bool(body.include_character_context)
         limit = body.limit
         offset = body.offset
-        stream_requested = bool(body.stream)
-        save_to_db = body.save_to_db
         settings_row = _get_completion_settings_row(
             db,
             chat_id,
@@ -7107,14 +7141,6 @@ async def character_chat_completion(
             if body.stop is not None
             else character_generation_settings.get("stop")
         )
-        if save_to_db is None:
-            # Default from Chat API settings when not specified explicitly.
-            try:
-                from tldw_Server_API.app.api.v1.endpoints.chat import DEFAULT_SAVE_TO_DB as CHAT_DEFAULT_SAVE
-                save_to_db = CHAT_DEFAULT_SAVE
-            except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
-                save_to_db = False
-        will_persist = bool(save_to_db) and not stream_requested
         if will_persist:
             conversation_scope = _resolve_chat_scope(
                 conversation.get("scope_type"),
@@ -7965,6 +7991,7 @@ async def character_chat_completion(
                 actor_id=active_character_id,
                 mood_label=resolved_mood_label,
             )
+            target = ConversationWriteTarget(chat_id, conversation.get("source_incarnation_id"))
             # Persist appended user message first, if any
             if body.append_user_message:
                 appended_user_id = _Character_Chat_Lib_facade.post_message_to_conversation(
@@ -7974,7 +8001,7 @@ async def character_chat_completion(
                     message_content=body.append_user_message,
                     is_user_message=True,
                     sender_override="user",
-                    owner_user_id=current_user.id,
+                    owner_user_id=current_user.id, admission=admission, target=target,
                 )
                 if not appended_user_id:
                     raise HTTPException(
@@ -7991,7 +8018,7 @@ async def character_chat_completion(
                 message_content=assistant_content_for_storage,
                 is_user_message=False,
                 parent_message_id=appended_user_id,
-                owner_user_id=current_user.id,
+                owner_user_id=current_user.id, admission=admission, target=target,
             )
             if not assistant_msg_id:
                 raise HTTPException(
@@ -8346,6 +8373,7 @@ async def update_chat_session(
             projected = dict(conversation)
             projected.update(allowed_update)
             try:
+                sync_service = await scoped_chat_sync_service(sync_service, str(current_user.id), db=db, capture=True)
                 capture_server_origin_mutation(
                     sync_service,
                     user_id=str(current_user.id),
@@ -8664,6 +8692,9 @@ async def delete_chat_session(
     chat_id: str = Path(..., description="Chat session ID"),
     expected_version: Optional[int] = Query(None, description="Expected version for optimistic locking"),
     hard_delete: bool = Query(False, description="Permanently delete a chat already in trash"),
+    expected_incarnation_id: Annotated[str | None, Query(
+        min_length=1, max_length=64, description="Expected opaque chat identity for permanent deletion.",
+    )] = None,
     scope_type: Literal["global", "workspace"] | None = Query(None, description="Conversation scope type"),
     workspace_id: str | None = Query(None, description="Workspace ID when scope_type='workspace'"),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
@@ -8709,7 +8740,21 @@ async def delete_chat_session(
             if _active_chat_sync_service(current_user, scope) is not None:
                 raise _chat_hard_delete_sync_unsupported_error()
 
-            deleted_ok = db.hard_delete_conversation(chat_id)
+            incarnation_id = conversation.get("source_incarnation_id")
+            if (
+                not isinstance(incarnation_id, str)
+                or not incarnation_id
+                or (expected_incarnation_id is not None and expected_incarnation_id != incarnation_id)
+            ):
+                raise ConflictError("native_purge_target_changed", entity="conversations", entity_id=chat_id)
+            deleted_ok = db.hard_delete_conversation(
+                chat_id,
+                expected_incarnation_id=incarnation_id,
+                expected_scope_epoch=conversation.get("scope_epoch"),
+                expected_scope=(scope.scope_type, scope.workspace_id),
+                require_deleted=True,
+                expected_version=expected_version,
+            )
             if not deleted_ok:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
@@ -8728,6 +8773,7 @@ async def delete_chat_session(
         sync_service = _active_chat_sync_service(current_user, scope)
         if sync_service is not None:
             try:
+                sync_service = await scoped_chat_sync_service(sync_service, str(current_user.id), db=db, capture=True)
                 child_messages: list[dict[str, Any]] = []
                 fetch_offset = 0
                 fetch_limit = 100
@@ -9212,8 +9258,11 @@ async def persist_streamed_assistant_message(
     current_user: User = Depends(get_request_user),
 ):
     try:
+        needs_admission = body.tldw_history_admission_v1 is None or body.chat_rating is not None
+        admission = db.capture_chat_write_admission() if needs_admission else None
         conversation = db.get_conversation_by_id(chat_id)
         _verify_chat_ownership(conversation, current_user.id, chat_id)
+        target = ConversationWriteTarget(chat_id, conversation.get("source_incarnation_id"))
         conversation_scope = _resolve_chat_scope(
             conversation.get("scope_type"),
             conversation.get("workspace_id"),
@@ -9398,7 +9447,7 @@ async def persist_streamed_assistant_message(
         if existing_persist is not None:
             existing_id, existing_extra = existing_persist
             _apply_stream_persist_side_effects(
-                db,
+                db, admission=admission, target=target,
                 chat_id=chat_id,
                 assistant_message_id=existing_id,
                 tool_calls=getattr(body, "tool_calls", None),
@@ -9479,12 +9528,11 @@ async def persist_streamed_assistant_message(
             except HistorySelectionError as exc:
                 raise HTTPException(409, detail={"status": "stale_selection", "code": exc.code}) from exc
             # Metadata is normalized and protected in the settlement transaction.
-            # Only the independent conversation rating remains a later side effect.
-            _update_chat_rating_after_stream_persist(
-                db,
-                chat_id=chat_id,
-                chat_rating=body.chat_rating,
-            )
+            if admission is not None:
+                with db.savepoint_transaction() as conn:
+                    db.require_chat_write_admission(admission, conn=conn)
+                    db.conversation_store.require_write_target(target, conn=conn)
+                    _update_chat_rating_after_stream_persist(db, chat_id=chat_id, chat_rating=body.chat_rating)
             return CharacterChatStreamPersistResponse(chat_id=chat_id, assistant_message_id=assistant_msg_id, saved=True)
 
         # Persist assistant response via Character_Chat guardrails
@@ -9498,7 +9546,8 @@ async def persist_streamed_assistant_message(
                 message_id=requested_assistant_message_id,
                 parent_message_id=body.user_message_id,
                 ranking=body.ranking if getattr(body, "ranking", None) is not None else None,
-                owner_user_id=current_user.id,
+                owner_user_id=current_user.id, admission=admission,
+                target=target,
             )
         except ConflictError:
             if not requested_assistant_message_id:
@@ -9515,7 +9564,7 @@ async def persist_streamed_assistant_message(
                 raise
             existing_id, existing_extra = existing_persist
             _apply_stream_persist_side_effects(
-                db,
+                db, admission=admission, target=target,
                 chat_id=chat_id,
                 assistant_message_id=existing_id,
                 tool_calls=getattr(body, "tool_calls", None),
@@ -9538,7 +9587,7 @@ async def persist_streamed_assistant_message(
                 detail="Failed to persist assistant message"
             )
         _apply_stream_persist_side_effects(
-            db,
+            db, admission=admission, target=target,
             chat_id=chat_id,
             assistant_message_id=assistant_msg_id,
             tool_calls=getattr(body, "tool_calls", None),

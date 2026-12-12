@@ -17,23 +17,34 @@ import re
 import sqlite3
 import threading
 import uuid
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from tldw_Server_API.app.core.Chat.retained_thinking import strip_run_bound_continuation
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.chacha.conversation_store import (
     _sync_cannot_carry_conversation,
 )
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.Sync_DB_chat_erasure import SyncChatAuthorityError
+
+if TYPE_CHECKING:
+    from .store import SyncV2Store
 
 SyncH4Operation = Literal["upsert", "append", "edit", "tombstone", "restore"]
 SyncH4Domain = Literal["chat.conversation", "chat.message"]
 ConflictAction = Literal["overwrite", "duplicate_rename", "skip"]
 
 MAX_SYNC_BLOB_BYTES = 25 * 1024 * 1024  # 25 MiB decoded blob cap
+CHAT_H4_DB_FILENAME = "sync_v2_chat_h4.db"
+_CHAT_H4_BLOB_DIRECTORY = "sync_v2_h4_blobs"
+_H4_COPY_TABLES = (
+    "sync_h4_objects", "sync_h4_envelopes", "sync_h4_conflicts",
+    "sync_h4_manifests", "sync_h4_staged_blobs",
+)
 
 _RESERVED_DEVICE_IDS = frozenset(
     {
@@ -69,6 +80,22 @@ class SyncH4Error(ValueError):
         self.message = message
         self.status_code = status_code
         super().__init__(message)
+
+
+def require_no_h4_chat_copies(path: Path) -> None:
+    """Refuse verification if the legacy H4 journal has unattributed copies."""
+    try:
+        blobs = path.with_name(_CHAT_H4_BLOB_DIRECTORY)
+        if path.is_symlink() or blobs.is_symlink() or (blobs.exists() and next(blobs.iterdir(), None) is not None):
+            raise SyncChatAuthorityError("h4_copy_store_unqualified")
+        if not path.exists():
+            return
+        with contextlib.closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as conn:
+            for table in _H4_COPY_TABLES:
+                if conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None:  # nosec B608 - fixed table names.
+                    raise SyncChatAuthorityError("h4_copy_store_unqualified")
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        raise SyncChatAuthorityError("h4_copy_store_unqualified") from exc
 
 
 def _utc_now() -> str:
@@ -118,15 +145,40 @@ class SyncConsentState:
 class ChatSyncH4Service:
     """Durable Sync v2 H4 coordinator backed by a lightweight per-user SQLite DB."""
 
-    def __init__(self, state_db_path: str | Path, chat_db: CharactersRAGDB, user_id: str) -> None:
+    def __init__(
+        self, state_db_path: str | Path, chat_db: CharactersRAGDB, user_id: str, *, copy_store: SyncV2Store | None = None,
+    ) -> None:
         self._state_db_path = Path(state_db_path)
         self._state_db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._blobs_dir = self._state_db_path.parent / "sync_v2_h4_blobs"
+        self._blobs_dir = self._state_db_path.parent / _CHAT_H4_BLOB_DIRECTORY
         self._blobs_dir.mkdir(parents=True, exist_ok=True)
         self._lock = _lock_for_db(self._state_db_path)
         self._chat_db = chat_db
         self._user_id = str(user_id)
+        self._copy_store = copy_store
         self._init_schema()
+
+    @contextmanager
+    def _chat_copy_guard(self) -> Iterator[None]:
+        if self._copy_store is None:
+            yield
+            return
+        from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError
+
+        try:
+            admission = self._chat_db.capture_chat_write_admission()
+            with self._chat_db.savepoint_transaction() as product:
+                self._chat_db.require_chat_write_admission(admission, conn=product)
+                db = self._copy_store.db
+                with db.backend.transaction() as conn:
+                    db.chat_copies.require_write(self._user_id, None, connection=conn)
+                    yield
+        except SyncChatAuthorityError as exc:
+            raise SyncH4Error(exc.error_code, exc.error_code) from None
+        except ConflictError as exc:
+            if exc.args and str(exc.args[0]).startswith("native_owner_"):
+                raise SyncH4Error("native_owner_sync_h4_admission_unavailable", "Chat admission is unavailable") from None
+            raise
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self._state_db_path), timeout=30.0)
@@ -737,7 +789,7 @@ class ChatSyncH4Service:
         accepted: list[dict[str, Any]] = []
         conflicts: list[dict[str, Any]] = []
 
-        with self._lock:
+        with self._chat_copy_guard(), self._lock:
             with self._immediate_tx() as conn:
                 self._assert_consent_fence_in_tx(
                     conn,
@@ -959,7 +1011,7 @@ class ChatSyncH4Service:
         required_json = json.dumps(required_blobs, sort_keys=True)
         tombstones_json = json.dumps(tombstones or [], sort_keys=True)
         now = _utc_now()
-        with self._immediate_tx() as conn:
+        with self._chat_copy_guard(), self._immediate_tx() as conn:
             self._assert_consent_fence_in_tx(
                 conn,
                 dataset_id=dataset_id,
@@ -1072,7 +1124,7 @@ class ChatSyncH4Service:
 
         blob_path = self._blobs_dir / f"{expected_hex}.bin"
 
-        with self._immediate_tx() as conn:
+        with self._chat_copy_guard(), self._immediate_tx() as conn:
             self._assert_consent_fence_in_tx(
                 conn,
                 dataset_id=dataset_id,
@@ -1282,7 +1334,7 @@ class ChatSyncH4Service:
         device_id: str | None = None,
     ) -> dict[str, Any]:
         """Resolve an unresolved conflict via explicit overwrite, duplicate_rename, or skip (F06)."""
-        with self._immediate_tx() as conn:
+        with self._chat_copy_guard(), self._immediate_tx() as conn:
             self._assert_consent_fence_in_tx(
                 conn,
                 dataset_id=dataset_id,

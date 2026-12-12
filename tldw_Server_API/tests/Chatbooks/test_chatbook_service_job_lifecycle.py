@@ -1,7 +1,6 @@
 import json
 from datetime import datetime
 from unittest.mock import patch
-from uuid import uuid4
 
 from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
     ExportJob,
@@ -9,7 +8,7 @@ from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
     ImportJob,
     ImportStatus,
 )
-from tldw_Server_API.tests.Chatbooks.test_chatbook_service import mock_db, service  # noqa: F401
+from tldw_Server_API.tests.Chatbooks.test_chatbook_service import managed_import_service, mock_db, service  # noqa: F401
 
 
 def test_get_export_job_parses_varied_timestamps(service, mock_db, tmp_path):
@@ -90,24 +89,18 @@ def test_delete_export_job_removes_file_and_record(service, mock_db, tmp_path):
     )
 
 
-def test_delete_import_job_removes_record(service, mock_db):
-    """Cancelled import jobs should be removable."""
+def test_delete_import_job_removes_public_history(managed_import_service):  # noqa: F811
+    """Cancelled import history is hidden while cleanup can still inspect the record."""
+    history_service = managed_import_service
     job = ImportJob(
-        job_id="job-2",
-        user_id=service.user_id,
-        status=ImportStatus.CANCELLED,
-        chatbook_path="dummy",
+        job_id="job-2", user_id=history_service.user_id, status=ImportStatus.CANCELLED,
+        chatbook_path="temp/previous.chatbook",
     )
+    history_service._save_import_job(job)
 
-    with patch.object(service, "_get_import_job", return_value=job):
-        ok = service.delete_import_job(job.job_id)
-
-    assert ok is True
-    mock_db.execute_query.assert_any_call(
-        "DELETE FROM import_jobs WHERE job_id = ? AND user_id = ?",
-        (job.job_id, service.user_id),
-        commit=True,
-    )
+    assert history_service.delete_import_job(job.job_id)
+    assert history_service.get_import_job(job.job_id) is None
+    assert history_service._get_import_job(job.job_id).chatbook_path == "temp/previous.chatbook"
 
 
 def test_delete_export_job_rejects_non_terminal_status(service):
@@ -190,22 +183,15 @@ def test_cancel_export_job(service, mock_db):
     assert result is True
 
 
-def test_create_import_job(service, mock_db, tmp_path):
-    """Test creating an import job."""
-    test_uuid = uuid4()
-    job_id = str(test_uuid)
+def test_create_import_job(managed_import_service, tmp_path):  # noqa: F811
+    """Store a pending local import with its original owner admission."""
+    import_service = managed_import_service
+    admission = import_service.db.capture_chat_write_admission()
     test_file_path = tmp_path / "test.chatbook"
-
-    with patch("tldw_Server_API.app.core.Chatbooks.chatbook_service.uuid4", return_value=test_uuid):
-        mock_db.execute_query.return_value = None
-
-        result = service.create_import_job(
-            file_path=str(test_file_path),
-            conflict_strategy="skip",
-        )
-
-    assert result["job_id"] == job_id
-    assert result["status"] == "pending"
+    result = import_service.create_import_job(str(test_file_path), admission=admission)
+    stored = import_service._get_import_job(result["job_id"])
+    assert stored.status is ImportStatus.PENDING
+    assert import_service.restore_import_admission(stored, owner_user_id=import_service.user_id) == admission
 
 
 def test_get_import_job_status(service, mock_db, tmp_path):

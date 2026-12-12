@@ -15,6 +15,7 @@ from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import (
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Sync.v2.chat_h4_continuity import (
+    CHAT_H4_DB_FILENAME,
     MAX_SYNC_BLOB_BYTES,
     ChatSyncH4Service,
     ConflictAction,
@@ -22,6 +23,7 @@ from tldw_Server_API.app.core.Sync.v2.chat_h4_continuity import (
     SyncH4Error,
     SyncH4Operation,
 )
+from tldw_Server_API.app.core.Sync.v2.factory import configured_sync_v2_store_for_user
 
 router = APIRouter(prefix="/sync/v2/chat", tags=["sync-v2-chat-h4"])
 
@@ -30,7 +32,9 @@ _MAX_BLOB_BASE64_CHARS = ((MAX_SYNC_BLOB_BYTES + 2) // 3) * 4 + 1024
 
 def _get_h4_service(chat_db: CharactersRAGDB, user: User) -> ChatSyncH4Service:
     user_dir = DatabasePaths.get_user_base_directory(user.id)
-    return ChatSyncH4Service(user_dir / "sync_v2_chat_h4.db", chat_db, str(user.id))
+    return ChatSyncH4Service(
+        user_dir / CHAT_H4_DB_FILENAME, chat_db, str(user.id), copy_store=configured_sync_v2_store_for_user(str(user.id)),
+    )
 
 
 class SyncH4ConsentUpdateBody(BaseModel):

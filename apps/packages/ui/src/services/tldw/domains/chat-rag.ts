@@ -365,6 +365,9 @@ export const chatRagMethods = {
       ...readRoleplayResumeMetadata(input),
       id: String(input?.id ?? ""),
       ...(typeof input?.document_chat_record === "string" ? { document_chat_record: input.document_chat_record } : {}),
+      ...(typeof input?.source_incarnation_id === "string" && input.source_incarnation_id
+        ? { source_incarnation_id: input.source_incarnation_id }
+        : {}),
       title: String(input?.title || ""),
       created_at,
       updated_at: updated_at ? String(updated_at) : null,
@@ -1125,6 +1128,7 @@ export const chatRagMethods = {
       signal?: AbortSignal
       requestScope?: ServicePromptRequestScope
       expectedVersion?: number
+      expectedIncarnationId?: string
       hardDelete?: boolean
       scope?: ChatScope
     }
@@ -1140,7 +1144,9 @@ export const chatRagMethods = {
         ...(typeof versionToUse === "number"
           ? { expected_version: versionToUse }
           : {}),
-        ...(options?.hardDelete ? { hard_delete: true } : {})
+        ...(options?.hardDelete
+          ? { hard_delete: true, expected_incarnation_id: options.expectedIncarnationId }
+          : {})
       })
       try {
         await bgRequest<void>({
@@ -1150,7 +1156,7 @@ export const chatRagMethods = {
           method: "DELETE"
         })
       } catch (error) {
-        if (hasRetried || !this.isVersionConflictError(error)) {
+        if (options?.hardDelete || hasRetried || !this.isVersionConflictError(error)) {
           throw error
         }
         const latestVersion = await this.getLatestChatVersion(cid, options)

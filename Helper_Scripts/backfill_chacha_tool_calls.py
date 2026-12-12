@@ -1,72 +1,69 @@
 #!/usr/bin/env python3
-"""
-Backfill message_metadata.tool_calls from inline "[tool_calls]: <json>" suffix in assistant messages.
+"""Backfill tool calls in existing, owner-bound SQLite ChaCha stores.
 
-Usage:
-  python -m Helper_Scripts.backfill_chacha_tool_calls --base-dir /path/to/USER_DB_BASE_DIR [--strip-inline]
-  python -m Helper_Scripts.backfill_chacha_tool_calls --db /path/to/ChaChaNotes.db [--strip-inline]
-
-Defaults:
-  If neither --base-dir nor --db is provided, tries env USER_DB_BASE_DIR and scans all user subdirectories.
-
-Notes:
-  - Uses CharactersRAGDB.backfill_tool_calls_from_inline.
-  - When --strip-inline is provided, removes the inline suffix from message content via optimistic locking.
+Stop the deployment's chat writers and finish their queued work before running.
+Pass --confirm-drained to acknowledge that the deployment is drained. The
+optional --db and --base-dir must target the configured per-user SQLite paths.
 """
 
 import argparse
-import os
+import re
+import sqlite3
 from pathlib import Path
-from typing import List
 
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
-
-
-def process_db(db_path: Path, strip_inline: bool) -> None:
-    # Use a generic client_id for migration
-    db = CharactersRAGDB(db_path=str(db_path), client_id="migration")
-    stats = db.backfill_tool_calls_from_inline(strip_inline=strip_inline)
-    print(f"{db_path}: scanned={stats['scanned']} matched={stats['matched']} backfilled={stats['backfilled']} stripped={stats['stripped']}")
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Backfill ChaCha message_metadata tool_calls from inline markers")
-    parser.add_argument("--base-dir", type=str, default=None, help="Base dir containing per-user subdirs with ChaChaNotes.db")
-    parser.add_argument("--db", type=str, default=None, help="Path to a single ChaChaNotes.db file")
-    parser.add_argument("--strip-inline", action="store_true", help="Strip inline [tool_calls]: JSON from message content after backfill")
+def process_db(db_path: Path, client_id: str, strip_inline: bool) -> None:
+    """Accept fresh maintenance for one configured owner before scanning."""
+    db = CharactersRAGDB.open_existing_sqlite_for_owner(db_path, client_id)
+    try:
+        admission = db.capture_chat_write_admission()
+        stats = db.backfill_tool_calls_from_inline(strip_inline=strip_inline, admission=admission)
+    finally:
+        db.close_all_connections()
+    print(f"{db_path}: scanned={stats['scanned']} matched={stats['matched']} "
+          f"backfilled={stats['backfilled']} stripped={stats['stripped']}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Backfill ChaCha message tool calls from inline markers")
+    targets = parser.add_mutually_exclusive_group()
+    targets.add_argument("--base-dir", type=Path, help="Configured per-user database directory")
+    targets.add_argument("--db", type=Path, help="One configured owner's ChaChaNotes.db")
+    parser.add_argument("--strip-inline", action="store_true", help="Remove successfully backfilled inline markers")
+    parser.add_argument("--confirm-drained", action="store_true", help="Confirm that chat writers and queued work have drained")
     args = parser.parse_args()
+    if not args.confirm_drained:
+        parser.error("--confirm-drained is required")
 
-    if args.db:
-        path = Path(args.db)
-        if not path.exists():
-            print(f"DB path not found: {path}")
-            raise SystemExit(1)
-        process_db(path, args.strip_inline)
+    base = DatabasePaths.resolve_user_db_base_dir()
+    name = DatabasePaths.CHACHA_DB_NAME
+    if args.base_dir is not None and args.base_dir.expanduser().resolve() != base:
+        parser.error("--base-dir must match the configured per-user database directory")
+
+    if args.db is not None:
+        paths = [args.db.expanduser().absolute()]
+    else:
+        paths = sorted(base.glob(f"*/{name}"))
+    if not paths:
+        print("No ChaChaNotes.db files found under the configured base directory")
         return
 
-    base_dir = args.base_dir or os.environ.get("USER_DB_BASE_DIR")
-    if not base_dir:
-        print("Provide --base-dir or set USER_DB_BASE_DIR, or pass --db")
-        raise SystemExit(2)
-    base = Path(base_dir)
-    if not base.exists():
-        print(f"Base dir not found: {base}")
-        raise SystemExit(3)
-
-    # Scan for per-user ChaChaNotes.db files: <base>/<user_id>/ChaChaNotes.db
-    dbs: List[Path] = []
-    for child in base.iterdir():
-        if child.is_dir():
-            candidate = child / "ChaChaNotes.db"
-            if candidate.exists():
-                dbs.append(candidate)
-
-    if not dbs:
-        print("No ChaChaNotes.db files found under base dir")
-        raise SystemExit(0)
-
-    for db_path in dbs:
-        process_db(db_path, args.strip_inline)
+    for path in paths:
+        owner = path.parent.name
+        if (
+            not re.fullmatch(r"[1-9][0-9]*", owner)
+            or path != base / owner / name
+            or path != path.resolve()
+            or not path.is_file()
+        ):
+            parser.error("--db must be an existing configured owner's ChaChaNotes.db")
+        try:
+            process_db(path, owner, args.strip_inline)
+        except (CharactersRAGDBError, OSError, sqlite3.Error, ValueError) as exc:
+            parser.error(f"{path}: {exc}")
 
 
 if __name__ == "__main__":

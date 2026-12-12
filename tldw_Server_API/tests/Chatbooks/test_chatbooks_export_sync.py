@@ -1,13 +1,11 @@
-import os
-from datetime import datetime
 
 import pytest
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.app.main import app
+from tldw_Server_API.app.api.v1.endpoints import chatbooks as chatbooks_mod
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.api.v1.endpoints import chatbooks as chatbooks_mod
+from tldw_Server_API.app.main import app
 
 
 class _DummyConn:
@@ -44,7 +42,7 @@ class FakeDB:
     def get_connection(self):
         return _DummyConn()
 
-    def transaction(self):
+    def transaction(self, *, preserve_existing=False):
         return _DummyTransaction()
 
     def execute_query(self, sql, params=(), commit=False):

@@ -8,18 +8,19 @@ Chatbooks Jobs worker (Phase 2):
 Job contract (domain/queue/job_type):
 - domain = "chatbooks"
 - queue = os.getenv("CHATBOOKS_JOBS_QUEUE", "default")
-- job_type = "export" | "import"
+- job_type = "export" | "import" | "openwebui_attachment_hydration"
 
-Payload fields:
-- action: "export" | "import" (legacy; job_type preferred)
+Import and hydration deliveries carry an opaque Chatbooks job ID and the
+original owner namespace. The accepted operation and input are read from
+the owner's configured database.
+
+Export payload fields:
+- action: "export" (legacy; job_type preferred)
 - chatbooks_job_id: str (required)
 - name, description, author, tags, categories
-- selection_mode: "full_account" (export), "all" (import), or "allowlist"
+- selection_mode: "full_account" or "allowlist"
 - content_selections: null for all items, or {content_type: [ids]} for allowlist.
-  Older import jobs used an unmarked empty object for all manifest items.
 - include_media, media_quality, include_embeddings, include_generated_content, format_version
-- file_token (preferred) or file_path (legacy), source_format, selected_openwebui_user_id,
-  conflict_resolution, prefix_imported, import_media, import_embeddings
 
 Usage:
   python -m tldw_Server_API.app.core.Chatbooks.services.jobs_worker
@@ -31,33 +32,61 @@ import asyncio
 import contextlib
 import os
 import re
+from collections.abc import Callable
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import resolve_user_id_value
+from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import (
+    get_chacha_db_for_owner,
+    resolve_chat_copy_authority,
+)
 from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
     FULL_ACCOUNT_EXPORT_MODE,
     ConflictResolution,
     ContentType,
     ExportStatus,
+    ImportJob,
     ImportStatus,
     coerce_chatbook_export_version,
     queued_import_content_selections,
 )
 from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService, record_failed_import_result
+from tldw_Server_API.app.core.Chatbooks.exceptions import ChatbookException
+from tldw_Server_API.app.core.Chatbooks.import_media_inventory import (
+    CHATBOOK_ARCHIVE_MEDIA_INVENTORY_KEY,
+    OPENWEBUI_MEDIA_INVENTORY_KEY,
+    ImportMediaInventory,
+)
+from tldw_Server_API.app.core.Chatbooks.managed_import_uploads import (
+    MANAGED_IMPORT_PREFIX,
+    MANAGED_UPLOAD_KEY,
+    ManagedImportUpload,
+    read_managed_import,
+)
 from tldw_Server_API.app.core.Chatbooks.openwebui_hydration_jobs import (
     OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE,
 )
-from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.chacha.chat_copy_authority import ChatCopyAuthority
+from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import NativeAdmission
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation, owns_chacha_checkouts
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError, ConflictError
+from tldw_Server_API.app.core.DB_Management.chat_assets_jobs_repository import (
+    FENCED,
+    LEASE_UNAVAILABLE,
+    ChatJobsCopyError,
+)
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Jobs.manager import JobManager
-from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
+from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerLeaseLost, WorkerSDK
 
 _CHATBOOKS_DOMAIN = "chatbooks"
+_ACCEPTED_JOB_TYPES = ("import", OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE)
+_TERMINAL_IMPORT_STATUSES = frozenset({ImportStatus.COMPLETED, ImportStatus.FAILED, ImportStatus.CANCELLED})
 _MAX_HYDRATION_JOB_WARNINGS = 100
 _POSIX_ABS_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])/(?:[^\s,;:)\"']+/?)+")
 _WINDOWS_ABS_PATH_RE = re.compile(
@@ -66,12 +95,6 @@ _WINDOWS_ABS_PATH_RE = re.compile(
 _UNC_PATH_RE = re.compile(
     r"(?<![A-Za-z0-9_])\\\\[^\\/\s,;:)\"']+(?:[\\/][^\s,;:)\"']+)+"
 )
-
-# Ensure worker runs in core backend mode.
-if os.getenv("CHATBOOKS_JOBS_BACKEND") not in {"", "core"}:
-    logger.warning("CHATBOOKS_JOBS_BACKEND is not core; forcing core backend for chatbooks jobs worker")
-    os.environ["CHATBOOKS_JOBS_BACKEND"] = "core"
-
 
 class ChatbooksJobError(RuntimeError):
     def __init__(self, message: str, *, retryable: bool = False, backoff_seconds: int | None = None) -> None:
@@ -165,21 +188,6 @@ def _parse_conflict_resolution(raw: Any) -> ConflictResolution:
         return ConflictResolution.SKIP
 
 
-def _mark_import_job_failed(service: ChatbookService, job_id: str, message: str) -> None:
-    """Persist a claimed import job failure before raising a worker error."""
-    ij = service._get_import_job(job_id)
-    if ij and ij.status != ImportStatus.CANCELLED:
-        ij.status = ImportStatus.FAILED
-        ij.completed_at = datetime.now(timezone.utc)
-        ij.error_message = message
-        service._save_import_job(ij)
-
-
-def _raise_import_job_failed(service: ChatbookService, job_id: str, message: str) -> None:
-    _mark_import_job_failed(service, job_id, message)
-    raise ChatbooksJobError(message, retryable=False)
-
-
 def _redact_hydration_warning(value: object) -> str:
     """Redact local absolute paths before persisting hydration warnings to Jobs."""
     text = str(value)
@@ -219,30 +227,31 @@ def _openwebui_hydration_job_summary(result: Any) -> dict[str, Any]:
 
 async def _handle_openwebui_attachment_hydration(
     service: ChatbookService,
-    payload: dict[str, Any],
+    parameters: dict[str, Any],
     job: dict[str, Any],
+    *,
+    admission: NativeAdmission,
+    media_inventory: ImportMediaInventory,
 ) -> dict[str, Any]:
     """Run one OpenWebUI attachment hydration job."""
-    openwebui_data_root = str(payload.get("openwebui_data_root") or "").strip()
+    openwebui_data_root = str(parameters.get("openwebui_data_root") or "").strip()
     if not openwebui_data_root:
-        raise ChatbooksJobError("Missing openwebui_data_root", retryable=False)
-    scope = payload.get("scope")
+        raise ValueError("Missing openwebui_data_root")
+    scope = parameters.get("scope")
     if scope is None:
         scope = {}
     if not isinstance(scope, dict):
-        raise ChatbooksJobError("OpenWebUI hydration scope must be an object", retryable=False)
+        raise ValueError("OpenWebUI hydration scope must be an object")
 
-    try:
-        result = await asyncio.to_thread(
-            service.run_openwebui_attachment_hydration,
-            openwebui_data_root=openwebui_data_root,
-            scope=scope,
-            process_supported_files=bool(payload.get("process_supported_files", False)),
-            job_id=_hydration_job_id(job),
-        )
-    except ValueError as exc:
-        raise ChatbooksJobError(str(exc), retryable=False) from exc
-
+    result = await asyncio.to_thread(
+        chacha_operation(independent=True)(service.run_openwebui_attachment_hydration),
+        openwebui_data_root=openwebui_data_root,
+        scope=scope,
+        process_supported_files=bool(parameters.get("process_supported_files", False)),
+        job_id=_hydration_job_id(job),
+        admission=admission,
+        media_inventory=media_inventory,
+    )
     return _openwebui_hydration_job_summary(result)
 
 
@@ -329,17 +338,51 @@ async def _handle_export(service: ChatbookService, payload: dict[str, Any], job_
     return {"path": file_path, "download_url": download_url}
 
 
-def _record_openwebui_import_result(service: ChatbookService, job_id: str, ok: bool, message: str, result: Any) -> None:
-    """Persist chat-unit progress without exposing private source payloads."""
-    job = service._get_import_job(job_id)
-    if job is None or job.status == ImportStatus.CANCELLED:
-        return
+@chacha_operation(independent=True)
+def _set_import_status(
+    service: ChatbookService,
+    accepted: ImportJob,
+    status: ImportStatus,
+    *,
+    error: str | None = None,
+) -> bool:
+    """Settle the same acceptance that authorized the leased work."""
+    accepted.status = status
+    accepted.completed_at = datetime.now(timezone.utc)
+    accepted.error_message = error
+    return service._save_import_job(accepted)
+
+
+def _terminal_import_result(accepted: ImportJob) -> dict[str, Any]:
+    """Report the original carrier's settled outcome without reopening its work."""
+    if accepted.status is ImportStatus.FAILED:
+        raise ChatbooksJobError(accepted.error_message or "native_import_failed")
+    if accepted.status in _TERMINAL_IMPORT_STATUSES:
+        return {"skipped": True, "status": accepted.status.value}
+    raise WorkerLeaseLost("The original import acceptance is unsettled")
+
+
+@chacha_operation(independent=True)
+def _settled_import_result(
+    service: ChatbookService, accepted: ImportJob, kind: str,
+) -> dict[str, Any]:
+    """Read a racing terminal outcome without taking a replacement acceptance."""
+    current = service._get_import_job(accepted.job_id)
+    if current is None:
+        raise WorkerLeaseLost("The original import acceptance is unavailable")
+    service._require_same_import_acceptance(current, accepted)
+    service.restore_import_admission(current, owner_user_id=service.user_id, kind=kind)
+    return _terminal_import_result(current)
+
+
+def _record_openwebui_import_result(accepted: ImportJob, result: Any) -> None:
+    """Record chat-unit progress without persisting source payloads."""
     data = result if isinstance(result, dict) else {}
     successful = max(0, _coerce_int(data.get("imported_chats"), 0))
     failed = max(0, _coerce_int(data.get("failed_chats"), 0))
     skipped = max(0, _coerce_int(data.get("skipped_chats"), 0))
     record_failed_import_result(
-        job,
+        accepted,
         {
             "total_items": successful + failed + skipped,
             "processed_items": successful + failed + skipped,
@@ -350,209 +393,340 @@ def _record_openwebui_import_result(service: ChatbookService, job_id: str, ok: b
             "imported_items": {"conversation": successful},
         },
     )
-    job.status = ImportStatus.COMPLETED if ok else ImportStatus.FAILED
-    job.completed_at = datetime.now(timezone.utc)
-    job.progress_percentage = 100
-    job.error_message = None if ok else message
-    service._save_import_job(job)
+    accepted.progress_percentage = 100
 
 
-async def _handle_import(service: ChatbookService, payload: dict[str, Any], job_id: str) -> dict[str, Any]:
-    if not service._claim_import_job(job_id):
-        existing = service._get_import_job(job_id)
-        if existing and existing.status in {ImportStatus.COMPLETED, ImportStatus.FAILED, ImportStatus.CANCELLED}:
-            return {"skipped": True, "status": existing.status.value}
-        raise ChatbooksJobError("import job already claimed", retryable=True, backoff_seconds=5)
+def _count_items(counts: dict[str, Any]) -> int:
+    """Count non-negative item totals from the redacted archive result."""
+    return sum(
+        max(0, _coerce_int(value, 0))
+        for value in counts.values()
+        if not isinstance(value, bool)
+    )
 
-    raw_content_selections = queued_import_content_selections(payload)
-    selections = None if raw_content_selections is None else _map_content_selections(raw_content_selections)
-    conflict_resolution = _parse_conflict_resolution(payload.get("conflict_resolution", "skip"))
-    source_format = str(payload.get("source_format") or "chatbook").strip().lower()
-    file_ref = payload.get("file_token") or payload.get("file_path")
-    if not file_ref or not str(file_ref).strip():
-        _raise_import_job_failed(service, job_id, "Missing file reference for import job")
+
+def _record_archive_import_result(accepted: ImportJob, result: Any) -> dict[str, Any]:
+    """Record completion counts and preserve warnings already on the acceptance."""
+    data = result if isinstance(result, dict) else {}
+    imported = data.get("imported_items")
+    imported = imported if isinstance(imported, dict) else {}
+    skipped = data.get("skipped_non_restorable")
+    skipped = skipped if isinstance(skipped, dict) else {}
+    successful_count = _count_items(imported)
+    skipped_count = _count_items(skipped)
+    total = successful_count + skipped_count
+    warnings = data.get("warnings") if isinstance(result, dict) else result
+    record_failed_import_result(
+        accepted,
+        {
+            "total_items": max(accepted.total_items, total),
+            "processed_items": max(accepted.processed_items, total),
+            "successful_items": successful_count,
+            "skipped_items": max(accepted.skipped_items, skipped_count),
+            "warnings": warnings,
+            "imported_items": imported,
+            "inventory_summary": data.get("inventory_summary"),
+            "skipped_non_restorable": skipped,
+        },
+    )
+    worker_result = {"imported_items": imported, "warnings": warnings or []}
+    if data.get("inventory_summary") is not None:
+        worker_result["inventory_summary"] = data["inventory_summary"]
+    if skipped:
+        worker_result["skipped_non_restorable"] = skipped
+    return worker_result
+
+
+async def _handle_import(
+    service: ChatbookService,
+    parameters: dict[str, Any],
+    authority: ChatCopyAuthority,
+    *,
+    staged_upload: object = None,
+    media_inventory: ImportMediaInventory | None = None,
+) -> tuple[str, bool, str, Any]:
+    """Run the accepted import with its stored options and source."""
+    source_format = str(parameters.get("source_format") or "chatbook").strip().lower()
+    file_ref = parameters.get("file_token")
+    if not isinstance(file_ref, str) or not file_ref.strip():
+        raise ValueError("Missing file reference for import job")
+    try:
+        resolved_path = service._resolve_import_upload_path(file_ref)
+    except (ChatbookException, OSError, ValueError) as exc:
+        file_kind = "archive" if source_format == "chatbook" else "import"
+        raise ValueError(f"Invalid or potentially malicious {file_kind} file") from exc
+    if service._build_import_file_token(resolved_path) != file_ref:
+        raise ValueError("native_import_source_reference_mismatch")
+    upload = None
+    if staged_upload is not None or file_ref.startswith(MANAGED_IMPORT_PREFIX):
+        upload = ManagedImportUpload.from_metadata(staged_upload, token=file_ref)
+        if upload.source_format != source_format:
+            raise ValueError("native_import_source_reference_mismatch")
+
+    @chacha_operation(independent=True)
+    def read(operation: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        guard = read_managed_import(service.user_id, upload) if upload is not None else contextlib.nullcontext()
+        with guard as staged_path:
+            return operation(str(staged_path or resolved_path), *args, **kwargs)
+
+    conflict_resolution = _parse_conflict_resolution(parameters.get("conflict_resolution", "skip"))
+    prefix_imported = bool(parameters.get("prefix_imported", False))
+    admission = authority.admission
     if source_format == "openwebui_db":
-        selected_user_id = str(payload.get("selected_openwebui_user_id") or "").strip()
+        selected_user_id = str(parameters.get("selected_openwebui_user_id") or "").strip()
         if not selected_user_id:
-            _raise_import_job_failed(
-                service,
-                job_id,
-                "selected_openwebui_user_id is required for OpenWebUI DB imports",
+            raise ValueError("selected_openwebui_user_id is required for OpenWebUI DB imports")
+        ok, message, result = await asyncio.to_thread(
+            read, service.import_openwebui_db,
+            selected_user_id=selected_user_id,
+            conflict_resolution=conflict_resolution,
+            prefix_imported=prefix_imported,
+            admission=admission,
+            authority=authority,
+        )
+    elif source_format == "openwebui_json":
+        ok, message, result = await asyncio.to_thread(
+            read, service.import_openwebui_json,
+            conflict_resolution,
+            prefix_imported,
+            admission=admission,
+        )
+    elif source_format == "chatbook":
+        unsupported_conflicts = {ConflictResolution.OVERWRITE, ConflictResolution.MERGE, ConflictResolution.ASK}
+        if conflict_resolution in unsupported_conflicts:
+            raise ValueError(
+                f"Conflict resolution '{conflict_resolution.value}' is not supported yet. Use 'skip' or 'rename'."
             )
-        try:
-            resolved_path = service._resolve_import_upload_path(file_ref)
-        except Exception as exc:
-            _mark_import_job_failed(service, job_id, "Invalid or potentially malicious import file")
-            raise ChatbooksJobError("Invalid or potentially malicious import file", retryable=False) from exc
-        resolved_file_path = str(resolved_path or "").strip()
-        if not resolved_file_path:
-            _raise_import_job_failed(service, job_id, "Invalid or potentially malicious import file")
-        try:
-            ok, msg, result = await asyncio.to_thread(
-                service.import_openwebui_db,
-                resolved_file_path,
-                selected_user_id=selected_user_id,
-                conflict_resolution=conflict_resolution,
-                prefix_imported=bool(payload.get("prefix_imported", False)),
-            )
-        finally:
-            try:
-                if resolved_path.exists() and resolved_path.is_file():
-                    resolved_path.unlink()
-            except Exception as cleanup_err:
-                logger.debug(
-                    f"Chatbooks Jobs worker: failed to remove OpenWebUI DB import file {resolved_path}: {cleanup_err}"
-                )
-
-        _record_openwebui_import_result(service, job_id, ok, msg, result)
-        if ok:
-            return {"openwebui_db_result": result or {}}
-        raise ChatbooksJobError(str(msg), retryable=False)
-
-    if source_format == "openwebui_json":
-        try:
-            resolved_path = service._resolve_import_upload_path(file_ref)
-        except Exception as exc:
-            _mark_import_job_failed(service, job_id, "Invalid or potentially malicious import file")
-            raise ChatbooksJobError("Invalid or potentially malicious import file", retryable=False) from exc
-        resolved_file_path = str(resolved_path or "").strip()
-        if not resolved_file_path:
-            _raise_import_job_failed(service, job_id, "Invalid or potentially malicious import file")
-        try:
-            ok, msg, result = await asyncio.to_thread(
-                service.import_openwebui_json,
-                resolved_file_path,
-                conflict_resolution,
-                bool(payload.get("prefix_imported", False)),
-            )
-        finally:
-            try:
-                if resolved_path.exists() and resolved_path.is_file():
-                    resolved_path.unlink()
-            except Exception as cleanup_err:
-                logger.debug(f"Chatbooks Jobs worker: failed to remove OpenWebUI import file {resolved_path}: {cleanup_err}")
-
-        _record_openwebui_import_result(service, job_id, ok, msg, result)
-        if ok:
-            return {"openwebui_result": result or {}}
-        raise ChatbooksJobError(str(msg), retryable=False)
-
-    if source_format != "chatbook":
-        _raise_import_job_failed(service, job_id, f"Unsupported import source format: {source_format}")
-    try:
-        resolved_path = service._resolve_import_archive_path(file_ref)
-    except Exception as exc:
-        _mark_import_job_failed(service, job_id, "Invalid or potentially malicious archive file")
-        raise ChatbooksJobError("Invalid or potentially malicious archive file", retryable=False) from exc
-    resolved_file_path = str(resolved_path or "").strip()
-    if not resolved_file_path:
-        _raise_import_job_failed(service, job_id, "Invalid or potentially malicious archive file")
-    try:
-        ok, msg, result = await asyncio.to_thread(
-            service._import_chatbook_sync,
-            resolved_file_path,
+        raw_selections = queued_import_content_selections(parameters)
+        selections = None if raw_selections is None else _map_content_selections(raw_selections)
+        ok, message, result = await asyncio.to_thread(
+            read, service._import_chatbook_sync,
             selections,
             conflict_resolution,
-            bool(payload.get("prefix_imported", False)),
-            _payload_bool_or_default(payload, "import_media", True),
-            _payload_bool_or_default(payload, "import_embeddings", True),
+            prefix_imported,
+            _payload_bool_or_default(parameters, "import_media", True),
+            _payload_bool_or_default(parameters, "import_embeddings", True),
+            admission=admission,
+            **({"media_inventory": media_inventory} if media_inventory is not None else {}),
         )
-        ok, msg, result = await service.finalize_account_restore(ok, msg, result)
-    finally:
+        ok, message, result = await service.finalize_account_restore(ok, message, result)
+    else:
+        raise ValueError(f"Unsupported import source format: {source_format}")
+    return source_format, ok, message, result
+
+
+async def _load_accepted_job(
+    job: dict[str, Any], jobs_manager: JobManager,
+) -> tuple[ChatbookService, ImportJob, ChatCopyAuthority, dict[str, Any]]:
+    """Qualify a leased delivery against the configured owner and durable acceptance."""
+    owner = job.get("owner_user_id")
+    payload = job.get("payload")
+    kind = job.get("job_type")
+    if (
+        job.get("domain") != _CHATBOOKS_DOMAIN
+        or not isinstance(kind, str)
+        or kind not in _ACCEPTED_JOB_TYPES
+        or not isinstance(payload, dict)
+        or payload.get("action", kind) != kind
+    ):
+        raise ChatbooksJobError("native_import_delivery_kind_mismatch")
+    accepted_id = payload.get("chatbooks_job_id")
+    if not isinstance(accepted_id, str) or not accepted_id.strip():
+        raise ChatbooksJobError("native_import_acceptance_reference_required")
+    reference = payload.get("owner_namespace_ref")
+    if not isinstance(reference, str) or not reference:
+        raise ChatbooksJobError("native_import_namespace_reference_required")
+    owner_text = str(owner) if type(owner) in {str, int} else ""
+    if not owner_text.isascii() or not owner_text.isdecimal():
+        raise ChatbooksJobError("native_import_owner_mismatch")
+    try:
+        owner_id = int(owner_text)
+        if owner_id <= 0:
+            raise ValueError("native_import_owner_mismatch")
+        db = await get_chacha_db_for_owner(owner_id, expected_owner_namespace_id=reference)
+        with chacha_operation(independent=True):
+            service = ChatbookService(str(owner_id), db, user_id_int=owner_id)
+            accepted = service._get_import_job(accepted_id)
+            admission = service.restore_import_admission(
+                accepted, owner_user_id=service.user_id, kind=kind, require_current=False,
+            )
+        if payload != service._import_delivery_payload(accepted.job_id, kind, admission):
+            raise ValueError("native_import_delivery_mismatch")
+        parameters_key = "import_parameters" if kind == "import" else "hydration_parameters"
+        parameters = accepted.metadata.get(parameters_key)
+        if not isinstance(parameters, dict):
+            raise ValueError(f"native_{parameters_key}_required")
+        authority = await resolve_chat_copy_authority(admission)
+    except (ValueError, CharactersRAGDBError) as exc:
+        raise ChatbooksJobError(str(exc)) from exc
+
+    try:
+        await asyncio.to_thread(jobs_manager.verify_chat_copy_delivery, job, authority, require_live_lease=True)
+    except ChatJobsCopyError as exc:
+        if str(exc) == LEASE_UNAVAILABLE:
+            raise WorkerLeaseLost(str(exc)) from exc
+        if str(exc) == FENCED and kind == "import" and accepted.status is not ImportStatus.IN_PROGRESS:
+            service.cleanup_accepted_import_upload(accepted, owner_user_id=service.user_id)
+        raise ChatbooksJobError(str(exc)) from exc
+    return service, accepted, authority, parameters
+
+
+async def _handle_accepted_job(
+    job: dict[str, Any],
+    jobs_manager: JobManager,
+    *,
+    cancel_requested: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
+    """Claim and execute one original import or hydration delivery."""
+    service, accepted, authority, parameters = await _load_accepted_job(job, jobs_manager)
+    kind = job["job_type"]
+    lease_id = job["lease_id"]
+    already_claimed = accepted.status is ImportStatus.IN_PROGRESS
+
+    cleanup = False
+    try:
+        if accepted.status in _TERMINAL_IMPORT_STATUSES:
+            with chacha_operation(independent=True):
+                service.restore_import_admission(accepted, owner_user_id=service.user_id, kind=kind)
+            return _terminal_import_result(accepted)
+
+        if already_claimed:
+            previous_lease = accepted.metadata.get("claim_lease_id")
+            if previous_lease == lease_id:
+                raise WorkerLeaseLost("The active lease already claimed this import")
+            if not isinstance(previous_lease, str) or not previous_lease:
+                raise ChatbooksJobError("native_import_claim_unqualified")
+
+        if cancel_requested is not None and cancel_requested():
+            cleanup = not already_claimed
+            if not _set_import_status(service, accepted, ImportStatus.CANCELLED):
+                return _settled_import_result(service, accepted, kind)
+            return _terminal_import_result(accepted)
+
+        if already_claimed:
+            # The previous lease may have published some of the accepted work.
+            message = "native_import_interrupted"
+            if not _set_import_status(service, accepted, ImportStatus.FAILED, error=message):
+                return _settled_import_result(service, accepted, kind)
+            raise ChatbooksJobError(message)
+
+        with chacha_operation(independent=True):
+            claimed = service._claim_import_job(
+                accepted.job_id, admission=authority.admission, accepted=accepted, lease_id=lease_id,
+                verify_lease=partial(
+                    jobs_manager.verify_chat_copy_delivery, job, authority, require_live_lease=True,
+                ),
+            )
+        if not claimed:
+            raise WorkerLeaseLost("Another worker or cancellation settled this import claim")
+
+        media_inventory = ImportMediaInventory()
+        if kind == OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE:
+            inventory_key = OPENWEBUI_MEDIA_INVENTORY_KEY
+            result = await _handle_openwebui_attachment_hydration(
+                service, parameters, job, admission=authority.admission,
+                media_inventory=media_inventory,
+            )
+            ok, message = True, None
+        else:
+            inventory_key = CHATBOOK_ARCHIVE_MEDIA_INVENTORY_KEY
+            source_format, ok, message, result = await _handle_import(
+                service, parameters, authority, staged_upload=accepted.metadata.get(MANAGED_UPLOAD_KEY),
+                media_inventory=media_inventory,
+            )
+        if media_inventory.finished:
+            accepted.metadata[inventory_key] = media_inventory.to_metadata(
+                job_id=accepted.job_id, admission=authority.admission, lease_id=lease_id,
+            )
+            if kind == OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE:
+                media_inventory.confirm_hydration_cleanup(accepted.metadata, result["registered_media_files"])
+
+        cleanup = True
+        if cancel_requested is not None and cancel_requested():
+            if not _set_import_status(service, accepted, ImportStatus.CANCELLED):
+                return _settled_import_result(service, accepted, kind)
+            return _terminal_import_result(accepted)
+
+        if kind != OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE:
+            if source_format == "chatbook":
+                if ok:
+                    result = _record_archive_import_result(accepted, result)
+                    media_inventory.confirm_archive_library_retention(accepted.metadata)
+                else:
+                    record_failed_import_result(accepted, result)
+            else:
+                _record_openwebui_import_result(accepted, result)
+                key = "openwebui_db_result" if source_format == "openwebui_db" else "openwebui_result"
+                result = {key: result or {}}
+        saved = _set_import_status(
+            service, accepted, ImportStatus.COMPLETED if ok else ImportStatus.FAILED, error=None if ok else message,
+        )
+        if not saved:
+            return _settled_import_result(service, accepted, kind)
+        if not ok:
+            raise ChatbooksJobError(str(message))
+        return result
+    except ConflictError as exc:
+        cleanup = not already_claimed
+        raise ChatbooksJobError(str(exc)) from exc
+    except ChatJobsCopyError as exc:
+        cleanup = str(exc) == FENCED and not already_claimed
+        if str(exc) == LEASE_UNAVAILABLE:
+            raise WorkerLeaseLost(str(exc)) from exc
+        raise ChatbooksJobError(str(exc)) from exc
+    except (ChatbookException, ValueError) as exc:
+        cleanup = True
+        message = _redact_hydration_warning(exc) if kind == OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE else str(exc)
         try:
-            if resolved_path.exists() and resolved_path.is_file():
-                resolved_path.unlink()
-        except Exception as cleanup_err:
-            logger.debug(f"Chatbooks Jobs worker: failed to remove import archive {resolved_path}: {cleanup_err}")
-
-    ij = service._get_import_job(job_id)
-    if ok:
-        if ij and ij.status != ImportStatus.CANCELLED:
-            result_data = result if isinstance(result, dict) else {}
-            imported_items = result_data.get("imported_items") if isinstance(result_data, dict) else {}
-            imported_items = imported_items if isinstance(imported_items, dict) else {}
-            warnings = result_data.get("warnings") if isinstance(result_data, dict) else []
-            warnings = warnings if isinstance(warnings, list) else []
-            skipped_non_restorable = result_data.get("skipped_non_restorable") if isinstance(result_data, dict) else {}
-            skipped_non_restorable = skipped_non_restorable if isinstance(skipped_non_restorable, dict) else {}
-            successful_count = sum(
-                int(count or 0)
-                for count in imported_items.values()
-                if isinstance(count, int) or str(count).isdigit()
-            )
-            skipped_count = sum(
-                int(count or 0)
-                for count in skipped_non_restorable.values()
-                if isinstance(count, int) or str(count).isdigit()
-            )
-            ij.status = ImportStatus.COMPLETED
-            ij.completed_at = datetime.now(timezone.utc)
-            ij.progress_percentage = 100
-            ij.successful_items = successful_count
-            ij.skipped_items = max(int(getattr(ij, "skipped_items", 0) or 0), skipped_count)
-            ij.processed_items = max(
-                int(getattr(ij, "processed_items", 0) or 0),
-                successful_count + skipped_count,
-            )
-            ij.total_items = max(
-                int(getattr(ij, "total_items", 0) or 0),
-                successful_count + skipped_count,
-            )
-            ij.warnings = warnings
-            ij.metadata = {
-                **(ij.metadata if isinstance(ij.metadata, dict) else {}),
-                "imported_items": imported_items,
-                "inventory_summary": result_data.get("inventory_summary"),
-                "skipped_non_restorable": skipped_non_restorable,
-            }
-            service._save_import_job(ij)
-        if isinstance(result, dict):
-            worker_result = {
-                "imported_items": result.get("imported_items") or {},
-                "warnings": result.get("warnings") or [],
-            }
-            if result.get("inventory_summary") is not None:
-                worker_result["inventory_summary"] = result.get("inventory_summary")
-            if result.get("skipped_non_restorable"):
-                worker_result["skipped_non_restorable"] = result.get("skipped_non_restorable") or {}
-            return worker_result
-        return {"imported_items": {}, "warnings": result or []}
-
-    if ij and ij.status != ImportStatus.CANCELLED:
-        record_failed_import_result(ij, result)
-        ij.status = ImportStatus.FAILED
-        ij.completed_at = datetime.now(timezone.utc)
-        ij.error_message = msg
-        service._save_import_job(ij)
-    raise ChatbooksJobError(str(msg), retryable=False)
+            saved = _set_import_status(service, accepted, ImportStatus.FAILED, error=message)
+        except ConflictError as refusal:
+            raise ChatbooksJobError(str(refusal)) from refusal
+        if not saved:
+            return _settled_import_result(service, accepted, kind)
+        raise ChatbooksJobError(message) from exc
+    finally:
+        if cleanup and kind == "import":
+            service.cleanup_accepted_import_upload(accepted, owner_user_id=service.user_id)
 
 
 @owns_chacha_checkouts
-async def _handle_job(job: dict[str, Any]) -> dict[str, Any]:
+async def _handle_job(job: dict[str, Any], *, jobs_manager: JobManager) -> dict[str, Any]:
     payload = job.get("payload") or {}
     if not isinstance(payload, dict):
         payload = {}
 
+    action = str(payload.get("action") or job.get("job_type") or "").lower()
+    if action in _ACCEPTED_JOB_TYPES or job.get("job_type") in _ACCEPTED_JOB_TYPES:
+        result = await _handle_accepted_job(job, jobs_manager)
+        if result.get("status") == ImportStatus.CANCELLED.value:
+            await asyncio.to_thread(
+                jobs_manager.finalize_cancelled,
+                int(job["id"]),
+                reason="Chatbook acceptance cancelled",
+                expected_uuid=str(job["uuid"]),
+                worker_id=job["worker_id"],
+                lease_id=job["lease_id"],
+            )
+            raise WorkerLeaseLost("The Chatbook acceptance was cancelled")
+        return result
+
     user_id = _normalize_user_id(job.get("owner_user_id") or payload.get("user_id"))
     service = _get_service(user_id)
-
-    action = str(payload.get("action") or job.get("job_type") or "").lower()
-    if action == OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE:
-        return await _handle_openwebui_attachment_hydration(service, payload, job)
-
     chatbooks_job_id = str(payload.get("chatbooks_job_id") or "").strip()
     if not chatbooks_job_id:
         raise ChatbooksJobError("Missing chatbooks_job_id", retryable=False)
 
     if action == "export":
         return await _handle_export(service, payload, chatbooks_job_id)
-    if action == "import":
-        return await _handle_import(service, payload, chatbooks_job_id)
 
     raise ChatbooksJobError(f"Unsupported chatbooks job action: {action}", retryable=False)
 
 
 async def main() -> None:
+    if os.getenv("CHATBOOKS_JOBS_BACKEND") not in {None, "", "core"}:
+        logger.warning("CHATBOOKS_JOBS_BACKEND is not core; forcing core backend for chatbooks jobs worker")
+        os.environ["CHATBOOKS_JOBS_BACKEND"] = "core"
+
     worker_id = (os.getenv("CHATBOOKS_JOBS_WORKER_ID") or f"chatbooks-jobs-{os.getpid()}").strip()
     queue = (os.getenv("CHATBOOKS_JOBS_QUEUE") or "default").strip() or "default"
 
@@ -572,7 +746,7 @@ async def main() -> None:
     jm = _jobs_manager()
     sdk = WorkerSDK(jm, cfg)
     logger.info(f"Chatbooks Jobs worker starting (queue={queue}, worker_id={worker_id})")
-    await sdk.run(handler=_handle_job)
+    await sdk.run(handler=partial(_handle_job, jobs_manager=jm))
 
 
 if __name__ == "__main__":

@@ -135,8 +135,9 @@ async def main():
             DatabasePaths.get_user_base_directory(user)
             payload = b'quota-backed retained bytes'
             kind, operation, candidate = 'native_fork_v1', 'quota-fork', 'quota-candidate'
+            admission = db.capture_chat_write_admission()
             with db.transaction() as conn:
-                db.native_forks.reserve_operation(native_owner, kind, operation, 'sha256:quota', {'title': 'Quota'}, conn=conn)
+                db.native_forks.reserve_operation(native_owner, kind, operation, 'sha256:quota', {'title': 'Quota'}, admission=admission, conn=conn)
                 attempt = db.native_forks.claim_attempt(native_owner, kind, operation, 'sha256:quota', now=datetime.now(timezone.utc), conn=conn)
                 db.native_assets.reserve_candidate(native_owner, kind, operation, 'sha256:quota', attempt.generation,
                     candidate, 'a' * 32, 'quota-upload', hashlib.sha256(payload).hexdigest(), len(payload),

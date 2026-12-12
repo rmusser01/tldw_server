@@ -5,14 +5,16 @@
 import copy
 import html
 import importlib
+import json
 import mimetypes
 import os
 import stat
 import tempfile
 from html.parser import HTMLParser
+from io import BytesIO
 from pathlib import Path
 from types import ModuleType
-from typing import Optional, Union
+from typing import BinaryIO, Optional, Union
 
 #
 # 3rd-party Libraries
@@ -99,19 +101,130 @@ def _get_python_magic_module():
     return _python_magic
 
 
-def _is_epub_archive(file_path: Path) -> bool:
+_BOUNDED_ZIP_METADATA_METHODS = frozenset({zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED})
+
+
+def _is_epub_archive(source: Path | BinaryIO) -> bool:
     """Return True when a ZIP-shaped file has the required EPUB marker."""
     try:
-        with zipfile.ZipFile(file_path, "r") as archive:
+        with zipfile.ZipFile(source, "r") as archive:
             expected = b"application/epub+zip"
             entry = archive.getinfo("mimetype")
             if entry.file_size != len(expected):
+                return False
+            if not isinstance(source, Path) and entry.compress_type not in _BOUNDED_ZIP_METADATA_METHODS:
                 return False
             with archive.open(entry, "r", pwd=None) as handle:
                 marker = handle.read(len(expected) + 1)
     except (OSError, KeyError, RuntimeError, zipfile.BadZipFile, zipfile.LargeZipFile):
         return False
     return marker == expected
+
+
+def _zip_buffer_mime(payload: bytes, metadata_limit: int | float) -> str:
+    """Use container metadata for EPUB and supported Office documents."""
+    from defusedxml import ElementTree
+    from defusedxml.common import DefusedXmlException
+
+    supported_mimes = {
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    }
+
+    def read_xml(archive: zipfile.ZipFile, entry: zipfile.ZipInfo):
+        # These methods honor ZipExtFile's output bound while reading the member.
+        if entry.compress_type not in _BOUNDED_ZIP_METADATA_METHODS:
+            raise ValueError("Unsupported upload package metadata compression")
+        with archive.open(entry) as source:
+            return ElementTree.fromstring(source.read(entry.file_size + 1))
+
+    content_types = "{http://schemas.openxmlformats.org/package/2006/content-types}"
+    try:
+        with zipfile.ZipFile(BytesIO(payload)) as archive:
+            manifest_entry = archive.getinfo("[Content_Types].xml")
+            if manifest_entry.file_size > metadata_limit:
+                return "application/zip"
+            manifest = read_xml(archive, manifest_entry)
+            names = set(archive.namelist())
+            overrides = set()
+            defaults = []
+            for part in manifest:
+                content_type = part.get("ContentType", "")
+                mime = content_type.removesuffix(".main+xml")
+                if mime == content_type or mime not in supported_mimes:
+                    continue
+                if part.tag == content_types + "Override" and part.get("PartName", "").removeprefix("/") in names:
+                    overrides.add(mime)
+                elif part.tag == content_types + "Default":
+                    defaults.append((part.get("Extension", "").lower(), mime))
+            if overrides:
+                return overrides.pop() if len(overrides) == 1 else "application/zip"
+            if defaults and "_rels/.rels" in names:
+                relationships_entry = archive.getinfo("_rels/.rels")
+                if manifest_entry.file_size + relationships_entry.file_size > metadata_limit:
+                    return "application/zip"
+                document_targets = set()
+                for relationship in read_xml(archive, relationships_entry):
+                    target = relationship.get("Target", "").removeprefix("/")
+                    if (
+                        relationship.get("Type", "").endswith("/officeDocument")
+                        and relationship.get("TargetMode", "Internal") == "Internal" and target in names
+                    ):
+                        document_targets.add(Path(target).suffix.removeprefix(".").lower())
+                mimes = {mime for extension, mime in defaults if extension in document_targets}
+                if mimes:
+                    return mimes.pop() if len(mimes) == 1 else "application/zip"
+    except (OSError, KeyError, RuntimeError, ValueError, ElementTree.ParseError, DefusedXmlException,
+            zipfile.BadZipFile, zipfile.LargeZipFile):
+        pass
+    if _is_epub_archive(BytesIO(payload)):
+        return "application/epub+zip"
+    return "application/zip"
+
+
+def _compound_buffer_mime(payload: bytes) -> str | None:
+    """Read the first compound-file directory sector for legacy Office streams."""
+    if len(payload) < 512 or payload[28:30] != b"\xfe\xff":
+        return None
+    sector_shift = int.from_bytes(payload[30:32], "little")
+    if sector_shift not in (9, 12):
+        return None
+    sector_size = 1 << sector_shift
+    start = (int.from_bytes(payload[48:52], "little") + 1) * sector_size
+    end = start + sector_size
+    if end > len(payload):
+        return None
+
+    stream_names = set()
+    for offset in range(start, end, 128):
+        entry = payload[offset:offset + 128]
+        name_length = int.from_bytes(entry[64:66], "little")
+        if entry[66] == 2 and 2 <= name_length <= 64 and name_length % 2 == 0:
+            stream_names.add(entry[:name_length - 2])
+    if "__nameid_version1.0".encode("utf-16-le") in stream_names:
+        return "application/vnd.ms-outlook"
+    if {"PowerPoint Document".encode("utf-16-le"), "Current User".encode("utf-16-le")} & stream_names:
+        return "application/vnd.ms-powerpoint"
+    if {"Workbook".encode("utf-16-le"), "Book".encode("utf-16-le")} & stream_names:
+        return "application/vnd.ms-excel"
+    return None
+
+
+def _buffer_magic(payload: bytes, metadata_limit: int | float) -> str:
+    """Detect bounded bytes without suggesting a reopenable filename to PureMagic."""
+    from_stream = getattr(puremagic, "from_stream")  # noqa: B009
+    if payload.startswith(b"PK\x03\x04"):
+        return _zip_buffer_mime(payload, metadata_limit)
+    if payload.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
+        compound_mime = _compound_buffer_mime(payload)
+        if compound_mime is not None:
+            return compound_mime
+    if payload.lstrip().startswith((b"{", b"[")):
+        with contextlib.suppress(ValueError, RecursionError):
+            json.loads(payload)
+            return "application/json"
+    return from_stream(BytesIO(payload), mime=True)
 
 
 class FileValidationError(Exception):
@@ -509,11 +622,13 @@ class FileValidator:
             logging.warning("Yara scanning disabled: rules unavailable")
 
     def _scan_file_with_yara(self, file_path: Path) -> tuple[bool, list[str]]:
+        return self._scan_with_yara(filepath=str(file_path))
+
+    def _scan_with_yara(self, **source: str | bytes) -> tuple[bool, list[str]]:
         if not self.yara_available or not self.compiled_yara_rules:
             return True, []
         try:
-            # Prefer scanning bytes to handle various file-like objects if path is abstract
-            matches = self.compiled_yara_rules.match(filepath=str(file_path))
+            matches = self.compiled_yara_rules.match(**source)
             if matches:
                 match_details = [f"Rule:'{m.rule}',NS:'{m.namespace}',Tags:{m.tags},Meta:{m.meta}" for m in matches]
                 logging.warning("Yara scan rejected file (match_count={})", len(matches))
@@ -555,19 +670,42 @@ class FileValidator:
             allowed_mimetypes_override: Optional[set[str]] = None,
             max_size_mb_override: Optional[Union[int, float]] = None
     ) -> ValidationResult:
+        return self._validate_source(
+            Path(file_path), original_filename, media_type_key,
+            allowed_extensions_override, allowed_mimetypes_override, max_size_mb_override,
+        )
+
+    def validate_bytes(
+        self, payload: bytes, *, original_filename: str, media_type_key: str,
+        allowed_extensions_override: set[str] | None = None,
+        allowed_mimetypes_override: set[str] | None = None,
+        max_size_mb_override: int | float | None = None,
+    ) -> ValidationResult:
+        """Validate an already bounded payload with the same configured upload policy."""
+        return self._validate_source(
+            payload, original_filename, media_type_key,
+            allowed_extensions_override, allowed_mimetypes_override, max_size_mb_override,
+        )
+
+    def _validate_source(
+        self, source: Path | bytes, original_filename: str | None, media_type_key: str | None,
+        allowed_extensions_override: set[str] | None, allowed_mimetypes_override: set[str] | None,
+        max_size_mb_override: int | float | None,
+    ) -> ValidationResult:
         issues: list[str] = []
-        current_file_path = Path(file_path)
+        current_file_path = source if isinstance(source, Path) else None
+        payload = source if isinstance(source, bytes) else None
 
         # Determine original filename if not provided
-        _original_filename = original_filename or current_file_path.name
-        disk_candidates = _extension_candidates(current_file_path.name)
+        _original_filename = original_filename or (current_file_path.name if current_file_path is not None else "")
+        disk_candidates = _extension_candidates(current_file_path.name) if current_file_path is not None else []
         disk_file_ext = disk_candidates[0] if disk_candidates else None
 
         # 1. Check existence and if it's a file
-        if not current_file_path.exists():
+        if current_file_path is not None and not current_file_path.exists():
             issues.append(f"File does not exist: {current_file_path}")
             return ValidationResult(False, issues, current_file_path, detected_extension=disk_file_ext)
-        if not current_file_path.is_file():
+        if current_file_path is not None and not current_file_path.is_file():
             issues.append(f"Path is not a file: {current_file_path}")
             return ValidationResult(False, issues, current_file_path, detected_extension=disk_file_ext)
 
@@ -628,13 +766,13 @@ class FileValidator:
 
         # 2. Check size
         try:
-            file_size = current_file_path.stat().st_size
+            file_size = current_file_path.stat().st_size if payload is None else len(payload)
         except OSError as e:
             issues.append(f"Could not get file size for {current_file_path}: {e}")
             return ValidationResult(False, issues, current_file_path, detected_extension=disk_file_ext)
 
         if file_size == 0:
-            issues.append(f"File is empty: {current_file_path}")
+            issues.append(f"File is empty: {current_file_path or _original_filename}")
             # Typically an error for uploads, but malware scan might still run if configured
             # For now, let's assume it's an error that prevents further validation for most cases
             return ValidationResult(False, issues, current_file_path, detected_extension=disk_file_ext)
@@ -671,12 +809,17 @@ class FileValidator:
             {mt.lower() for mt in final_allowed_mimetypes} if final_allowed_mimetypes else None
         )
         fallback_mime_type, _ = mimetypes.guess_type(_original_filename)
-        if not fallback_mime_type:
+        if not fallback_mime_type and current_file_path is not None:
             fallback_mime_type, _ = mimetypes.guess_type(str(current_file_path))
         if self.magic_available:
             try:
                 # Constant getattr retains AttributeError fallback if cached availability outlives the module.
-                detected_mime_type = getattr(puremagic, "from_file")(str(current_file_path), mime=True)  # noqa: B009
+                detected_mime_type = (
+                    getattr(puremagic, "from_file")(str(current_file_path), mime=True)  # noqa: B009
+                    if payload is None else _buffer_magic(
+                        payload, final_max_size_bytes if final_max_size_bytes is not None else len(payload),
+                    )
+                )
                 if detected_mime_type:
                     detected_mime_type = detected_mime_type.strip()
                     mime_detection_source = "magic"
@@ -684,8 +827,12 @@ class FileValidator:
                         # HTML magic is offset-zero; legal leading whitespace can
                         # otherwise become generic text in the file deep scan.
                         with contextlib.suppress(*_UPLOAD_SINK_NONCRITICAL_EXCEPTIONS):
-                            with current_file_path.open("rb") as source:
-                                prefix = source.read(4096).lstrip(b" \t\r\n\f")
+                            if current_file_path is not None:
+                                with current_file_path.open("rb") as handle:
+                                    prefix = handle.read(4096)
+                            else:
+                                prefix = payload[:4096]
+                            prefix = prefix.lstrip(b" \t\r\n\f")
                             if prefix.startswith(b"\xef\xbb\xbf"):
                                 prefix = prefix[3:].lstrip(b" \t\r\n\f")
                             if getattr(puremagic, "from_string")(prefix, mime=True) == "text/html":  # noqa: B009
@@ -696,7 +843,10 @@ class FileValidator:
                 mime_detection_source = "fallback"
         elif self.python_magic_available and self._python_magic_mime is not None:
             try:
-                detected_mime_type = self._python_magic_mime.from_file(str(current_file_path))
+                detected_mime_type = (
+                    self._python_magic_mime.from_file(str(current_file_path))
+                    if payload is None else self._python_magic_mime.from_buffer(payload)
+                )
                 if detected_mime_type:
                     detected_mime_type = str(detected_mime_type).strip()
                     mime_detection_source = "python-magic"
@@ -727,7 +877,7 @@ class FileValidator:
                         media_type_key == "ebook"
                         and detected_lower in {"application/zip", "application/x-zip-compressed"}
                         and ".epub" in claimed_candidates
-                        and _is_epub_archive(current_file_path)
+                        and _is_epub_archive(current_file_path if payload is None else BytesIO(payload))
                     )
                     if is_epub_zip:
                         detected_mime_type = "application/epub+zip"
@@ -783,7 +933,9 @@ class FileValidator:
                     issues.clear()
 
         # 5. Malware Scan (Yara)
-        is_safe_yara, yara_match_details = self._scan_file_with_yara(current_file_path)
+        is_safe_yara, yara_match_details = (
+            self._scan_file_with_yara(current_file_path) if payload is None else self._scan_with_yara(data=payload)
+        )
         if not is_safe_yara:
             issues.append(f"Potential threat detected by Yara in '{_original_filename}'.")
             issues.extend([f"  Yara: {detail}" for detail in yara_match_details])

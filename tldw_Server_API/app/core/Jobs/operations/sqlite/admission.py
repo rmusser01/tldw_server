@@ -6,8 +6,14 @@ import json
 import sqlite3
 from collections.abc import Callable
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from tldw_Server_API.app.core.DB_Management.chat_assets_jobs_repository import (
+    SQLITE_NEXT_COPY_SAFE_JOB_ID,
+    UNQUALIFIED,
+    ChatJobsCopyError,
+    ChatJobsCopyRepository,
+)
 from tldw_Server_API.app.core.DB_Management.jobs_failed_requeue import count_recent_job_admissions
 from tldw_Server_API.app.core.Jobs.operations.contracts import (
     AdmissionRejectionReason,
@@ -22,6 +28,9 @@ from ...resource_contracts import ResourceAdmission, ResourceAdmissionRequest
 from ...resource_policy import reject_resource_required, validate_resource_command
 from ..resource import ResourceCreation, lookup_resource_admission
 from .resource import SQLiteResourceAdmissionStore
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.chacha.chat_copy_authority import ChatCopyAuthority
 
 _MAX_QUEUED_MESSAGE = "Quota exceeded: max queued per user/domain"
 _SUBMITS_PER_MINUTE_MESSAGE = "Quota exceeded: submits per minute"
@@ -210,44 +219,24 @@ def _insert_job(
 
     if resource_creation is None:
         reject_resource_required(command.domain, command.job_type)
-    if resource_creation is None and ignore_idempotency_conflict:
-        sql = """
-        INSERT OR IGNORE INTO jobs (
-          uuid, domain, queue, job_type, owner_user_id, project_id, batch_group,
+    verb = "INSERT OR IGNORE" if ignore_idempotency_conflict else "INSERT"
+    resource_columns = ""
+    resource_params = ""
+    if resource_creation is not None:
+        resource_columns = (
+            ", resource, resource_authority_uuid, resource_generation, "
+            "resource_settings_json, resource_settings_fingerprint"
+        )
+        resource_params = ", ?, ?, ?, ?, ?"
+    sql = f"""
+        {verb} INTO jobs (
+          id, uuid, domain, queue, job_type, owner_user_id, project_id, batch_group,
           idempotency_key, payload, result, status, priority, max_retries,
           expired_lease_policy, quarantine_threshold, retry_count, available_at,
-          created_at, updated_at, request_id, trace_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'queued', ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
-        """
-    elif resource_creation is None:
-        sql = """
-        INSERT INTO jobs (
-          uuid, domain, queue, job_type, owner_user_id, project_id, batch_group,
-          idempotency_key, payload, result, status, priority, max_retries,
-          expired_lease_policy, quarantine_threshold, retry_count, available_at,
-          created_at, updated_at, request_id, trace_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'queued', ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
-        """
-    elif ignore_idempotency_conflict:
-        sql = """
-        INSERT OR IGNORE INTO jobs (
-          uuid, domain, queue, job_type, owner_user_id, project_id, batch_group,
-          idempotency_key, payload, result, status, priority, max_retries,
-          expired_lease_policy, quarantine_threshold, retry_count, available_at,
-          created_at, updated_at, request_id, trace_id,
-          resource, resource_authority_uuid, resource_generation, resource_settings_json, resource_settings_fingerprint
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'queued', ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """
-    else:
-        sql = """
-        INSERT INTO jobs (
-          uuid, domain, queue, job_type, owner_user_id, project_id, batch_group,
-          idempotency_key, payload, result, status, priority, max_retries,
-          expired_lease_policy, quarantine_threshold, retry_count, available_at,
-          created_at, updated_at, request_id, trace_id,
-          resource, resource_authority_uuid, resource_generation, resource_settings_json, resource_settings_fingerprint
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'queued', ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """
+          created_at, updated_at, request_id, trace_id{resource_columns}
+        ) VALUES ({SQLITE_NEXT_COPY_SAFE_JOB_ID}, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'queued',
+                  ?, ?, ?, ?, 0, ?, ?, ?, ?, ?{resource_params})
+    """  # nosec B608 - all interpolated SQL is static, including the id allocator.
     before_changes = int(getattr(conn, "total_changes", 0))
     conn.execute(
         sql,
@@ -293,6 +282,7 @@ def create_job_admission(
     pre_admission_lookup: Callable[[sqlite3.Connection], dict[str, Any] | None] | None = None,
     resource_request: ResourceAdmissionRequest | None = None,
     prepare_command: Callable[[CreateJobCommand], CreateJobCommand | AdmissionResult] | None = None,
+    chat_copy_admission: ChatCopyAuthority | None = None,
 ) -> AdmissionResult | ResourceAdmission:
     """Create or replay a queued job admission inside a SQLite transaction."""
 
@@ -310,10 +300,19 @@ def create_job_admission(
     available_at_sql = _sqlite_timestamp(available_at) if available_at else None
 
     quota_enabled = bool(command.owner_user_id and (max_queued_quota or submits_per_minute_quota))
-    if quota_enabled or begin_immediate or resource_request is not None or replay_only_error is not None:
+    if (
+        quota_enabled or begin_immediate or resource_request is not None
+        or replay_only_error is not None or chat_copy_admission is not None
+    ):
         conn.execute("BEGIN IMMEDIATE")
 
     with conn:
+        chat_copies = None
+        if chat_copy_admission is not None:
+            chat_copies = ChatJobsCopyRepository(conn, postgres=False)
+            existing = chat_copies.prepare_admission(command, chat_copy_admission)
+            if existing is not None:
+                return AdmissionResult.existing(row=existing)
         if resource_request is not None:
             conn.execute("SAVEPOINT jobs_resource_admission")
             store = SQLiteResourceAdmissionStore(conn)
@@ -355,6 +354,8 @@ def create_job_admission(
                     return ResourceAdmission("rejected", None, quota_result)
                 return quota_result
 
+        if chat_copy_admission is not None and chat_copies is not None:
+            chat_copies.register(command, chat_copy_admission, job_uuid=uuid_value)
         if command.idempotency_key:
             row_id = _insert_job(
                 conn,
@@ -366,6 +367,10 @@ def create_job_admission(
                 ignore_idempotency_conflict=True,
             )
             inserted = row_id is not None
+            if chat_copies is not None:
+                if row_id is None:
+                    raise ChatJobsCopyError(UNQUALIFIED)
+                chat_copies.attach(job_uuid=uuid_value, job_id=row_id)
             row = _row_to_dict(
                 conn.execute(
                     "SELECT * FROM jobs WHERE domain = ? AND queue = ? AND job_type = ? AND idempotency_key = ? AND owner_user_id IS ?",
@@ -409,6 +414,10 @@ def create_job_admission(
             ignore_idempotency_conflict=False,
             **({"resource_creation": resource_creation} if resource_creation is not None else {}),
         )
+        if chat_copies is not None:
+            if job_id is None:
+                raise ChatJobsCopyError(UNQUALIFIED)
+            chat_copies.attach(job_uuid=uuid_value, job_id=job_id)
         row = _row_to_dict(conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone())
         if not row:
             row = {

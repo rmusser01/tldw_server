@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import date, datetime
 from json import JSONDecodeError
 from typing import Any
@@ -14,7 +15,19 @@ from pydantic import ValidationError
 
 from tldw_Server_API.app.core.Chat_Macros.exceptions import MacroStorageError
 from tldw_Server_API.app.core.Chat_Macros.models import MacroBranchRecord, MacroRunRecord
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.config_sections.chat import chat_erasure_enabled
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.chacha.macro_admission_schema import (
+    NULL_CONTENT_FIELDS,
+    require_macro_admission_catalog,
+)
+from tldw_Server_API.app.core.DB_Management.chacha.native_fork_store import NativeForkStoreError
+from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import (
+    NativeAdmission,
+    decode_native_admission,
+    encode_native_admission,
+)
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 
 _TERMINAL_RUN_STATUSES = {"completed", "failed", "cancelled"}
 
@@ -55,6 +68,7 @@ class ChatMacroRepository:
         """Verify that the expected chat macro tables are available."""
         try:
             with self.db.transaction() as conn:
+                self._qualify(conn)
                 conn.execute("SELECT 1 FROM chat_macro_registry LIMIT 1")
                 conn.execute("SELECT 1 FROM chat_macro_settings LIMIT 1")
                 conn.execute("SELECT 1 FROM chat_macro_runs LIMIT 1")
@@ -231,6 +245,165 @@ class ChatMacroRepository:
             )
         return updated
 
+    def _qualify(self, conn: Any) -> None:
+        """Verify authority on the actual operation connection, never repair it."""
+        try:
+            require_macro_admission_catalog(
+                conn, postgres=self.db.backend_type == BackendType.POSTGRESQL, base_ddl=self.db._CHAT_MACROS_SCHEMA_SQL
+            )
+        except ValueError as exc:
+            raise ConflictError("native_owner_macro_catalog_invalid", entity="chat_macro_runs") from exc
+
+    def original_admission(self, run: MacroRunRecord) -> NativeAdmission:
+        """Decode only the stored original and require the configured DB owner."""
+        if run.user_id != self.db.client_id:
+            raise ConflictError("native_owner_mismatch", entity="chat_macro_runs")
+        if run.chat_admission_json is None:
+            raise ConflictError("native_owner_admission_required", entity="chat_macro_runs")
+        try:
+            return decode_native_admission(run.chat_admission_json, expected_client_id=run.user_id)
+        except ValueError as exc:
+            raise ConflictError("native_owner_macro_admission_invalid", entity="chat_macro_runs") from exc
+
+    @contextmanager
+    def admitted_run(
+        self, run_id: str, *, admission: NativeAdmission | None = None
+    ) -> Iterator[tuple[Any, MacroRunRecord, NativeAdmission]]:
+        """Complete identity preflight, then acquire owner before the exact run lock."""
+        with self.db.transaction() as preflight:
+            self._qualify(preflight)
+            stored = self.get_run(run_id)
+        if stored is None:
+            raise MacroStorageError(f"macro run not found: {run_id}")
+        original = self.original_admission(stored)
+        if admission is not None and admission != original:
+            raise ConflictError("native_owner_mismatch", entity="chat_macro_runs")
+        with self.db.transaction() as conn:
+            self._qualify(conn)
+            self.db.require_chat_write_admission(original, conn=conn)
+            query = (
+                "SELECT * FROM chat_macro_runs WHERE run_id=? AND user_id=? FOR UPDATE"
+                if self.db.backend_type == BackendType.POSTGRESQL
+                else "SELECT * FROM chat_macro_runs WHERE run_id=? AND user_id=?"
+            )
+            row = conn.execute(
+                query,
+                (run_id, self.db.client_id),
+            ).fetchone()
+            if row is None:
+                raise MacroStorageError(f"macro run not found: {run_id}")
+            current = self._map_run(row)
+            if current.chat_admission_json != stored.chat_admission_json:
+                raise ConflictError("native_owner_mismatch", entity="chat_macro_runs")
+            if current.erased_epoch is not None:
+                raise ConflictError("native_owner_macro_run_erased", entity="chat_macro_runs")
+            yield conn, current, original
+
+    def get_publishable_run(self, run_id: str, *, admission: NativeAdmission | None = None) -> MacroRunRecord:
+        """Linearize one content publication against the original owner fence."""
+        with self.admitted_run(run_id, admission=admission) as (_, run, _original):
+            return run
+
+    def _read_branches(self, run_id: str, *, conn: Any) -> list[MacroBranchRecord]:
+        rows = conn.execute(
+            "SELECT * FROM chat_macro_run_branches WHERE run_id=? ORDER BY created_at,step_id", (run_id,),
+        ).fetchall()
+        return [self._map_branch(row) for row in rows]
+
+    def get_publishable_detail(self, run_id: str) -> tuple[MacroRunRecord, list[MacroBranchRecord]]:
+        """Read a run and its branches under a single publication fence."""
+        with self.admitted_run(run_id) as (conn, run, _original):
+            return run, self._read_branches(run_id, conn=conn)
+
+    def get_pre_cutover_detail(self, run_id: str) -> tuple[MacroRunRecord, list[MacroBranchRecord]]:
+        """Display a predecessor run while its owner is still before erasure cutover."""
+        if chat_erasure_enabled():
+            raise ConflictError("native_owner_admission_required", entity="chat_macro_runs")
+        with self.db.transaction() as conn:
+            self._qualify(conn)
+            try:
+                owner = self.db.native_owners.lock(self.db.client_id, conn=conn, create=False)
+            except NativeForkStoreError as exc:
+                if exc.code != "native_owner_namespace_missing":
+                    raise ConflictError(exc.code, entity="chat_macro_runs") from exc
+                owner = None
+            row = conn.execute(
+                "SELECT * FROM chat_macro_runs WHERE run_id=? AND user_id=? "
+                "AND chat_admission_json IS NULL AND erased_epoch IS NULL",
+                (run_id, self.db.client_id),
+            ).fetchone()
+            if row is None:
+                raise ConflictError("native_owner_admission_required", entity="chat_macro_runs")
+            branches = self._read_branches(run_id, conn=conn)
+            if owner is None:
+                # A first owner row may have appeared while the legacy detail was read.
+                owner = conn.execute(
+                    "SELECT state,admission_epoch,writer_protocol_version FROM native_chat_owner_lifecycle WHERE client_id=?",
+                    (self.db.client_id,),
+                ).fetchone()
+            if owner is not None and (
+                owner["state"] != "open" or owner["admission_epoch"] != 0 or owner["writer_protocol_version"] != 0
+            ):
+                raise ConflictError("native_owner_admission_required", entity="chat_macro_runs")
+            return self._map_run(row), branches
+
+    def mark_run_erased(self, run_id: str, *, closed_epoch: int, conn: Any) -> None:
+        """Scrub one attributable run while the exact owner closure is held."""
+        state = self.db._connection_state()
+        raw = getattr(conn, "_connection", conn)
+        valid = raw is getattr(state, "conn", None)
+        if self.db.backend_type == BackendType.POSTGRESQL:
+            valid = bool(
+                valid
+                and getattr(conn, "_db", None) is self.db
+                and getattr(state, "tx_depth", 0) > 0
+                and not raw.autocommit
+                and raw.info.transaction_status.name == "INTRANS"
+            )
+        else:
+            valid = valid and bool(getattr(raw, "in_transaction", False))
+        if not valid or type(closed_epoch) is not int or closed_epoch <= 0:
+            raise ConflictError("native_owner_macro_cleanup_invalid", entity="chat_macro_runs")
+        self._qualify(conn)
+        try:
+            owner = self.db.native_owners.lock(self.db.client_id, conn=conn, create=False)
+        except NativeForkStoreError as exc:
+            raise ConflictError(exc.code, entity="chat_macro_runs") from exc
+        if owner["state"] != "erasing" or owner["admission_epoch"] != closed_epoch:
+            raise ConflictError("native_owner_epoch_stale", entity="chat_macro_runs")
+        query = (
+            "SELECT * FROM chat_macro_runs WHERE run_id=? AND user_id=? FOR UPDATE"
+            if self.db.backend_type == BackendType.POSTGRESQL
+            else "SELECT * FROM chat_macro_runs WHERE run_id=? AND user_id=?"
+        )
+        row = conn.execute(
+            query,
+            (run_id, self.db.client_id),
+        ).fetchone()
+        if row is None:
+            raise MacroStorageError(f"macro run not found: {run_id}")
+        run = self._map_run(row)
+        if run.chat_admission_json is None:
+            raise ConflictError("native_owner_macro_legacy_attribution_required", entity="chat_macro_runs")
+        original = self.original_admission(run)
+        if original.owner_namespace_id != owner["owner_namespace_id"]:
+            raise ConflictError("native_owner_namespace_stale", entity="chat_macro_runs")
+        if original.epoch >= closed_epoch:
+            raise ConflictError("native_owner_epoch_stale", entity="chat_macro_runs")
+        if run.erased_epoch is not None:
+            if run.erased_epoch != closed_epoch:
+                raise ConflictError("native_owner_epoch_stale", entity="chat_macro_runs")
+            return
+        conn.execute("DELETE FROM chat_macro_run_branches WHERE run_id=?", (run_id,))
+        # Only the fixed internal content-column tuple contributes SQL identifiers.
+        cleared = ", ".join(name + "=NULL" for name in NULL_CONTENT_FIELDS)
+        conn.execute(
+            "UPDATE chat_macro_runs SET erased_epoch=?, status='cancelled',macro_name='',macro_command='',normalized_args='{}',completed_at=CURRENT_TIMESTAMP,"  # nosec B608 - fixed scrubbed column list.
+            + cleared
+            + " WHERE run_id=? AND user_id=?",
+            (closed_epoch, run_id, self.db.client_id),
+        )
+
     def create_run(
         self,
         *,
@@ -238,6 +411,7 @@ class ChatMacroRepository:
         macro_name: str,
         macro_command: str,
         normalized_args: dict[str, Any],
+        admission: NativeAdmission,
         run_id: str | None = None,
         macro_source: str | None = None,
         macro_version: int | None = None,
@@ -254,16 +428,22 @@ class ChatMacroRepository:
     ) -> MacroRunRecord:
         """Create a macro run record."""
         saved_run_id = run_id or uuid.uuid4().hex
+        if not isinstance(admission, NativeAdmission):
+            raise ConflictError("native_owner_admission_required", entity="chat_macro_runs")
+        if user_id != self.db.client_id or admission.client_id != user_id:
+            raise ConflictError("native_owner_mismatch", entity="chat_macro_runs")
         with self.db.transaction() as conn:
+            self._qualify(conn)
+            self.db.require_chat_write_admission(admission, conn=conn)
             conn.execute(
                 """
                 INSERT INTO chat_macro_runs (
                     run_id, user_id, macro_name, macro_command, macro_source,
                     macro_version, macro_digest, status, surface, conversation_id,
                     workspace_id, acp_session_id, normalized_args, output_profile,
-                    context_snapshot, model_selection, status_message_id
+                    context_snapshot, model_selection, status_message_id, chat_admission_json
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     saved_run_id,
@@ -283,9 +463,10 @@ class ChatMacroRepository:
                     _json_dumps(context_snapshot) if context_snapshot is not None else None,
                     _json_dumps(model_selection) if model_selection is not None else None,
                     status_message_id,
+                    encode_native_admission(admission),
                 ),
             )
-        run = self.get_run(saved_run_id)
+        run = self.get_publishable_run(saved_run_id, admission=admission)
         if run is None:
             raise MacroStorageError("macro run insert did not produce a row")
         return run
@@ -294,8 +475,8 @@ class ChatMacroRepository:
         """Fetch one macro run by id."""
         with self.db.transaction() as conn:
             row = conn.execute(
-                "SELECT * FROM chat_macro_runs WHERE run_id = ?",
-                (run_id,),
+                "SELECT * FROM chat_macro_runs WHERE run_id = ? AND user_id = ?",
+                (run_id, self.db.client_id),
             ).fetchone()
         return self._map_run(row) if row is not None else None
 
@@ -309,7 +490,7 @@ class ChatMacroRepository:
         status_message_id: str | None = None,
     ) -> MacroRunRecord:
         """Update run status and return the saved row."""
-        with self.db.transaction() as conn:
+        with self.admitted_run(run_id) as (conn, _run, _original):
             conn.execute(
                 """
                 UPDATE chat_macro_runs
@@ -350,7 +531,7 @@ class ChatMacroRepository:
 
     def request_cancel(self, run_id: str) -> MacroRunRecord:
         """Mark a run as cancel-requested."""
-        with self.db.transaction() as conn:
+        with self.admitted_run(run_id) as (conn, _run, _original):
             conn.execute(
                 """
                 UPDATE chat_macro_runs
@@ -389,7 +570,7 @@ class ChatMacroRepository:
     ) -> MacroBranchRecord:
         """Insert or update a branch record for one run step."""
         saved_branch_id = branch_id or uuid.uuid4().hex
-        with self.db.transaction() as conn:
+        with self.admitted_run(run_id) as (conn, _run, _original):
             conn.execute(
                 """
                 INSERT INTO chat_macro_run_branches (
@@ -448,17 +629,8 @@ class ChatMacroRepository:
 
     def list_branches(self, run_id: str) -> list[MacroBranchRecord]:
         """List branch records for a run."""
-        with self.db.transaction() as conn:
-            rows = conn.execute(
-                """
-                SELECT *
-                FROM chat_macro_run_branches
-                WHERE run_id = ?
-                ORDER BY created_at ASC, step_id ASC
-                """,
-                (run_id,),
-            ).fetchall()
-        return [self._map_branch(row) for row in rows]
+        with self.admitted_run(run_id) as (conn, _run, _original):
+            return self._read_branches(run_id, conn=conn)
 
     def store_final_output(
         self,
@@ -468,7 +640,7 @@ class ChatMacroRepository:
         final_output_format: str,
     ) -> MacroRunRecord:
         """Store the final output generated by a macro run."""
-        with self.db.transaction() as conn:
+        with self.admitted_run(run_id) as (conn, _run, _original):
             cursor = conn.execute(
                 """
                 UPDATE chat_macro_runs
@@ -480,10 +652,7 @@ class ChatMacroRepository:
             )
         if cursor.rowcount == 0:
             raise MacroStorageError(f"macro run not found: {run_id}")
-        run = self.get_run(run_id)
-        if run is None:
-            raise MacroStorageError(f"macro run not found: {run_id}")
-        return run
+        return self.get_publishable_run(run_id, admission=_original)
 
     def mark_final_posted(
         self,
@@ -493,7 +662,7 @@ class ChatMacroRepository:
         post_idempotency_key: str,
     ) -> MacroRunRecord:
         """Record the final chat message created for a macro run."""
-        with self.db.transaction() as conn:
+        with self.admitted_run(run_id) as (conn, _run, _original):
             cursor = conn.execute(
                 """
                 UPDATE chat_macro_runs

@@ -5,7 +5,9 @@ import os
 import secrets
 import shutil
 import sqlite3
+import stat
 import tempfile
+from contextlib import closing, suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -37,6 +39,7 @@ from tldw_Server_API.app.core.DB_Management.admin_webhooks_repository import (
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.TopicMonitoring_DB import TopicAlert, TopicMonitoringDB
 from tldw_Server_API.app.core.DB_Management.Users_DB import UsersDB
+from tldw_Server_API.app.core.exceptions import StoragePathValidationError
 
 _ADMIN_USERNAME = "admin"
 _ADMIN_EMAIL = "admin@example.local"
@@ -490,9 +493,65 @@ def _seed_media_store(*, user_id: int, media_count: int) -> None:
         conn.commit()
 
 
+def _publish_chacha_fixture(path: Path, contents: bytes) -> None:
+    """Create a complete Chat fixture or verify an identical prior seed."""
+    if os.open not in os.supports_dir_fd or not hasattr(os, "O_NOFOLLOW"):
+        raise OSError("Chat fixture storage requires descriptor-relative creation")
+
+    parent_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+
+    def exact_prior_seed() -> bool:
+        try:
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
+        except FileNotFoundError:
+            return False
+        with os.fdopen(fd, "rb") as existing:
+            metadata = os.fstat(existing.fileno())
+            if (
+                stat.S_ISREG(metadata.st_mode)
+                and metadata.st_size == len(contents)
+                and existing.read(len(contents) + 1) == contents
+            ):
+                return True
+        raise FileExistsError("Chat database already exists")
+
+    try:
+        for suffix in ("-wal", "-shm", "-journal"):
+            try:
+                os.stat(path.name + suffix, dir_fd=parent_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            raise FileExistsError("Chat database sidecar already exists")
+
+        if exact_prior_seed():
+            os.fsync(parent_fd)
+            return
+
+        temporary_name = f".admin-e2e-chat-{secrets.token_hex(16)}"
+        output_fd = os.open(
+            temporary_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent_fd,
+        )
+        try:
+            with os.fdopen(output_fd, "wb") as output:
+                output.write(contents)
+                output.flush()
+                os.fsync(output.fileno())
+            try:
+                os.link(temporary_name, path.name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd, follow_symlinks=False)
+            except FileExistsError:
+                if not exact_prior_seed():
+                    raise
+        finally:
+            with suppress(FileNotFoundError):
+                os.unlink(temporary_name, dir_fd=parent_fd)
+        os.fsync(parent_fd)
+    finally:
+        os.close(parent_fd)
+
+
 def _seed_chacha_store(*, user_id: int, note_count: int, message_count: int) -> None:
-    chacha_db_path = DatabasePaths.get_chacha_db_path(user_id)
-    with _recreate_sqlite_db(chacha_db_path) as conn:
+    """Build the synthetic preview fixture without opening a file-backed Chat database."""
+    with closing(sqlite3.connect(":memory:")) as conn:
         conn.execute("CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, deleted INTEGER DEFAULT 0)")
         conn.execute(
             """
@@ -533,6 +592,14 @@ def _seed_chacha_store(*, user_id: int, note_count: int, message_count: int) -> 
             ("msg-deleted", "conv-1"),
         )
         conn.commit()
+        contents = conn.serialize()
+    try:
+        _publish_chacha_fixture(DatabasePaths.get_chacha_db_path(user_id), contents)
+    except (OSError, NotImplementedError, StoragePathValidationError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="admin_e2e_chat_fixture_path_unavailable",
+        ) from exc
 
 
 def _seed_audit_store(*, user_id: int, audit_count: int) -> None:
@@ -627,8 +694,8 @@ def _seed_audit_store(*, user_id: int, audit_count: int) -> None:
 
 
 def _seed_dsr_subject_store_data(*, user_id: int) -> None:
-    _seed_media_store(user_id=user_id, media_count=3)
     _seed_chacha_store(user_id=user_id, note_count=2, message_count=2)
+    _seed_media_store(user_id=user_id, media_count=3)
     _seed_audit_store(user_id=user_id, audit_count=2)
 
 

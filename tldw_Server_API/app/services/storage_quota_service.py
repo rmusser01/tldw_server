@@ -16,6 +16,7 @@ from cachetools import TTLCache
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
+from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject
 from tldw_Server_API.app.core.AuthNZ.exceptions import QuotaExceededError, StorageError, UserNotFoundError
 from tldw_Server_API.app.core.AuthNZ.profile_version import VersionedUserWriteGateway
 from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import (
@@ -25,6 +26,7 @@ from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import (
     _TransactionBoundPool,
     is_vn_item_source_ref,
 )
+from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import AuthnzNativeStorageRepo, NativeStorageUnavailable
 from tldw_Server_API.app.core.AuthNZ.repos.storage_quotas_repo import (
     DEFAULT_HARD_LIMIT_PCT,
     DEFAULT_SOFT_LIMIT_PCT,
@@ -35,6 +37,7 @@ from tldw_Server_API.app.core.AuthNZ.repos.storage_quotas_repo import (
 # Local imports
 from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings
 from tldw_Server_API.app.core.config import usage_quotas_enabled
+from tldw_Server_API.app.core.DB_Management.chacha.native_erasure_types import ErasedAssetIdentity, ErasedAssetReceipt
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import (
     NativeQuotaConflictError,
@@ -171,6 +174,7 @@ class StorageQuotaService:
 
     async def reserve_native_bytes(
         self, owner: NativeQuotaOwner, candidate_key: str, bytes_count: int,
+        *, chat_subject: FrozenChatSubject | None = None,
     ) -> NativeQuotaReservation:
         """Reserve the original allocation under existing quota-owner locks."""
         if isinstance(self.db_pool, _TransactionBoundPool):
@@ -181,12 +185,16 @@ class StorageQuotaService:
         NativeQuotaReservationStore.require_key(candidate_key)
         if not self._initialized:
             await self.initialize()
-        async with NativeQuotaReservationStore(self.db_pool).transaction(owner) as store:
-            user = await store.user(owner)
+        ledger = NativeQuotaReservationStore(self.db_pool)
+        await ledger.require_not_erased(owner.user_id, candidate_key)
+        async with ledger.transaction(owner, candidate_key=candidate_key) as store:
             existing = await store.resolve(owner, candidate_key)
+            user = await store.user(owner)
             if existing is not None:
                 if existing.size_bytes != bytes_count:
                     raise NativeQuotaConflictError('native_quota_identity_conflict')
+                if chat_subject is not None:
+                    await store.require_original_subject(owner, candidate_key, chat_subject)
                 return existing
             if not user['is_active']:
                 raise NativeQuotaConflictError('native_quota_user_unavailable')
@@ -205,7 +213,10 @@ class StorageQuotaService:
                     if not allowed and usage_quotas_enabled():
                         status = await pools.check_quota_status(**scope)
                         raise QuotaExceededError(status['used_mb'] + bytes_count / 1048576, status['quota_mb'])
-            return await store.insert(owner, candidate_key, bytes_count)
+            if chat_subject is None:
+                return await store.insert(owner, candidate_key, bytes_count)
+            original = await store.freeze_original(owner, chat_subject)
+            return await store.insert(owner, candidate_key, bytes_count, original_json=original)
 
     async def resolve_native_reservation(
         self, owner: NativeQuotaOwner, candidate_key: str,
@@ -216,8 +227,9 @@ class StorageQuotaService:
         if not self._initialized:
             await self.initialize()
         store = NativeQuotaReservationStore(self.db_pool)
+        existing = await store.resolve(owner, candidate_key)
         await store.user(owner)
-        return await store.resolve(owner, candidate_key)
+        return existing
 
     async def release_native_bytes(
         self, owner: NativeQuotaOwner, candidate_key: str,
@@ -228,12 +240,53 @@ class StorageQuotaService:
         NativeQuotaReservationStore.require_key(candidate_key)
         if not self._initialized:
             await self.initialize()
-        async with NativeQuotaReservationStore(self.db_pool).transaction(owner) as store:
-            await store.user(owner)
+        ledger = NativeQuotaReservationStore(self.db_pool)
+        await ledger.require_not_erased(owner.user_id, candidate_key)
+        async with ledger.transaction(owner, candidate_key=candidate_key) as store:
             existing = await store.resolve(owner, candidate_key)
+            await store.user(owner)
             if existing is None:
                 return None
             return await store.release(owner, candidate_key)
+
+    async def release_verified_native_bytes(
+        self, owner: NativeQuotaOwner, size_bytes: int, identity: ErasedAssetIdentity, *,
+        physical_ack: ErasedAssetReceipt, expected_stamp: str | None = None,
+    ) -> NativeQuotaReservation:
+        """Settle verified removal, requiring an existing allocation when a stamp was confirmed."""
+        if isinstance(self.db_pool, _TransactionBoundPool):
+            raise NativeQuotaConflictError("native_quota_requires_committed_authority")
+        if (
+            not isinstance(identity, ErasedAssetIdentity)
+            or physical_ack != ErasedAssetReceipt(identity, physical_erased=True, quota_erased=False)
+        ):
+            raise NativeStorageUnavailable("native_physical_erasure_unconfirmed")
+        if type(size_bytes) is not int or not 0 <= size_bytes <= 2**63 - 1:
+            raise ValueError("native_quota_size_required")
+        key = identity.quota_reservation_key
+        NativeQuotaReservationStore.require_key(key)
+        if not self._initialized:
+            await self.initialize()
+        async with NativeQuotaReservationStore(self.db_pool).transaction(owner, candidate_key=key) as store:
+            return await store.release_verified_original(owner, identity, size_bytes, expected_stamp=expected_stamp)
+
+    async def erase_released_reservation(
+        self, identity: ErasedAssetIdentity, *, physical_ack: ErasedAssetReceipt,
+    ) -> ErasedAssetReceipt:
+        """Record terminal quota acknowledgement on the original AuthNZ store."""
+        if isinstance(self.db_pool, _TransactionBoundPool):
+            raise NativeQuotaConflictError("native_quota_requires_committed_authority")
+        if not self._initialized:
+            await self.initialize()
+        return await AuthnzNativeStorageRepo(self.db_pool).erase_released_reservation(identity, physical_ack=physical_ack)
+
+    async def resolve_erased_reservation(self, identity: ErasedAssetIdentity) -> ErasedAssetReceipt | None:
+        """Reconcile an uncertain original quota acknowledgement without recreating it."""
+        if isinstance(self.db_pool, _TransactionBoundPool):
+            raise NativeQuotaConflictError("native_quota_requires_committed_authority")
+        if not self._initialized:
+            await self.initialize()
+        return await AuthnzNativeStorageRepo(self.db_pool).resolve_erased_reservation(identity)
 
     async def _with_native_usage(self, user_id: int, legacy: dict[str, Any]) -> dict[str, Any]:
         """Combine cached/scanned legacy bytes with current retained reservations once."""

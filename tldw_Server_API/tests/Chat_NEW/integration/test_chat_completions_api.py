@@ -18,9 +18,12 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import DEFAULT_CHARACTER_NAME, get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import try_get_job_manager
+from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject
+from tldw_Server_API.app.core.Chat_Macros import jobs as macro_jobs
 from tldw_Server_API.app.core.Chat_Macros.branch_runner import ChatMacroLLMBranchRunner
 from tldw_Server_API.app.core.Chat_Macros.context_snapshot import snapshot_from_mapping
 from tldw_Server_API.app.core.Chat_Macros.repository import ChatMacroRepository
+from tldw_Server_API.app.core.DB_Management.chacha.chat_copy_authority import ChatCopyAuthority
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.tests.chat_macros_test_helpers import FakeJobManager
 
@@ -32,7 +35,14 @@ def _install_isolated_chat_db(
     user_base = tmp_path / "user_databases" / "1"
     user_base.mkdir(parents=True)
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "user_databases"))
-    db = CharactersRAGDB(db_path=user_base / "ChaChaNotes.db", client_id="chat_macros_chat_test")
+    db = CharactersRAGDB(db_path=user_base / "ChaChaNotes.db", client_id="1")
+
+    async def admit(user_id, chat_db):
+        assert user_id == 1 and chat_db is db
+        admission = db.capture_chat_write_admission()
+        return ChatCopyAuthority(FrozenChatSubject(1, "test-pool", "1", admission.owner_namespace_id), admission)
+
+    monkeypatch.setattr(macro_jobs, "capture_macro_admission", admit)
     test_client.app.dependency_overrides[get_chacha_db_for_user] = lambda: db
     return db
 
@@ -269,7 +279,9 @@ class TestChatCompletionsEndpoint:
             assert queued["domain"] == "chat_macros"
             assert queued["job_type"] == "chat_macro_run"
             assert queued["payload"]["macro_run_id"] == macro_meta["run_id"]
-            assert queued["payload"]["normalized_args"]["question"] == ["What changed?"]
+            assert queued["payload"] == {
+                "macro_run_id": run.run_id, "chat_admission_json": run.chat_admission_json,
+            }
         finally:
             test_client.app.dependency_overrides.pop(get_chacha_db_for_user, None)
             test_client.app.dependency_overrides.pop(try_get_job_manager, None)

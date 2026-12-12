@@ -14,6 +14,12 @@ from loguru import logger
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
+import tldw_Server_API.app.api.v1.utils.chat_message_images as _chat_message_images
+import tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade as _Character_Chat_Lib_facade
+import tldw_Server_API.app.core.Character_Chat.character_conversation_factory as _character_conversation_factory
+import tldw_Server_API.app.core.Character_Chat.chat_settings_validation as _chat_settings_validation
+import tldw_Server_API.app.core.DB_Management.chacha.message_store as _message_store
+import tldw_Server_API.app.core.Sync.v2.server_origin as _server_origin
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     User,
     get_request_user,
@@ -28,7 +34,6 @@ from tldw_Server_API.app.api.v1.API_Deps.document_chat_scope import (
     get_document_chat_request,
     require_linked_document_chat,
 )
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 
 # Schemas
 from tldw_Server_API.app.api.v1.schemas.chat_conversation_schemas import (
@@ -49,6 +54,7 @@ from tldw_Server_API.app.api.v1.utils.chat_message_images import (
     read_messages_with_images,
 )
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 
 # Character chat helpers
 from tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade import (
@@ -65,6 +71,7 @@ from tldw_Server_API.app.core.Character_Chat.modules.character_prompt_presets im
 )
 from tldw_Server_API.app.core.Character_Chat.roleplay_resume_contract import RoleplayResumeConflictError
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import ConversationWriteTarget
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -72,7 +79,9 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     InputError,
 )
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
+from tldw_Server_API.app.core.DB_Management.Sync_DB_chat_erasure import SyncChatAuthorityError
 from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
+from tldw_Server_API.app.core.Sync.v2.factory import scoped_chat_sync_service
 from tldw_Server_API.app.core.Sync.v2.models import normalize_sync_timestamp
 from tldw_Server_API.app.core.Sync.v2.server_origin import (
     AppliedServerOriginObject,
@@ -85,12 +94,6 @@ from tldw_Server_API.app.core.Sync.v2.server_origin import (
     server_origin_stable_key,
 )
 from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
-import tldw_Server_API.app.api.v1.utils.chat_message_images as _chat_message_images
-import tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade as _Character_Chat_Lib_facade
-import tldw_Server_API.app.core.Character_Chat.character_conversation_factory as _character_conversation_factory
-import tldw_Server_API.app.core.Character_Chat.chat_settings_validation as _chat_settings_validation
-import tldw_Server_API.app.core.DB_Management.chacha.message_store as _message_store
-import tldw_Server_API.app.core.Sync.v2.server_origin as _server_origin
 
 _CHARACTER_MESSAGES_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -135,6 +138,8 @@ def _convert_db_message_to_response(msg_data: dict[str, Any]) -> MessageResponse
 
 
 def _message_sync_http_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, SyncChatAuthorityError):
+        return HTTPException(status_code=409, detail={"error_code": exc.error_code, "message": exc.error_code})
     if isinstance(exc, SyncServerOriginIdempotencyConflictError):
         envelope = exc.envelope
         return HTTPException(
@@ -545,6 +550,18 @@ async def send_message(
                 except ValueError as exc:
                     raise HTTPException(422, detail=str(exc)) from None
         document_write = {"document_media_uuid": str(document.media_uuid)} if document else {}
+        versioned = any(value is not None for value in (
+            message_data.tldw_history_selection_v1,
+            message_data.tldw_history_admission_v1,
+            message_data.tldw_history_existing_input_v1,
+        ))
+        sync_service = _active_message_sync_service(current_user, scope)
+        if sync_service is not None:
+            try:
+                sync_service = await scoped_chat_sync_service(sync_service, str(current_user.id), db=db, capture=True)
+            except SyncChatAuthorityError as exc:
+                raise _message_sync_http_error(exc) from exc
+        admission = db.capture_chat_write_admission() if not versioned and sync_service is None else None
         conversation = await _verify_message_send_access(db, chat_id, current_user, scope, message_data)
 
         # Map role to sender format used in database
@@ -569,12 +586,6 @@ async def send_message(
         extra_decoded_images = decoded_images[1:] if len(decoded_images) > 1 else []
 
         history_admission = None
-        versioned = any(value is not None for value in (
-            message_data.tldw_history_selection_v1,
-            message_data.tldw_history_admission_v1,
-            message_data.tldw_history_existing_input_v1,
-        ))
-        sync_service = _active_message_sync_service(current_user, scope)
         if document and sync_service is not None:
             raise HTTPException(409, detail={"status": "unsupported_history_capability", "code": "sync_owner_unsupported"})
         if message_data.metadata_extra is not None and (scope.scope_type != "workspace" or sync_service is not None):
@@ -694,6 +705,8 @@ async def send_message(
                 image_mime_type=image_mime_type,
                 sender_override=sender_override,
                 owner_user_id=current_user.id,
+                admission=admission,
+                target=ConversationWriteTarget(chat_id, conversation["source_incarnation_id"]),
                 **({"metadata_extra": message_data.metadata_extra} if message_data.metadata_extra is not None else {}),
             )
 
@@ -1451,6 +1464,7 @@ async def delete_message(
             )
         if sync_service is not None:
             try:
+                sync_service = await scoped_chat_sync_service(sync_service, str(current_user.id), db=db, capture=True)
                 conversation_id = str(message.get("conversation_id") or "")
                 tombstone_payload: dict[str, object] = {
                     "id": message_id,

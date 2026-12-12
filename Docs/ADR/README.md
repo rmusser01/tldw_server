@@ -176,6 +176,8 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-149](149-persona-video-packs-require-reviewed-raster-fallback.md) | Proposed | Require a reviewed raster and static fallback for each activated Persona video-pack revision. |
 | [ADR-150](150-research-workspace-study-publication.md) | Proposed | Commit native Research Study records and their replay receipts in one authenticated Workspace transaction. |
 | [ADR-151](151-webui-chat-workbench-consolidation-and-offline-shell.md) | Accepted | Establish WebUI `/chat` as a 3-zone adaptive workbench (1 Left Nav Rail + 1 Right Workbench Slot), retire `Casual / Pro` on `/chat`, fold `/chat/agent` and `/chat-workspace` into `/chat`, preserve offline self-hosted header/sidebar, and standardize Sidebar `Needs Attention` + `⌘K` multi-session switching. |
+| [ADR-152](152-native-chat-asset-byte-and-quota-lifecycle.md) | Accepted | Verify guarded file removal and original quota release before completing native chat erasure. |
+| [ADR-167](167-chroma-hydration-metadata-settlement.md) | Proposed | Settle verified OpenWebUI provenance in live and replayable Chroma metadata while preserving retained library vectors. |
 
 The original backfill inventory is [the 2026-06-03 decision inventory](inventory/2026-06-03-decision-inventory.md). See the [2026-09-25 reconciliation](inventory/2026-09-25-decision-inventory-reconciliation.md) for current dispositions of its unresolved rows.
 

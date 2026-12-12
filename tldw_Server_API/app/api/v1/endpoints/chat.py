@@ -203,6 +203,8 @@ from tldw_Server_API.app.core.Chat.streaming_utils import (
 from tldw_Server_API.app.core.config_llm_providers import (
     get_api_keys,
 )
+from tldw_Server_API.app.core.DB_Management.chacha.chat_copy_authority import ChatCopyAuthority
+from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import ConversationWriteTarget
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -1799,6 +1801,7 @@ def _create_chat_macro_run_payload(
     request_data: ChatCompletionRequest,
     service: ChatMacrosService,
     item: ChatMacroCatalogItem,
+    authority: ChatCopyAuthority,
     raw_args: str | None,
     selected_provider: str | None,
     selected_model: str | None,
@@ -1836,6 +1839,7 @@ def _create_chat_macro_run_payload(
     )
     run = service.repository.create_run(
         user_id=service.user_id,
+        admission=authority.admission,
         macro_name=item.name,
         macro_command=item.command,
         macro_source=item.source,
@@ -1853,10 +1857,9 @@ def _create_chat_macro_run_payload(
     )
     try:
         enqueue_chat_macro_run_job(
+            repository=service.repository,
+            subject=authority.subject,
             macro_run_id=run.run_id,
-            user_id=service.user_id,
-            macro_digest=item.digest,
-            normalized_args=normalized_args,
             job_manager=job_manager,
         )
     except (MacroStorageError, TypeError, ValueError, RuntimeError) as exc:
@@ -4101,6 +4104,7 @@ async def list_chat_conversations(
                     source=row.get("source"),
                     external_ref=row.get("external_ref"),
                     version=row.get("version") or 1,
+                    source_incarnation_id=row.get("source_incarnation_id") if row.get("deleted") else None,
                     matched_in=row.get("matched_in"),
                     match_snippet=row.get("match_snippet"),
                     match_message_id=row.get("match_message_id"),
@@ -4256,8 +4260,10 @@ async def update_chat_conversation(
     current_user: User = Depends(get_request_user),
 ):
     try:
+        admission = db.capture_chat_write_admission() if {"topic_label", "keywords"} & payload.model_fields_set else None
         scope = _resolve_conversation_scope(scope_type, workspace_id)
         conversation = _verify_conversation_ownership(db, conversation_id, current_user, scope)
+        target = ConversationWriteTarget(conversation_id, conversation.get("source_incarnation_id"))
         if conversation.get("version", 1) != payload.version:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -4299,12 +4305,18 @@ async def update_chat_conversation(
         if "keywords" in payload.model_fields_set:
             with conversation_keyword_update(
                 db, conversation_id, update_data, payload.version, keywords_payload or [],
-                owner_user_id=current_user.id, source="chat-api",
+                owner_user_id=current_user.id, source="chat-api", admission=admission, target=target,
             ):
                 updated = db.get_conversation_by_id(conversation_id) or conversation
                 keyword_rows = db.get_keywords_for_conversation(conversation_id)
         else:
-            db.update_conversation(conversation_id, update_data, payload.version)
+            if admission is None:
+                db.update_conversation(conversation_id, update_data, payload.version)
+            else:
+                with db.transaction(preserve_existing=True) as conn:
+                    db.require_chat_write_admission(admission, conn=conn)
+                    db.conversation_store.require_write_target(target, conn=conn)
+                    db.update_conversation(conversation_id, update_data, payload.version)
             updated = db.get_conversation_by_id(conversation_id) or conversation
             keyword_rows = db.get_keywords_for_conversation(conversation_id)
 
@@ -4312,8 +4324,8 @@ async def update_chat_conversation(
             try:
                 from tldw_Server_API.app.core.Chat.conversation_enrichment import schedule_conversation_clustering
 
-                schedule_conversation_clustering(db)
-            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
+                schedule_conversation_clustering(db, admission=admission, target=target)
+            except (CharactersRAGDBError, *_CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS) as exc:
                 logger.debug("Conversation clustering skipped after manual topic update: {}", exc)
 
         keywords_list = [k.get("keyword") for k in keyword_rows if k.get("keyword")]
