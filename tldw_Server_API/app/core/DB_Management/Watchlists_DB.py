@@ -43,7 +43,6 @@ from __future__ import annotations
 import contextlib
 import functools
 import json
-import os
 import re
 import sqlite3
 import threading
@@ -59,7 +58,6 @@ from tldw_Server_API.app.core.config import load_comprehensive_config
 from tldw_Server_API.app.core.DB_Management.content_backend import (
     backend_target_key,
     get_content_backend,
-    load_content_db_settings,
 )
 from tldw_Server_API.app.core.DB_Management.schema_once import ensure_once
 from tldw_Server_API.app.core.Utils.keyword_identity import dedupe_keywords
@@ -863,37 +861,9 @@ class WatchlistsDatabase:
                 self._local.backend_pin = previous_backend
 
     def _resolve_backend(self) -> tuple[DatabaseBackend, str | None, bool]:
-        backend_mode_env = (os.getenv("TLDW_CONTENT_DB_BACKEND") or "").strip().lower()
-        if backend_mode_env in {"postgres", "postgresql"}:
-            parser = load_comprehensive_config()
-            resolved = get_content_backend(parser)
-            if resolved is None:
-                raise RuntimeError("PostgreSQL content backend requested but not initialized")
-            return (
-                resolved,
-                self._backend_target_key(resolved),
-                True,
-            )
-
-        try:
-            parser = load_comprehensive_config()
-        except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
-            parser = None
-
-        if parser is not None:
-            try:
-                content_settings = load_content_db_settings(parser)
-                if content_settings.backend_type == BackendType.POSTGRESQL:
-                    resolved = get_content_backend(parser)
-                    if resolved is None:
-                        raise RuntimeError("PostgreSQL content backend requested but not initialized")
-                    return (
-                        resolved,
-                        self._backend_target_key(resolved),
-                        True,
-                    )
-            except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
-                pass
+        resolved = get_content_backend(load_comprehensive_config())
+        if resolved is not None:
+            return resolved, self._backend_target_key(resolved), True
 
         db_path = str(DatabasePaths.get_media_db_path(int(self.user_id)))
         cfg = DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=db_path)

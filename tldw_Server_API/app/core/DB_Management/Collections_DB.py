@@ -40,7 +40,6 @@ from tldw_Server_API.app.core.config import load_comprehensive_config, settings
 from tldw_Server_API.app.core.DB_Management.content_backend import (
     backend_target_key,
     get_content_backend,
-    load_content_db_settings,
 )
 from tldw_Server_API.app.core.DB_Management.file_export_handoffs import (
     FILE_EXPORT_DISCOVERY_PREDICATE,
@@ -1791,31 +1790,10 @@ class CollectionsDatabase:
             self._backend_refresh_suspended = previous_suspend
 
     def _resolve_backend(self) -> tuple[DatabaseBackend, bool]:
-        backend_mode_env = (os.getenv("TLDW_CONTENT_DB_BACKEND") or "").strip().lower()
-        if backend_mode_env in {"postgres", "postgresql"}:
-            parser = load_comprehensive_config()
-            resolved = get_content_backend(parser)
-            if resolved is None:
-                raise DatabaseError("PostgreSQL content backend requested but not initialized")
+        resolved = get_content_backend(load_comprehensive_config())
+        if resolved is not None:
             self._owns_backend = False
             return resolved, True
-
-        try:
-            parser = load_comprehensive_config()
-        except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
-            parser = None
-
-        if parser is not None:
-            try:
-                content_settings = load_content_db_settings(parser)
-                if content_settings.backend_type == BackendType.POSTGRESQL:
-                    resolved = get_content_backend(parser)
-                    if resolved is None:
-                        raise DatabaseError("PostgreSQL content backend requested but not initialized")
-                    self._owns_backend = False
-                    return resolved, True
-            except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
-                pass
 
         db_path = str(DatabasePaths.get_media_db_path(int(self.user_id)))
         cfg = DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=db_path)
