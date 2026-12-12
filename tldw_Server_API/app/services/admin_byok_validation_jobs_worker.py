@@ -5,6 +5,7 @@ import contextlib
 import os
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from functools import partial
 from json import JSONDecodeError
 from typing import Any, Protocol, TypedDict
 
@@ -40,6 +41,7 @@ from tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets import 
 )
 from tldw_Server_API.app.core.testing import env_flag_enabled
 from tldw_Server_API.app.services import admin_byok_service, admin_orgs_service
+from tldw_Server_API.app.services.admin_run_attempt import RunOwner, claim_run, completed_result
 
 BYOK_VALIDATION_DOMAIN = "byok"
 BYOK_VALIDATION_JOB_TYPE = "validation_sweep"
@@ -144,21 +146,25 @@ class ValidationRunsRepoProtocol(Protocol):
     async def get_run(self, run_id: str) -> dict[str, Any] | None:
         ...
 
-    async def mark_running(self, run_id: str, *, job_id: str | None) -> dict[str, Any]:
+    async def mark_running(self, run_id: str, *, job_id: str, attempt_key: str) -> bool:
         ...
 
     async def mark_complete(
         self,
         run_id: str,
         *,
+        job_id: str,
+        attempt_key: str,
         keys_checked: int,
         valid_count: int,
         invalid_count: int,
         error_count: int,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | None:
         ...
 
-    async def mark_failed(self, run_id: str, *, error_message: str) -> dict[str, Any]:
+    async def mark_failed(
+        self, run_id: str, *, error_message: str, job_id: str, attempt_key: str,
+    ) -> dict[str, Any] | None:
         ...
 
 
@@ -226,12 +232,14 @@ async def _mark_validation_failed_best_effort(
     repo: ValidationRunsRepoProtocol,
     run_id: str,
     exc: Exception,
+    owner: RunOwner,
 ) -> None:
     """Record a bounded run failure without replacing its public exception."""
     try:
         await repo.mark_failed(
             run_id,
             error_message=_redact_validation_failure(exc),
+            **owner,
         )
     except Exception as mark_exc:  # noqa: BLE001
         logger.warning(
@@ -558,6 +566,7 @@ async def handle_byok_validation_job(
     job: dict[str, Any],
     *,
     repo: ValidationRunsRepoProtocol | None = None,
+    job_manager: JobManager | None = None,
     candidate_loader: Callable[
         [dict[str, Any]],
         Awaitable[CandidateLoadResult | list[ByokValidationCandidate]],
@@ -581,17 +590,30 @@ async def handle_byok_validation_job(
     try:
         run = await repo.get_run(run_id)
     except Exception as exc:  # noqa: BLE001 - persist bounded failure across the Jobs boundary
-        await _mark_validation_failed_best_effort(repo, run_id, exc)
         raise_detached_error(_validation_job_public_failure(exc))
     if not run:
         raise ValueError("missing_run")
 
-    job_id = str(job.get("id")) if job.get("id") is not None else None
+    counts = ("keys_checked", "valid_count", "invalid_count", "error_count")
+    try:
+        cached = completed_result(run, job, counts)
+        if cached is not None:
+            return cached
+        try:
+            owner = await claim_run(repo, run_id, job, job_manager)
+        except RuntimeError:
+            latest = await repo.get_run(run_id)
+            if latest and (cached := completed_result(latest, job, counts)):
+                return cached
+            raise
+    except Exception as exc:  # noqa: BLE001 - sanitize failures before ownership is established
+        raise_detached_error(_validation_job_public_failure(exc))
+
+    job_id = owner["job_id"]
     loader = candidate_loader or load_default_validation_candidates
     validator = test_provider_credentials_fn or test_provider_credentials
 
     try:
-        await repo.mark_running(run_id, job_id=job_id)
         load_result = _normalize_candidate_load_result(await loader(run))
         server_config_snapshot = (
             load_server_config_snapshot()
@@ -604,15 +626,18 @@ async def handle_byok_validation_job(
             initial_error_count=load_result.error_count,
             server_config_snapshot=server_config_snapshot,
         )
-        await repo.mark_complete(
+        persisted = await repo.mark_complete(
             run_id,
+            **owner,
             keys_checked=int(summary["keys_checked"]),
             valid_count=int(summary["valid_count"]),
             invalid_count=int(summary["invalid_count"]),
             error_count=int(summary["error_count"]),
         )
+        if not persisted:
+            raise RuntimeError("run_ownership_lost")
     except Exception as exc:
-        await _mark_validation_failed_best_effort(repo, run_id, exc)
+        await _mark_validation_failed_best_effort(repo, run_id, exc, owner)
         raise_detached_error(_validation_job_public_failure(exc))
 
     logger.info(
@@ -663,7 +688,7 @@ async def run_admin_byok_validation_jobs_worker(stop_event: asyncio.Event | None
         worker_id,
     )
     try:
-        await sdk.run(handler=handle_byok_validation_job)
+        await sdk.run(handler=partial(handle_byok_validation_job, job_manager=jm))
     finally:
         if stop_task is not None:
             stop_task.cancel()

@@ -64,6 +64,8 @@ quotas, metrics, events, audit hooks, and worker SDK utilities.
 - SQLite and Postgres schemas are maintained in `migrations.py`, `pg_migrations.py`, and `pg_util.py`; persisted fields need both backends and migration tests.
 - Job payloads are durable JSON contracts across API processes, workers, and deployments. Keep payloads small, version-tolerant, and owned by the module that enqueues them.
 - Idempotency is enforced with persisted keys, and completion/failure can use lease or completion tokens for repeated finalize attempts.
+- Administrative BYOK validation and maintenance rotation claim an AuthNZ run while the Jobs delivery lease is locked. They release that lock before provider or rotation work. Only the same job with a new live lease can replace an interrupted or failed attempt. Terminal writes check the stored delivery fingerprint. A completed run replays its saved counts without executing again.
+- Delivery fencing protects stored results. External work interrupted before recording a result can still be retried. When deploying these changes, drain old administrative workers before starting the new version so all workers honor the same ownership checks.
 
 ### Security And Operations
 

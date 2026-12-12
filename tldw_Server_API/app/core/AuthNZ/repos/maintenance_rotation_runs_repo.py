@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from datetime import datetime, timezone as dt_timezone
 from typing import Any
@@ -8,7 +9,8 @@ from uuid import uuid4
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
-from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import row_dict
+from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import affected_rows, row_dict
+from tldw_Server_API.app.core.DB_Management.sqlite_schema_helpers import ensure_sqlite_column_exists
 
 
 _SQLITE_MAINTENANCE_ROTATION_RUNS_DDL = (
@@ -27,6 +29,7 @@ _SQLITE_MAINTENANCE_ROTATION_RUNS_DDL = (
         requested_by_label TEXT,
         confirmation_recorded INTEGER NOT NULL DEFAULT 0,
         job_id TEXT,
+        attempt_key TEXT NOT NULL DEFAULT '',
         scope_summary TEXT NOT NULL,
         key_source TEXT NOT NULL,
         error_message TEXT,
@@ -40,6 +43,8 @@ _SQLITE_MAINTENANCE_ROTATION_RUNS_DDL = (
     ON maintenance_rotation_runs(mode)
     WHERE mode = 'execute' AND status IN ('queued', 'running')
     """,
+    "CREATE INDEX IF NOT EXISTS idx_maintenance_rotation_runs_domain_created "
+    "ON maintenance_rotation_runs(domain, created_at DESC, id DESC)",
     "CREATE INDEX IF NOT EXISTS idx_maintenance_rotation_runs_created_at ON maintenance_rotation_runs(created_at)",
     "CREATE INDEX IF NOT EXISTS idx_maintenance_rotation_runs_status ON maintenance_rotation_runs(status)",
 )
@@ -70,6 +75,18 @@ class AuthnzMaintenanceRotationRunsRepo:
 
             for statement in _SQLITE_MAINTENANCE_ROTATION_RUNS_DDL:
                 await self.db_pool.execute(statement)
+            columns = await self.db_pool.fetchall("PRAGMA table_info(maintenance_rotation_runs)")
+            if any(row["name"] == "attempt_key" for row in columns):
+                return
+            # Recheck after acquiring the writer in case another initializer just upgraded.
+            async with self.db_pool.transaction() as conn:
+                await ensure_sqlite_column_exists(
+                    fetchall=conn.execute_fetchall,
+                    execute=conn.execute,
+                    table_name="maintenance_rotation_runs",
+                    column_name="attempt_key",
+                    column_definition="TEXT NOT NULL DEFAULT ''",
+                )
         except Exception:
             logger.error("AuthnzMaintenanceRotationRunsRepo.ensure_schema failed")
             raise
@@ -99,19 +116,6 @@ class AuthnzMaintenanceRotationRunsRepo:
                 data[ts_field] = value.isoformat()
 
         return data
-
-    @staticmethod
-    def _command_touched_rows(result: Any) -> bool:
-        """Return True when an UPDATE command affected at least one row."""
-        if isinstance(result, str):
-            parts = result.split()
-            if parts and parts[-1].isdigit():
-                return int(parts[-1]) > 0
-            return True
-        rowcount = getattr(result, "rowcount", None)
-        if isinstance(rowcount, int):
-            return rowcount != 0
-        return True
 
     def _normalize_timestamp(self, value: str | None) -> str | datetime | None:
         """Normalize timestamps for the active backend."""
@@ -208,27 +212,28 @@ class AuthnzMaintenanceRotationRunsRepo:
 
         try:
             if allowed_domains is not None:
-                allowed_domains_token = f",{','.join(allowed_domains)},"
+                if self._is_postgres_backend():
+                    predicate = "domain = ANY(?::text[])"
+                    params = (allowed_domains,)
+                else:
+                    predicate = "domain IN (SELECT value FROM json_each(?))"
+                    params = (json.dumps(allowed_domains),)
                 rows = await self.db_pool.fetchall(
-                    """
+                    f"""
                     SELECT id, mode, status, domain, queue, job_type, fields_json, "limit",
                            affected_count, requested_by_user_id, requested_by_label,
                            confirmation_recorded, job_id, scope_summary, key_source,
                            error_message, created_at, started_at, completed_at
                     FROM maintenance_rotation_runs
-                    WHERE domain IS NOT NULL AND ? LIKE ('%,' || domain || ',%')
+                    WHERE {predicate}
                     ORDER BY created_at DESC, id DESC
                     LIMIT ? OFFSET ?
-                    """,
-                    (allowed_domains_token, limit, offset),
+                    """,  # nosec B608 - predicate is one of two fixed dialect clauses
+                    (*params, limit, offset),
                 )
                 count_row = await self.db_pool.fetchone(
-                    """
-                    SELECT COUNT(*) AS total
-                    FROM maintenance_rotation_runs
-                    WHERE domain IS NOT NULL AND ? LIKE ('%,' || domain || ',%')
-                    """,
-                    (allowed_domains_token,),
+                    f"SELECT COUNT(*) AS total FROM maintenance_rotation_runs WHERE {predicate}",  # nosec B608
+                    params,
                 )
             else:
                 rows = await self.db_pool.fetchall(
@@ -257,27 +262,27 @@ class AuthnzMaintenanceRotationRunsRepo:
             logger.error("AuthnzMaintenanceRotationRunsRepo.list_runs failed")
             raise
 
-    async def mark_running(self, run_id: str, *, job_id: str | None) -> bool:
-        """Transition a run to running and record the job id."""
-        started_at = datetime.now(dt_timezone.utc)
-        started_at_value = started_at if self._is_postgres_backend() else started_at.isoformat()
-        try:
-            result = await self.db_pool.execute(
-                """
-                UPDATE maintenance_rotation_runs
-                SET status = 'running',
-                    job_id = ?,
-                    started_at = ?
-                WHERE id = ?
-                """,
-                (job_id, started_at_value, run_id),
+    async def mark_running(self, run_id: str, *, job_id: str, attempt_key: str) -> bool:
+        """Claim a queued run or supersede an earlier delivery of the same Jobs row."""
+        started = self._normalize_timestamp(datetime.now(dt_timezone.utc).isoformat())
+        result = await self.db_pool.execute(
+            """
+            UPDATE maintenance_rotation_runs
+            SET status = 'running', job_id = ?, attempt_key = ?, started_at = ?,
+                completed_at = NULL, error_message = NULL
+            WHERE id = ? AND (
+                (status = 'queued' AND (job_id IS NULL OR job_id = ?))
+                OR (status IN ('running', 'failed') AND job_id = ?
+                    AND attempt_key <> ? AND ? <> '')
             )
-            return self._command_touched_rows(result)
-        except Exception:
-            logger.error("AuthnzMaintenanceRotationRunsRepo.mark_running failed")
-            raise
+            """,
+            (job_id, attempt_key, started, run_id, job_id, job_id, attempt_key, attempt_key),
+        )
+        return affected_rows(result) == 1
 
-    async def mark_complete(self, run_id: str, *, affected_count: int | None) -> bool:
+    async def mark_complete(
+        self, run_id: str, *, job_id: str, attempt_key: str, affected_count: int | None
+    ) -> bool:
         """Transition a run to complete and persist its affected count."""
         completed_at = datetime.now(dt_timezone.utc)
         completed_at_value = completed_at if self._is_postgres_backend() else completed_at.isoformat()
@@ -289,34 +294,37 @@ class AuthnzMaintenanceRotationRunsRepo:
                     affected_count = ?,
                     error_message = NULL,
                     completed_at = ?
-                WHERE id = ?
+                WHERE id = ? AND status = 'running' AND job_id = ? AND attempt_key = ?
                 """,
-                (affected_count, completed_at_value, run_id),
+                (affected_count, completed_at_value, run_id, job_id, attempt_key),
             )
-            return self._command_touched_rows(result)
+            return affected_rows(result) == 1
         except Exception:
             logger.error("AuthnzMaintenanceRotationRunsRepo.mark_complete failed")
             raise
 
-    async def mark_failed(self, run_id: str, *, error_message: str) -> bool:
-        """Transition a run to failed and record a terminal error message."""
-        completed_at = datetime.now(dt_timezone.utc)
-        completed_at_value = completed_at if self._is_postgres_backend() else completed_at.isoformat()
-        try:
-            result = await self.db_pool.execute(
-                """
-                UPDATE maintenance_rotation_runs
-                SET status = 'failed',
-                    error_message = ?,
-                    completed_at = ?
-                WHERE id = ?
-                """,
-                (error_message, completed_at_value, run_id),
+    async def mark_failed(
+        self,
+        run_id: str,
+        *,
+        error_message: str,
+        job_id: str | None = None,
+        attempt_key: str = "",
+    ) -> bool:
+        """An enqueue failure applies only before claim. Worker failures require ownership."""
+        completed = self._normalize_timestamp(datetime.now(dt_timezone.utc).isoformat())
+        result = await self.db_pool.execute(
+            """
+            UPDATE maintenance_rotation_runs
+            SET status = 'failed', error_message = ?, completed_at = ?
+            WHERE id = ? AND (
+                (status = 'queued' AND job_id IS NULL AND ? = 1)
+                OR (status = 'running' AND job_id = ? AND attempt_key = ?)
             )
-            return self._command_touched_rows(result)
-        except Exception:
-            logger.error("AuthnzMaintenanceRotationRunsRepo.mark_failed failed")
-            raise
+            """,
+            (error_message, completed, run_id, int(job_id is None), job_id, attempt_key),
+        )
+        return affected_rows(result) == 1
 
     async def has_active_execute_run(self) -> bool:
         """Return True when an execute-mode run is queued or running."""
