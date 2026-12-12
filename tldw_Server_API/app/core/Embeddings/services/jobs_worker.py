@@ -59,6 +59,7 @@ from tldw_Server_API.app.core.DB_Management.media_vector_publication import (
     media_status_current,
 )
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
+from tldw_Server_API.app.core.Embeddings.content_payload import is_collection_item
 from tldw_Server_API.app.core.Embeddings.embedding_policy import unimplemented_provider_message
 from tldw_Server_API.app.core.Embeddings.media_embeddings import (
     FALLBACK_EMBEDDING_MODEL,
@@ -270,7 +271,7 @@ def _should_track_media_state(job_type: str | None, payload: dict[str, Any]) -> 
         _EMBEDDINGS_STORAGE_JOB_TYPE,
     }:
         return True
-    if job_type != _CONTENT_JOB_TYPE:
+    if job_type != _CONTENT_JOB_TYPE or is_collection_item(payload):
         return False
     return not (payload.get("collection_name") and payload.get("document_id"))
 
@@ -1065,7 +1066,7 @@ async def _handle_content_job(
     job: dict[str, Any],
     payload: dict[str, Any],
     *,
-    media_id: int,
+    media_id: int | None,
     user_id: str,
     embedding_model: str,
     embedding_provider: str,
@@ -1114,7 +1115,10 @@ async def _handle_content_job(
         "content": {"content": str(raw_content)},
     }
 
-    is_media = payload.get("media_id") is not None and payload.get("request_source") != "collections"
+    if media_id is None:
+        raise EmbeddingsJobError("Missing item identity in content job")
+    collection_item = is_collection_item(payload)
+    is_media = payload.get("media_id") is not None and not collection_item
     generation = None
     if is_media:
         directory = _artifact_dir(user_id, root_uuid, media_id, str(job.get("id")))
@@ -1128,6 +1132,7 @@ async def _handle_content_job(
         chunk_overlap=chunk_overlap,
         user_id=user_id,
         replace_media=is_media,
+        collection_item=collection_item,
         media_generation=generation,
     )
 
@@ -1150,7 +1155,7 @@ async def _handle_content_job(
         raise EmbeddingsJobError(str(error), retryable=retryable, backoff_seconds=backoff_seconds)
 
     try:
-        invalidate_rag_caches(None, namespaces=[user_id], media_id=int(media_id))
+        invalidate_rag_caches(None, namespaces=[user_id], media_id=None if collection_item else int(media_id))
     except _EMBEDDINGS_JOB_NONCRITICAL_EXCEPTIONS as exc:
         logger.warning(
             f"Failed to invalidate RAG caches after content embeddings "
@@ -1170,7 +1175,7 @@ async def _handle_custom_content_job(
     job: dict[str, Any],
     payload: dict[str, Any],
     *,
-    media_id: int,
+    media_id: int | None,
     user_id: str,
     embedding_model: str,
     embedding_provider: str,
@@ -1301,10 +1306,17 @@ async def _handle_custom_content_job(
     return result
 
 
-def _job_media_id(job_type: str, payload: dict[str, Any]) -> int:
+def _job_media_id(job_type: str, payload: dict[str, Any]) -> int | None:
+    if job_type == _CONTENT_JOB_TYPE and is_collection_item(payload):
+        item_id = payload.get("item_id") or payload.get("content_id")
+        if item_id is None or payload.get("collection_name") or payload.get("document_id"):
+            raise EmbeddingsJobError("Expected a collection item identity")
+        return int(item_id)
     media_id = payload.get("media_id")
     if media_id is None and job_type == _CONTENT_JOB_TYPE:
         media_id = payload.get("item_id") or payload.get("content_id")
+        if media_id is None and payload.get("collection_name") and payload.get("document_id"):
+            return None  # Custom content uses collection/document identity, including Kanban.
     if media_id is None:
         raise EmbeddingsJobError("Missing media_id in job payload", retryable=False)
     return int(media_id)

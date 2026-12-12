@@ -12,6 +12,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.Embeddings import redis_pipeline
+from tldw_Server_API.app.core.Embeddings.content_payload import decode_content_payload
 from tldw_Server_API.app.core.Embeddings.services import jobs_worker
 from tldw_Server_API.app.core.Infrastructure.redis_factory import create_async_redis_client
 
@@ -77,10 +78,7 @@ async def _send_dlq(
     dlq_payload["error"] = error
     dlq_payload["failed_stage"] = stage
     dlq_payload["failed_at"] = int(time.time())
-    try:
-        await client.xadd(dlq_stream, dlq_payload)
-    except Exception as exc:
-        logger.warning(f"Failed to enqueue embeddings DLQ entry: {exc}")
+    await client.xadd(dlq_stream, redis_pipeline._sanitize_stream_payload(dlq_payload))
 
 
 async def _handle_stage_message(
@@ -95,20 +93,8 @@ async def _handle_stage_message(
     payload["current_stage"] = stage
 
     root_uuid = payload.get("root_job_uuid") or payload.get("job_id") or payload.get("root_job_id")
-    if root_uuid is None:
-        logger.warning(f"Embeddings redis worker missing root_job_uuid for stage {stage}")
-        return
-    root_uuid = str(root_uuid)
-    payload["root_job_uuid"] = root_uuid
-
-    media_id = payload.get("media_id")
-    if media_id is None and stage == "content":
-        media_id = payload.get("item_id") or payload.get("content_id")
-    if media_id is None:
-        raise jobs_worker.EmbeddingsJobError("Missing media_id in embeddings payload", retryable=False)
-    media_id = int(media_id)
-
     stage_job_type = _STAGE_JOB_TYPES.get(stage)
+    user_id = media_id = None
     job = {
         "uuid": message_id,
         "queue": streams.streams.get(stage),
@@ -117,18 +103,22 @@ async def _handle_stage_message(
         "request_id": payload.get("request_id"),
         "trace_id": payload.get("trace_id"),
     }
-    user_id = jobs_worker._get_user_id(job, payload)
-
-    embedding_model = payload.get("embedding_model")
-    embedding_provider = payload.get("embedding_provider")
-    embedding_model, embedding_provider = jobs_worker._resolve_model_provider(embedding_model, embedding_provider)
-    payload["embedding_model"] = embedding_model
-    payload["embedding_provider"] = embedding_provider
-
-    chunk_size = jobs_worker._coerce_int(payload.get("chunk_size"), 1000)
-    chunk_overlap = jobs_worker._coerce_int(payload.get("chunk_overlap"), 200)
-
     try:
+        if not root_uuid:
+            raise jobs_worker.EmbeddingsJobError("Missing root_job_uuid in embeddings payload")
+        root_uuid = str(root_uuid)
+        payload["root_job_uuid"] = root_uuid
+        if stage == "content":
+            payload = decode_content_payload(payload)
+        media_id = jobs_worker._job_media_id(stage_job_type, payload)
+        user_id = jobs_worker._get_user_id(job, payload)
+        embedding_model, embedding_provider = jobs_worker._resolve_model_provider(
+            payload.get("embedding_model"), payload.get("embedding_provider")
+        )
+        payload.update(embedding_model=embedding_model, embedding_provider=embedding_provider)
+        chunk_size = jobs_worker._coerce_int(payload.get("chunk_size"), 1000)
+        chunk_overlap = jobs_worker._coerce_int(payload.get("chunk_overlap"), 200)
+
         if stage == "chunking":
             jobs_worker._update_root_progress(root_uuid, progress_percent=1.0, progress_message="chunking started")
             result, skip = await jobs_worker._handle_chunking_job(
@@ -216,47 +206,25 @@ async def _handle_stage_message(
             return
 
         raise jobs_worker.EmbeddingsJobError(f"Unsupported embeddings stage {stage}", retryable=False)
-    except jobs_worker.EmbeddingsJobError as exc:
+    except Exception as exc:
         retry_cfg = _retry_limits()
-        payload_val = locals().get("payload") or {}
-        retry_count = jobs_worker._coerce_int(payload_val.get("retry_count"), 0)
-        if exc.retryable and retry_count < retry_cfg["max_retries"]:
+        retry_count = jobs_worker._coerce_int(payload.get("retry_count"), 0)
+        if isinstance(exc, jobs_worker.EmbeddingsJobError) and exc.retryable and retry_count < retry_cfg["max_retries"]:
             backoff = getattr(exc, "backoff_seconds", None)
             if backoff is None:
                 backoff = retry_cfg["base_backoff"] * (2 ** retry_count)
-            backoff = min(float(backoff), float(retry_cfg["max_backoff"]))
-            await asyncio.sleep(backoff)
-            retry_payload = dict(payload_val)
-            retry_payload["retry_count"] = retry_count + 1
-            retry_payload["last_error"] = str(exc)
-            await client.xadd(streams.streams[stage], retry_payload)
+            await asyncio.sleep(min(float(backoff), float(retry_cfg["max_backoff"])))
+            retry_payload = dict(payload, retry_count=retry_count + 1, last_error=str(exc))
+            await client.xadd(streams.streams[stage], redis_pipeline._sanitize_stream_payload(retry_payload))
             return
-        root_uuid_val = locals().get("root_uuid")
-        if root_uuid_val:
-            jobs_worker._update_root_job(root_uuid_val, status="failed", error=str(exc))
-        if payload_val and jobs_worker._should_track_media_state(stage_job_type, payload_val):
-            user_id_val = locals().get("user_id")
-            media_id_val = locals().get("media_id")
-            if user_id_val is not None and media_id_val is not None:
-                jobs_worker._project_job_error(
-                    payload=payload_val, user_id=user_id_val, media_id=media_id_val,
-                    error_message=str(exc), root_uuid=root_uuid_val, job=locals().get("job"),
-                )
-        await _send_dlq(client, stage=stage, payload=payload_val, error=str(exc))
-    except Exception as exc:
-        payload_val = locals().get("payload") or {}
-        root_uuid_val = locals().get("root_uuid")
-        if root_uuid_val:
-            jobs_worker._update_root_job(root_uuid_val, status="failed", error=str(exc))
-        if payload_val and jobs_worker._should_track_media_state(stage_job_type, payload_val):
-            user_id_val = locals().get("user_id")
-            media_id_val = locals().get("media_id")
-            if user_id_val is not None and media_id_val is not None:
-                jobs_worker._project_job_error(
-                    payload=payload_val, user_id=user_id_val, media_id=media_id_val,
-                    error_message=str(exc), root_uuid=root_uuid_val, job=locals().get("job"),
-                )
-        await _send_dlq(client, stage=stage, payload=payload_val, error=str(exc))
+        if root_uuid:
+            jobs_worker._update_root_job(root_uuid, status="failed", error=str(exc))
+        if user_id is not None and media_id is not None and jobs_worker._should_track_media_state(stage_job_type, payload):
+            jobs_worker._project_job_error(
+                payload=payload, user_id=user_id, media_id=media_id,
+                error_message=str(exc), root_uuid=root_uuid, job=job,
+            )
+        await _send_dlq(client, stage=stage, payload=payload, error=str(exc))
 
 
 async def _worker_loop(stage: str, worker_id: str, stop_event: asyncio.Event) -> None:
@@ -290,13 +258,13 @@ async def _worker_loop(stage: str, worker_id: str, stop_event: asyncio.Event) ->
                 continue
             for _stream_name, messages in response:
                 for message_id, fields in messages:
-                    await _handle_stage_message(
-                        stage=stage,
-                        message_id=message_id,
-                        fields=fields,
-                        client=client,
-                        streams=streams,
-                    )
+                    try:
+                        await _handle_stage_message(
+                            stage=stage, message_id=message_id, fields=fields, client=client, streams=streams
+                        )
+                    except Exception:
+                        logger.warning("Leaving embeddings delivery pending stage={} id={}", stage, message_id)
+                        continue
                     try:
                         await client.xack(stream, group, message_id)
                     except Exception as exc:

@@ -413,7 +413,7 @@ async def test_delayed_storage_failure_does_not_overwrite_newer_media_readiness(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source", [None, "collections"])
-async def test_pending_collection_item_keeps_historical_read_key_without_media_prune(tmp_path, monkeypatch, source):
+async def test_collection_identity_isolated_while_unmarked_jobs_keep_historical_read_key(tmp_path, monkeypatch, source):
     config = {"USER_DB_BASE_DIR": str(tmp_path), "chroma_client_settings": {"backend": "persistent"}}
     monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
     monkeypatch.setattr(media_embeddings, "_user_embedding_config", lambda: config)
@@ -450,9 +450,12 @@ async def test_pending_collection_item_keeps_historical_read_key_without_media_p
     )
     with ChromaDBManager("43", config) as manager:
         assert manager.get_collection(name).get(where={"media_id": "1"})["documents"] == [
-            "collection content",
+            "old prefix" if source else "collection content",
             "other media tail",
         ]  # nosec B101
+        if source:
+            items = manager.get_collection("user_43_collection_items").get(where={"item_id": "1"})
+            assert items["documents"] == ["collection content"]
 
 
 def test_unidentified_injected_client_cannot_apply_another_store_journal(tmp_path):

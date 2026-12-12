@@ -749,6 +749,7 @@ class ReadingService:
             embedding_metadata = {
                 "origin": "reading",
                 "item_id": item_row.id,
+                "linked_media_id": item_row.media_id,
                 "url": url,
                 "canonical_url": canonical_url,
                 "title": title,
