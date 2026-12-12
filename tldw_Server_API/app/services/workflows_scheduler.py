@@ -27,6 +27,8 @@ from apscheduler.triggers.cron import CronTrigger
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ import blocked_owners
+from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError as AuthNZDatabaseError
+from tldw_Server_API.app.core.AuthNZ.exceptions import SessionError
 from tldw_Server_API.app.core.AuthNZ.session_manager import get_session_manager
 from tldw_Server_API.app.core.config import settings as core_settings
 from tldw_Server_API.app.core.DB_Management.backends.base import (
@@ -655,20 +657,21 @@ class _WFRecurringScheduler:
             logger.debug(f"Workflows scheduler: failed to set pending status for {schedule_id}: {e}")
         payload = build_schedule_payload(s)
         payload["user_id"] = str(owner_user_id)
-        # Presence gating: optionally skip when user is offline
-        try:
-            if getattr(s, "require_online", False):
-                sm = await get_session_manager()
-                sessions = await sm.get_active_sessions(owner_user_id)
-                if not sessions:
-                    # mark skipped and compute next run time
-                    try:
-                        db.set_history(schedule_id, last_status="skipped_offline", next_run_at=_next_run_iso(s))
-                    except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
-                        db.set_history(schedule_id, last_status="skipped_offline")
-                    return
-        except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as _e:
-            logger.debug(f"Presence gating check failed for schedule {schedule_id}: {_e}")
+        if getattr(s, "require_online", False):
+            try:
+                manager = await get_session_manager()
+                sessions = await manager.get_active_sessions(owner_user_id, strict=True)
+            except (AuthNZDatabaseError, SessionError, *_WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS) as exc:
+                logger.debug("Presence check unavailable for schedule {} ({})", schedule_id, type(exc).__name__)
+                skipped_status = "skipped_presence_unavailable"
+            else:
+                skipped_status = None if sessions else "skipped_offline"
+            if skipped_status is not None:
+                try:
+                    db.set_history(schedule_id, last_status=skipped_status, next_run_at=_next_run_iso(s))
+                except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as exc:
+                    logger.debug("Failed to record {} for schedule {} ({})", skipped_status, schedule_id, type(exc).__name__)
+                return
         # Optionally mint a short-lived, scoped bearer token and inject into run secrets
         try:
             use_vk = env_flag_enabled("WORKFLOWS_MINT_VIRTUAL_KEYS")
