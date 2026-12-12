@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from starlette.datastructures import UploadFile
 
 from tldw_Server_API.app.api.v1.endpoints import chunking
+from tldw_Server_API.app.core.Provider_Credentials import byok_helpers
 
 pytestmark = pytest.mark.integration
 
@@ -144,11 +145,17 @@ def test_invalid_form_options_before_upload_read_or_provider_setup(client, monke
         raise AssertionError("file read before validation")
 
     monkeypatch.setattr(UploadFile, "read", unexpected_read)
-    monkeypatch.setattr(chunking._byok_helpers, "load_server_config_snapshot", lambda: work.append("provider setup"))
+    monkeypatch.setattr(byok_helpers, "load_server_config_snapshot", lambda: work.append("provider setup"))
     response = client.post("/chunk_file", files={"file": ("sample.txt", b"body")}, data=fields)
     assert work == []
     assert response.status_code == 422
-    assert response.json()["detail"] == "Invalid chunking options."
+    detail = response.json()["detail"]
+    if "llm_step_max_tokens" in fields:
+        assert [(error["loc"], error["type"]) for error in detail] == [
+            (["body", "llm_step_max_tokens"], "greater_than")
+        ]
+    else:
+        assert detail == "Invalid chunking options."
 
 
 def test_flattened_suggestions_match_json_and_null_defaults(client):
@@ -209,3 +216,12 @@ def test_non_applicable_modes_reported_inactive_and_xml_remains_decoded(submit):
     assert row["text"] == "A&B"
     assert row["metadata"]["start_index"] == len(prefix) + 3
     assert row["metadata"]["end_index"] == len(prefix) + 10
+
+
+def test_frontmatter_retains_proposition_provenance(submit):
+    source = '{"__tldw_frontmatter__":true}\nClouds   gather.'
+    (chunk,) = submit(source, {"method": "propositions", "max_size": 1, "overlap": 0})["chunks"]
+    metadata = chunk["metadata"]
+    assert metadata["engine"] == "heuristic"
+    assert source[metadata["start_index"] : metadata["end_index"]] == chunk["text"] == "Clouds   gather."
+    assert "min_proposition_length" not in metadata
