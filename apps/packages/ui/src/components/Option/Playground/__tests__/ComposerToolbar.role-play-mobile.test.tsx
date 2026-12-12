@@ -221,7 +221,9 @@ describe("ComposerToolbar mobile role-play tools", () => {
 
     expect(onClearIdentity).toHaveBeenCalledTimes(1)
     expect(onClearBehavior).toHaveBeenCalledTimes(1)
-    expect(onResetGeneration).toHaveBeenCalledTimes(1)
+    // Character & scene has no Generation style, so this chip opens the Generation style window.
+    expect(onResetGeneration).not.toHaveBeenCalled()
+    expect(screen.getByRole("dialog", { name: "Generation style" })).toBeInTheDocument()
     expect(screen.getByTitle("Context: 2 pinned").tagName).toBe("SPAN")
   })
 
@@ -237,7 +239,7 @@ describe("ComposerToolbar mobile role-play tools", () => {
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Role-play setup" }))
+    fireEvent.click(screen.getByRole("button", { name: "Character & scene" }))
 
     expect(onOpenRolePlaySetup).toHaveBeenCalledTimes(1)
   })

@@ -939,10 +939,10 @@
     "message": "External"
   },
   "composer_modeCharacter": {
-    "message": "Character / Scene"
+    "message": "Character & scene"
   },
   "composer_modeCharacterNotice": {
-    "message": "Character / scene settings opened."
+    "message": "Character & scene opened."
   },
   "composer_modeCharacterActive": {
     "message": "Active: {{name}}"
@@ -971,6 +971,24 @@
   "composer_avatarChange": {
     "message": "Change"
   },
+  "composer_characterSceneAppliedNotice": {
+    "message": "Character & scene applied."
+  },
+  "composer_setupAppliedNotice": {
+    "message": "Setup applied."
+  },
+  "composer_setupSavedNotice": {
+    "message": "Setup saved."
+  },
+  "composer_noSavedSetups": {
+    "message": "No saved setups yet."
+  },
+  "composer_savedSetupList": {
+    "message": "Saved setup list"
+  },
+  "composer_savedSetupListItem": {
+    "message": "{{name}} setup"
+  },
   "composer_characterScene": {
     "message": "Character & scene"
   },
@@ -982,9 +1000,6 @@
   },
   "composer_discardSetupHelp": {
     "message": "Your character and scene changes will be discarded."
-  },
-  "composer_rolePlaySetup": {
-    "message": "Role-play setup"
   },
   "composer_rolePlayPreview": {
     "message": "Role-play preview"
@@ -3978,7 +3993,7 @@
     "message": "Resume role-play"
   },
   "characterChatSessions_resumeDetail": {
-    "message": "Recent character conversations stay separate from saved role-play setups."
+    "message": "Recent character conversations stay separate from saved setups."
   },
   "characterChatSessions_characterFallback": {
     "message": "Character {{id}}"

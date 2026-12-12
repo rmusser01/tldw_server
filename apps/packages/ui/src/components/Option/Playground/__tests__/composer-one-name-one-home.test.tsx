@@ -78,7 +78,7 @@ const modeLauncherProps = (
   compareFeatureEnabled,
   onToggleCompare: vi.fn(),
   selectedCharacterName: null,
-  onOpenActorSettings: vi.fn(),
+  onOpenCharacterScene: vi.fn(),
   onModeAnnouncement: vi.fn(),
   t
 })
@@ -138,7 +138,7 @@ describe("CC-08: one name and one home per composer feature", () => {
     render(<PlaygroundModeLauncher {...modeLauncherProps(true)} />)
 
     expect(
-      screen.getByRole("button", { name: /Character \/ Scene/ })
+      screen.getByRole("button", { name: /Character & scene/ })
     ).toBeInTheDocument()
     // The glossary's name for Compare (CC-08 review).
     expect(
@@ -329,7 +329,7 @@ describe("CC-08: one name and one home per composer feature", () => {
     expect(toolbar).not.toMatch(/<PromptSelect\b/)
   })
 
-  it("keeps Character / Scene in Modes and announces it", () => {
+  it("opens Character & scene from Modes", () => {
     const props = modeLauncherProps(false)
     render(<PlaygroundModeLauncher {...props} />)
 
@@ -337,7 +337,44 @@ describe("CC-08: one name and one home per composer feature", () => {
       .getAllByRole("button")
       .filter((button) => button.textContent !== "Modes")
     expect(entries).toHaveLength(1)
-    fireEvent.click(screen.getByRole("button", { name: /Character \/ Scene/ }))
-    expect(props.onOpenActorSettings).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole("button", { name: /Character & scene/ }))
+    expect(props.onOpenCharacterScene).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps character, scene and avatar in one Character & scene home", () => {
+    const playgroundDir = path.resolve(srcRoot, "components/Option/Playground")
+    const source = (file: string) =>
+      readFileSync(path.resolve(playgroundDir, file), "utf8")
+    expect(source("ComposerToolbar.tsx")).not.toMatch(/BuddyManagementButton/)
+    expect(source("ComposerToolbarOverflow.tsx")).not.toContain("buddyManagement.entry")
+
+    const playground = readLocale("playground.json")
+    expect(playground.composer.characterScene).toBe("Character & scene")
+    const offenders: string[] = []
+    const walk = (value: unknown, key: string) => {
+      if (typeof value === "string") {
+        if (/role-play setup/i.test(value)) offenders.push(`${key} = ${value}`)
+      } else if (value && typeof value === "object") {
+        for (const [child, nested] of Object.entries(value)) walk(nested, key ? `${key}.${child}` : child)
+      }
+    }
+    walk(playground, "")
+    expect(offenders).toEqual([])
+
+    // Comments too: the old name should not survive anywhere in the feature's code.
+    const named: string[] = []
+    const scan = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name)
+        if (entry.isDirectory()) {
+          if (entry.name !== "__tests__") scan(full)
+        } else if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)) {
+          if (/role-play setup/i.test(readFileSync(full, "utf8")))
+            named.push(path.relative(playgroundDir, full))
+        }
+      }
+    }
+    scan(playgroundDir)
+    expect(named).toEqual([])
   })
 })

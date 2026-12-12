@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 import React from "react"
-import { BuddyManagementButton } from "@/components/Common/PersonaBuddy/BuddyManagementButton"
 import { resolveEffectiveAssistantState } from "@/hooks/chat/effective-assistant-state"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -1246,8 +1245,6 @@ vi.mock("../ComposerToolbar", async importOriginal => {
   const actual = await importOriginal<typeof import("../ComposerToolbar")>()
   const StubToolbar = ({
     modelSelectButton,
-    serverChatId,
-    onRolePlayTriggerCapture,
     researchLaunchButton,
     toolsButton,
     sendControl,
@@ -1258,8 +1255,6 @@ vi.mock("../ComposerToolbar", async importOriginal => {
   }: {
     onOpenModelSettings?: () => void
     onOpenInstructions?: () => void
-    serverChatId?: string | null
-    onRolePlayTriggerCapture?: (element: HTMLButtonElement) => void
     modelSelectButton?: React.ReactNode
     researchLaunchButton?: React.ReactNode
     toolsButton?: React.ReactNode
@@ -1275,12 +1270,6 @@ vi.mock("../ComposerToolbar", async importOriginal => {
       {researchLaunchButton}
       {toolsButton}
       <div data-testid="composer-inline-send-control">{sendControl}</div>
-      <div onClickCapture={(event) => {
-        const button = event.currentTarget.querySelector("button")
-        if (button) onRolePlayTriggerCapture?.(button)
-      }}>
-        <BuddyManagementButton target={serverChatId ? { scope_type: "conversation", scope_id: serverChatId } : null} onConversationSettings={rolePlayActions?.onOpenRolePlaySetup} />
-      </div>
       <button type="button" onClick={rolePlayActions?.onOpenRolePlaySetup}>Open role-play setup</button>
     </div>
   )
@@ -5158,9 +5147,9 @@ describe("PlaygroundForm role-play starter", () => {
     await user.click(trigger)
     const customization = screen.getByRole("region", { name: "Composer tools" })
     expect(customization).toBeVisible()
-    const buddy = within(customization).getByRole("button", { name: "Avatar", hidden: true })
-    expect(buddy).toBeVisible()
-    expect(within(screen.getByRole("region", { name: "Prompts & people" })).getByRole("button", { name: "Role-play setup" })).toBeVisible()
+    // Avatar lives in Character & scene now, not in Tools.
+    expect(within(customization).queryByRole("button", { name: "Avatar", hidden: true })).toBeNull()
+    expect(within(screen.getByRole("region", { name: "Prompts & people" })).getByRole("button", { name: "Character & scene" })).toBeVisible()
   })
 
   it("allows Customize Escape while the real embedded Search & Context section remains open", async () => {
@@ -6821,23 +6810,6 @@ describe("PlaygroundForm role-play starter", () => {
     render(<PlaygroundForm droppedFiles={[]} />)
     const trigger = screen.getByRole("button", { name: "Open role-play setup" })
     await user.click(trigger)
-    await user.click(await screen.findByRole("button", { name: "Cancel setup" }))
-    expect(trigger).toHaveFocus()
-  })
-
-  it("keeps Buddy management reachable in mobile cockpit with the current conversation and setup action", async () => {
-    viewportState.mobile = true
-    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), serverChatId: "mobile-chat" }
-    const user = userEvent.setup()
-    render(<>
-      <PlaygroundForm droppedFiles={[]} mobileCockpitModeActive />
-      <div role="dialog"><button onClick={() => useBuddyManagementStore.getState().conversationSettings?.()}>Edit conversation settings</button></div>
-    </>)
-    const trigger = screen.getByRole("button", { name: "Avatar" })
-    expect(trigger).toBeVisible()
-    await user.click(trigger)
-    expect(useBuddyManagementStore.getState()).toMatchObject({ open: true, target: { scope_type: "conversation", scope_id: "mobile-chat" } })
-    await user.click(screen.getByRole("button", { name: "Edit conversation settings" }))
     await user.click(await screen.findByRole("button", { name: "Cancel setup" }))
     expect(trigger).toHaveFocus()
   })

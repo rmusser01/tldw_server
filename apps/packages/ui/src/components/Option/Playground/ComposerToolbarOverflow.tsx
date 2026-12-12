@@ -1,5 +1,4 @@
 import React from "react"
-import { useBuddyManagementStore } from "@/store/buddy-management"
 import { useTranslation } from "react-i18next"
 import { Popover } from "antd"
 import {
@@ -96,26 +95,6 @@ export const ComposerToolbarOverflow = React.memo(function ComposerToolbarOverfl
     const items: React.ReactNode[] = []
     items.push(
       <OverflowItem
-        key="buddy-persona"
-        icon={<Users className="h-4 w-4" />}
-        label={t("sidepanel:buddyManagement.entry", {
-          defaultValue: "Avatar"
-        })}
-        onClick={() => {
-          setOverflowOpen(false)
-          useBuddyManagementStore
-            .getState()
-            .show(
-              props.serverChatId
-                ? { scope_type: "conversation", scope_id: props.serverChatId }
-                : null,
-              rolePlayActions?.onOpenRolePlaySetup
-            )
-        }}
-      />
-    )
-    items.push(
-      <OverflowItem
         key="search"
         icon={<Search className="w-3.5 h-3.5" />}
         label={
@@ -145,7 +124,7 @@ export const ComposerToolbarOverflow = React.memo(function ComposerToolbarOverfl
           key="role-play-setup"
           icon={<Users className="w-3.5 h-3.5" />}
           label={
-            t("playground:composer.rolePlaySetup", "Role-play setup") as string
+            t("playground:composer.characterScene", "Character & scene") as string
           }
           onClick={rolePlayActions.onOpenRolePlaySetup}
         />
@@ -205,7 +184,7 @@ export const ComposerToolbarOverflow = React.memo(function ComposerToolbarOverfl
     onToggleWebSearch, hasDictation, speechAvailable,
     speechUsesServer, isServerDictating, isListening, voiceChatEnabled,
     onDictationToggle, onOpenModelSettings, isProMode, temporaryChat,
-    isConnectionReady, onFocusConnectionCard, props.serverChatId, t
+    isConnectionReady, onFocusConnectionCard, t
   ])
 
   if (overflowItems.length === 0) return null

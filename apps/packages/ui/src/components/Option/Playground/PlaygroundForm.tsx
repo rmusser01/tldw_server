@@ -3246,8 +3246,8 @@ export const PlaygroundForm = ({
       setModeAnnouncement(
         proposal.template.rolePlay
           ? t(
-              "playground:composer.rolePlaySetupAppliedNotice",
-              "Role-play setup applied."
+              "playground:composer.characterSceneAppliedNotice",
+              "Character & scene applied."
             )
           : t(
               "playground:composer.startupTemplateAppliedNotice",
@@ -5521,7 +5521,7 @@ export const PlaygroundForm = ({
       compareFeatureEnabled={compareFeatureEnabled}
       onToggleCompare={toggleCompareMode}
       selectedCharacterName={selectedCharacter?.name || null}
-      onOpenActorSettings={() => setOpenActorSettings(true)}
+      onOpenCharacterScene={openRolePlaySetup}
       onModeAnnouncement={setModeAnnouncement}
       t={t}
     />
@@ -7186,7 +7186,6 @@ export const PlaygroundForm = ({
                                 optionsLoading={composerOptionsLoading}
                                 optionsUnavailable={composerOptionsUnavailable}
                                 onToggleOptions={() => setComposerOptionsExpanded(!composerOptionsExpanded)}
-                                onRolePlayTriggerCapture={(element) => { rolePlaySetupReturnFocusRef.current = element; }}
                                 promptAssistAction={promptAssistAction}
                                 modeLauncherButton={modeLauncherButton}
                                 compareControl={compareControl}

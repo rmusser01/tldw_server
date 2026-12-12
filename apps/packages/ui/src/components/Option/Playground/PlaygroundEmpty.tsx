@@ -112,7 +112,7 @@ export const PlaygroundEmpty = () => {
         ),
         description: t(
           "playground:empty.starterCharacterBody",
-          "Pick a character and keep role-play setup visible while you chat.",
+          "Pick a character and set the scene in Character & scene.",
         ),
         action: () => dispatchStarter("character"),
       },

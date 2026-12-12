@@ -70,9 +70,6 @@ vi.mock("@/components/Common/PromptSelect", () => ({
     return <button type="button">Choose system prompt</button>
   }
 }))
-vi.mock("@/components/Common/PersonaBuddy/BuddyManagementButton", () => ({
-  BuddyManagementButton: () => <button type="button">Avatar</button>
-}))
 vi.mock("@/components/Layouts/ConnectionStatus", () => ({
   ConnectionStatus: () => <span>Connection status</span>
 }))
@@ -213,7 +210,7 @@ describe("Casual task-based customization", () => {
       within(region).getByRole("button", { name: "Search & Context" })
     ).toBeVisible()
     expect(
-      within(region).getByRole("button", { name: "Role-play setup" })
+      within(region).getByRole("button", { name: "Character & scene" })
     ).toBeVisible()
     expect(
       within(region).getByRole("button", { name: "Generation style" })
@@ -414,7 +411,7 @@ describe("Casual task-based customization", () => {
               compareFeatureEnabled
               onToggleCompare={noop}
               selectedCharacterName={null}
-              onOpenActorSettings={noop}
+              onOpenCharacterScene={noop}
               onModeAnnouncement={noop}
               t={t}
             />
@@ -554,7 +551,7 @@ describe("Casual task-based customization", () => {
         })
       ).toBeVisible()
       expect(
-        within(character).getByRole("button", { name: "Role-play setup" })
+        within(character).getByRole("button", { name: "Character & scene" })
       ).toBeVisible()
       expect(
         within(region).getByRole("button", { name: "Compare models" })

@@ -305,7 +305,7 @@ describe("CharacterChatSessionsPanel", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByText(
-        "Recent character conversations stay separate from saved role-play setups.",
+        "Recent character conversations stay separate from saved setups.",
       ),
     ).toBeInTheDocument();
 
