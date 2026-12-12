@@ -64,6 +64,7 @@ from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
 )
 from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
     capture_provider_override_call_snapshot,
+    enforce_provider_override,
 )
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
@@ -2263,6 +2264,24 @@ async def _handle_messages(
             await await_owned_worker(resources.aclose())
 
 
+def _require_count_tokens_support(provider: str, model: str) -> None:
+    """Honor key-independent policy before rejecting a non-native provider."""
+    if provider in MESSAGES_NATIVE_PROVIDERS:
+        # The credential runtime enforces the same snapshot it uses for dispatch.
+        return
+
+    # Disabled providers and denied models apply to every key. The server-key
+    # allowlist only applies once a supported call has selected its credentials.
+    try:
+        enforce_provider_override(provider, model, allowlist=False)
+    except ByokResolutionError as exc:
+        raise_detached_error(_messages_credential_http_exception(exc))
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="count_tokens is only supported for Anthropic-compatible providers.",
+    )
+
+
 async def _handle_count_tokens(
     request_data: AnthropicCountTokensRequest,
     *,
@@ -2273,6 +2292,7 @@ async def _handle_count_tokens(
 ) -> JSONResponse:
     """Handle an Anthropic-compatible count_tokens request."""
     provider, model = _resolve_provider_and_model_for_request(request_data)
+    _require_count_tokens_support(provider, model)
     credential_runtime = _new_messages_credential_runtime(current_user, request)
     try:
         credentials = await _resolve_messages_credentials(
@@ -2285,12 +2305,6 @@ async def _handle_count_tokens(
         app_config_override = credentials.app_config or {}
         if provider == "llama.cpp" and not api_key:
             api_key = _resolve_llamacpp_api_key(app_config_override)
-
-        if provider not in MESSAGES_NATIVE_PROVIDERS:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="count_tokens is only supported for Anthropic-compatible providers.",
-            )
 
         base_url = _resolve_messages_base_url(provider, app_config_override)
         url = _join_messages_endpoint(base_url, "/messages/count_tokens")
