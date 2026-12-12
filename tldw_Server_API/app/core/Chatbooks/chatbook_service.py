@@ -6837,6 +6837,7 @@ class ChatbookService:
         conflict_resolution: ConflictResolution,
         status: ImportJob,
         claimed_local_ids: Set[str] = frozenset(),
+        written_local_ids: Set[str] = frozenset(),
     ) -> tuple[str, str | None, str, _LocalChatMatch | None]:
         """Resolve id divergence and title conflicts before creating/updating a conversation.
 
@@ -6846,7 +6847,8 @@ class ChatbookService:
         import of it and conflicts too, unless it is in ``claimed_local_ids``: the
         chats this import has already written or matched. A same-title chat with other
         messages is a different chat and imports beside it. Title matching alone is
-        kept for chats without an id (``canonical_id`` empty).
+        kept for chats without an id (``canonical_id`` empty), but a chat in
+        ``written_local_ids``, which this import wrote, is never their conflict.
 
         Returns ``(disposition, overwrite_target_id, resolved_conv_name, match)`` where
         ``disposition`` is ``"proceed"`` or ``"skip"`` and ``match`` is the local chat
@@ -6854,6 +6856,9 @@ class ChatbookService:
         """
         if not canonical_id:
             existing = self._get_conversation_by_name(conv_name)
+            if existing and str(existing.get("id")) in written_local_ids:
+                # This import wrote that chat; one that was already local still conflicts.
+                existing = self._other_conversation_titled(conv_name, written_local_ids)
             return (*self._title_conflict_disposition(bool(existing), conv_name, conflict_resolution, status), None)
 
         existing_by_id = None
@@ -6938,6 +6943,14 @@ class ChatbookService:
             conv_name = self._generate_unique_name(conv_name, "conversation")
             return "proceed", None, conv_name
         return "proceed", canonical_id, conv_name
+
+    def _other_conversation_titled(self, title: str, exclude_ids: Set[str]) -> str | None:
+        """Return a live chat of the owner with exactly ``title`` that is not in ``exclude_ids``."""
+        cursor = self.db.execute_query(
+            "SELECT id FROM conversations WHERE title = ? AND client_id = ? AND deleted = FALSE LIMIT ?",
+            (title, str(self.db.client_id), len(exclude_ids) + 1),
+        )
+        return next((str(row["id"]) for row in cursor.fetchall() if str(row["id"]) not in exclude_ids), None)
 
     def _title_conflict_disposition(
         self,
@@ -7251,6 +7264,8 @@ class ChatbookService:
         # an earlier import of another archive chat. Exports key each chat by its id, so a
         # local chat whose id is an archive key belongs to that archive chat (decision 42).
         claimed_local_ids: set[str] = set(local_conv_map.values()) | {str(key) for key in conversation_ids}
+        # The chats this run has written; none is a title conflict for a chat without an id.
+        written_local_ids: set[str] = set(local_conv_map.values())
         manifest_version = getattr(manifest, "version", None)
         use_canonical_id_conflict = manifest_version in (
             ChatbookVersion.V1_1,
@@ -7333,6 +7348,7 @@ class ChatbookService:
                         conflict_resolution=conflict_resolution,
                         status=status,
                         claimed_local_ids=claimed_local_ids,
+                        written_local_ids=written_local_ids,
                     )
                 )
                 if match:
@@ -7471,6 +7487,7 @@ class ChatbookService:
                 if new_conv_id:
                     status.successful_items += 1
                     claimed_local_ids.add(new_conv_id)
+                    written_local_ids.add(new_conv_id)
                     local_conv_map[str(conv_id)] = new_conv_id
                     if canonical_id and canonical_id != str(conv_id):
                         local_conv_map[canonical_id] = new_conv_id
