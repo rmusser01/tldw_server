@@ -644,16 +644,18 @@ class EvaluationsConnectionManager:
         self._pool.shutdown()
 
 
-from functools import lru_cache
+_manager_lock = Lock()
+_manager: Optional[EvaluationsConnectionManager] = None
 
 
-@lru_cache(maxsize=1)
-def get_connection_manager() -> "EvaluationsConnectionManager":
-    """Lazily construct a singleton EvaluationsConnectionManager.
+def get_connection_manager() -> EvaluationsConnectionManager:
+    """Build one compatibility pool on first use, even on concurrent cold calls."""
+    global _manager
+    with _manager_lock:
+        if _manager is None:
+            _manager = EvaluationsConnectionManager()
+        return _manager
 
-    Returns the same instance across calls until shutdown clears the cache.
-    """
-    return EvaluationsConnectionManager()
 
 # Backwards-compatibility: allow tests to patch this symbol directly.
 # Do not assign a real instance here to preserve lazy behavior.
@@ -686,20 +688,14 @@ def get_connection_stats() -> ConnectionStats:
 
 
 def shutdown_evaluations_pool_if_initialized() -> None:
-    """Shutdown the pool if the connection manager has been created.
-
-    No-op if never initialized. Clears the cache to allow clean re-init later.
-    """
-    try:
-        info = get_connection_manager.cache_info()  # type: ignore[attr-defined]
-        if (getattr(info, "hits", 0) or getattr(info, "misses", 0)):
-            try:
-                get_connection_manager().shutdown()
-            finally:
-                try:
-                    get_connection_manager.cache_clear()  # type: ignore[attr-defined]
-                except Exception as cache_clear_error:
-                    logger.debug("Failed to clear connection manager cache during shutdown", exc_info=cache_clear_error)
-    except Exception as shutdown_error:
-        # Be conservative: never raise during shutdown
-        logger.debug("Connection manager shutdown encountered non-fatal error", exc_info=shutdown_error)
+    """Close only an existing manager, without retrying failed initialization."""
+    global _manager
+    with _manager_lock:
+        if _manager is None:
+            return
+        try:
+            _manager.shutdown()
+        except Exception as shutdown_error:
+            logger.debug("Connection manager shutdown encountered non-fatal error", exc_info=shutdown_error)
+        finally:
+            _manager = None
