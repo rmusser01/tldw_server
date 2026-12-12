@@ -2809,7 +2809,7 @@ def test_end_review_session_returns_404_for_conflict_error(
 
     monkeypatch.setattr(
         flashcards_db.flashcard_store,
-        "mark_flashcard_review_session_completed",
+        "finish_flashcard_review_session",
         fake_mark_flashcard_review_session_completed,
     )
 
@@ -2833,7 +2833,7 @@ def test_end_review_session_returns_500_for_db_error(
 
     monkeypatch.setattr(
         flashcards_db.flashcard_store,
-        "mark_flashcard_review_session_completed",
+        "finish_flashcard_review_session",
         fake_mark_flashcard_review_session_completed,
     )
 

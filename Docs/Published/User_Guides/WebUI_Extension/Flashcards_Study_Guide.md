@@ -1,6 +1,6 @@
 # Flashcards Study Guide
 
-_Last updated: 2026-12-02_
+_Last updated: 2026-12-10_
 
 This guide explains the Flashcards flow in `Study`, `Manage`, `Create & Import`, `Templates`, and `Scheduler`, including extension selected-text capture, scheduling basics, queue states, cloze syntax, and import/export formats.
 
@@ -90,6 +90,10 @@ Retry labels:
 ## Review Session History
 
 Simultaneous first reviews in the same deck, all-decks or tag-filtered queue share one active session. A completed session stays in history. After 30 minutes of inactivity, the next review starts a new session.
+
+You can retry `POST /api/v1/flashcards/review-sessions/end` with the same session ID after a timeout. It returns the original completion and recovers a missing study-suggestions refresh. The first completion selects the Jobs queue from `STUDY_SUGGESTIONS_JOBS_QUEUE`. If you change that setting, keep the previous queue allowed and its workers available until its pending sessions have dispatched and finished.
+
+For sessions completed before this change, the first retry records whether an initial suggestion job or snapshot still exists. If retention removed both before the retry, the server schedules one refresh. Later cleanup preserves the recorded decision. Upgrade all API processes that accept completion requests before relying on replay protection. Earlier versions still enqueue without a receipt.
 
 When upgrading older storage, the server combines reviews that were split across duplicate active sessions. The most recently active receipt holds the combined history and counts. Previously completed and abandoned sessions keep their own histories.
 
