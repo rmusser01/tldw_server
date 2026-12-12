@@ -13,6 +13,9 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+const countBadgeClassName =
+  "shrink-0 rounded-full bg-primary px-1.5 py-0.5 text-caption font-semibold tabular-nums text-primary-foreground";
+
 export type PlaygroundWorkbenchTab =
   | "inspect"
   | "canvas"
@@ -129,11 +132,11 @@ export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = (
     {
       id: "inspect",
       label: t("playground:workbench.inspect", "Inspect"),
-      icon: <PanelRight className="h-3.5 w-3.5" aria-hidden="true" />,
+      icon: <PanelRight className="size-3.5 shrink-0" aria-hidden="true" />,
       badge: inspectAttentionDot ? (
         <span
           aria-hidden="true"
-          className="h-1.5 w-1.5 rounded-full bg-danger"
+          className="size-1.5 shrink-0 rounded-full bg-danger"
         />
       ) : null,
     },
@@ -142,10 +145,10 @@ export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = (
           {
             id: "canvas" as const,
             label: t("playground:workbench.canvas", "Canvas"),
-            icon: <FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />,
+            icon: <FileCode2 className="size-3.5 shrink-0" aria-hidden="true" />,
             badge:
               canvasUnreadCount > 0 ? (
-                <span className="rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-semibold leading-none text-primary-foreground">
+                <span className={countBadgeClassName}>
                   {canvasUnreadCount}
                 </span>
               ) : null,
@@ -158,7 +161,7 @@ export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = (
             id: "side-chat" as const,
             label: t("playground:workbench.sideChat", "Side-Chat"),
             icon: (
-              <MessageSquareQuote className="h-3.5 w-3.5" aria-hidden="true" />
+              <MessageSquareQuote className="size-3.5 shrink-0" aria-hidden="true" />
             ),
           },
         ]
@@ -168,10 +171,10 @@ export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = (
           {
             id: "changes" as const,
             label: t("playground:workbench.changes", "Changes"),
-            icon: <FileDiff className="h-3.5 w-3.5" aria-hidden="true" />,
+            icon: <FileDiff className="size-3.5 shrink-0" aria-hidden="true" />,
             badge:
               changesCount > 0 ? (
-                <span className="rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-semibold leading-none text-primary-foreground">
+                <span className={countBadgeClassName}>
                   {changesCount}
                 </span>
               ) : null,
@@ -183,12 +186,12 @@ export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = (
           {
             id: "terminal" as const,
             label: t("playground:workbench.terminal", "Terminal"),
-            icon: <Terminal className="h-3.5 w-3.5" aria-hidden="true" />,
+            icon: <Terminal className="size-3.5 shrink-0" aria-hidden="true" />,
             badge:
               runningTerminalCount > 0 ? (
                 <span
                   aria-hidden="true"
-                  className="h-1.5 w-1.5 rounded-full bg-primary"
+                  className="size-1.5 shrink-0 rounded-full bg-primary"
                 />
               ) : null,
           },
@@ -199,10 +202,10 @@ export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = (
           {
             id: "fleet" as const,
             label: t("playground:workbench.fleet", "Fleet"),
-            icon: <Network className="h-3.5 w-3.5" aria-hidden="true" />,
+            icon: <Network className="size-3.5 shrink-0" aria-hidden="true" />,
             badge:
               runningFleetCount > 0 ? (
-                <span className="rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-semibold leading-none text-primary-foreground">
+                <span className={countBadgeClassName}>
                   {runningFleetCount}
                 </span>
               ) : null,
@@ -234,11 +237,11 @@ export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = (
               : inspectContent;
 
   const headerBar = (
-    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface px-3 py-2">
+    <div className="flex shrink-0 flex-wrap items-start gap-2 border-b border-border bg-surface px-3 py-2">
       <div
         role="group"
         aria-label={t("playground:workbench.views", "Workbench views") as string}
-        className="flex min-w-0 flex-wrap items-center gap-1"
+        className="flex min-w-0 grow basis-52 flex-wrap items-center gap-1"
       >
         {tabs.map((tab) => {
           const selected = activeTab === tab.id;
@@ -249,20 +252,20 @@ export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = (
               aria-pressed={selected}
               data-testid={`playground-workbench-tab-${tab.id}`}
               onClick={() => onTabChange(tab.id)}
-              className={`inline-flex min-h-11 sm:min-h-8 items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+              className={`inline-flex min-h-11 min-w-0 max-w-full items-center gap-1.5 rounded-md px-2.5 py-1 text-caption font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus lg:min-h-8 ${
                 selected
                   ? "bg-surface2 text-text shadow-xs"
                   : "text-text-muted hover:bg-surface2/60 hover:text-text"
               }`}
             >
               {tab.icon}
-              <span>{tab.label}</span>
+              <span className="min-w-0 break-words text-start">{tab.label}</span>
               {tab.badge}
             </button>
           );
         })}
       </div>
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="ms-auto flex max-w-full shrink-0 items-center gap-1">
         {isDesktopViewport && onWidthModeChange && (
           <Tooltip title={widthToggleLabel}>
             <button
@@ -273,7 +276,7 @@ export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = (
               onClick={() =>
                 onWidthModeChange(widthMode === "wide" ? "standard" : "wide")
               }
-              className="inline-flex min-h-9 min-w-9 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
               {widthMode === "wide" ? (
                 <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -294,7 +297,7 @@ export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = (
               ) as string
             }
             onClick={handleClose}
-            className="min-h-11 rounded-md border border-border bg-surface2 px-3 py-1 text-xs font-medium text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            className="min-h-11 min-w-0 break-words rounded-md border border-border bg-surface2 px-3 py-1 text-caption font-medium text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           >
             {t("playground:regions.returnToTimeline", "Back to timeline")}
           </button>
@@ -305,7 +308,7 @@ export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = (
               data-testid="playground-workbench-close"
               aria-label={closeWorkbenchLabel}
               onClick={handleClose}
-              className="inline-flex min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="inline-flex size-11 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus lg:size-8"
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
