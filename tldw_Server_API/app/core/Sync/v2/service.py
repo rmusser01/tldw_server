@@ -3143,7 +3143,8 @@ class SyncV2Service:
             device_id,
             domains=dataset.domains,
         )
-        lease = self.store.get_background_lease(dataset_id, device_id)
+        now = self.clock()
+        lease = self.store.get_background_lease(dataset_id, device_id, now=now)
         quota = self.store.summarize_blob_quota(user_id, dataset_id=dataset_id)
         quota_limit = self.settings.user_blob_quota_bytes
         quota_used = quota.used_blob_bytes + quota.reserved_blob_bytes
@@ -3182,7 +3183,7 @@ class SyncV2Service:
             replayable_failure_count=replayable_failure_count,
             quota_pressure=quota_pressure,
             restore_completeness=restore_completeness,
-            server_time=self.clock(),
+            server_time=now,
         )
 
     def diagnostics(
