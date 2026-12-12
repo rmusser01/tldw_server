@@ -745,18 +745,27 @@ def group_items(
     return result
 
 
+def group_watchlist_items(
+    items: list[dict[str, Any]], options: dict[str, Any], *, source_name_map: dict[int, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Apply the same saved grouping settings during initial rendering and deferred enrichment."""
+    return group_items(
+        items,
+        group_by=options.get("group_by", "tag"),
+        multi_tag_mode=options.get("multi_tag_mode", "primary"),
+        custom_rules=options.get("custom_rules"),
+        ungrouped_label=options.get("ungrouped_label", "Uncategorized"),
+        sort_groups_by=options.get("sort_groups_by", "name"),
+        source_name_map=source_name_map,
+    )
+
+
 def build_source_name_map(db: Any, source_ids: list[int]) -> dict[int, str]:
-    """Resolve source IDs to names from the watchlists DB."""
-    name_map: dict[int, str] = {}
+    """Resolve source names in owner-scoped batches, retaining the default label for missing sources."""
     if not source_ids:
-        return name_map
-    for sid in source_ids:
-        try:
-            source = db.get_source(sid)
-            name_map[sid] = getattr(source, "name", None) or f"Source {sid}"
-        except Exception:
-            name_map[sid] = f"Source {sid}"
-    return name_map
+        return {}
+    sources = db.get_sources_by_ids(source_ids)
+    return {sid: getattr(sources.get(sid), "name", None) or f"Source {sid}" for sid in source_ids}
 
 
 # ---------------------------------------------------------------------------

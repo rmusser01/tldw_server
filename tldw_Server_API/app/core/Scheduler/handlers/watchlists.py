@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from tldw_Server_API.app.core.AuthNZ import blocked_owners
+from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.Scheduler.base.registry import task
 from tldw_Server_API.app.core.Usage.llm_roots import llm_call_root
 from tldw_Server_API.app.core.Watchlists import briefing_delivery, output_enrichment_handler
@@ -94,9 +95,10 @@ async def watchlists_enrich_output(payload: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("watchlists_enrich_output: output_id and user_id must be int-like") from None
 
     if await blocked_owners.owner_blocked_async(user_id_int):
-        output_enrichment_handler.mark_enrichment_skipped(
-            output_id=output_id_int, user_id=user_id_int, reason=blocked_owners.OWNER_BLOCKED_REASON
-        )
+        with scoped_context(user_id=user_id_int, is_admin=False):
+            output_enrichment_handler.mark_enrichment_skipped(
+                output_id=output_id_int, user_id=user_id_int, reason=blocked_owners.OWNER_BLOCKED_REASON
+            )
         return {"status": "skipped", "reason": blocked_owners.OWNER_BLOCKED_REASON}
 
     grouping_config = payload.get("grouping_config")
@@ -106,7 +108,7 @@ async def watchlists_enrich_output(payload: dict[str, Any]) -> dict[str, Any]:
     if summary_config is not None and not isinstance(summary_config, dict):
         raise ValueError("watchlists_enrich_output: summary_config must be a dict when provided")
 
-    with llm_call_root(user_id_int):
+    with scoped_context(user_id=user_id_int, is_admin=False), llm_call_root(user_id_int):
         status = await output_enrichment_handler.enrich_output(
             output_id=output_id_int,
             user_id=user_id_int,

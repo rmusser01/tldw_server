@@ -73,8 +73,12 @@ def startup_worker_spec_providers() -> tuple[SpecProvider, ...]:
     from tldw_Server_API.app.services.usage_aggregator import (
         provide_usage_aggregator_worker_specs,
     )
+    from tldw_Server_API.app.services.watchlist_output_enrichment_recovery import (
+        provide_enrichment_recovery_specs,
+    )
 
     return (
+        provide_enrichment_recovery_specs,
         provide_moderation_worker_specs,
         provide_primary_jobs_worker_specs,
         provide_study_privilege_jobs_worker_specs,

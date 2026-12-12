@@ -61,6 +61,8 @@ from tldw_Server_API.app.core.DB_Management.tag_identity import (
     match_tag_ids,
     tags_containing,
 )
+from tldw_Server_API.app.core.DB_Management.watchlist_enrichment_index import INDEX_NAME as _ENRICHMENT_INDEX
+from tldw_Server_API.app.core.DB_Management.watchlist_enrichment_index import ensure_pending_index
 from tldw_Server_API.app.core.exceptions import (
     InvalidStorageUserIdError,
     StoragePathValidationError,
@@ -1656,7 +1658,7 @@ class CollectionsDatabase:
         logs them and rebuilds. The pending-audiobook index also distinguishes a
         restored pre-upgrade snapshot that already had every required table.
         """
-        expected_indexes = (*_COLLECTIONS_MIGRATED_INDEXES, "idx_outputs_pending_purge")
+        expected_indexes = (*_COLLECTIONS_MIGRATED_INDEXES, "idx_outputs_pending_purge", _ENRICHMENT_INDEX)
         table_placeholders = ", ".join("?" for _ in _COLLECTIONS_REQUIRED_TABLES)
         index_placeholders = ", ".join("?" for _ in expected_indexes)
         rows = self._backend.execute(
@@ -3021,6 +3023,7 @@ class CollectionsDatabase:
                     raise
         self._ensure_output_idempotency_index()
         ensure_render_removals(self.backend)
+        ensure_pending_index(self.backend)
         try:
             self.backend.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_outputs_user_title_format ON outputs(user_id, title, format) WHERE deleted = 0", ())
         except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
@@ -6058,6 +6061,23 @@ class CollectionsDatabase:
         if res.rowcount <= 0:
             raise KeyError("output_not_found")
         return self.get_output_artifact(output_id, connection=connection)
+
+    def patch_output_artifact_metadata(
+        self, output_id: int, *, updates: dict[str, Any], remove: tuple[str, ...] = (),
+        chatbook_path: str | None = None, required_status: str | None = None,
+    ) -> CollectionsDatabase.OutputArtifactRow:
+        """Merge side effects under the output lock; preserve concurrent deliveries and enrichment."""
+        with self.transaction() as conn:
+            row = self.get_output_artifact(output_id, connection=conn, for_update=True)
+            metadata = json.loads(row.metadata_json or "{}")
+            if required_status is not None and metadata.get("enrichment_status") != required_status:
+                return row
+            for key in remove:
+                metadata.pop(key, None)
+            metadata.update(updates)
+            return self.update_output_artifact_metadata(
+                output_id, metadata_json=json.dumps(metadata), chatbook_path=chatbook_path, connection=conn,
+            )
 
     def get_output_artifact(
         self, output_id: int, include_deleted: bool = False, *, connection: Any = None, for_update: bool = False
