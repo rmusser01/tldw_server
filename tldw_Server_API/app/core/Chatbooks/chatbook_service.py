@@ -228,6 +228,18 @@ class ChatbookJobLimits:
     concurrent_jobs: float | None = None
 
 
+@dataclass(frozen=True)
+class _LocalChatMatch:
+    """The local chat an archive chat matched on import: by id, or as an earlier import.
+
+    ``message_ids`` is set only for an earlier import: the local chat's message ids,
+    in the order the archive lists the messages they matched.
+    """
+
+    conversation_id: str
+    message_ids: tuple[str, ...] | None = None
+
+
 def record_failed_import_result(job: ImportJob, result: Any) -> None:
     """Retain public partial-restore evidence without persisting private account payloads."""
     if not isinstance(result, dict) or job.status == ImportStatus.CANCELLED:
@@ -6825,7 +6837,7 @@ class ChatbookService:
         conflict_resolution: ConflictResolution,
         status: ImportJob,
         claimed_local_ids: Set[str] = frozenset(),
-    ) -> tuple[str, str | None, str, str | None]:
+    ) -> tuple[str, str | None, str, _LocalChatMatch | None]:
         """Resolve id divergence and title conflicts before creating/updating a conversation.
 
         A chat that carries an id conflicts with the local chat of that id (decision
@@ -6836,9 +6848,9 @@ class ChatbookService:
         messages is a different chat and imports beside it. Title matching alone is
         kept for chats without an id (``canonical_id`` empty).
 
-        Returns ``(disposition, overwrite_target_id, resolved_conv_name, matched_local_id)``
-        where ``disposition`` is ``"proceed"`` or ``"skip"`` and ``matched_local_id`` is
-        the local chat matched by id or as an earlier import, if any.
+        Returns ``(disposition, overwrite_target_id, resolved_conv_name, match)`` where
+        ``disposition`` is ``"proceed"`` or ``"skip"`` and ``match`` is the local chat
+        matched by id or as an earlier import, if any.
         """
         if not canonical_id:
             existing = self._get_conversation_by_name(conv_name)
@@ -6857,7 +6869,7 @@ class ChatbookService:
                 *self._id_conflict_disposition(
                     canonical_id, existing_by_id, conv_name, incoming_hash, conflict_resolution, status
                 ),
-                canonical_id,
+                _LocalChatMatch(canonical_id),
             )
 
         # No local chat has this id. A same-title chat is a different chat unless it
@@ -6943,7 +6955,7 @@ class ChatbookService:
 
     def _find_earlier_conversation_import(
         self, title: str, messages: list[dict[str, Any]], exclude_ids: Set[str] = frozenset()
-    ) -> str | None:
+    ) -> _LocalChatMatch | None:
         """Return the owner's live chat that is an earlier import of an archive chat, if any.
 
         A candidate has exactly ``title`` and, in stored order, the same messages as
@@ -6980,7 +6992,7 @@ class ChatbookService:
                 # One message more than the archive has is enough to tell a longer chat apart.
                 rows = self.db.message_store.get_messages_for_conversation(candidate_id, limit=len(turns) + 1)
                 if [self._message_turn(row.get("sender"), row.get("content")) for row in rows] == turns:
-                    return candidate_id
+                    return _LocalChatMatch(candidate_id, tuple(str(row["id"]) for row in rows))
         except _CHATBOOK_NONCRITICAL_EXCEPTIONS as exc:
             logger.warning(f"Earlier-import lookup for an archive chat failed; importing it as new: {exc}")
         return None
@@ -7200,6 +7212,10 @@ class ChatbookService:
             manifest_path_index = self._build_manifest_import_path_index(manifest)
         local_conv_map: dict[str, str] = conversation_id_map if conversation_id_map is not None else {}
         local_msg_map: dict[tuple[str, str], str] = message_id_map if message_id_map is not None else {}
+        # Fork lineage only: archive ids of chats skipped as earlier imports, mapped to the
+        # local chats they matched. Kept out of the maps above, which other content links to.
+        lineage_conv_aliases: dict[str, str] = {}
+        lineage_msg_aliases: dict[tuple[str, str], str] = {}
         pending_lineage: list[dict[str, str | None]] = []
         # Local chats this run has written or matched to an archive chat: none of them is
         # an earlier import of another archive chat. Exports key each chat by its id, so a
@@ -7278,7 +7294,7 @@ class ChatbookService:
                 chat_id = str(conv_data.get("id") or "").strip() or (
                     canonical_id if use_canonical_id_conflict else ""
                 )
-                disposition, overwrite_target_id, conv_name, matched_local_id = (
+                disposition, overwrite_target_id, conv_name, match = (
                     self._resolve_conversation_import_conflict(
                         conv_name=conv_name,
                         canonical_id=chat_id,
@@ -7289,9 +7305,13 @@ class ChatbookService:
                         claimed_local_ids=claimed_local_ids,
                     )
                 )
-                if matched_local_id:
-                    claimed_local_ids.add(matched_local_id)
+                if match:
+                    claimed_local_ids.add(match.conversation_id)
                 if disposition == "skip":
+                    if match and match.message_ids is not None:
+                        self._alias_earlier_import_lineage(
+                            {str(conv_id), canonical_id} - {""}, match, messages, lineage_conv_aliases, lineage_msg_aliases
+                        )
                     continue
 
                 # Neutral fallback is restricted to explicit neutral_chat or v1.1+ character_id=None;
@@ -7443,10 +7463,31 @@ class ChatbookService:
 
         self._reconcile_imported_fork_lineage(
             pending_lineage=pending_lineage,
-            local_conv_map=local_conv_map,
-            local_msg_map=local_msg_map,
+            local_conv_map={**lineage_conv_aliases, **local_conv_map},
+            local_msg_map={**lineage_msg_aliases, **local_msg_map},
             status=status,
         )
+
+    @staticmethod
+    def _alias_earlier_import_lineage(
+        archive_keys: set[str],
+        match: _LocalChatMatch,
+        messages: list[dict[str, Any]],
+        conv_aliases: dict[str, str],
+        msg_aliases: dict[tuple[str, str], str],
+    ) -> None:
+        """Point fork lineage at the local chat an archive chat was skipped as an earlier import of.
+
+        A chat skipped by id keeps its forks' links because its archive id is the local
+        id. An earlier import has another id, so its forks resolve through these
+        aliases instead. Its messages matched in order, so the archive's message ids
+        map to the local ones by position.
+        """
+        for key in archive_keys:
+            conv_aliases[key] = match.conversation_id
+            for message, local_message_id in zip(messages, match.message_ids or (), strict=True):
+                if isinstance(message, dict) and message.get("id") is not None:
+                    msg_aliases[(key, str(message["id"]))] = local_message_id
 
     def _import_notes(
         self,
