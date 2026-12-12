@@ -19,6 +19,7 @@ import {
   CheckCircle,
   XCircle,
   Eye,
+  History,
   Download,
   RefreshCw,
   Square,
@@ -49,7 +50,7 @@ import { useMobile } from "@/hooks/useMediaQuery"
 import { persistWorkspaceArtifact, hasCanonicalArtifactWorkspace } from "@/services/workspace-artifact-persistence"
 import { canEditStudioProject } from "@/services/workspace-artifact-project"
 import { loadServicePromptSnapshot, type ServicePromptSnapshot } from "@/services/service-prompts"
-import { getStoredWorkspaceFileRef, hasWorkspaceArtifactOrigin, sameWorkspaceArtifactPayload, workspaceArtifactDraftPayload } from "@/store/workspace-artifact-codec"
+import { canViewStudioHistory, getStoredWorkspaceFileRef, hasWorkspaceArtifactOrigin, sameWorkspaceArtifactPayload, workspaceArtifactDraftPayload } from "@/store/workspace-artifact-codec"
 import { hasResearchWorkspaceMigrationTombstone, useWorkspaceStore } from "@/store/workspace"
 import type { AudioTtsProvider } from "@/types/workspace"
 import { OUTPUT_TYPES } from "@/types/workspace"
@@ -131,6 +132,7 @@ export { estimateGenerationSeconds, estimateGenerationTokens, estimateGeneration
 // Icon mapping for artifact types
 const StoredMediaArtifactViewer = React.lazy(() => import("./StoredAudioArtifactViewer"))
 const StudioProjectEditor = React.lazy(() => import("./StudioProjectEditor"))
+const StudioHistoryDialog = React.lazy(() => import("./StudioHistoryDialog"))
 
 const ARTIFACT_TYPE_ICONS: Record<ArtifactType, React.ElementType> = {
   audio_overview: Headphones,
@@ -1469,7 +1471,8 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
   }, [generatedArtifacts.length, outputListViewportHeight, useVirtualizedOutputs])
 
   const openEditors = useRef(new Set<() => void>())
-  const [projectEditor, setProjectEditor] = useState<{
+  const [outputEditor, setOutputEditor] = useState<{
+    mode: "project" | "history"
     workspaceId: string
     artifact: GeneratedArtifact | null
     isCurrent: () => boolean
@@ -1503,17 +1506,17 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     }
   }
 
-  const editPresentation = (artifact: GeneratedArtifact | null) => {
-    if (!workspaceId || projectEditor) return
+  const openOutputEditor = (mode: "project" | "history", artifact: GeneratedArtifact | null) => {
+    if (!workspaceId || outputEditor) return
     const guard = createEditorGuard()
-    setProjectEditor({ workspaceId, artifact, isCurrent: guard.isCurrent, onClose: guard.close })
+    setOutputEditor({ mode, workspaceId, artifact, isCurrent: guard.isCurrent, onClose: guard.close })
     // React can batch a switch away and back into one render.
     const stopWorkspace = useWorkspaceStore.subscribe(() => {
       if (!guard.isCurrent()) guard.close()
     })
     guard.attach({ destroy: () => {
       stopWorkspace()
-      setProjectEditor(null)
+      setOutputEditor(null)
     } })
   }
 
@@ -1842,10 +1845,19 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     <div className="flex h-full min-h-0 flex-col overflow-y-auto">
       {contextHolder}
       {artifactModalContextHolder}
-      {projectEditor && projectEditor.workspaceId === workspaceId && (
+      {outputEditor?.mode === "history" && outputEditor.workspaceId === workspaceId && (
+        <Suspense fallback={<p role="status">{t("playground:studio.loadingHistory", "Loading version history…")}</p>}>
+          <StudioHistoryDialog
+            {...outputEditor}
+            isMobile={isMobile}
+            onSaved={() => messageApi.success(t("playground:studio.outputRestored", "Version restored"))}
+          />
+        </Suspense>
+      )}
+      {outputEditor?.mode === "project" && outputEditor.workspaceId === workspaceId && (
         <Suspense fallback={<p role="status">{t("playground:studio.openingProject", "Opening presentation…")}</p>}>
           <StudioProjectEditor
-            {...projectEditor}
+            {...outputEditor}
             isMobile={isMobile}
             onSaved={() => {
               setOutputsExpanded(true)
@@ -2907,7 +2919,7 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
         </h3>
         {outputsExpanded && workspaceId && hasCanonicalArtifactWorkspace(workspaceId) && (
           <div className="px-4 pb-2">
-            <Button block icon={<Plus className="h-4 w-4" />} onClick={() => editPresentation(null)}>
+            <Button block icon={<Plus className="h-4 w-4" />} onClick={() => openOutputEditor("project", null)}>
               {t("playground:studio.newPresentation", "New presentation")}
             </Button>
           </div>
@@ -3087,12 +3099,23 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
                           {workspaceId && artifact.type === "slides" && canEditStudioProject(artifact) && (
                             <button
                               type="button"
-                              onClick={() => editPresentation(artifact)}
+                              onClick={() => openOutputEditor("project", artifact)}
                               onKeyDown={handleIconButtonKeyDown}
                               className="flex items-center gap-1 rounded p-1 text-xs font-medium text-primary hover:bg-surface2"
                             >
                               <Pencil className="h-4 w-4" />
                               {t("playground:studio.editPresentation", "Edit presentation")}
+                            </button>
+                          )}
+                          {workspaceId && canViewStudioHistory(artifact) && (
+                            <button
+                              type="button"
+                              onClick={() => openOutputEditor("history", artifact)}
+                              onKeyDown={handleIconButtonKeyDown}
+                              className="flex items-center gap-1 rounded p-1 text-xs font-medium text-primary hover:bg-surface2"
+                            >
+                              <History className="h-4 w-4" />
+                              {t("playground:studio.outputHistory", "Version history")}
                             </button>
                           )}
                           {(artifact.type === "flashcards" || artifact.type === "quiz") && (

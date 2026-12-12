@@ -6024,8 +6024,11 @@ class WorkspaceStore:
         updates: dict[str, Any],
         *,
         expected_version: int,
+        record_studio_history: bool = True,
     ) -> dict[str, Any]:
-        """Update a workspace artifact with optimistic locking."""
+        """Update a workspace artifact with optimistic locking. Sync installs the selected history separately."""
+        from .. import research_studio_history
+
         existing = self._get_workspace_artifact(workspace_id, artifact_id)
         if existing is None:
             raise ConflictError(  # noqa: TRY003
@@ -6096,6 +6099,9 @@ class WorkspaceStore:
         query = f"UPDATE workspace_artifacts SET {', '.join(set_clauses)} WHERE workspace_id = ? AND id = ? AND version = ?"  # nosec B608
         params.extend([workspace_id, artifact_id, expected_version])
         with self._ctx.transaction() as conn:
+            prior = None
+            if record_studio_history:
+                prior = research_studio_history.before_edit(self._ctx.db, conn, existing, updates)
             cursor = conn.execute(query, tuple(params))
             if cursor.rowcount == 0:
                 raise ConflictError(  # noqa: TRY003
@@ -6103,6 +6109,8 @@ class WorkspaceStore:
                     entity="workspace_artifacts",
                     entity_id=artifact_id,
                 )
+            if prior is not None:
+                research_studio_history.retain_before_edit(self._ctx.db, conn, prior, updates)
             self._insert_workspace_artifact_version(
                 conn,
                 workspace_id=workspace_id,

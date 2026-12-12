@@ -15,7 +15,10 @@ from tldw_Server_API.app.core.Sync_Contracts.research_studio import (
     FEATURE,
     MAX_BYTES,
     encoded,
+    file_manifest,
     fingerprint,
+    originals,
+    supports_history,
     validate_record,
 )
 from tldw_Server_API.app.core.Sync_Contracts.research_studio_deck import revise_deck
@@ -26,7 +29,6 @@ from tldw_Server_API.app.core.Sync_Contracts.research_studio_files import (
     FILE_TYPES,
     describe_file,
     describe_project,
-    validate_file,
 )
 
 _PERSONAL = """a.owner_scope='user' AND (a.owner_id IS NULL OR a.owner_id=i.owner_id)"""
@@ -159,6 +161,7 @@ def _visible(row: dict) -> bool:
 
 
 def _read(db, conn, link, ws, *, files=False, index=None):
+    from .research_studio_history import capture_history
     from .research_studio_projection import capture
 
     uid, workspace = link["portable_id"], link["portable_workspace"]
@@ -179,11 +182,25 @@ def _read(db, conn, link, ws, *, files=False, index=None):
             if extended:
                 descriptor = None
                 if _visible(native):
-                    descriptor, payload = transfer.resolve(db, conn, native, index=index)
+                    descriptor, payload = transfer.resolve(db, conn, native, index=0 if index is not None else None)
                 record = capture(db, conn, workspace, native, file=descriptor)
             else:
                 record = capture(db, conn, workspace, native)
+            if not record["deleted"] and supports_history(record["artifact"]):
+                prior = capture_history(db, conn, workspace, native)
+                if prior:
+                    record["history"] = prior
         validate_record(record, files=files)
+        if payload is not None:
+            descriptors = originals(record["artifact"], record.get("history", []))
+            if index is None:
+                for prior_file in descriptors[1:]:
+                    transfer.resolve(db, conn, {**native, "version_metadata": {"studioFile": prior_file}})
+            elif index != 0:
+                selected, position = transfer.chunk_target(descriptors, index)
+                _, payload = transfer.resolve(
+                    db, conn, {**native, "version_metadata": {"studioFile": selected}}, index=position
+                )
         if (record["v"] == 2) != extended:
             raise BookmarkConflict
         if payload is not None and index is None and "studioFile" not in native["version_metadata"]:
@@ -309,6 +326,7 @@ def ancestry(
 
 
 def _apply(db, conn, key, uid, expected_head, record, files, payload):
+    from .research_studio_history import install_history
     from .research_studio_projection import restore
 
     workspace = record["workspace_id"]
@@ -319,7 +337,7 @@ def _apply(db, conn, key, uid, expected_head, record, files, payload):
             raise BookmarkConflict
         native_id = str(uuid4())
         data = restore(db, conn, record, native_id=native_id)
-        db.workspace_store.add_workspace_artifact(ws, data)
+        saved = db.workspace_store.add_workspace_artifact(ws, data)
         conn.execute(
             """INSERT INTO research_studio_items(owner_id,portable_id,portable_workspace,native_workspace,native_id)
                VALUES(?,?,?,?,?)""",
@@ -342,14 +360,21 @@ def _apply(db, conn, key, uid, expected_head, record, files, payload):
             raise BookmarkConflict
         if before == record:
             return current
-        if before["deleted"] or (
-            not record["deleted"] and before["artifact"]["artifact_type"] != record["artifact"]["artifact_type"]
+        if before["deleted"]:
+            raise BookmarkConflict
+        if not record["deleted"] and (
+            before["artifact"]["artifact_type"] != record["artifact"]["artifact_type"]
+            or supports_history(before["artifact"]) != supports_history(record["artifact"])
         ):
             raise BookmarkConflict
         updates = restore(db, conn, record, native_id=native["id"], previous=native)
-        db.workspace_store.update_workspace_artifact(ws, native["id"], updates, expected_version=native["version"])
+        saved = db.workspace_store.update_workspace_artifact(
+            ws, native["id"], updates, expected_version=native["version"], record_studio_history=False
+        )
     if payload is not None:
-        transfer.install(conn, db.owner_user_id, ws, link["native_id"], record["artifact"]["file"], payload)
+        for descriptor, body in payload:
+            transfer.install(conn, db.owner_user_id, ws, link["native_id"], descriptor, body)
+    install_history(db, conn, workspace, saved, record.get("history", []))
     item, _, _ = _read(db, conn, link, ws, files=files)
     if item["record"] != record:
         raise BookmarkConflict
@@ -388,9 +413,8 @@ def put(
         payload = None
         try:
             if record["v"] == 2 and not record["deleted"]:
-                artifact = record["artifact"]
-                binding = transfer.binding(epoch, record["workspace_id"], uid, expected_head, artifact["file"])
-                payload = transfer.consume(conn, (*key, mutation), binding, artifact)
+                binding = transfer.binding(epoch, record["workspace_id"], uid, expected_head, file_manifest(record))
+                payload = transfer.consume(conn, (*key, mutation), binding, record)
             item = _apply(db, conn, key, uid, expected_head, record, files, payload)
         except (ConflictError, InputError, ValueError) as exc:
             raise BookmarkConflict from exc
@@ -445,7 +469,7 @@ def upload(
             return
         previous, _ = _file_parent(db, conn, key, workspace_id, id, expected_head, 0)
         if previous is not None:
-            validate_file(previous["artifact_type"], descriptor)
+            transfer.manifest_files(descriptor, previous["artifact_type"])
         transfer.stage(conn, (*key, mutation_id), intent, index, data, quota)
 
 
@@ -546,9 +570,10 @@ def save_native_file(
             # a prior project when it has an original or a pinned Slides source.
             if "studioFile" in metadata or "presentationId" in client or "presentationVersion" in client:
                 original, previous = transfer.resolve(db, conn, row)
-                if original["mime_type"] == "application/json":
-                    if descriptor["mime_type"] != "application/json":
-                        raise ValueError("Keep the presentation history on its own card")
+                is_project = original["mime_type"] == "application/json"
+                if is_project != (descriptor["mime_type"] == "application/json"):
+                    raise ValueError("Keep the presentation history on its own card")
+                if is_project:
                     revised = revise_deck(previous, data)
                     if revised is not data:
                         data = revised

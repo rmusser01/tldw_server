@@ -143,10 +143,14 @@ def test_conditional_edits_and_soft_removal_append_native_versions(library):
     with pytest.raises(BookmarkConflict):
         studio.put(*args, str(uuid4()), first["head"], _record(workspace, "Stale"))
     (server,) = studio.scan(db, *DEVICE, epoch, None, 10)["items"]
-    assert server["record"] == _record(workspace, "Server edit")
+    assert server["record"] == dict(_record(workspace, "Server edit"), history=[first["record"]["artifact"]])
     assert studio.ancestry(*args, server["head"], first["head"])["descends"]
     assert not studio.ancestry(*args, server["head"], "unknown")["descends"]
-    edit = studio.put(*args, str(uuid4()), server["head"], _record(workspace, "Device edit"))
+    next_record = dict(
+        _record(workspace, "Device edit"), history=[first["record"]["artifact"], server["record"]["artifact"]]
+    )
+    edit = studio.put(*args, str(uuid4()), server["head"], next_record)
+    assert edit["record"] == next_record
     gone = {"v": 1, "workspace_id": workspace, "deleted": True, "artifact": None}
     deleted = studio.put(*args, str(uuid4()), edit["head"], gone)
     assert studio.scan(db, *DEVICE, epoch, None, 10)["items"][0]["record"] == gone

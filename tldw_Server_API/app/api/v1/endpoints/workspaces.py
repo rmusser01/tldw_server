@@ -101,7 +101,7 @@ from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
     WORKSPACES_WRITE_RATE_LIMIT,
 )
 from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import BookmarkConflict, BookmarkSelectionError
-from tldw_Server_API.app.core.DB_Management import research_studio_exchange
+from tldw_Server_API.app.core.DB_Management import research_studio_exchange, research_studio_history
 from tldw_Server_API.app.core.DB_Management.chacha.research_quick_notes import ResearchQuickNoteCheckpointPending
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
@@ -2757,8 +2757,12 @@ async def update_artifact(
                     raise HTTPException(status_code=422, detail="Replace the Studio original through the file endpoint")
                 if original is not None:
                     updates["version_metadata"] = {**metadata, "studioFile": original}
-        art = db.workspace_store.update_workspace_artifact(
-            workspace_id, artifact_id, updates, expected_version=body.version
+        art = await run_in_threadpool(
+            db.workspace_store.update_workspace_artifact,
+            workspace_id,
+            artifact_id,
+            updates,
+            expected_version=body.version,
         )
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to update workspace artifact") from exc
@@ -2768,6 +2772,60 @@ async def update_artifact(
 def _require_artifact_owner(db: CharactersRAGDB, current_user: User) -> None:
     if _request_user_id(current_user) != db.owner_user_id:
         raise HTTPException(status_code=403, detail="Workspace owner required")
+
+
+@router.get(
+    "/{workspace_id}/artifacts/{artifact_id}/studio-history",
+    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT), Depends(require_expected_user_if_present)],
+    summary="List saved Studio versions",
+)
+def get_studio_history(
+    workspace_id: str,
+    artifact_id: str,
+    response: Response,
+    version: int = Query(ge=1),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+) -> dict:
+    """Return passive versions up to the exact draft opened by the owner."""
+    _require_artifact_owner(db, current_user)
+    try:
+        versions = research_studio_history.versions(db, workspace_id, artifact_id, version)
+    except BookmarkSelectionError:
+        raise HTTPException(status_code=404, detail="Studio history unavailable") from None
+    except (BookmarkConflict, ConflictError):
+        raise HTTPException(status_code=409, detail="Review the latest Studio draft before opening history") from None
+    except (ValueError, InputError):
+        raise HTTPException(status_code=422, detail="Invalid Studio history") from None
+    response.headers["Cache-Control"] = "private, no-store"
+    return {"workspace_id": workspace_id, "artifact_id": artifact_id, "version": version, "versions": versions}
+
+
+@router.post(
+    "/{workspace_id}/artifacts/{artifact_id}/studio-history/{number}/restore",
+    response_model=WorkspaceArtifactResponse,
+    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT), Depends(require_expected_user_if_present)],
+    summary="Restore a saved Studio version",
+)
+def restore_studio_version(
+    workspace_id: str,
+    artifact_id: str,
+    number: int,
+    version: int = Query(ge=1),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+) -> WorkspaceArtifactResponse:
+    """Save a prior Studio snapshot as a new draft without losing intervening versions."""
+    _require_artifact_owner(db, current_user)
+    try:
+        restored = research_studio_history.restore_version(db, workspace_id, artifact_id, version, number)
+    except BookmarkSelectionError:
+        raise HTTPException(status_code=404, detail="Studio version unavailable") from None
+    except (BookmarkConflict, ConflictError):
+        raise HTTPException(status_code=409, detail="Review the latest Studio draft before restoring") from None
+    except (ValueError, InputError):
+        raise HTTPException(status_code=422, detail="Invalid Studio history") from None
+    return _art_to_response(restored)
 
 
 @router.put(

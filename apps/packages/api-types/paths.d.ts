@@ -2265,6 +2265,8 @@ export type ApiPath =
   | "/api/v1/workspaces/{workspace_id}/artifacts/{artifact_id}"
   | "/api/v1/workspaces/{workspace_id}/artifacts/{artifact_id}/exports"
   | "/api/v1/workspaces/{workspace_id}/artifacts/{artifact_id}/file"
+  | "/api/v1/workspaces/{workspace_id}/artifacts/{artifact_id}/studio-history"
+  | "/api/v1/workspaces/{workspace_id}/artifacts/{artifact_id}/studio-history/{number}/restore"
   | "/api/v1/workspaces/{workspace_id}/capabilities"
   | "/api/v1/workspaces/{workspace_id}/context"
   | "/api/v1/workspaces/{workspace_id}/file-inventory/items"

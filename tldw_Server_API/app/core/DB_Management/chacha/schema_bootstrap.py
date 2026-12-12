@@ -1123,7 +1123,7 @@ def _postgres_schema_is_current(
         if current_version >= 105:
             from .research_studio_schema import verify_postgres as verify_research_studio
 
-            verify_research_studio(ctx, conn, files=current_version >= 106)
+            verify_research_studio(ctx, conn, files=current_version >= 106, history=current_version >= 107)
     if not _ingestion_receipt_table_ready_postgres(ctx, conn, repair=repair_ingestion_receipts):
         return False
     postgres_schema._verify_note_attachment_schema_postgres(ctx, conn, runtime=True)

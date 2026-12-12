@@ -87,6 +87,22 @@ def file_statements(postgres: bool) -> tuple[str, ...]:
     return _protected(ddl, _FILE_TABLES, postgres)
 
 
+_HISTORY_TABLES = ("research_studio_history",)
+
+
+def history_statements(postgres: bool) -> tuple[str, ...]:
+    """Start each timeline with the live card. Never import legacy audit rows."""
+    ddl = [
+        """CREATE TABLE research_studio_history (
+            owner_id TEXT NOT NULL, workspace_id TEXT NOT NULL, artifact_id TEXT NOT NULL,
+            snapshots TEXT NOT NULL, source_media TEXT NOT NULL,
+            PRIMARY KEY(owner_id,workspace_id,artifact_id),
+            FOREIGN KEY(workspace_id,artifact_id) REFERENCES workspace_artifacts(workspace_id,id) ON DELETE CASCADE
+        )""",
+    ]
+    return _protected(ddl, _HISTORY_TABLES, postgres)
+
+
 def _protected(ddl, tables, postgres):
     if postgres:
         tenant = "owner_id = NULLIF(current_setting('app.current_user_id', true), '')"
@@ -101,19 +117,22 @@ def _protected(ddl, tables, postgres):
     return tuple(ddl)
 
 
-def verify_sqlite(conn, *, files: bool = False) -> None:
+def verify_sqlite(conn, *, files: bool = False, history: bool = False) -> None:
     """Refuse a missing or altered sync ledger on reopen."""
     from ..ChaChaNotes_DB import SchemaError
 
-    for sql in statements(False) + (file_statements(False) if files else ()):
+    schema = (
+        statements(False) + (file_statements(False) if files else ()) + (history_statements(False) if history else ())
+    )
+    for sql in schema:
         row = conn.execute("SELECT sql FROM sqlite_schema WHERE name=?", (sql.split()[2],)).fetchone()
         if not row or row[0].split() != sql.split():
             raise SchemaError("Incomplete Research Studio schema")
 
 
-def verify_postgres(ctx, conn, *, files: bool = False) -> None:
+def verify_postgres(ctx, conn, *, files: bool = False, history: bool = False) -> None:
     """Require forced per-account row policies on every Studio table."""
     from .owned_workspace_schema import verify_tenant_policies
 
-    tables = TABLES + (_FILE_TABLES if files else ())
+    tables = TABLES + (_FILE_TABLES if files else ()) + (_HISTORY_TABLES if history else ())
     verify_tenant_policies(ctx, conn, tables, "research_studio_tenant")

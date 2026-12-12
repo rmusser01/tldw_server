@@ -227,6 +227,15 @@ export const isServicePromptRequestPath = (
     return ["PATCH", "DELETE"].includes(requestMethod)
   if (/^\/api\/v1\/workspaces\/[^/]+\/artifacts$/.test(pathname)) return ["GET", "POST"].includes(requestMethod)
   if (/^\/api\/v1\/workspaces\/[^/]+\/artifacts\/[^/]+$/.test(pathname)) return requestMethod === "PUT"
+  const studioHistory =
+    /^\/api\/v1\/workspaces\/[^/]+\/artifacts\/[^/]+\/studio-history(?:\/([1-9][0-9]*)\/restore)?$/.exec(pathname)
+  if (studioHistory) {
+    const number = studioHistory[1]
+    const query = /^\?version=([1-9][0-9]*)$/.exec(String(path).slice(pathname.length))
+    return requestMethod === (number ? "POST" : "GET") &&
+      (!number || Number.isSafeInteger(Number(number))) &&
+      !!query && Number.isSafeInteger(Number(query[1]))
+  }
   if (/^\/api\/v1\/workspaces\/[^/]+\/artifacts\/[^/]+\/file$/.test(pathname)) {
     if (requestMethod === "GET") return true
     if (requestMethod !== "PUT" || String(path).includes("#")) return false
