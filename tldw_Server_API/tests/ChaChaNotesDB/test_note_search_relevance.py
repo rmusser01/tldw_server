@@ -10,14 +10,19 @@ highlighted excerpt of the body for the notes on a page.
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Iterator
 
 import pytest
+from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.chacha.note_store import (
     NOTE_SEARCH_SNIPPET_MAX_CHARS,
     note_search_snippet_segments,
+    postgres_note_search_tsquery,
+    sqlite_note_search_match,
 )
+from tldw_Server_API.app.core.DB_Management.chacha.sqlite_schema import _notes_fts_sqlite_contract
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, InputError
 
 pytestmark = pytest.mark.unit
@@ -260,3 +265,87 @@ def test_note_text_cannot_forge_a_highlight(db: CharactersRAGDB) -> None:
     text = "".join(segment["text"] for segment in segments)
     assert "" not in text and "" not in text
     assert "Forged fake words" in text
+
+
+
+@pytest.mark.parametrize(
+    ("query", "sqlite_match", "tsquery"),
+    [
+        ("videogame n", '"videogame" "n"*', "('videogame') & ('n':*)"),
+        ('"level design" tips', '"level design" "tips"*', "('level' <-> 'design') & ('tips':*)"),
+        ('notes "level design"', '"notes" "level design"', "('notes') & ('level' <-> 'design')"),
+        ('"level des', '"level des"*', "('level' <-> 'des':*)"),
+        ("it's c++", '"it s" "c"*', "('it' <-> 's') & ('c':*)"),
+        ('!!! ""', '""', ""),
+    ],
+)
+def test_search_box_query_syntax(query: str, sqlite_match: str, tsquery: str) -> None:
+    """Quotes make a phrase, other words match anywhere, the last word is a prefix; punctuation never reaches the syntax."""
+    assert sqlite_note_search_match(query) == sqlite_match
+    assert postgres_note_search_tsquery(query) == tsquery
+
+
+def test_search_box_matches_words_anywhere_stemmed_and_as_typed(db: CharactersRAGDB) -> None:
+    """'videogame n' finds 'videogame notes'; so do other word orders, other word forms and quoted phrases."""
+    hit = _add(db, "videogame notes", "Level design tips for platform games.", modified="2026-01-01T00:00:00+00:00")
+    _add(db, "Unrelated", "Nothing to see.", modified="2026-01-02T00:00:00+00:00")
+    _tag(db, hit, "games")
+
+    for query in ("videogame n", "notes videogame", "videogame design", "game", "designs", '"level design"'):
+        assert [n["id"] for n in db.search_notes(query)] == [hit], query
+        assert db.count_notes_matching(query) == 1, query
+        assert [n["id"] for n in db.search_notes_with_keywords(query, ["games"])] == [hit], query
+        assert db.count_notes_matching_keywords(search_term=query, keyword_tokens=["games"]) == 1, query
+    assert hit in db.note_store.note_search_snippets("videogame design", [hit])
+    for query in ('"design level"', "!!!"):
+        assert db.search_notes(query) == [], query
+        assert db.count_notes_matching(query) == 0, query
+
+
+def test_an_unstemmed_index_is_rebuilt_from_live_notes_on_open(tmp_path) -> None:
+    """Databases made before stemming get the new index once, without soft-deleted notes, triggers intact."""
+    path = str(tmp_path / "legacy_notes_fts.sqlite")
+    rebuilds: list[str] = []
+    sink = logger.add(lambda message: rebuilds.append(str(message)), filter=lambda r: "Rebuilding notes_fts" in r["message"])
+    db = CharactersRAGDB(path, client_id="legacy-fts")
+    assert rebuilds == []  # a new database is made with the current index
+    live = db.add_note(title="Platform games", content="Level designs")
+    gone = db.add_note(title="Old games", content="removed draft")
+    db.soft_delete_note(gone, expected_version=1)
+    db.close_all_connections()
+    with sqlite3.connect(path) as conn:  # the index as every database had it before stemming
+        conn.executescript(
+            "DROP TABLE notes_fts;"
+            "CREATE VIRTUAL TABLE notes_fts USING fts5(title,content, content='notes', content_rowid='rowid');"
+            "INSERT INTO notes_fts(rowid,title,content) SELECT rowid,title,content FROM notes WHERE deleted = 0;"
+        )
+
+    db = CharactersRAGDB(path, client_id="legacy-fts")
+    try:
+        sql = db.execute_query("SELECT sql FROM sqlite_master WHERE name = 'notes_fts'").fetchone()["sql"]
+        assert " ".join(sql.split()) == " ".join(_notes_fts_sqlite_contract()[0].split())
+        assert [n["id"] for n in db.search_notes("game")] == [live]
+        indexed = db.execute_query("SELECT rowid FROM notes_fts WHERE notes_fts MATCH '\"removed\"'").fetchall()
+        assert indexed == []
+        db.restore_note(gone, expected_version=2)
+        assert {n["id"] for n in db.search_notes("game")} == {live, gone}
+    finally:
+        db.close_all_connections()
+    CharactersRAGDB(path, client_id="legacy-fts").close_all_connections()
+    logger.remove(sink)
+    assert len(rebuilds) == 1  # once for the legacy index, never again
+
+
+def test_a_half_typed_word_the_index_cannot_match_falls_back_to_substrings(db: CharactersRAGDB) -> None:
+    """'runni' is no prefix of the stem of 'running' ('run'), so the index matches nothing; every word matches as a substring."""
+    hit = _add(db, "Running log", "Morning runs by the river.", modified="2026-01-01T00:00:00+00:00")
+    _add(db, "Unrelated", "Nothing to see.", modified="2026-01-02T00:00:00+00:00")
+    _tag(db, hit, "fitness")
+
+    for query in ("runni", "morning runni", "log runni"):
+        assert [n["id"] for n in db.search_notes(query)] == [hit], query
+        assert db.count_notes_matching(query) == 1, query
+        assert [n["id"] for n in db.search_notes_with_keywords(query, ["fitness"])] == [hit], query
+        assert db.count_notes_matching_keywords(search_term=query, keyword_tokens=["fitness"]) == 1, query
+    assert db.search_notes("runni zzz") == []
+    assert db.count_notes_matching("runni zzz") == 0
