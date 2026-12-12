@@ -97,7 +97,7 @@ def reader(monkeypatch):
 
 def _pdf_storage_stub(content: bytes):
     async def exists(_path):
-        return True
+        return storage.available
 
     async def get_size(_path):
         return len(content)
@@ -105,7 +105,8 @@ def _pdf_storage_stub(content: bytes):
     async def retrieve(_path):
         return io.BytesIO(content)
 
-    return SimpleNamespace(exists=exists, get_size=get_size, retrieve=retrieve)
+    storage = SimpleNamespace(available=True, exists=exists, get_size=get_size, retrieve=retrieve)
+    return storage
 
 
 def _count_calls(fn):
@@ -117,18 +118,18 @@ def _count_calls(fn):
     return wrapped
 
 
-@pytest.mark.asyncio
-async def test_ten_pdf_excerpts_share_one_parse_and_filtered_tree(database, reader, monkeypatch):
-    db, ident = database("pdf", media_type="pdf", content="0123456789" * 100)
-    reader.update(db=db, owner=1)
-    cache = _FakeRedis()
-    monkeypatch.setattr(navigation._cache, "get_cache_client", lambda: cache)
+def _attach_pdf(db, ident, pages, bookmarks, monkeypatch):
+    """Give the reader an original PDF whose page boundaries are known to the test."""
     import pymupdf
 
+    from tldw_Server_API.app.core import Storage
+
     with pymupdf.open() as doc:
-        for _ in range(10):
-            doc.new_page()
-        doc.set_toc([[1, f"Chapter {page}", page] for page in range(1, 11)])
+        for text in pages:
+            page = doc.new_page()
+            if text:
+                page.insert_text((72, 72), text)
+        doc.set_toc([[1, f"Chapter {page}", page] for page in bookmarks])
         content = doc.tobytes()
     db.execute_query(
         """INSERT INTO MediaFiles (media_id, file_type, storage_path, mime_type, uuid, last_modified, client_id)
@@ -137,7 +138,155 @@ async def test_ten_pdf_excerpts_share_one_parse_and_filtered_tree(database, read
         commit=True,
     )
     storage = _pdf_storage_stub(content)
-    monkeypatch.setattr(navigation._Storage, "get_storage_backend", lambda: storage)
+    monkeypatch.setattr(Storage, "get_storage_backend", lambda: storage)
+    return storage
+
+
+@pytest.mark.parametrize(
+    "source, page, expected",
+    [
+        ("pdf_outline", 1, "Beginning\nContinuation"),
+        ("generated_toc", 3, "Final page"),
+        ("page", 1, "Beginning"),
+        ("page", 4, None),
+    ],
+)
+def test_page_markers_respect_bookmarks_and_single_pages(source, page, expected):
+    from tldw_Server_API.app.core.Document_Workspace.navigation_excerpts import page_stop, stored_page_excerpt
+
+    content = "## Page 1\n\nBeginning\n\n---\n\n## Page 2\n\nContinuation\n---\n## Page 3\n\nFinal page\n---\n"
+    assert stored_page_excerpt(content, page, page_stop(page, [1, 3], source), 3) == expected
+
+
+@pytest.mark.parametrize("content", ["## Page 1\n\nBody", "## Page 1\n\nFirst\n## Page 3\n\nThird", "A\fB"])
+def test_incomplete_stored_page_map_cannot_supply_a_section(content):
+    from tldw_Server_API.app.core.Document_Workspace.navigation_excerpts import stored_page_excerpt
+
+    assert stored_page_excerpt(content, 1, None, 3) is None
+
+
+@pytest.mark.asyncio
+async def test_sparse_pdf_preserves_native_and_generated_excerpts(database, reader, monkeypatch):
+    db, ident = database("sparse", media_type="pdf", content="# Stored text\nGenerated alternative.")
+    db.delete_document_structure_for_media(ident)
+    reader.update(db=db, owner=1)
+    _attach_pdf(db, ident, ["Intro", "A much longer second chapter.", "Closing paragraph."], [1, 2], monkeypatch)
+    base = f"/api/v1/media/{ident}/navigation"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        native = (await client.get(base)).json()["nodes"]
+        generated = (await client.get(base, params={"include_generated_fallback": True})).json()["nodes"]
+        assert [item["source"] for item in native] == ["pdf_outline", "pdf_outline"]
+        assert generated[0]["source"] == "generated"
+        for node, text in zip(
+            [*native, generated[0]],
+            ["Intro", "A much longer second chapter.\nClosing paragraph.", "# Stored text\nGenerated alternative."],
+            strict=True,
+        ):
+            excerpt = await client.get(f"{base}/{node['id']}/content")
+            assert excerpt.status_code == 200
+            payload = excerpt.json()
+            assert payload["content"] == text
+            assert payload["node_id"] == node["id"]
+            assert payload["target"]["target_start"] == node["target_start"]
+
+
+@pytest.mark.asyncio
+async def test_missing_pdf_source_does_not_fall_back_to_flat_document(database, reader, monkeypatch):
+    from tldw_Server_API.app.api.v1.utils import cache as response_cache
+
+    db, ident = database("missing", media_type="pdf", content="Unrelated unpaginated text")
+    reader.update(db=db, owner=1)
+    cache = _FakeRedis()
+    monkeypatch.setattr(response_cache, "get_cache_client", lambda: cache)
+    storage = _attach_pdf(db, ident, ["One", "Two", "Three"], [1, 2, 3], monkeypatch)
+    base = f"/api/v1/media/{ident}/navigation"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        node = (await client.get(base)).json()["nodes"][1]
+        storage.available = False
+        unavailable = await client.get(f"{base}/{node['id']}/content")
+        assert unavailable.status_code == 200
+        assert unavailable.json()["content"] == ""
+        assert unavailable.json()["available_formats"] == []
+        storage.available = True
+        recovered = await client.get(f"{base}/{node['id']}/content")
+        assert recovered.json()["content"] == "Two"
+
+
+@pytest.mark.asyncio
+async def test_transcript_content_uses_normalized_segment_identity(database, reader):
+    db, ident = database("spoken", media_type="audio", content="Unrelated document text")
+    words = "Many words in a very short burst, " * 5 + "then silence."
+    transcript = json.dumps(
+        {
+            "text": "A full transcript must never become a segment.",
+            "segments": [
+                {"text": "No timestamp, not a node"},
+                {"start": 0, "end": 1, "text": words, "speaker": "A"},
+                {"start_ms": 540000, "end_ms": 590000, "text": "Yes."},
+                {"start": 599, "text": ""},
+            ],
+        }
+    )
+    db.execute_query(
+        """INSERT INTO Transcripts (media_id, transcription, created_at, uuid, last_modified, version, client_id)
+           VALUES (?, ?, '2026-01-01', ?, '2026-01-01', 1, ?)""",
+        (ident, transcript, str(uuid4()), db.client_id),
+        commit=True,
+    )
+    reader.update(db=db, owner=1)
+    base = f"/api/v1/media/{ident}/navigation"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        nodes = (await client.get(base)).json()["nodes"]
+        for node, text in zip(nodes, [words, "Yes.", ""], strict=True):
+            excerpt = await client.get(f"{base}/{node['id']}/content", params={"format": "plain"})
+            assert excerpt.status_code == 200
+            payload = excerpt.json()
+            assert payload["content"] == text
+            assert payload["target"]["target_start"] == node["target_start"]
+            assert payload["available_formats"] == (["plain"] if text else [])
+
+
+@pytest.mark.asyncio
+async def test_audio_fallback_uses_transcript_text_instead_of_serialized_segments(database, reader):
+    raw = json.dumps([{"start": 50, "end": 51, "text": "Just the words."}])
+    db, ident = database("fallback", media_type="audio", content=raw)
+    reader.update(db=db, owner=1)
+    base = f"/api/v1/media/{ident}/navigation"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        node = (await client.get(base, params={"include_generated_fallback": True})).json()["nodes"][0]
+        result = await client.get(f"{base}/{node['id']}/content")
+        assert result.json()["content"] == "Just the words."
+
+
+@pytest.mark.asyncio
+async def test_invalid_structure_bounds_leave_content_unavailable(database, reader):
+    db, ident = database("bounds", content="   Some unrelated text.")
+    db.write_document_structure_index(ident, [heading("Blank", 0, 3), heading("Outside", 300, 305)])
+    reader.update(db=db, owner=1)
+    base = f"/api/v1/media/{ident}/navigation"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        nodes = (await client.get(base)).json()["nodes"]
+        assert len(nodes) == 2
+        for node in nodes:
+            result = await client.get(f"{base}/{node['id']}/content?format=html&include_alternates=true")
+            assert result.status_code == 200
+            payload = result.json()
+            assert payload["node_id"] == node["id"]
+            assert payload["target"]["target_start"] == node["target_start"]
+            assert payload["content_format"] == "html"
+            assert payload["content"] == ""
+            assert payload["available_formats"] == []
+            assert payload["alternate_content"] is None
+
+
+@pytest.mark.asyncio
+async def test_ten_pdf_excerpts_share_one_parse_and_filtered_tree(database, reader, monkeypatch):
+    pages = [f"Page {n}: " + "words " * n + "end." for n in range(1, 11)]
+    db, ident = database("pdf", media_type="pdf", content="\f".join(pages))
+    reader.update(db=db, owner=1)
+    cache = _FakeRedis()
+    monkeypatch.setattr(navigation._cache, "get_cache_client", lambda: cache)
+    _attach_pdf(db, ident, pages, range(1, 11), monkeypatch)
     parse = _count_calls(navigation._extract_pdf_outline)
     monkeypatch.setattr(navigation, "_extract_pdf_outline", parse)
     base = f"/api/v1/media/{ident}/navigation"
@@ -149,7 +298,7 @@ async def test_ten_pdf_excerpts_share_one_parse_and_filtered_tree(database, read
             result = await client.get(f"{base}/pdf_outline:{i}/content")
             assert result.status_code == 200
             assert result.json()["title"] == f"Chapter {i + 1}"
-            assert result.json()["content"] == "0123456789" * 10
+            assert result.json()["content"] == pages[i]
         assert (await client.get(f"{base}/unknown/content")).status_code == 404
     assert parse.call_count == 1
 
@@ -164,8 +313,11 @@ async def test_replacing_transcript_without_touching_media_refreshes_snapshot(da
     base = f"/api/v1/media/{ident}/navigation"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         old = (await client.get(base)).json()
+        path = f"{base}/{old['nodes'][0]['id']}/content"
+        assert (await client.get(path)).json()["content"] == "Version 1"
         insert_transcript(db, ident, 2)
         new = (await client.get(base)).json()
+        assert (await client.get(path)).json()["content"] == "Version 2"
     assert [row["title"] for row in new["nodes"]] == ["Version 2"]
     assert new["navigation_version"] != old["navigation_version"]
 
@@ -304,8 +456,17 @@ def test_null_run_legacy_entries_break_timestamp_ties_by_id(database):
 
 
 @pytest.mark.asyncio
-async def test_generated_fallback_is_scoped_and_cache_disabled_routes_agree(database, reader, monkeypatch):
-    db, ident = database("generated", content="# Alpha\n\nHello reader")
+@pytest.mark.parametrize(
+    "content, kind",
+    [
+        ("# First chapter\n\nHello reader\n\n## Inside\n\nNested details\n\n# Last chapter\n\nThe end", "heading"),
+        ("Paragraph one. " * 200 + "Paragraph two. " * 200, "chunk"),
+    ],
+)
+async def test_generated_fallback_is_scoped_and_cache_disabled_routes_agree(
+    database, reader, monkeypatch, content, kind
+):
+    db, ident = database("generated", content=content)
     db.delete_document_structure_for_media(ident)
     reader.update(db=db, owner=1)
     cache = _FakeRedis()
@@ -316,12 +477,24 @@ async def test_generated_fallback_is_scoped_and_cache_disabled_routes_agree(data
             monkeypatch.setattr(
                 navigation._cache, "get_cache_client", lambda selected_cache=selected_cache: selected_cache
             )
-            generated = (await client.get(base, params={"include_generated_fallback": "true"})).json()
-            assert generated["available"]
+            generated = (await client.get(base, params={"include_generated_fallback": True})).json()
+            assert len(generated["nodes"]) >= 2
             assert not (await client.get(base)).json()["available"]
-            assert (await client.get(f"{base}/{generated['nodes'][0]['id']}/content")).status_code == 404
+            for node in generated["nodes"]:
+                assert node["id"].startswith(f"generated:{kind}:")
+                result = await client.get(f"{base}/{node['id']}/content")
+                assert result.status_code == 200
+                start, end = int(node["target_start"]), int(node["target_end"])
+                assert result.json()["content"] == content[start:end]
+                assert result.json()["target"]["target_end"] == end
+            assert not (await client.get(base)).json()["available"]
             responses.append(generated)
-    assert responses[0] == responses[1]
+        assert responses[0] == responses[1]
+        db.write_document_structure_index(ident, [heading("Native structure")])
+        old_id = generated["nodes"][0]["id"]
+        stale = await client.get(f"{base}/{old_id}/content")
+        assert stale.status_code == 404
+        assert stale.json()["detail"]["error_code"] == "NAVIGATION_NODE_NOT_FOUND"
 
 
 def test_postgres_scope_identifies_libpq_service_and_ignores_password_rotation():

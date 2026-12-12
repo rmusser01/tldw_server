@@ -201,8 +201,10 @@ class MediaNavigationContentResponse(BaseModel):
     node_id: str = Field(..., min_length=1)
     title: str = Field(..., min_length=1)
     content_format: MediaNavigationFormat
-    available_formats: list[MediaNavigationFormat] = Field(default_factory=list)
-    content: str
+    available_formats: list[MediaNavigationFormat] = Field(
+        default_factory=list, description="Empty when no excerpt is available at the selected target."
+    )
+    content: str = Field(description="Selected node excerpt, or an empty string when unavailable.")
     alternate_content: Optional[Dict[MediaNavigationFormat, str]] = None
     target: MediaNavigationTarget
 
