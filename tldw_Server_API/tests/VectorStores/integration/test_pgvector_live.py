@@ -55,3 +55,39 @@ def test_pgvector_live_smoke(pgvector_dsn):
             _ = None
 
     asyncio.run(run())
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("pgvector_temp_table")
+async def test_pgvector_inner_product_top_k(pgvector_dsn):
+    """Require the project's vector table probe before testing owner-scoped collections."""
+    from contextlib import AsyncExitStack
+    from uuid import uuid4
+
+    from tldw_Server_API.app.core.RAG.rag_service.vector_stores.base import VectorStoreConfig, VectorStoreType
+    from tldw_Server_API.app.core.RAG.rag_service.vector_stores.pgvector_adapter import PGVectorAdapter
+
+    adapter = PGVectorAdapter(VectorStoreConfig(
+        store_type=VectorStoreType.PGVECTOR,
+        connection_params={"dsn": pgvector_dsn},
+        embedding_dim=2,
+        distance_metric="ip",
+        user_id=uuid4().hex[:12],
+    ))
+    async with AsyncExitStack() as stack:
+        stack.push_async_callback(adapter.close)
+        await adapter.initialize()
+        for collection, ids, vectors in (
+            ("part_a", ["equal", "orthogonal"], [[1.0, 0.0], [0.0, 1.0]]),
+            ("part_b", ["strong", "opposite"], [[3.0, 1.0], [-1.0, 0.0]]),
+        ):
+            await adapter.create_collection(collection)
+            stack.push_async_callback(adapter.delete_collection, collection)
+            await adapter.upsert_vectors(collection, ids, vectors, ids, [{}, {}])
+
+        hits = await adapter.multi_search(["part_*"], [1.0, 0.0], k=3)
+        assert [(hit.id, hit.score, hit.distance) for hit in hits] == [
+            ("strong", 3.0, -3.0),
+            ("equal", 1.0, -1.0),
+            ("orthogonal", 0.0, 0.0),
+        ]
