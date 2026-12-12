@@ -111,6 +111,7 @@ type PlaygroundChatProps = {
   messageView?: ChatMessageView
   scrollParentRef?: React.RefObject<HTMLDivElement>
   navigationRef?: React.MutableRefObject<ChatTimelineNavigation | null>
+  onNavigateTranscript?: () => void
   showStarterDeck?: boolean
   searchQuery?: string
   matchedMessageIndices?: Set<number>
@@ -123,6 +124,8 @@ type PlaygroundChatProps = {
   compactionBoundary?: ChatCompactionBoundary | null
   onClearCompactionBoundary?: () => void
 }
+
+const isTranscriptTurn = (block: TimelineBlock) => block.kind !== "compaction-boundary"
 
 const buildBlocks = (
   messages: TimelineMessageShape[],
@@ -164,6 +167,7 @@ export const PlaygroundChat = ({
   messageView,
   scrollParentRef,
   navigationRef,
+  onNavigateTranscript,
   showStarterDeck = true,
   searchQuery,
   matchedMessageIndices,
@@ -1572,7 +1576,16 @@ export const PlaygroundChat = ({
             onFollowUp={onPrepareResearchFollowUp}
           />
         </React.Suspense>
-        <VirtualChatTimeline key={`${historySelection?.view?.owner_key ?? ""}:${historySelection?.view?.conversation_id ?? historyId ?? ""}`} blocks={blocks} getKey={blockKey} messageBlocks={messageBlocks} scrollParentRef={scrollParentRef} navigationRef={navigationRef} log={{ label: t("playground:aria.chatTranscript", "Chat messages"), busy: streaming || requestPending }} renderBlock={(block, blockIndex) => {
+        <VirtualChatTimeline key={`${historySelection?.view?.owner_key ?? ""}:${historySelection?.view?.conversation_id ?? historyId ?? ""}`} blocks={blocks} getKey={blockKey} messageBlocks={messageBlocks} scrollParentRef={scrollParentRef} navigationRef={navigationRef} log={{
+          label: t("playground:aria.chatTranscript", "Chat messages"),
+          busy: streaming || requestPending,
+          formatTurnLabel: (position, total) => t("playground:aria.chatTurnPosition", "Chat item {{current}} of {{total}}", {
+            current: position,
+            total
+          }),
+          isTurn: isTranscriptTurn,
+          onNavigate: onNavigateTranscript
+        }} renderBlock={(block, blockIndex) => {
           if (block.kind === "compaction-boundary") {
             return (
               <CompactionBoundaryRule

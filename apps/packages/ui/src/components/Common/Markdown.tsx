@@ -25,6 +25,7 @@ import {
 } from "@/types/chat-settings"
 import { normalizeLanguage, resolveTheme, safeLanguage } from "@/utils/code-theme"
 import {
+  nestedChatHeadingTag,
   normalizeChatRichTextMode,
   renderStCompatMarkdownToHtml
 } from "@/utils/chat-rich-text"
@@ -174,6 +175,7 @@ function MarkdownContent({
   allowExternalImages,
   richTextModeOverride,
   headingAnchorIds,
+  nestHeadings = false,
   enableCodeArtifactActions = true,
   enableMermaidDiagrams = false,
   enableMermaidArtifactActions = false,
@@ -186,6 +188,7 @@ function MarkdownContent({
   allowExternalImages?: boolean
   richTextModeOverride?: ChatRichTextMode
   headingAnchorIds?: string[]
+  nestHeadings?: boolean
   enableCodeArtifactActions?: boolean
   enableMermaidDiagrams?: boolean
   enableMermaidArtifactActions?: boolean
@@ -306,9 +309,10 @@ function MarkdownContent({
     if (richTextMode !== "st_compat") return ""
     return renderStCompatMarkdownToHtml(
       processedMessage,
-      resolvedAllowExternalImages
+      resolvedAllowExternalImages,
+      nestHeadings
     )
-  }, [processedMessage, resolvedAllowExternalImages, richTextMode])
+  }, [nestHeadings, processedMessage, resolvedAllowExternalImages, richTextMode])
   const hasManagedAssetImages = React.useMemo(
     () => processedMessage.includes(MANAGED_ASSET_MARKER),
     [processedMessage]
@@ -340,6 +344,7 @@ function MarkdownContent({
       enableMermaidDiagrams,
       headingAnchorIds,
       headingIndexRef,
+      nestHeadings,
       searchQuery
     }),
     [
@@ -352,6 +357,7 @@ function MarkdownContent({
       enableMermaidArtifactActions,
       enableMermaidDiagrams,
       headingAnchorIds,
+      nestHeadings,
       resolvedAllowExternalImages,
       searchQuery
     ]
@@ -411,6 +417,7 @@ type MarkdownRenderContextValue = {
   enableMermaidDiagrams: boolean
   headingAnchorIds?: string[]
   headingIndexRef: React.MutableRefObject<number>
+  nestHeadings: boolean
   searchQuery?: string
 }
 
@@ -482,14 +489,22 @@ const createHeading = (Tag: "h1" | "h2" | "h3" | "h4" | "h5" | "h6") =>
     children,
     ...props
   }: React.ComponentProps<"h1"> & ExtraProps) {
-    const { headingAnchorIds, headingIndexRef, searchQuery } =
+    const { headingAnchorIds, headingIndexRef, nestHeadings, searchQuery } =
       useMarkdownRenderContext()
     const anchorId = headingAnchorIds?.[headingIndexRef.current]
     headingIndexRef.current += 1
     const anchorProps = anchorId
       ? { "data-section-anchor": anchorId, id: anchorId }
       : {}
-    return <Tag {...props} {...anchorProps}>{renderHighlightedChildren(children, searchQuery)}</Tag>
+    const Heading = nestHeadings ? nestedChatHeadingTag(Tag) : Tag
+    return (
+      <Heading
+        {...props}
+        {...anchorProps}
+        data-chat-markdown-heading={Tag === Heading ? undefined : Tag}>
+        {renderHighlightedChildren(children, searchQuery)}
+      </Heading>
+    )
   }
 
 // Tag components live at module level so their identity never changes.

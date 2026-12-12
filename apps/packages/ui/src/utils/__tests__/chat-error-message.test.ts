@@ -2,6 +2,8 @@ import i18n from "i18next"
 import { beforeAll, describe, expect, it } from "vitest"
 
 import { ChatStreamTimeoutError } from "@/services/tldw/chat-timeouts"
+import { TldwApiError } from "@/services/tldw/api-error"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import {
   buildAssistantErrorContent,
   buildFriendlyErrorMessage,
@@ -12,6 +14,41 @@ import {
 
 describe("chat error message recovery actions", () => {
   beforeAll(async () => { await i18n.init({ lng: "en", resources: {} }) })
+
+  it.each([
+    ["legacy text", "request_config_scope_changed"],
+    ["legacy error", new Error("request_config_scope_changed")],
+    ["structured API error", new TldwApiError("Internal context", 412, { code: "request_config_scope_changed" })],
+    ["wrapped scope error", new Error("Stream completion failed", {
+      cause: createServicePromptScopeChangedError("Internal context")
+    })]
+  ])("explains a request scope change from %s", (_source, error) => {
+    const response = buildAssistantErrorContent("", error)
+
+    expect(decodeChatErrorPayload(response)).toMatchObject({
+      summary: "The chat or its connection changed.",
+      hint: "Check your server and sign-in, then open the chat or draft you want to use.",
+      detail: "request_config_scope_changed"
+    })
+    expect(response).not.toContain("Internal context")
+  })
+
+  it.each([
+    new Error("An unrelated failure mentioned request_config_scope_changed"),
+    new TldwApiError("An unrelated failure", 500, { code: "request_config_scope_changed" }),
+    Object.assign(new Error("request_config_scope_changed"), { statusCode: 500 })
+  ])("keeps generic recovery for unrelated failures: %s", error => {
+    expect(decodeChatErrorPayload(buildFriendlyErrorMessage(error))?.summary).toBe(
+      "Something went wrong while talking to your tldw server."
+    )
+  })
+
+  it("retains the size guidance for HTTP 413 even when the response carries legacy text", () => {
+    const error = new TldwApiError("request_config_scope_changed", 413, "request_config_scope_changed")
+
+    expect(decodeChatErrorPayload(buildFriendlyErrorMessage(error))?.summary).toBe("Your message is too large.")
+  })
+
   it.each([
     new Error('HTTP 400: {"detail":{"code":"model_not_available","message":"Selected model is unavailable"}}'),
     { detail: { error_code: "model_not_available", message: "Selected model is unavailable" } },
