@@ -463,9 +463,11 @@ export async function createLibraryPromptServer(
 
 export async function updateLibraryPromptServer(
   promptIdentifier: number | string,
-  payload: LibraryPromptWritePayload
+  payload: Partial<LibraryPromptWritePayload> & { expected_version?: number; expected_keywords?: string[] },
+  expectedOwnerId?: string
 ): Promise<LibraryPromptServerRecord> {
   const response = await apiSend<LibraryPromptServerRecord>({
+    ...(expectedOwnerId ? { recipePersistence: { mode: "owner" as const, expectedOwnerId } } : {}),
     path: toAllowedPath(
       `/api/v1/prompts/${encodeURIComponent(String(promptIdentifier))}`
     ),
@@ -473,7 +475,9 @@ export async function updateLibraryPromptServer(
     body: payload
   })
   if (!response.ok || !response.data) {
-    throw new Error(response.error || "Failed to update prompt in server library")
+    throw new Error(response.status === 409
+      ? "The prompt changed or its name is in use. Reload the saved version before editing again."
+      : response.error || "Failed to update prompt in server library")
   }
   return response.data
 }

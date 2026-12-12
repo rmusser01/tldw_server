@@ -217,3 +217,88 @@ export const getStoredWorkspaceAudioRef = (
   }
   return { fileId: ref.fileId, format: ref.format, mimeType: AUDIO_MIME_TYPES[ref.format] }
 }
+
+const STUDIO_FORMATS: Record<string, Record<string, string>> = {
+  audio_overview: { ...AUDIO_MIME_TYPES, ogg: "audio/ogg", m4a: "audio/mp4" },
+  video_overview: { mp4: "video/mp4", webm: "video/webm" },
+  infographic: { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp" },
+  slides: {
+    json: "application/json", pdf: "application/pdf",
+    pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  },
+}
+
+/** A synced marker supersedes every local output ID, storage reference and URL. */
+export const getStoredWorkspaceFileRef = (artifact: GeneratedArtifact) => {
+  const file = artifact.versionMetadata?.studioFile
+  if (file === undefined) return getStoredWorkspaceAudioRef(artifact)
+  const id = artifact.workspaceArtifactId
+  const version = artifact.workspaceArtifactVersion
+  if (!id || typeof version !== "number" || !Number.isSafeInteger(version) || version < 1 ||
+      !record(file) || typeof file.display_name !== "string" ||
+      !file.display_name.trim() || file.display_name.trim() !== file.display_name ||
+      new TextEncoder().encode(file.display_name).length > 255 ||
+      /^[.]|[<>:"/\\|?*\p{C}]/u.test(file.display_name) ||
+      typeof file.mime_type !== "string" || typeof file.size_bytes !== "number" ||
+      !Number.isSafeInteger(file.size_bytes) || file.size_bytes < 1 || file.size_bytes > 128 * 1024 * 1024 ||
+      typeof file.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(file.sha256)) {
+    throw new Error("Invalid saved Studio file.")
+  }
+  const format = file.display_name.match(/\.([a-z0-9]+)$/i)?.[1].toLowerCase()
+  if (!format || STUDIO_FORMATS[artifact.type]?.[format] !== file.mime_type)
+    throw new Error("Unsupported saved Studio file type.")
+  return {
+    id, version, format, name: file.display_name, mimeType: file.mime_type,
+    size: file.size_bytes, sha256: file.sha256,
+  }
+}
+
+/** History is for saved owner drafts. Structured decks use their own editor. */
+export const canViewStudioHistory = (artifact: GeneratedArtifact): boolean => {
+  const { workspaceArtifactVersion: version, type, exportRefs } = artifact
+  if (!artifact.workspaceArtifactId || !version || !Number.isSafeInteger(version) || version < 1 ||
+      artifact.status !== "completed" || artifact.errorMessage || artifact.removedFromStudio ||
+      (artifact.reviewStatus ?? "draft") !== "draft" || (artifact.ownerScope ?? "user") !== "user" ||
+      (artifact.schemaVersion ?? 1) !== 1 || artifact.projectId || artifact.taskId || artifact.sourceCollectionId ||
+      artifact.redaction?.redacted || artifact.redaction?.redactedFields?.length ||
+      !hasWorkspaceArtifactOriginEvidence(artifact)) return false
+  if (artifact.versionMetadata?.studioFile !== undefined) {
+    try {
+      return getStoredWorkspaceFileRef(artifact).format !== "json"
+    } catch {
+      return false
+    }
+  }
+  if (["summary", "report", "compare_sources", "flashcards", "quiz", "mindmap", "timeline", "data_table"].includes(type))
+    return !!artifact.content?.trim()
+  const ref = exportRefs?.[0]
+  if (!ref || exportRefs.length !== 1 || ref.status !== "ready" ||
+      typeof ref.fileId !== "number" || !Number.isSafeInteger(ref.fileId) || ref.fileId < 1) return false
+  if (type === "audio_overview") return ref.sourceType === "storage_file" &&
+    ref.format === artifact.audioFormat && Object.hasOwn(STUDIO_FORMATS.audio_overview, ref.format)
+  return (type === "video_overview" || type === "infographic") && ref.id === ref.fileId &&
+    ref.format === (type === "video_overview" ? "mp4" : "png")
+}
+
+/** Before the first edit a generated card resolves its exact saved Slides revision. */
+export const getWorkspaceProjectRef = (artifact: GeneratedArtifact) => {
+  if (artifact.type !== "slides" || artifact.status !== "completed" ||
+      (artifact.reviewStatus ?? "draft") !== "draft" || artifact.removedFromStudio ||
+      !hasWorkspaceArtifactOriginEvidence(artifact))
+    throw new Error("Open a saved presentation draft in this workspace.")
+  if (artifact.versionMetadata?.studioFile !== undefined) {
+    const file = getStoredWorkspaceFileRef(artifact)
+    if (!("sha256" in file) || file.format !== "json")
+      throw new Error("Only structured presentations can be edited.")
+    return file
+  }
+  const { workspaceArtifactId: id, workspaceArtifactVersion: version, presentationId, presentationVersion } = artifact
+  if (!id || !Number.isSafeInteger(version) || !version || version < 1 ||
+      !presentationId?.trim() || !Number.isSafeInteger(presentationVersion) || !presentationVersion || presentationVersion < 1)
+    throw new Error("The original presentation revision is unavailable.")
+  return {
+    id, version, presentationId, presentationVersion,
+    name: "Presentation.json", mimeType: "application/json", sha256: null,
+    size: 128 * 1024 * 1024,
+  }
+}

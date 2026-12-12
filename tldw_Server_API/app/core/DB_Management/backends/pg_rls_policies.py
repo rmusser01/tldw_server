@@ -52,11 +52,17 @@ def build_owned_ephemeral_collections_rls_sql() -> list[str]:
     ]
 
 
-COLLECTIONS_OWNER_TABLES = ("file_artifact_export_cleanup", "reading_import_receipts", "removed_presentation_renders")
+COLLECTIONS_OWNER_TABLES = (
+    "personal_collection_versions",
+    "personal_collections", "personal_collection_creations", "personal_collection_devices", "personal_collection_receipts",
+    "file_artifact_export_cleanup", "reading_import_receipts", "removed_presentation_renders",
+    "reading_bookmark_devices", "reading_bookmark_items", "reading_bookmark_receipts",
+    "reading_content_devices", "reading_content_items", "reading_content_receipts",
+)
 
 
 def build_collections_owner_rls_sql() -> list[str]:
-    """Bind the cleanup, import-receipt and render-removal ledgers to their owner in the Collections migration."""
+    """Bind each Collections ledger to its owner in the migration transaction."""
     statements: list[str] = []
     for table in COLLECTIONS_OWNER_TABLES:
         statements.extend((

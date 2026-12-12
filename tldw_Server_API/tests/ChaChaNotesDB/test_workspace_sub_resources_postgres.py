@@ -9,14 +9,21 @@ from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBack
 from tldw_Server_API.app.core.DB_Management.chacha import postgres_schema
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
-pytestmark = [pytest.mark.integration, pytest.mark.timeout(30)]
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(30, func_only=True)]
+
+
+@pytest.fixture
+def migrated_workspace_db(pg_database_config: DatabaseConfig) -> CharactersRAGDB:
+    """Provision the full native schema before timing the source review workflow."""
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    return CharactersRAGDB(db_path=":memory:", client_id="workspace-source-pg-test", backend=backend)
 
 
 def test_postgres_workspace_source_review_schema_backfill_and_batch_transition(
-    pg_database_config: DatabaseConfig,
+    migrated_workspace_db: CharactersRAGDB,
 ) -> None:
-    backend = DatabaseBackendFactory.create_backend(pg_database_config)
-    db = CharactersRAGDB(db_path=":memory:", client_id="workspace-source-pg-test", backend=backend)
+    db = migrated_workspace_db
+    backend = db.backend
 
     try:
         db.workspace_store.upsert_workspace("ws-pg", "Postgres Workspace")
@@ -142,4 +149,4 @@ def test_postgres_workspace_source_review_schema_backfill_and_batch_transition(
         assert unrelated["review_state"] == "needs_review"
         assert unrelated["version"] == 1
     finally:
-        db.close_connection()
+        db.close_all_connections()

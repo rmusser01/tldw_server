@@ -1304,6 +1304,7 @@ export type ConversationState =
   | "non-viable"
 
 export interface ServerChatMessage {
+  attachments?: import("@/services/saved-chat-files").SavedChatFile[]
   tldw_history_admission_v1?: HistoryAdmissionV1
   parent_message_id?: string | null
   images?: string[]

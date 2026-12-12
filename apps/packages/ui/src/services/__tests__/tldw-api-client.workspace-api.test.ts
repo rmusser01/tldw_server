@@ -138,6 +138,7 @@ describe("workspace API domain contract", () => {
     mocks.bgRequest.mockResolvedValue({
       id: "ws-1",
       name: "Workspace One",
+      description: "Research notes",
       archived: false,
       study_materials_policy: "workspace",
       workspace_profile: "research",
@@ -156,9 +157,11 @@ describe("workspace API domain contract", () => {
 
     const response = await workspaceApiMethods.upsertWorkspace("workspace with spaces", {
       name: "Workspace One",
+      description: "Research notes",
       study_materials_policy: "workspace"
     })
 
+    expect(response.description).toBe("Research notes")
     expect(response.version).toBe(1)
     expect(response.banner_title).toBe("Workspace One")
     expect(mocks.bgRequest).toHaveBeenCalledWith(
@@ -168,6 +171,7 @@ describe("workspace API domain contract", () => {
         headers: { "Content-Type": "application/json" },
         body: {
           name: "Workspace One",
+          description: "Research notes",
           study_materials_policy: "workspace"
         }
       })

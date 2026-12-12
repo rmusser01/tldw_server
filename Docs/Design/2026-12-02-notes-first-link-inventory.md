@@ -1,0 +1,13 @@
+# First-link inventory for existing Database Notes
+
+A personal Sync journal can be empty while ChaChaNotes already contains active and trashed Notes. Enrollment leaves those records in place. A restore client needs a count of source records missing from the journal before it can describe its coverage.
+
+An authenticated device registered for Notes may page the owner's default Chatbook personal dataset. Each response contains only category counts, a positional continuation and the observed Notes journal frontier. The service checks product lifecycle, product version and live portable fields against the materialized head. It counts rows held by other datasets separately. The endpoint performs no writes or content transfer. Results describe one page at the instant it was read. A sequence of observations cannot authorize adoption, deletion, checkpoint advancement or write admission. Pagination across concurrent local writes can omit or repeat rows.
+
+Stage 1 qualifies empty history with a populated product database, conflicting claims, Trash, pagination, access controls and divergence. Stage 2 requires explicit first-link approval, a stable capture boundary for existing active and trashed records, safe portable revisions and the terminal-deletion guard before publishing content. Stage 3 verifies two real existing libraries and edits, interrupted work, restore and replay.
+
+The default trusted Chatbook dataset also checks a first peer create before it enters the journal. A collision with an ordinary product row or another dataset's retained identity requires adoption review, even for identical bytes. ChaChaNotes inserts the Note and its private receipt together. A conflicting insert between preflight and commit preserves the local row. A retry after the product transaction committed recognizes the same receipt and original row. SQLite v87 and PostgreSQL v93 install the receipt table; deleting its original Note removes its receipt. Ordinary Trash keeps its separate lifecycle semantics.
+
+An ordinary server edit of a pre-enrollment Note still needs an initial-history rule. An HTTP PUT against physical version 2 currently resets the row to revision 1 when it creates the first server-origin envelope. Source-verified bootstrap for Knowledge provenance already supports higher source versions for its narrower scope. Stage 2 must preserve the product version of active and trashed Notes and qualify these edits through both products before activation.
+
+The existing decisions govern this assessment and its identity checks. [ADR-031](../ADR/031-notes-capability-sync-domains.md) · [ADR-034](../ADR/034-durable-server-origin-sync-mutation-batches.md)

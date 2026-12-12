@@ -1081,6 +1081,9 @@ export const quickNotesDraftMatchesWrite = (
           ) === index,
       )
       .sort();
+  const workspaceTags = Array.isArray(body.research_workspace_tags) ? body.research_workspace_tags : undefined;
+  const currentTags = workspaceTags ? draft.keywords : keywords;
+  const writtenTags = workspaceTags ?? (Array.isArray(body.keywords) ? body.keywords : []);
   const pending = draft.metadata?.pendingKnowledgeProvenance;
   if (pending) {
     const written = body.knowledge_provenance;
@@ -1117,10 +1120,7 @@ export const quickNotesDraftMatchesWrite = (
     (draft.title || "Untitled Note") === body.title &&
     retainKnowledgeNoteProvenance(draft.content, contentHead) ===
       body.content &&
-    JSON.stringify(normalized(keywords)) ===
-      JSON.stringify(
-        normalized(Array.isArray(body.keywords) ? body.keywords : []),
-      )
+    JSON.stringify(normalized(currentTags)) === JSON.stringify(normalized(writtenTags))
   );
 };
 

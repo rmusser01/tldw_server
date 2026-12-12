@@ -5,6 +5,7 @@ import {
   BookOpen,
   BookText,
   CogIcon,
+  FolderOpen,
   GitCompare,
   ListTodo,
   MessageSquare,
@@ -29,6 +30,7 @@ const WORKSPACE_HUB_ITEMS: WorkspaceHubItem[] = [
   { id: "research", to: "/research-workspace", label: "Research", icon: GitCompare },
   { id: "notes", to: "/notes", label: "Notes", icon: StickyNote },
   { id: "reading", to: "/collections", label: "Reading", icon: BookOpen },
+  { id: "personal-collections", to: "/personal-collections", label: "Personal collections", icon: FolderOpen },
   { id: "scheduled-tasks", to: "/scheduled-tasks", label: "Automations", icon: ListTodo },
   { id: "persona-garden", to: "/persona", label: "Persona Garden", icon: UserCog },
   { id: "settings", to: "/settings", label: "Settings", icon: CogIcon }

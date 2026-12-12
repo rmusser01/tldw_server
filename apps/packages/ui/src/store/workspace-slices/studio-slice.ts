@@ -155,11 +155,22 @@ export const createStudioSlice: WorkspaceSlice<StudioActions> = (set, get) => ({
   clearCurrentNote: () =>
     set({ currentNote: { ...DEFAULT_WORKSPACE_NOTE } }),
 
-  captureToCurrentNote: ({ title, content, mode = "append", provenance }) =>
+  captureToCurrentNote: ({ title, content, mode = "append", provenance, messageRef }) =>
     set((state) => {
       const trimmedContent = content.trim()
       if (!trimmedContent) return state
 
+      const pending = state.currentNote.pendingMessageRefs
+      let pendingMessageRefs = pending
+      if (messageRef) {
+        if (messageRef.workspaceId !== state.workspaceId ||
+            (pending && pending.workspaceId !== messageRef.workspaceId)) {
+          throw new Error("The message belongs to a different workspace")
+        }
+        const ids = Array.from(new Set([...(pending?.ids ?? []), messageRef.messageId]))
+        if (ids.length > 20) throw new Error("Too many message references")
+        pendingMessageRefs = { workspaceId: messageRef.workspaceId, ids }
+      }
       const cleanedTitle = (title || "").trim().slice(0, 120)
       const heading = cleanedTitle ? `## ${cleanedTitle}\n\n` : ""
       const captureBlock = `${heading}${trimmedContent}`
@@ -180,6 +191,7 @@ export const createStudioSlice: WorkspaceSlice<StudioActions> = (set, get) => ({
           title: nextTitle,
           content: nextContent,
           ...(provenance ? { pendingKnowledgeProvenance: provenance } : {}),
+          ...(pendingMessageRefs ? { pendingMessageRefs } : {}),
           isDirty: true
         }
       }
@@ -189,6 +201,7 @@ export const createStudioSlice: WorkspaceSlice<StudioActions> = (set, get) => ({
     set({
       currentNote: {
         id: note.id,
+        workspaceTagBase: note.workspaceTagBase,
         title: note.title,
         content: retainKnowledgeNoteProvenance(note.content, note),
         ...knowledgeNoteHead(note),

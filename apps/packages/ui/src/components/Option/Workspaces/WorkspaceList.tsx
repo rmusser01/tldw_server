@@ -112,6 +112,11 @@ export const WorkspaceList = ({
             >
               <td className="px-3 py-3 align-top">
                 <div className="font-medium text-text">{item.name}</div>
+                {item.description && (
+                  <p className="mt-1 max-w-sm whitespace-pre-wrap break-words text-sm text-text-muted">
+                    {item.description}
+                  </p>
+                )}
                 <div className="mt-1 text-xs text-text-muted">{item.id}</div>
               </td>
               <td className="px-3 py-3 align-top">

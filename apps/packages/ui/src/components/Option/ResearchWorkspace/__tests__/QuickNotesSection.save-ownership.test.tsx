@@ -3338,6 +3338,97 @@ describe("Quick Notes conflict base and owned detail reads", () => {
 })
 
 
+it("keeps a linked Note's observed tags within the account that supplied its list", async () => {
+  const current = { ...draft(), isDirty: false };
+  useWorkspaceStore.setState({ currentNote: current });
+  mocks.request.mockImplementation(async (request: BgRequestInit) => {
+    if (request.path.includes("/notes/research-workspace/")) return [{
+      id: otherId, title: "Listed by Alice", workspace_note_id: 14,
+      membership_version: 7, workspace_tags: ["Alice tag"], workspace_link_version: 3,
+    }];
+    return { id: otherId, title: "Bob's Note", content: "Bob's body", version: 2 };
+  });
+  render(<QuickNotesSection serverWorkspaceId="workspace-a" />);
+  const chip = await screen.findByRole("button", { name: "Listed by Alice" });
+  mocks.userId = "bob";
+  await act(async () => { fireEvent.click(chip); });
+  expect(mocks.request).not.toHaveBeenCalledWith(expect.objectContaining({ path: `/api/v1/notes/${otherId}` }));
+  expect(useWorkspaceStore.getState().currentNote).toBe(current);
+});
+
+it.each(["account", "capability"])("retains an open linked draft when its %s changes before Save", async boundary => {
+  const workspaceId = "workspace-a";
+  const row = { ...draft(), id: otherId, title: "Alice's linked Note", version: 2 };
+  useWorkspaceStore.setState({ currentNote: { ...draft(), isDirty: false } });
+  mocks.request.mockImplementation(async (request: BgRequestInit) => request.path.includes("/notes/research-workspace/")
+    ? [{ ...row, workspace_note_id: 14, membership_version: 4, workspace_tags: ["evidence"], workspace_link_version: 3 }] : row);
+  const view = render(<QuickNotesSection serverWorkspaceId={workspaceId} />);
+  fireEvent.click(await screen.findByRole("button", { name: row.title }));
+  await waitFor(() => expect(useWorkspaceStore.getState().currentNote.id).toBe(otherId));
+  if (boundary === "account") mocks.userId = "bob";
+  else view.rerender(<QuickNotesSection serverWorkspaceId={null} noteWriteWorkspaceId={workspaceId} />);
+  fireEvent.change(screen.getByRole("textbox", { name: "Note content" }), { target: { value: "Alice's local edit" } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Update" })); });
+  await waitFor(() => expect(mocks.error).toHaveBeenCalled());
+  expect(writes()).toEqual([]);
+  expect(useWorkspaceStore.getState().currentNote).toMatchObject({ content: "Alice's local edit", isDirty: true });
+});
+
+it.each([false, true])("unlinks an open Quick Note and retains only its unsaved draft (dirty=%s)", async dirty => {
+  const workspaceId = "workspace-a";
+  const saved = { ...draft(), id: noteId, version: 2, isDirty: false };
+  useWorkspaceStore.setState({ currentNote: saved });
+  const gate = deferred();
+  let removed = false;
+  mocks.request.mockImplementation(async (request: BgRequestInit) => {
+    if (request.method === "DELETE") { await gate.promise; removed = true; return undefined; }
+    if (!removed && request.path.includes("/notes/research-workspace/")) return [{
+      ...saved, workspace_note_id: 14, workspace_tags: ["evidence"], workspace_link_version: 3, membership_version: 4
+    }];
+    return [];
+  });
+  render(<QuickNotesSection serverWorkspaceId={workspaceId} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Remove Alice draft from workspace" }));
+  fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Remove from workspace" }));
+  await waitFor(() => expect(mocks.request).toHaveBeenCalledWith(expect.objectContaining({ method: "DELETE" })));
+  if (dirty) fireEvent.change(screen.getByRole("textbox", { name: "Note content" }), { target: { value: "Unsaved edits" } });
+  await act(async () => { gate.resolve(); await gate.promise; });
+  await waitFor(() => expect(useWorkspaceStore.getState().currentNote.id).toBeUndefined());
+  expect(useWorkspaceStore.getState().currentNote).toMatchObject(dirty
+    ? { title: saved.title, content: "Unsaved edits", keywords: ["evidence"], isDirty: true }
+    : { title: "", content: "", isDirty: false });
+  expect(writes()).toEqual([]);
+});
+
+it("preserves exactly the shared relation tags on a body-only linked save", async () => {
+  const tags = ["mineral", "workspace:geology"];
+  const full = { id: noteId, title: "Basalt", content: "Initial body", keywords: ["library-only"], version: 7 };
+  const workspaceId = "workspace-a";
+  useWorkspaceStore.setState({ currentNote: { ...draft(), id: undefined, isDirty: false } });
+  mocks.request.mockImplementation(async (request: BgRequestInit) => {
+    if (request.path.includes("/notes/research-workspace/")) return [{
+      ...full, workspace_note_id: 14, workspace_tags: tags, workspace_link_version: 4, membership_version: 10
+    }];
+    if (request.method === "GET" && request.path === `/api/v1/notes/${noteId}`) return full;
+    if (request.method === "PUT") return {
+      ...full, version: 8, content: "Revised body", research_workspace_link: { workspace_id: workspaceId, version: 4, tags },
+    };
+    return [];
+  });
+  render(<QuickNotesSection serverWorkspaceId={workspaceId} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Basalt" }));
+  await waitFor(() => expect(useWorkspaceStore.getState().currentNote.id).toBe(noteId));
+  fireEvent.change(screen.getByRole("textbox", { name: "Note content" }), { target: { value: "Revised body" } });
+  fireEvent.click(screen.getByRole("button", { name: "Update" }));
+  await waitFor(() => expect(writes()).toHaveLength(1));
+  const request = writes()[0][0];
+  expect(request.body).toMatchObject({
+    content: "Revised body", research_workspace_tags: tags, expected_workspace_link_version: 4,
+  });
+  expect(request.body).not.toHaveProperty("keywords");
+  await waitFor(() => expect(useWorkspaceStore.getState().currentNote.keywords).toEqual(tags));
+});
+
 describe("Quick Notes native provenance typing", () => {
   it.each(["canonical", "legacy-marker"] as const)("preserves spaced multiline typing and %s history through Save", async (kind) => {
     const history = { origin: "knowledge_qa" as const, question: "Retained typing evidence" }
@@ -3546,3 +3637,29 @@ it.each([
     }
   },
 );
+
+it("appends each server message reference once on the current workspace link", async () => {
+  const workspaceId = "workspace-a"
+  useWorkspaceStore.setState({ workspaceId, currentNote: { ...draft(), id: undefined, isDirty: false } })
+  mocks.request.mockImplementation(async (request: BgRequestInit) => {
+    if (request.method !== "POST") return []
+    return {
+      ...draft(), id: noteId, version: 1, ...request.body as object,
+      research_workspace_link: {
+        workspace_id: workspaceId, tags: ["evidence"], version: 1, message_ids: ["first", "second"]
+      }
+    }
+  })
+  for (const messageId of ["first", "first", "second"]) {
+    useWorkspaceStore.getState().captureToCurrentNote({
+      content: "Captured text", messageRef: { workspaceId, messageId }
+    })
+  }
+  render(<QuickNotesSection serverWorkspaceId={workspaceId} />)
+  fireEvent.click(await screen.findByRole("button", { name: "Save" }))
+  await waitFor(() => expect(writes()).toHaveLength(1))
+  expect(writes()[0][0].body).toMatchObject({
+    research_workspace_id: workspaceId, research_workspace_message_ids: ["first", "second"]
+  })
+  await waitFor(() => expect(useWorkspaceStore.getState().currentNote.pendingMessageRefs).toBeUndefined())
+})

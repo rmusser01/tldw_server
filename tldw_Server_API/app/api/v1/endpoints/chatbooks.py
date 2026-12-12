@@ -19,7 +19,8 @@ from typing import Optional
 from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
+from starlette.background import BackgroundTask
 from loguru import logger
 
 # Unified audit service
@@ -97,7 +98,9 @@ _CHATBOOKS_NONCRITICAL_EXCEPTIONS = (
     HTTPException,
 )
 
-router = APIRouter(prefix="/chatbooks", tags=["chatbooks"])
+from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesRecoveryRoute, require_product_notes_admission
+
+router = APIRouter(prefix="/chatbooks", tags=["chatbooks"], route_class=NotesRecoveryRoute)
 
 # Use central limiter instance
 
@@ -453,7 +456,8 @@ def _persist_completed_sync_export_job(
 
 
 def get_chatbook_service(
-    user: User = Depends(get_request_user), db: CharactersRAGDB = Depends(get_chacha_db)
+    user: User = Depends(get_request_user), db: CharactersRAGDB = Depends(get_chacha_db),
+    _admitted: None = Depends(require_product_notes_admission),
 ) -> ChatbookService:
     """Get chatbook service for the current user."""
     user_int = user.id_int if hasattr(user, "id_int") else None
@@ -1823,6 +1827,22 @@ async def download_chatbook(
         }
 
         # Return file with security headers
+        from tldw_Server_API.app.core.DB_Management import notes_purge_exports
+        from tldw_Server_API.app.core.DB_Management.notes_deletion_ledger import LedgerUnavailable
+
+        archive = file_path.open("rb")
+        try:
+            protected = await asyncio.to_thread(notes_purge_exports.verify_download, service.db, archive)
+        except LedgerUnavailable as error:
+            archive.close()
+            raise HTTPException(status_code=409, detail="Regenerate the export after Notes deletion.") from error
+        except BaseException:
+            archive.close()
+            raise
+        if protected:
+            return StreamingResponse(iter(lambda: archive.read(65536), b""), headers=headers,
+                                     media_type="application/zip", background=BackgroundTask(archive.close))
+        archive.close()
         return FileResponse(
             path=str(file_path),
             filename=filename,

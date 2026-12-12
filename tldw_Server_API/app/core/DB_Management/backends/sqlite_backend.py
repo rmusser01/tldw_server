@@ -804,15 +804,20 @@ class SQLiteBackend(DatabaseBackend):
         """Vacuum the SQLite database."""
         self.execute("VACUUM", connection=connection)
 
+    @property
+    def database_file_path(self) -> Optional[Path]:
+        """Resolve the configured file or URI without opening a connection or creating a WAL."""
+        raw = self.config.sqlite_path
+        if not raw:
+            return None
+        is_memory, use_uri = _classify_sqlite_path(raw)
+        if is_memory:
+            return None
+        return _sqlite_file_path_from_uri(raw) if use_uri else Path(raw).resolve()
+
     def get_database_size(self, connection: Optional[sqlite3.Connection] = None) -> int:
         """Get the database size in bytes."""
-        if not self.config.sqlite_path:
-            return 0
-
-        is_memory, use_uri = _classify_sqlite_path(self.config.sqlite_path)
-        if is_memory:
-            return 0
-        db_path = _sqlite_file_path_from_uri(self.config.sqlite_path) if use_uri else Path(self.config.sqlite_path)
+        db_path = self.database_file_path
         if db_path and db_path.exists():
             return db_path.stat().st_size
         return 0

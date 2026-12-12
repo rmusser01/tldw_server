@@ -1669,6 +1669,7 @@ export const PlaygroundChat = ({
                 documents={message?.documents}
                 actionInfo={actionInfo}
                 serverChatId={serverChatId}
+                savedChatFiles={message.savedChatFiles}
                 serverMessageId={message.serverMessageId}
                 messageId={message.id}
                 pinned={Boolean(message.pinned)}

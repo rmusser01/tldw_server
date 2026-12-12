@@ -6,10 +6,12 @@ from typing import Annotated, Any, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from fastapi.exceptions import RequestValidationError
-from fastapi.routing import APIRoute
 from loguru import logger
 from starlette.responses import Response
 
+import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
+import tldw_Server_API.app.core.Notes_Graph.graph_service as _graph_service
+import tldw_Server_API.app.core.Sync.v2.notes_link_coordinator as _notes_link_coordinator
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     TokenScopeGuard,
@@ -20,7 +22,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     rbac_rate_limit,
 )
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
-from tldw_Server_API.app.api.v1.utils.notes_sync_errors import notes_sync_http_error
+from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesRecoveryRoute, require_product_notes_admission
 from tldw_Server_API.app.api.v1.schemas.notes_graph import (
     EdgeType,
     GraphFormat,
@@ -30,6 +32,7 @@ from tldw_Server_API.app.api.v1.schemas.notes_graph import (
     NoteLinkUpdate,
 )
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.notes_sync_errors import notes_sync_http_error
 from tldw_Server_API.app.core.AuthNZ.permissions import (
     NOTES_GRAPH_ADMIN,
     NOTES_GRAPH_READ,
@@ -78,9 +81,6 @@ from tldw_Server_API.app.core.Sync.v2.notes_link_coordinator import (
 from tldw_Server_API.app.services.notes_semantic_audit import (
     emit_semantic_audit_event,
 )
-import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
-import tldw_Server_API.app.core.Notes_Graph.graph_service as _graph_service
-import tldw_Server_API.app.core.Sync.v2.notes_link_coordinator as _notes_link_coordinator
 
 
 def _semantic_edge_requested(request: Request) -> bool:
@@ -128,7 +128,7 @@ def _invalid_edge_type(request: Request) -> str | None:
     return None
 
 
-class _NotesGraphRoute(APIRoute):
+class _NotesGraphRoute(NotesRecoveryRoute):
     """Map semantic graph validation failures to the stable feature contract."""
 
     def get_route_handler(self) -> Callable[[Request], Any]:
@@ -153,7 +153,7 @@ class _NotesGraphRoute(APIRoute):
         return handler
 
 
-router = APIRouter(route_class=_NotesGraphRoute)
+router = APIRouter(dependencies=[Depends(require_product_notes_admission)], route_class=_NotesGraphRoute)
 _GRAPH_CACHE = GraphCache()
 
 

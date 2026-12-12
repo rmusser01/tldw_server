@@ -440,3 +440,48 @@ describe("research workspace server reconciliation", () => {
     expect(second).toBe(first)
   })
 })
+
+it("opens an owned native graph read-only and persists a witnessed unlink and reorder", async () => {
+  const sources = [1, 2, 3].map(mediaId => makeSource({ id: "local-" + mediaId, mediaId }))
+  const native = sources.map(s => ({ id: "server-" + s.mediaId, media_id: s.mediaId, selected: true }))
+  const client = {
+    ...makeClient(native),
+    getWorkspace: vi.fn().mockResolvedValue({ id: "w", source_revision: "rev-1" }),
+    applyWorkspaceSourceLayout: vi.fn().mockResolvedValue(undefined),
+  }
+  const remember = vi.fn()
+  const layout = { restored: true, scopeKey: "account", options: {}, previous: null, remember }
+  const initial = await reconcileResearchWorkspaceServerState({ client, workspaceId: "w", sources, selectedSourceIds: sources.map(s => s.id), layout })
+  expect(initial.errors).toEqual([])
+  expect(client.upsertWorkspace).not.toHaveBeenCalled()
+  expect(client.updateWorkspaceSourceSelection).not.toHaveBeenCalled()
+  const result = await reconcileResearchWorkspaceServerState({
+    client, workspaceId: "w", sources: [sources[2], sources[0]], selectedSourceIds: [sources[2].id, sources[0].id],
+    layout: { ...layout, previous: remember.mock.calls[0][0] },
+  })
+  expect(result.errors).toEqual([])
+  expect(client.applyWorkspaceSourceLayout).toHaveBeenCalledWith("w", {
+    expected_revision: "rev-1", ordered_ids: ["server-3", "server-1"], remove_ids: ["server-2"],
+  }, {})
+  expect(client.updateWorkspaceSourceSelection).not.toHaveBeenCalled()
+})
+
+it("pins a browser selection to the fresh revision and keeps a peer's selected addition", async () => {
+  const local = makeSource({ id: "one", mediaId: 1 })
+  const remote = { id: "one", media_id: 1, selected: true }
+  const addition = { id: "peer", media_id: 2, selected: true }
+  const client = {
+    ...makeClient(),
+    getWorkspace: vi.fn().mockResolvedValueOnce({ source_revision: "old" }).mockResolvedValueOnce({ source_revision: "fresh" }),
+    getWorkspaceSources: vi.fn().mockResolvedValueOnce([remote]).mockResolvedValueOnce([remote, addition]),
+  }
+  const result = await reconcileResearchWorkspaceServerState({
+    client, workspaceId: "w", sources: [local], selectedSourceIds: [],
+    layout: {
+      restored: true, scopeKey: "account", options: {}, remember: vi.fn(),
+      previous: { scopeKey: "account", workspaceId: "w", local: [local], selected: ["one"], native: [remote] },
+    },
+  })
+  expect(result.errors).toEqual([])
+  expect(client.updateWorkspaceSourceSelection).toHaveBeenCalledWith("w", ["peer"], { expectedRevision: "fresh" })
+})

@@ -104,9 +104,14 @@ export const isServicePromptRequestPath = (
   const pathname = readCanonicalPathname(path)
   if (!pathname) return false
   const requestMethod = String(method || "GET").toUpperCase()
+  if (pathname === "/api/v1/personal-collections") return requestMethod === "GET" || requestMethod === "POST"
+  if (/^\/api\/v1\/personal-collections\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(pathname)) {
+    return requestMethod === "GET" || requestMethod === "PUT"
+  }
   if (pathname === "/api/v1/reading/items" || pathname === "/api/v1/reading/highlights" ||
     /^\/api\/v1\/reading\/items\/[1-9][0-9]*\/highlights$/.test(pathname)) return requestMethod === "GET"
   if (/^\/api\/v1\/reading\/highlights\/[1-9][0-9]*$/.test(pathname)) return requestMethod === "DELETE"
+  if (requestMethod === "GET" && /^\/api\/v1\/chats\/[^/]+\/messages\/[^/]+\/attachments\/(?:[0-9]|1[0-5])$/.test(pathname)) return true
   if (requestMethod === "GET" && /^\/api\/v1\/storage\/files\/[1-9][0-9]*\/download$/.test(pathname)) return true
   if (requestMethod === "GET" && (
     pathname === "/api/v1/agent-orchestration/projects" ||
@@ -122,7 +127,12 @@ export const isServicePromptRequestPath = (
   ].includes(pathname)) return true
   if (/^\/api\/v1\/workspaces\/[^/]+\/outputs$/.test(pathname)) return requestMethod === "POST"
   if (/^\/api\/v1\/workspaces\/[^/]+\/outputs\/[A-Za-z0-9_-]+$/.test(pathname)) return requestMethod === "GET"
-  if (/^\/api\/v1\/workspaces\/[^/]+$/.test(pathname) && requestMethod === "PUT") return true
+  if (/^\/api\/v1\/workspaces\/[^/]+$/.test(pathname)) return ["GET", "PUT"].includes(requestMethod)
+  if (/^\/api\/v1\/workspaces\/[^/]+\/sources$/.test(pathname)) return ["GET", "POST"].includes(requestMethod)
+  if (/^\/api\/v1\/notes\/research-workspace\/[^/]+$/.test(pathname)) return requestMethod === "GET"
+  if (/^\/api\/v1\/workspaces\/[^/]+\/notes\/[1-9][0-9]*\/versions\/[1-9][0-9]*$/.test(pathname)) return requestMethod === "DELETE"
+  if (/^\/api\/v1\/workspaces\/[^/]+\/sources\/layout$/.test(pathname)) return requestMethod === "PATCH"
+  if (/^\/api\/v1\/workspaces\/[^/]+\/sources\/selection$/.test(pathname)) return requestMethod === "PUT"
   if (pathname === "/api/v1/data-tables/generate") return requestMethod === "POST"
   if (/^\/api\/v1\/data-tables\/jobs\/[1-9][0-9]*$/.test(pathname)) return ["GET", "DELETE"].includes(requestMethod)
   const tablePath = /^\/api\/v1\/data-tables\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\/regenerate)?$/i.exec(pathname)
@@ -217,6 +227,26 @@ export const isServicePromptRequestPath = (
     return ["PATCH", "DELETE"].includes(requestMethod)
   if (/^\/api\/v1\/workspaces\/[^/]+\/artifacts$/.test(pathname)) return ["GET", "POST"].includes(requestMethod)
   if (/^\/api\/v1\/workspaces\/[^/]+\/artifacts\/[^/]+$/.test(pathname)) return requestMethod === "PUT"
+  const studioHistory =
+    /^\/api\/v1\/workspaces\/[^/]+\/artifacts\/[^/]+\/studio-history(?:\/([1-9][0-9]*)\/restore)?$/.exec(pathname)
+  if (studioHistory) {
+    const number = studioHistory[1]
+    const query = /^\?version=([1-9][0-9]*)$/.exec(String(path).slice(pathname.length))
+    return requestMethod === (number ? "POST" : "GET") &&
+      (!number || Number.isSafeInteger(Number(number))) &&
+      !!query && Number.isSafeInteger(Number(query[1]))
+  }
+  if (/^\/api\/v1\/workspaces\/[^/]+\/artifacts\/[^/]+\/file$/.test(pathname)) {
+    if (requestMethod === "GET") return true
+    if (requestMethod !== "PUT" || String(path).includes("#")) return false
+    const query = new URLSearchParams(String(path).slice(pathname.length))
+    const version = query.get("version")
+    const filename = query.get("filename")
+    return query.size === 2 && version !== null &&
+      /^(0|[1-9][0-9]*)$/.test(version) && Number.isSafeInteger(Number(version)) &&
+      filename !== null && filename === filename.trim() && !filename.includes("..") &&
+      !/^[.]|[<>:"/\\|?*\p{C}]/u.test(filename) && /\.json$/i.test(filename)
+  }
   if (/^\/api\/v1\/research\/runs\/[^/]+\/bundle$/.test(pathname)) return requestMethod === "GET"
   if (pathname === "/api/v1/users/storage") return requestMethod === "GET"
   if (pathname === "/api/v1/users/me/profile") return ["GET", "PATCH"].includes(requestMethod)
@@ -229,7 +259,7 @@ export const isServicePromptRequestPath = (
   if (requestMethod === "GET" && (
     /^\/api\/v1\/web-clipper\/[^/]+\/?$/.test(pathname) ||
     /^\/api\/v1\/media\/[0-9]+\/versions(?:\/[1-9][0-9]*)?$/.test(pathname) ||
-    /^\/api\/v1\/workspaces\/[^/]+\/sources(?:\/[^/]+\/preview)?$/.test(pathname)
+    /^\/api\/v1\/workspaces\/[^/]+\/sources\/[^/]+\/preview$/.test(pathname)
   )) return true
   if (requestMethod === "GET" && (pathname === "/api/v1/notes/tasks/activity" || /^\/api\/v1\/notes\/[^/]+\/tasks$/.test(pathname))) return true
   if (requestMethod === "POST" && pathname === "/api/v1/notes/tasks/status") return true

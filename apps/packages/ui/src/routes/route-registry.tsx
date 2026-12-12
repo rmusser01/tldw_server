@@ -172,6 +172,7 @@ const OptionCompanionConversation = lazy(
 const OptionKanbanPlayground = lazy(() => import("./option-kanban-playground"))
 const OptionDataTables = lazy(() => import("./option-data-tables"))
 const OptionCollections = lazy(() => import("./option-collections"))
+const OptionPersonalCollections = lazy(() => import("./option-personal-collections"))
 const OptionSources = lazy(() => import("./option-sources"))
 const OptionSourcesNew = lazy(() => import("./option-sources-new"))
 const OptionSourcesDetail = lazy(() => import("./option-sources-detail"))
@@ -406,6 +407,7 @@ export const ROUTE_DEFINITIONS: RouteDefinition[] = [
     path: "/collections",
     element: <OptionCollections />,
   },
+  { kind: "options", path: "/personal-collections", element: <OptionPersonalCollections /> },
   {
     kind: "options",
     path: "/sources",

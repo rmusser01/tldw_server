@@ -19,7 +19,7 @@ const io = vi.hoisted(() => ({
   files: [] as { filename: string; href: string }[],
 }));
 vi.mock("@/services/workspace-artifact-audio", () => ({
-  readStoredWorkspaceAudio: io.read,
+  readStoredWorkspaceFile: io.read,
 }));
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: { downloadOutput: io.output },
@@ -264,4 +264,26 @@ describe("stored Studio audio download", () => {
       }
     },
   );
+});
+
+describe("Studio file downloads", () => {
+  it.each([
+    ["audio_overview", "audio/wav", "Lecture.wav"],
+    ["video_overview", "video/mp4", "Lesson.mp4"],
+    ["slides", "application/pdf", "Talk.pdf"],
+    ["infographic", "image/webp", "Diagram.webp"],
+  ] as const)("downloads the saved %s file instead of an unrelated output", async (type, mime, name) => {
+    artifact.type = type;
+    artifact.audioUrl = "blob:stale";
+    artifact.workspaceArtifactVersion = 3;
+    artifact.versionMetadata = {
+      studioFile: { display_name: name, mime_type: mime, size_bytes: 3, sha256: "a".repeat(64) },
+    };
+    const hook = setup();
+    await hook.result.current.handleDownloadArtifact(artifact);
+    expect(io.read).toHaveBeenCalledTimes(1);
+    expect(io.output).not.toHaveBeenCalled();
+    expect(io.files).toEqual([{ filename: name, href: "blob:audio-download" }]);
+    expect(io.revoke).toHaveBeenCalledTimes(1);
+  });
 });

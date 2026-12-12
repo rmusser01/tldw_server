@@ -133,6 +133,9 @@ def ensure_postgres_post_core_structures(
     # Sequence repair belongs to explicit migrations. A routine unscoped
     # handle may see no rows under forced RLS and must not rewind global IDs.
     ensure_postgres_policies(db, conn)
+    from ..postgres_managed_originals import install as install_managed_originals
+
+    install_managed_originals(db, conn)
     # Last: it locks keywords, and requests lock media (RLS) before keywords.
     ensure_postgres_keyword_identity(db, conn)
 
@@ -210,6 +213,9 @@ def bootstrap_postgres_schema(db: SupportsPostgresPostCoreStructures) -> None:
             except SchemaError:
                 logger.debug("PostgreSQL catalog validation requires schema-owner repair")
             else:
+                from ..postgres_managed_originals import install as install_managed_originals
+
+                install_managed_originals(db, conn)
                 ensure_postgres_email_acceleration_if_missing(db, conn)
                 return
 

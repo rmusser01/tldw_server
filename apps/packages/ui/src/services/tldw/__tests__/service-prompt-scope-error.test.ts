@@ -114,6 +114,13 @@ describe("Service Prompt scope policy", () => {
     ["/api/v1/notes/search/?tokens=workspace%3Aowned", "GET", true],
     ["/api/v1/notes/search/", "POST", false],
     ["/api/v1/notes/search/extra", "GET", false],
+    ["/api/v1/notes/research-workspace/w?q=rocks", "GET", true],
+    ["/api/v1/notes/research-workspace/w", "POST", false],
+    ["/api/v1/notes/research-workspace/a%2fb", "GET", false],
+    ["/api/v1/workspaces/w/notes/12/versions/3", "DELETE", true],
+    ["/api/v1/workspaces/w/notes/12/versions/0", "DELETE", false],
+    ["/api/v1/workspaces/w/notes/12/versions/3", "PUT", false],
+    ["/api/v1/workspaces/w/notes/12", "DELETE", false],
     ["/api/v1/notes/private-note", "GET", true],
     ["/api/v1/notes/private-note", "PUT", true],
     ["/api/v1/notes/", "GET", true],
@@ -656,4 +663,28 @@ describe("ADR-143 scoped Media Library endpoints", () => {
     ["/api/v1/claims/../media/42", "GET", false]
   ])("bounds %s %s", (path, method, allowed) =>
     expect(isServicePromptRequestPath(path, method)).toBe(allowed))
+})
+
+it.each([
+  ["/api/v1/chats/c/messages/m/attachments/0?scope_type=global", "GET", true],
+  ["/api/v1/chats/c/messages/m/attachments/15", "GET", true],
+  ["/api/v1/chats/c/messages/m/attachments/16", "GET", false],
+  ["/api/v1/chats/c/messages/m/attachments/0", "POST", false],
+  ["/api/v1/chats/c/messages/a%2fb/attachments/0", "GET", false]
+])("bounds saved Chat original download %s %s", (path, method, allowed) => {
+  expect(isServicePromptRequestPath(path, method)).toBe(allowed)
+})
+
+it.each([
+  ["/api/v1/workspaces/fieldwork", "GET", true],
+  ["/api/v1/workspaces/fieldwork", "DELETE", false],
+  ["/api/v1/workspaces/fieldwork/sources", "POST", true],
+  ["/api/v1/workspaces/fieldwork/sources", "DELETE", false],
+  ["/api/v1/workspaces/fieldwork/sources/layout", "PATCH", true],
+  ["/api/v1/workspaces/fieldwork/sources/layout", "PUT", false],
+  ["/api/v1/workspaces/fieldwork/sources/selection", "PUT", true],
+  ["/api/v1/workspaces/fieldwork/sources/selection", "PATCH", false],
+  ["/api/v1/workspaces/fieldwork/sources/unknown", "PATCH", false]
+])("bounds Research workspace source requests %s %s", (path, method, allowed) => {
+  expect(isServicePromptRequestPath(path, method)).toBe(allowed)
 })

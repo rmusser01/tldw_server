@@ -16,6 +16,7 @@ from fastapi import (
     Header,
     HTTPException,
     Query,
+    Request,
     Response,
     WebSocket,
     WebSocketDisconnect,
@@ -29,9 +30,10 @@ from starlette.concurrency import run_in_threadpool
 import tldw_Server_API.app.api.v1.API_Deps.jobs_deps as _jobs_deps
 import tldw_Server_API.app.core.Sharing.workspace_deletion_hook as _workspace_deletion_hook
 import tldw_Server_API.app.core.Workspaces.service_capabilities as _service_capabilities
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user, require_expected_user_if_present
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import try_get_media_db_for_user
+from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesPublicationRoute
 from tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps import try_get_prompts_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.Watchlists_DB_Deps import try_get_watchlists_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.Workflows_DB_Deps import try_get_workflows_db_for_user
@@ -75,6 +77,7 @@ from tldw_Server_API.app.api.v1.schemas.workspace_schemas import (
     WorkspaceSandboxRootProvisionRequest,
     WorkspaceSandboxRootProvisionResponse,
     WorkspaceSourceCreateRequest,
+    WorkspaceSourceLayoutRequest,
     WorkspaceSourcePreviewResponse,
     WorkspaceSourceReorderRequest,
     WorkspaceSourceResponse,
@@ -97,6 +100,9 @@ from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
     WORKSPACES_READ_RATE_LIMIT,
     WORKSPACES_WRITE_RATE_LIMIT,
 )
+from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import BookmarkConflict, BookmarkSelectionError
+from tldw_Server_API.app.core.DB_Management import research_studio_exchange, research_studio_history
+from tldw_Server_API.app.core.DB_Management.chacha.research_quick_notes import ResearchQuickNoteCheckpointPending
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -116,6 +122,7 @@ from tldw_Server_API.app.core.Research_Workspace.output_jobs import (
 )
 from tldw_Server_API.app.core.Sandbox.store import get_store as get_sandbox_store
 from tldw_Server_API.app.core.Sandbox.workspace_volumes import SandboxWorkspaceVolumeService
+from tldw_Server_API.app.core.Sync_Contracts.research_studio_files import MAX_FILE_BYTES
 from tldw_Server_API.app.core.Workspaces.activity_index import WorkspaceActivityIndexService
 from tldw_Server_API.app.core.Workspaces.assistant_defaults import (
     WorkspacePersonaProfileCache,
@@ -173,7 +180,7 @@ from tldw_Server_API.app.core.Workspaces.workspace_artifact_exports import (
     export_workspace_artifact_version,
 )
 
-router = APIRouter()
+router = APIRouter(route_class=NotesPublicationRoute)
 
 WORKSPACE_ACTIVE_JOB_STATUSES = {"queued", "processing", "running", "retrying"}
 JOB_ERROR_CODE_ALLOWED_CHARS = frozenset(
@@ -297,7 +304,10 @@ def _ws_to_response(
     return WorkspaceResponse.model_validate(
         {
             "id": ws["id"],
+            "source_selection_explicit": bool(ws.get("source_selection_explicit")),
+            "source_revision": ws.get("source_revision"),
             "name": ws.get("name"),
+            "description": ws.get("description"),
             "archived": bool(ws.get("archived", False)),
             "study_materials_policy": str(ws.get("study_materials_policy") or "general"),
             "workspace_profile": str(ws.get("workspace_profile") or "research"),
@@ -664,6 +674,8 @@ def _workspace_artifact_version_for_export(
 def _note_to_response(note: dict) -> WorkspaceNoteResponse:
     """Convert a workspace note DB row dict to a WorkspaceNoteResponse schema."""
     return WorkspaceNoteResponse(
+        canonical_note_id=note.get("canonical_note_id"),
+        canonical_version=note.get("canonical_version"),
         id=note["id"],
         workspace_id=note["workspace_id"],
         title=note["title"],
@@ -1137,7 +1149,7 @@ async def list_workspaces(
 @router.get(
     "/{workspace_id}",
     response_model=WorkspaceResponse,
-    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user_if_present), Depends(WORKSPACES_READ_RATE_LIMIT)],
     summary="Get workspace",
 )
 async def get_workspace(
@@ -1156,7 +1168,7 @@ async def get_workspace(
 @router.put(
     "/{workspace_id}",
     response_model=WorkspaceResponse,
-    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user_if_present), Depends(WORKSPACES_WRITE_RATE_LIMIT)],
     summary="Create or update workspace",
 )
 async def upsert_workspace(
@@ -1175,6 +1187,8 @@ async def upsert_workspace(
         ws = db.workspace_store.upsert_workspace(
             workspace_id,
             body.name,
+            description=body.description,
+            archived=body.archived if "archived" in body.model_fields_set else None,
             study_materials_policy=body.study_materials_policy,
             workspace_profile=workspace_profile,
         )
@@ -1736,7 +1750,7 @@ def delete_source_saved_view(
 @router.get(
     "/{workspace_id}/sources",
     response_model=list[WorkspaceSourceResponse],
-    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user_if_present), Depends(WORKSPACES_READ_RATE_LIMIT)],
     summary="List workspace sources",
 )
 async def list_sources(
@@ -2431,7 +2445,7 @@ async def get_source_preview(
     "/{workspace_id}/sources",
     response_model=WorkspaceSourceResponse,
     status_code=201,
-    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user_if_present), Depends(WORKSPACES_WRITE_RATE_LIMIT)],
     summary="Add source to workspace",
 )
 async def add_source(
@@ -2444,7 +2458,7 @@ async def add_source(
     """Add a media source to a workspace."""
     _require_workspace(db, workspace_id)
     try:
-        src = db.workspace_store.add_workspace_source(workspace_id, body.model_dump())
+        src = db.workspace_store.add_workspace_source(workspace_id, body.model_dump(exclude_unset=True))
         _enqueue_workspace_source_ingest_job(
             jm=jm,
             current_user=current_user,
@@ -2459,7 +2473,7 @@ async def add_source(
 @router.put(
     "/{workspace_id}/sources/selection",
     response_model=StatusResponse,
-    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user_if_present), Depends(WORKSPACES_WRITE_RATE_LIMIT)],
     summary="Batch-update source selection",
 )
 async def update_source_selection(
@@ -2471,11 +2485,32 @@ async def update_source_selection(
     """Set which sources are selected in a workspace (batch operation)."""
     _require_workspace(db, workspace_id)
     try:
-        db.workspace_store.update_workspace_source_selection(workspace_id, selected_ids=body.selected_ids)
+        db.workspace_store.update_workspace_source_selection(workspace_id, **body.model_dump(exclude_unset=True))
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(
             exc, default_detail="Failed to update workspace source selection"
         ) from exc
+    return StatusResponse()
+
+
+@router.patch(
+    "/{workspace_id}/sources/layout",
+    response_model=StatusResponse,
+    dependencies=[Depends(require_expected_user_if_present), Depends(WORKSPACES_WRITE_RATE_LIMIT)],
+    summary="Conditionally reorder and unlink workspace sources",
+)
+async def edit_source_layout(
+    workspace_id: str,
+    body: WorkspaceSourceLayoutRequest,
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+) -> StatusResponse:
+    """Apply the browser's explicit edits against its observed native source revision."""
+    _require_workspace(db, workspace_id)
+    try:
+        db.workspace_store.apply_source_layout(workspace_id, body.expected_revision, body.ordered_ids, body.remove_ids)
+    except (ConflictError, InputError, CharactersRAGDBError) as exc:
+        raise map_db_error_to_http(exc, default_detail="Failed to update source layout") from exc
     return StatusResponse()
 
 
@@ -2685,6 +2720,8 @@ async def add_artifact(
 ) -> WorkspaceArtifactResponse:
     """Add an artifact to a workspace."""
     _require_workspace(db, workspace_id)
+    if "studioFile" in body.version_metadata:
+        raise HTTPException(status_code=422, detail="Attach the Studio original through the file endpoint")
     try:
         art = db.workspace_store.add_workspace_artifact(workspace_id, body.model_dump())
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
@@ -2709,10 +2746,158 @@ async def update_artifact(
     _require_workspace(db, workspace_id)
     updates = body.model_dump(exclude_unset=True, exclude={"version"})
     try:
-        art = db.workspace_store.update_workspace_artifact(workspace_id, artifact_id, updates, expected_version=body.version)
+        if "version_metadata" in updates:
+            # A metadata-only editor may predate file support. Carry the verified
+            # manifest forward, and never let metadata select different bytes.
+            prior = db.workspace_store.get_workspace_artifact(workspace_id, artifact_id)
+            if prior and prior["version"] == body.version:
+                metadata = updates["version_metadata"] or {}
+                original = prior["version_metadata"].get("studioFile")
+                if "studioFile" in metadata and (original is None or metadata["studioFile"] != original):
+                    raise HTTPException(status_code=422, detail="Replace the Studio original through the file endpoint")
+                if original is not None:
+                    updates["version_metadata"] = {**metadata, "studioFile": original}
+        art = await run_in_threadpool(
+            db.workspace_store.update_workspace_artifact,
+            workspace_id,
+            artifact_id,
+            updates,
+            expected_version=body.version,
+        )
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to update workspace artifact") from exc
     return _art_to_response(art)
+
+
+def _require_artifact_owner(db: CharactersRAGDB, current_user: User) -> None:
+    if _request_user_id(current_user) != db.owner_user_id:
+        raise HTTPException(status_code=403, detail="Workspace owner required")
+
+
+@router.get(
+    "/{workspace_id}/artifacts/{artifact_id}/studio-history",
+    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT), Depends(require_expected_user_if_present)],
+    summary="List saved Studio versions",
+)
+def get_studio_history(
+    workspace_id: str,
+    artifact_id: str,
+    response: Response,
+    version: int = Query(ge=1),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+) -> dict:
+    """Return passive versions up to the exact draft opened by the owner."""
+    _require_artifact_owner(db, current_user)
+    try:
+        versions = research_studio_history.versions(db, workspace_id, artifact_id, version)
+    except BookmarkSelectionError:
+        raise HTTPException(status_code=404, detail="Studio history unavailable") from None
+    except (BookmarkConflict, ConflictError):
+        raise HTTPException(status_code=409, detail="Review the latest Studio draft before opening history") from None
+    except (ValueError, InputError):
+        raise HTTPException(status_code=422, detail="Invalid Studio history") from None
+    response.headers["Cache-Control"] = "private, no-store"
+    return {"workspace_id": workspace_id, "artifact_id": artifact_id, "version": version, "versions": versions}
+
+
+@router.post(
+    "/{workspace_id}/artifacts/{artifact_id}/studio-history/{number}/restore",
+    response_model=WorkspaceArtifactResponse,
+    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT), Depends(require_expected_user_if_present)],
+    summary="Restore a saved Studio version",
+)
+def restore_studio_version(
+    workspace_id: str,
+    artifact_id: str,
+    number: int,
+    version: int = Query(ge=1),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+) -> WorkspaceArtifactResponse:
+    """Save a prior Studio snapshot as a new draft without losing intervening versions."""
+    _require_artifact_owner(db, current_user)
+    try:
+        restored = research_studio_history.restore_version(db, workspace_id, artifact_id, version, number)
+    except BookmarkSelectionError:
+        raise HTTPException(status_code=404, detail="Studio version unavailable") from None
+    except (BookmarkConflict, ConflictError):
+        raise HTTPException(status_code=409, detail="Review the latest Studio draft before restoring") from None
+    except (ValueError, InputError):
+        raise HTTPException(status_code=422, detail="Invalid Studio history") from None
+    return _art_to_response(restored)
+
+
+@router.put(
+    "/{workspace_id}/artifacts/{artifact_id}/file",
+    response_model=WorkspaceArtifactResponse,
+    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT), Depends(require_expected_user_if_present)],
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}},
+        }
+    },
+)
+async def put_artifact_file(
+    workspace_id: str,
+    artifact_id: str,
+    request: Request,
+    version: int = Query(ge=0),
+    filename: str = Query(min_length=1, max_length=255),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+) -> WorkspaceArtifactResponse:
+    """Create a JSON presentation at version zero or replace the current Studio draft file."""
+    _require_artifact_owner(db, current_user)
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > MAX_FILE_BYTES:
+            raise HTTPException(status_code=413, detail="Studio file exceeds the size limit")
+        body.extend(chunk)
+    try:
+        artifact = await run_in_threadpool(
+            research_studio_exchange.save_native_file, db, workspace_id, artifact_id, version, filename, bytes(body)
+        )
+    except BookmarkSelectionError:
+        raise HTTPException(status_code=404, detail="Workspace artifact unavailable") from None
+    except (BookmarkConflict, ConflictError):
+        raise HTTPException(status_code=409, detail="Review the latest Studio draft before saving") from None
+    except (ValueError, InputError):
+        raise HTTPException(status_code=422, detail="Invalid Studio file") from None
+    return _art_to_response(artifact)
+
+
+@router.get(
+    "/{workspace_id}/artifacts/{artifact_id}/file",
+    response_class=Response,
+    responses={200: {"content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}},
+    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT), Depends(require_expected_user_if_present)],
+)
+def get_artifact_file(
+    workspace_id: str,
+    artifact_id: str,
+    version: int = Query(ge=1),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+) -> Response:
+    """Download only the owner's verified original for the requested current version."""
+    _require_artifact_owner(db, current_user)
+    try:
+        descriptor, data = research_studio_exchange.read_native_file(db, workspace_id, artifact_id, version)
+    except BookmarkConflict:
+        raise HTTPException(status_code=409, detail="Workspace artifact revision unavailable") from None
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Workspace artifact file unavailable") from None
+    return Response(
+        data,
+        media_type=descriptor["mime_type"],
+        headers={
+            "Content-Disposition": "attachment; filename*=UTF-8''" + quote(descriptor["display_name"], safe=""),
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+        },
+    )
 
 
 @router.post(
@@ -2791,7 +2976,7 @@ async def delete_artifact(
 @router.get(
     "/{workspace_id}/notes",
     response_model=list[WorkspaceNoteResponse],
-    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user_if_present), Depends(WORKSPACES_READ_RATE_LIMIT)],
     summary="List workspace notes",
 )
 async def list_notes(
@@ -2812,7 +2997,7 @@ async def list_notes(
     "/{workspace_id}/notes",
     response_model=WorkspaceNoteResponse,
     status_code=201,
-    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user_if_present), Depends(WORKSPACES_WRITE_RATE_LIMIT)],
     summary="Add note to workspace",
 )
 async def add_note(
@@ -2833,7 +3018,7 @@ async def add_note(
 @router.put(
     "/{workspace_id}/notes/{note_id}",
     response_model=WorkspaceNoteResponse,
-    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user_if_present), Depends(WORKSPACES_WRITE_RATE_LIMIT)],
     summary="Update workspace note",
 )
 async def update_note(
@@ -2850,6 +3035,8 @@ async def update_note(
         updates["keywords_json"] = json.dumps(body.keywords)
     try:
         note = db.workspace_store.update_workspace_note(workspace_id, note_id, updates, expected_version=body.version)
+    except ResearchQuickNoteCheckpointPending as exc:
+        raise HTTPException(status_code=503, detail="Research Note checkpoint pending. Retry the same update.") from exc
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to update workspace note") from exc
     return _note_to_response(note)
@@ -2858,7 +3045,7 @@ async def update_note(
 @router.delete(
     "/{workspace_id}/notes/{note_id}",
     status_code=204,
-    dependencies=[Depends(WORKSPACES_DELETE_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user_if_present), Depends(WORKSPACES_DELETE_RATE_LIMIT)],
     summary="Delete workspace note",
 )
 async def delete_note(
@@ -2873,6 +3060,22 @@ async def delete_note(
         db.workspace_store.delete_workspace_note(workspace_id, note_id)
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to delete workspace note") from exc
+
+
+@router.delete(
+    "/{workspace_id}/notes/{note_id}/versions/{expected_version}", status_code=204,
+    dependencies=[Depends(require_expected_user_if_present), Depends(WORKSPACES_DELETE_RATE_LIMIT)], summary="Remove the observed workspace note association",
+)
+async def unlink_workspace_note_version(
+    workspace_id: str, note_id: int, expected_version: int,
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+):
+    _require_workspace(db, workspace_id)
+    try:
+        db.workspace_store.delete_workspace_note(workspace_id, note_id, expected_version=expected_version)
+    except (ConflictError, InputError, CharactersRAGDBError) as exc:
+        raise map_db_error_to_http(exc, default_detail="Workspace note changed") from exc
 
 
 # ── Horizon 3: Scratch, Files, Turn Diffs, Persistent PTY & Worktrees ────────

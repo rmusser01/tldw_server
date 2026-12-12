@@ -15,6 +15,13 @@ class PersonalContextStorageEncryptionUnavailableError(SyncStoreError):
     """Raised when a Personal Context envelope cannot be protected at rest."""
 
 
+class SyncNotePurgedError(SyncStoreError):
+    """A terminal Notes reservation overrides every older write or replay."""
+
+    def __init__(self) -> None:
+        super().__init__("note_purged")
+
+
 class SyncIdempotencyConflictError(SyncStoreError):
     """Raised when an idempotent retry reuses an ID with different content."""
 
@@ -87,6 +94,7 @@ __all__ = [
     "SyncDatasetNotFoundError",
     "SyncHeadConflictError",
     "SyncIdempotencyConflictError",
+    "SyncNotePurgedError",
     "SyncInvalidDomainError",
     "SyncMaterializationBusyError",
     "SyncMaterializationContractError",

@@ -120,6 +120,7 @@ class ChatConversationMaterializer:
                     object_revision=object_revision,
                     object_hash=object_hash,
                     root_id=payload.get("root_id"),
+                    created_at=payload.get("created_at"),
                     assistant_kind=payload.get("assistant_kind"),
                     assistant_id=payload.get("assistant_id"),
                     character_id=payload.get("character_id"),
@@ -256,6 +257,7 @@ class ChatMessageMaterializer:
 
     note_db: CharactersRAGDB
     domain: SyncDomain = "chat.message"
+    file_service: Any = None
 
     def foreign_device_tombstone(self, store: SyncV2Store, envelope: SyncEnvelopeCreate) -> bool:
         """Return whether the push must refuse this device tombstone without blocking the dataset.
@@ -344,6 +346,15 @@ class ChatMessageMaterializer:
                     )
                     return result
                 payload = _message_payload(envelope.payload)
+                file_kwargs = {}
+                if envelope.adapter_version == 2:
+                    from ..chat_files import bound_files
+                    dataset = store.get_dataset(envelope.dataset_id)
+                    file_kwargs["original_files"] = bound_files(
+                        self.file_service, store, dataset, object_id, payload, read=True,
+                    )
+                elif "attachments" in payload:
+                    raise ValueError("Chat originals require adapter version 2")
                 divergent_stable_id = current_state is not None and current_state.object_hash != object_hash
                 append_result = self.note_db.append_message_from_sync(
                     stable_message_id=object_id,
@@ -357,6 +368,7 @@ class ChatMessageMaterializer:
                     parent_message_id=payload.get("parent_message_id"),
                     ranking=payload.get("ranking"),
                     projection_message_id=_conflict_projection_id(envelope) if divergent_stable_id else None,
+                    **file_kwargs,
                 )
                 if divergent_stable_id or append_result["conflict"]:
                     result = _message_conflict_result(

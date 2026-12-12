@@ -20,6 +20,7 @@ export type ServerPromptBrief = {
   uuid: string
   name: string
   author?: string | null
+  artifact_type?: "prompt" | "recipe"
   last_modified?: string
   usage_count?: number
   last_used_at?: string | null
@@ -52,6 +53,8 @@ export type ServerPromptDetail = ServerPromptBrief & {
   prompt_format?: "legacy" | "structured"
   prompt_schema_version?: number | null
   prompt_definition?: Record<string, unknown> | null
+  stored_definition_text?: string | null
+  compatibility_only?: boolean
   keywords?: string[]
   version?: number
   deleted?: boolean
@@ -98,12 +101,14 @@ const toFiniteNumber = (value: unknown): number | null =>
 const normalizeBrief = (value: unknown): ServerPromptBrief | null => {
   if (!isRecord(value)) return null
   const id = toFiniteNumber(value.id)
-  const name = typeof value.name === "string" ? value.name.trim() : ""
-  if (id === null || !name) return null
+  const name = typeof value.name === "string" ? value.name : ""
+  if (id === null || !name.trim()) return null
   return {
     id,
     uuid: typeof value.uuid === "string" ? value.uuid : "",
     name,
+    ...(value.artifact_type === "recipe" || value.artifact_type === "prompt"
+      ? { artifact_type: value.artifact_type } : {}),
     author: typeof value.author === "string" ? value.author : null,
     last_modified:
       typeof value.last_modified === "string" ? value.last_modified : undefined,
@@ -132,6 +137,29 @@ const resolveTotalItems = (response: Record<string, unknown>): number | null => 
   return toFiniteNumber(response.total_items) ?? toFiniteNumber(pagination?.total)
 }
 
+/** Read one page through the captured owner's authenticated connection. */
+export async function getServerPromptPage(
+  page: number, pageSize: number,
+  options?: { expectedOwnerId?: string | null; signal?: AbortSignal }
+) {
+  const payload = {
+    path: buildServerPromptListPath(page, pageSize),
+    method: "GET" as const,
+    ...(options?.signal ? { abortSignal: options.signal } : {})
+  }
+  const response = options?.expectedOwnerId !== undefined
+    ? await readOwnedServerPrompt(payload, options.expectedOwnerId)
+    : await bgRequest<unknown>(payload)
+  if (!isRecord(response) || !Array.isArray(response.items)) {
+    throw new Error("Unexpected response from the server prompt library")
+  }
+  return {
+    items: response.items.map(normalizeBrief).filter((item): item is ServerPromptBrief => item !== null),
+    total: resolveTotalItems(response),
+    hasMore: response.items.length > 0 && resolveHasMore(response, page)
+  }
+}
+
 /**
  * List every prompt in the server library by walking all pages.
  * Duplicates that appear on two pages (edits during paging) are dropped.
@@ -152,24 +180,12 @@ export async function listAllServerPrompts(options?: {
     if (options?.signal?.aborted) {
       throw new DOMException("Server prompt listing aborted", "AbortError")
     }
-    const payload = {
-      path: buildServerPromptListPath(page, pageSize),
-      method: "GET" as const,
-      ...(options?.signal ? { abortSignal: options.signal } : {})
-    }
-    const response = options?.expectedOwnerId !== undefined
-      ? await readOwnedServerPrompt(payload, options.expectedOwnerId)
-      : await bgRequest<unknown>(payload)
-    if (!isRecord(response) || !Array.isArray(response.items)) {
-      throw new Error("Unexpected response from the server prompt library")
-    }
-    for (const raw of response.items) {
-      const brief = normalizeBrief(raw)
-      if (!brief) continue
+    const result = await getServerPromptPage(page, pageSize, options)
+    for (const brief of result.items) {
       byKey.set(brief.uuid || `id:${brief.id}`, brief)
     }
-    totalItems = resolveTotalItems(response) ?? totalItems
-    if (!resolveHasMore(response, page) || response.items.length === 0) break
+    totalItems = result.total ?? totalItems
+    if (!result.hasMore) break
     if (page >= maxPages) {
       truncated = true
       break
@@ -186,7 +202,7 @@ export async function listAllServerPrompts(options?: {
 
 /** Fetch one server prompt with its text (system_prompt / user_prompt). */
 export async function getServerPromptDetail(
-  id: number,
+  id: number | string,
   expectedOwnerId?: string | null
 ): Promise<ServerPromptDetail> {
   const payload = {
@@ -213,6 +229,8 @@ export async function getServerPromptDetail(
     prompt_definition: isRecord(response.prompt_definition)
       ? response.prompt_definition
       : null,
+    compatibility_only: response.compatibility_only === true,
+    stored_definition_text: typeof response.stored_definition_text === "string" ? response.stored_definition_text : null,
     keywords: Array.isArray(response.keywords)
       ? response.keywords.filter(
           (keyword): keyword is string => typeof keyword === "string"

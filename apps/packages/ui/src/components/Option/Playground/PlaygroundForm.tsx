@@ -1,3 +1,4 @@
+import { SavedChatFileComposer } from "@/components/Common/Playground/SavedChatFileComposer"
 import type { ChatDropResult } from "@/components/Chat/composer/hooks/useComposerAttachments";
 import { useCasualComposerDisclosure } from "./hooks/useCasualComposerDisclosure";
 import { useModelSelectorOpenRequests } from "./hooks/useModelSelectorOpenRequests";
@@ -6563,6 +6564,8 @@ export const PlaygroundForm = ({
                     }}
                     className="flex w-full min-w-0 flex-col items-center"
                   >
+                    {serverChatId && !temporaryChat && historySelection &&
+                      <SavedChatFileComposer key={serverChatId} chatId={serverChatId} controller={historySelection} busy={Boolean(isSending)}/>}
                     <input
                       id="file-upload"
                       name="file-upload"

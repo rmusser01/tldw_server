@@ -67,6 +67,7 @@ export type MessageVariant = {
 }
 
 export type Message = {
+  savedChatFiles?: import("@/services/saved-chat-files").SavedChatFileSet
   isBot: boolean
   name: string
   role?: "user" | "assistant" | "system"

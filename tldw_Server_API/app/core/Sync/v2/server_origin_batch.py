@@ -23,6 +23,8 @@ from .errors import (
 )
 from .materializers.guarded_product_mutation import (
     GUARD_REQUIRED_ROUTING_KEY,
+    RESEARCH_MEMBERSHIP_CHANGED,
+    RESEARCH_PLACEMENT_ROUTING_KEY,
     GuardedProductMutation,
     GuardedProductMutationIdentityError,
     has_guard_required_routing_key,
@@ -213,6 +215,11 @@ def capture_server_origin_mutation_batch(
         guarded_mutation=guarded_mutation,
         guarded_mutations=guarded_mutations,
     )
+    if source in {"notes-api", "research-workspace-note-edit"} and any(guard.expected_domain == "notes.note" for guard in guards):
+        canonical_steps = tuple(
+            replace(step, routing_metadata={**step.routing_metadata, RESEARCH_PLACEMENT_ROUTING_KEY: True})
+            for step in canonical_steps
+        )
     canonical_steps = _bind_guard_requirements(canonical_steps, ())
     guarded_canonical_steps = _bind_guard_requirements(canonical_steps, guards)
     mutation_group_id = _mutation_group_id(
@@ -338,6 +345,10 @@ def load_server_origin_mutation_batch_manifest(
         source=source,
         idempotency_key=normalized_key,
     )
+    if service.notes_deletion_home is not None:
+        dataset = service.store.get_dataset(dataset_id)
+        if dataset is not None and dataset.scope_type == "personal":
+            service.notes_deletion_home.require_ready(dataset.owner_user_id, dataset_id)
     existing = service.store.list_mutation_group(dataset_id, mutation_group_id)
     if not existing:
         return None
@@ -379,6 +390,8 @@ def resume_server_origin_mutation_group(
     dataset = service.store.get_dataset(dataset_id)
     if dataset is None or dataset.archived_at is not None:
         raise SyncStoreError("Sync dataset was not found or is not accessible")
+    if service.notes_deletion_home is not None and dataset.scope_type == "personal":
+        service.notes_deletion_home.require_ready(dataset.owner_user_id, dataset_id)
     envelopes = service.store.list_mutation_group(dataset_id, mutation_group_id)
     if not envelopes:
         raise SyncStoreError("Sync server-origin mutation group was not found")
@@ -824,6 +837,12 @@ def _bind_guard_requirements(
         # A core note can accompany guarded keyword/link steps without its own sidecar.
         if step.domain == "notes.note" and identity not in supplied:
             continue
+        # A Research guard on the parent Note covers its workspace placement.
+        # Ordinary Notes API organization steps carry no placement side effect.
+        if step.routing_metadata.get("source") == "notes-api" and identity not in supplied and any(
+            guard.expected_domain == "notes.note" for guard in guards
+        ):
+            continue
         if GuardedProductMutation.supports_step(step.domain, step.operation, step.routing_metadata):
             eligible.setdefault(identity, []).append(index)
     missing = set(eligible).difference(supplied)
@@ -934,6 +953,8 @@ def _materialize_group_guarded(
 ) -> tuple[ServerOriginBatchResult, bool | None]:
     """Project a complete group while the caller retains all object locks."""
 
+    if all(member.apply_status == "superseded" and member.apply_error_code == RESEARCH_MEMBERSHIP_CHANGED for member in group):
+        return _materialization_result(dataset, group), False
     for index, envelope in enumerate(materialization_group_view(group)):
         envelope_guard = guard_by_identity.get((envelope.domain, envelope.object_id))
         if envelope.apply_status in {"applied", "superseded"} and envelope_guard is None:
@@ -975,6 +996,16 @@ def _materialize_group_guarded(
             envelope.mutation_group_id or "",
         )
         current = group[index]
+        if (
+            index == 0 and envelope_guard is not None and current.domain == "notes.note"
+            and current.apply_error_code == RESEARCH_MEMBERSHIP_CHANGED
+            and all(item.routing_metadata.get(RESEARCH_PLACEMENT_ROUTING_KEY) is True for item in group)
+        ):
+            # The parent and its placement rolled back. No child has run. Retire
+            # the whole rejected plan so replicas and subsequent authors keep
+            # the previous applied head, including on an exact request retry.
+            group = store.retire_unprojected_research_group(group)
+            return _materialization_result(dataset, group), False
         if materialization.status == "skipped" and current.apply_status != "applied":
             if current.server_cursor is None:
                 raise SyncIdempotencyConflictError(

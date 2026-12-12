@@ -1398,6 +1398,35 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     })
   })
 
+  it("loads relation tags and the observed link version when a linked global search result is opened", async () => {
+    mockGetWorkspaceCapabilities.mockResolvedValue(makeCapabilitiesPayload({ versioned_quick_note_unlink: true }))
+    mockBgRequest.mockImplementation(async ({ path }: { path: string }) => {
+      if (path.includes("/notes/research-workspace/")) return [{
+        id: "linked", title: "Linked mineral note", content: "Earlier body", workspace_note_id: 7,
+        workspace_tags: ["mineral"], workspace_link_version: 4, keywords: ["library-only"]
+      }]
+      if (path === "/api/v1/notes/linked") return {
+        id: "linked", title: "Linked mineral note", content: "Fresh body", keywords: ["library-only"], version: 8
+      }
+      return []
+    })
+    render(<ResearchWorkspace />)
+    fireEvent.keyDown(window, { key: "k", altKey: true })
+    fireEvent.change(await screen.findByPlaceholderText("Search sources, chat, and notes..."), {
+      target: { value: "Linked mineral note" }
+    })
+    fireEvent.click(await screen.findByRole("button", { name: /Linked mineral note/ }))
+    await waitFor(() => expect(testState.loadNote).toHaveBeenCalledWith(expect.objectContaining({
+      id: "linked", content: "Fresh body", version: 8, keywords: ["mineral"],
+      workspaceTagBase: expect.objectContaining({ workspaceId: "workspace-1", tags: ["mineral"], version: 4 })
+    })))
+    for (const path of [expect.stringContaining("/notes/research-workspace/workspace-1?"), "/api/v1/notes/linked"]) {
+      expect(mockBgRequest).toHaveBeenCalledWith(expect.objectContaining({
+        path, headers: { "X-TLDW-Expected-User-ID": "alice" }, abortSignal: expect.any(AbortSignal)
+      }))
+    }
+  })
+
   it("loads and focuses non-current note results selected from global search", async () => {
     testState.currentNote = {
       id: 3,

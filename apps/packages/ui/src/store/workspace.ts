@@ -2996,6 +2996,7 @@ export interface WorkspaceUndoSnapshot {
 type CaptureNoteMode = "append" | "replace"
 
 interface CaptureToNoteInput {
+  messageRef?: { workspaceId: string; messageId: string }
   provenance?: WorkspaceNote["pendingKnowledgeProvenance"]
   title?: string
   content: string
@@ -4040,7 +4041,24 @@ const coerceWorkspaceNoteForRehydrate = (candidate: unknown): WorkspaceNote => {
           (keyword): keyword is string => typeof keyword === "string",
         )
       : [],
+    workspaceTagBase: isRecord(candidate.workspaceTagBase) && typeof candidate.workspaceTagBase.workspaceId === "string" &&
+      typeof candidate.workspaceTagBase.version === "number" && Number.isSafeInteger(candidate.workspaceTagBase.version) &&
+      Array.isArray(candidate.workspaceTagBase.tags) && candidate.workspaceTagBase.tags.every((tag) => typeof tag === "string")
+      ? {
+          workspaceId: candidate.workspaceTagBase.workspaceId,
+          authority: typeof candidate.workspaceTagBase.authority === "string" ? candidate.workspaceTagBase.authority : undefined,
+          version: candidate.workspaceTagBase.version,
+          tags: candidate.workspaceTagBase.tags,
+        } : undefined,
     ...knowledgeNoteHead(candidate),
+    pendingMessageRefs:
+      isRecord(candidate.pendingMessageRefs) &&
+      typeof candidate.pendingMessageRefs.workspaceId === "string" &&
+      Array.isArray(candidate.pendingMessageRefs.ids) &&
+      candidate.pendingMessageRefs.ids.length <= 20 &&
+      candidate.pendingMessageRefs.ids.every((id) => typeof id === "string" && id.trim() && id.length <= 1024)
+        ? { workspaceId: candidate.pendingMessageRefs.workspaceId, ids: candidate.pendingMessageRefs.ids }
+        : undefined,
     pendingKnowledgeProvenance:
       validateKnowledgeNoteProvenance(candidate.pendingKnowledgeProvenance) ||
       undefined,

@@ -1,6 +1,7 @@
-import { hasWorkspaceArtifactOriginEvidence } from "@/store/workspace-artifact-codec"
+import { getStoredWorkspaceFileRef, hasWorkspaceArtifactOriginEvidence } from "@/store/workspace-artifact-codec"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import { loadServicePromptSnapshot } from "@/services/service-prompts"
+import { studioPresentationCopy } from "@/services/workspace-artifact-deck"
 import { persistWorkspaceArtifact } from "@/services/workspace-artifact-persistence"
 import { useWorkspaceStore } from "@/store/workspace"
 import React from "react"
@@ -159,14 +160,14 @@ export function useArtifactExport(deps: UseArtifactExportDeps) {
   } = deps
 
   const mounted = React.useRef(true)
-  const audioDownloads = React.useRef(new Set<AbortController>())
+  const fileDownloads = React.useRef(new Set<AbortController>())
   React.useEffect(() => {
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
   React.useEffect(() => () => {
-    for (const controller of audioDownloads.current) controller.abort()
-    audioDownloads.current.clear()
+    for (const controller of fileDownloads.current) controller.abort()
+    fileDownloads.current.clear()
   }, [workspaceId])
 
   const persistRemoval = React.useCallback(async (
@@ -353,47 +354,54 @@ export function useArtifactExport(deps: UseArtifactExportDeps) {
 
   const handleDownloadArtifact = React.useCallback(
     async (artifact: GeneratedArtifact, format?: string) => {
-      if (artifact.type === "audio_overview") {
-        if (artifact.audioFormat === "browser") {
+      const synced = artifact.versionMetadata?.studioFile !== undefined
+      if (synced || artifact.type === "audio_overview") {
+        if (!synced && artifact.audioFormat === "browser") {
           downloadBlobFile(new Blob([artifact.content || ""], { type: "text/plain" }), artifact.title + ".txt")
           messageApi.success("Downloaded the script. Browser speech does not provide an audio file.")
           return
         }
-        if (artifact.audioUrl && !artifact.exportRefs?.some(ref => ref.sourceType === "storage_file")) {
+        if (!synced && artifact.audioUrl && !artifact.exportRefs?.some(ref => ref.sourceType === "storage_file")) {
           const a = document.createElement("a")
           a.href = artifact.audioUrl
           a.download = artifact.title + "." + (artifact.audioFormat || "mp3")
           a.click()
           return
         }
-        const deadline = performance.now() + 15000
+        const timeoutMs = synced ? 120000 : 15000
+        const deadline = performance.now() + timeoutMs
         const controller = new AbortController()
         let retired = false
         const ownsArtifact = () => mounted.current && useWorkspaceStore.getState().workspaceId === workspaceId &&
           useWorkspaceStore.getState().generatedArtifacts.find(item => item.id === artifact.id) === artifact
         const retire = () => { retired = true; controller.abort() }
-        const timeoutError = () => new DOMException("Saved audio download exceeded 15 seconds.", "TimeoutError")
-        audioDownloads.current.add(controller)
+        const timeoutError = () => new DOMException("Saved file download timed out.", "TimeoutError")
+        fileDownloads.current.add(controller)
         const stopAccount = watchChatAccountChanges(invalidated => { if (invalidated) retire() })
-        const timeout = setTimeout(() => controller.abort(timeoutError()), 15000)
+        const timeout = setTimeout(() => controller.abort(timeoutError()), timeoutMs)
         const isCurrent = () => !retired && performance.now() < deadline && !controller.signal.aborted && ownsArtifact()
         const stopStore = useWorkspaceStore.subscribe(() => { if (!ownsArtifact()) retire() })
         try {
-          const { readStoredWorkspaceAudio } = await import("@/services/workspace-artifact-audio")
+          const { readStoredWorkspaceFile } = await import("@/services/workspace-artifact-audio")
           if (!workspaceId || !isCurrent()) throw controller.signal.reason ?? timeoutError()
-          const blob = await readStoredWorkspaceAudio(artifact, { workspaceId, isCurrent, signal: controller.signal })
+          const ref = getStoredWorkspaceFileRef(artifact)
+          const file = await readStoredWorkspaceFile(artifact, { workspaceId, isCurrent, signal: controller.signal })
+          const blob = artifact.type === "slides" && ref.format === "json"
+            ? await studioPresentationCopy(file, controller.signal)
+            : file
           if (!isCurrent()) throw controller.signal.reason ?? timeoutError()
-          downloadBlobFile(blob, artifact.title + "." + artifact.audioFormat)
+          downloadBlobFile(blob, "name" in ref ? ref.name : artifact.title + "." + ref.format)
           messageApi.success(t("common:downloadSuccess", "Downloaded successfully"))
         } catch {
           const timedOut = performance.now() >= deadline || controller.signal.reason?.name === "TimeoutError"
           if (!retired && ownsArtifact() && (!controller.signal.aborted || timedOut))
-            messageApi.error("Saved audio could not be downloaded. Retry, reopen the output or generate its audio again.")
+            messageApi.error(synced ? "Saved file could not be verified. Reopen the output and retry." :
+              "Saved audio could not be downloaded. Retry, reopen the output or generate its audio again.")
         } finally {
           clearTimeout(timeout)
           stopStore()
           stopAccount()
-          audioDownloads.current.delete(controller)
+          fileDownloads.current.delete(controller)
         }
         return
       }
@@ -537,7 +545,7 @@ export function useArtifactExport(deps: UseArtifactExportDeps) {
   // Show slides export format selection modal
   const handleSlidesDownload = React.useCallback(
     (artifact: GeneratedArtifact) => {
-      if (!artifact.presentationId) {
+      if (artifact.versionMetadata?.studioFile !== undefined || !artifact.presentationId) {
         // Fallback to content download
         handleDownloadArtifact(artifact)
         return

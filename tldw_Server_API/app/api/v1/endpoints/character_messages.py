@@ -4,16 +4,25 @@ API endpoints for message management within character chat sessions.
 Provides CRUD operations for messages in conversations.
 """
 
+import base64
+import binascii
 import uuid
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from typing import Any, Literal, TypeVar
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Request, Response, status
 from loguru import logger
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
+import tldw_Server_API.app.api.v1.utils.chat_message_images as _chat_message_images
+import tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade as _Character_Chat_Lib_facade
+import tldw_Server_API.app.core.Character_Chat.character_conversation_factory as _character_conversation_factory
+import tldw_Server_API.app.core.Character_Chat.chat_settings_validation as _chat_settings_validation
+import tldw_Server_API.app.core.DB_Management.chacha.message_store as _message_store
+import tldw_Server_API.app.core.Sync.v2.server_origin as _server_origin
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     User,
     get_request_user,
@@ -28,7 +37,6 @@ from tldw_Server_API.app.api.v1.API_Deps.document_chat_scope import (
     get_document_chat_request,
     require_linked_document_chat,
 )
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 
 # Schemas
 from tldw_Server_API.app.api.v1.schemas.chat_conversation_schemas import (
@@ -46,9 +54,12 @@ from tldw_Server_API.app.api.v1.schemas.document_chat_schemas import validate_do
 from tldw_Server_API.app.api.v1.utils.chat_message_images import (
     _detect_image_mime_type,
     format_message_content,
-    read_messages_with_images,
+)
+from tldw_Server_API.app.api.v1.utils.chat_message_images import (
+    read_messages_with_images as read_messages_with_images,
 )
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 
 # Character chat helpers
 from tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade import (
@@ -65,6 +76,7 @@ from tldw_Server_API.app.core.Character_Chat.modules.character_prompt_presets im
 )
 from tldw_Server_API.app.core.Character_Chat.roleplay_resume_contract import RoleplayResumeConflictError
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.DB_Management.chacha.chat_files import public_metadata, read_files
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -72,25 +84,23 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     InputError,
 )
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
+from tldw_Server_API.app.core.Sync.v2 import chat_files as sync_files
+from tldw_Server_API.app.core.Sync.v2.chat_first_link import message_payload
 from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
-from tldw_Server_API.app.core.Sync.v2.models import normalize_sync_timestamp
 from tldw_Server_API.app.core.Sync.v2.server_origin import (
     AppliedServerOriginObject,
     SyncServerOriginIdempotencyConflictError,
     SyncServerOriginMaterializationError,
     SyncServerOriginMutationNotSupportedError,
     capture_applied_server_origin_write,
-    get_active_server_origin_sync_service_for_user,
     server_origin_object_id,
     server_origin_stable_key,
 )
+from tldw_Server_API.app.core.Sync.v2.server_origin import (
+    get_active_chat_server_origin_sync_service_for_user as get_active_server_origin_sync_service_for_user,
+)
 from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
-import tldw_Server_API.app.api.v1.utils.chat_message_images as _chat_message_images
-import tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade as _Character_Chat_Lib_facade
-import tldw_Server_API.app.core.Character_Chat.character_conversation_factory as _character_conversation_factory
-import tldw_Server_API.app.core.Character_Chat.chat_settings_validation as _chat_settings_validation
-import tldw_Server_API.app.core.DB_Management.chacha.message_store as _message_store
-import tldw_Server_API.app.core.Sync.v2.server_origin as _server_origin
+from tldw_Server_API.app.core.Sync_Contracts.chat_files import MAX_TOTAL_BYTES, descriptors, validate_file_info
 
 _CHARACTER_MESSAGES_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -195,7 +205,7 @@ def _active_message_sync_service(
     return get_active_server_origin_sync_service_for_user(str(current_user.id))
 
 
-def _applied_message_object(db: CharactersRAGDB, message_id: str, owner_id: str) -> AppliedServerOriginObject:
+def _applied_message_object(db: CharactersRAGDB, message_id: str, owner_id: str, dataset_id: str) -> AppliedServerOriginObject:
     """Describe a stored message as the ``chat.message`` append other devices receive.
 
     The payload has the same fields as a Sync-routed append and is read back from
@@ -205,20 +215,17 @@ def _applied_message_object(db: CharactersRAGDB, message_id: str, owner_id: str)
     row = db.get_message_by_id(message_id)
     if row is None:
         raise CharactersRAGDBError(f"Message {message_id} is unavailable for Sync capture.")
-    timestamp = row.get("timestamp")
+    payload = message_payload(row, owner_id)
+    with db.transaction() as conn:
+        originals = read_files(conn, message_id)
+    if originals:
+        payload["attachments"] = descriptors(dataset_id, message_id, originals)
     return AppliedServerOriginObject(
         domain="chat.message",
         operation="append",
         object_id=message_id,
         parent_id=str(row["conversation_id"]),
-        payload={
-            "conversation_id": str(row["conversation_id"]),
-            "parent_message_id": row.get("parent_message_id"),
-            "sender": row["sender"],
-            "content": row.get("content") or "",
-            "timestamp": timestamp if isinstance(timestamp, str) else normalize_sync_timestamp(timestamp),
-            "client_id": owner_id,
-        },
+        payload=payload,
     )
 
 
@@ -227,6 +234,7 @@ def _publish_history_messages(
     db: CharactersRAGDB,
     *,
     owner_id: str,
+    chat_id: str,
     message_ids: list[str],
     write: Callable[[], _HistoryWrite],
 ) -> _HistoryWrite:
@@ -239,13 +247,30 @@ def _publish_history_messages(
     that order. Both writes are idempotent by message id, so a request repeated
     after a lost capture publishes the message it already stored.
     """
+    dataset = _server_origin._active_default_personal_dataset(sync_service, owner_id, chat_only=True)
+    dataset_id = dataset.dataset_id
+    # A settlement can adopt an input that was saved before this device linked.
+    # Stage that input's originals before taking the journal projection fence.
+    for message_id in message_ids:
+        if sync_service.store.get_current_head(dataset_id, "chat.message", message_id) is not None:
+            continue
+        with db.transaction() as conn:
+            saved = conn.execute(
+                "SELECT id FROM messages WHERE id=? AND conversation_id=? AND deleted=?",
+                (message_id, chat_id, False),
+            ).fetchone()
+            files = read_files(conn, message_id) if saved else []
+        if files:
+            if not sync_files.available(sync_service, dataset):
+                raise SyncStoreError("Chat attachment capture is unavailable")
+            sync_files.publish_files(sync_service, dataset_id, owner_id, message_id, files)
     return capture_applied_server_origin_write(
         sync_service,
         user_id=owner_id,
         source="server_api",
         claims=[("chat.message", message_id) for message_id in message_ids],
         write=write,
-        describe=lambda _result: [_applied_message_object(db, message_id, owner_id) for message_id in message_ids],
+        describe=lambda _result: [_applied_message_object(db, message_id, owner_id, dataset_id) for message_id in message_ids],
     )
 
 
@@ -490,6 +515,25 @@ def _decode_message_images(message_data: MessageCreate) -> list[tuple[bytes, str
     return decoded_images
 
 
+def _decode_files(items) -> list[dict]:
+    """Bound the complete request before allocating any decoded originals."""
+    if sum(len(item.data_base64) for item in items) > (MAX_TOTAL_BYTES + 2) // 3 * 4 + 4 * len(items):
+        raise HTTPException(413, detail="Chat attachments exceed the message byte limit")
+    files = []
+    try:
+        for item in items:
+            data = base64.b64decode(item.data_base64, validate=True)
+            validate_file_info(item.mime_type, item.display_name, len(data))
+            file = {"data": data, "mime_type": item.mime_type, "display_name": item.display_name}
+            sync_files.validate_image(file)
+            files.append(file)
+        if sum(len(file["data"]) for file in files) > MAX_TOTAL_BYTES:
+            raise HTTPException(413, detail="Chat attachments exceed the message byte limit")
+    except (ValueError, binascii.Error) as exc:
+        raise HTTPException(422, detail="Invalid Chat attachment") from exc
+    return files
+
+
 @router.post("/chats/{chat_id}/messages", response_model=MessageResponse,
              status_code=status.HTTP_201_CREATED,
              summary="Send a message in a chat", tags=["Messages"])
@@ -580,7 +624,10 @@ async def send_message(
         if message_data.metadata_extra is not None and (scope.scope_type != "workspace" or sync_service is not None):
             raise HTTPException(400, detail="Recorded RAG references require an unsynced workspace assistant message.")
 
-        if sync_service is not None and image_data is not None:
+        originals = await run_in_threadpool(_decode_files, message_data.attachments) if message_data.attachments else []
+        if sync_service is not None and (image_data is not None or originals):
+            dataset = _server_origin._active_default_personal_dataset(sync_service, str(current_user.id), chat_only=True)
+        if sync_service is not None and (image_data is not None or originals) and not sync_files.available(sync_service, dataset):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail={
@@ -588,11 +635,26 @@ async def send_message(
                     "message": "Sync v2 M1 does not support binary chat message attachments.",
                 },
             )
+        file_manifest = None
+        if sync_service is not None and (image_data is not None or originals):
+            if not originals:
+                originals = [{"data": data, "mime_type": mime, "display_name": None} for data, mime in decoded_images]
+            created_id = ((message_data.id if versioned else server_origin_object_id("chat.message", idempotency_key))
+                          or str(uuid.uuid4()))
+            try:
+                file_manifest = await run_in_threadpool(sync_files.publish_files, sync_service, dataset.dataset_id,
+                                                        str(current_user.id), created_id, originals)
+            except ValueError as exc:
+                raise HTTPException(422, detail="Invalid Chat attachment") from exc
+            except SyncStoreError as exc:
+                raise _message_sync_http_error(exc) from exc
         if versioned:
             from tldw_Server_API.app.core.Chat.history_selection import HistorySelectionError
             from tldw_Server_API.app.core.Chat.persistence_service import native_history_owner_key
             data = {"id": message_data.id, "sender": sender_override, "content": message_data.content,
                     "image_data": image_data, "image_mime_type": image_mime_type}
+            if originals:
+                data["original_files"] = originals
             if message_data.metadata_extra is not None:
                 data["extra_metadata"] = message_data.metadata_extra
             if document_metadata:
@@ -643,7 +705,7 @@ async def send_message(
                     created_id, history_admission = await run_in_threadpool(history_write)
                 else:
                     created_id, history_admission = await run_in_threadpool(
-                        _publish_history_messages, sync_service, db,
+                        _publish_history_messages, sync_service, db, chat_id=chat_id,
                         owner_id=owner_id, message_ids=published_ids, write=history_write)
             except HistorySelectionError as exc:
                 raise HTTPException(409, detail={"status": "stale_selection", "code": exc.code, **exc.details}) from exc
@@ -652,7 +714,8 @@ async def send_message(
             except SyncStoreError as sync_exc:
                 raise _message_sync_http_error(sync_exc) from sync_exc
         elif sync_service is not None:
-            created_id = server_origin_object_id("chat.message", idempotency_key) or str(uuid.uuid4())
+            if file_manifest is None:
+                created_id = server_origin_object_id("chat.message", idempotency_key) or str(uuid.uuid4())
             stable_key = server_origin_stable_key(
                 source="server_api",
                 domain="chat.message",
@@ -672,7 +735,8 @@ async def send_message(
                         "conversation_id": chat_id,
                         "parent_message_id": message_data.parent_message_id,
                         "sender": sender_override,
-                        "content": message_data.content,
+                        "content": message_data.content or "",
+                        **({"attachments": file_manifest} if file_manifest is not None else {}),
                         "timestamp": timestamp,
                         "client_id": str(current_user.id),
                     },
@@ -681,6 +745,22 @@ async def send_message(
                 )
             except Exception as sync_exc:
                 raise _message_sync_http_error(sync_exc) from sync_exc
+        elif originals:
+            def save_originals() -> str:
+                """Persist workspace references together with all ordered files or neither."""
+                with db.transaction() as conn:
+                    mid = db.add_message({
+                        "conversation_id": chat_id, "sender": sender_override, "content": message_data.content or "",
+                        "parent_message_id": message_data.parent_message_id, "client_id": str(current_user.id),
+                        "original_files": originals,
+                    }, conn=conn)
+                    if message_data.metadata_extra is not None and not db.set_message_metadata_extra(
+                        mid, message_data.metadata_extra, conn=conn
+                    ):
+                        raise InputError("Could not preserve workspace message references.")
+                    return mid
+
+            created_id = await run_in_threadpool(save_originals)
         else:
             # Add to database via Character_Chat guardrails
             created_id = _Character_Chat_Lib_facade.post_message_to_conversation(
@@ -703,7 +783,7 @@ async def send_message(
                     detail="Failed to create message"
                 )
 
-        if extra_decoded_images and created_id:
+        if extra_decoded_images and created_id and file_manifest is None:
             existing_imgs = db.get_message_images(created_id)
             images_to_append = decoded_images if not existing_imgs else extra_decoded_images
             for extra_bytes, extra_mime in images_to_append:
@@ -812,6 +892,10 @@ async def get_chat_messages(
         if not messages:
             messages = []
         paginated = messages
+        file_metadata = {}
+        if not format_for_completions:
+            with db.transaction() as conn:
+                file_metadata = public_metadata(conn, [m["id"] for m in paginated])
 
         # Compute total message count for pagination metadata
         try:
@@ -1005,7 +1089,7 @@ async def get_chat_messages(
                 msg_copy = dict(m)
                 if render_placeholders:
                     msg_copy["content"] = _replace_text(msg_copy.get("content"))
-                resp = _convert_db_message_to_response(msg_copy)
+                resp = _convert_db_message_to_response(msg_copy).model_copy(update={"attachments": file_metadata.get(msg_copy["id"]) or None})
                 if expand_images:
                     resp = resp.model_copy(update={"images": attachment_urls[resp.id]})
                 # Fetch metadata once if either flag is set (avoid duplicate queries)
@@ -1077,7 +1161,7 @@ async def get_chat_messages(
             msg_copy = dict(m)
             if render_placeholders:
                 msg_copy["content"] = _replace_text_std(msg_copy.get("content"))
-            resp = _convert_db_message_to_response(msg_copy)
+            resp = _convert_db_message_to_response(msg_copy).model_copy(update={"attachments": file_metadata.get(msg_copy["id"]) or None})
             if expand_images:
                 resp = resp.model_copy(update={"images": attachment_urls[resp.id]})
             # Fetch metadata once if either flag is set (avoid duplicate queries)
@@ -1116,6 +1200,33 @@ async def get_chat_messages(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="An unexpected error occurred while retrieving messages"
         ) from e
+
+
+@router.get("/chats/{chat_id}/messages/{message_id}/attachments/{position}", response_class=Response, tags=["Messages"])
+def download_message_attachment(
+    chat_id: str, message_id: str, position: int = Path(ge=0, lt=16),
+    scope_type: Literal["global", "workspace"] | None = Query(None), workspace_id: str | None = Query(None),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user), current_user: User = Depends(get_request_user),
+):
+    """Download one original from an owned and live saved message."""
+    _verify_conversation_access(db, chat_id, current_user.id, _resolve_message_scope(scope_type, workspace_id))
+    with db.transaction() as conn:
+        owned = conn.execute("SELECT m.id FROM messages m JOIN conversations c ON c.id=m.conversation_id "
+                             "WHERE m.id=? AND c.id=? AND c.client_id=? AND m.deleted=FALSE AND c.deleted=FALSE",
+                             (message_id, chat_id, str(current_user.id))).fetchone()
+        if owned is None:
+            raise HTTPException(404, detail="Attachment unavailable")
+        try:
+            file = read_files(conn, message_id)[position]
+        except IndexError as exc:
+            raise HTTPException(404, detail="Attachment unavailable") from exc
+        except ValueError as exc:
+            raise HTTPException(409, detail="Saved attachment is incomplete") from exc
+    name = file["display_name"] or f"attachment-{position + 1}"
+    return Response(file["data"], media_type=file["mime_type"], headers={
+        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(name, safe=""),
+        "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store",
+    })
 
 
 @router.get("/messages/{message_id}", response_model=MessageResponse,

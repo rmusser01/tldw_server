@@ -1089,6 +1089,41 @@ def _postgres_schema_is_current(
         )
     if current_version < 71 or current_version != ctx.postgres_schema_version:
         return False
+    if current_version >= 99:
+        from .migrations.postgres_sync_history import postgres_history
+
+        postgres_history(ctx, conn, min(current_version, 99))
+        if current_version >= 100:
+            from .owned_workspace_schema import verify_postgres
+
+            verify_postgres(ctx, conn)
+        if current_version >= 101:
+            from .research_source_schema import verify_postgres as verify_research_sources
+
+            verify_research_sources(ctx, conn)
+        if current_version >= 102:
+            from .research_quick_note_schema import verify_postgres as verify_quick_notes
+
+            verify_quick_notes(ctx, conn)
+        if current_version >= 103:
+            from .research_chat_schema import verify_postgres as verify_research_chat
+
+            verify_research_chat(ctx, conn)
+        if current_version >= 104:
+            from .research_chat_details_schema import verify_postgres as verify_research_chat_details
+
+            verify_research_chat_details(ctx, conn)
+            # A migrated runtime role has DML only. Verify the Chat sidecar table
+            # without invoking the metadata writer's lazy CREATE TABLE path.
+            ctx.backend.execute(
+                "SELECT message_id,tool_calls_json,extra_json,last_modified FROM message_metadata LIMIT 0",
+                connection=conn,
+            )
+            ctx.db._message_metadata_table_ready = True
+        if current_version >= 105:
+            from .research_studio_schema import verify_postgres as verify_research_studio
+
+            verify_research_studio(ctx, conn, files=current_version >= 106, history=current_version >= 107)
     if not _ingestion_receipt_table_ready_postgres(ctx, conn, repair=repair_ingestion_receipts):
         return False
     postgres_schema._verify_note_attachment_schema_postgres(ctx, conn, runtime=True)
@@ -1178,6 +1213,12 @@ def _initialize_schema_postgres(ctx):
             return
         schema_exists = backend.table_exists('db_schema_version', connection=conn)
 
+        if target_version >= 99:
+            from .migrations.postgres_sync_history import verify_postgres_predecessor
+
+            initial_version = postgres_schema._get_schema_version_postgres(ctx, conn) if schema_exists else 0
+            if initial_version < 93:
+                verify_postgres_predecessor(ctx, conn, initial_version)
         if not schema_exists:
             postgres_schema._apply_schema_v4_postgres(ctx, conn)
         current_version = postgres_schema._get_schema_version_postgres(ctx, conn, lock=True)
@@ -1186,6 +1227,16 @@ def _initialize_schema_postgres(ctx):
             raise SchemaError(  # noqa: TRY003
                 f"Database schema version ({current_version}) is newer than supported by code ({target_version})."
             )
+        if target_version >= 99 and 93 <= current_version <= 98:
+            from .migrations.postgres_sync_history import upgrade_postgres
+
+            upgrade_postgres(ctx, conn, current_version)
+            for source in range(99, target_version):
+                getattr(postgres_steps, postgres_steps.POSTGRES_STEPS[source])(ctx, conn)
+            ctx.db.repair_conversation_assistant_identity(BackendConnectionWrapper(ctx.db, conn, backend, operation_owned=False))
+            if not _postgres_schema_is_current(ctx, conn, repair_fts=True, repair_flashcard_sessions=True, repair_ingestion_receipts=True):
+                raise SchemaError("Joined PostgreSQL schema failed readiness verification.")
+            return
         if current_version == 86 and target_version >= 89:
             postgres_schema._bridge_legacy_dictionary_v86_postgres(ctx, conn)
 

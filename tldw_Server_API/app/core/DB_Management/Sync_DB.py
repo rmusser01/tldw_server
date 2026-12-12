@@ -28,6 +28,7 @@ from tldw_Server_API.app.core.Sync_Contracts.errors import (
     SyncMaterializationPredecessorError,
     SyncStoreError,
 )
+from tldw_Server_API.app.core.Sync_Contracts.manual_products import CHAT_FILES, PRODUCT_SELECTIONS
 from tldw_Server_API.app.core.Sync_Contracts.models import (
     DEFAULT_M1_ENCRYPTION_POLICY,
     M1_SYNC_DOMAINS,
@@ -88,6 +89,7 @@ from tldw_Server_API.app.core.Sync_Contracts.models import (
     SyncObjectState,
     SyncRestoreManifestStats,
     blob_upload_session_is_expired,
+    is_server_chat_snapshot,
     normalize_sync_timestamp,
     resolve_personal_context_ingress_result_revision,
 )
@@ -112,6 +114,7 @@ from tldw_Server_API.app.core.Sync_Contracts.notes_task_readiness import (
     notes_task_sync_is_ready,
     parse_notes_task_readiness_record,
 )
+from tldw_Server_API.app.core.Sync_Contracts.reading_bookmarks import READING_ONLY_DATASET
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
 
 from .backends.base import (
@@ -1782,6 +1785,7 @@ def _dataset_from_row(row: dict[str, Any]) -> SyncDataset:
 def _envelope_from_row(row: dict[str, Any]) -> SyncEnvelope:
     raw_created_at_client = row.get("created_at_client") or row.get("client_timestamp")
     raw_client_timestamp = row.get("client_timestamp") or row.get("created_at_client")
+    applied_at = row.get("applied_at")
     created_at_client = (
         raw_created_at_client
         if isinstance(raw_created_at_client, str)
@@ -1864,7 +1868,7 @@ def _envelope_from_row(row: dict[str, Any]) -> SyncEnvelope:
         apply_status=row.get("apply_status") or "pending",
         apply_error_code=row.get("apply_error_code"),
         apply_error_message=row.get("apply_error_message"),
-        applied_at=row.get("applied_at"),
+        applied_at=_timestamp_to_string(applied_at) if isinstance(applied_at, datetime) else applied_at,
     )
     if isinstance(raw_created_at_client, str):
         object.__setattr__(envelope, "created_at_client", created_at_client)
@@ -2410,7 +2414,6 @@ def _blob_session_fingerprint_from_create(
         "payload_hash": session.payload_hash,
         "chunk_size": session.chunk_size,
         "chunk_count": session.chunk_count,
-        "reserved_quota_bytes": session.reserved_quota_bytes,
         "metadata": session.metadata,
     }
 
@@ -2428,7 +2431,6 @@ def _blob_session_fingerprint_from_row(row: dict[str, Any]) -> dict[str, Any]:
         "payload_hash": row["payload_hash"],
         "chunk_size": int(row["chunk_size"]),
         "chunk_count": int(row["chunk_count"]),
-        "reserved_quota_bytes": int(row["reserved_quota_bytes"]),
         "metadata": decode_json(row.get("metadata_json"), default={}),
     }
 
@@ -2496,6 +2498,7 @@ class SyncDatabase:
         *,
         sqlite_path: str | Path | None = None,
         user_id: int | str | None = None,
+        initialize: bool = True,
     ) -> None:
         if backend is not None:
             self.backend = backend
@@ -2503,15 +2506,17 @@ class SyncDatabase:
             self.backend = DatabaseBackendFactory.create_backend(
                 self._build_config(sqlite_path=sqlite_path, user_id=user_id)
             )
-        self.ensure_schema()
+        if initialize:
+            self.ensure_schema()
 
+    @staticmethod
     def _build_config(
-        self,
         *,
         sqlite_path: str | Path | None,
         user_id: int | str | None,
+        existing_default_path: Path | None = None,
     ) -> DatabaseConfig:
-        default_path = _default_sync_db_path(user_id)
+        default_path = existing_default_path if existing_default_path is not None else _default_sync_db_path(user_id)
         custom_url = os.getenv("SYNC_V2_DATABASE_URL", "").strip()
         custom_path = sqlite_path or os.getenv("SYNC_V2_SQLITE_PATH", "").strip()
 
@@ -2548,7 +2553,8 @@ class SyncDatabase:
             )
 
         # lgtm[py/path-injection] default_path is built under the normalized per-user database root.
-        default_path.parent.mkdir(parents=True, exist_ok=True)
+        if existing_default_path is None:
+            default_path.parent.mkdir(parents=True, exist_ok=True)
         return DatabaseConfig(
             backend_type=BackendType.SQLITE,
             sqlite_path=str(default_path),
@@ -2585,6 +2591,12 @@ class SyncDatabase:
             self._create_schema_tables(schema, connection=conn)
             self._ensure_device_lifecycle_columns(connection=conn)
             self._ensure_device_lifecycle_tables(connection=conn)
+            from .notes_deletion_home import ensure_notes_deletion_schema
+
+            ensure_notes_deletion_schema(self, conn)
+            from tldw_Server_API.app.core.Sync.v2.notes_purge_receipts import ensure_schema as ensure_notes_purge_schema
+
+            ensure_notes_purge_schema(self, conn)
             self._ensure_background_sync_tables(connection=conn)
             self._ensure_envelope_m1_columns(connection=conn)
             self._ensure_sync_object_state_table(connection=conn)
@@ -3749,7 +3761,9 @@ class SyncDatabase:
         ):
             raise SyncStoreError("notes_task_sync_not_ready")
 
-    def _validate_envelope_contract(self, envelope: SyncEnvelopeCreate, *, verified_notes_bootstrap: bool = False) -> None:
+    def _validate_envelope_contract(
+        self, envelope: SyncEnvelopeCreate, *, verified_notes_bootstrap: bool = False, verified_chat_snapshot: bool = False,
+    ) -> None:
         if envelope.domain not in SYNC_V2_INTERNAL_OPERATIONS:
             raise SyncInvalidDomainError(f"Sync v2 M1 domain is not supported: {envelope.domain}")
         if envelope.operation not in SYNC_V2_INTERNAL_OPERATIONS[envelope.domain]:
@@ -3797,6 +3811,7 @@ class SyncDatabase:
                 envelope.operation == "upsert"
                 and envelope.object_revision is not None
                 and envelope.object_revision > 1
+                and not verified_chat_snapshot
                 and not has_all_base
                 and not has_prebootstrap_product_base
             ):
@@ -3968,6 +3983,10 @@ class SyncDatabase:
                     ),
                     connection=conn,
                 )
+            if capabilities_resolver is not None and "features" in device.capabilities:
+                from tldw_Server_API.app.core.Sync.v2.notes_purge_receipts import record_registration
+
+                record_registration(self, device, fresh=not existing, connection=conn)
             row = _first(
                 self.execute(
                     "SELECT * FROM sync_devices WHERE device_id = ?",
@@ -3978,6 +3997,8 @@ class SyncDatabase:
         return _device_from_row(row)
 
     def enroll_dataset(self, dataset: SyncDatasetCreate) -> SyncDataset:
+        if READING_ONLY_DATASET in dataset.metadata or PRODUCT_SELECTIONS in dataset.metadata:
+            raise SyncStoreError("Manual product enrollment state is server managed")
         self._validate_dataset_contract(dataset)
         now = utcnow_iso()
         with self.backend.transaction() as conn:
@@ -4006,10 +4027,20 @@ class SyncDatabase:
                     raise SyncStoreError("sync_dataset_metadata_invalid") from exc
                 if not isinstance(existing_metadata, dict):
                     raise SyncStoreError("sync_dataset_metadata_invalid")
+                managed_home = (
+                    existing_metadata.get(READING_ONLY_DATASET) is True or PRODUCT_SELECTIONS in existing_metadata
+                )
+                if managed_home and (
+                    dataset.scope_type != "personal" or dataset.workspace_id is not None
+                    or dataset.encryption_policy != DEFAULT_M1_ENCRYPTION_POLICY
+                    or dataset.metadata.get("default_personal") is not True
+                    or dataset.metadata.get("client_family") != "chatbook"
+                ):
+                    raise SyncStoreError("sync_reserved_dataset_enrollment")
                 server_metadata_keys = (
                     NOTES_TASK_SERVER_METADATA_KEYS
                     | NOTES_MOODBOARD_STUDIO_SERVER_METADATA_KEYS
-                    | {"personal_context"}
+                    | {"personal_context", READING_ONLY_DATASET, PRODUCT_SELECTIONS}
                 )
                 metadata = {
                     key: value
@@ -4384,7 +4415,7 @@ class SyncDatabase:
         user_id: str,
         connection: Any,
     ) -> list[dict[str, Any]]:
-        """Serialize all Personal Context binding choices for one owner."""
+        """Serialize default dataset creation and Personal Context binding for one owner."""
 
         if self.backend_type == BackendType.POSTGRESQL:
             self.execute(
@@ -4466,6 +4497,7 @@ class SyncDatabase:
         *,
         user_id: str,
         connection: Any,
+        reading_only: bool = False,
     ) -> dict[str, Any]:
         """Create the deterministic Chatbook default on the caller's transaction."""
 
@@ -4483,8 +4515,9 @@ class SyncDatabase:
             owner_user_id=user_id,
             scope_type="personal",
             encryption_policy=DEFAULT_M1_ENCRYPTION_POLICY,
-            domains=list(M1_SYNC_DOMAINS),
-            metadata={"default_personal": True, "client_family": "chatbook"},
+            domains=[] if reading_only else list(M1_SYNC_DOMAINS),
+            metadata={"default_personal": True, "client_family": "chatbook",
+                      **({READING_ONLY_DATASET: True} if reading_only else {})},
         )
         self._validate_dataset_contract(dataset)
         now = utcnow_iso()
@@ -6089,20 +6122,62 @@ class SyncDatabase:
                 )
         return statuses
 
-    def get_or_create_default_personal_dataset(self, user_id: str) -> SyncDataset:
+    def get_or_create_default_personal_dataset(
+        self, user_id: str, *, reading_only: bool = False, device_id: str | None = None,
+        requested_domains: Sequence[SyncDomain] = (), chat_files: bool = False, expected_dataset_id: str | None = None,
+    ) -> SyncDataset:
         """Return the user's default Chatbook personal dataset, creating it if needed."""
 
         if not user_id:
             raise SyncStoreError("user_id is required for default personal dataset lookup")
-        for dataset in self.list_datasets_for_user(user_id):
-            if (
-                dataset.scope_type == "personal"
-                and dataset.metadata.get("default_personal") is True
-                and dataset.metadata.get("client_family") == "chatbook"
-            ):
-                return dataset
-
         dataset_id = f"ds_personal_{str(user_id).replace('/', '_').replace(':', '_')}"
+        with self.backend.transaction() as conn:
+            self._lock_personal_context_owner_rows(user_id=user_id, connection=conn)
+            selected = next((
+                dataset for dataset in self.list_datasets_for_user(user_id, connection=conn)
+                if dataset.scope_type == "personal" and dataset.metadata.get("default_personal") is True
+                and dataset.metadata.get("client_family") == "chatbook"
+            ), None)
+            if expected_dataset_id is not None and (selected is None or selected.dataset_id != expected_dataset_id):
+                raise SyncStoreError("sync_product_selection_home_changed")
+            if selected is None and (reading_only or self.get_dataset(dataset_id, connection=conn) is None):
+                row = self._create_default_personal_dataset_in_transaction(
+                    user_id=user_id, connection=conn, reading_only=reading_only,
+                )
+                selected = _dataset_from_row(row)
+            if selected is not None:
+                if reading_only or (
+                    selected.metadata.get(READING_ONLY_DATASET) is not True and PRODUCT_SELECTIONS not in selected.metadata
+                ):
+                    return selected
+                row = self._require_dataset_owner_for_update(selected.dataset_id, user_id, connection=conn)
+                selected = _dataset_from_row(row)
+                metadata = dict(selected.metadata)
+                promoting = metadata.pop(READING_ONLY_DATASET, False)
+                previous_receipts = metadata.get(PRODUCT_SELECTIONS)
+                receipts = dict(previous_receipts) if isinstance(previous_receipts, dict) else {}
+                if device_id:
+                    previous = receipts.get(device_id, [])
+                    approved = set(previous).union(set(requested_domains).intersection(M1_SYNC_DOMAINS))
+                    if chat_files:
+                        approved.add(CHAT_FILES)
+                    if approved != set(previous):
+                        receipts[device_id] = sorted(approved)
+                metadata[PRODUCT_SELECTIONS] = receipts
+                if metadata == selected.metadata:
+                    return selected
+                domains = list(dict.fromkeys([*selected.domains, *M1_SYNC_DOMAINS])) if promoting else selected.domains
+                self.execute(
+                    "UPDATE sync_datasets SET domain_set_json=?,metadata_json=?,updated_at=? WHERE dataset_id=?",
+                    (encode_json(domains, default=[]), encode_json(metadata, default={}), utcnow_iso(), selected.dataset_id),
+                    connection=conn,
+                )
+                for domain in set(domains).difference(selected.domains):
+                    self._ensure_domain_state(dataset_id=selected.dataset_id, domain=domain, adapter_version=1,
+                                              server_sequence=0, connection=conn)
+                return _dataset_from_row(self._get_dataset_row(selected.dataset_id, connection=conn))
+
+        # Keep the existing explicit re-enrollment behavior for an archived deterministic default.
         return self.enroll_dataset(
             SyncDatasetCreate(
                 dataset_id=dataset_id,
@@ -7819,6 +7894,9 @@ class SyncDatabase:
         *,
         connection: Any,
     ) -> dict[str, Any] | None:
+        from .notes_purge_cleanup import require_writable_envelope
+
+        require_writable_envelope(self, connection, envelope)
         client_row = _first(
             self.execute(
                 """
@@ -7958,8 +8036,19 @@ class SyncDatabase:
         envelope: SyncEnvelopeCreate,
         *,
         connection: Any | None = None,
+        verified_chat_owner: str | None = None,
     ) -> SyncEnvelope:
-        self._validate_envelope_contract(envelope)
+        # Only the product reader under the projection fence passes this authority. A
+        # client-supplied routing label never grants an exception to the base rules.
+        verified_snapshot = verified_chat_owner is not None
+        if verified_snapshot and not (
+            connection is not None
+            and is_server_chat_snapshot(envelope.domain, envelope.operation, envelope.device_id, envelope.routing_metadata)
+            and verified_chat_owner == envelope.routing_metadata.get("server_owner_user_id")
+            and envelope.base_object_hash is None and envelope.base_server_cursor is None and envelope.base_object_revision is None
+        ):
+            raise SyncStoreError("Invalid Chat first-link source snapshot")
+        self._validate_envelope_contract(envelope, verified_chat_snapshot=verified_snapshot)
         with self.backend.transaction(connection) as conn:
             dataset_row = self._require_dataset_domain_for_update(
                 envelope.dataset_id,
@@ -7967,6 +8056,12 @@ class SyncDatabase:
                 connection=conn,
             )
             self._require_notes_organization_write_ready(dataset_row, envelope.domain)
+            if verified_snapshot and (
+                dataset_row["owner_user_id"] != verified_chat_owner
+                or self.get_current_head(envelope.dataset_id, envelope.domain, envelope.object_id, connection=conn) is not None
+                or self.get_object_state(envelope.dataset_id, envelope.domain, envelope.object_id, connection=conn) is not None
+            ):
+                raise SyncStoreError("Chat first-link source already has a head or belongs to another owner")
 
             existing = self._find_existing_envelope_for_idempotency(
                 envelope,
@@ -8033,7 +8128,7 @@ class SyncDatabase:
                     envelope.dataset_id, envelope.mutation_group_id, connection=conn,
                 )
                 if existing_rows:
-                    return self._matched_mutation_group_replay(plan, existing_rows)[0]
+                    return self._matched_mutation_group_replay(plan, existing_rows, connection=conn)[0]
             existing = self._find_existing_envelope_for_idempotency(
                 envelope,
                 connection=conn,
@@ -8362,6 +8457,9 @@ class SyncDatabase:
         *,
         connection: Any,
     ) -> SyncEnvelope:
+        from .notes_purge_cleanup import require_writable_envelope
+
+        require_writable_envelope(self, connection, envelope)
         authority = envelope.routing_metadata.get("personal_context_authority")
         protected_conflict_candidate = (
             envelope.domain in PERSONAL_CONTEXT_SYNC_DOMAINS
@@ -8628,7 +8726,7 @@ class SyncDatabase:
                     connection=conn,
                 )
                 if existing_rows:
-                    return self._matched_mutation_group_replay(plan, existing_rows)
+                    return self._matched_mutation_group_replay(plan, existing_rows, connection=conn)
 
                 for envelope in plan:
                     existing = self._find_existing_envelope_for_idempotency(
@@ -8675,9 +8773,9 @@ class SyncDatabase:
                     mutation_group_id,
                     connection=conn,
                 )
-            if not existing_rows:
-                raise
-            return self._matched_mutation_group_replay(plan, existing_rows)
+                if not existing_rows:
+                    raise
+                return self._matched_mutation_group_replay(plan, existing_rows, connection=conn)
         except BackendDatabaseError as exc:
             if not _is_mutation_group_step_unique_error(exc):
                 raise
@@ -8687,9 +8785,9 @@ class SyncDatabase:
                     mutation_group_id,
                     connection=conn,
                 )
-            if not existing_rows:
-                raise
-            return self._matched_mutation_group_replay(plan, existing_rows)
+                if not existing_rows:
+                    raise
+                return self._matched_mutation_group_replay(plan, existing_rows, connection=conn)
 
     def _has_existing_mutation_group(
         self,
@@ -8806,7 +8904,13 @@ class SyncDatabase:
         self,
         plan: Sequence[SyncEnvelopeCreate],
         existing_rows: Sequence[dict[str, Any]],
+        *,
+        connection: Any,
     ) -> list[SyncEnvelope]:
+        from .notes_purge_cleanup import require_writable_envelope
+
+        for envelope in plan:
+            require_writable_envelope(self, connection, envelope)
         if len(plan) != len(existing_rows) or any(
             _envelope_fingerprint_from_create(envelope)
             != _envelope_fingerprint_from_row(row)
@@ -8885,6 +8989,32 @@ class SyncDatabase:
         params.append(limit)
         result = self.execute(sql, tuple(params), connection=connection)
         return [_envelope_from_row(row) for row in result.rows]
+
+    def get_chat_first_link_frontier(self, dataset_id: str, device_id: str, *, connection: Any | None = None) -> int:
+        """Include unresolved Chat materializations when proving delivery of the selected stream."""
+        result = self.execute(
+            """
+            SELECT COALESCE(MAX(server_sequence), 0) AS frontier FROM sync_envelopes
+             WHERE dataset_id = ? AND domain IN ('chat.conversation', 'chat.message') AND adapter_version IN (1,2)
+               AND (device_id <> ? OR device_id IS NULL) AND status = 'accepted' AND apply_status <> 'superseded'
+            """,
+            (dataset_id, device_id), connection=connection,
+        )
+        return int(result.rows[0]["frontier"])
+
+    def get_notes_first_link_frontier(self, dataset_id: str, *, connection: Any | None = None) -> int:
+        """Return the last accepted v1 Notes sequence, including unresolved materialization work."""
+        result = self.execute(
+            """
+            SELECT COALESCE(MAX(server_sequence), 0) AS frontier
+              FROM sync_envelopes
+             WHERE dataset_id = ? AND domain = 'notes.note' AND adapter_version = 1
+               AND status = 'accepted' AND apply_status <> 'superseded'
+            """,
+            (dataset_id,),
+            connection=connection,
+        )
+        return int(result.rows[0]["frontier"])
 
     def summarize_domain_envelopes(
         self,
@@ -9111,6 +9241,34 @@ class SyncDatabase:
             return _lookup(connection)
         with self.backend.transaction() as transaction_conn:
             return _lookup(transaction_conn)
+
+    def get_applied_note_revision_at_cursor(
+        self,
+        envelope: SyncEnvelope,
+        *,
+        connection: Any | None = None,
+    ) -> int | None:
+        """Read an exact projection or an applied Notes upsert that verified its base."""
+        identity = (envelope.dataset_id, envelope.object_id, envelope.server_cursor, envelope.payload_hash)
+        row = _first(
+            self.execute(
+                """
+                SELECT object_revision AS revision FROM sync_object_state
+                 WHERE dataset_id = ? AND domain = 'notes.note' AND object_id = ?
+                   AND latest_server_cursor = ? AND object_hash = ?
+                UNION ALL
+                SELECT base_object_revision AS revision FROM sync_envelopes
+                 WHERE dataset_id = ? AND domain = 'notes.note' AND entity_id = ?
+                   AND base_server_cursor = ? AND base_object_hash = ?
+                   AND server_sequence > base_server_cursor AND base_object_revision IS NOT NULL
+                   AND operation = 'upsert' AND status = 'accepted' AND apply_status = 'applied'
+                LIMIT 1
+                """,
+                (*identity, *identity),
+                connection=connection,
+            )
+        )
+        return int(row["revision"]) if row is not None else None
 
     def get_envelope_for_entity_at_or_before(
         self,
@@ -9394,6 +9552,33 @@ class SyncDatabase:
         if row is None:
             raise SyncStoreError(f"Sync envelope not found for server cursor: {server_cursor}")
         return _envelope_from_row(row)
+
+    def retire_unprojected_research_group(self, group: Sequence[SyncEnvelope], *, connection: Any) -> list[SyncEnvelope]:
+        """Restore prior heads for a native placement which failed in its first product transaction."""
+        from tldw_Server_API.app.core.Sync.v2.materializers.guarded_product_mutation import (
+            RESEARCH_MEMBERSHIP_CHANGED,
+            unpublished_research_step,
+        )
+
+        root = group[0]
+        if (
+            root.domain != "notes.note" or root.apply_status != "conflict"
+            or root.apply_error_code != RESEARCH_MEMBERSHIP_CHANGED
+            or any(not unpublished_research_step(item) for item in group)
+            or any(item.apply_status != "pending" for item in group[1:])
+        ):
+            raise SyncStoreError("Invalid rejected Research placement")
+        retired = []
+        for item in group:
+            retired.append(self.mark_envelope_apply_status(
+                item.server_cursor, apply_status="superseded", apply_error_code=RESEARCH_MEMBERSHIP_CHANGED,
+                connection=connection,
+            ))
+            self._repoint_current_head_from_unprojected_row(
+                {"server_sequence": item.server_cursor, "dataset_id": item.dataset_id,
+                 "domain": item.domain, "entity_id": item.object_id}, connection=connection,
+            )
+        return retired
 
     def has_pending_personal_context_authority(
         self,
@@ -10595,7 +10780,14 @@ class SyncDatabase:
     ) -> SyncConflict:
         now = utcnow_iso()
         with self.backend.transaction(connection) as conn:
-            self._require_dataset_domain(conflict.dataset_id, conflict.domain, connection=conn)
+            self._require_dataset_domain_for_update(conflict.dataset_id, conflict.domain, connection=conn)
+            if conflict.domain == "notes.note" and self.execute(
+                "SELECT 1 FROM sync_notes_deletion_barriers WHERE dataset_id=? AND note_id=? LIMIT 1",
+                (conflict.dataset_id, conflict.entity_id), connection=conn,
+            ).rows:
+                from tldw_Server_API.app.core.Sync_Contracts.errors import SyncNotePurgedError
+
+                raise SyncNotePurgedError()
             existing = _first(
                 self.execute(
                     "SELECT * FROM sync_conflicts WHERE conflict_id = ?",
@@ -11462,11 +11654,15 @@ class SyncDatabase:
             retained_range,
         )
 
-    def store_attachment(self, attachment: SyncAttachmentCreate) -> SyncAttachment:
+    def store_attachment(self, attachment: SyncAttachmentCreate, *, connection: Any | None = None) -> SyncAttachment:
         """Store or idempotently deduplicate an encrypted Sync v2 attachment."""
 
+        from .notes_purge_attachments import require_attachment_writable
+
         now = utcnow_iso()
-        with self.backend.transaction() as conn:
+        with self.backend.transaction(connection) as conn:
+            require_attachment_writable(self, conn, attachment.dataset_id, attachment.attachment_id,
+                                        attachment.domain, attachment.entity_id, attachment.metadata, attachment.payload_hash)
             self._require_dataset_domain(
                 attachment.dataset_id,
                 attachment.domain,
@@ -11564,6 +11760,10 @@ class SyncDatabase:
                 connection=connection,
             )
         )
+        from .notes_purge_blob_custody import receipt as purge_blob_receipt
+
+        if blob_row is not None and purge_blob_receipt(self, connection, envelope.dataset_id, blob_row["blob_id"]):
+            raise SyncStoreError("Sync attachment cannot bind to a retired native Note blob")
         if blob_row is not None and blob_row.get("status") in {"deleting", "deleted"}:
             raise SyncStoreError(
                 f"Sync attachment binding cannot target a {blob_row['status']} blob"
@@ -12376,12 +12576,17 @@ class SyncDatabase:
     def create_blob_upload_session(
         self,
         session: SyncBlobUploadSessionCreate,
+        *, max_bytes: int | None = None, max_active: int | None = None,
     ) -> SyncBlobUploadSession:
         """Create or idempotently return a resumable blob upload session."""
 
+        from .notes_purge_attachments import require_attachment_writable
+
         now = utcnow_iso()
         with self.backend.transaction() as conn:
-            dataset_row = self._require_dataset_domain(
+            require_attachment_writable(self, conn, session.dataset_id, session.attachment_id,
+                                        session.domain, session.object_id, session.metadata, session.payload_hash)
+            dataset_row = self._require_dataset_domain_for_update(
                 session.dataset_id,
                 session.domain,
                 connection=conn,
@@ -12423,10 +12628,33 @@ class SyncDatabase:
                         raise SyncIdempotencyConflictError(
                             "Sync blob upload idempotency key was reused with different content"
                         )
-                    return self._blob_upload_session_with_chunks(
-                        existing["upload_id"],
-                        connection=conn,
-                    )
+                    if existing["status"] == "complete" or (
+                        existing["status"] in {"created", "uploading"}
+                        and not blob_upload_session_is_expired(existing["expires_at"], now=now)
+                    ):
+                        return self._blob_upload_session_with_chunks(existing["upload_id"], connection=conn)
+                    # Release the retry key while keeping the old attempt and its expiry for cleanup.
+                    self.execute("UPDATE sync_blob_upload_sessions SET idempotency_key=NULL WHERE upload_id=?",
+                                 (existing["upload_id"],), connection=conn)
+            collision = _first(self.execute(
+                "SELECT 1 FROM sync_blob_upload_sessions WHERE dataset_id=? AND attachment_id=? "
+                "AND (domain IN ('chat.message','media.item') OR ? IN ('chat.message','media.item')) "
+                "AND (domain<>? OR entity_id<>? OR owner_user_id<>? OR content_type<>? OR payload_hash<>? OR size_bytes<>?) LIMIT 1",
+                (session.dataset_id, session.attachment_id, session.domain, session.domain, session.object_id,
+                 session.owner_user_id, session.content_type, session.payload_hash, session.size_bytes), connection=conn,
+            ))
+            if collision:
+                raise SyncIdempotencyConflictError("Product attachment identity already belongs to another file")
+            reserved = session.size_bytes
+            if self.get_blob_object(session.dataset_id, payload_hash=session.payload_hash,
+                                    owner_user_id=session.owner_user_id, connection=conn) is not None:
+                reserved = 0
+            if max_bytes is not None or max_active is not None:
+                quota = self.summarize_blob_quota(session.owner_user_id, dataset_id=session.dataset_id, connection=conn)
+                if max_bytes is not None and quota.used_blob_bytes + quota.reserved_blob_bytes + reserved > max_bytes:
+                    raise SyncStoreError("Sync blob quota exceeded")
+                if max_active is not None and quota.active_upload_count >= max_active:
+                    raise SyncStoreError("Sync blob active upload limit exceeded")
             self.execute(
                 """
                 INSERT INTO sync_blob_upload_sessions (
@@ -12450,7 +12678,7 @@ class SyncDatabase:
                     session.payload_hash,
                     session.chunk_size,
                     session.chunk_count,
-                    session.reserved_quota_bytes,
+                    reserved,
                     session.status,
                     session.idempotency_key,
                     session.expires_at,
@@ -12722,6 +12950,7 @@ class SyncDatabase:
         blob: SyncBlobObjectCreate,
         *,
         connection: Any,
+        upload_id: str | None = None,
     ) -> None:
         """Reject storage publication after a fence or metadata conflict."""
 
@@ -12751,6 +12980,10 @@ class SyncDatabase:
             raise SyncStoreError("Sync blob is not available for upload completion")
         existing_fingerprint = _blob_object_fingerprint_from_row(row)
         requested_fingerprint = _blob_object_fingerprint_from_create(blob)
+        session = self._require_blob_upload_session(upload_id, dataset_id=blob.dataset_id, connection=connection) if upload_id else None
+        if session and session["domain"] in {"chat.message", "media.item"}:
+            existing_fingerprint.pop("content_type")
+            requested_fingerprint.pop("content_type")
         existing_fingerprint.pop("status")
         requested_fingerprint.pop("status")
         if existing_fingerprint != requested_fingerprint:
@@ -12763,6 +12996,7 @@ class SyncDatabase:
         blob: SyncBlobObjectCreate,
         *,
         connection: Any | None = None,
+        upload_id: str | None = None,
     ) -> SyncBlobObject:
         """Commit a verified blob and deduplicate by dataset plus payload hash."""
 
@@ -12784,7 +13018,10 @@ class SyncDatabase:
                 and str(dataset_row["owner_user_id"]) != str(blob.owner_user_id)
             ):
                 raise SyncDatasetNotFoundError(f"Sync dataset not found: {blob.dataset_id}")
-            session = self._find_active_blob_session_for_blob(blob, connection=conn)
+            session = (
+                self._require_blob_upload_session(upload_id, dataset_id=blob.dataset_id, connection=conn)
+                if upload_id else self._find_active_blob_session_for_blob(blob, connection=conn)
+            )
             if session is not None:
                 if blob_upload_session_is_expired(session["expires_at"], now=now):
                     # summarize_blob_quota stops counting this session's reservation
@@ -12851,8 +13088,15 @@ class SyncDatabase:
                 raise SyncStoreError(
                     "Sync blob is unavailable under dataset owner authority"
                 )
+            from .notes_purge_blob_custody import receipt as purge_blob_receipt
+
+            if purge_blob_receipt(self, conn, blob.dataset_id, row["blob_id"]):
+                raise SyncStoreError("Sync blob is reserved by confirmed Notes deletion")
             existing_fingerprint = _blob_object_fingerprint_from_row(row)
             requested_fingerprint = _blob_object_fingerprint_from_create(blob)
+            if session and session["domain"] in {"chat.message", "media.item"}:
+                existing_fingerprint.pop("content_type")
+                requested_fingerprint.pop("content_type")
             existing_status = str(existing_fingerprint.pop("status"))
             requested_fingerprint.pop("status")
             if existing_status == "deleting":
@@ -12896,7 +13140,23 @@ class SyncDatabase:
                     ("complete", row["blob_id"], now, session["upload_id"]),
                     connection=conn,
                 )
-            return _blob_object_from_row(row)
+            committed = _blob_object_from_row(row)
+            return replace(committed, attachment_id=blob.attachment_id, content_type=blob.content_type) if session else committed
+
+    def product_blob_binding(self, *, dataset_id, owner_user_id, domain, entity_id, attachment_id, content_type,
+                             size_bytes, payload_hash, upload_id=None, connection=None):
+        """Resolve an exact completed logical upload within its product parent."""
+        row = _first(self.execute(
+            "SELECT blob_id FROM sync_blob_upload_sessions WHERE dataset_id=? AND owner_user_id=? AND domain=? "
+            "AND entity_id=? AND attachment_id=? AND content_type=? AND size_bytes=? AND payload_hash=? "
+            "AND status='complete' AND (CAST(? AS TEXT) IS NULL OR upload_id=?) LIMIT 1",
+            (dataset_id, owner_user_id, domain, entity_id, attachment_id, content_type, size_bytes, payload_hash,
+             upload_id, upload_id), connection=connection,
+        ))
+        if row is None:
+            return None
+        return self.get_blob_object(dataset_id, blob_id=row["blob_id"], attachment_id=attachment_id,
+                                    payload_hash=payload_hash, owner_user_id=owner_user_id, connection=connection)
 
     def get_blob_object(
         self,
@@ -12911,6 +13171,7 @@ class SyncDatabase:
         for_update: bool = False,
     ) -> SyncBlobObject | None:
         """Return an available blob object scoped by dataset and optional identity filters."""
+        from .notes_purge_attachments import is_reserved
 
         suffix = (
             " FOR UPDATE"
@@ -12919,6 +13180,20 @@ class SyncDatabase:
         )
         with self.backend.transaction(connection) as conn:
             self._require_dataset(dataset_id, connection=conn)
+            if attachment_id and is_reserved(self, conn, dataset_id, attachment_id):
+                return None
+            logical = None
+            if attachment_id:
+                logical = _first(self.execute(
+                    "SELECT blob_id,content_type FROM sync_blob_upload_sessions "
+                    "WHERE dataset_id=? AND attachment_id=? AND status='complete' AND domain IN ('chat.message','media.item') "
+                    "AND (CAST(? AS TEXT) IS NULL OR owner_user_id=?) ORDER BY updated_at DESC LIMIT 1",
+                    (dataset_id, attachment_id, owner_user_id, owner_user_id), connection=conn,
+                ))
+                if logical:
+                    if blob_id and blob_id != logical["blob_id"]:
+                        return None
+                    blob_id = logical["blob_id"]
             row = _first(
                 self.execute(
                     """
@@ -12952,7 +13227,7 @@ class SyncDatabase:
                         blob_id,
                         payload_hash,
                         payload_hash,
-                        attachment_id,
+                        None if logical else attachment_id,
                         attachment_id,
                         dataset_id,
                         attachment_id,
@@ -12962,7 +13237,8 @@ class SyncDatabase:
             )
         if row is None:
             return None
-        return _blob_object_from_row(row)
+        blob = _blob_object_from_row(row)
+        return replace(blob, attachment_id=attachment_id, content_type=logical["content_type"]) if logical else blob
 
     def list_blob_availability_by_hashes(
         self,
@@ -13239,6 +13515,7 @@ class SyncDatabase:
         owner_user_id: str,
         *,
         dataset_id: str | None = None,
+        connection: Any | None = None,
     ) -> SyncBlobQuotaUsage:
         """Return committed and pending blob quota usage for one user.
 
@@ -13259,7 +13536,7 @@ class SyncDatabase:
                        AND status IN ('created', 'uploading')
                        AND (expires_at IS NULL OR expires_at > ?)
                     """,
-                    (owner_user_id, quota_as_of),
+                    (owner_user_id, quota_as_of), connection=connection,
                 )
             )
             used_row = _first(
@@ -13270,7 +13547,7 @@ class SyncDatabase:
                      WHERE owner_user_id = ?
                        AND status = 'available'
                     """,
-                    (owner_user_id,),
+                    (owner_user_id,), connection=connection,
                 )
             )
         else:
@@ -13285,7 +13562,7 @@ class SyncDatabase:
                        AND status IN ('created', 'uploading')
                        AND (expires_at IS NULL OR expires_at > ?)
                     """,
-                    (owner_user_id, dataset_id, quota_as_of),
+                    (owner_user_id, dataset_id, quota_as_of), connection=connection,
                 )
             )
             used_row = _first(
@@ -13297,7 +13574,7 @@ class SyncDatabase:
                        AND dataset_id = ?
                        AND status = 'available'
                     """,
-                    (owner_user_id, dataset_id),
+                    (owner_user_id, dataset_id), connection=connection,
                 )
             )
         return SyncBlobQuotaUsage(
