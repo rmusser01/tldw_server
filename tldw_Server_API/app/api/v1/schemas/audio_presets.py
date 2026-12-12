@@ -40,16 +40,20 @@ _SECRET_CONFIG_KEY_ALIASES = frozenset(
 _SECRET_CONFIG_KEYS = frozenset(_normalize_secret_key(key) for key in _SECRET_CONFIG_KEY_ALIASES)
 
 
-def _contains_secret_key(value: Any) -> bool:
+def _filter_credentials(value: Any, *, reject: bool) -> Any:
+    """Reject credential keys on write or omit their entire value from legacy reads."""
     if isinstance(value, dict):
+        result = {}
         for key, child in value.items():
             if _normalize_secret_key(key) in _SECRET_CONFIG_KEYS:
-                return True
-            if _contains_secret_key(child):
-                return True
+                if reject:
+                    raise ValueError("Preset fields must not contain provider credentials or secret keys.")
+                continue
+            result[key] = _filter_credentials(child, reject=reject)
+        return result
     if isinstance(value, list):
-        return any(_contains_secret_key(item) for item in value)
-    return False
+        return [_filter_credentials(item, reject=reject) for item in value]
+    return value
 
 
 def _strip_text(value: Any) -> Any:
@@ -75,12 +79,10 @@ class AudioPresetBase(BaseModel):
     def _strip_strings(cls, value: Any) -> Any:
         return _strip_text(value)
 
-    @field_validator("config")
+    @field_validator("config", "capability_assumptions")
     @classmethod
     def _reject_secret_config_keys(cls, value: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
-        if value is not None and _contains_secret_key(value):
-            raise ValueError("Preset config must not contain provider credentials or secret keys.")
-        return value
+        return _filter_credentials(value, reject=True)
 
 
 class AudioPresetCreateRequest(AudioPresetBase):
@@ -121,6 +123,12 @@ class AudioPresetResponse(BaseModel):
     capability_assumptions: dict[str, Any] = Field(default_factory=dict)
     created_at: str
     updated_at: str
+
+    @field_validator("config", "capability_assumptions")
+    @classmethod
+    def _omit_legacy_credentials(cls, value: dict[str, Any]) -> dict[str, Any]:
+        """Keep non-secret hints without mutating the stored preset."""
+        return _filter_credentials(value, reject=False)
 
 
 class AudioPresetListResponse(BaseModel):
