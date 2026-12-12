@@ -158,6 +158,7 @@ class HiggsAdapter(TTSAdapter):
         self.frame_rate = 25  # 25 frames per second tokenizer
 
         # Model instances
+        self.serve_engine = None
         self.model = None
         self.tokenizer = None
         self.audio_tokenizer = None
@@ -254,14 +255,17 @@ class HiggsAdapter(TTSAdapter):
                     )
 
             # Register model with resource manager
-            if self.serve_engine:
+            engine = self.serve_engine
+            if engine:
                 await self._register_managed_model(
                     resource_manager,
                     provider=self.provider_name.lower(),
-                    model_instance=self.serve_engine,
+                    model_instance=engine,
                     cleanup_callback=self._model_slot_cleanup("serve_engine", self._release_evicted_model),
                     model_key=str(self.model_path),
                 )
+                if self.serve_engine is not engine:
+                    return False
 
             logger.info(
                 f"{self.provider_name}: Initialized successfully "
@@ -342,6 +346,7 @@ class HiggsAdapter(TTSAdapter):
         # Prepare generation parameters
         voice = request.voice or "conversational"
 
+        engine = self.serve_engine
         # Handle voice cloning if reference provided
         voice_reference_path = None
         if request.voice_reference:
@@ -358,7 +363,7 @@ class HiggsAdapter(TTSAdapter):
             if request.stream:
                 # Return streaming response
                 return TTSResponse(
-                    audio_stream=self._stream_audio_higgs(request, voice_reference_path),
+                    audio_stream=self._stream_audio_higgs(request, voice_reference_path, engine=engine),
                     format=request.format,
                     sample_rate=self.sample_rate,
                     channels=1,
@@ -367,7 +372,7 @@ class HiggsAdapter(TTSAdapter):
                 )
             else:
                 # Generate complete audio
-                audio_data = await self._generate_complete_higgs(request, voice_reference_path)
+                audio_data = await self._generate_complete_higgs(request, voice_reference_path, engine=engine)
                 return TTSResponse(
                     audio_data=audio_data,
                     format=request.format,
@@ -387,10 +392,14 @@ class HiggsAdapter(TTSAdapter):
     async def _stream_audio_higgs(
         self,
         request: TTSRequest,
-        voice_reference_path: Optional[str] = None
+        voice_reference_path: Optional[str] = None,
+        *,
+        engine: Any = None,
     ) -> AsyncGenerator[bytes, None]:
         """Stream audio from Higgs model"""
-        if not hasattr(self, 'serve_engine') or not self.serve_engine:
+        if engine is None:
+            engine = self.serve_engine
+        if engine is None:
             raise ValueError("Higgs serve engine not initialized")
 
         # Import required modules (torchaudio optional; avoid hard dependency)
@@ -426,7 +435,7 @@ class HiggsAdapter(TTSAdapter):
                 with contextlib.suppress(Exception):
                     gen_kwargs["min_new_tokens"] = int(extras.get("min_new_tokens"))
             output: HiggsAudioResponse = await run_tts_blocking_call(
-                self.serve_engine.generate,
+                engine.generate,
                 **gen_kwargs,
             )
 
@@ -478,7 +487,9 @@ class HiggsAdapter(TTSAdapter):
     async def _generate_complete_higgs(
         self,
         request: TTSRequest,
-        voice_reference_path: Optional[str] = None
+        voice_reference_path: Optional[str] = None,
+        *,
+        engine: Any = None,
     ) -> bytes:
         """Generate complete audio from Higgs"""
         # Collect all streamed chunks
@@ -486,7 +497,7 @@ class HiggsAdapter(TTSAdapter):
         # iteration, so draining a long stream is O(N*K). Measured 1032x slower at
         # 8000 chunks (~1.1s of pure memcpy on the event loop thread).
         all_audio = bytearray()
-        async for chunk in self._stream_audio_higgs(request, voice_reference_path):
+        async for chunk in self._stream_audio_higgs(request, voice_reference_path, engine=engine):
             all_audio += chunk
         return bytes(all_audio)
 
