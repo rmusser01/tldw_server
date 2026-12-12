@@ -609,7 +609,7 @@ describe("Notes checkbox original ownership", () => {
     await openOwnedDockNote(user)
     const retained = dockRow()
     await user.click(screen.getByRole("button", { name: "Close" }))
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Notes Dock" })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Quick note" })).not.toBeInTheDocument())
     if (foreign) changeDockAuthority("account", false)
     mockBgRequest.mockClear()
     act(() => useNotesDockStore.getState().setOpen(true))
@@ -870,7 +870,7 @@ describe("Notes checkbox original ownership", () => {
         await waitFor(() => expect(notice()).toHaveTextContent("Alpha note"))
       } else if (change === "account" || change === "server") {
         changeDockAuthority(change)
-        const refresh = within(screen.getByText("Archive").parentElement!).getAllByRole("button")[0]
+        const refresh = screen.getByRole("button", { name: "Refresh notes" })
         await waitFor(() => expect(refresh).toBeEnabled())
         await user.click(refresh)
         await openOwnedDockNote(user)

@@ -259,7 +259,7 @@ describe("NotesManagerPage stage 8 trash/restore", () => {
     await waitFor(() => {
       expect(screen.queryByText("Trash note")).not.toBeInTheDocument()
     })
-    expect(screen.getByTestId("notes-mode-trash")).toHaveAttribute("aria-pressed", "true")
+    expect(screen.getByTestId("notes-mode-trash")).toBeChecked()
     const detailCalled = mockBgRequest.mock.calls.some(([request]) => {
       return (
         String(request?.path || "") === "/api/v1/notes/note-trash" &&

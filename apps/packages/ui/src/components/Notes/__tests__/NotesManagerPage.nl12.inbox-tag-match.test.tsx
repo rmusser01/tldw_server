@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
+import { openNotesViewSelect } from "./notes-view-select-test-utils"
 
 // NL-12 (decision 16): Inbox is the one way to list captured notes, and the
 // any/all toggle counts and applies to the tags the reader picked, not the
@@ -231,6 +232,7 @@ describe("NotesManagerPage NL-12 Inbox and tag match", { timeout: 60_000 }, () =
   }
 
   const openInbox = async () => {
+    await openNotesViewSelect()
     fireEvent.click(screen.getByTestId("notes-view-mode-inbox"))
     await waitFor(() => {
       expect(tokenFilters().at(-1)).toEqual(["captured"])
@@ -242,6 +244,7 @@ describe("NotesManagerPage NL-12 Inbox and tag match", { timeout: 60_000 }, () =
     await screen.findByTestId("notes-open-button-n-thesis")
 
     expect(screen.queryByTestId("notes-captured-filter")).not.toBeInTheDocument()
+    await openNotesViewSelect()
     expect(screen.getByTestId("notes-view-mode-inbox")).toBeInTheDocument()
   })
 

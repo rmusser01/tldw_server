@@ -198,7 +198,8 @@ describe("NotificationLifecycleProvider", () => {
       expect(signal.aborted).toBe(true)
       await act(async () => resolveBootstrap?.({ unread_count: 99 }))
       expect(view.latest().unreadCount).toBe(0)
-      expect(mocks.listNotifications).not.toHaveBeenCalled()
+      // The cursor read comes first (#4270); nothing follows the aborted count.
+      expect(mocks.listNotifications).toHaveBeenCalledTimes(1)
       expect(mocks.subscribeNotificationsStream).not.toHaveBeenCalled()
       view.unmount()
     })
@@ -337,7 +338,9 @@ describe("NotificationLifecycleProvider", () => {
       await setVisibility("hidden")
       expect(signal?.aborted).toBe(true)
       await act(async () => resolveOld({ unread_count: 99 }))
-      expect(mocks.listNotifications).not.toHaveBeenCalled()
+      // The cursor read comes first (#4270); nothing follows the aborted count.
+      expect(mocks.listNotifications).toHaveBeenCalledTimes(1)
+      expect(mocks.subscribeNotificationsStream).not.toHaveBeenCalled()
       expect(view.latest().unreadCount).toBe(0)
       await setVisibility("visible")
       expect(view.latest().unreadCount).toBe(5)
@@ -489,7 +492,8 @@ describe("NotificationLifecycleProvider", () => {
       await vi.advanceTimersByTimeAsync(5 * 60_000)
     })
     expect(mocks.getUnreadCount).toHaveBeenCalledTimes(1)
-    expect(mocks.listNotifications).not.toHaveBeenCalled()
+    // The cursor read comes first (#4270); nothing follows the denied count.
+    expect(mocks.listNotifications).toHaveBeenCalledTimes(1)
     expect(mocks.subscribeNotificationsStream).not.toHaveBeenCalled()
 
     view.unmount()
@@ -531,6 +535,8 @@ describe("NotificationLifecycleProvider", () => {
     expect(view.latest().state).toBe("connecting")
     expect(view.latest().unreadCount).toBe(0)
 
+    // The new scope reads its cursor before its count (#4270).
+    await waitFor(() => expect(mocks.getUnreadCount).toHaveBeenCalledTimes(2))
     await act(async () => resolveNext?.({ unread_count: 2 }))
     await waitFor(() => expect(mocks.subscribeNotificationsStream).toHaveBeenCalledTimes(1))
   })
@@ -931,24 +937,59 @@ describe("NotificationLifecycleProvider", () => {
       ])
     })
 
-    it("confirms the separate bootstrap reads at the opening heartbeat and stays quiet on keepalives", async () => {
+    // #4270: the bootstrap reads the cursor, then the count, so every row the
+    // count missed has a later ID and the stream replays it. The first opening
+    // heartbeat then needs no second count read.
+    it("reads the count once on first load, after the cursor, and stays quiet on the opening heartbeat and keepalives", async () => {
       const { view, stream } = await mountInbox()
-      mocks.getUnreadCount.mockResolvedValue({ unread_count: 3 })
+      expect(mocks.listNotifications.mock.invocationCallOrder[0])
+        .toBeLessThan(mocks.getUnreadCount.mock.invocationCallOrder[0])
       act(() => stream.onEvent({ event: "heartbeat", payload: {} }))
       await settle()
-      expect(view.latest().unreadCount).toBe(3)
       act(() => {
         stream.onEvent({ event: "message", payload: { heartbeat: true } })
         stream.onEvent({ event: "message", payload: { heartbeat: true } })
       })
       await act(async () => { await vi.advanceTimersByTimeAsync(120_000) })
       expect(view.latest().events).toEqual([])
-      expect(mocks.getUnreadCount).toHaveBeenCalledTimes(2)
+      expect(view.latest().unreadCount).toBe(2)
+      expect(mocks.getUnreadCount).toHaveBeenCalledTimes(1)
 
       // The SSE feed also contains already-read rows. Only the count endpoint knows.
+      mocks.getUnreadCount.mockResolvedValue({ unread_count: 3 })
       act(() => stream.onEvent(notification(102)))
       await settle()
       expect(view.latest().unreadCount).toBe(3)
+      expect(mocks.getUnreadCount).toHaveBeenCalledTimes(2)
+    })
+
+    it("confirms the count at the opening heartbeat when no count read followed the cursor", async () => {
+      mocks.getUnreadCount
+        .mockRejectedValueOnce(Object.assign(new Error("offline"), { status: 503 }))
+        .mockResolvedValue({ unread_count: 3 })
+      const { view, stream } = await mountInbox()
+      expect(mocks.getUnreadCount).toHaveBeenCalledTimes(1)
+      act(() => stream.onEvent({ event: "heartbeat", payload: {} }))
+      await settle()
+      expect(mocks.getUnreadCount).toHaveBeenCalledTimes(2)
+      expect(view.latest().unreadCount).toBe(3)
+      expect(view.latest().state).toBe("active")
+    })
+
+    it("confirms the count at a reconnected stream's opening heartbeat", async () => {
+      const { view, stream } = await mountInbox()
+      act(() => stream.onEvent({ event: "heartbeat", payload: {} }))
+      await settle()
+      expect(mocks.getUnreadCount).toHaveBeenCalledTimes(1)
+      mocks.getUnreadCount.mockResolvedValue({ unread_count: 1 })
+      act(() => {
+        stream.onError(new TypeError("Lost connection"))
+        stream.onOpen()
+        stream.onEvent({ event: "heartbeat", payload: {} })
+      })
+      await settle()
+      expect(mocks.getUnreadCount).toHaveBeenCalledTimes(2)
+      expect(view.latest().unreadCount).toBe(1)
     })
 
     it("retains a fresh delivery while reconciling an older in-flight fallback count", async () => {

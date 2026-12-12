@@ -61,7 +61,16 @@ export function useMediaNavigationState(deps: UseMediaNavigationStateDeps) {
     setPendingInitialMediaIdSource(null)
   })
   const detailGeneration = useRef(0)
-  const [pendingInitialMediaId, setPendingInitialMediaId] = useState<string | null>(null)
+  const [pendingInitialMediaId, setPendingInitialMediaIdState] = useState<string | null>(null)
+  // The pending id as last set, ahead of the render that carries it. A render
+  // at a higher priority (React Query's store updates) can re-run the pending
+  // effect with an id a settled request has already cleared (#4271).
+  const pendingInitialMediaIdRef = useRef(pendingInitialMediaId)
+  const setPendingInitialMediaId = useCallback((value: SetStateAction<string | null>) => {
+    const next = typeof value === 'function' ? value(pendingInitialMediaIdRef.current) : value
+    pendingInitialMediaIdRef.current = next
+    setPendingInitialMediaIdState(next)
+  }, [])
   const [pendingInitialMediaIdSource, setPendingInitialMediaIdSource] = useState<
     'url' | 'setting' | null
   >(null)
@@ -271,6 +280,8 @@ export function useMediaNavigationState(deps: UseMediaNavigationStateDeps) {
   // Resolve pending initial media id
   useEffect(() => {
     if (!pendingInitialMediaId) return
+    // Already settled or replaced; the render with that change is on its way.
+    if (pendingInitialMediaIdRef.current !== pendingInitialMediaId) return
 
     const signal = lifetime.current.signal
     if (signal.aborted) return

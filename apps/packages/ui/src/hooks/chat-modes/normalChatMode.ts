@@ -1835,6 +1835,19 @@ export const runChatModeWithHistory = async <TParams extends ChatModeParamsBase 
     return result
   } catch (error) {
     earlyQuestion?.withdraw()
+    // The selection read (assertOwnerLease) reports both an aborted signal and
+    // a lost owner lease as request_config_scope_changed (W8-4).
+    // - Quiet: either one after a Stop, as a cancellation. This includes the
+    //   side panel's Stop when it switches tab or chat, which also loses the
+    //   lease; the draft restore stays gated by its owner check.
+    // - Loud: an account or scope change (scopeInvalidatedSignal), even with a
+    //   Stop, and any scope error without a Stop.
+    if (wasChatTurnStoppedByUser(signal) && !servicePromptSnapshot?.scopeInvalidatedSignal.aborted &&
+        (error as { code?: unknown } | null)?.code === "request_config_scope_changed") {
+      const cancelled = new Error("Request cancelled", { cause: error })
+      cancelled.name = "AbortError"
+      throw cancelled
+    }
     throw error
   } finally {
     stopWatchingPreparationIds?.()

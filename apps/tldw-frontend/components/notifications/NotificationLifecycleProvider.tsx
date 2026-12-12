@@ -302,15 +302,20 @@ export function NotificationLifecycleProvider({
 
     let unreadRevision = 0
     let unreadRequest: Promise<void> | undefined
+    // Set once a count read sent after the stream cursor was taken succeeds.
+    // Any row that count missed has a later ID, so the stream replays it.
+    let countFollowsCursor = false
     const readCurrentCount = async () => {
       try {
         while (isCurrent()) {
           const revision = unreadRevision
+          const sentAfterCursor = cursorCurrentRef.current
           try {
             const result = await getUnreadCount({ signal: requestAbort.signal })
             if (!isCurrent()) return
             if (revision !== unreadRevision) continue
             unreadCurrentRef.current = true
+            if (sentAfterCursor) countFollowsCursor = true
             const unreadCount = Math.max(0, Number(result?.unread_count) || 0)
             const active = canBeActive()
             updateCurrent(generation, (current) => {
@@ -353,10 +358,12 @@ export function NotificationLifecycleProvider({
       }
       let lastNotificationId = cursor
       let awaitingOpeningHeartbeat = true
+      let opens = 0
       const unsubscribe = subscribeNotificationsStream({
         after: cursor,
         onOpen: () => {
           if (!isCurrent()) return
+          opens += 1
           awaitingOpeningHeartbeat = true
           streamOpenRef.current = true
           updateCurrent(generation, (current) => ({
@@ -384,8 +391,11 @@ export function NotificationLifecycleProvider({
           if (isHeartbeat(event)) {
             // Count and cursor are separate bootstrap reads. Confirm at the
             // server's opening frame, and ignore its periodic data keepalives.
+            // The first connection needs no confirmation when the count was
+            // read after the cursor: this stream replays every later row (#4270).
             if (event.event === "heartbeat" && awaitingOpeningHeartbeat) {
               awaitingOpeningHeartbeat = false
+              if (opens === 1 && countFollowsCursor) return
               void refreshUnread()
             }
             return
@@ -424,8 +434,9 @@ export function NotificationLifecycleProvider({
       if (pollInFlight) return
       pollInFlight = true
       try {
-        await readUnread()
-        if (isCurrent() && !cursorCurrentRef.current) {
+        // Take the cursor before the count (#4270): see countFollowsCursor.
+        let nextCursor: number | null = null
+        if (!cursorCurrentRef.current) {
           try {
             const latest = await listNotifications({
               limit: 1,
@@ -434,17 +445,18 @@ export function NotificationLifecycleProvider({
               signal: requestAbort.signal
             })
             if (!isCurrent()) return
-            const nextCursor = latest.items.reduce(
+            nextCursor = latest.items.reduce(
               (maximum, item) => Math.max(maximum, Number(item.id) || 0),
               0
             )
             cursorCurrentRef.current = true
-            openStream(nextCursor)
           } catch (error) {
             if (!isCurrent()) return
             if (applyFailure(error, generation) === "terminal") return
           }
         }
+        await readUnread()
+        if (nextCursor !== null && isCurrent()) openStream(nextCursor)
       } finally {
         pollInFlight = false
       }

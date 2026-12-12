@@ -1,3 +1,4 @@
+import { CHAT_PATH } from "@/routes/route-paths"
 import { createSafeStorage } from "@/utils/safe-storage"
 
 export const SIDEPANEL_CHAT_HANDOFF_TTL_MS = 10 * 60 * 1000
@@ -475,6 +476,24 @@ export const consumeSidepanelChatHandoff = async (
 
   await storage.remove(storageKey(id))
   return pkg
+}
+
+/**
+ * The route a copy carries for a new Character or Persona chat (W7-9a), from
+ * that chat's full-page path (`/chat?mode=character[&characterId=<id>]`).
+ */
+export const characterRouteIntent = (
+  characterChatPath: string
+): NonNullable<SidepanelChatHandoffPackage["routeIntent"]> => {
+  const queryIndex = characterChatPath.indexOf("?")
+  const characterId = new URLSearchParams(
+    queryIndex >= 0 ? characterChatPath.slice(queryIndex + 1) : ""
+  ).get("characterId")?.trim()
+  return {
+    path: CHAT_PATH,
+    mode: "character",
+    ...(characterId ? { characterId } : {})
+  }
 }
 
 export const buildSidepanelChatHandoffRoute = (

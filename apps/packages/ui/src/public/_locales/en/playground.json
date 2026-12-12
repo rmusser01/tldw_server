@@ -3527,6 +3527,9 @@
   "historySelection_recoveryUnconfirmedTitle": {
     "message": "Reply not confirmed"
   },
+  "historySelection_recoveryAnsweredTitle": {
+    "message": "Earlier reply not confirmed"
+  },
   "historySelection_switchModel": {
     "message": "Switch model"
   },
@@ -3538,6 +3541,9 @@
   },
   "historySelection_nativeRecoveryMessage": {
     "message": "The server may have saved a reply. Any text that arrived is kept here. Reload this chat to check, and choose where to continue in Review conversation history before trying again. Nothing is sent again automatically."
+  },
+  "historySelection_nativeAnsweredRecoveryMessage": {
+    "message": "Your question now has a reply. This earlier attempt may also have saved one on the server. Any text it received is kept here. Nothing is sent again automatically."
   },
   "historySelection_savedQuestionPlainExplanation": {
     "message": "Answer this saved question using the selected model and the System/Prompt instructions shown below. This does not send another copy of your question. Earlier uncertain attempts remain available for inspection."
@@ -5171,6 +5177,9 @@
   },
   "noteMentions_error": {
     "message": "Couldn't search your notes."
+  },
+  "noteMentions_denied": {
+    "message": "Notes are unavailable for this account. Ask an administrator for access."
   },
   "noteMentions_empty": {
     "message": "No notes found"

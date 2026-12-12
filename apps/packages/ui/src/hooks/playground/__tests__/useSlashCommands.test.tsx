@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { executeSlashCommand, useSlashCommands } from "../useSlashCommands"
 import { useConnectionStore } from "@/store/connection"
 import { OPEN_PROMPT_SELECT_EVENT } from "@/utils/prompt-select-events"
+import { recordNotesReadFailure } from "@/hooks/chat/notes-read-access"
 
 const commandIo = vi.hoisted(() => ({
   listChatCommands: vi.fn<() => Promise<unknown>>(async () => ({ commands: [] })),
@@ -214,6 +215,41 @@ describe("playground useSlashCommands: /new, /prompt and server commands", () =>
     const setField = vi.fn()
     result.current.handleSlashCommandSelect(command!, setField, { current: null })
     expect(setField).toHaveBeenCalledWith("message", "/note ")
+  })
+
+  // W7-9b: an account refused Notes isn't offered /note, until the account changes.
+  it("stops offering /note once the account is refused Notes", async () => {
+    const { result, rerender } = renderHook(() => useSlashCommands({ ...baseParams, currentMessage: "/no" }))
+    expect(result.current.filteredSlashCommands.map((item) => item.command)).toContain("note")
+    const typed = result.current.resolveSubmissionIntent("/note release")
+    act(() => { recordNotesReadFailure(Object.assign(new Error("Forbidden"), { status: 403 })) })
+    rerender()
+    expect(result.current.filteredSlashCommands.map((item) => item.command)).not.toContain("note")
+    // Only the menu changes: a typed "/note" resolves as before.
+    expect(result.current.resolveSubmissionIntent("/note release")).toEqual(typed)
+    act(() => { window.dispatchEvent(new CustomEvent("tldw:auth-principal-changed")) })
+    rerender()
+    expect(result.current.filteredSlashCommands.map((item) => item.command)).toContain("note")
+  })
+
+  // W7-9b review: access can be granted without an account change (a token
+  // refresh, or a re-login as the same user), so a refusal lapses on its own.
+  it("offers /note again five minutes after a refusal", () => {
+    vi.useFakeTimers()
+    try {
+      const { result, rerender } = renderHook(() => useSlashCommands({ ...baseParams, currentMessage: "/no" }))
+      act(() => { recordNotesReadFailure(Object.assign(new Error("Forbidden"), { status: 403 })) })
+      rerender()
+      expect(result.current.filteredSlashCommands.map((item) => item.command)).not.toContain("note")
+      act(() => { vi.advanceTimersByTime(5 * 60 * 1000 - 1) })
+      rerender()
+      expect(result.current.filteredSlashCommands.map((item) => item.command)).not.toContain("note")
+      act(() => { vi.advanceTimersByTime(1) })
+      rerender()
+      expect(result.current.filteredSlashCommands.map((item) => item.command)).toContain("note")
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it("clears the chat's saved draft before a standalone command runs, then places the text after it", () => {
