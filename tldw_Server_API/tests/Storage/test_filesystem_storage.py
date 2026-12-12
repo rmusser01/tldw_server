@@ -599,3 +599,84 @@ class TestFileSystemStorageMisc:
         # The dots get replaced with underscores, then trailing dots stripped
         assert ".." not in result  # No path traversal
         assert result  # Not empty
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kind", ["sibling", "absolute", "parent", "empty", "dot", "nul", "directory_link", "leaf_link"]
+)
+async def test_reject_invalid_storage_keys_across_file_operations(tmp_path: Path, kind: str) -> None:
+    """Only ordinary, relative keys may address files, including through range readers."""
+    root = tmp_path / "store"
+    target = root / "nested" / "record.pdf"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"retained")
+    sibling = tmp_path / "store-sibling"
+    sibling.mkdir()
+    storage = FileSystemStorage(root)
+    keys = {
+        "sibling": "../store-sibling/record.pdf",
+        "absolute": str(target),
+        "parent": "nested/../nested/record.pdf",
+        "empty": "",
+        "dot": ".",
+        "nul": "record\x00.pdf",
+    }
+    if kind.endswith("_link"):
+        link = root / "alias"
+        directory = kind == "directory_link"
+        try:
+            link.symlink_to(target.parent if directory else target, target_is_directory=directory)
+        except (NotImplementedError, OSError):
+            pytest.skip("symlinks unavailable")
+        key = "alias/record.pdf" if directory else "alias"
+    else:
+        key = keys[kind]
+
+    assert not await storage.exists(key)
+    with pytest.raises(StorageError):
+        storage.get_full_path(key)
+    for method in (storage.retrieve, storage.get_size, storage.compute_checksum, storage.delete):
+        with pytest.raises(StorageError):
+            await method(key)
+    for stream in (
+        storage.retrieve_stream(key),
+        storage.retrieve_range(key, 0, 3),
+        storage.retrieve_range_stream(key, 0, 2),
+    ):
+        with pytest.raises(StorageError):
+            await stream.__anext__()
+    assert target.read_bytes() == b"retained"
+    assert list(sibling.iterdir()) == []
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_storage_never_follows_a_link_to_a_sibling_for_writes_or_cleanup(tmp_path: Path) -> None:
+    """A sibling with a common name prefix is not a storage subdirectory."""
+    root = tmp_path / "store"
+    root.mkdir()
+    sibling = tmp_path / "store-other"
+    empty = sibling / "empty"
+    empty.mkdir(parents=True)
+    try:
+        (root / "alias").symlink_to(sibling, target_is_directory=True)
+    except (NotImplementedError, OSError):
+        pytest.skip("symlinks unavailable")
+    storage = FileSystemStorage(root)
+    with pytest.raises(StorageError):
+        await storage.store("alias", 1, "file.pdf", b"content")
+    await storage._cleanup_empty_dirs(root / "alias" / "empty")
+    assert list(sibling.iterdir()) == [empty]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_cleanup_rejects_noncanonical_parent_before_removing_directories(tmp_path: Path) -> None:
+    """Cleanup must stop before traversing a parent reference, even inside the root."""
+    root = tmp_path / "store"
+    keep = root / "keep"
+    keep.mkdir(parents=True)
+    await FileSystemStorage(root)._cleanup_empty_dirs(keep / ".." / "keep")
+    assert keep.is_dir()

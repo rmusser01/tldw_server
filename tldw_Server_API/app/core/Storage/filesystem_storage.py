@@ -25,6 +25,7 @@ from tldw_Server_API.app.core.Storage.storage_interface import (
     StorageBackend,
     StorageError,
 )
+from tldw_Server_API.app.core.Utils.path_utils import safe_join
 
 
 def _ordinary_windows_path(path: PurePath) -> PurePath:
@@ -118,6 +119,27 @@ class FileSystemStorage(StorageBackend):
                 raise
             raise StorageError(f"Invalid path: {e}", path=str(path)) from e
 
+    def _key_path(self, key: str) -> Path:
+        """Require an ordinary relative key before resolving any stored metadata."""
+        if not isinstance(key, (str, Path)):
+            raise StorageError("Invalid path: expected a storage key")
+        key = str(key)
+        relative = Path(key)
+        candidate = self.base_path / relative
+        if "\x00" in key:
+            raise StorageError("Invalid path: embedded null byte", path=str(candidate))
+        if not relative.parts or relative.anchor or ".." in relative.parts:
+            raise StorageError(f"Path escapes base directory: {candidate}", path=str(candidate))
+        # Reject symlinks, including aliases to other files within this store.
+        # Otherwise deletion could affect a different entry than retrieval.
+        try:
+            validated = safe_join(str(self.base_path), key)
+        except (OSError, ValueError) as exc:
+            raise StorageError("Invalid path", path=str(candidate)) from exc
+        if validated is None:
+            raise StorageError(f"Path escapes base directory: {candidate}", path=str(candidate))
+        return Path(validated)
+
     async def store(
         self,
         user_id: str,
@@ -139,8 +161,9 @@ class FileSystemStorage(StorageBackend):
         Returns:
             The storage path relative to base_path
         """
-        file_path = self._validate_path(self._build_path(user_id, media_id, filename))
-        temp_path = self._validate_path(file_path.with_name(f".{file_path.name}.{uuid.uuid4().hex}.tmp"))
+        key = self._build_path(user_id, media_id, filename).relative_to(self.base_path)
+        file_path = self._key_path(str(key))
+        temp_path = self._key_path(str(key.with_name(f".{key.name}.{uuid.uuid4().hex}.tmp")))
 
         try:
             # Ensure parent directory exists
@@ -202,7 +225,7 @@ class FileSystemStorage(StorageBackend):
         Returns:
             A BytesIO object containing the file data
         """
-        full_path = self._validate_path(self.base_path / path)
+        full_path = self._key_path(path)
 
         if not full_path.exists():
             raise FileNotFoundError(f"File not found: {path}")
@@ -230,7 +253,7 @@ class FileSystemStorage(StorageBackend):
     async def _stream_file(
         self, path: str, start: int | None, remaining: int | None, chunk_size: int
     ) -> AsyncIterator[bytes]:
-        full_path = self._validate_path(self.base_path / path)
+        full_path = self._key_path(path)
         try:
             async with aiofiles.open(full_path, "rb") as handle:
                 if start is not None:
@@ -252,7 +275,7 @@ class FileSystemStorage(StorageBackend):
         self, path: str, start: int, end: int, chunk_size: int = 65536
     ) -> AsyncIterator[bytes]:
         """Stream an inclusive [start, end] byte range by seeking directly on disk."""
-        full_path = self._validate_path(self.base_path / path)
+        full_path = self._key_path(path)
 
         if not full_path.exists():
             raise FileNotFoundError(f"File not found: {path}")
@@ -286,7 +309,7 @@ class FileSystemStorage(StorageBackend):
         Returns:
             True if the file was deleted, False if it didn't exist
         """
-        full_path = self.base_path / path
+        full_path = self._key_path(path)
         try:
             self._validate_path(full_path)
         except StorageError:
@@ -327,18 +350,15 @@ class FileSystemStorage(StorageBackend):
             dir_path: Starting directory to check
         """
         try:
-            current = dir_path
-            while current != self.base_path:
-                try:
-                    current.resolve().relative_to(self.base_path)
-                except ValueError:
-                    break
+            key = dir_path.relative_to(self.base_path)
+            while key.parts:
+                current = self._key_path(str(key))
                 if current.exists() and not any(current.iterdir()):
                     await aiofiles.os.rmdir(current)
                     logger.debug(f"Removed empty directory: {current}")
                 else:
                     break
-                current = current.parent
+                key = key.parent
         except Exception as e:
             # Non-critical, just log
             logger.debug(f"Could not clean up directories: {e}")
@@ -353,9 +373,8 @@ class FileSystemStorage(StorageBackend):
         Returns:
             True if the file exists
         """
-        full_path = self.base_path / path
         try:
-            self._validate_path(full_path)
+            full_path = self._key_path(path)
             return full_path.exists() and full_path.is_file()
         except StorageError:
             return False
@@ -370,8 +389,7 @@ class FileSystemStorage(StorageBackend):
         Returns:
             File size in bytes
         """
-        full_path = self.base_path / path
-        self._validate_path(full_path)
+        full_path = self._key_path(path)
 
         if not full_path.exists():
             raise FileNotFoundError(f"File not found: {path}")
@@ -411,8 +429,7 @@ class FileSystemStorage(StorageBackend):
         Returns:
             Hex-encoded checksum string
         """
-        full_path = self.base_path / path
-        self._validate_path(full_path)
+        full_path = self._key_path(path)
 
         if not full_path.exists():
             raise FileNotFoundError(f"File not found: {path}")
@@ -444,6 +461,4 @@ class FileSystemStorage(StorageBackend):
         Returns:
             Full filesystem Path object
         """
-        full_path = self.base_path / path
-        self._validate_path(full_path)
-        return full_path
+        return self._key_path(path)
