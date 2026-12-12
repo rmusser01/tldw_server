@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import math
 from collections.abc import Callable, Sequence
 from typing import Any
 from urllib.parse import urljoin
@@ -718,13 +719,17 @@ async def fetch_rss_feed(
         if last_modified:
             headers["If-Modified-Since"] = last_modified
 
-        from tldw_Server_API.app.core.http_client import afetch
+        from tldw_Server_API.app.core.http_client import RetryPolicy, afetch
+
+        # The poller owns the next scan time for a rate-limited feed.
+        retry = RetryPolicy()
+        retry.retry_on_status = tuple(code for code in retry.retry_on_status if code != 429)
         resp = None
         status = 0
         resp_headers: dict[str, Any] = {}
         text = ""
         try:
-            resp = await afetch(method="GET", url=url, headers=headers, timeout=timeout)
+            resp = await afetch(method="GET", url=url, headers=headers, timeout=timeout, retry=retry)
             if resp is not None:
                 status = int(resp.status_code)
                 resp_headers = {key.lower(): value for key, value in (getattr(resp, "headers", {}) or {}).items()}
@@ -738,21 +743,11 @@ async def fetch_rss_feed(
             return {"status": 500, "items": []}
         # Retry-After handling
         if status == 429:
-            ra = resp_headers.get("retry-after")
-            retry_after_secs = None
-            if ra:
-                ra = ra.strip()
-                # Seconds or HTTP-date
-                try:
-                    retry_after_secs = int(ra)
-                except _WATCHLISTS_FETCHERS_NONCRITICAL_EXCEPTIONS:
-                    from email.utils import parsedate_to_datetime
-                    try:
-                        dt = parsedate_to_datetime(ra)
-                        import datetime as _dt
-                        retry_after_secs = max(0, int((dt - _dt.datetime.utcnow().replace(tzinfo=dt.tzinfo)).total_seconds()))
-                    except _WATCHLISTS_FETCHERS_NONCRITICAL_EXCEPTIONS:
-                        retry_after_secs = None
+            from tldw_Server_API.app.core.Utils.backoff import parse_retry_after_seconds
+
+            delay = parse_retry_after_seconds(resp_headers.get("retry-after"))
+            # The scheduler stores whole seconds. Rounding up honors the server's deadline.
+            retry_after_secs = math.ceil(delay) if delay is not None and math.isfinite(delay) else None
             return {"status": 429, "items": [], "retry_after": retry_after_secs}
 
         if status == 304:
@@ -971,7 +966,15 @@ async def fetch_rss_feed_history(
         return out
 
     if status // 100 != 2:
-        return {"status": status, "items": [], "pages_fetched": 0, "strategy_used": strategy, "error": first.get("error")}
+        return {
+            "status": status,
+            "items": [],
+            "pages_fetched": 0,
+            "strategy_used": strategy,
+            "error": first.get("error"),
+            "etag": etag_out,
+            "last_modified": last_mod_out,
+        }
 
     base_items = list(first.get("items") or [])
     agg_items.extend(_trim(base_items))
