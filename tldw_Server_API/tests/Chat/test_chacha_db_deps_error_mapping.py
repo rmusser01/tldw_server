@@ -1,4 +1,4 @@
-import threading
+from concurrent.futures import Future
 from pathlib import Path
 from typing import Any
 
@@ -81,12 +81,11 @@ def _seed_existing_chacha_init_failure(monkeypatch, tmp_path: Path, user_id: int
         "get_user_base_directory",
         lambda requested_user_id: tmp_path / str(requested_user_id),
     )
-    init_event = threading.Event()
-    init_event.set()
+    outcome = Future()
     runtime = get_chacha_runtime()
     with runtime._cache_lock:
-        runtime._init_events[str(user_dir)] = init_event
-        runtime._init_errors[str(user_dir)] = exc
+        runtime._initializations[str(user_dir)] = outcome
+        outcome.set_result(exc)
 
 
 @pytest.mark.asyncio
@@ -342,7 +341,7 @@ def test_create_and_prepare_db_sanitizes_secondary_mkdir_failure_log(
             raise OSError("chacha backend exploded at /private/db/path SECRET_TOKEN")
         return original_mkdir(self, *args, **kwargs)
 
-    def make_db(*, db_path: str, client_id: str, owner_user_id: str) -> _DBInstance:
+    def make_db(*, db_path: str, client_id: str, owner_user_id: str, sqlite_preflight) -> _DBInstance:
         """Validate factory arguments and return an inert database double."""
         assert db_path == str(safe_db_path)
         assert client_id == "safe-client"
@@ -404,7 +403,11 @@ def test_ensure_default_character_sanitizes_conflict_fallback_logs(monkeypatch):
         def ensure_character_tables_ready(self):
             return None
 
-        def get_character_card_by_name(self, _name):
+        @property
+        def character_store(self):
+            return self
+
+        def active_id_by_name(self, _name):
             self.fetch_count += 1
             if self.fetch_count == 1:
                 raise ConflictError("chacha backend exploded at /private/db/path SECRET_TOKEN")

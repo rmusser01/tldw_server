@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, MutableMapping
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Literal
 
@@ -30,7 +30,6 @@ from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (
     current_operation_holds_connection,
 )
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
-from tldw_Server_API.app.core.exceptions import BuiltinCharacterSeedError
 from tldw_Server_API.app.core.Utils.app_services import app_services
 
 _CHACHA_SHUTDOWN_INIT_ERROR_DETAIL = "ChaChaNotes shutdown in progress"
@@ -204,7 +203,6 @@ class ChaChaRuntimeManager:
         watchdog_secs: float = 5.0,
         health_probe_ttl_secs: float = 60.0,
     ) -> None:
-        self._lock = threading.RLock()
         self._shutting_down = False
         self.max_workers = max_workers
         # Read on every get_db, so a test can change them on the instance.
@@ -217,9 +215,9 @@ class ChaChaRuntimeManager:
         self._executor_shutdown = False
         self._executor_lock = threading.Lock()
         self._instances: MutableMapping[str, CharactersRAGDB] = LRUCache(maxsize=max_cached)
-        self._cache_lock = threading.Lock()
-        self._init_events: dict[str, threading.Event] = {}
-        self._init_errors: dict[str, Exception] = {}
+        self._cache_lock = threading.RLock()
+        # A loop-neutral outcome survives cancellation and shutdown of the first caller's loop.
+        self._initializations: dict[str, Future[CharactersRAGDB | BaseException]] = {}
         self._health_lock = threading.Lock()
         self._health: dict[str, Any] = {
             "init_attempts": 0,
@@ -241,17 +239,18 @@ class ChaChaRuntimeManager:
 
     def shutdown(self) -> None:
         """Stop accepting new ChaChaNotes initialization work."""
-        with self._lock:
+        with self._cache_lock:
             self._shutting_down = True
+            self._abort_initializations()
 
     def resume(self) -> None:
         """Accept new work again, as after a lifespan restart in the same process."""
-        with self._lock:
+        with self._cache_lock:
             self._shutting_down = False
 
     @property
     def shutting_down(self) -> bool:
-        with self._lock:
+        with self._cache_lock:
             return self._shutting_down
 
     def executor(self) -> ThreadPoolExecutor:
@@ -305,30 +304,30 @@ class ChaChaRuntimeManager:
         with self._cache_lock:
             return tuple(self._instances.values())
 
+    def _abort_initializations(self) -> None:
+        """Detach the current generation under the cache lock and wake all of its waiters."""
+        for outcome in self._initializations.values():
+            if not outcome.done():
+                outcome.set_result(ChaChaInitAbortedError(_CHACHA_SHUTDOWN_INIT_ERROR_DETAIL))
+        self._initializations.clear()
+
+    @staticmethod
+    def _dispose(db_instance: CharactersRAGDB) -> None:
+        """Close one unpublished or retired instance, leaving shared content pools intact."""
+        try:
+            db_instance.close_all_connections()
+        except (BackendDatabaseError, CharactersRAGDBError, sqlite3.Error, OSError, RuntimeError, ValueError, TypeError) as e:
+            logger.error("Error closing ChaChaNotesDB instance ({})", type(e).__name__)
+
     def close_all(self) -> None:
-        """Closes all cached ChaChaNotesDB connections. Useful for application shutdown."""
-        pending_init_events: list[threading.Event] = []
-        pending_shutdown_errors: dict[str, Exception] = {}
+        """Detach the cache and wake pending callers before disposing any handles."""
         with self._cache_lock:
-            logger.info(f"Closing all cached ChaChaNotesDB instances ({len(self._instances)})...")
-            for user_id, db_instance in list(self._instances.items()):
-                try:
-                    db_instance.close_all_connections()
-                    logger.info(f"Closed ChaChaNotesDB instance for user {user_id}.")
-                except (CharactersRAGDBError, OSError, RuntimeError, ValueError, TypeError) as e:
-                    logger.error("Error closing ChaChaNotesDB instance ({})", type(e).__name__)
-            pending_init_events = list(self._init_events.values())
-            pending_shutdown_errors = {
-                cache_key: ChaChaInitAbortedError(_CHACHA_SHUTDOWN_INIT_ERROR_DETAIL)
-                for cache_key in self._init_events
-            }
+            self._abort_initializations()
+            instances = tuple(self._instances.values())
             self._instances.clear()
-            self._init_events.clear()
-            self._init_errors.clear()
-            self._init_errors.update(pending_shutdown_errors)
-            logger.info("All ChaChaNotesDB instances closed and cache cleared.")
-        for init_event in pending_init_events:
-            init_event.set()
+        for db_instance in instances:
+            self._dispose(db_instance)
+        logger.info("All ChaChaNotesDB instances closed and cache cleared.")
 
     def track(self, pending: asyncio.Task[Any] | asyncio.Future[Any]) -> None:
         """Track default-character work so shutdown can drain it."""
@@ -476,87 +475,76 @@ class ChaChaRuntimeManager:
                 if self._instances.get(key) is db_instance:
                     self._instances.pop(key, None)
 
-        wait_for_existing_init = False
         with self._cache_lock:
-            cached_instance = self._instances.get(key)
-            cached_count = len(self._instances)
-            if cached_instance is None:
-                init_event = self._init_events.get(key)
-                if init_event is None:
-                    init_event = threading.Event()
-                    self._init_events[key] = init_event
-                else:
-                    wait_for_existing_init = True
-        if cached_instance is not None:
-            with self._health_lock:
-                self._health["cached_instances"] = cached_count
-            return cached_instance
+            if self._shutting_down:
+                raise ChaChaRuntimeUnavailableError(_CHACHA_SHUTDOWN_INIT_ERROR_DETAIL)
+            cached = self._instances.get(key)
+            if cached is not None:
+                return cached
+            outcome = self._initializations.get(key)
+            if outcome is None:
+                outcome = self._start_init(key, factory, user_id)
+        return await self._wait_for_init(key, outcome, user_id)
 
-        if wait_for_existing_init:
-            wait_timeout = self._init_timeout()
-            try:
-                completed = await asyncio.wait_for(
-                    asyncio.to_thread(init_event.wait),
-                    timeout=wait_timeout,
-                )
-            except asyncio.TimeoutError as e:
-                self._record_init(wait_timeout * 1000, False, e)
-                raise ChaChaInitTimeoutError() from e
-            if not completed:
-                self._record_init(wait_timeout * 1000, False)
-                raise ChaChaInitTimeoutError()
-            with self._cache_lock:
-                cached_instance = self._instances.get(key)
-                init_error = self._init_errors.get(key)
-            if cached_instance is not None:
-                return cached_instance
-            if isinstance(init_error, ChaChaInitAbortedError):
-                raise ChaChaInitAbortedError(_CHACHA_SHUTDOWN_INIT_ERROR_DETAIL) from init_error
-            raise ChaChaInitFailedError() from init_error
-
-        loop = asyncio.get_running_loop()
+    def _start_init(
+        self, key: str, factory: Callable[[], CharactersRAGDB], user_id: int,
+    ) -> Future[CharactersRAGDB | BaseException]:
+        """Submit under the cache lock. Completion belongs to the executor, never the request."""
         start = time.perf_counter()
-        init_timeout = self._init_timeout()
+        outcome: Future[CharactersRAGDB | BaseException] = Future()
         try:
-            db_instance = await asyncio.wait_for(
-                loop.run_in_executor(self.executor(), factory),
-                timeout=init_timeout,
+            worker = self.executor().submit(factory)
+        except RuntimeError as exc:
+            self._record_init(0.0, False, exc)
+            raise ChaChaInitFailedError() from exc
+        self._initializations[key] = outcome
+
+        def finish(completed: Future[CharactersRAGDB]) -> None:
+            duration = (time.perf_counter() - start) * 1000
+            error = (
+                ChaChaInitAbortedError(_CHACHA_SHUTDOWN_INIT_ERROR_DETAIL)
+                if completed.cancelled() else completed.exception()
             )
-            duration_ms = (time.perf_counter() - start) * 1000
-            self._record_init(duration_ms, True)
-            if duration_ms / 1000 > self.watchdog_secs:
+            with self._cache_lock:
+                if self._initializations.get(key) is outcome:
+                    del self._initializations[key]
+                    if error is None:
+                        self._instances[key] = completed.result()
+                    self._record_init(duration, error is None, error if isinstance(error, Exception) else None)
+                    # Errors are values so abandoned asyncio wrappers cannot leak an unobserved exception.
+                    outcome.set_result(completed.result() if error is None else error)
+                elif error is None:
+                    # An intervening shutdown retired this generation, even if the key has since reopened.
+                    self._dispose(completed.result())
+            if duration / 1000 > self.watchdog_secs:
                 self._maybe_dump_traceback(f"ChaChaNotes init exceeded {self.watchdog_secs}s for user {user_id}")
-        except asyncio.TimeoutError as e:
-            self._record_init(init_timeout * 1000, False, e)
+
+        # An already completed worker invokes this inline, hence the reentrant cache lock.
+        worker.add_done_callback(finish)
+        return outcome
+
+    async def _wait_for_init(
+        self, key: str, outcome: Future[CharactersRAGDB | BaseException], user_id: int,
+    ) -> CharactersRAGDB:
+        """Each caller has its own deadline and cannot cancel the shared completion."""
+        timeout = self._init_timeout()
+        try:
+            result = await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(outcome)), timeout=timeout)
+        except asyncio.TimeoutError as exc:
+            with self._cache_lock:
+                if self._initializations.get(key) is outcome:
+                    self._record_init(timeout * 1000, False, exc)
             self._maybe_dump_traceback(f"ChaChaNotes init timed out for user {user_id}")
-            raise ChaChaInitTimeoutError() from e
-        except (
-            BuiltinCharacterSeedError,
-            CharactersRAGDBError,
-            sqlite3.Error,
-            OSError,
-            RuntimeError,
-            ValueError,
-            TypeError,
-        ) as e:
-            duration_ms = (time.perf_counter() - start) * 1000
-            self._record_init(duration_ms, False, e)
-            with self._cache_lock:
-                self._init_errors[key] = e
-            raise ChaChaInitFailedError() from e
-        else:
-            with self._cache_lock:
-                self._instances[key] = db_instance
-                self._init_errors.pop(key, None)
-                cached_count = len(self._instances)
-            with self._health_lock:
-                self._health["cached_instances"] = cached_count
-            return db_instance
-        finally:
-            with self._cache_lock:
-                init_event = self._init_events.pop(key, None)
-            if init_event is not None:
-                init_event.set()
+            raise ChaChaInitTimeoutError() from exc
+        if isinstance(result, ChaChaInitAbortedError):
+            raise ChaChaInitAbortedError(_CHACHA_SHUTDOWN_INIT_ERROR_DETAIL) from result
+        if isinstance(result, TimeoutError):
+            raise ChaChaInitTimeoutError() from result
+        if isinstance(result, Exception):
+            raise ChaChaInitFailedError() from result
+        if isinstance(result, BaseException):
+            raise result
+        return result
 
     def _init_timeout(self) -> float:
         """Return the hard ChaChaNotes initialization timeout."""
@@ -604,7 +592,7 @@ class ChaChaRuntimeManager:
         await self._drain_futures(timeout=wait_timeout)
         # Block the shutdown path until worker threads complete to avoid closing
         # SQLite connections mid-query during test teardown.
-        self.shutdown_executor(wait=True)
+        await asyncio.to_thread(self.shutdown_executor, wait=True)
         self.close_all()
 
 

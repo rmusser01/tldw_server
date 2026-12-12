@@ -1549,6 +1549,7 @@ class CharactersRAGDB:
         config: ConfigParser | None = None,
         owner_user_id: str | None = None,
         require_existing_sqlite: bool = False,
+        sqlite_preflight: Callable[[Path], None] | None = None,
     ) -> None:
         """
         Initializes the CharactersRAGDB instance.
@@ -1564,6 +1565,7 @@ class CharactersRAGDB:
             owner_user_id: Canonical owner supplied by trusted dependency construction,
                            never request metadata. Defaults to the initial client_id
                            for standalone callers that already use it as their owner.
+            sqlite_preflight: Optional read-only check before opening the resolved SQLite file.
             require_existing_sqlite: Open file-backed SQLite with ``mode=rw`` so
                                      construction cannot create a missing database.
 
@@ -1610,6 +1612,7 @@ class CharactersRAGDB:
         from tldw_Server_API.app.core.DB_Management.chacha.conversation_store import (
             ConversationStore,
         )
+        from tldw_Server_API.app.core.DB_Management.chacha.default_character_state import DefaultCharacterState
         from tldw_Server_API.app.core.DB_Management.chacha.flashcard_store import FlashcardStore
         from tldw_Server_API.app.core.DB_Management.chacha.keyword_store import (
             KeywordStore,
@@ -1650,6 +1653,7 @@ class CharactersRAGDB:
         from tldw_Server_API.app.core.DB_Management.chacha.writing_store import WritingStore
 
         ctx = self.ctx  # one context, built before the stores that share it
+        self.default_character_state = DefaultCharacterState()
         self.character_store = CharacterStore(self)
         self.conversation_store = ConversationStore(ctx)
         self.native_forks = NativeForkStore(self)
@@ -1693,6 +1697,8 @@ class CharactersRAGDB:
                 raise CharactersRAGDBError(  # noqa: TRY003
                     f"Rejected SQLite directory outside approved roots: {db_parent}"
                 )
+            if sqlite_preflight is not None:
+                sqlite_preflight(self.db_path)
             try:
                 db_parent.mkdir(parents=True, exist_ok=True)
             except OSError as e:
@@ -3163,6 +3169,7 @@ class CharactersRAGDB:
                 )
 
             # If we reach here the core table is missing; attempt to re-initialize.
+            self.default_character_state.invalidate()
             self.close_connection()
             try:
                 self._initialize_schema()
