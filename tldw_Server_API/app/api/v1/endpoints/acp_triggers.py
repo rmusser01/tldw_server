@@ -14,6 +14,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
+from tldw_Server_API.app.core.config_sections.acp import acp_webhook_max_body_bytes
 
 
 router = APIRouter(prefix="/acp/triggers", tags=["acp-triggers"])
@@ -160,15 +161,37 @@ def _sanitize_webhook_success_result(result: dict[str, Any]) -> dict[str, str | 
 # ---------------------------------------------------------------------------
 
 
+async def _read_webhook_body(request: Request) -> bytes:
+    """Stop at the first excess byte and preserve the exact bytes signed by the sender."""
+    limit = acp_webhook_max_body_bytes()
+    detail = {"status": "rejected", "error": "payload_too_large"}
+    # Compare decimal lengths without converting an arbitrarily long integer.
+    limit_text = str(limit)
+    for header in request.headers.getlist("content-length"):
+        declared = header.strip().lstrip("0")
+        if not (declared.isascii() and declared.isdecimal()):
+            continue
+        if (len(declared), declared) > (len(limit_text), limit_text):
+            raise HTTPException(status_code=413, detail=detail)
+
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > limit:
+            raise HTTPException(status_code=413, detail=detail)
+        body.extend(chunk)
+    return bytes(body)
+
+
 @router.post("/webhook/{trigger_id}", response_model=WebhookResult)
 async def receive_webhook(trigger_id: str, request: Request) -> dict[str, Any]:
     """Receive an inbound webhook and trigger an ACP agent run.
 
     This endpoint does NOT require authentication.  Instead, the request
     body is verified against the trigger's stored HMAC secret using the
-    provider-specific signing scheme.
+    provider-specific signing scheme. Oversized deliveries return 413 before
+    trigger lookup or Scheduler submission.
     """
-    payload_body = await request.body()
+    payload_body = await _read_webhook_body(request)
     # Collect headers as a lowercase dict
     headers = {k.lower(): v for k, v in request.headers.items()}
 
