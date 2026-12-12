@@ -256,6 +256,55 @@ class MediaLookupRepository:
             )
             raise DatabaseError(f"Unexpected error fetching media status by ID: {exc}") from exc  # noqa: TRY003
 
+    @staticmethod
+    def _selected_transcript_join(false_literal: str) -> str:
+        """Select the pointed run, falling back to the latest active transcript."""
+        return f"""
+            LEFT JOIN Transcripts t
+              ON t.id = COALESCE(
+                    (
+                        SELECT pointed_t.id
+                        FROM Transcripts pointed_t
+                        WHERE pointed_t.media_id = m.id
+                          AND pointed_t.deleted = {false_literal}
+                          AND pointed_t.transcription_run_id = m.latest_transcription_run_id
+                        ORDER BY pointed_t.created_at DESC, pointed_t.id DESC
+                        LIMIT 1
+                    ),
+                    (
+                        SELECT fallback_t.id
+                        FROM Transcripts fallback_t
+                        WHERE fallback_t.media_id = m.id
+                          AND fallback_t.deleted = {false_literal}
+                        ORDER BY
+                            CASE WHEN fallback_t.transcription_run_id IS NULL THEN 1 ELSE 0 END,
+                            fallback_t.transcription_run_id DESC,
+                            fallback_t.created_at DESC,
+                            fallback_t.id DESC
+                        LIMIT 1
+                    )
+                )
+             AND t.deleted = {false_literal}
+        """  # nosec B608 - internal backend-specific false literal
+
+    def document_source_revision(self, media_id: int) -> dict[str, Any] | None:
+        """Read active source identities without fetching either text body.
+
+        Updating or deleting a transcript can change the selected text without
+        incrementing the parent Media version. Resolve both in one statement.
+        """
+        false_literal = "FALSE" if self.session.backend_type == BackendType.POSTGRESQL else "0"
+        query = f"""
+            SELECT m.uuid, m.version, m.content_hash,
+                   t.uuid AS transcript_uuid, t.version AS transcript_version
+            FROM Media m
+            {self._selected_transcript_join(false_literal)}
+            WHERE m.id = ? AND m.system_operation_id IS NULL
+              AND m.deleted = {false_literal} AND m.is_trash = {false_literal}
+        """  # nosec B608 - fixed join and boolean literals, ID bound separately
+        row = self.session.execute_query(query, (media_id,), log_errors=False).fetchone()
+        return dict(row) if row else None
+
     def source_projection_by_id(
         self,
         media_id: int,
@@ -337,31 +386,7 @@ class MediaLookupRepository:
         invalid_expression = "FALSE" if is_postgres else f"COALESCE(INSTR({resolved_text}, CHAR(0)), 0) > 0"
 
         source_joins = "" if current_content_only else f"""
-            LEFT JOIN Transcripts t
-              ON t.id = COALESCE(
-                    (
-                        SELECT pointed_t.id
-                        FROM Transcripts pointed_t
-                        WHERE pointed_t.media_id = m.id
-                          AND pointed_t.deleted = {false_literal}
-                          AND pointed_t.transcription_run_id = m.latest_transcription_run_id
-                        ORDER BY pointed_t.created_at DESC, pointed_t.id DESC
-                        LIMIT 1
-                    ),
-                    (
-                        SELECT fallback_t.id
-                        FROM Transcripts fallback_t
-                        WHERE fallback_t.media_id = m.id
-                          AND fallback_t.deleted = {false_literal}
-                        ORDER BY
-                            CASE WHEN fallback_t.transcription_run_id IS NULL THEN 1 ELSE 0 END,
-                            fallback_t.transcription_run_id DESC,
-                            fallback_t.created_at DESC,
-                            fallback_t.id DESC
-                        LIMIT 1
-                    )
-                )
-             AND t.deleted = {false_literal}
+            {self._selected_transcript_join(false_literal)}
             LEFT JOIN DocumentVersions dv
               ON dv.id = (
                     SELECT selected_dv.id

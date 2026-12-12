@@ -63,6 +63,7 @@ def mock_db(tmp_path):
     db = MagicMock()
     db.get_media_by_id = MagicMock(return_value={"id": 1, "type": "pdf", "content": "Sample document content."})
     db.db_path_str = str(tmp_path / "test_media.db")
+    db.execute_query.return_value.fetchone.return_value = {"uuid": "document", "version": 1}
     return db
 
 
