@@ -2,6 +2,8 @@ import json
 from unittest.mock import patch
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from tldw_Server_API.app.core import config as core_config
 from tldw_Server_API.app.core.Embeddings import simplified_config
@@ -320,3 +322,114 @@ def test_evaluations_precedence_env_over_config_over_yaml(tmp_path, monkeypatch)
     manager = EvaluationsConfigManager(config_path=yaml_path, enable_hot_reload=False)
 
     assert manager.get_config("rate_limiting.global.default_tier") == "env"
+
+
+@given(
+    st.recursive(
+        st.none() | st.booleans() | st.integers() | st.text(max_size=8),
+        lambda child: st.lists(child, max_size=3) | st.dictionaries(st.text(max_size=5), child, max_size=3),
+        max_leaves=12,
+    )
+)
+def test_shadowing_a_path_preserves_the_same_value_at_another_path(value):
+    from tldw_Server_API.app.core.config_utils import merge_config_layers
+
+    # YAML anchors can place the same configuration value at more than one path.
+    yaml = {"first": {"value": value}, "other": {"value": value}}
+    merged, sources = merge_config_layers([("yaml", yaml), ("env", {"first": {"value": 0}})])
+    assert merged == {"first": {"value": 0}, "other": {"value": value}}
+    assert yaml == {"first": {"value": value}, "other": {"value": value}}
+    assert sources["first"] == {"value": "env"}
+
+    def expected_source(item):
+        return {key: expected_source(child) for key, child in item.items()} if isinstance(item, dict) else "yaml"
+
+    assert sources["other"] == {"value": expected_source(value)}
+
+
+def test_nested_overrides_are_detached_and_keep_leaf_sources():
+    from copy import deepcopy
+
+    from tldw_Server_API.app.core.config_utils import apply_default_sources, merge_config_layers
+
+    shared = {"batch": 8, "timeout": 4, "paths": [{"parts": ["base"]}]}
+    yaml = {"limits": shared, "backup_limits": shared, "replace": {"was": True}, "scalar": False}
+    config = {"limits": {"retries": 2}, "replace": ["config"], "scalar": {"configured": []}}
+    env = {"limits": {"timeout": 7}}
+    originals = deepcopy((yaml, config, env))
+    merged, sources = merge_config_layers([("yaml", yaml), ("config", config), ("env", env)])
+
+    assert merged["limits"]["timeout"] == 7
+    assert merged["backup_limits"]["timeout"] == 4
+    assert merged["replace"] == ["config"]
+    assert merged["scalar"] == {"configured": []}
+    assert (yaml, config, env) == originals
+    merged["limits"]["paths"][0]["parts"].append("merged")
+    merged["replace"].append("more")
+    merged["scalar"]["configured"].append(10)
+    assert (yaml, config, env) == originals
+    assert merged["backup_limits"]["paths"] == [{"parts": ["base"]}]
+
+    merged["limits"]["concurrency"] = 1
+    assert apply_default_sources(merged, sources) == {
+        "limits": {"batch": "yaml", "timeout": "env", "paths": "yaml", "retries": "config", "concurrency": "default"},
+        "backup_limits": {"batch": "yaml", "timeout": "yaml", "paths": "yaml"},
+        "replace": "config",
+        "scalar": {"configured": "config"},
+    }
+
+
+def test_evaluations_snapshot_preserves_yaml_profile_and_nested_sources(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.Evaluations.config_manager import EvaluationsConfigManager
+
+    path = tmp_path / "evaluations_config.yaml"
+    path.write_text(
+        "limits: &limits {batch: 8, timeout: 4}\n"
+        "backup: *limits\n"
+        "environments:\n  development:\n    limits: {batch: 16}\n",
+        encoding="utf-8",
+    )
+    ini = tmp_path / "config.txt"
+    ini.write_text("[Evaluations]\nlimits.retries = 3\n", encoding="utf-8")
+    monkeypatch.setenv("TLDW_CONFIG_FILE", str(ini))
+    monkeypatch.setenv("EVALUATIONS_CONFIG_OVERRIDES", '{"limits": {"timeout": 7}}')
+
+    manager = EvaluationsConfigManager(config_path=path, environment="development", enable_hot_reload=False)
+    snapshot = manager.get_config_snapshot()
+    assert snapshot["config"]["limits"] == {"batch": 16, "timeout": 7, "retries": 3}
+    assert snapshot["config"]["backup"] == {"batch": 8, "timeout": 4}
+    assert snapshot["sources"]["limits"] == {"batch": "yaml", "timeout": "env", "retries": "config"}
+    assert snapshot["sources"]["backup"] == {"batch": "yaml", "timeout": "yaml"}
+
+
+def test_tts_nested_default_sources_are_independent_snapshots(tmp_path):
+    yaml_path = tmp_path / "tts_providers_config.yaml"
+    yaml_path.write_text("performance:\n  cache_ttl_seconds: 123\n", encoding="utf-8")
+    ini = tmp_path / "config.txt"
+    ini.write_text("[TTS-Settings]\n", encoding="utf-8")
+    manager = TTSConfigManager(yaml_path=yaml_path, config_txt_path=ini)
+
+    sources = manager.get_sources()
+    assert sources["performance"]["cache_ttl_seconds"] == "yaml"
+    assert sources["performance"]["stream_chunk_size"] == "default"
+    sources["performance"]["cache_ttl_seconds"] = "edited"
+    assert manager.get_sources()["performance"]["cache_ttl_seconds"] == "yaml"
+
+
+def test_embeddings_provider_overrides_leave_yaml_layer_unchanged(tmp_path, monkeypatch):
+    from copy import deepcopy
+
+    original = {"providers": [{"name": "local", "models": ["original"]}]}
+    baseline = deepcopy(original)
+    monkeypatch.setattr(simplified_config, "load_module_yaml", lambda *args, **kwargs: (original, None))
+    ini = tmp_path / "config.txt"
+    ini.write_text("[Embeddings]\n", encoding="utf-8")
+    monkeypatch.setenv("TLDW_CONFIG_FILE", str(ini))
+    monkeypatch.setenv("EMBEDDINGS_API_URL", "http://example.test/v1")
+
+    config = simplified_config.load_config()
+    local = next(provider for provider in config.providers if provider.name == "local")
+    assert local.api_url == "http://example.test/v1"
+    assert simplified_config.get_config_sources()["providers"] == "env"
+    local.models.append("new")
+    assert original == baseline

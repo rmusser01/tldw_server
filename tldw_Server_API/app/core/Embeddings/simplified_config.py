@@ -271,7 +271,7 @@ def load_config(path: Optional[str] = None) -> EmbeddingsConfig:
 
     cfg_txt = _load_config_txt_overrides()
     env_overrides = _load_env_overrides()
-    providers = base_data.pop("providers", [])
+    providers = copy.deepcopy(base_data.pop("providers", []))
     if isinstance(providers, dict):
         normalized: list[dict[str, Any]] = []
         for name, provider_cfg in providers.items():
