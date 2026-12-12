@@ -123,9 +123,20 @@ def recover_media_publication(path: Path, client=None) -> None:
             _restore(db, collection, pending[1])
 
 
+def media_embedding_collection(user_id: str) -> str:
+    """Name the owner's shared collection for generated Media chunks."""
+    return f"user_{user_id}_media_embeddings"
+
+
+def delete_media_vector_ids(collection, ids: list[str]) -> None:
+    """Delete an explicit batch in the caller's locked, existing collection."""
+    if ids:
+        collection.delete(ids=ids)
+
+
 def replace_media_vectors(manager, media_id: int, generation: int, *, texts, embeddings, metadatas, model) -> None:
     """Publish one complete media snapshot under the same lock as search and status."""
-    name = f"user_{manager.user_id}_media_embeddings"
+    name = media_embedding_collection(manager.user_id)
     ids = [f"media_{media_id}_chunk_{i}" for i in range(len(texts))]
     current = set(ids)
     with manager.storage_access(), manager.media_publication_database() as db:
@@ -178,8 +189,7 @@ def replace_media_vectors(manager, media_id: int, generation: int, *, texts, emb
             prior = db.execute("SELECT id FROM prior")
             while batch := prior.fetchmany(_BATCH):
                 obsolete = [key for (key,) in batch if key not in current]
-                if obsolete:
-                    collection.delete(ids=obsolete)
+                delete_media_vector_ids(collection, obsolete)
             with db:
                 db.execute("INSERT OR REPLACE INTO published VALUES (?,?,?)", (media_id, generation, len(ids)))
                 db.execute("DELETE FROM prior")
