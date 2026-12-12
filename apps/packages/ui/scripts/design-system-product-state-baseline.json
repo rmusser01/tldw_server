@@ -44,28 +44,6 @@
     "migrationQueue": "shared-product-state"
   },
   {
-    "id": "antd-product-state-import:src/components/Option/AudiobookStudio/Generation/GenerationPanel.tsx:Alert#antd-alert-generationpanel-type-success-line-395-2f8bfw",
-    "path": "src/components/Option/AudiobookStudio/Generation/GenerationPanel.tsx",
-    "rule": "antd-product-state-import",
-    "subject": "Alert",
-    "state": "allowed_legacy_exception",
-    "owner": "design-system",
-    "reason": "Existing AntD Alert product-state UI in src/components/Option/AudiobookStudio/Generation/GenerationPanel.tsx before the stable duplicate-id guard.",
-    "replacement": "tldw design-system state primitive",
-    "migrationQueue": "shared-product-state"
-  },
-  {
-    "id": "antd-product-state-import:src/components/Option/AudiobookStudio/Generation/GenerationPanel.tsx:Alert#antd-alert-generationpanel-type-warning-line-132-1tlp0tc",
-    "path": "src/components/Option/AudiobookStudio/Generation/GenerationPanel.tsx",
-    "rule": "antd-product-state-import",
-    "subject": "Alert",
-    "state": "allowed_legacy_exception",
-    "owner": "design-system",
-    "reason": "Existing AntD Alert product-state UI in src/components/Option/AudiobookStudio/Generation/GenerationPanel.tsx before the stable duplicate-id guard.",
-    "replacement": "tldw design-system state primitive",
-    "migrationQueue": "shared-product-state"
-  },
-  {
     "id": "antd-product-state-import:src/components/Option/AudiobookStudio/ProjectManagement/ProjectListView.tsx:Tag#antd-tag-projectlistview-color-processing-line-119-12oecs3",
     "path": "src/components/Option/AudiobookStudio/ProjectManagement/ProjectListView.tsx",
     "rule": "antd-product-state-import",
