@@ -320,6 +320,80 @@ def test_audio_presets_reject_unknown_kind_and_secret_config_keys(
     assert secret_aliases.status_code == 422
 
 
+@pytest.mark.integration
+@pytest.mark.parametrize("field", ["config", "capability_assumptions"])
+@pytest.mark.parametrize("method", ["POST", "PATCH"])
+def test_preset_rejects_nested_credentials_before_write(
+    preset_client: PresetClient, field: str, method: str
+) -> None:
+    client, db = preset_client.client, preset_client.db
+    url = "/api/v1/audio/presets"
+    existing = db.create_audio_preset(user_id="1", kind="tts", name="Existing")
+    metadata = {field: {"backends": [{"hints": [{"Client-Secret": "synthetic-value"}]}]}}
+
+    if method == "PATCH":
+        response = client.patch(f"{url}/{existing['id']}", json={"name": "Changed", **metadata})
+    else:
+        response = client.post(url, json=_tts_payload(**metadata))
+
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", field]
+    assert "synthetic-value" not in response.text
+    assert db.list_audio_presets(user_id="1") == [existing]
+
+
+@pytest.mark.integration
+def test_preset_missing_field_error_never_echoes_nested_metadata(preset_client: PresetClient) -> None:
+    response = preset_client.client.post(
+        "/api/v1/audio/presets",
+        json={"kind": "tts", "capability_assumptions": {"apiKey": "synthetic-value"}},
+    )
+    assert response.status_code == 422
+    assert "synthetic-value" not in response.text
+
+
+@pytest.mark.integration
+def test_preset_capability_hints_round_trip_on_create_and_patch(preset_client: PresetClient) -> None:
+    client = preset_client.client
+    url = "/api/v1/audio/presets"
+    hints = {"backends": [{"formats": ["mp3"], "max_tokens": 200, "requires_api_key": True}]}
+    response = client.post(url, json=_tts_payload(capability_assumptions=hints))
+    assert response.status_code == 201
+    assert response.json()["capability_assumptions"] == hints
+    updated = {"providers": [{"stream": True, "voice_count": 4}]}
+    response = client.patch(f"{url}/{response.json()['id']}", json={"capability_assumptions": updated})
+    assert response.status_code == 200
+    assert client.get(url).json()["items"][0]["capability_assumptions"] == updated
+
+
+@pytest.mark.integration
+def test_legacy_preset_filters_credentials_until_explicit_cleanup(preset_client: PresetClient) -> None:
+    client, db = preset_client.client, preset_client.db
+    url = "/api/v1/audio/presets"
+    row = db.create_audio_preset(
+        user_id="1",
+        kind="tts",
+        name="Legacy",
+        config={"provider": "local", "Auth Token": "synthetic-value"},
+        capability_assumptions={"models": [{"name": "voice", "apiKey": {"value": "synthetic-value"}}]},
+    )
+    path = f"{url}/{row['id']}"
+    listed = client.get(url).json()["items"][0]
+    validated = client.post(f"{path}/validate").json()["preset"]
+    renamed = client.patch(path, json={"name": "Renamed"}).json()
+    for preset in (listed, validated, renamed):
+        assert preset["config"] == {"provider": "local"}
+        assert preset["capability_assumptions"] == {"models": [{"name": "voice"}]}
+
+    original = db.get_audio_preset(user_id="1", preset_id=row["id"])
+    assert original["config"] == row["config"]
+    assert original["capability_assumptions"] == row["capability_assumptions"]
+    clean = {key: listed[key] for key in ("config", "capability_assumptions")}
+    assert client.patch(path, json=clean).status_code == 200
+    stored = db.get_audio_preset(user_id="1", preset_id=row["id"])
+    assert {key: stored[key] for key in clean} == clean
+
+
 @pytest.mark.unit
 def test_gateway_tts_preset_round_trips_config_resolved_identity(
     preset_client: PresetClient,

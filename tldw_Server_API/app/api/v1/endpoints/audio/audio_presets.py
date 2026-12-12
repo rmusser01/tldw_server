@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Coroutine
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 from starlette import status
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
@@ -36,7 +39,30 @@ from tldw_Server_API.app.core.TTS.gateway_preflight import (
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
 import tldw_Server_API.app.core.TTS.tts_config as _tts_config
 
+
+class _AudioPresetRoute(APIRoute):
+    """Keep submitted credentials out of FastAPI validation responses."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        """Preserve field errors without echoing input or validation context."""
+        handler = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except RequestValidationError as exc:
+                # Missing fields can attach the entire request body as input.
+                detail = [
+                    {"type": error["type"], "loc": error["loc"], "msg": error["msg"]}
+                    for error in exc.errors()
+                ]
+                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=detail) from exc
+
+        return handle
+
+
 router = APIRouter(
+    route_class=_AudioPresetRoute,
     tags=["Audio"],
     responses={
         401: {"description": "Unauthorized"},
