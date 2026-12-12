@@ -107,6 +107,48 @@ def delivery(mode, ledger, svc, monkeypatch):
     return claimed, run()
 
 
+@pytest.mark.parametrize("committed", [False, True], ids=["before_commit", "after_commit"])
+async def test_export_save_error_preserves_only_referenced_archive(
+    committed: bool, ledger, service, monkeypatch, tmp_path
+) -> None:
+    """A failed save must not leak an archive or remove an acknowledged download."""
+    from tldw_Server_API.app.core.Chatbooks import leased_execution
+
+    business = ExportJob(job_id=str(uuid4()), user_id="101", status=ExportStatus.PENDING, chatbook_name="source")
+    service._save_export_job(business)
+    service.export_dir = tmp_path / "exports"
+    service.export_dir.mkdir()
+    note = service.db.add_note("Archive source", "fixture")
+    seed(ledger, business.job_id, "export", name="fixture", content_selections={"note": [note]})
+    first = ledger.acquire_next_job(domain="chatbooks", queue="default", worker_id="A", lease_seconds=60)
+    save = service._save_export_job
+    promoted = []
+
+    def fail_terminal(record, **kwargs):
+        if record.status != ExportStatus.COMPLETED or not kwargs.get("active_only"):
+            return save(record, **kwargs)
+        promoted.append(Path(record.output_path))
+        assert promoted[0].is_file()
+        if committed:
+            save(record, **kwargs)
+        raise OSError("export save unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "_save_export_job", fail_terminal)
+        with pytest.raises(OSError, match="export save unavailable"):
+            await leased_execution.execute(ledger, service, first, "export", standalone._handle_export)
+    assert promoted[0].exists() == committed
+    reclaim(ledger, first)
+    _, retry = delivery("managed", ledger, service, monkeypatch)
+    await asyncio.wait_for(retry, 8)
+    stored = service._get_export_job(business.job_id)
+    assert stored.status == ExportStatus.COMPLETED
+    assert list(service.export_dir.glob("*.zip")) == [Path(stored.output_path)]
+    assert Path(stored.output_path).read_bytes()
+    if committed:
+        assert Path(stored.output_path) == promoted[0]
+
+
 @pytest.mark.parametrize("mode", ["managed", "standalone"])
 async def test_expired_export_cannot_publish_or_cancel_replacement(mode, ledger, service, monkeypatch, tmp_path):
     business = ExportJob(job_id=str(uuid4()), user_id="101", status=ExportStatus.PENDING, chatbook_name="source")

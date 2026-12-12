@@ -428,9 +428,14 @@ async def execute(manager, service, job: dict, action: str, handler) -> dict:
                     record.metadata.pop("jobs_source_uuid", None)
                 try:
                     active_save(record)
-                except CancelledChatbook:
+                except (Exception, asyncio.CancelledError):
                     if promoted is not None:
-                        promoted.unlink(missing_ok=True)
+                        # The write may have committed before the caller saw an
+                        # error. Only remove this attempt's ZIP if the owner row
+                        # confirms it is unreferenced. A failed read returns None.
+                        persisted = get(business_id)
+                        if persisted is not None and persisted.output_path != str(promoted):
+                            promoted.unlink(missing_ok=True)
                     raise
                 retire(record)
                 return _terminal(record, result)
