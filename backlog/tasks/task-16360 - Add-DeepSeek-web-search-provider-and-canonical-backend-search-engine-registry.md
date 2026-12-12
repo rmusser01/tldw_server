@@ -1,5 +1,5 @@
 ---
-id: TASK-16146
+id: TASK-16360
 title: Add DeepSeek web search provider and canonical backend search engine registry
 status: Done
 labels:
@@ -34,6 +34,7 @@ Design spec: Docs/superpowers/specs/2026-12-09-deepseek-search-provider-design.m
 Implementation plan written: Docs/superpowers/plans/2026-12-09-deepseek-search-provider.md (7 TDD tasks).
 Task 7 verification: 236/236 targeted tests passed (pytest across WebSearch, WebScraping inventory, MCP, Research, Workflows, OpenAPI CI contract, and Published onboarding parity); OpenAPI --check passed (paths=2281, schemas=3523, sha256=90655d1ab076b0b512715ed7b79aa84e87821eb527d107854d32f06ebec8509d); Bandit -q -ll across all 16 touched Python files exited 0 with 0 medium/high findings. Known environment note: OpenAPI export/check ran with Python 3.12.13 (.venv-uat-latest-dev-20261023) and PYTHONPATH=packages/tldw_profile_core/src because default .venv is Python 3.11.13 lacking itertools.batched and worktree-local tldw_profile_core.
 Final review fix wave: moved stdlib-only search registry into tldw_Server_API/app/core/Utils/search_registry.py (with tldw_Server_API/app/core/Web_Scraping/search/registry.py re-exporting it), moved Utils.py import to top-level, updated ADR-152 (+ Published mirror) and Web_Scraping/Utils READMEs, routed DeepSeek search env/config reads through tldw_Server_API/app/core/config_sections/search_engines.py, documented all 5 DeepSeek search env vars in Docs/Operations/Env_Vars.md (+ Published mirror), extracted helpers in Workflows/adapters/rag/search.py (run_web_search_adapter 180 lines), hardened search_web_deepseek to use http_client.fetch with max_response_bytes + allow_redirects=False + HTTP>=300/400 fail-closed + dict JSON validation + _close_response + plain ValueError for server config need_content typos + error-only dict handling in parse_deepseek_results, expanded unit/workflow/compatibility tests, refreshed import inventory, and verified 0 branch regressions across layering/function-size/env-read/env-vars-docs ratchets, ruff, mypy, Bandit, and 281 targeted tests.
+PR #4435 moved from TASK-16146 because dev assigned that ID to Windows PTY imports. ADR-152 is proposed and available on dev. Regenerated the import inventory, OpenAPI fingerprint and seven missing paths. The independent contract export matched. An oversized score caused OverflowError before the fix. The parser now preserves results and treats the score as missing. All 241 targeted tests passed, including 18 provider tests. Differential Ruff and Bandit showed no new diagnostics.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

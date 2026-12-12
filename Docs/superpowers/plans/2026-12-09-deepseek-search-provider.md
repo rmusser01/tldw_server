@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- **Backlog task:** `TASK-16146` (maintain with `PYTHONPATH=tools/backlog-py/src python -m backlog_py --cwd . ...`; never hand-edit task files or use Node `backlog` CLI).
+- **Backlog task:** `TASK-16360` (maintain with `PYTHONPATH=tools/backlog-py/src python -m backlog_py --cwd . ...`; never hand-edit task files or use Node `backlog` CLI).
 - **Worktree & venv:** Work inside `.worktrees/deepseek-search-provider` (branch `feat/deepseek-search-provider`); run Python/pytest with `source ../../.venv/bin/activate` (or repo root `.venv/bin/activate`).
 - **Import boundaries:** `Web_Scraping/search` and `Web_Scraping/search_providers` are in `NEW_INTERNAL_PACKAGES` — never import `WebSearch_APIs`, `Article_Extractor_Lib`, or `enhanced_web_scraping` inside them. New unit tests import from canonical internal modules; facade compatibility is verified in `test_phase6_compatibility.py`.
 - **Outbound egress policy:** DeepSeek uses ordinary raw-egress policy (`_enforce_provider_outbound_policy(url, source="websearch_deepseek")`, `respect_robots=False`, NO private-network `configured_endpoint` exception) per ADR-026 and ADR-090.
@@ -522,7 +522,7 @@ git add \
   tldw_Server_API/app/core/Workflows/adapters/rag/_config.py \
   tldw_Server_API/app/core/Workflows/adapters/rag/search.py \
   tldw_Server_API/tests/WebSearch/unit/test_search_engine_registry.py
-git commit -m "feat(websearch): add canonical backend search engine registry (TASK-16146)"
+git commit -m "feat(websearch): add canonical backend search engine registry (TASK-16360)"
 ```
 
 ---
@@ -670,7 +670,7 @@ git add \
   tldw_Server_API/Config_Files/config.txt \
   tldw_Server_API/Config_Files/provider_key_migration.py \
   tldw_Server_API/tests/WebSearch/unit/test_deepseek_provider.py
-git commit -m "feat(websearch): add DeepSeek search config, validation error, and redaction (TASK-16146)"
+git commit -m "feat(websearch): add DeepSeek search config, validation error, and redaction (TASK-16360)"
 ```
 
 ---
@@ -1336,7 +1336,7 @@ git add \
   tldw_Server_API/app/core/Web_Scraping/search_providers/deepseek.py \
   tldw_Server_API/tests/WebSearch/unit/test_deepseek_provider.py \
   tldw_Server_API/tests/WebSearch/unit/test_parsers_extended.py
-git commit -m "feat(websearch): implement DeepSeek search provider and parser (TASK-16146)"
+git commit -m "feat(websearch): implement DeepSeek search provider and parser (TASK-16360)"
 ```
 
 ---
@@ -1545,7 +1545,7 @@ git add \
   tldw_Server_API/app/core/Web_Scraping/WebSearch_APIs.py \
   tldw_Server_API/tests/WebSearch/test_phase6_compatibility.py \
   tldw_Server_API/tests/WebSearch/unit/test_deepseek_provider.py
-git commit -m "feat(websearch): wire DeepSeek into dispatch, workflow, and facade (TASK-16146)"
+git commit -m "feat(websearch): wire DeepSeek into dispatch, workflow, and facade (TASK-16360)"
 ```
 
 ---
@@ -1762,7 +1762,7 @@ git add \
   tldw_Server_API/tests/WebSearch/unit/test_request_schema.py \
   tldw_Server_API/tests/WebSearch/integration/test_websearch_engines_endpoint.py \
   tldw_Server_API/app/core/MCP_unified/tests/test_web_search_module.py
-git commit -m "feat(websearch): expose DeepSeek validation and options on REST and MCP (TASK-16146)"
+git commit -m "feat(websearch): expose DeepSeek validation and options on REST and MCP (TASK-16360)"
 ```
 
 ---
@@ -1966,7 +1966,7 @@ git add \
   tldw_Server_API/tests/Research/test_research_provider_config.py \
   tldw_Server_API/tests/Research/test_research_provider_adapters.py \
   tldw_Server_API/tests/Workflows/adapters/test_rag_adapters.py
-git commit -m "feat(websearch): wire DeepSeek validation and options into Deep Research and Workflows (TASK-16146)"
+git commit -m "feat(websearch): wire DeepSeek validation and options into Deep Research and Workflows (TASK-16360)"
 ```
 
 ---
@@ -1982,11 +1982,11 @@ git commit -m "feat(websearch): wire DeepSeek validation and options into Deep R
 - Regenerate: `Docs/Design/web_scraping_refactor_import_inventory.json`
 - Regenerate: `Docs/Design/WebScraping_Refactor_Import_Inventory.md`
 - Regenerate: `apps/packages/api-types/openapi.fingerprint.json` (verify `apps/packages/api-types/paths.d.ts`)
-- Update via `backlog-py`: `backlog/tasks/task-16146 - Add-DeepSeek-web-search-provider-and-canonical-backend-search-engine-registry.md`
+- Update via `backlog-py`: `backlog/tasks/task-16360 - Add-DeepSeek-web-search-provider-and-canonical-backend-search-engine-registry.md`
 
 **Interfaces:**
 - Consumes: All modules and schemas from Tasks 1–6.
-- Produces: Synchronized ADR-152, updated module docs, refreshed import inventory and OpenAPI fingerprint, clean Bandit scan, and updated `TASK-16146`.
+- Produces: Synchronized ADR-152, updated module docs, refreshed import inventory and OpenAPI fingerprint, clean Bandit scan, and updated `TASK-16360`.
 
 - [ ] **Step 1: Create `Docs/ADR/152-canonical-backend-search-engine-registry.md` and mirror to `Docs/Published/ADR/`**
 
@@ -1999,7 +1999,7 @@ Write `Docs/ADR/152-canonical-backend-search-engine-registry.md`:
 **Date:** 2026-12-09
 **Backfilled from:** not backfilled
 **Decision owner:** Project maintainer and design review
-**Related task:** TASK-16146
+**Related task:** TASK-16360
 **Related spec/plan:** `Docs/superpowers/specs/2026-12-09-deepseek-search-provider-design.md`, `Docs/superpowers/plans/2026-12-09-deepseek-search-provider.md`
 
 ## Decision
@@ -2099,12 +2099,12 @@ python -m bandit -q -ll \
 ```
 Expected: 0 test failures, 0 Bandit medium/high findings.
 
-- [ ] **Step 5: Update `TASK-16146` with verification summary and commit**
+- [ ] **Step 5: Update `TASK-16360` with verification summary and commit**
 
 Run:
 ```bash
 source ../../.venv/bin/activate
-PYTHONPATH=tools/backlog-py/src python -m backlog_py --cwd . task edit TASK-16146 \
+PYTHONPATH=tools/backlog-py/src python -m backlog_py --cwd . task edit TASK-16360 \
   -s "Done" --check-ac 1 --check-ac 2 --check-ac 3 --check-ac 4 \
   --ref Docs/superpowers/specs/2026-12-09-deepseek-search-provider-design.md \
   --ref Docs/superpowers/plans/2026-12-09-deepseek-search-provider.md \
@@ -2122,6 +2122,6 @@ git add \
   Docs/Design/web_scraping_refactor_import_inventory.json \
   Docs/Design/WebScraping_Refactor_Import_Inventory.md \
   apps/packages/api-types/openapi.fingerprint.json \
-  "backlog/tasks/task-16146 - Add-DeepSeek-web-search-provider-and-canonical-backend-search-engine-registry.md"
-git commit -m "docs(websearch): add ADR-152, refresh contract artifacts, and complete TASK-16146"
+  "backlog/tasks/task-16360 - Add-DeepSeek-web-search-provider-and-canonical-backend-search-engine-registry.md"
+git commit -m "docs(websearch): add ADR-152, refresh contract artifacts, and complete TASK-16360"
 ```
