@@ -27,6 +27,9 @@ from tldw_Server_API.app.core.RAG.rag_service.agentic_execution import (
     build_agentic_execution_context,
 )
 from tldw_Server_API.app.core.RAG.rag_service.generation import generate_streaming_response
+from tldw_Server_API.app.core.RAG.rag_service.guardrails import _MAX_GUARDRAIL_TEXT, build_hard_citations
+from tldw_Server_API.app.core.RAG.rag_service.pipeline.generation import extract_answer
+from tldw_Server_API.app.core.RAG.rag_service.pipeline.query_prep import answer_requirements
 from tldw_Server_API.app.core.RAG.rag_service.request_resolution import ResolvedRAGRequest
 from tldw_Server_API.app.core.RAG.rag_service.retrieval_plan import RetrievalPlan
 from tldw_Server_API.app.core.RAG.rag_service.runtime_provider_call import (
@@ -762,6 +765,31 @@ async def _stream_generation_events(
         yield {"type": "final_claims", **final_overlay}
 
 
+async def _collect_citation_candidate(events: AsyncIterator[RAGStreamEvent]) -> str:
+    """Withhold deltas and provisional claims until the whole answer can be checked."""
+    parts: list[str] = []
+    remaining = _MAX_GUARDRAIL_TEXT
+    async for event in events:
+        if event["type"] == "delta" and event.get("text"):
+            text = event["text"]
+            remaining -= len(text)
+            if remaining < 0:
+                return ""
+            parts.append(text)
+    return "".join(parts)
+
+
+def _insufficient_evidence() -> RAGTerminalEvent:
+    """Decline without authorizing a second, ungrounded request."""
+    return _rag_terminal_event(
+        event_type="error",
+        code="insufficient_evidence",
+        message="Insufficient evidence to support the answer.",
+        upstream_dispatched=True,
+        output_emitted=False,
+    )
+
+
 async def stream_rag_events(
     *,
     resolved_request: ResolvedRAGRequest,
@@ -847,8 +875,12 @@ async def stream_rag_events(
                 )
                 return
 
-        # Numbered citations can reference only the contexts exposed to the client.
-        if bool(_value(payload, request_defaults, "enable_citations", False)):
+        extractive, hard = answer_requirements(
+            bool(_value(payload, request_defaults, "strict_extractive", False)),
+            bool(_value(payload, request_defaults, "require_hard_citations", False)),
+        )
+        # Ground answers only in contexts exposed to the client.
+        if extractive or hard or bool(_value(payload, request_defaults, "enable_citations", False)):
             visible_limit = min(10, _to_int(_value(payload, request_defaults, "top_k", 10), 10))
             docs = docs[:visible_limit]
         for event in _context_events(
@@ -859,6 +891,10 @@ async def stream_rag_events(
             source_status=source_status,
         ):
             yield event
+
+        if (extractive or hard) and not any((doc.content or "").strip() for doc in docs):
+            yield _insufficient_evidence()
+            return
 
         if not docs and (agentic or (security_filter and security_filter["excluded_count"] > 0)):
             yield rag_complete_event(output_emitted=False)
@@ -873,13 +909,33 @@ async def stream_rag_events(
             claims_tasks=claims_tasks,
             credential_runtime=context.get("credential_runtime"),
         )
-        try:
-            async for event in generation_events:
-                if event.get("type") == "delta" and bool(event.get("text")):
-                    output_emitted = True
-                yield event
-        finally:
-            await close_provider_stream(generation_events)
+        if extractive or hard:
+            if extractive:
+                candidate = extract_answer(resolved_request.query, docs)
+            else:
+                try:
+                    candidate = await _collect_citation_candidate(generation_events)
+                finally:
+                    await close_provider_stream(generation_events)
+            if not candidate.strip():
+                yield _insufficient_evidence()
+                return
+            if hard:
+                citations = build_hard_citations(candidate, docs)
+                if citations.get("coverage") != 1.0 or citations.get("truncated"):
+                    yield _insufficient_evidence()
+                    return
+                yield {"type": "hard_citations", **citations}
+            output_emitted = True
+            yield {"type": "delta", "text": candidate}
+        else:
+            try:
+                async for event in generation_events:
+                    if event.get("type") == "delta" and bool(event.get("text")):
+                        output_emitted = True
+                    yield event
+            finally:
+                await close_provider_stream(generation_events)
         yield rag_complete_event(output_emitted=output_emitted)
     except asyncio.CancelledError:
         raise
