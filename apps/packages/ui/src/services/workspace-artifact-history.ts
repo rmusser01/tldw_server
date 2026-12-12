@@ -38,6 +38,14 @@ const snapshot = z.strictObject({
   }),
   data: z.strictObject({
     sourceMediaIds: z.array(z.int().positive()).optional(),
+    mermaid: text.optional(),
+    table: z
+      .strictObject({
+        headers: z.array(text).min(1).max(4096),
+        rows: z.array(z.array(z.string()).max(4096)).min(1).max(4096),
+      })
+      .refine(({ headers, rows }) => rows.every((row) => row.length === headers.length))
+      .optional(),
     flashcards: z
       .array(z.strictObject({ front: text, back: text }))
       .min(1)
@@ -85,6 +93,8 @@ function parseVersions(raw: unknown, artifact: GeneratedArtifact) {
     if (
       item.artifact_type !== type ||
       Boolean(file) !== fileExpected ||
+      (item.data.mermaid && type !== "mindmap") ||
+      (item.data.table && type !== "data_table") ||
       (item.data.flashcards && type !== "flashcards") ||
       (item.data.questions && type !== "quiz") ||
       (!file && !item.content.trim()) ||
@@ -121,7 +131,7 @@ function matchesDraft(item: StudioSnapshot, artifact: GeneratedArtifact) {
     item.content_type === artifact.contentType &&
     (item.summary || undefined) === artifact.summary &&
     (item.preview_text || undefined) === artifact.previewText &&
-    ["questions", "flashcards", "sourceMediaIds"].every((key) =>
+    ["questions", "flashcards", "sourceMediaIds", "mermaid", "table"].every((key) =>
       sameWorkspaceArtifactPayload(item.data[key], artifact.data?.[key]),
     )
   );

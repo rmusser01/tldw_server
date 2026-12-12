@@ -111,6 +111,30 @@ describe("conditional Studio history", () => {
     );
   });
 
+  it.each([
+    ["mindmap", { mermaid: "mindmap\n  Rock" }],
+    ["data_table", { table: { headers: ["Name"], rows: [["Granite"]] } }],
+    ["timeline", {}],
+  ] as const)("restores the saved %s text and data", async (artifact_type, data) => {
+    const earlier = { ...initial, artifact_type, data };
+    const latest = { ...current, artifact_type, data: {} };
+    const native = (version: number, content: string, payload: object) => ({
+      ...row(current, version),
+      title: version === 6 ? current.title : initial.title,
+      artifact_type,
+      content,
+      version_metadata: { workspaceClient: { schemaVersion: 1, id: "display", data: payload } },
+    });
+    const artifact = visible(native(6, latest.content, {}));
+    io.request
+      .mockResolvedValueOnce({ ...reply, versions: [earlier, latest] })
+      .mockResolvedValueOnce(native(7, earlier.content, data));
+    const history = await loadWorkspaceArtifactHistory("owned", artifact);
+    const restored = await history.restore(1);
+    expect(restored.content).toBe(initial.content);
+    expect(restored.data ?? {}).toEqual(data);
+  });
+
   it("restores by saved position on the original native revision without rewriting study records", async () => {
     const artifact = visible();
     io.request.mockResolvedValueOnce(reply).mockResolvedValueOnce(row(initial, 7));
@@ -163,12 +187,21 @@ describe("conditional Studio history", () => {
       { ...draft, errorMessage: "Unsaved" },
       { ...draft, status: "failed" },
       { ...draft, type: "slides", presentationId: "native", presentationVersion: 5 },
-      { ...draft, type: "mindmap" },
+      { ...draft, type: "mindmap", content: "" },
       { ...draft, type: "audio_overview", audioFormat: "browser" },
     ]) {
       expect(canViewStudioHistory(invalid)).toBe(false);
     }
-    for (const artifact_type of ["summary", "report", "compare_sources", "flashcards", "quiz"]) {
+    for (const artifact_type of [
+      "summary",
+      "report",
+      "compare_sources",
+      "flashcards",
+      "quiz",
+      "mindmap",
+      "timeline",
+      "data_table",
+    ]) {
       expect(canViewStudioHistory(visible({ ...row(current, 6), artifact_type }))).toBe(true);
     }
     await expect(

@@ -109,3 +109,27 @@ def test_multiple_file_uploads_replay_only_the_same_manifest_and_chunks(library)
         studio.download(db, **query, index=3)
     with pytest.raises(BookmarkConflict):
         studio.upload(db, **dict(parts[0], descriptor=_descriptor(new)))
+
+
+@pytest.mark.parametrize(
+    ("kind", "fields", "invalid"),
+    [
+        ("timeline", {}, {"events": [{"id": "opaque"}]}),
+        ("mindmap", {"mermaid": "mindmap\n  root((Stone))"}, {"mermaid": {"url": "private"}}),
+        (
+            "data_table",
+            {"table": {"headers": ["Sample", "Colour"], "rows": [["Stone", "Black"]]}},
+            {"table": {"headers": ["One"], "rows": [["One", "Two"]]}},
+        ),
+    ],
+)
+def test_complete_text_history_is_passive_and_kind_specific(kind, fields, invalid):
+    record = _record(str(uuid4()))
+    item = record["artifact"]
+    item.update(artifact_type=kind, data=fields)
+    record["history"] = [{**item, "title": "Earlier"}]
+    assert validate_record(record) == record
+    for bad in (invalid, {"mermaid": "mindmap"} if kind != "mindmap" else {"table": {}}, {"taskId": 2}):
+        record["history"][0]["data"] = bad
+        with pytest.raises(ValueError):
+            validate_record(record)
