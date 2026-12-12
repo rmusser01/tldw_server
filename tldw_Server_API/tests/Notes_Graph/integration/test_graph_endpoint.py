@@ -6,6 +6,7 @@ in tests/Notes_NEW/integration/test_notes_graph_edges.py.
 """
 
 import asyncio
+import contextlib
 import importlib
 import threading
 
@@ -34,8 +35,9 @@ def _make_token(scope: str) -> str:
     )
 
 
-@pytest.fixture()
-def client_and_db(tmp_path, monkeypatch):
+@contextlib.contextmanager
+def graph_app_client(db, monkeypatch):
+    """Serve the full app, with its ChaCha operation middleware, against ``db``."""
     monkeypatch.setenv("TEST_MODE", "1")
     monkeypatch.setenv("AUTH_MODE", "multi_user")
     monkeypatch.setenv("JWT_ALGORITHM", "HS256")
@@ -43,9 +45,6 @@ def client_and_db(tmp_path, monkeypatch):
     monkeypatch.setenv("MINIMAL_TEST_APP", "0")
     monkeypatch.setenv("ULTRA_MINIMAL_APP", "0")
     reset_settings()
-
-    db_path = tmp_path / "graph_endpoint.db"
-    db = CharactersRAGDB(str(db_path), client_id="1")
 
     async def override_user():
         return User(
@@ -68,12 +67,25 @@ def client_and_db(tmp_path, monkeypatch):
     fastapi_app.dependency_overrides[get_request_user] = override_user
     fastapi_app.dependency_overrides[get_chacha_db_for_user] = override_db_dep
 
-    with TestClient(fastapi_app) as client:
-        yield client, db
+    try:
+        with TestClient(fastapi_app) as client:
+            yield client
+    finally:
+        fastapi_app.dependency_overrides.clear()
+        _restore_lightweight_app(app_main, monkeypatch)
 
-    fastapi_app.dependency_overrides.clear()
-    db.close_connection()
 
+@pytest.fixture()
+def client_and_db(tmp_path, monkeypatch):
+    db = CharactersRAGDB(str(tmp_path / "graph_endpoint.db"), client_id="1")
+    try:
+        with graph_app_client(db, monkeypatch) as client:
+            yield client, db
+    finally:
+        db.close_connection()
+
+
+def _restore_lightweight_app(app_main, monkeypatch):
     # This fixture reloads the shared app module in full-app mode so the
     # notes graph routes are available. Restore the default lightweight test
     # profile before later tests reuse app_main.app via client_user_only.
@@ -457,15 +469,16 @@ def test_invalid_edge_type_returns_400(client_and_db):
 
 
 @pytest.mark.parametrize("route", ["graph", "neighbors"])
-def test_graph_build_runs_off_the_event_loop_and_releases_its_connection(
+def test_graph_build_runs_off_the_event_loop_and_keeps_its_sqlite_connection(
     client_and_db,
     monkeypatch,
     route,
 ):
     """W7-2: the graph build must not block the event loop (#3101).
 
-    The build runs on a worker thread, and that thread's database
-    connection is released there, as the suggestion routes do.
+    On SQLite the worker thread keeps its connection for its next request, as
+    the Notes routes' worker calls do: closing it would checkpoint the WAL
+    (TRUNCATE) on every graph read, which can wait on the busy handler.
     """
     client, db = client_and_db
     center = _create_note(client, "Center")
@@ -497,7 +510,7 @@ def test_graph_build_runs_off_the_event_loop_and_releases_its_connection(
 
     assert response.status_code == 200, response.text
     assert [on_event_loop for _, on_event_loop in builds] == [False]
-    assert builds[0][0] in releases
+    assert builds[0][0] not in releases
 
 
 # ---------------------------------------------------------------------------
