@@ -109,7 +109,30 @@ def test_dependencies_trigger_pip_install(monkeypatch):
         monkeypatch.delenv('TLDW_SETUP_SKIP_PIP', raising=False)
         monkeypatch.setenv('TLDW_SETUP_SKIP_DOWNLOADS', '1')
 
-        commands = _capture_package_install_commands(monkeypatch)
+        commands = []
+
+        original_find_spec = importlib.util.find_spec
+
+        def fake_find_spec(name):
+
+            if name == 'faster_whisper':
+                return None
+            return original_find_spec(name)
+
+        monkeypatch.setattr(importlib.util, 'find_spec', fake_find_spec)
+
+        def fake_subprocess(cmd, check=False, capture_output=True, text=True):  # noqa: ARG001
+            commands.append(cmd)
+            return
+
+        # The test selects pip explicitly even in uv-managed environments without pip.
+        def pip_probe(command, **kwargs):
+            assert command == [sys.executable, "-m", "pip", "--version"]
+            return types.SimpleNamespace(returncode=0)
+
+        monkeypatch.setattr(install_manager.subprocess, "run", pip_probe)
+        monkeypatch.setattr(install_manager, '_run_subprocess', fake_subprocess)
+
         install_manager.execute_install_plan(plan)
 
         assert commands, "Expected pip install command to execute"
