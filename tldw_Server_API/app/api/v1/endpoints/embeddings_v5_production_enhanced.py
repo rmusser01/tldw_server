@@ -866,7 +866,7 @@ async def get_circuit_breakers(
 ):
     """Get detailed circuit breaker status - requires admin privileges"""
 
-    return circuit_breaker_registry.get_all_status()
+    return await asyncio.to_thread(circuit_breaker_registry.get_all_status)
 
 @router.post(
     "/embeddings/circuit-breakers/{provider}/reset",
@@ -948,7 +948,7 @@ async def get_metrics(
     payload = {
         "cache": _runtime.embedding_cache.stats(),
         "active_requests": _safe_gauge_value(_requests.active_embedding_requests),
-        "circuit_breakers": circuit_breaker_registry.get_all_status(),
+        "circuit_breakers": await asyncio.to_thread(circuit_breaker_registry.get_all_status),
         "counters": {
             "requests_total": _sum_counter(_requests.embedding_requests_total),
             "provider_failures_total": _sum_counter(_requests.embedding_provider_failures),
