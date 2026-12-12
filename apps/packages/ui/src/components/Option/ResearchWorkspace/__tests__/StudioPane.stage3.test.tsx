@@ -1,10 +1,12 @@
 import React from "react"
 import { MemoryRouter } from "react-router-dom"
 import { ConfigProvider } from "antd"
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { fetchTldwVoiceCatalog } from "@/services/tldw/audio-voices"
 import { inferTldwProviderFromModel } from "@/services/tts-provider"
+import { bindWorkspaceArtifactOrigin } from "@/store/workspace-artifact-codec"
+import type { GeneratedArtifact } from "@/types/workspace"
 import { StudioPane, estimateGenerationSeconds } from "../StudioPane"
 import { buildUnknownResearchWorkspaceCapabilities } from "../research-workspace-capabilities"
 import { createGroundedClaimVerification } from "./studio-test-fixtures"
@@ -12,8 +14,18 @@ import { createGroundedClaimVerification } from "./studio-test-fixtures"
 const storedAudioRead = vi.hoisted(() => vi.fn())
 vi.mock("@/services/workspace-artifact-audio", () => ({ readStoredWorkspaceFile: storedAudioRead }))
 const mediaSave = vi.hoisted(() => vi.fn(async artifact => artifact))
+const presentation = vi.hoisted(() => ({
+  canonical: vi.fn(() => false),
+  load: vi.fn(),
+  save: vi.fn()
+}))
+vi.mock("@/services/workspace-artifact-project", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/services/workspace-artifact-project")>(),
+  loadWorkspaceArtifactProject: presentation.load,
+  saveWorkspaceArtifactProject: presentation.save
+}))
 vi.mock("@/services/workspace-artifact-persistence", () => ({
-  persistWorkspaceArtifact: mediaSave, hasCanonicalArtifactWorkspace: () => false,
+  persistWorkspaceArtifact: mediaSave, hasCanonicalArtifactWorkspace: presentation.canonical,
 }))
 vi.mock("@/services/service-prompts", () => ({
   loadServicePromptSnapshot: async (_ids: unknown, options: { signal: AbortSignal }) => ({
@@ -359,11 +371,18 @@ vi.mock("@/store/model", () => ({
   ) => selector(chatModelSettingsStoreState)
 }))
 
+const workspaceListeners = vi.hoisted(() => new Set<() => void>())
 vi.mock("@/store/workspace", () => ({
   hasResearchWorkspaceMigrationTombstone: () => false,
   useWorkspaceStore: Object.assign((
     selector: (state: typeof workspaceStoreState) => unknown
-  ) => selector(workspaceStoreState), { getState: () => workspaceStoreState, subscribe: () => () => {} })
+  ) => selector(workspaceStoreState), {
+    getState: () => workspaceStoreState,
+    subscribe: (listener: () => void) => {
+      workspaceListeners.add(listener)
+      return () => workspaceListeners.delete(listener)
+    }
+  })
 }))
 
 vi.mock("@/components/Common/Mermaid", () => ({
@@ -428,6 +447,7 @@ const renderExpandedStudioPane = (props: Record<string, unknown> = {}) => {
 describe("StudioPane Stage 3 information architecture and UX polish", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    presentation.canonical.mockReturnValue(false)
     localStorage.removeItem("tldw:research-workspace:recent-output-types:v1")
     isMobile = false
     workspaceStoreState.selectedSourceIds = ["source-1"]
@@ -691,6 +711,237 @@ describe("StudioPane Stage 3 information architecture and UX polish", () => {
       expect(storedAudioRead).toHaveBeenCalledWith(image, expect.objectContaining({ workspaceId: "workspace-a" }))
       expect(mockDownloadOutput).not.toHaveBeenCalled()
     } finally { view.unmount(); vi.unstubAllGlobals() }
+  })
+
+  describe("presentation projects", () => {
+    const tree = () => (
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <MemoryRouter><StudioPane /></MemoryRouter>
+      </ConfigProvider>
+    )
+    const button = (name: string) => screen.getByRole("button", { name })
+    const change = (label: string, value: string) =>
+      fireEvent.change(screen.getByLabelText(label), { target: { value } })
+    const attach = (label: string, file: File) =>
+      fireEvent.change(screen.getByLabelText(label), { target: { files: [file] } })
+    const draft = (patch: Partial<GeneratedArtifact> = {}) =>
+      bindWorkspaceArtifactOrigin<GeneratedArtifact>({
+        id: "project", workspaceArtifactId: "project-id", workspaceArtifactVersion: 4,
+        title: "Card label", type: "slides", status: "completed", reviewStatus: "draft",
+        createdAt: new Date(),
+        versionMetadata: { studioFile: {
+          display_name: "Project.json", mime_type: "application/json",
+          size_bytes: 140, sha256: "e".repeat(64)
+        } },
+        ...patch
+      }, "stage3:alice", "workspace-a")
+
+    beforeEach(() => {
+      presentation.canonical.mockReturnValue(true)
+      presentation.save.mockResolvedValue(draft())
+      workspaceStoreState.selectedSourceIds = []
+      messageOptionStoreState.selectedModel = ""
+    })
+
+    it("creates a project without sources or a model and moves slide text, notes and media together", async () => {
+      const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {})
+      render(tree())
+      fireEvent.click(button("New presentation"))
+      await screen.findByLabelText("Project title")
+      expect(button("Delete slide")).toBeDisabled()
+      change("Project title", "Expedition")
+      change("Slide title", "Route")
+      change("Slide content", "On foot")
+      change("Speaker notes", "Show map")
+      attach("Add image", new File(["GIF89a123456"], "map.gif", { type: "image/gif" }))
+      expect(await screen.findByRole("img", { name: "Slide 1 image 1" }))
+        .toHaveAttribute("src", "data:image/gif;base64,R0lGODlhMTIzNDU2")
+      attach("Add narration", new File(["ID3ABCDEFGHI"], "route.mp3", { type: "audio/mpeg" }))
+      expect(await screen.findByLabelText("Slide 1 narration"))
+        .toHaveAttribute("src", "data:audio/mpeg;base64,SUQzQUJDREVGR0hJ")
+      fireEvent.click(button("Add slide"))
+      expect(pause).toHaveBeenCalledOnce()
+      change("Slide content", "Introduction")
+      fireEvent.click(button("Move slide up"))
+      expect(screen.getByLabelText("Slide content")).toHaveValue("Introduction")
+      fireEvent.click(button("Next slide"))
+      expect(screen.getByLabelText("Slide 2 narration")).toBeInTheDocument()
+      expect(screen.getByLabelText("Speaker notes")).toHaveValue("Show map")
+      fireEvent.click(button("Save presentation"))
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+      expect(presentation.save).toHaveBeenCalledExactlyOnceWith("workspace-a", null, expect.objectContaining({
+        title: "Expedition",
+        slides: [
+          expect.objectContaining({ content: "Introduction" }),
+          expect.objectContaining({
+            title: "Route", content: "On foot", speaker_notes: "Show map",
+            metadata: expect.objectContaining({
+              images: [expect.objectContaining({ asset_ref: expect.stringMatching(/^sha256:/) })],
+              studio: expect.objectContaining({ audio: expect.objectContaining({ asset_ref: expect.stringMatching(/^sha256:/) }) })
+            })
+          })
+        ]
+      }), expect.any(AbortSignal))
+      expect(mockGenerateSlidesFromMedia).not.toHaveBeenCalled()
+    })
+
+    it("shows the title limit before a new mobile presentation can be saved", async () => {
+      isMobile = true
+      render(tree())
+      fireEvent.click(button("New presentation"))
+      const title = await screen.findByLabelText("Project title")
+      expect(button("Save presentation")).toBeEnabled()
+      change("Project title", "   ")
+      expect(title).toBeInvalid()
+      expect(button("Save presentation")).toBeDisabled()
+      change("Project title", "a".repeat(1025))
+      expect(title).toBeInvalid()
+      expect(screen.getByRole("alert")).toHaveTextContent("1,024")
+      expect(button("Save presentation")).toBeDisabled()
+      change("Project title", "a".repeat(1024))
+      expect(title).toBeValid()
+      expect(button("Save presentation")).toBeEnabled()
+    })
+
+    it.each(["native", "synced"])("edits the pinned %s draft and retains unsaved edits after a conflict", async kind => {
+      const artifact = draft(kind === "native"
+        ? { versionMetadata: undefined, presentationId: "original", presentationVersion: 6 }
+        : {})
+      workspaceStoreState.generatedArtifacts = [artifact]
+      presentation.load.mockResolvedValueOnce({
+        title: "Project title inside file", theme: "ocean",
+        slides: [
+          { content: "Discard me" },
+          { content: "Original", layout: "two-column", speaker_notes: "Cue" }
+        ]
+      })
+      presentation.save.mockRejectedValueOnce(new Error("Conflict"))
+      render(tree())
+      fireEvent.click(button("Edit presentation"))
+      expect(await screen.findByLabelText("Project title")).toHaveValue("Project title inside file")
+      expect(presentation.load).toHaveBeenCalledWith("workspace-a", artifact, expect.any(AbortSignal))
+      fireEvent.click(button("Delete slide"))
+      expect(screen.getByLabelText("Slide content")).toHaveValue("Original")
+      change("Slide content", "Revised")
+      fireEvent.click(button("Save presentation"))
+      expect(await screen.findByRole("alert")).toHaveTextContent(/save/i)
+      expect(screen.getByLabelText("Slide content")).toHaveValue("Revised")
+      expect(presentation.save).toHaveBeenCalledExactlyOnceWith("workspace-a", artifact,
+        expect.objectContaining({
+          theme: "ocean",
+          slides: [expect.objectContaining({ content: "Revised", layout: "two-column", speaker_notes: "Cue" })]
+        }), expect.any(AbortSignal))
+      fireEvent.click(button("Cancel"))
+      fireEvent.click(button("Keep editing"))
+      expect(screen.getByLabelText("Slide content")).toHaveValue("Revised")
+      fireEvent.click(button("Cancel"))
+      fireEvent.click(button("Discard changes"))
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+      expect(presentation.save).toHaveBeenCalledTimes(1)
+    })
+
+    it("keeps valid media after a bad replacement and unlinks individual files", async () => {
+      vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {})
+      render(tree())
+      fireEvent.click(button("New presentation"))
+      await screen.findByLabelText("Project title")
+      change("Slide content", "Test")
+      attach("Add image", new File(["GIF89a123456"], "first.gif", { type: "image/gif" }))
+      await screen.findByRole("img", { name: "Slide 1 image 1" })
+      attach("Add image", new File(["GIF89aSECOND"], "second.gif", { type: "image/gif" }))
+      await screen.findByRole("img", { name: "Slide 1 image 2" })
+      attach("Add narration", new File(["ID3ABCDEFGHI"], "route.mp3", { type: "audio/mpeg" }))
+      await screen.findByLabelText("Slide 1 narration")
+      attach("Replace narration", new File(["<html>"], "bad.mp3", { type: "audio/mpeg" }))
+      expect(await screen.findByRole("alert")).toHaveTextContent(/audio|narration/i)
+      expect(screen.getByLabelText("Slide 1 narration")).toHaveAttribute("src", "data:audio/mpeg;base64,SUQzQUJDREVGR0hJ")
+      fireEvent.click(button("Unlink image 1"))
+      expect(screen.getByRole("img", { name: "Slide 1 image 1" }))
+        .toHaveAttribute("src", "data:image/gif;base64,R0lGODlhU0VDT05E")
+      fireEvent.click(button("Unlink narration"))
+      expect(screen.queryByLabelText("Slide 1 narration")).toBeNull()
+      expect(presentation.save).not.toHaveBeenCalled()
+    })
+
+    it.each(["account", "workspace"])("retires a pending project load on %s change", async reason => {
+      workspaceStoreState.generatedArtifacts = [draft()]
+      presentation.load.mockReturnValueOnce(new Promise(() => {}))
+      const view = render(tree())
+      fireEvent.click(button("Edit presentation"))
+      await waitFor(() => expect(presentation.load).toHaveBeenCalledOnce())
+      const signal = presentation.load.mock.calls[0][2] as AbortSignal
+      if (reason === "account") fireEvent(window, new Event("tldw:auth-principal-changed"))
+      else {
+        workspaceStoreState.workspaceId = "workspace-b"
+        view.rerender(tree())
+      }
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+      expect(signal.aborted).toBe(true)
+      expect(presentation.save).not.toHaveBeenCalled()
+    })
+
+    it("retires a draft even when a workspace switch is reversed before the next render", async () => {
+      render(tree())
+      const initialListeners = workspaceListeners.size
+      fireEvent.click(button("New presentation"))
+      await screen.findByLabelText("Project title")
+      change("Slide content", "Private draft")
+      act(() => {
+        workspaceStoreState.workspaceId = "workspace-b"
+        workspaceListeners.forEach(notify => notify())
+        workspaceStoreState.workspaceId = "workspace-a"
+        workspaceListeners.forEach(notify => notify())
+      })
+      expect(screen.queryByRole("dialog")).toBeNull()
+      expect(workspaceListeners.size).toBe(initialListeners)
+      expect(presentation.save).not.toHaveBeenCalled()
+    })
+
+    it("locks a pending save and aborts it when the account changes", async () => {
+      presentation.save.mockReturnValueOnce(new Promise(() => {}))
+      render(tree())
+      fireEvent.click(button("New presentation"))
+      await screen.findByLabelText("Project title")
+      change("Slide content", "Private draft")
+      const save = button("Save presentation")
+      fireEvent.click(save)
+      expect(save).toBeDisabled()
+      expect(screen.getByLabelText("Slide content")).toBeDisabled()
+      const signal = presentation.save.mock.calls[0][3] as AbortSignal
+      fireEvent(window, new Event("tldw:auth-principal-changed"))
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+      expect(signal.aborted).toBe(true)
+    })
+
+    it("never offers to replace an unreadable project with a blank one", async () => {
+      workspaceStoreState.generatedArtifacts = [draft()]
+      presentation.load.mockRejectedValueOnce(new Error("Invalid file"))
+        .mockResolvedValueOnce({ title: "From the server", slides: [{ content: "Verified" }] })
+      render(tree())
+      fireEvent.click(button("Edit presentation"))
+      expect(await screen.findByRole("alert")).toHaveTextContent(/open/i)
+      expect(screen.queryByRole("button", { name: "Save presentation" })).toBeNull()
+      fireEvent.click(button("Retry"))
+      expect(await screen.findByLabelText("Slide content")).toHaveValue("Verified")
+      expect(button("Save presentation")).toBeDisabled()
+      fireEvent.click(button("Cancel"))
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+      expect(presentation.save).not.toHaveBeenCalled()
+    })
+
+    it("leaves non-draft, unpinned and PDF outputs read-only and hides creation in local workspaces", () => {
+      presentation.canonical.mockReturnValue(false)
+      workspaceStoreState.generatedArtifacts = [
+        draft({ id: "accepted", reviewStatus: "accepted" }),
+        draft({ id: "unpinned", versionMetadata: undefined, presentationId: "unversioned" }),
+        draft({ id: "pdf", versionMetadata: { studioFile: {
+          display_name: "file.pdf", mime_type: "application/pdf", size_bytes: 42, sha256: "f".repeat(64)
+        } } })
+      ]
+      render(tree())
+      expect(screen.queryByRole("button", { name: "New presentation" })).toBeNull()
+      expect(screen.queryByRole("button", { name: "Edit presentation" })).toBeNull()
+    })
   })
 
   it("opens plain synced JSON slides as text and keeps the authenticated original download", async () => {

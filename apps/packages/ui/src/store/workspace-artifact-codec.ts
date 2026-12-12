@@ -252,3 +252,26 @@ export const getStoredWorkspaceFileRef = (artifact: GeneratedArtifact) => {
     size: file.size_bytes, sha256: file.sha256,
   }
 }
+
+/** Before the first edit a generated card resolves its exact saved Slides revision. */
+export const getWorkspaceProjectRef = (artifact: GeneratedArtifact) => {
+  if (artifact.type !== "slides" || artifact.status !== "completed" ||
+      (artifact.reviewStatus ?? "draft") !== "draft" || artifact.removedFromStudio ||
+      !hasWorkspaceArtifactOriginEvidence(artifact))
+    throw new Error("Open a saved presentation draft in this workspace.")
+  if (artifact.versionMetadata?.studioFile !== undefined) {
+    const file = getStoredWorkspaceFileRef(artifact)
+    if (!("sha256" in file) || file.format !== "json")
+      throw new Error("Only structured presentations can be edited.")
+    return file
+  }
+  const { workspaceArtifactId: id, workspaceArtifactVersion: version, presentationId, presentationVersion } = artifact
+  if (!id || !Number.isSafeInteger(version) || !version || version < 1 ||
+      !presentationId?.trim() || !Number.isSafeInteger(presentationVersion) || !presentationVersion || presentationVersion < 1)
+    throw new Error("The original presentation revision is unavailable.")
+  return {
+    id, version, presentationId, presentationVersion,
+    name: "Presentation.json", mimeType: "application/json", sha256: null,
+    size: 128 * 1024 * 1024,
+  }
+}

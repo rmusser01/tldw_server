@@ -134,6 +134,12 @@ def _file_fields(row: dict, version: dict, descriptor: dict) -> dict:
     client = version["workspaceClient"]
     handles = ("presentationId", "presentationVersion", "serverId", "audioFormat")
     updates = {"version_metadata": version, "export_refs": []}
+    # A verification verdict describes the old slide text, never the replacement.
+    if (
+        row.get("artifact_type") == "slides"
+        and _mapping(row.get("producer_metadata", {})).get("producerType") == "research_workspace_claim_verification"
+    ):
+        updates["producer_metadata"] = {}
     if row.get("export_refs") or any(key in client for key in handles):
         updates["producer_metadata"] = {}
     for key in handles:
@@ -147,6 +153,8 @@ def native_file_updates(db: Any, row: dict, descriptor: dict) -> dict:
     client = {"schemaVersion": 1, "id": row["id"], **_client(row)}
     data = {k: v for k, v in _mapping(client.get("data", {})).items() if k not in _AUDIO_DATA}
     _include_deck_source(db, row, client, data)
+    if row["artifact_type"] == "slides":
+        data.pop("claimVerification", None)
     client["data"] = data
     version = {**row.get("version_metadata", {}), "workspaceClient": client}
     old = _mapping(version.get("studioFile", {}))

@@ -123,6 +123,24 @@ def describe_file(kind: str, name: str, data: bytes) -> dict:
     ext, mime = _format(kind, name)
     if not isinstance(data, bytes) or not 0 < len(data) <= MAX_FILE_BYTES or not _matches(ext, data):
         raise ValueError("Unsupported or invalid Studio file")
+    return _descriptor(name, mime, data)
+
+
+def describe_project(name: str, data: bytes) -> tuple[str, dict]:
+    """Validate the first workspace revision and derive its card title and manifest."""
+    from .research_studio_deck import read_deck
+
+    ext, mime = _format("slides", name)
+    if ext != "json":
+        raise ValueError("A workspace presentation requires a structured deck")
+    title = read_deck(data)["title"]
+    if not title.strip() or "\0" in title or len(title) > 1024:
+        raise ValueError("Invalid workspace presentation title")
+    title.encode("utf-8")  # Reject unpaired surrogates before writing a database text column.
+    return title, _descriptor(name, mime, data)
+
+
+def _descriptor(name: str, mime: str, data: bytes) -> dict:
     return {
         "display_name": name,
         "mime_type": mime,

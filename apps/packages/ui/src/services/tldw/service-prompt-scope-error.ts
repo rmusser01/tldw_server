@@ -227,7 +227,17 @@ export const isServicePromptRequestPath = (
     return ["PATCH", "DELETE"].includes(requestMethod)
   if (/^\/api\/v1\/workspaces\/[^/]+\/artifacts$/.test(pathname)) return ["GET", "POST"].includes(requestMethod)
   if (/^\/api\/v1\/workspaces\/[^/]+\/artifacts\/[^/]+$/.test(pathname)) return requestMethod === "PUT"
-  if (/^\/api\/v1\/workspaces\/[^/]+\/artifacts\/[^/]+\/file$/.test(pathname)) return requestMethod === "GET"
+  if (/^\/api\/v1\/workspaces\/[^/]+\/artifacts\/[^/]+\/file$/.test(pathname)) {
+    if (requestMethod === "GET") return true
+    if (requestMethod !== "PUT" || String(path).includes("#")) return false
+    const query = new URLSearchParams(String(path).slice(pathname.length))
+    const version = query.get("version")
+    const filename = query.get("filename")
+    return query.size === 2 && version !== null &&
+      /^(0|[1-9][0-9]*)$/.test(version) && Number.isSafeInteger(Number(version)) &&
+      filename !== null && filename === filename.trim() && !filename.includes("..") &&
+      !/^[.]|[<>:"/\\|?*\p{C}]/u.test(filename) && /\.json$/i.test(filename)
+  }
   if (/^\/api\/v1\/research\/runs\/[^/]+\/bundle$/.test(pathname)) return requestMethod === "GET"
   if (pathname === "/api/v1/users/storage") return requestMethod === "GET"
   if (pathname === "/api/v1/users/me/profile") return ["GET", "PATCH"].includes(requestMethod)
