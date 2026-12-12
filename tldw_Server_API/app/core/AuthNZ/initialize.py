@@ -45,6 +45,7 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError as AuthNZDa
 from tldw_Server_API.app.core.AuthNZ.migrations import check_migration_status, ensure_authnz_tables
 from tldw_Server_API.app.core.AuthNZ.monitoring import get_authnz_monitor
 from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService
+from tldw_Server_API.app.core.AuthNZ.pg_setup_scope import coordinated_pg_setup
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings, reset_settings
 from tldw_Server_API.app.core.AuthNZ.username_utils import normalize_admin_username
@@ -524,6 +525,7 @@ def _allow_unrepresentable_status_text() -> None:
         reconfigure(errors="backslashreplace")
 
 
+@coordinated_pg_setup()
 async def setup_database():
     """Setup database and run migrations"""
     _allow_unrepresentable_status_text()

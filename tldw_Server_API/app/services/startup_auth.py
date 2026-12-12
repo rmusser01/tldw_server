@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
+from tldw_Server_API.app.core.AuthNZ.pg_setup_scope import coordinated_pg_setup
 from tldw_Server_API.app.core.testing import is_explicit_pytest_runtime
 
 if TYPE_CHECKING:
@@ -171,6 +172,7 @@ async def _validate_pg_serving_schema(db_pool: DatabasePool) -> bool:
     return True
 
 
+@coordinated_pg_setup()
 async def _ensure_pg_extras(db_pool: DatabasePool) -> None:
     """Ensure additive PostgreSQL-only AuthNZ tables when a PG pool is active."""
     try:
