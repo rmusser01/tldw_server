@@ -71,7 +71,7 @@ class EvalReadabilityConfig(BaseAdapterConfig):
         ["flesch_kincaid", "gunning_fog"], description="Readability metrics to compute"
     )
     target_grade_level: int | None = Field(
-        None, ge=1, le=20, description="Target reading grade level"
+        None, ge=1, le=20, description="Maximum Flesch-Kincaid grade level (inclusive)"
     )
 
 
@@ -83,4 +83,5 @@ class ContextWindowCheckConfig(BaseAdapterConfig):
     max_percentage: float = Field(
         90.0, ge=0, le=100, description="Maximum allowed context usage percentage"
     )
-    encoding: str | None = Field(None, description="Specific encoding to use")
+    reserve_tokens: int = Field(0, ge=0, description="Minimum tokens to reserve for the response")
+    encoding: str | None = Field(None, description="Specific tiktoken encoding to use")
