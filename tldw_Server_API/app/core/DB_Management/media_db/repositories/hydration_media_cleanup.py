@@ -12,6 +12,10 @@ from urllib.parse import quote
 
 from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import execution_json
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_files_repository import MediaFilesRepository
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.structure_index_ops import (
+    _parents_at_offsets,
+    _structure_from_chunks,
+)
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike
@@ -26,6 +30,7 @@ _INCOMPLETE = "native_erasure_hydration_media_incomplete"
 # Extra mutations or derived events leave the import unresolved.
 _ENTITIES = ("Media", "DocumentVersions", "MediaFiles")
 _MAX_HISTORY = 7
+_MAX_EDITED_HISTORY = 256
 _TRASH_FIELDS = {"is_trash", "trash_date", "last_modified", "version"}
 _CHAT_METADATA_FIELDS = ("source_chat_id", "source_message_id", "hydration_job_id")
 _LIBRARY_METADATA_FIELDS = {"source", "source_file_id", "filename", "mime_type", "sha256"}
@@ -92,6 +97,7 @@ def hydration_media_references(db: MediaDbLike, conn: sqlite3.Connection) -> set
 
 def _hydration_history(
     conn: sqlite3.Connection, *, owner: str, media_id: int, identities: tuple[str, str, str],
+    version_uuids: tuple[str, ...] = (), limit: int = _MAX_HISTORY,
 ) -> list[dict]:
     """Read the exact identities and check for additional Media-linked journal copies."""
     media_uuid = identities[0]
@@ -99,13 +105,14 @@ def _hydration_history(
         """SELECT change_id, entity, entity_uuid, operation, version, client_id, org_id, team_id, payload
            FROM main.sync_log
            WHERE entity_uuid IN (?, ?, ?)
+              OR (entity='DocumentVersions' AND entity_uuid IN (SELECT value FROM json_each(?)))
               OR (entity='MediaKeywords' AND substr(entity_uuid,1,37)=?)
               OR CAST(json_extract(payload,'$.media_id') AS TEXT)=?
               OR json_extract(payload,'$.media_uuid')=?
            ORDER BY change_id LIMIT ?""",
-        (*identities, media_uuid + "_", str(media_id), media_uuid, _MAX_HISTORY + 1),
+        (*identities, execution_json(version_uuids), media_uuid + "_", str(media_id), media_uuid, limit + 1),
     ).fetchall()
-    if len(rows) > _MAX_HISTORY or any(
+    if len(rows) > limit or any(
         row["client_id"] != owner or row["org_id"] is not None or row["team_id"] is not None for row in rows
     ):
         raise ValueError(UNQUALIFIED)
@@ -154,6 +161,8 @@ def hydration_history_for_retirement(
         return []
     if verify:
         raise ValueError(_INCOMPLETE)
+    if retained_metadata is not None and retained_metadata.before is not None:
+        raise ValueError(RETAINED)
     rows, update = _separate_metadata_update(rows)
     digest = _creation_digest(rows[:-1], identities)
     if update is None and digest != creation_digest:
@@ -197,13 +206,20 @@ class RetainedHydrationMetadataProof:
 
     history: str
     provenance: tuple[str, ...]
+    before: str | None = None
+    through: int | None = None
 
     def to_metadata(self) -> dict:
-        return {"history": self.history, "provenance": list(self.provenance)}
+        encoded = {"history": self.history, "provenance": list(self.provenance)}
+        if self.before is not None:
+            encoded.update(before=self.before, through=self.through)
+        return encoded
 
     @classmethod
     def from_metadata(cls, raw: dict) -> RetainedHydrationMetadataProof:
-        if type(raw) is not dict or raw.keys() != {"history", "provenance"}:
+        if type(raw) is not dict or raw.keys() not in (
+            {"history", "provenance"}, {"history", "provenance", "before", "through"},
+        ):
             raise ValueError(UNQUALIFIED)
         history, provenance = raw["history"], raw["provenance"]
         if (
@@ -212,7 +228,13 @@ class RetainedHydrationMetadataProof:
                    for value in (history, *provenance))
         ):
             raise ValueError(UNQUALIFIED)
-        return cls(history, tuple(provenance))
+        before, through = raw.get("before"), raw.get("through")
+        if "before" in raw and (
+            type(before) is not str or re.fullmatch(r"[a-f0-9]{64}", before) is None
+            or type(through) is not int or not 0 < through < 2**63
+        ):
+            raise ValueError(UNQUALIFIED)
+        return cls(history, tuple(provenance), before, through)
 
 
 @dataclass(frozen=True)
@@ -240,8 +262,15 @@ def verify_hydration_metadata_provenance(
         """WITH copies(metadata) AS (
                SELECT safe_metadata FROM main.DocumentVersions
                UNION ALL
-               SELECT CASE WHEN json_valid(payload) THEN json_extract(payload,'$.safe_metadata') END
-               FROM main.sync_log
+               SELECT metadata FROM main.UnvectorizedMediaChunks
+               UNION ALL
+               SELECT extra_metadata FROM main.VisualDocuments
+               UNION ALL
+               SELECT payload FROM main.sync_log
+               UNION ALL
+               SELECT field.value FROM main.sync_log log,
+                   json_each(CASE WHEN json_valid(log.payload) THEN log.payload END) field
+               WHERE field.key IN ('safe_metadata','metadata','extra_metadata')
            )
            SELECT field.key, field.atom FROM copies, json_tree(CASE WHEN json_valid(metadata) THEN metadata END) field
            WHERE field.type='text' AND field.key IN (?,?,?)""",
@@ -379,11 +408,20 @@ def prepare_retained_hydration_metadata(
         state = _retained_hydration_metadata(
             conn, owner=owner, media_id=media_id, identities=identities, storage_path=storage_path,
         )
+        if state.before == creation_digest:
+            return RetainedHydrationMetadataProof(state.after, state.provenance)
+    except (ValueError, TypeError, KeyError, IndexError, RecursionError):
+        pass
+    try:
+        state = _edited_hydration_state(conn, owner, media_id, identities, storage_path)
+        provenance = _edited_hydration_origin(state, owner, identities, creation_digest)
+        through = state.history[-1]["change_id"]
+        cleaned = _sanitize_edited_hydration(state, owner, provenance)
+        return RetainedHydrationMetadataProof(
+            cleaned.digest(through), provenance, state.digest(through), through,
+        )
     except (ValueError, TypeError, KeyError, IndexError, RecursionError):
         return None
-    if state.before == creation_digest:
-        return RetainedHydrationMetadataProof(state.after, state.provenance)
-    return None
 
 
 def settle_retained_hydration_metadata(
@@ -391,6 +429,11 @@ def settle_retained_hydration_metadata(
     storage_path: str, creation_digest: str, proof: RetainedHydrationMetadataProof, verify: bool,
 ) -> None:
     """Rewrite the exact creation event and canonical metadata in one versioned transaction."""
+    if proof.before is not None:
+        _settle_edited_hydration_metadata(
+            db, conn, owner, media_id, identities, storage_path, creation_digest, proof, verify=verify,
+        )
+        return
     args = {"owner": owner, "media_id": media_id, "identities": identities, "storage_path": storage_path}
     state = _retained_hydration_metadata(conn, **args)
     if state.after != proof.history:
@@ -414,4 +457,339 @@ def settle_retained_hydration_metadata(
                        timestamp=now)
     observed = _retained_hydration_metadata(conn, **args)
     if observed.before is not None or observed.after != proof.history:
+        raise ValueError(_INCOMPLETE)
+
+
+@dataclass(frozen=True)
+class _EditedHydrationState:
+    """The retained item and its bounded, owner-scoped document history."""
+
+    media: dict
+    original: dict
+    documents: list[dict]
+    chunks: list[dict]
+    structure: list[dict]
+    history: list[dict]
+
+    def digest(self, through: int) -> str:
+        # SQLite assigns the change IDs of the appended cleanup updates. Their
+        # order and payloads are exact, independent of unrelated writes.
+        rows = [
+            {**row, "change_id": None} if row["change_id"] is None or row["change_id"] > through else row
+            for row in self.history
+        ]
+        data = [self.media, self.original, self.documents, self.chunks, self.structure, rows]
+        return hashlib.sha256(execution_json(data).encode("utf-8")).hexdigest()
+
+
+def _require_edited_media_history(
+    media: dict, original: dict, history: list[dict],
+) -> int:
+    """Qualify ordinary library updates and text-only reprocessing."""
+    media_version = 0
+    reprocessed_at = 0
+    file_creations = 0
+    allowed = {"Media", "MediaFiles", "MediaKeywords", "DocumentVersions", "UnvectorizedMediaChunks"}
+    for event in history:
+        entity, operation = event["entity"], event["operation"]
+        if entity not in allowed or (
+            entity == "MediaFiles" and (operation != "create" or event["entity_uuid"] != original["uuid"])
+        ):
+            raise ValueError(RETAINED)
+        if entity == "MediaFiles":
+            file_creations += 1
+        if entity == "UnvectorizedMediaChunks":
+            payload = json.loads(event["payload"])
+            if (
+                operation != "create" or event["version"] != 1 or not isinstance(payload, dict)
+                or payload.get("media_uuid") != media["uuid"] or payload.get("media_id") != media["id"]
+                or payload.get("uuid") != event["entity_uuid"] or payload.get("is_processed") != 0
+            ):
+                raise ValueError(RETAINED)
+        if entity != "Media":
+            continue
+        media_version += 1
+        if (
+            event["entity_uuid"] != media["uuid"] or event["version"] != media_version
+            or operation != ("create" if media_version == 1 else "update")
+        ):
+            raise ValueError(RETAINED)
+        payload = json.loads(event["payload"])
+        if not isinstance(payload, dict):
+            raise ValueError(RETAINED)
+        if payload.keys() == {"last_modified", "chunking_status"} and payload["chunking_status"] == "completed":
+            reprocessed_at = event["change_id"]
+            continue
+        if (
+            payload.get("vector_processing") != 0 or payload.get("chunking_status") not in {"pending", "completed"}
+            or payload.get("system_operation_id") is not None
+            or any(payload.get(key) != media[key] for key in (
+                "uuid", "client_id", "visibility", "owner_user_id", "source_hash", "url",
+            ))
+        ):
+            raise ValueError(RETAINED)
+    if media_version != media["version"] or file_creations != 1:
+        raise ValueError(RETAINED)
+    return reprocessed_at
+
+
+def _require_current_chunks(chunks: list[dict], history: list[dict], reprocessed_at: int) -> None:
+    """Match the current chunks to the creation batch just before reprocessing committed."""
+    group = []
+    previous = reprocessed_at
+    for event in reversed(history):
+        if event["entity"] == "UnvectorizedMediaChunks" and event["change_id"] >= reprocessed_at:
+            raise ValueError(RETAINED)
+        if event["change_id"] >= reprocessed_at:
+            continue
+        if event["entity"] != "UnvectorizedMediaChunks" or event["change_id"] != previous - 1:
+            break
+        group.append(json.loads(event["payload"]))
+        previous = event["change_id"]
+    if len(chunks) != len(group):
+        raise ValueError(RETAINED)
+    for chunk, payload in zip(chunks, reversed(group), strict=True):
+        if any(chunk[key] != value for key, value in payload.items() if key != "media_uuid"):
+            raise ValueError(RETAINED)
+
+
+def _require_chunk_structure(chunks: list[dict], structure: list[dict], owner: str) -> None:
+    """Check the published projection against the same structure rules as the writer."""
+    if not structure:
+        return
+    inputs = [{**chunk, "metadata": json.loads(chunk["metadata"]) if chunk["metadata"] else None} for chunk in chunks]
+    if any(chunk["metadata"] is not None and not isinstance(chunk["metadata"], dict) for chunk in inputs):
+        raise ValueError(RETAINED)
+    sections, paragraphs = _structure_from_chunks(inputs, "chunk_text")
+    if len(structure) != len(sections) + len(paragraphs):
+        raise ValueError(RETAINED)
+    section_ids = {}
+    for expected, actual in zip(sections, structure[:len(sections)], strict=True):
+        parts = expected["parts"]
+        expected.update(kind="section", parent_id=section_ids.get(parts[:-1]), id=actual["id"])
+        section_ids[parts] = actual["id"]
+    ranked = sorted(sections, key=lambda row: (-row["level"], -row["start_char"], row["id"]))
+    parents = _parents_at_offsets(ranked, (row["start_char"] for row in paragraphs))
+    for expected in paragraphs:
+        expected["parent_id"] = parents.get(expected["start_char"])
+    fields = ("parent_id", "kind", "level", "title", "start_char", "end_char", "order_index", "path")
+    for actual, expected in zip(structure, [*sections, *paragraphs], strict=True):
+        if (
+            actual["client_id"] != owner or actual["version"] != 1 or actual["deleted"] != 0
+            or any(actual[key] != expected.get(key) for key in fields)
+        ):
+            raise ValueError(RETAINED)
+
+
+def _require_document_history(media: dict, documents: list[dict], history: list[dict]) -> None:
+    by_uuid: dict[str, list[dict]] = {item["uuid"]: [] for item in documents}
+    for row in history:
+        if row["entity"] == "DocumentVersions":
+            if row["entity_uuid"] not in by_uuid:
+                raise ValueError(RETAINED)
+            by_uuid[row["entity_uuid"]].append(row)
+    for document in documents:
+        events = by_uuid[document["uuid"]]
+        if (
+            document["deleted"] != 0 or document["client_id"] != media["client_id"]
+            or not events or len(events) != document["version"]
+        ):
+            raise ValueError(RETAINED)
+        for version, event in enumerate(events, 1):
+            payload = json.loads(event["payload"])
+            if (
+                not isinstance(payload, dict) or event["version"] != version
+                or event["operation"] != ("create" if version == 1 else "update")
+            ):
+                raise ValueError(RETAINED)
+            if version == 1:
+                if payload.get("media_uuid") != media["uuid"] or any(payload.get(key) != document[key] for key in (
+                    "media_id", "uuid", "version_number", "client_id", "content", "prompt", "analysis_content",
+                )):
+                    raise ValueError(RETAINED)
+            elif payload.keys() != {"safe_metadata"}:
+                raise ValueError(RETAINED)
+        if payload.get("safe_metadata") != document["safe_metadata"]:
+            raise ValueError(RETAINED)
+
+
+def _edited_hydration_state(
+    conn: sqlite3.Connection, owner: str, media_id: int, identities: tuple[str, str, str], storage_path: str,
+) -> _EditedHydrationState:
+    media_uuid, version_uuid, file_uuid = identities
+    media = conn.execute(
+        """SELECT * FROM main.Media WHERE id=? AND uuid=? AND owner_user_id=? AND client_id=?
+           AND deleted=0 AND visibility='personal' AND org_id IS NULL AND team_id IS NULL
+           AND system_operation_id IS NULL AND vector_embedding IS NULL AND vector_processing=0
+           AND chunking_status IN ('pending','completed')""",
+        (media_id, media_uuid, int(owner), owner),
+    ).fetchone()
+    files = conn.execute("SELECT * FROM main.MediaFiles WHERE media_id=? LIMIT 2", (media_id,)).fetchall()
+    if media is None or len(files) != 1:
+        raise ValueError(RETAINED)
+    original = files[0]
+    if (
+        original["uuid"] != file_uuid or original["storage_path"] != storage_path or original["client_id"] != owner
+        or original["file_type"] != "original" or original["deleted"] != 0 or original["version"] != 1
+        or conn.execute(
+            """SELECT 1 FROM main.Transcripts WHERE media_id=:id
+               UNION ALL SELECT 1 FROM main.MediaChunks WHERE media_id=:id
+               UNION ALL SELECT 1 FROM main.VisualDocuments WHERE media_id=:id LIMIT 1""",
+            {"id": media_id},
+        ).fetchone()
+    ):
+        raise ValueError(RETAINED)
+    documents = [dict(row) for row in conn.execute(
+        """SELECT id,media_id,uuid,version_number,version,client_id,deleted,content,prompt,analysis_content,
+                  safe_metadata,created_at,prev_version,merge_parent_uuid
+           FROM main.DocumentVersions WHERE media_id=? ORDER BY version_number LIMIT ?""",
+        (media_id, _MAX_EDITED_HISTORY + 1),
+    )]
+    versions = tuple(row["uuid"] for row in documents)
+    if not 1 <= len(documents) <= _MAX_EDITED_HISTORY or version_uuid not in versions:
+        raise ValueError(RETAINED)
+    history = _hydration_history(
+        conn, owner=owner, media_id=media_id, identities=identities, version_uuids=versions, limit=_MAX_EDITED_HISTORY,
+    )
+    media, original = dict(media), dict(original)
+    reprocessed_at = _require_edited_media_history(media, original, history)
+    _require_document_history(media, documents, history)
+    chunks = [dict(row) for row in conn.execute(
+        "SELECT * FROM main.UnvectorizedMediaChunks WHERE media_id=? ORDER BY id LIMIT ?",
+        (media_id, _MAX_EDITED_HISTORY + 1),
+    )]
+    structure = [dict(row) for row in conn.execute(
+        "SELECT * FROM main.DocumentStructureIndex WHERE media_id=? ORDER BY id LIMIT ?",
+        (media_id, _MAX_EDITED_HISTORY + 1),
+    )]
+    if len(chunks) > _MAX_EDITED_HISTORY or len(structure) > _MAX_EDITED_HISTORY:
+        raise ValueError(RETAINED)
+    _require_current_chunks(chunks, history, reprocessed_at)
+    _require_chunk_structure(chunks, structure, owner)
+    return _EditedHydrationState(media, original, documents, chunks, structure, history)
+
+
+def _edited_hydration_origin(
+    state: _EditedHydrationState, owner: str, identities: tuple[str, str, str], creation_digest: str,
+) -> tuple[str, ...]:
+    """Read provenance only from the unchanged, receipt-bound creation prefix."""
+    last_creation = next((event["change_id"] for event in state.history if event["entity"] == "MediaFiles"), None)
+    if last_creation is None:
+        raise ValueError(RETAINED)
+    creation = [event for event in state.history if event["change_id"] <= last_creation]
+    if _creation_digest(creation, identities) != creation_digest:
+        raise ValueError(RETAINED)
+    original = next(row for row in creation if row["entity"] == "DocumentVersions")
+    metadata = json.loads(json.loads(original["payload"])["safe_metadata"])
+    if (
+        not isinstance(metadata, dict) or metadata.keys() != _LIBRARY_METADATA_FIELDS.union(_CHAT_METADATA_FIELDS)
+        or metadata["source"] != "openwebui" or not isinstance(metadata["hydration_job_id"], str)
+        or not metadata["hydration_job_id"] or not isinstance(metadata["source_file_id"], str)
+        or not metadata["source_file_id"]
+        or any(metadata[key] is not None and not isinstance(metadata[key], str) for key in _CHAT_METADATA_FIELDS)
+    ):
+        raise ValueError(RETAINED)
+    url = f"openwebui://user/{owner}/file/{quote(metadata['source_file_id'], safe='')}"
+    if (
+        state.media["url"] != url or metadata["sha256"] != state.media["source_hash"]
+        or metadata["sha256"] != state.original["checksum"]
+        or metadata["filename"] != state.original["original_filename"] or metadata["mime_type"] != state.original["mime_type"]
+    ):
+        raise ValueError(RETAINED)
+    return tuple(_provenance_digest(key, metadata[key]) for key in _CHAT_METADATA_FIELDS if metadata[key] is not None)
+
+
+def _metadata_object(pairs: list[tuple]) -> dict:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError(RETAINED)
+    return obj
+
+
+def _without_chat_provenance(value: object, provenance: set[str]) -> object:
+    if isinstance(value, dict):
+        return {key: _without_chat_provenance(item, provenance) for key, item in value.items()
+                if key not in _CHAT_METADATA_FIELDS or not isinstance(item, str)
+                or _provenance_digest(key, item) not in provenance}
+    if isinstance(value, list):
+        return [_without_chat_provenance(item, provenance) for item in value]
+    return value
+
+
+def _strip_edited_metadata(raw: str | None, provenance: set[str]) -> str | None:
+    if raw is None:
+        return None
+    metadata = json.loads(raw, object_pairs_hook=_metadata_object)
+    if not isinstance(metadata, dict):
+        raise ValueError(RETAINED)
+    cleaned = _without_chat_provenance(metadata, provenance)
+    return execution_json(cleaned) if cleaned != metadata else raw
+
+
+def _sanitize_edited_hydration(
+    state: _EditedHydrationState, owner: str, provenance: tuple[str, ...],
+) -> _EditedHydrationState:
+    """Plan exact metadata rewrites while preserving independently edited values."""
+    keys = set(provenance)
+    history = []
+    documents = []
+    for event in state.history:
+        if event["entity"] == "DocumentVersions":
+            fields = json.loads(event["payload"])
+            before = fields.get("safe_metadata")
+            after = _strip_edited_metadata(before, keys)
+            if after != before:
+                event = {**event, "payload": execution_json({**fields, "safe_metadata": after})}
+        history.append(event)
+    for document in state.documents:
+        cleaned = _strip_edited_metadata(document["safe_metadata"], keys)
+        if cleaned != document["safe_metadata"]:
+            document = {**document, "version": document["version"] + 1, "safe_metadata": cleaned}
+            history.append({
+                "change_id": None, "entity": "DocumentVersions", "entity_uuid": document["uuid"],
+                "operation": "update", "version": document["version"], "client_id": owner, "org_id": None,
+                "team_id": None, "payload": json.dumps({"safe_metadata": cleaned}, separators=(",", ":")),
+            })
+        documents.append(document)
+    if len(history) > _MAX_EDITED_HISTORY:
+        raise ValueError(RETAINED)
+    return _EditedHydrationState(state.media, state.original, documents, state.chunks, state.structure, history)
+
+
+def _settle_edited_hydration_metadata(
+    db: MediaDbLike, conn: sqlite3.Connection, owner: str, media_id: int, identities: tuple[str, str, str],
+    storage_path: str, creation_digest: str, proof: RetainedHydrationMetadataProof, *, verify: bool,
+) -> None:
+    if proof.through is None:
+        raise ValueError(UNQUALIFIED)
+    args = conn, owner, media_id, identities, storage_path
+    state = _edited_hydration_state(*args)
+    digest = state.digest(proof.through)
+    if digest == proof.history:
+        return
+    if verify or digest != proof.before or _edited_hydration_origin(state, owner, identities, creation_digest) != proof.provenance:
+        raise ValueError(_INCOMPLETE)
+    cleaned = _sanitize_edited_hydration(state, owner, proof.provenance)
+    if cleaned.digest(proof.through) != proof.history:
+        raise ValueError(_INCOMPLETE)
+
+    for previous, edited in zip(state.history, cleaned.history[:len(state.history)], strict=True):
+        if previous["payload"] != edited["payload"] and conn.execute(
+            "UPDATE main.sync_log SET payload=? WHERE change_id=? AND payload=?",
+            (edited["payload"], previous["change_id"], previous["payload"]),
+        ).rowcount != 1:
+            raise ValueError(_INCOMPLETE)
+    now = db._get_current_utc_timestamp_str()
+    for previous, edited in zip(state.documents, cleaned.documents, strict=True):
+        if previous["version"] == edited["version"]:
+            continue
+        if conn.execute(
+            """UPDATE main.DocumentVersions SET safe_metadata=?, version=?, last_modified=?
+               WHERE id=? AND uuid=? AND version=?""",
+            (edited["safe_metadata"], edited["version"], now, edited["id"], edited["uuid"], previous["version"]),
+        ).rowcount != 1:
+            raise ValueError(_INCOMPLETE)
+        db._log_sync_event(conn, "DocumentVersions", edited["uuid"], "update", edited["version"],
+                           {"safe_metadata": edited["safe_metadata"]}, timestamp=now)
+    if _edited_hydration_state(*args).digest(proof.through) != proof.history:
         raise ValueError(_INCOMPLETE)
