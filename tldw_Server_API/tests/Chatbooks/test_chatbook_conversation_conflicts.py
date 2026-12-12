@@ -495,3 +495,60 @@ def test_reimported_twins_pair_with_the_copies_they_made(service, tmp_path):
         f"Earlier import detected for canonical conversation ID twin-2 (local conversation {copy_2}); skipped.",
     ]
     assert service.db.get_conversation_by_id(third_map["fork"])["parent_conversation_id"] == copy_1
+
+
+def test_a_fork_of_a_chat_skipped_by_id_keeps_the_message_it_was_forked_from(service, tmp_path):
+    """The parent's archive ids are the local ids, so the fork links to that chat and message."""
+    local_parent = _add_local_chat(service.db, "Trip", *TURNS)
+    local_messages = service.db.message_store.get_messages_for_conversation(local_parent)
+    parent = _chat(
+        "Trip",
+        "",
+        chat_id=local_parent,
+        messages=[
+            {"id": message["id"], "role": message["sender"], "content": message["content"]}
+            for message in local_messages
+        ],
+    )
+    fork = {
+        **_chat("Trip (fork)", "", chat_id="archive-fork", messages=_exported_messages(*TURNS, ("user", "Porto"))),
+        "parent_conversation_id": local_parent,
+        "root_id": local_parent,
+        "forked_from_message_id": local_messages[1]["id"],
+    }
+    id_map: dict[str, str] = {}
+
+    job = _import_chats(
+        service, tmp_path, [parent, fork], version=ChatbookVersion.V1_1, resolution=ConflictResolution.SKIP,
+        conversation_id_map=id_map,
+    )
+
+    assert (job.successful_items, job.skipped_items) == (1, 1), job.warnings
+    new_fork = service.db.get_conversation_by_id(id_map["archive-fork"])
+    assert (new_fork["parent_conversation_id"], new_fork["root_id"], new_fork["forked_from_message_id"]) == (
+        local_parent,
+        local_parent,
+        local_messages[1]["id"],
+    )
+
+
+def test_a_fork_message_from_another_chat_is_not_linked(service, tmp_path):
+    """The fork's message link is kept only when the message is in the parent chat it names."""
+    local_parent = _add_local_chat(service.db, "Trip", *TURNS)
+    elsewhere = _add_local_chat(service.db, "Elsewhere", *TURNS)
+    other_message = service.db.message_store.get_messages_for_conversation(elsewhere)[0]["id"]
+    fork = {
+        **_chat("Trip (fork)", "", chat_id="archive-fork", messages=_exported_messages(*TURNS, ("user", "Porto"))),
+        "parent_conversation_id": local_parent,
+        "root_id": local_parent,
+        "forked_from_message_id": other_message,
+    }
+    id_map: dict[str, str] = {}
+
+    _import_chats(
+        service, tmp_path, [fork], version=ChatbookVersion.V1_1, resolution=ConflictResolution.SKIP,
+        conversation_id_map=id_map,
+    )
+
+    new_fork = service.db.get_conversation_by_id(id_map["archive-fork"])
+    assert (new_fork["parent_conversation_id"], new_fork["forked_from_message_id"]) == (local_parent, None)

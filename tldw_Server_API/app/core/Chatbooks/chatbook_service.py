@@ -7112,6 +7112,14 @@ class ChatbookService:
                         if (raw_parent and raw_fork_msg)
                         else None
                     )
+                    if not resolved_fork_msg and raw_fork_msg and resolved_parent and resolved_parent == raw_parent:
+                        # The parent was kept by its id (skipped as already local), so its
+                        # archive message ids are local ids too: keep the one in that chat.
+                        kept = tx_conn.execute(
+                            "SELECT id FROM messages WHERE id = ? AND conversation_id = ? AND deleted = FALSE",
+                            (raw_fork_msg, raw_parent),
+                        ).fetchone()
+                        resolved_fork_msg = raw_fork_msg if kept else None
                     tx_conn.execute(
                         "UPDATE conversations SET root_id = ?, parent_conversation_id = ?, "
                         "forked_from_message_id = ? WHERE id = ? AND client_id = ?",
@@ -7500,8 +7508,9 @@ class ChatbookService:
     ) -> None:
         """Point fork lineage at the local chat an archive chat was skipped as an earlier import of.
 
-        A chat skipped by id keeps its forks' links because its archive id is the local
-        id. An earlier import has another id, so its forks resolve through these
+        A chat skipped by id keeps its forks' links because its archive chat and
+        message ids are the local ids (``_reconcile_imported_fork_lineage`` falls back
+        to them). An earlier import has other ids, so its forks resolve through these
         aliases instead. Its messages matched in order, so the archive's message ids
         map to the local ones by position.
         """
