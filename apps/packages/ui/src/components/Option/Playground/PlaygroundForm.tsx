@@ -3272,7 +3272,7 @@ export const PlaygroundForm = ({
           (proposal.settingsAccepted && proposal.template.rolePlay
             ? t(
                 "playground:composer.rolePlayScenePartialSaveError",
-                "Identity and behavior were applied, but scene settings could not be saved. Your draft is still here; retry Apply."
+                "The character was applied, but the scene couldn't be saved. Your changes are still here; retry Apply."
               )
             : t(
                 "playground:composer.rolePlayApplyError",

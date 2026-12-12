@@ -7218,7 +7218,7 @@ describe("PlaygroundForm role-play starter", () => {
     await user.click(screen.getByRole("button", { name: "Open instructions" }))
     const sheet = await screen.findByRole("dialog", { name: "Instructions" })
     expect(
-      within(sheet).getByText("In a saved character chat, these instructions replace Ada's own prompt. Leave the box empty to keep it.")
+      within(sheet).getByText("In a character chat like this, these instructions replace Ada's own prompt. Leave the box empty to keep it.")
     ).toBeInTheDocument()
   })
 

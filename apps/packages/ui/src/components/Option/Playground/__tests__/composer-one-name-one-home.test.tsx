@@ -364,8 +364,10 @@ describe("CC-08: one name and one home per composer feature", () => {
     }
     walk(composer, "composer")
     expect(offenders).toEqual([])
-    const sheet = readFileSync(path.resolve(srcRoot, "components/Option/Playground/RolePlaySetupDrawer.tsx"), "utf8")
-    expect(sheet).not.toMatch(/Identity and behavior were applied|Role-play layers/)
+    for (const file of ["RolePlaySetupDrawer.tsx", "PlaygroundForm.tsx"]) {
+      const source = readFileSync(path.resolve(srcRoot, "components/Option/Playground", file), "utf8")
+      expect(source, file).not.toMatch(/Identity and behavior were applied|Role-play layers/)
+    }
   })
 
   it("keeps character, scene and avatar in one Character & scene home", () => {
