@@ -197,19 +197,30 @@ def test_audio_transcriptions_minutes_op_id_ignores_client_request_id(
     monkeypatch.setattr(stt_adapter, "get_stt_provider_registry", lambda: _StubRegistry())
     monkeypatch.setattr(atlib, "convert_to_wav", lambda path, *_a, **_k: path)
 
+    from unittest.mock import AsyncMock, MagicMock
+
+    cost = AsyncMock(return_value=1)
+    monkeypatch.setattr(audio_tx.cost_units, "record_cost_units_for_entity", cost)
+    monkeypatch.setattr(audio_tx._enforcement, "enforcement_enabled", lambda: True)
+    monkeypatch.setattr(audio_tx._enforcement, "get_billing_enforcer", MagicMock())
     app = FastAPI()
+    app.dependency_overrides[audio_tx.get_billing_org_id] = lambda: 27
     app.dependency_overrides[get_request_user] = _fake_get_request_user
     app.include_router(audio_router, prefix="/api/v1/audio")
 
     with bypass_api_limits(app), TestClient(app) as client:
-        resp = client.post(
-            "/api/v1/audio/transcriptions",
-            headers={"X-API-KEY": TEST_API_KEY, "X-Request-ID": "replayed-req-id"},
-            files={"file": ("sample.wav", io.BytesIO(_make_wav_bytes()), "audio/wav")},
-            data={"model": "external:stub", "response_format": "json"},
-        )
-    assert resp.status_code == 200, resp.text
+        for _ in range(2):
+            resp = client.post(
+                "/api/v1/audio/transcriptions",
+                headers={"X-API-KEY": TEST_API_KEY, "X-Request-ID": "replayed-req-id"},
+                files={"file": ("sample.wav", io.BytesIO(_make_wav_bytes()), "audio/wav")},
+                data={"model": "external:stub", "response_format": "json"},
+            )
+            assert resp.status_code == 200, resp.text
     assert operation_ids and not any("replayed-req-id" in str(op) for op in operation_ids), operation_ids
+    charges = [call.kwargs for call in cost.await_args_list]
+    assert len(charges) == 2 and len({call["op_id"] for call in charges}) == 2
+    assert all("replayed-req-id" not in call["op_id"] for call in charges)
 
 
 @pytest.mark.asyncio

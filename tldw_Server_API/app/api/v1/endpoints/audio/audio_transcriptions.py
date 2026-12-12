@@ -11,6 +11,7 @@ import tempfile
 import time
 from pathlib import Path as PathLib
 from typing import Any, Optional
+from uuid import uuid4
 
 import soundfile as sf
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
@@ -448,6 +449,7 @@ async def create_transcription(
     Transcribes audio into the input language.
     """
     rid = ensure_request_id(request)
+    transcription_op_id = f"audio-transcription:{uuid4().hex}"
     request_started_at = time.perf_counter()
     metrics_provider = "other"
     metrics_model = str(model or "").strip()
@@ -1108,6 +1110,7 @@ async def create_transcription(
                     entity_scope="org",
                     entity_value=str(billing_org_id),
                     minutes=float(_billed_minutes),
+                    op_id=transcription_op_id,
                 )
             except _AUDIO_TRANSCRIPTIONS_NONCRITICAL_EXCEPTIONS:
                 pass  # fail-open
