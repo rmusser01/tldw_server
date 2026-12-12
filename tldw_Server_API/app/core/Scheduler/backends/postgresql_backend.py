@@ -94,8 +94,8 @@ class PostgreSQLBackend(QueueBackend):
             raise
         except Exception as e:
             await self.disconnect()
-            logger.error(f"Failed to connect to PostgreSQL: {e}")
-            raise BackendError(f"Connection failed: {e}") from e
+            logger.bind(exception_type=type(e).__name__).error("Failed to connect to PostgreSQL")
+            raise BackendError("PostgreSQL connection failed") from None
 
     async def disconnect(self) -> None:
         """

@@ -1268,12 +1268,9 @@ async def _ensure_mfa_cache_available(session_manager: SessionManager, settings:
     try:
         if not getattr(session_manager, "_initialized", False):
             await session_manager.initialize()
-    except _AUTH_NONCRITICAL_EXCEPTIONS:
-        # If initialization fails, we'll fall through to the redis_client check below.
-        logger.debug(
-            "MFA cache init: session_manager.initialize() failed (redis_url={}); continuing to redis_client check.",
-            settings.REDIS_URL,
-            exc_info=True,
+    except _AUTH_NONCRITICAL_EXCEPTIONS as exc:
+        logger.bind(exception_type=type(exc).__name__).debug(
+            "MFA cache initialization failed. Checking for an existing Redis client."
         )
     if getattr(session_manager, "redis_client", None) is None:
         if test_context and _supports_ephemeral_stub(session_manager):

@@ -1034,3 +1034,31 @@ def test_watchlists_database_pins_backend_for_multi_query_write_operations(
     assert any("FROM sources WHERE id" in query for query in old_queries)
     assert any("INSERT INTO watchlist_sources" in query for query in old_queries)
     assert new_backend.execute_calls == []
+
+
+def test_analytics_startup_and_rotation_keep_distinct_targets_out_of_logs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The display label can be shared, but different databases still need separate bootstrap."""
+    old = _FakeBackend(label="old")
+    new = _FakeBackend(label="new")
+    old.config.connection_string = "postgresql://diag_user:diag_old@localhost/database?password=diag_query"
+    second_url = "postgresql://diag_user:diag_new@localhost/other?token=diag_value"
+    new.config.connection_string = second_url
+    # Existing tables alone cannot suppress bootstrap for a new database.
+    new.existing_tables.update(analytics_db.AnalyticsDatabase._REQUIRED_BOOTSTRAP_TABLES)
+    monkeypatch.setattr(new, "get_table_info", lambda table, connection: [{"name": "relevance_score_count"}])
+    backends = iter((old, new))
+    monkeypatch.setattr(analytics_db, "get_content_backend", lambda config: next(backends))
+    monkeypatch.setattr(analytics_db.AnalyticsDatabase, "_bootstrapped_backend_targets", set())
+    messages: list[str] = []
+    sink = analytics_db.logger.add(messages.append, format="{message} {extra}")
+    try:
+        db = analytics_db.AnalyticsDatabase(config=configparser.ConfigParser())
+        db._refresh_shared_backend_after_error()
+    finally:
+        analytics_db.logger.remove(sink)
+    assert old.create_tables_calls and new.create_tables_calls
+    assert db.backend.config.connection_string == second_url
+    assert sum("Analytics database initialized" in line and "postgresql" in line for line in messages) == 2
+    assert "diag_" not in "".join(messages)
