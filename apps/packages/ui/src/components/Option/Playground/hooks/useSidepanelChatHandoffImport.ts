@@ -39,6 +39,25 @@ type LiteralOptionControls = {
 // "carried": an extension copy that opened its new Character or Persona chat and
 // left the address; the hook holds it until it is imported or cancelled (W7-9a).
 type HandoffRoute = { id: string; field: "search" | "hash" | "carried"; webUi: boolean }
+type RouteAddress = { pathname: string; search: string; hash: string }
+// A held copy belongs to the chat its route opened: the address the hook went
+// to, or that address once the chat page consumes its character id (Playground
+// does after applying it). Any other address ends the hold, without a word.
+type CarriedHold = { route: HandoffRoute; at: string; consumed: string }
+const addressOf = (location: RouteAddress, consumed = false) => {
+  const params = new URLSearchParams(location.search)
+  if (consumed) {
+    params.delete("characterId")
+    params.delete("character_id")
+  }
+  params.sort()
+  return `${location.pathname}?${params}${location.hash}`
+}
+const holdFor = (route: HandoffRoute, path: string): CarriedHold => {
+  const queryIndex = path.indexOf("?")
+  const target = { pathname: queryIndex < 0 ? path : path.slice(0, queryIndex), search: queryIndex < 0 ? "" : path.slice(queryIndex), hash: "" }
+  return { route, at: addressOf(target), consumed: addressOf(target, true) }
+}
 type HandoffDraft = Pick<SidepanelChatHandoffPackage, "id" | "draft" | "pageContext" | "routeIntent"> & {
   hasText?: boolean
   literalOptions?: LiteralOptions
@@ -183,12 +202,12 @@ export function useSidepanelChatHandoffImport({
   const pendingChoiceRef = React.useRef<{ location: typeof location; draft: string; revision: number; isOwned: () => boolean } | null>(null)
   const locationRef = React.useRef(location)
   locationRef.current = location
-  const carriedRouteRef = React.useRef<HandoffRoute | null>(null)
-  // A carried copy stays current until a newer copy arrives in the address.
-  const routeIsCurrent = React.useCallback((current: { search: string; hash: string }, route: HandoffRoute) =>
-    route.field === "carried"
-      ? carriedRouteRef.current === route && !getHandoffRoute(current)
-      : matchesHandoffRoute(current, route), [])
+  const carriedHoldRef = React.useRef<CarriedHold | null>(null)
+  const routeIsCurrent = React.useCallback((current: RouteAddress, route: HandoffRoute) => {
+    if (route.field !== "carried") return matchesHandoffRoute(current, route)
+    const hold = carriedHoldRef.current
+    return hold?.route === route && addressOf(current) === hold.at
+  }, [])
   const draftValueRef = React.useRef(draftValue)
   draftValueRef.current = draftValue
   const handledHandoffIdsRef = React.useRef(new Map<string, { destinationKey: string; settled: boolean }>())
@@ -217,9 +236,12 @@ export function useSidepanelChatHandoffImport({
   }, [destinationKey, ready, retireConflict])
 
   React.useLayoutEffect(() => {
-    if (location.pathname !== "/chat") {
-      setImportReceipt(null)
-      carriedRouteRef.current = null
+    if (location.pathname !== "/chat") setImportReceipt(null)
+    const hold = carriedHoldRef.current
+    if (hold) {
+      const here = addressOf(location)
+      if (here === hold.consumed) hold.at = hold.consumed
+      else if (here !== hold.at) carriedHoldRef.current = null
     }
     retireConflict()
     return retireConflict
@@ -228,7 +250,7 @@ export function useSidepanelChatHandoffImport({
   const cleanRouteHandoff = React.useCallback((route: HandoffRoute) => {
     if (route.field === "carried") {
       // The address already names the new chat, not the copy.
-      if (carriedRouteRef.current === route) carriedRouteRef.current = null
+      if (carriedHoldRef.current?.route === route) carriedHoldRef.current = null
       return
     }
     const current = locationRef.current
@@ -362,7 +384,7 @@ export function useSidepanelChatHandoffImport({
   )
 
   React.useEffect(() => {
-    const route = getHandoffRoute(location) ?? carriedRouteRef.current
+    const route = getHandoffRoute(location) ?? carriedHoldRef.current?.route
     const handoffId = route?.id
     const previous = handoffId ? handledHandoffIdsRef.current.get(handoffId) : undefined
     if (!ready || location.pathname !== "/chat" || !route || !handoffId || (previous?.destinationKey === destinationKey && previous.settled && (!conflictOwnerRef.current || conflictOwnerRef.current.isOwned()))) return
@@ -382,7 +404,8 @@ export function useSidepanelChatHandoffImport({
 
       if (!handoff) {
         setConflict(null)
-        showInvalidFeedback()
+        // A held copy that expired ends quietly: the user may be anywhere by now.
+        if (route.field !== "carried") showInvalidFeedback()
         cleanRouteHandoff(route)
         return
       }
@@ -391,10 +414,10 @@ export function useSidepanelChatHandoffImport({
       // first and is offered there (W7-9a). Only the extension's own storage
       // carries this route; a link's character parameters stay retired.
       if (route.field === "search" && !route.webUi && handoff.routeIntent?.mode === "character") {
-        const carried: HandoffRoute = { id: route.id, field: "carried", webUi: false }
-        carriedRouteRef.current = carried
+        const path = buildCharacterChatPath({ characterId: handoff.routeIntent.characterId })
+        carriedHoldRef.current = holdFor({ id: route.id, field: "carried", webUi: false }, path)
         handledHandoffIdsRef.current.delete(route.id)
-        navigate(buildCharacterChatPath({ characterId: handoff.routeIntent.characterId }), { replace: true })
+        navigate(path, { replace: true })
         return
       }
 
