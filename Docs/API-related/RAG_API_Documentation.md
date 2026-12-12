@@ -45,12 +45,29 @@ Deployments may also enforce RBAC scopes and rate limits.
 | `POST` | `/cache/clear` | Clear RAG caches. |
 | `GET` | `/cache/warm` | Cache warmer status. |
 | `GET` | `/metrics/summary` | Recent RAG metrics summary. |
-| `GET` | `/costs/summary` | Cost tracking summary, when configured. |
+| `GET` | `/costs/summary` | Process-lifetime and current UTC day cost summaries. |
 | `GET` | `/batch/jobs` | Batch job state summary. |
 | `POST` | `/quality-gate` | Run a quality-gate check. |
 | `POST` | `/baseline/save` | Save a RAG regression baseline. |
 | `GET` | `/regression/check` | Load a stored regression baseline by `baseline_id`. |
 | `POST` | `/regression/check` | Compare current metrics against a stored regression baseline. |
+
+### Cost reporting
+
+When cost tracking is available, `GET /costs/summary` reports estimates for calls
+recorded by the serving process. Restarting the process resets both totals.
+The `summary` field retains lifetime totals (`summary_period` is `lifetime`).
+The `daily` field covers UTC midnight (inclusive `window_start`) through the
+following midnight (exclusive `window_end`). Each window has its own call
+count, token counts, cost, average, provider and model breakdowns, and last
+update. A window keeps up to 256 distinct labels per breakdown, grouping
+additional labels under `__other__`.
+
+Only daily spend above the default USD 10 reporting threshold produces a
+budget warning. The `daily_budget` object identifies `amount_usd` and
+`source` (`default`). This threshold does not enforce a spending limit.
+The tracker retains only the latest 1,024 individual calls for
+`get_summary(last_n=...)`. Eviction leaves both aggregate reports intact.
 
 ## Primary Request And Response Models
 
