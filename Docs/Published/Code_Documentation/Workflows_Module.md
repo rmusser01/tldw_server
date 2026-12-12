@@ -17,6 +17,7 @@ Key Endpoints
 
 - GET /api/v1/workflows/runs/{run_id}/events?limit=&since=&types=
   - Paged events stream for a run. Use since (event_seq) for incremental polling.
+    New events follow the latest stored sequence for that run, including after an import or upgrade with missing counters.
   - Example:
     curl -H "X-API-KEY: $API_KEY" "http://127.0.0.1:8000/api/v1/workflows/runs/$RUN_ID/events?limit=200"
 
