@@ -1013,7 +1013,7 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
       setPage(1)
       message.success(
         t('option:notesSearch.notebookMigratedToCollection', {
-          defaultValue: 'Created Smart Collection "{{name}}"',
+          defaultValue: 'Created smart collection "{{name}}"',
           name: notebook.name
         })
       )

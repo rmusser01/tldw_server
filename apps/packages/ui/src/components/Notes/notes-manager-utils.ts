@@ -1548,8 +1548,9 @@ export const buildNotebookDefaultName = (keywords: string[]): string => {
     .map((keyword) => keyword.replace(/\s+/g, ' ').trim())
     .filter(Boolean)
     .map((keyword) => keyword.charAt(0).toUpperCase() + keyword.slice(1))
-  if (pretty.length === 0) return 'Notebook'
-  return `${pretty.join(' + ')} Notebook`
+  // A saved filter is named after its tags; "Notebook" was a third name for it (R2-ORG-03).
+  if (pretty.length === 0) return 'Saved filter'
+  return pretty.join(' + ')
 }
 
 export const stripInlineMarkdownForToc = (value: string): string =>

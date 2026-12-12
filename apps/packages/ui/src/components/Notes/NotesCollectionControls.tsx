@@ -240,10 +240,10 @@ const NotesCollectionControls: React.FC<NotesCollectionControlsProps> = ({
               >
                 {rulesOpen
                   ? t('option:notesSearch.moodboardHideSmartRules', {
-                      defaultValue: 'Hide smart rules'
+                      defaultValue: 'Hide automatic matching'
                     })
                   : t('option:notesSearch.moodboardEditSmartRules', {
-                      defaultValue: 'Edit smart rules'
+                      defaultValue: 'Match notes automatically'
                     })}
               </Button>
               {rulesOpen ? (
@@ -270,7 +270,7 @@ const NotesCollectionControls: React.FC<NotesCollectionControlsProps> = ({
                       defaultValue: 'Auto-match text query'
                     })}
                     aria-label={t('option:notesSearch.moodboardRuleQueryLabel', {
-                      defaultValue: 'Smart rule query'
+                      defaultValue: 'Match notes containing'
                     })}
                   />
                   <Select
@@ -283,7 +283,7 @@ const NotesCollectionControls: React.FC<NotesCollectionControlsProps> = ({
                       defaultValue: 'Auto-match tags'
                     })}
                     aria-label={t('option:notesSearch.moodboardRuleTagsLabel', {
-                      defaultValue: 'Smart rule tags'
+                      defaultValue: 'Match notes tagged'
                     })}
                     options={availableKeywords.map((tag) => ({ label: tag, value: tag }))}
                   />

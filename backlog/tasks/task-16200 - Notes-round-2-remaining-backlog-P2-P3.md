@@ -65,6 +65,19 @@ ADR check: per item.
   - `out/p02l-after.json`: Save & new is in ⋯ at 1024 and 1279 and in the header at 1440.
   - stage2 class test updated. The 6 affected files pass 111/111.
   - The after-save reveal remains available if the owner still wants it.
+- R2-ORG-03 (one concept, many names). Owner default: "Smart collection / Matches automatically", and rename the reading-list page.
+  - Notes:
+    - "Edit/Hide smart rules" becomes "Match notes automatically" / "Hide automatic matching".
+    - The two fields become "Match notes containing" and "Match notes tagged".
+    - "Auto-matched" becomes "Matches automatically".
+    - "Convert to Smart Collection" becomes "Convert to smart collection", and the create toast now says "smart collection".
+    - The default saved-filter name drops its "Notebook" suffix (the tags, or "Saved filter").
+  - Reading-list page: every code default already said "Reading List", but the English locale overrode it with "Collections". The `en` values for `collections:title`, its offline and beta lines, and `option:header.modeCollections` now say "Reading List". Singular, to match the code defaults, rather than the report's "Reading lists". Other languages are unchanged.
+  - Tests: new collection-view test, red then green. The ORG-04 test uses the new field name. 11 collection and saved-filter files: 59/59. Typecheck: no new diagnostics.
+  - Live:
+    - `out/p19-after.json`: the /collections heading reads "Reading List", and the Collection view shows "Match notes automatically" with no "smart rule".
+    - `out/p19b.json`: the pages menu shows "Reading List", and "Collections" appears 0 times.
+  - Already failing before this branch, unaffected by the locale change: `src/components/Option/Collections` has 22 failures in 3 files (missing Router context; stale "Collections" text expectations), the same with the committed locale.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Definition of Done

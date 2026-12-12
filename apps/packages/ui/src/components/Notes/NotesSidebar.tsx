@@ -908,7 +908,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         data-testid="notes-notebook-migrate-collection"
                       >
                         {t('option:notesSearch.notebookMigrateToCollection', {
-                          defaultValue: 'Convert to Smart Collection'
+                          defaultValue: 'Convert to smart collection'
                         })}
                       </Button>
                     ) : null}
@@ -1357,9 +1357,9 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         const membership = String(note.membership_source || 'manual')
                         const membershipLabel =
                           membership === 'both'
-                            ? t('option:notesSearch.moodboardMembershipBoth', { defaultValue: 'Added + Auto-matched' })
+                            ? t('option:notesSearch.moodboardMembershipBoth', { defaultValue: 'Added + matches automatically' })
                             : membership === 'smart'
-                              ? t('option:notesSearch.moodboardMembershipSmart', { defaultValue: 'Auto-matched' })
+                              ? t('option:notesSearch.moodboardMembershipSmart', { defaultValue: 'Matches automatically' })
                               : t('option:notesSearch.moodboardMembershipManual', { defaultValue: 'Added' })
                         return (
                           <div

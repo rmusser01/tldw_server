@@ -41,6 +41,25 @@ describe('NotesSidebar Collection view (NL-13)', () => {
     expect(within(view).getByTestId('notes-moodboard-create')).toBeInTheDocument()
   })
 
+  it('uses one plain term for automatic matching (R2-ORG-03)', () => {
+    render(
+      <NotesSidebar
+        {...buildNotesSidebarProps({
+          listViewMode: 'moodboard',
+          moodboards: [collection],
+          selectedMoodboardId: 7,
+          selectedMoodboard: collection,
+          updateMoodboardRules: vi.fn(async () => true)
+        })}
+      />
+    )
+    const view = screen.getByTestId('notes-moodboard-view')
+    fireEvent.click(within(view).getByRole('button', { name: 'Match notes automatically' }))
+    const form = screen.getByTestId('notes-moodboard-smart-rules-form')
+    expect(within(form).getByRole('textbox', { name: 'Match notes containing' })).toBeInTheDocument()
+    expect(view).not.toHaveTextContent(/smart rule/i)
+  })
+
   it('keeps the Smart Rules form and its edits open when the save fails (R2-ORG-04)', async () => {
     const updateMoodboardRules = vi.fn(async () => false)
     render(
@@ -56,14 +75,14 @@ describe('NotesSidebar Collection view (NL-13)', () => {
     )
     fireEvent.click(screen.getByTestId('notes-moodboard-smart-rules-toggle'))
     const form = screen.getByTestId('notes-moodboard-smart-rules-form')
-    const query = within(form).getByRole('textbox', { name: /query/i })
+    const query = within(form).getByRole('textbox', { name: 'Match notes containing' })
     fireEvent.change(query, { target: { value: 'design systems' } })
     fireEvent.click(within(form).getByTestId('notes-moodboard-smart-rules-save'))
 
     await waitFor(() => expect(updateMoodboardRules).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(screen.getByTestId('notes-moodboard-smart-rules-save')).not.toBeDisabled())
     expect(screen.getByTestId('notes-moodboard-smart-rules-form')).toBeInTheDocument()
-    expect(within(screen.getByTestId('notes-moodboard-smart-rules-form')).getByRole('textbox', { name: /query/i })).toHaveValue('design systems')
+    expect(within(screen.getByTestId('notes-moodboard-smart-rules-form')).getByRole('textbox', { name: 'Match notes containing' })).toHaveValue('design systems')
   })
 
   it('gives the no-collections empty state a New collection action', () => {
