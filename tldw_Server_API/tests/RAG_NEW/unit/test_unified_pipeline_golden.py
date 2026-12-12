@@ -2,8 +2,8 @@
 
 Every case runs the pipeline against fixed fakes and records two things: the normalized
 result and a spy trace of every fake collaborator call (name, method, normalized arguments).
-The record is compared with ``unified_pipeline_golden.json``. The golden never changes after
-PR A: a diff is a behaviour change.
+The record is compared with ``unified_pipeline_golden.json``. A diff is a behaviour change. G16 reflects the
+live telemetry APIs after TASK-15721.2170 and TASK-15721.2171.
 
 Patch points: a fake goes on ``up`` where ``up`` binds the name, otherwise on the source
 module of a function-local import (``monkeypatch.setattr(<source module>, "<name>", fake)``).
@@ -14,6 +14,7 @@ the JSON instead of asserting.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import copy
 import dataclasses
@@ -303,6 +304,9 @@ class FakeReranker:
         for doc in ranked:
             doc.score = _RERANK_SCORES.get(doc.id, 0.0)
         return ranked
+
+
+_BASE_RERANK = FakeReranker.rerank
 
 
 def _install_base(monkeypatch: pytest.MonkeyPatch, rec: Recorder) -> None:
@@ -741,15 +745,25 @@ def _g16(mp: pytest.MonkeyPatch, rec: Recorder) -> None:
             rec.record("UnifiedFeedbackSystem", "record_search", **kwargs)
 
     class _Tracer:
-        async def trace(self, **kwargs: Any) -> None:
-            kwargs.pop("timings", None)  # wall times
-            kwargs.pop("trace_id", None)  # a fresh uuid
-            rec.record("Tracer", "trace", **kwargs)
+        def start_span(self, operation: str, *, trace_id: str) -> Any:
+            rec.record("Tracer", "start_span", operation=operation)
+            return _NS(trace_id=trace_id, span_id="span-16", attributes={})
+
+        def end_span(self, span: Any) -> None:
+            rec.record("Tracer", "end_span", status=span.status, **span.attributes)
 
     class _Monitor:
-        async def analyze(self, **kwargs: Any) -> dict[str, Any]:
-            rec.record("PerformanceMonitor", "analyze", document_count=kwargs.get("document_count"))
-            return {"bottleneck": "retrieval"}
+        def record_query(self, **kwargs: Any) -> None:
+            rec.record("PerformanceMonitor", "record_query", query=kwargs["query"], cache_hit=kwargs["cache_hit"])
+
+        def get_summary_stats(self) -> dict[str, Any]:
+            rec.record("PerformanceMonitor", "get_summary_stats")
+            return {"total_queries": 1}
+
+    async def _track_cost(context: Any) -> Any:
+        rec.record("cost", "track_llm_cost", query=context.query, response=context.response, **context.metadata["generation"])
+        context.metadata["cost"] = {"total": 0.0, "input_tokens": 5, "output_tokens": 9}
+        return context
 
     class _Span:
         def set_attribute(self, *args: Any, **kwargs: Any) -> None:
@@ -774,12 +788,12 @@ def _g16(mp: pytest.MonkeyPatch, rec: Recorder) -> None:
     mp.setattr(claims_engine, "_resolve_claims_llm_config", lambda: ("fake", "fake-model", None))
     mp.setattr(config_module, "settings", {"SERVER_CLIENT_ID": "golden"})
     mp.setattr(faithfulness, "FaithfulnessEvaluator", _Evaluator)
-    mp.setattr(up, "MetricsCollector", _Collector)
+    mp.setattr(up, "get_metrics_collector", _Collector)
     mp.setattr(up, "UnifiedFeedbackSystem", _Feedback)
-    mp.setattr(up, "Tracer", _Tracer)
-    mp.setattr(up, "PerformanceMonitor", _Monitor)
+    mp.setattr(up, "get_observability", lambda: _NS(tracer=_Tracer()))
+    mp.setattr(up, "get_monitor", _Monitor)
     mp.setattr(up, "get_telemetry_manager", lambda: _Telemetry())
-    mp.setattr(up, "track_llm_cost", _spy_async(rec, "cost", "track_llm_cost", lambda **kw: {"usd": 0.0}))
+    mp.setattr(up, "track_llm_cost", _track_cost)
 
 
 @_patch_set("G17")
@@ -1047,6 +1061,22 @@ async def run_case(
         seed(monkeypatch)
     if case.entry == "batch":
         monkeypatch.setenv("RAG_BATCH_DISABLE_CLUSTERING", "1")  # clustering embeds; keep it off
+    if name == "G18_batch":
+        # Factory workers can finish in either order. Synchronize these two fakes so
+        # the trace still requires concurrent retrieval and exactly one rerank per query.
+        ready, recorded = asyncio.Event(), asyncio.Event()
+
+        async def ordered_rerank(self: FakeReranker, query: str, *args: Any, **kwargs: Any) -> list[Document]:
+            if query == "q1":
+                await asyncio.wait_for(ready.wait(), timeout=2)
+                result = await _BASE_RERANK(self, query, *args, **kwargs)
+                recorded.set()
+                return result
+            ready.set()
+            await asyncio.wait_for(recorded.wait(), timeout=2)
+            return await _BASE_RERANK(self, query, *args, **kwargs)
+
+        monkeypatch.setattr(FakeReranker, "rerank", ordered_rerank)
     results: list[dict[str, Any]] = []
     # A runtime that carries a user id also scopes the call, as the API layer does.
     user_id = getattr(case.kwargs.get("credential_runtime"), "_user_id", None)

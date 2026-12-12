@@ -221,7 +221,8 @@ class MetricsCollector:
                     f"took {metrics.total_duration:.2f}s"
                 )
 
-        self.current_query = None
+        if self.current_query is metrics:
+            self.current_query = None
 
     def record_component_time(self, component: str, duration: float) -> None:
         """Record timing for a pipeline component."""
