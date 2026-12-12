@@ -424,11 +424,6 @@
     "params": 9,
     "reason": null
   },
-  "tldw_Server_API.app.core.DB_Management.media_db.runtime.email_query_ops:search_email_messages": {
-    "lines": 370,
-    "params": 7,
-    "reason": null
-  },
   "tldw_Server_API.app.core.DB_Management.media_db.schema.postgres_claims_collection_structures:ensure_postgres_claims_extensions": {
     "lines": 475,
     "params": 2,
