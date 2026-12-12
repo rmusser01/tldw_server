@@ -52,8 +52,10 @@ async def _run(args: argparse.Namespace) -> int:
     hyde_n = int(settings.get("HYDE_QUESTIONS_PER_CHUNK", 3) or 3)
     hyde_provider = settings.get("HYDE_PROVIDER")
     hyde_model = settings.get("HYDE_MODEL")
-    hyde_temp = float(settings.get("HYDE_TEMPERATURE", 0.2) or 0.2)
-    hyde_max_tokens = int(settings.get("HYDE_MAX_TOKENS", 96) or 96)
+    temperature = settings.get("HYDE_TEMPERATURE")
+    hyde_temp = 0.2 if temperature in (None, "") else float(temperature)
+    budget = settings.get("HYDE_MAX_TOKENS")
+    hyde_max_tokens = 96 if budget in (None, "") else int(budget)
     hyde_lang_cfg = str(settings.get("HYDE_LANGUAGE", "auto") or "auto").lower()
     hyde_ver = settings.get("HYDE_PROMPT_VERSION", 1)
     hyde_metric_labels = {
