@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  draftTitleFromText,
   getPastedImageFiles,
   makeUploadPlaceholder,
   remapCaretAfterEdit,
   replacePlaceholder,
+  replacePlaceholderInHtml,
   screenshotFileName
 } from "../notes-image-paste"
 
@@ -89,5 +91,37 @@ describe("remapCaretAfterEdit", () => {
   })
   it("is unchanged when nothing changed", () => {
     expect(remapCaretAfterEdit("abc", "abc", 2)).toBe(2)
+  })
+})
+
+describe("draftTitleFromText", () => {
+  it.each([
+    ["plain text", "plain text"],
+    ["\n\n## Meeting notes\nsecond", "Meeting notes"],
+    ["- [link](https://x.test) item", "link item"],
+    ["First sentence. Second one.", "First sentence"],
+    ["version 1.2 shipped", "version 1.2 shipped"],
+    ["```js\ncode\n```\nafter code", "after code"],
+    ["---", ""],
+    ["   \n", ""]
+  ])("%j -> %j", (text, title) => {
+    expect(draftTitleFromText(text)).toBe(title)
+  })
+
+  it("caps the length at the server's 250", () => {
+    expect(draftTitleFromText("a".repeat(400))).toHaveLength(250)
+  })
+})
+
+describe("replacePlaceholderInHtml", () => {
+  const ph = "[Uploading image… #abc123]"
+  it("keeps the rest of the rich text as it is, trailing spaces included", () => {
+    expect(replacePlaceholderInHtml(`<p>a ${ph} the fox&nbsp;</p>`, ph, "!<a>x</a>")).toBe("<p>a !<a>x</a> the fox&nbsp;</p>")
+  })
+  it("drops a paragraph that only held a removed placeholder", () => {
+    expect(replacePlaceholderInHtml(`<p>a&nbsp;</p><p>${ph}</p>`, ph, "")).toBe("<p>a&nbsp;</p>")
+  })
+  it("returns null when the placeholder is gone", () => {
+    expect(replacePlaceholderInHtml("<p>a</p>", ph, "x")).toBeNull()
   })
 })

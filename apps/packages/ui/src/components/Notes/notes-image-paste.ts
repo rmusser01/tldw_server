@@ -63,6 +63,21 @@ export const replacePlaceholder = (
 }
 
 /**
+ * The same swap in the rich editor's own HTML, leaving everything else as it
+ * is. Null when the placeholder is not there in one piece.
+ */
+export const replacePlaceholderInHtml = (
+  html: string,
+  placeholder: string,
+  replacementHtml: string
+): string | null => {
+  if (!html.includes(placeholder)) return null
+  const paragraph = `<p>${placeholder}</p>`
+  if (!replacementHtml && html.includes(paragraph)) return html.replace(paragraph, "")
+  return html.replace(placeholder, () => replacementHtml)
+}
+
+/**
  * Where a caret at `caret` in `before` belongs in `after`, when `after` is
  * `before` with one contiguous region replaced. A caret before the region
  * stays put, one inside it goes to the end of the new text, and one after it
@@ -83,4 +98,25 @@ export const remapCaretAfterEdit = (before: string, after: string, caret: number
   if (caret <= prefix) return caret
   if (caret >= before.length - suffix) return caret + (after.length - before.length)
   return after.length - suffix
+}
+
+/**
+ * A title for an untitled draft, from its first line of text. Follows the
+ * server's own rule (note_title.py), which cannot be used while the upload
+ * placeholder is in the text. Empty when the text has nothing to offer.
+ */
+export const draftTitleFromText = (text: string): string => {
+  for (const raw of text.replace(/```[\s\S]*?```/g, "").split("\n")) {
+    const line = raw
+      .trim()
+      .replace(/^(?:#+|>+|[-*+]|\d+\.)\s*/, "")
+      .replace(/!?\[([^\]]*)\]\([^)]+\)/g, "$1")
+      .replace(/`/g, "")
+      .replace(/\s+/g, " ")
+      .trim()
+    if (!line) continue
+    const sentence = /^.*?[.!?](?=\s)/.exec(line)?.[0] ?? line
+    return sentence.slice(0, 250).replace(/[ .:;,\-—…]+$/, "")
+  }
+  return ""
 }
