@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import http.client
+import io
 import json
 import os
 import re
@@ -119,39 +121,110 @@ def _sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
+_FC_RESPONSE_LIMIT = 64 * 1024
+
+
+def _fc_remaining(deadline: float) -> float:
+    """Keep connect, send and each socket read on one three-second budget."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("firecracker API deadline exceeded")
+    return remaining
+
+
+class _FirecrackerReader(io.BufferedReader):
+    """Require complete HTTP lines and strict status codes on the control socket."""
+
+    def readline(self, size: int = -1) -> bytes:
+        """HTTPResponse accepts nonnumeric HTTP/1.x versions and padded status codes."""
+        line = super().readline(size)
+        if not line.endswith(b"\r\n"):
+            raise http.client.HTTPException("incomplete HTTP line")
+        if line.lstrip().startswith(b"HTTP/") and not re.match(rb"HTTP/1\.[01] [0-9]{3}(?: |\r\n)", line):
+            raise http.client.HTTPException("invalid HTTP status line")
+        return line
+
+
+class _FirecrackerReply(io.RawIOBase):
+    """Limit the total bytes and elapsed time used by the HTTPResponse parser."""
+
+    def __init__(self, sock: socket.socket, deadline: float) -> None:
+        super().__init__()
+        self.sock = sock
+        self.deadline = deadline
+        self.remaining = _FC_RESPONSE_LIMIT
+        self.allow_eof = False
+
+    def makefile(self, mode: str) -> io.BufferedReader:
+        """Provide the buffered input stream expected by HTTPResponse."""
+        return _FirecrackerReader(self)
+
+    def readable(self) -> bool:
+        """Allow the HTTP parser to buffer reads from this stream."""
+        return True
+
+    def readinto(self, buffer: bytearray | memoryview) -> int:
+        """Limit raw receives, including headers, chunk framing and trailers."""
+        self.sock.settimeout(_fc_remaining(self.deadline))
+        data = self.sock.recv(min(len(buffer), self.remaining + 1))
+        _fc_remaining(self.deadline)
+        if len(data) > self.remaining:
+            raise http.client.HTTPException("response too large")
+        # HTTPResponse otherwise accepts EOF in place of the header/trailer terminator.
+        if not data and not self.allow_eof:
+            raise http.client.IncompleteRead(b"")
+        self.remaining -= len(data)
+        buffer[: len(data)] = data
+        return len(data)
+
+
+def _fc_read_response(sock: socket.socket, method: str, path: str, deadline: float) -> None:
+    """Require an unambiguous, complete 2xx reply without echoing guest-provided data."""
+    stream = _FirecrackerReply(sock, deadline)
+    context = f"firecracker API {method[:12]} {path[:80]}"
+    try:
+        with http.client.HTTPResponse(stream, method=method) as response:
+            response.begin()
+            if not 200 <= response.status < 300:
+                raise RuntimeError(f"{context}: HTTP {response.status}")
+            lengths = response.headers.get_all("Content-Length", [])
+            encodings = response.headers.get_all("Transfer-Encoding", [])
+            if response.headers.defects or len(lengths) > 1 or len(encodings) > 1:
+                raise RuntimeError(f"{context}: invalid headers")
+            if encodings and (lengths or not response.chunked or response.status == 204):
+                raise RuntimeError(f"{context}: invalid transfer encoding")
+            if lengths:
+                value = lengths[0].strip()
+                if not value.isascii() or not value.isdigit() or int(value) != response.length:
+                    raise RuntimeError(f"{context}: invalid content length")
+                if response.length > _FC_RESPONSE_LIMIT:
+                    raise RuntimeError(f"{context}: response too large")
+            stream.allow_eof = response.length is None and not response.chunked
+            response.read(_FC_RESPONSE_LIMIT + 1)
+            _fc_remaining(deadline)
+    except (http.client.HTTPException, ValueError) as exc:
+        raise RuntimeError(f"{context}: invalid response ({type(exc).__name__})") from None
+
+
 def _fc_api_request(sock_path: str, method: str, path: str, payload: dict | None = None) -> None:
+    """Send one Firecracker setup request on a dedicated Unix socket."""
     body = json.dumps(payload or {}, ensure_ascii=False).encode("utf-8")
     req = (
         f"{method} {path} HTTP/1.1\r\n"
         f"Host: localhost\r\n"
+        f"Connection: close\r\n"
         f"Content-Type: application/json\r\n"
         f"Content-Length: {len(body)}\r\n"
         f"\r\n"
     ).encode() + body
+    deadline = time.monotonic() + 3.0
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        sock.settimeout(3)
+        sock.settimeout(_fc_remaining(deadline))
         sock.connect(sock_path)
+        sock.settimeout(_fc_remaining(deadline))
         sock.sendall(req)
-        chunks: list[bytes] = []
-        while True:
-            data = sock.recv(4096)
-            if not data:
-                break
-            chunks.append(data)
-        raw = b"".join(chunks)
-        if not raw:
-            return
-        # Parse status line
-        try:
-            line = raw.split(b"\r\n", 1)[0].decode("utf-8", "ignore")
-            parts = line.split()
-            if len(parts) >= 2:
-                code = int(parts[1])
-                if code >= 300:
-                    raise RuntimeError(f"firecracker API error: {line}")
-        except _FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS as e:
-            raise RuntimeError(f"firecracker API parse failed: {e}") from e
+        _fc_read_response(sock, method, path, deadline)
     finally:
         with contextlib.suppress(_FIRECRACKER_RUNNER_NONCRITICAL_EXCEPTIONS):
             sock.close()
