@@ -10,6 +10,7 @@ from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
 from .run_config import RagRunConfig
 
 if TYPE_CHECKING:
+    from ..evidence_chains import ChainBuildResult
     from .run_state import PipelineState
 
 
@@ -97,8 +98,8 @@ async def run_web_fallback(rcfg: RagRunConfig, state: "PipelineState") -> None:
             state.result.metadata["web_fallback"] = {"enabled": True, "error": str(e)}
 
 
-def explain_and_expand_sources(rcfg: RagRunConfig, state: "PipelineState") -> None:
-    """Why-these-sources metadata, sibling inclusion and the document cap."""
+def _explain_sources(rcfg: RagRunConfig, state: "PipelineState") -> None:
+    """Describe the selected sources when retrieval diagnostics are enabled."""
     try:
         docs = (state.result.documents or []) if rcfg.observability.include_retrieval_diagnostics else []
         if docs:
@@ -187,6 +188,12 @@ def explain_and_expand_sources(rcfg: RagRunConfig, state: "PipelineState") -> No
     except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
         pass
 
+
+def explain_and_expand_sources(rcfg: RagRunConfig, state: "PipelineState") -> None:
+    """Defer source diagnostics until strip selection when filtering is enabled."""
+    if not rcfg.self_correct.enable_knowledge_strips:
+        _explain_sources(rcfg, state)
+
     # ========== SIBLING INCLUSION ==========
     if rcfg.processing.include_sibling_chunks and state.result.documents and rcfg.processing.sibling_window and rcfg.processing.sibling_window > 0:
         siblings_start = time.time()
@@ -250,8 +257,8 @@ def explain_and_expand_sources(rcfg: RagRunConfig, state: "PipelineState") -> No
                 state.result.documents = list(state.result.documents)[:max_docs]
 
 
-async def build_citations_and_chains(rcfg: RagRunConfig, state: "PipelineState") -> None:
-    """Citations, knowledge strips and evidence chains."""
+async def _generate_citations(rcfg: RagRunConfig, state: "PipelineState") -> "ChainBuildResult | None":
+    """Cite the selected documents and return any chains built with their citations."""
     evidence_chain_result = None
 
     # ========== CITATION GENERATION ==========
@@ -331,6 +338,11 @@ async def build_citations_and_chains(rcfg: RagRunConfig, state: "PipelineState")
             state.result.errors.append(f"Citation generation failed: {str(e)}")
             up.logger.error(f"Citation error: {e}")
 
+    return evidence_chain_result
+
+
+async def build_citations_and_chains(rcfg: RagRunConfig, state: "PipelineState") -> None:
+    """Select knowledge strips before deriving citations and evidence chains."""
     # ========== SELF-CORRECTING RAG: KNOWLEDGE STRIPS (Stage 4) ==========
     # Partition documents into semantic strips and filter by relevance before generation
     if rcfg.self_correct.enable_knowledge_strips and state.result.documents and up.process_knowledge_strips:
@@ -356,8 +368,8 @@ async def build_citations_and_chains(rcfg: RagRunConfig, state: "PipelineState")
                 ),
             )
 
-            if filtered_docs:
-                state.result.documents = filtered_docs
+            # An empty selection must reach the same no-documents gate as empty retrieval.
+            state.result.documents = filtered_docs
 
             state.result.metadata["knowledge_strips"] = {
                 "enabled": True,
@@ -367,7 +379,7 @@ async def build_citations_and_chains(rcfg: RagRunConfig, state: "PipelineState")
                 "avg_relevance": strips_metadata.get("avg_relevance", 0.0),
                 "strip_size_tokens": rcfg.self_correct.strip_size_tokens,
                 "min_relevance": rcfg.self_correct.strip_min_relevance,
-                "resulting_docs": len(filtered_docs) if filtered_docs else 0,
+                "resulting_docs": len(state.result.documents),
                 **(
                     {
                         key: strips_metadata[key]
@@ -403,6 +415,11 @@ async def build_citations_and_chains(rcfg: RagRunConfig, state: "PipelineState")
             state.result.errors.append(f"Knowledge strips processing failed: {e}")
             up.logger.warning(f"Knowledge strips error: {e}")
             state.result.metadata["knowledge_strips"] = {"enabled": True, "error": str(e)}
+
+    if rcfg.self_correct.enable_knowledge_strips:
+        _explain_sources(rcfg, state)
+
+    evidence_chain_result = await _generate_citations(rcfg, state)
 
     # ========== EVIDENCE CHAINS (before generation for chain-aware citations) ==========
     if rcfg.citations.enable_evidence_chains and state.result.documents and up.EvidenceChainBuilder:
