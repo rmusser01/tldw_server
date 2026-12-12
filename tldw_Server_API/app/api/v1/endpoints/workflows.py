@@ -80,7 +80,7 @@ from tldw_Server_API.app.core.AuthNZ.permissions import (
 )
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.AuthNZ.websocket_principal import auth_subprotocol
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, UniqueConstraintError
 from tldw_Server_API.app.core.DB_Management.DB_Manager import (
     create_workflows_database,
 )
@@ -1388,7 +1388,7 @@ async def create_definition(
             tags=body.tags,
             definition=body.model_dump(),
         )
-    except sqlite3.IntegrityError:
+    except (sqlite3.IntegrityError, UniqueConstraintError):
         # Duplicate name+version for tenant
         raise HTTPException(status_code=422, detail="Workflow with same name and version already exists") from None
     except _WORKFLOWS_NONCRITICAL_EXCEPTIONS:
@@ -1505,7 +1505,7 @@ async def create_new_version(
             tags=body.tags,
             definition=body.model_dump(),
         )
-    except sqlite3.IntegrityError:
+    except (sqlite3.IntegrityError, UniqueConstraintError):
         raise HTTPException(status_code=422, detail="Workflow version already exists") from None
     except _WORKFLOWS_NONCRITICAL_EXCEPTIONS:
         raise

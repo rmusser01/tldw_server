@@ -1,25 +1,29 @@
 import time
+
 import pytest
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.app.main import app
-from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
-from tldw_Server_API.app.api.v1.endpoints import workflows as wf_mod
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
+from tldw_Server_API.app.api.v1.endpoints import workflows as wf_mod
 from tldw_Server_API.app.core.AuthNZ.permissions import (
     WORKFLOWS_RUNS_CONTROL,
     WORKFLOWS_RUNS_READ,
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
-
+from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
+from tldw_Server_API.app.main import app
 
 pytestmark = pytest.mark.integration
 
 
 @pytest.fixture()
-def client_with_wf(tmp_path, auth_headers):
-    db = WorkflowsDatabase(str(tmp_path / "wf.db"))
+def client_with_wf(tmp_path, auth_headers, request, monkeypatch):
+    uses_dual_backend = "workflows_dual_backend_db" in request.fixturenames
+    if uses_dual_backend:
+        _, db = request.getfixturevalue("workflows_dual_backend_db")
+    else:
+        db = WorkflowsDatabase(str(tmp_path / "wf.db"))
 
     async def override_user():
         return User(
@@ -47,14 +51,47 @@ def client_with_wf(tmp_path, auth_headers):
 
         return db
 
-    app.dependency_overrides[get_request_user] = override_user
-    app.dependency_overrides[get_auth_principal] = override_principal
-    app.dependency_overrides[wf_mod._get_db] = override_db
+    monkeypatch.setitem(app.dependency_overrides, get_request_user, override_user)
+    monkeypatch.setitem(app.dependency_overrides, get_auth_principal, override_principal)
+    monkeypatch.setitem(app.dependency_overrides, wf_mod._get_db, override_db)
 
-    with TestClient(app, headers=auth_headers) as client:
-        yield client
+    try:
+        with TestClient(app, headers=auth_headers) as client:
+            yield client
+    finally:
+        if not uses_dual_backend:
+            db.close()
 
-    app.dependency_overrides.clear()
+
+@pytest.mark.usefixtures("workflows_dual_backend_db")
+def test_duplicate_definition_keeps_original_on_both_backends(
+    client_with_wf: TestClient,
+):
+    """The duplicate create and version routes expose the same backend-neutral contract."""
+    client = client_with_wf
+    headers = {"X-TLDW-Expected-User-ID": "1"}
+    definition = {
+        "name": "Duplicate publication",
+        "version": 1,
+        "steps": [{"id": "s1", "type": "prompt", "config": {"template": "Original"}}],
+    }
+
+    created = client.post("/api/v1/workflows", json=definition, headers=headers)
+    assert created.status_code == 201
+    workflow_id = created.json()["id"]
+    duplicate = {**definition, "description": "Must not replace the original"}
+    for path, detail in (
+        ("/api/v1/workflows", "Workflow with same name and version already exists"),
+        (f"/api/v1/workflows/{workflow_id}/versions", "Workflow version already exists"),
+    ):
+        refused = client.post(path, json=duplicate, headers=headers)
+        assert refused.status_code == 422
+        assert refused.json() == {"detail": detail}
+
+    listed = client.get("/api/v1/workflows", headers=headers)
+    assert [row["id"] for row in listed.json()] == [workflow_id]
+    stored = client.get(f"/api/v1/workflows/{workflow_id}", headers=headers)
+    assert stored.json()["definition"]["description"] is None
 
 
 def test_versioning_and_soft_delete(client_with_wf: TestClient):
