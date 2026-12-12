@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Literal
 
@@ -57,6 +57,22 @@ class GraphFormat(str, Enum):
 class TimeRange(BaseModel):
     start: datetime | None = Field(None, description="Start timestamp (inclusive) in ISO-8601")
     end: datetime | None = Field(None, description="End timestamp (inclusive) in ISO-8601")
+
+
+def as_utc(value: datetime) -> datetime:
+    """Return ``value`` as an aware UTC datetime; a value without an offset is UTC."""
+
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+class GraphTimeFilter(BaseModel):
+    """The time window a graph was filtered by, as the server applied it (#3558)."""
+
+    field: Literal["created_at", "updated_at"] = Field(..., description="The note timestamp the window applies to")
+    start: datetime | None = Field(None, description="Inclusive UTC start, or null for no lower bound")
+    end: datetime | None = Field(None, description="Inclusive UTC end, or null for no upper bound")
 
 
 class GraphNode(BaseModel):
@@ -253,12 +269,21 @@ class NoteGraphResponse(BaseModel):
     suggestions_authorized: bool = False
     manual_link_authorized: bool = False
     semantic_status: SemanticGraphStatus | None = None
+    time_filter: GraphTimeFilter | None = Field(
+        default=None,
+        description=(
+            "The time window the server applied. Present only when the request set "
+            "time_start or time_end, so a client can tell a server that ignores them."
+        ),
+    )
 
     @model_serializer(mode="wrap")
-    def _serialize_without_empty_semantic_status(self, handler):
+    def _serialize_without_empty_optional_fields(self, handler):
         data = handler(self)
         if self.semantic_status is None:
             data.pop("semantic_status", None)
+        if self.time_filter is None:
+            data.pop("time_filter", None)
         return data
 
     model_config = ConfigDict(
@@ -445,9 +470,20 @@ class NoteGraphRequest(BaseModel):
     )
     tag: str | None = Field(default=None, description="Filter to notes with a specific tag id")
     source: str | None = Field(default=None, description="Filter to notes with a specific source id")
-    time_range: TimeRange | None = None
+    time_start: datetime | None = Field(
+        default=None,
+        description=(
+            "Keep notes whose time_range_field is at or after this ISO-8601 time; a time "
+            "without an offset is UTC. With no focus note, tag or source, the newest notes "
+            "in the window seed the graph, up to the All-notes cap. A focus note always stays."
+        ),
+    )
+    time_end: datetime | None = Field(
+        default=None,
+        description="Keep notes whose time_range_field is at or before this ISO-8601 time; a time without an offset is UTC.",
+    )
     time_range_field: Literal["created_at", "updated_at"] = Field(
-        "updated_at", description="Which timestamp field time_range applies to"
+        "updated_at", description="Which note timestamp time_start and time_end apply to"
     )
     max_nodes: int | None = Field(default=None, ge=1)
     max_edges: int | None = Field(default=None, ge=0)
@@ -500,6 +536,32 @@ class NoteGraphRequest(BaseModel):
     @property
     def semantic_requested(self) -> bool:
         return EdgeType.semantic in self.resolved_edge_types and bool(self.edge_types)
+
+    @property
+    def time_range(self) -> TimeRange | None:
+        """The time window as one value, or None when neither bound is set."""
+        if self.time_start is None and self.time_end is None:
+            return None
+        return TimeRange(start=self.time_start, end=self.time_end)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_nested_time_range(cls, data: Any) -> Any:
+        # time_range is derived from time_start and time_end; ignoring it would
+        # return an unfiltered graph to a caller that asked for a filter (#3558).
+        if isinstance(data, dict) and "time_range" in data:
+            raise ValueError("time_range is not a request field; use time_start and time_end")
+        return data
+
+    @model_validator(mode="after")
+    def _validate_time_window(self) -> NoteGraphRequest:
+        if (
+            self.time_start is not None
+            and self.time_end is not None
+            and as_utc(self.time_start) > as_utc(self.time_end)
+        ):
+            raise ValueError("time_start must not be after time_end")
+        return self
 
     @model_validator(mode="after")
     def _validate_semantic_controls(self) -> NoteGraphRequest:
