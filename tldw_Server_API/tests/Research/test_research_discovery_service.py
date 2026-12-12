@@ -64,6 +64,53 @@ def service_with_db(tmp_path, *, catalog=None, router=None, retention_hours=24):
 
 
 @pytest.mark.asyncio
+async def test_malformed_provider_urls_cannot_abort_or_leak_into_snapshot(tmp_path):
+    bad = "https://[invalid-host/paper?token=SECRET"
+    good = "https://[2001:db8::1]:443/paper"
+    router = FakeRouter(
+        records=[
+            {"source_id": "openalex", "title": "First", "url": bad, "landing": bad, "pdf_url": bad},
+            {"source_id": "openalex", "title": "Second", "url": good, "raw_urls": [bad, good]},
+        ],
+        statuses=[source_status("openalex", "ok", result_count=2)],
+    )
+    service, db = service_with_db(tmp_path, router=router)
+    response = await service.search(owner_user_id="1", query="paper https://[2001:db8::1]", source_ids=["openalex"])
+    results = {item.title: item for item in response.results}
+    assert results["First"].canonical_url is None
+    assert not results["First"].oa_candidates
+    assert results["Second"].canonical_url == "https://[2001:db8::1]/paper"
+    assert [candidate.safe_url for candidate in results["Second"].oa_candidates] == [good]
+    snapshot = db.get_discovery_snapshot(response.discovery_id, owner_user_id="1")
+    assert snapshot.response_json["metrics"]["result_count"] == 2
+    assert "invalid-host" not in str(snapshot.response_json)
+    assert "SECRET" not in str(response)
+
+
+def test_only_non_json_filters_require_post_sanitization_validation():
+    from tldw_Server_API.app.core.Research.discovery.payloads import validate_filter_bounds
+
+    assert not validate_filter_bounds({"nested": [{"year": 2020, "open": True, "score": 1.0, "notes": None}]})
+    assert validate_filter_bounds({"pages": range(10)})
+
+
+@pytest.mark.asyncio
+async def test_internal_mapping_and_tuple_filters_keep_sanitized_snapshot_limits(tmp_path):
+    from types import MappingProxyType
+
+    router = FakeRouter(statuses=[source_status("openalex", "ok")])
+    service, db = service_with_db(tmp_path, router=router)
+    args = {"owner_user_id": "1", "query": "paper", "source_ids": ["openalex"]}
+    filters = MappingProxyType({"nested": (MappingProxyType({"api_key": "SECRET", "year": 2025}),)})
+    response = await service.search(**args, filters=filters)
+    snapshot = db.get_discovery_snapshot(response.discovery_id, owner_user_id="1")
+    assert snapshot.request_json["filters"] == router.calls[0]["filters"] == {"nested": [{"year": 2025}]}
+    with pytest.raises(ResearchDiscoveryValidationError, match="research_discovery_filters_too_large"):
+        await service.search(**args, filters={"pages": range(3000)})
+    assert len(router.calls) == 1
+
+
+@pytest.mark.asyncio
 async def test_successful_search_persists_sanitized_discovery_snapshot(tmp_path):
     from tldw_Server_API.app.core.Research.discovery.catalog import default_source_catalog
 

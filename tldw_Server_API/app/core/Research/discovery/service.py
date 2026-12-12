@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import re
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import asdict, is_dataclass, replace
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Protocol
 
 from tldw_Server_API.app.core.exceptions import (
@@ -35,6 +34,7 @@ from .models import (
     rank_oa_candidates,
     recommended_phase2a_media_candidate,
 )
+from .payloads import FilterBoundsError, to_jsonable, validate_filter_bounds
 from .router import ResearchSourceRouter
 
 if TYPE_CHECKING:
@@ -50,9 +50,6 @@ DEFAULT_PER_SOURCE_TIMEOUT_SECONDS = 10.0
 DEFAULT_MAX_CONCURRENCY = 4
 DEFAULT_OA_RESOLVER_CONCURRENCY = 4
 DEFAULT_SOURCE_CATEGORIES = ("open_research_graph",)
-MAX_DISCOVERY_FILTER_KEYS = 50
-MAX_DISCOVERY_FILTER_DEPTH = 6
-MAX_DISCOVERY_FILTER_BYTES = 8192
 NO_RUNNABLE_STATUSES = {
     "policy_blocked",
     "credentials_missing",
@@ -383,9 +380,13 @@ def _safe_json_mapping(value: Mapping[str, Any] | None) -> dict[str, Any]:
         return {}
     if not isinstance(value, Mapping):
         raise ResearchDiscoveryBadRequestError("research_discovery_provider_overrides_must_be_mapping")
-    _validate_filter_payload(value)
-    safe_value = safe_provider_metadata(dict(value))
-    _validate_filter_payload(safe_value)
+    try:
+        recheck = validate_filter_bounds(value)
+        safe_value = safe_provider_metadata(dict(value))
+        if recheck:
+            validate_filter_bounds(safe_value)
+    except FilterBoundsError as exc:
+        raise ResearchDiscoveryValidationError(str(exc)) from None
     return safe_value
 
 
@@ -401,28 +402,6 @@ def _merge_filter_inputs(
     merged = dict(provider_overrides)
     merged.update(filters)
     return merged
-
-
-def _validate_filter_payload(value: Mapping[str, Any]) -> None:
-    """Reject filter payloads that are too large, deep, or key-heavy."""
-    key_count = _count_filter_keys(value, depth=1)
-    if key_count > MAX_DISCOVERY_FILTER_KEYS:
-        raise ResearchDiscoveryValidationError("research_discovery_filters_too_many_keys")
-
-    serialized = json.dumps(_to_jsonable(value), sort_keys=True, separators=(",", ":"))
-    if len(serialized.encode("utf-8")) > MAX_DISCOVERY_FILTER_BYTES:
-        raise ResearchDiscoveryValidationError("research_discovery_filters_too_large")
-
-
-def _count_filter_keys(value: Any, *, depth: int) -> int:
-    """Count mapping keys recursively while enforcing maximum depth."""
-    if depth > MAX_DISCOVERY_FILTER_DEPTH:
-        raise ResearchDiscoveryValidationError("research_discovery_filters_too_deep")
-    if isinstance(value, Mapping):
-        return len(value) + sum(_count_filter_keys(item, depth=depth + 1) for item in value.values())
-    if isinstance(value, (tuple, list)):
-        return sum(_count_filter_keys(item, depth=depth + 1) for item in value)
-    return 0
 
 
 def _raise_for_empty_terminal_outcome(
@@ -638,10 +617,7 @@ def _warning_text_is_unsafe(text: str) -> bool:
 
 def _text_contains_unsafe_url_material(text: str) -> bool:
     """Return whether text embeds an unsafe URL."""
-    for raw_url in _URL_IN_TEXT_RE.findall(text):
-        if has_unsafe_url_material(raw_url.rstrip(".,;:[]")):
-            return True
-    return False
+    return any(has_unsafe_url_material(raw_url.rstrip(".,;:")) for raw_url in _URL_IN_TEXT_RE.findall(text))
 
 
 def _contains_unsafe_url_text(value: Any) -> bool:
@@ -726,7 +702,7 @@ def _request_snapshot(
     total_timeout_seconds: float,
 ) -> dict[str, Any]:
     """Build the sanitized request payload persisted with a snapshot."""
-    return _to_jsonable(
+    return to_jsonable(
         {
             "query": query,
             "source_ids": list(source_ids),
@@ -753,7 +729,7 @@ def _effective_config_snapshot(
     defaulted_categories: Sequence[str],
 ) -> dict[str, Any]:
     """Build the sanitized effective execution config for response/snapshot."""
-    return _to_jsonable(
+    return to_jsonable(
         {
             "source_ids": [source.source_id for source in selected_sources],
             "categories": sorted({source.category for source in selected_sources}),
@@ -769,7 +745,7 @@ def _effective_config_snapshot(
 
 def _response_snapshot(response: DiscoverySearchResponse) -> dict[str, Any]:
     """Build a response snapshot without the generated snapshot id."""
-    payload = _to_jsonable(response)
+    payload = to_jsonable(response)
     if isinstance(payload, dict):
         payload.pop("discovery_id", None)
         return payload
@@ -799,19 +775,6 @@ def _persist_discovery_snapshot(
         catalog_version=catalog_version,
         retention_hours=retention_hours,
     )
-
-
-def _to_jsonable(value: Any) -> Any:
-    """Convert dataclasses and JSON-like values into snapshot-safe values."""
-    if is_dataclass(value):
-        return _to_jsonable(asdict(value))
-    if isinstance(value, Mapping):
-        return {str(key): _to_jsonable(item) for key, item in value.items()}
-    if isinstance(value, (tuple, list)):
-        return [_to_jsonable(item) for item in value]
-    if isinstance(value, (str, int, float, bool)) or value is None:
-        return value
-    return str(value)
 
 
 def _dedupe_strings(values: Iterable[str]) -> list[str]:

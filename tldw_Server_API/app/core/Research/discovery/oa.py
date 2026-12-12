@@ -7,11 +7,17 @@ import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlunsplit
 
 from tldw_Server_API.app.core.Third_Party import Unpaywall
 
-from .identity import has_unsafe_url_material, has_unsafe_url_path_material, normalize_doi
+from .identity import (
+    checked_urlsplit,
+    has_unsafe_url_material,
+    http_authority,
+    normalize_doi,
+    url_path_has_unsafe_material,
+)
 from .models import DiscoveryOACandidate
 
 
@@ -43,22 +49,13 @@ def sanitize_candidate_url(raw_url: str | None) -> tuple[str | None, bool]:
     if not raw_url:
         return None, False
 
-    parsed = urlsplit(raw_url)
-    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+    parsed = checked_urlsplit(raw_url)
+    if parsed is None or parsed.scheme not in {"http", "https"}:
         return None, False
-    if has_unsafe_url_path_material(raw_url):
+    if url_path_has_unsafe_material(parsed.path):
         return None, True
 
-    try:
-        hostname = parsed.hostname.lower() if parsed.hostname else ""
-        port = parsed.port
-    except ValueError:
-        return None, False
-    if not hostname:
-        return None, False
-    if ":" in hostname and not hostname.startswith("["):
-        hostname = f"[{hostname}]"
-    netloc = f"{hostname}:{port}" if port else hostname
+    netloc = http_authority(parsed, omit_default_port=False)
     url_redacted = bool(parsed.query or parsed.fragment or parsed.username or parsed.password)
     safe_url = urlunsplit(
         (
