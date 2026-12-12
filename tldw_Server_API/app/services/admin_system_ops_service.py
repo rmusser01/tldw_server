@@ -2281,14 +2281,32 @@ _INVITATION_DEFAULT_EXPIRY_DAYS = 7
 _INVITATION_MAX_PENDING = 200
 
 
-def _normalize_invitation_record(value: Any) -> dict[str, Any]:
+def _effective_invitation_status(invitation: dict[str, Any], now: datetime) -> str | None:
+    """An invitation stops being pending at its deadline. Preserve terminal states."""
+    status = invitation.get("status")
+    expires_at = invitation.get("expires_at")
+    if status != "pending" or not expires_at:
+        return status
+
+    deadline = _parse_iso(expires_at)
+    if deadline.tzinfo is None:
+        # Invitation timestamps are UTC, including older values without an offset.
+        deadline = deadline.replace(tzinfo=timezone.utc)
+    return "expired" if deadline <= now else "pending"
+
+
+def _normalize_invitation_record(value: Any, *, now: datetime | None = None) -> dict[str, Any]:
     """Normalize and validate an invitation record."""
     if not isinstance(value, dict):
         raise ValueError("invalid_invitation")
+    now = now or datetime.now(timezone.utc)
     invitation = dict(value)
     invitation.setdefault("id", uuid4().hex[:16])
-    invitation.setdefault("status", "pending")
-    invitation.setdefault("created_at", _now_iso())
+    status = _effective_invitation_status(invitation, now)
+    if not isinstance(status, str) or status not in _INVITATION_STATUSES:
+        raise ValueError("invalid_invitation")
+    invitation["status"] = status
+    invitation.setdefault("created_at", now.isoformat())
     invitation.setdefault("accepted_at", None)
     invitation.setdefault("email_sent", False)
     invitation.setdefault("email_error", None)
@@ -2309,16 +2327,9 @@ def list_invitations(
     now = datetime.now(timezone.utc)
     for inv in invitations_raw:
         try:
-            record = _normalize_invitation_record(inv)
+            record = _normalize_invitation_record(inv, now=now)
         except ValueError:
             continue
-        # Auto-expire pending invitations past their expiry date
-        if record["status"] == "pending":
-            expires_at = record.get("expires_at")
-            if expires_at:
-                expiry_dt = _parse_iso(expires_at)
-                if expiry_dt < now:
-                    record["status"] = "expired"
         invitations.append(record)
 
     if status:
@@ -2350,42 +2361,36 @@ def create_invitation(
     if expiry_days < 1 or expiry_days > 365:
         expiry_days = _INVITATION_DEFAULT_EXPIRY_DAYS
 
-    token = secrets.token_urlsafe(32)
-    now = _now_iso()
-    now_dt = datetime.now(timezone.utc)
-    expires_at = (now_dt + timedelta(days=expiry_days)).isoformat()
-
-    invitation = {
-        "id": uuid4().hex[:16],
-        "email": email_norm,
-        "role": role_norm,
-        "status": "pending",
-        "token": token,
-        "invited_by": invited_by,
-        "created_at": now,
-        "expires_at": expires_at,
-        "accepted_at": None,
-        "email_sent": False,
-        "email_error": None,
-    }
-
     with _locked_store(write=True) as store:
         invitations = store.get("invitations", [])
+        now = _now_iso()
+        now_dt = _parse_iso(now)
 
-        # Check for duplicate pending invitation to same email
+        # Use one instant after acquiring the lock, even when the store was busy.
+        pending_count = 0
         for existing in invitations:
-            if existing.get("email") == email_norm and existing.get("status") == "pending":
-                expires_at_existing = existing.get("expires_at")
-                if expires_at_existing:
-                    expiry_dt = _parse_iso(expires_at_existing)
-                    if expiry_dt > now_dt:
-                        raise ValueError("duplicate_pending_invitation")
+            if _effective_invitation_status(existing, now_dt) != "pending":
+                continue
+            if existing.get("email") == email_norm:
+                raise ValueError("duplicate_pending_invitation")
+            pending_count += 1
 
-        # Cap total pending invitations
-        pending_count = sum(1 for inv in invitations if inv.get("status") == "pending")
         if pending_count >= _INVITATION_MAX_PENDING:
             raise ValueError("too_many_pending_invitations")
 
+        invitation = {
+            "id": uuid4().hex[:16],
+            "email": email_norm,
+            "role": role_norm,
+            "status": "pending",
+            "token": secrets.token_urlsafe(32),
+            "invited_by": invited_by,
+            "created_at": now,
+            "expires_at": (now_dt + timedelta(days=expiry_days)).isoformat(),
+            "accepted_at": None,
+            "email_sent": False,
+            "email_error": None,
+        }
         invitations.append(invitation)
         store["invitations"] = invitations
 
@@ -2397,7 +2402,11 @@ def get_invitation_by_token(*, token: str) -> dict[str, Any] | None:
     with _locked_store() as store:
         for inv in store.get("invitations", []):
             if inv.get("token") == token:
-                return _normalize_invitation_record(inv)
+                try:
+                    return _normalize_invitation_record(inv)
+                except ValueError:
+                    # An invalid stored status must never yield a redeemable invitation.
+                    return None
     return None
 
 
@@ -2424,10 +2433,11 @@ def revoke_invitation(*, invitation_id: str) -> dict[str, Any]:
         invitations = store.get("invitations", [])
         for inv in invitations:
             if inv.get("id") == invitation_id:
-                if inv.get("status") != "pending":
+                now = datetime.now(timezone.utc)
+                if _effective_invitation_status(inv, now) != "pending":
                     raise ValueError("not_pending")
                 inv["status"] = "revoked"
-                return _normalize_invitation_record(inv)
+                return _normalize_invitation_record(inv, now=now)
     raise ValueError("not_found")
 
 
@@ -2437,11 +2447,12 @@ def accept_invitation(*, invitation_id: str) -> dict[str, Any]:
         invitations = store.get("invitations", [])
         for inv in invitations:
             if inv.get("id") == invitation_id:
-                if inv.get("status") != "pending":
+                now = datetime.now(timezone.utc)
+                if _effective_invitation_status(inv, now) != "pending":
                     raise ValueError("not_pending")
                 inv["status"] = "accepted"
-                inv["accepted_at"] = _now_iso()
-                return _normalize_invitation_record(inv)
+                inv["accepted_at"] = now.isoformat()
+                return _normalize_invitation_record(inv, now=now)
     raise ValueError("not_found")
 
 
@@ -3059,15 +3070,8 @@ def resend_invitation(*, invitation_id: str) -> dict[str, Any]:
         invitations = store.get("invitations", [])
         for inv in invitations:
             if inv.get("id") == invitation_id:
-                # Check auto-expiry
-                if inv.get("status") == "pending":
-                    expires_at = inv.get("expires_at")
-                    if expires_at:
-                        expiry_dt = _parse_iso(expires_at)
-                        if expiry_dt < datetime.now(timezone.utc):
-                            inv["status"] = "expired"
-
-                if inv.get("status") != "pending":
+                now = datetime.now(timezone.utc)
+                if _effective_invitation_status(inv, now) != "pending":
                     raise ValueError("not_pending")
 
                 resend_count = int(inv.get("resend_count") or 0)
@@ -3076,16 +3080,14 @@ def resend_invitation(*, invitation_id: str) -> dict[str, Any]:
 
                 # Regenerate token and extend expiry
                 inv["token"] = secrets.token_urlsafe(32)
-                inv["expires_at"] = (
-                    datetime.now(timezone.utc) + timedelta(days=_INVITATION_DEFAULT_EXPIRY_DAYS)
-                ).isoformat()
+                inv["expires_at"] = (now + timedelta(days=_INVITATION_DEFAULT_EXPIRY_DAYS)).isoformat()
                 inv["resend_count"] = resend_count + 1
-                inv["last_resent_at"] = _now_iso()
+                inv["last_resent_at"] = now.isoformat()
                 # Reset email status so the caller can attempt re-delivery
                 inv["email_sent"] = False
                 inv["email_error"] = None
 
-                return _normalize_invitation_record(inv)
+                return _normalize_invitation_record(inv, now=now)
     raise ValueError("not_found")
 
 
