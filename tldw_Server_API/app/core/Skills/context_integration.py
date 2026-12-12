@@ -56,7 +56,7 @@ async def get_skills_context_text_async(user_id: int, base_path: Path, db: Any |
     not perform filesystem scans directly on the event loop.
     """
     try:
-        service = SkillsService(user_id=user_id, base_path=base_path, db=db)
+        service = await asyncio.to_thread(SkillsService, user_id=user_id, base_path=base_path, db=db)
         payload = await service.get_context_payload_async()
         return payload.get("context_text", "")
     except Exception as e:
@@ -239,7 +239,7 @@ async def add_skill_tool_to_tools_list_async(
     result = list(tools) if tools else []
 
     try:
-        service = SkillsService(user_id=user_id, base_path=base_path, db=db)
+        service = await asyncio.to_thread(SkillsService, user_id=user_id, base_path=base_path, db=db)
         skills = (await service.get_context_payload_async()).get("available_skills", [])
         if skills:
             skill_tool = get_skill_tool_definition()
