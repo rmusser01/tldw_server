@@ -39,7 +39,8 @@ _OUTPUTS_DB_FALLBACK_EXCEPTIONS = (
     ValueError,
 )
 _OUTPUTS_TEMPLATE_EXCEPTIONS = (
-    KeyError,
+    ArithmeticError,
+    LookupError,
     TemplateError,
     TypeError,
     ValueError,
@@ -72,6 +73,10 @@ def _normalize_template_syntax(template_str: str) -> str:
     return out
 
 
+class OutputTemplateError(ValueError):
+    """The supplied output template could not be compiled or rendered."""
+
+
 def render_output_template(template_str: str, context: dict[str, Any]) -> str:
     """Render output templates with a shared sandbox and normalization."""
     try:
@@ -79,8 +84,7 @@ def render_output_template(template_str: str, context: dict[str, Any]) -> str:
         template = _OUTPUT_TEMPLATE_ENV.from_string(normalized)
         return template.render(**context)
     except _OUTPUTS_TEMPLATE_EXCEPTIONS as exc:
-        logger.error("outputs: template render failed: {}", exc)
-        return template_str
+        raise OutputTemplateError("Template rendering failed") from exc
 
 
 def build_items_context_from_content_items(rows: Iterable[Any]) -> list[dict[str, Any]]:
