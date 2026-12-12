@@ -935,6 +935,11 @@ class InMemoryAsyncRedis:
         with self._lock:
             return self._core.get(key)
 
+    async def mget(self, keys: list[str]) -> list[str | None]:
+        """Read a batch in key order, keeping missing positions and repeated keys."""
+        with self._lock:
+            return [self._core.get(key) for key in keys]
+
     async def delete(self, *keys: str) -> int:
         with self._lock:
             return self._core.delete(*keys)
