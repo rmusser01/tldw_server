@@ -19,11 +19,11 @@ from urllib.parse import unquote
 from loguru import logger
 from pydantic import ValidationError
 
-from tldw_Server_API.app.core.exceptions import AdapterError
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     get_media_repository,
     managed_media_database,
 )
+from tldw_Server_API.app.core.exceptions import AdapterError
 from tldw_Server_API.app.core.Security.egress import is_url_allowed, is_url_allowed_for_tenant
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Workflows.adapters._common import (
@@ -672,7 +672,7 @@ async def run_process_media_adapter(config: dict[str, Any], context: dict[str, A
                 temperature=temperature,
                 custom_cookies=custom_cookies,
                 mode="ephemeral",
-                user_id=None,
+                user_id=context.get("user_id"),
                 user_agent=user_agent,
                 custom_headers=custom_headers,
             )

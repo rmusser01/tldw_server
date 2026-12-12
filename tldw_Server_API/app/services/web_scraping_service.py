@@ -80,7 +80,7 @@ async def process_web_scraping_task(
     temperature: float,
     custom_cookies: Optional[list[dict[str, Any]]],
     mode: str = "persist",
-    user_id: Optional[int] = None,
+    user_id: int | str | None = None,
     user_agent: Optional[str] = None,
     custom_headers: Optional[dict[str, str]] = None,
     # Crawl overrides from UI / WebScrapingRequest
@@ -288,6 +288,7 @@ async def ingest_web_content_orchestrate(
     db: Any,
     usage_log: Any,
     *,
+    user_id: int | str | None = None,
     summary_prompt_overrides: Mapping[str, str] | None = None,
 ) -> Optional[list[dict[str, Any]]]:
     """
@@ -321,7 +322,7 @@ async def ingest_web_content_orchestrate(
             )
 
             mon = get_topic_monitoring_service()
-            uid = getattr(db, "client_id", None) if hasattr(db, "client_id") else None
+            uid = user_id if user_id is not None else getattr(db, "client_id", None)
             for u in (getattr(request, "urls", []) or [])[:10]:
                 if u:
                     mon.schedule_evaluate_and_alert(
@@ -516,14 +517,16 @@ async def ingest_web_content_orchestrate(
 
         return _IngestArticles(summarized, report.outcome, "completed")
 
-    # URL LEVEL: route to enhanced service (friendly ingest)
-    if scrape_method == ScrapeMethod.URL_LEVEL:
+    # Both crawl modes submit through the same authenticated ephemeral path.
+    if scrape_method in (ScrapeMethod.URL_LEVEL, ScrapeMethod.RECURSIVE):
         urls = getattr(request, "urls", []) or []
         if not urls:
             return []
 
         base_url = urls[0]
-        level = getattr(request, "url_level", None) or 2
+        by_level = scrape_method == ScrapeMethod.URL_LEVEL
+        level = (getattr(request, "url_level", None) or 2) if by_level else None
+        max_depth = level if by_level else (getattr(request, "max_depth", None) or 3)
         requested_max_pages = getattr(request, "max_pages", None)
 
         custom_cookies_list = parse_cookies()
@@ -535,100 +538,40 @@ async def ingest_web_content_orchestrate(
         except Exception:  # pragma: no cover - defensive fallback
             scrape_task = process_web_scraping_task
 
-        try:
-            service_result = await scrape_task(
-                scrape_method="URL Level",
-                url_input=base_url,
-                url_level=level,
-                max_pages=requested_max_pages,
-                max_depth=level,
-                summarize_checkbox=bool(getattr(request, "perform_analysis", False)),
-                recursive_summarization=getattr(request, "perform_rolling_summarization", False),
-                summary_prompt_overrides=summary_prompt_overrides,
-                custom_prompt=getattr(request, "custom_prompt", None),
-                api_name=getattr(request, "api_name", None),
-                api_key=None,
-                keywords=(
-                    ",".join(request.keywords or [])
-                    if isinstance(getattr(request, "keywords", None), list)
-                    else (getattr(request, "keywords", None) or "")
-                ),
-                custom_titles=None,
-                system_prompt=getattr(request, "system_prompt", None),
-                temperature=0.7,
-                custom_cookies=custom_cookies_list,
-                mode="ephemeral",
-                user_agent=getattr(request, "user_agent", None) if hasattr(request, "user_agent") else None,
-                custom_headers=None,
-                crawl_strategy=getattr(request, "crawl_strategy", None),
-                include_external=getattr(request, "include_external", None),
-                score_threshold=getattr(request, "score_threshold", None),
-                perform_chunking=bool(getattr(request, "perform_chunking", True)),
-                chunking_mode=getattr(request, "chunking_mode", None),
-                auto_chunking_goal=getattr(request, "auto_chunking_goal", "balanced"),
-                auto_chunking_use_llm=bool(getattr(request, "auto_chunking_use_llm", False)),
-            )
-            return _ingest_crawl_articles(service_result)
-        except Exception as exc:  # pragma: no cover - propagate for fallback handler
-            logging.exception(f"Enhanced URL Level crawl failed: {exc}")
-            raise
-
-    # RECURSIVE SCRAPING: route to enhanced service (friendly ingest)
-    if scrape_method == ScrapeMethod.RECURSIVE:
-        urls = getattr(request, "urls", []) or []
-        if not urls:
-            return []
-
-        base_url = urls[0]
-        max_pages = getattr(request, "max_pages", None)
-        max_depth = getattr(request, "max_depth", None) or 3
-
-        custom_cookies_list = parse_cookies()
-
-        try:
-            from tldw_Server_API.app.api.v1.endpoints import media as media_mod
-
-            scrape_task = getattr(media_mod, "process_web_scraping_task", process_web_scraping_task)
-        except Exception:  # pragma: no cover - defensive fallback
-            scrape_task = process_web_scraping_task
-
-        try:
-            service_result = await scrape_task(
-                scrape_method="Recursive Scraping",
-                url_input=base_url,
-                url_level=None,
-                max_pages=max_pages,
-                max_depth=max_depth,
-                summarize_checkbox=bool(getattr(request, "perform_analysis", False)),
-                recursive_summarization=getattr(request, "perform_rolling_summarization", False),
-                summary_prompt_overrides=summary_prompt_overrides,
-                custom_prompt=getattr(request, "custom_prompt", None),
-                api_name=getattr(request, "api_name", None),
-                api_key=None,
-                keywords=(
-                    ",".join(request.keywords or [])
-                    if isinstance(getattr(request, "keywords", None), list)
-                    else (getattr(request, "keywords", None) or "")
-                ),
-                custom_titles=None,
-                system_prompt=getattr(request, "system_prompt", None),
-                temperature=0.7,
-                custom_cookies=custom_cookies_list,
-                mode="ephemeral",
-                user_agent=getattr(request, "user_agent", None) if hasattr(request, "user_agent") else None,
-                custom_headers=None,
-                crawl_strategy=getattr(request, "crawl_strategy", None),
-                include_external=getattr(request, "include_external", None),
-                score_threshold=getattr(request, "score_threshold", None),
-                perform_chunking=bool(getattr(request, "perform_chunking", True)),
-                chunking_mode=getattr(request, "chunking_mode", None),
-                auto_chunking_goal=getattr(request, "auto_chunking_goal", "balanced"),
-                auto_chunking_use_llm=bool(getattr(request, "auto_chunking_use_llm", False)),
-            )
-            return _ingest_crawl_articles(service_result)
-        except Exception as exc:  # pragma: no cover - propagate for fallback handler
-            logging.exception(f"Enhanced recursive crawl failed: {exc}")
-            raise
+        service_result = await scrape_task(
+            scrape_method="URL Level" if by_level else "Recursive Scraping",
+            url_input=base_url,
+            url_level=level,
+            max_pages=requested_max_pages,
+            max_depth=max_depth,
+            summarize_checkbox=bool(getattr(request, "perform_analysis", False)),
+            recursive_summarization=getattr(request, "perform_rolling_summarization", False),
+            summary_prompt_overrides=summary_prompt_overrides,
+            custom_prompt=getattr(request, "custom_prompt", None),
+            api_name=getattr(request, "api_name", None),
+            api_key=None,
+            keywords=(
+                ",".join(request.keywords or [])
+                if isinstance(getattr(request, "keywords", None), list)
+                else (getattr(request, "keywords", None) or "")
+            ),
+            custom_titles=None,
+            system_prompt=getattr(request, "system_prompt", None),
+            temperature=0.7,
+            custom_cookies=custom_cookies_list,
+            mode="ephemeral",
+            user_id=user_id,
+            user_agent=getattr(request, "user_agent", None) if hasattr(request, "user_agent") else None,
+            custom_headers=None,
+            crawl_strategy=getattr(request, "crawl_strategy", None),
+            include_external=getattr(request, "include_external", None),
+            score_threshold=getattr(request, "score_threshold", None),
+            perform_chunking=bool(getattr(request, "perform_chunking", True)),
+            chunking_mode=getattr(request, "chunking_mode", None),
+            auto_chunking_goal=getattr(request, "auto_chunking_goal", "balanced"),
+            auto_chunking_use_llm=bool(getattr(request, "auto_chunking_use_llm", False)),
+        )
+        return _ingest_crawl_articles(service_result)
 
     # Other methods (or unrecognized) are handled by caller fallback logic.
     return None

@@ -34,10 +34,22 @@ responses so clients can migrate before removal windows close.
 - Optional management endpoints (may be feature-flagged):
   - `GET /api/v1/web-scraping/status`
   - `GET /api/v1/web-scraping/progress/{task_id}`
+  - `GET` or `DELETE /api/v1/web-scraping/job/{job_id}`
   - `POST /api/v1/web-scraping/service/initialize`
+  - `POST /api/v1/web-scraping/service/shutdown`
   - `GET/POST /api/v1/web-scraping/cookies/{domain}`
 
-If `/api/v1/web-scraping/*` returns 404, enable the `web-scraping` route group in config (see `tldw_Server_API/Config_Files/README.md`).
+Scrape jobs and persistent articles belong to the authenticated submitter. The
+submitter and platform administrators can inspect progress, view job status and
+cancel jobs. Only platform administrators can initialize or shut down the shared
+service. The configured single-user account retains administrative access.
+
+Progress is local to the server process. Ordinary users receive 404 for another
+user's task. A missing task or a lost record after restart also returns 404.
+Use `status` to distinguish active requests from completed, failed or cancelled
+processing. Check the submission receipt separately to confirm storage.
+If all management routes return 404, check whether the `web-scraping` route group
+is enabled (see `tldw_Server_API/Config_Files/README.md`).
 
 ## Scrape methods and inputs
 
