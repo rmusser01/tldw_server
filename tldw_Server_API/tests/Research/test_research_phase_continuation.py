@@ -755,23 +755,14 @@ def capacity_one_jobs(tmp_path, monkeypatch):
     return JobManager()
 
 
-@pytest.mark.parametrize("autonomy", ["autonomous", "checkpointed"])
-async def test_real_sdk_completes_all_phases_at_one_job_capacity(tmp_path, monkeypatch, autonomy, capacity_one_jobs):
+@pytest.fixture
+def local_phase_providers(monkeypatch):
+    """Keep retrieval and generation offline while exercising real worker dispatch."""
     from tldw_Server_API.app.core.Research import jobs as phase_jobs
-    from tldw_Server_API.app.core.Research.artifact_store import ResearchArtifactStore
     from tldw_Server_API.app.core.Research.broker import ResearchBroker
     from tldw_Server_API.app.core.Research.synthesizer import ResearchSynthesizer
 
-    manager = capacity_one_jobs
-    db = ResearchSessionsDB(tmp_path / "research.db")
-    service = ResearchService(
-        research_db_path=tmp_path / "research.db", outputs_dir=tmp_path / "outputs", job_manager=manager
-    )
-    session = service.create_session(
-        owner_user_id="1", query="Rowan Observatory telescope", source_policy="local_only", autonomy_mode=autonomy
-    )
-    stop = asyncio.Event()
-    deliveries, synth_calls, approvals = [], [], []
+    deliveries = []
 
     class LocalProvider:
         async def search(self, **kwargs):
@@ -786,7 +777,6 @@ async def test_real_sdk_completes_all_phases_at_one_job_capacity(tmp_path, monke
 
     class SynthesisProvider:
         async def summarize(self, *, plan, source_registry, evidence_notes, **kwargs):
-            synth_calls.append(True)
             source = source_registry[0]
             note = next(note for note in evidence_notes if note.source_id == source.source_id)
             return {
@@ -821,6 +811,25 @@ async def test_real_sdk_completes_all_phases_at_one_job_capacity(tmp_path, monke
         return await actual(job, broker=broker, synthesizer=synthesizer, **kwargs)
 
     monkeypatch.setattr(jobs_worker, "handle_research_phase_job", controlled_providers)
+
+    return deliveries
+
+
+@pytest.mark.parametrize("autonomy", ["autonomous", "checkpointed"])
+async def test_real_sdk_completes_all_phases_at_one_job_capacity(tmp_path, local_phase_providers, autonomy, capacity_one_jobs):
+    from tldw_Server_API.app.core.Research.artifact_store import ResearchArtifactStore
+
+    manager = capacity_one_jobs
+    db = ResearchSessionsDB(tmp_path / "research.db")
+    service = ResearchService(
+        research_db_path=tmp_path / "research.db", outputs_dir=tmp_path / "outputs", job_manager=manager
+    )
+    session = service.create_session(
+        owner_user_id="1", query="Rowan Observatory telescope", source_policy="local_only", autonomy_mode=autonomy
+    )
+    stop = asyncio.Event()
+    deliveries = local_phase_providers
+    approvals = []
 
     async def review_and_watch():
         while not stop.is_set():
@@ -1184,3 +1193,91 @@ async def test_resume_refuses_legacy_phase_without_verified_dispatch(tmp_path):
     with pytest.raises(ValueError, match="research_phase_recovery_ambiguous"):
         service.resume_run(owner_user_id="1", session_id=session.id)
     assert db.get_session(session.id) == before and manager.list_jobs(domain="research", owner_user_id="1") == []  # nosec B101 -- Legacy recovery must not invent checkpoint or locked-outline authority.
+
+
+@pytest.fixture
+def owner_queue(tmp_path, monkeypatch):
+    """Use a real Jobs queue and default owner-derived paths under a temporary root."""
+    from tldw_Server_API.app.core.config import settings
+
+    for name in ("JOBS_DB_URL", "RESEARCH_SESSIONS_DB_PATH", "RESEARCH_OUTPUTS_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "dispatch.db"))
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "owners"))
+    monkeypatch.setitem(settings, "USER_DB_BASE_DIR", str(tmp_path / "owners"))
+    return JobManager()
+
+
+async def test_api_runs_share_one_worker_across_owner_roots_and_resume_once(owner_queue, local_phase_providers):
+    """Pause before planning, race two resumes, and publish two owner-scoped bundles."""
+    from types import SimpleNamespace
+
+    import httpx
+    from fastapi import FastAPI
+
+    from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user
+    from tldw_Server_API.app.api.v1.endpoints.research_runs import router
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.Research.artifact_store import ResearchArtifactStore
+
+    manager = owner_queue
+    app = FastAPI()
+    app.include_router(router, prefix="/api/v1")
+    owners = ("17", "23")
+    principal = SimpleNamespace(id=17)
+    app.dependency_overrides[get_request_user] = lambda: principal
+    route = "/api/v1/research/runs"
+    sessions = {}
+    initial = {}
+    stop = asyncio.Event()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        for owner in owners:
+            principal.id = int(owner)
+            response = await client.post(
+                route,
+                json={"query": "Rowan Observatory telescope", "source_policy": "local_only", "autonomy_mode": "autonomous"},
+            )
+            assert response.status_code == 200, response.text
+            sessions[owner] = response.json()["id"]
+            initial[owner] = response.json()["active_job_id"]
+
+        paused = f"{route}/{sessions['23']}"
+        pause = await client.post(f"{paused}/pause")
+        assert pause.json()["control_state"] == "pause_requested"
+        worker = asyncio.create_task(jobs_worker.run_research_jobs_worker(stop))
+        try:
+            async with asyncio.timeout(20):
+                while manager.get_job(int(initial["23"]))["status"] != "completed":
+                    await asyncio.sleep(0.02)
+                db = ResearchSessionsDB.for_user("23")
+                parked = db.get_session(sessions["23"])
+                assert parked.control_state == "paused" and parked.active_job_id is None
+                replies = await asyncio.gather(client.post(f"{paused}/resume"), client.post(f"{paused}/resume"))
+                assert sorted(reply.status_code for reply in replies) == [200, 400]
+                resumed = next(reply.json() for reply in replies if reply.status_code == 200)
+                assert resumed["active_job_id"] and resumed["active_job_id"] != initial["23"]
+                while any(
+                    ResearchSessionsDB.for_user(owner).get_session(sessions[owner]).status != "completed"
+                    for owner in owners
+                ):
+                    await asyncio.sleep(0.02)
+        finally:
+            stop.set()
+            await asyncio.wait_for(worker, 5)
+
+    for owner, other in (owners, owners[::-1]):
+        db = ResearchSessionsDB.for_user(owner)
+        assert db.get_session(sessions[other]) is None
+        output = DatabasePaths.get_user_outputs_dir(owner)
+        store = ResearchArtifactStore(base_dir=output, db=db)
+        bundle = store.read_json(session_id=sessions[owner], artifact_name="bundle.json")
+        assert "Selene" in bundle["report_markdown"] and bundle["source_inventory"]
+        assert not any(sessions[other] in path.parts for path in output.rglob("*"))
+        jobs = manager.list_jobs(domain="research", owner_user_id=owner)
+        assert all(job["status"] == "completed" for job in jobs)
+        phases = [job["payload"]["phase"] for job in jobs]
+        expected = ["drafting_plan", "collecting", "synthesizing", "packaging"]
+        assert sorted(phases) == sorted(expected + (["drafting_plan"] if owner == "23" else []))
+    # The paused job completes before entering the phase handler. Only
+    # the two authorized runs may execute each of the four phases.
+    assert sorted(phase for phase, _ in local_phase_providers) == sorted(expected * 2)
