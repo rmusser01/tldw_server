@@ -7,9 +7,9 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from tldw_Server_API.app.api.v1.endpoints import admin
 from tldw_Server_API.app.api.v1.endpoints.admin import admin_rbac as api
-from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
+from tldw_Server_API.app.core.AuthNZ import database
+from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
 from tldw_Server_API.app.core.AuthNZ.repos import rbac_admin_repo as repo
 from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import execute
@@ -58,21 +58,22 @@ async def test_sqlite_tool_batches(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         )
     )
     await pool.initialize()
+
+    async def sqlite_pool() -> DatabasePool:
+        return pool
+
     try:
-        await exercise(pool, False, monkeypatch)
+        monkeypatch.setattr(database, "get_db_pool", sqlite_pool)
+        await exercise(pool, False)
     finally:
         await pool.close()
 
 
-async def test_postgres_tool_batches(isolated_test_environment: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    await exercise(await get_db_pool(), True, monkeypatch)
+async def test_postgres_tool_batches(isolated_test_environment: Any) -> None:
+    await exercise(await database.get_db_pool(), True)
 
 
-async def exercise(pool: DatabasePool, pg: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    async def postgres() -> bool:
-        return pg
-
-    monkeypatch.setattr(admin, "_is_postgres_backend", postgres)
+async def exercise(pool: DatabasePool, pg: bool) -> None:
     async with pool.transaction() as conn:
         await execute(conn, pg, "INSERT INTO roles (id, name) VALUES (951, 'batch-a'), (952, 'batch-b')")
     for size in (1, 100):
