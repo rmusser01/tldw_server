@@ -326,11 +326,11 @@
       "evidence_tag": "observed-live",
       "location": "NotesManagerPage keyboard handler",
       "baseline": "Unknown",
-      "decision": "owner",
+      "decision": "owner: keep AX-03 (2026-12-11)",
       "heuristic": "Keyboard accessibility",
       "personas": "keyboard user",
       "fix": "Escape only closes popups",
-      "status": "open",
+      "status": "wontfix",
       "task": "TASK-16208"
     },
     {

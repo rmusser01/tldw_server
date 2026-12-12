@@ -1,7 +1,7 @@
 ---
 id: TASK-16208
 title: Owner decision: Escape in the editor
-status: To Do
+status: Done
 labels:
 - ui
 - notes
@@ -22,15 +22,27 @@ ADR check: AX-03 accessibility contract.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The owner has decided, and the chosen behaviour is shipped or this task is closed
+- [x] #1 The owner has decided, and the chosen behaviour is shipped or this task is closed
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+- 2026-12-11: the owner chose to keep AX-03. Escape in the editor keeps returning focus to the active list row. No code change; `NotesManagerPage.ax03` still pins it.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Decision recorded: keep AX-03. R2-WRI-06 is closed as "won't change". Bandit: no code touched.
+<!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
