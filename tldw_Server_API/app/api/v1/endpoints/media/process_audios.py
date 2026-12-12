@@ -291,6 +291,7 @@ async def process_audios_endpoint(
         # Normal path: we have at least one URL or uploaded file to process.
         batch_result = await run_audio_batch(
             all_inputs=all_inputs,
+            user_id=current_user.id,
             form_data=form_data,
             temp_dir=str(temp_dir_path),
             temp_path_to_original_name=temp_path_to_original_name,

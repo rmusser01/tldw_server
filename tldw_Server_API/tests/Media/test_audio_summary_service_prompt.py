@@ -322,3 +322,43 @@ def test_model_download_message_keeps_resolved_pair(context: SimpleNamespace, mo
     assert {(c["system_message"], c["custom_prompt_arg"]) for c in context.calls} == {
         ("Saved system {literal}", "Saved user {literal}")
     }
+
+
+@pytest.mark.parametrize("allowed", [False, True])
+def test_remote_audio_checks_owner_quota_before_transcription(context, monkeypatch, allowed):
+    """Check staged payload size once and keep the existing per-input response."""
+    from tldw_Server_API.app.services import storage_quota_service
+
+    context.owner = 2
+    checks = []
+    conversions = []
+    url = "https://example.org/remote.wav"
+
+    def download(*, target_temp_dir, **kwargs):
+        path = Path(target_temp_dir) / "remote.wav"
+        path.write_bytes(context.wav)
+        return str(path)
+
+    async def check(owner, size, *, raise_on_exceed):
+        checks.append((owner, size, raise_on_exceed))
+        return allowed, {"current_usage_mb": 1, "new_size_mb": 1, "quota_mb": 1, "available_mb": 0}
+
+    monkeypatch.setattr(audio, "download_audio_file", download)
+    monkeypatch.setattr(audio, "convert_to_wav", lambda *args, **kwargs: conversions.append(args))
+    monkeypatch.setattr(storage_quota_service, "get_storage_quota_service", lambda: SimpleNamespace(check_quota=check))
+    response = context.client.post(
+        "/api/v1/media/process-audios",
+        data={"urls": url, "perform_analysis": "false", "perform_chunking": "false"},
+    )
+    assert checks == [(2, len(context.wav), False)], response.text
+    body = response.json()
+    assert not conversions
+    assert len(context.transcriptions) == int(allowed)
+    assert response.status_code == (200 if allowed else 207), response.text
+    assert body["results"][0]["input_ref"] == url
+    if allowed:
+        assert not body["errors"]
+    else:
+        assert body["results"][0]["status"] == "Error"
+        assert "Storage quota exceeded" in body["results"][0]["error"]
+        assert len(body["errors"]) == 1
