@@ -75,30 +75,11 @@ def _load_fva_config_from_settings() -> dict[str, Any]:
     """Load FVA configuration from application settings."""
     try:
         from tldw_Server_API.app.core.config import get_config_section, settings
-        from tldw_Server_API.app.core.config_sections.precedence import resolve
-        from tldw_Server_API.app.core.testing import is_truthy
+        from tldw_Server_API.app.core.config_sections.claims import load_fva_settings
     except ImportError:
         return {}
 
-    section = get_config_section("Claims")
-
-    def value(key: str, default: str) -> str:
-        """Honor environment overrides, then loaded settings and the Claims section."""
-        configured = settings.get(key, section.get(key.lower(), default))
-        return resolve((key,), default=str(configured)).value or default
-
-    return {
-        "enabled": is_truthy(value("FVA_ENABLED", "true")),
-        "confidence_threshold": float(value("FVA_CONFIDENCE_THRESHOLD", "0.7")),
-        "contested_threshold": float(value("FVA_CONTESTED_THRESHOLD", "0.4")),
-        "max_concurrent_falsifications": max(1, int(value("FVA_MAX_CONCURRENT", "5"))),
-        "falsification_timeout_seconds": float(value("FVA_TIMEOUT_SECONDS", "30.0")),
-        "max_budget_ratio_for_fva": float(value("FVA_MAX_BUDGET_RATIO", "0.3")),
-        "min_confidence_for_skip": float(value("FVA_MIN_CONFIDENCE_FOR_SKIP", "0.9")),
-        "force_falsification_claim_types": [
-            t.strip() for t in value("FVA_FORCE_CLAIM_TYPES", "").split(",") if t.strip()
-        ],
-    }
+    return dict(load_fva_settings(settings, get_config_section("Claims")))
 
 
 @dataclass
