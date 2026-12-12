@@ -3,8 +3,9 @@
 # Based on Kokoro-FastAPI implementation
 #
 import os
+import struct
 import tempfile
-import wave
+from collections.abc import Generator
 from io import BytesIO
 from typing import Optional
 
@@ -12,6 +13,31 @@ from typing import Optional
 # process that registers the audio router.
 import numpy as np
 from loguru import logger
+
+from .waveform_streamer import STREAM_CHUNK_BYTES
+
+
+class _MuxSink:
+    """Non-seekable output. Bytes already sent over HTTP cannot be rewritten."""
+
+    def __init__(self) -> None:
+        self._pending = bytearray()
+
+    def write(self, data: bytes) -> int:
+        self._pending.extend(data)
+        return len(data)
+
+    @property
+    def pending_bytes(self) -> int:
+        return len(self._pending)
+
+    def drain(self) -> bytes:
+        data = bytes(self._pending)
+        self._pending.clear()
+        return data
+
+    def close(self) -> None:
+        self._pending.clear()
 
 
 def _safe_exception_label(exc: BaseException) -> str:
@@ -22,7 +48,7 @@ def _safe_exception_label(exc: BaseException) -> str:
 class StreamingAudioWriter:
     """Handles streaming audio format conversions for TTS output.
 
-    WAV output defers emission until finalize so headers can be rewritten.
+    WAV output defers emission until finalize so headers include the correct length.
     When WAV data exceeds `max_in_memory_bytes`, raw PCM is spooled to a temp
     file to avoid unbounded RAM use; prefer mp3/opus for long/real-time streams.
     """
@@ -50,7 +76,7 @@ class StreamingAudioWriter:
         self.pts = 0  # Presentation timestamp for audio frames
         self.max_in_memory_bytes = max(1024, int(max_in_memory_bytes or 0))
         self._wav_file_path: Optional[str] = None
-        self._wav_chunk_size = 64 * 1024
+        self._wav_chunk_size = STREAM_CHUNK_BYTES
 
         # Map formats to codecs
         codec_map = {
@@ -64,11 +90,11 @@ class StreamingAudioWriter:
         # Format-specific setup
         if self.format in ["wav", "flac", "mp3", "pcm", "aac", "opus"]:
             # WAV is handled via raw PCM buffering (with optional disk spill) so we
-            # can rewrite the header on finalize without holding unbounded memory.
+            # can emit a single header on finalize without holding unbounded memory.
             if self.format == "wav":
                 self.output_buffer = BytesIO()
             elif self.format != "pcm":
-                self.output_buffer = BytesIO()
+                self.output_buffer = _MuxSink()
                 container_options = {}
 
                 # Disable Xing VBR header for MP3 to fix iOS timeline reading issues
@@ -105,9 +131,7 @@ class StreamingAudioWriter:
         else:
             raise ValueError(f"Unsupported audio format: {self.format}")
 
-    def write_chunk(
-        self, audio_data: Optional[np.ndarray] = None, finalize: bool = False
-    ) -> bytes:
+    def write_chunk(self, audio_data: Optional[np.ndarray] = None, finalize: bool = False) -> bytes:
         """
         Write a chunk of audio data and return bytes in the target format.
 
@@ -136,16 +160,8 @@ class StreamingAudioWriter:
                 self.container.close()
                 self.container = None
 
-                # Return only the new bytes written since the last chunk,
-                # to avoid duplicating audio when concatenating chunks.
-                current_pos = self.output_buffer.tell()
-                self.output_buffer.seek(self.bytes_written)
-                data = self.output_buffer.read(current_pos - self.bytes_written)
-                self.bytes_written = current_pos
-                logger.debug(
-                    f"StreamingAudioWriter finalize: format={self.format}, new_bytes={len(data)}, "
-                    f"total_bytes={self.bytes_written}"
-                )
+                data = self.output_buffer.drain()
+                self.bytes_written += len(data)
                 self.output_buffer.close()
                 self.output_buffer = None
                 return data
@@ -159,18 +175,14 @@ class StreamingAudioWriter:
         if self.format == "pcm":
             # For PCM, just return raw bytes
             data = audio_data.tobytes()
-            logger.debug(
-                f"StreamingAudioWriter chunk: format=pcm, samples={len(audio_data)}, bytes={len(data)}"
-            )
+            logger.debug(f"StreamingAudioWriter chunk: format=pcm, samples={len(audio_data)}, bytes={len(data)}")
             return data
         else:
             # Create audio frame from numpy array
             import av
 
             frame = av.AudioFrame.from_ndarray(
-                audio_data.reshape(1, -1),
-                format="s16",
-                layout="mono" if self.channels == 1 else "stereo"
+                audio_data.reshape(1, -1), format="s16", layout="mono" if self.channels == 1 else "stereo"
             )
             frame.sample_rate = self.sample_rate
             frame.pts = self.pts
@@ -181,17 +193,18 @@ class StreamingAudioWriter:
             for packet in packets:
                 self.container.mux(packet)
 
-            # For streaming, we need to read what's been written so far
-            # This is not ideal for all formats but works for streaming
-            current_pos = self.output_buffer.tell()
-            self.output_buffer.seek(self.bytes_written)
-            data = self.output_buffer.read(current_pos - self.bytes_written)
-            self.bytes_written = current_pos
-            logger.debug(
-                f"StreamingAudioWriter chunk: format={self.format}, samples={len(audio_data)}, "
-                f"new_bytes={len(data)}, total_bytes={self.bytes_written}"
-            )
+            data = self.output_buffer.drain()
+            self.bytes_written += len(data)
             return data
+
+    def finalize_chunks(self) -> Generator[bytes, None, None]:
+        """Drain the trailer or deferred WAV in transport-sized chunks."""
+        if self.format == "wav":
+            yield from self._wav_chunks()
+        else:
+            data = self.write_chunk(finalize=True)
+            for start in range(0, len(data), STREAM_CHUNK_BYTES):
+                yield data[start : start + STREAM_CHUNK_BYTES]
 
     def close(self):
         """Clean up resources."""
@@ -202,9 +215,7 @@ class StreamingAudioWriter:
                 container.close()
                 self.container = None
             except Exception as e:
-                logger.error(
-                    f"Error closing container; exception_type={_safe_exception_label(e)}"
-                )
+                logger.error(f"Error closing container; exception_type={_safe_exception_label(e)}")
 
         buf = getattr(self, "output_buffer", None)
         if buf is not None:
@@ -212,141 +223,110 @@ class StreamingAudioWriter:
                 buf.close()
                 self.output_buffer = None
             except Exception as e:
-                logger.error(
-                    f"Error closing output buffer; exception_type={_safe_exception_label(e)}"
-                )
+                logger.error(f"Error closing output buffer; exception_type={_safe_exception_label(e)}")
 
         wav_path = getattr(self, "_wav_file_path", None)
         if wav_path:
             try:
                 os.remove(wav_path)
             except OSError as e:
-                logger.debug(
-                    f"Error removing WAV temp file; exception_type={_safe_exception_label(e)}"
-                )
+                logger.debug(f"Error removing WAV temp file; exception_type={_safe_exception_label(e)}")
             finally:
                 self._wav_file_path = None
 
     #
     # WAV-specific helpers
     #
-    def _write_chunk_wav(
-        self, audio_data: Optional[np.ndarray] = None, finalize: bool = False
-    ) -> bytes:
-        """Specialized handling for WAV to allow header rewrite and disk spill."""
+    def _write_chunk_wav(self, audio_data: Optional[np.ndarray] = None, finalize: bool = False) -> bytes:
+        """Specialized handling for WAV to allow deferred headers and disk spill."""
         if finalize:
             return self._finalize_wav()
 
         if audio_data is None or len(audio_data) == 0:
             return b""
 
-        data = audio_data.tobytes()
-        self.bytes_written += len(data)
-
+        data = memoryview(np.ascontiguousarray(audio_data)).cast("B")
+        if not self._wav_file_path and self.bytes_written + len(data) > self.max_in_memory_bytes:
+            self._spill_wav_buffer_to_file()
         if self._wav_file_path:
-            with open(self._wav_file_path, "ab") as f:
-                f.write(data)
+            with open(self._wav_file_path, "ab") as stream:
+                stream.write(data)
         else:
             self.output_buffer.write(data)
-            current_size = self.output_buffer.tell()
-            if current_size > self.max_in_memory_bytes:
-                self._spill_wav_buffer_to_file()
-
-        logger.debug(
-            f"StreamingAudioWriter chunk: format=wav, samples={len(audio_data)}, "
-            f"new_bytes=0, total_bytes={self.bytes_written} (deferred until finalize)"
-        )
+        self.bytes_written += len(data)
         return b""
 
     def _spill_wav_buffer_to_file(self) -> None:
-        """Persist the current in-memory PCM buffer to a temp file and continue writing there."""
+        """Take ownership of the scratch file before writing anything to it."""
         try:
-            fd, path = tempfile.mkstemp(prefix="tts_wav_pcm_", suffix=".pcm")
-            with os.fdopen(fd, "wb") as tmp:
-                self.output_buffer.seek(0)
-                tmp.write(self.output_buffer.read())
+            fd, self._wav_file_path = tempfile.mkstemp(prefix="tts_wav_pcm_", suffix=".pcm")
+            try:
+                stream = os.fdopen(fd, "wb")
+            except Exception:
+                os.close(fd)
+                raise
+            with stream:
+                stream.write(self.output_buffer.getbuffer())
             self.output_buffer.close()
-            self.output_buffer = None  # type: ignore[assignment]
-            self._wav_file_path = path
+            self.output_buffer = None
             logger.warning(
-                "StreamingAudioWriter WAV buffer spilled to disk "
-                f"after exceeding {self.max_in_memory_bytes} bytes"
+                f"StreamingAudioWriter WAV buffer spilled to disk after exceeding {self.max_in_memory_bytes} bytes"
             )
         except Exception as exc:
-            logger.error(
-                "Failed to spill WAV buffer to temp file; "
-                f"exception_type={_safe_exception_label(exc)}"
-            )
+            self.close()
+            logger.error(f"Failed to spill WAV buffer to temp file; exception_type={_safe_exception_label(exc)}")
             raise
 
+    def _wav_chunks(self) -> Generator[bytes, None, None]:
+        """Emit a PCM16 RIFF header and stream the original spool directly."""
+        path = self._wav_file_path
+        if path is None and self.output_buffer is None:
+            return
+        try:
+            if path:
+                self.output_buffer = open(path, "rb")
+            source = self.output_buffer
+            size = source.seek(0, os.SEEK_END)
+            source.seek(0)
+            stride = self.channels * 2
+            if size > 0xFFFFFFFF - 36 or size % stride:
+                raise ValueError("Invalid PCM byte count for WAV")
+            yield struct.pack(
+                "<4sI4s4sIHHIIHH4sI",
+                b"RIFF",
+                36 + size,
+                b"WAVE",
+                b"fmt ",
+                16,
+                1,
+                self.channels,
+                self.sample_rate,
+                self.sample_rate * stride,
+                stride,
+                16,
+                b"data",
+                size,
+            )
+            while chunk := source.read(self._wav_chunk_size):
+                yield chunk
+        finally:
+            if self.output_buffer is not None:
+                self.output_buffer.close()
+                self.output_buffer = None
+            if path and self._wav_file_path:
+                try:
+                    os.remove(path)
+                except OSError as exc:
+                    logger.debug("Error removing temp WAV file; exception_type={}", _safe_exception_label(exc))
+                self._wav_file_path = None
+
     def _finalize_wav(self) -> bytes:
-        """Finalize WAV output, writing headers and returning bytes."""
-        if self._wav_file_path:
-            return self._finalize_wav_from_file()
-
-        buf = getattr(self, "output_buffer", None)
-        if buf is None:
-            logger.warning("StreamingAudioWriter finalize called with no WAV buffer present.")
-            return b""
-
-        buf.seek(0)
-        pcm_bytes = buf.read()
-        out = BytesIO()
-        with wave.open(out, "wb") as wav_file:
-            wav_file.setnchannels(self.channels)
-            wav_file.setsampwidth(2)  # int16
-            wav_file.setframerate(self.sample_rate)
-            wav_file.writeframes(pcm_bytes)
-        out.seek(0)
-        data = out.read()
-        logger.debug(
-            f"StreamingAudioWriter finalize: format=wav (in-memory), "
-            f"wav_bytes={len(data)}, pcm_bytes={len(pcm_bytes)}"
-        )
-        buf.close()
-        self.output_buffer = None
-        return data
+        """Explicit full-response convenience path."""
+        return b"".join(self._wav_chunks())
 
     def _finalize_wav_from_file(self) -> bytes:
-        """Finalize WAV output when PCM has been spooled to disk."""
-        pcm_path = self._wav_file_path
-        if not pcm_path:
-            return b""
-
-        temp_wav_path = None
-        try:
-            with tempfile.NamedTemporaryFile(prefix="tts_wav_final_", suffix=".wav", delete=False) as temp_wav:
-                temp_wav_path = temp_wav.name
-
-            with wave.open(temp_wav_path, "wb") as wav_file:
-                wav_file.setnchannels(self.channels)
-                wav_file.setsampwidth(2)  # int16
-                wav_file.setframerate(self.sample_rate)
-                with open(pcm_path, "rb") as pcm_file:
-                    while True:
-                        chunk = pcm_file.read(self._wav_chunk_size)
-                        if not chunk:
-                            break
-                        wav_file.writeframes(chunk)
-
-            with open(temp_wav_path, "rb") as final_file:
-                data = final_file.read()
-
-            logger.debug(
-                f"StreamingAudioWriter finalize: format=wav (file-backed), "
-                f"wav_bytes={len(data)}"
-            )
-            return data
-        finally:
-            for path in (pcm_path, temp_wav_path):
-                if path:
-                    try:
-                        os.remove(path)
-                    except OSError as e:
-                        logger.debug(
-                            f"Error removing temp WAV file; exception_type={type(e).__name__}"
-                        )
-            self._wav_file_path = None
+        """Retain the file-backed full-response entry point."""
+        return self._finalize_wav()
 
 
 class AudioNormalizer:
@@ -387,6 +367,7 @@ class AudioNormalizer:
 
         # Default: just cast
         return audio_data.astype(target_dtype)
+
 
 #
 # End of streaming_audio_writer.py
