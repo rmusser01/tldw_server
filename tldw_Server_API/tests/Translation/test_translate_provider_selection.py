@@ -10,9 +10,8 @@ pytestmark = pytest.mark.unit
 
 
 @pytest.mark.parametrize("source", ["config", "server_override", "blank_preferred_provider"])
-def test_default_translation_uses_provider_with_configured_key(
-    monkeypatch: pytest.MonkeyPatch, source: str
-) -> None:
+def test_default_translation_uses_provider_with_configured_key(monkeypatch: pytest.MonkeyPatch, source: str) -> None:
+    monkeypatch.delenv("DEFAULT_LLM_PROVIDER", raising=False)
     key = "fixture-key"
     settings = ConfigParser()
     settings["API"] = {}
