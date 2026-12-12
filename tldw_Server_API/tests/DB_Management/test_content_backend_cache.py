@@ -22,7 +22,8 @@ _COLLECTIONS_AUTHORITY_SQL = (
     "THEN has_schema_privilege(current_user,'public','CREATE') "
     "ELSE pg_has_role(current_user,(SELECT relowner FROM pg_class "
     "WHERE oid=to_regclass('public.output_templates')),'USAGE') END AS can_migrate, "
-    "to_regclass('public.idx_audiobook_projects_pending_id') IS NOT NULL AS audiobook_revision"
+    "to_regclass('public.idx_audiobook_projects_pending_id') IS NOT NULL "
+    "AND to_regclass('public.idx_audiobook_settings_id') IS NOT NULL AS audiobook_revision"
 )
 
 

@@ -79,10 +79,6 @@ router = APIRouter(prefix="/audiobooks", tags=["audiobooks"])
 MAX_CACHED_JOB_MANAGER_INSTANCES = 4
 _job_manager_cache: LRUCache = LRUCache(maxsize=MAX_CACHED_JOB_MANAGER_INSTANCES)
 _job_manager_lock = threading.Lock()
-MAX_CACHED_PROJECT_LOOKUPS = 512
-_project_lookup_cache: LRUCache = LRUCache(maxsize=MAX_CACHED_PROJECT_LOOKUPS)
-_project_lookup_lock = threading.Lock()
-_PROJECT_CACHE_MISS = object()
 
 _AUDIOBOOKS_COERCE_EXCEPTIONS = (
     TypeError,
@@ -506,35 +502,7 @@ def _resolve_project_row(collections_db: CollectionsDatabase, project_ref: str):
             return collections_db.get_audiobook_project(int(project_ref))
         except KeyError:
             pass
-    try:
-        return collections_db.get_audiobook_project_by_project_id(project_ref)
-    except KeyError:
-        pass
-    cache_key = (str(getattr(collections_db, "user_id", "")), project_ref)
-    with _project_lookup_lock:
-        cached = _project_lookup_cache.get(cache_key, _PROJECT_CACHE_MISS)
-    if cached is not _PROJECT_CACHE_MISS:
-        if cached is None:
-            raise KeyError("audiobook_project_not_found")
-        return cached
-    # Legacy fallback: scan settings_json for pre-backfill entries; cache results to avoid repeated O(n) scans.
-    offset = 0
-    limit = 200
-    while True:
-        rows = collections_db.list_audiobook_projects(limit=limit, offset=offset)
-        if not rows:
-            break
-        for row in rows:
-            settings = _safe_json_loads(row.settings_json)
-            project_id = settings.get("project_id")
-            if isinstance(project_id, str) and project_id == project_ref:
-                with _project_lookup_lock:
-                    _project_lookup_cache[cache_key] = row
-                return row
-        offset += limit
-    with _project_lookup_lock:
-        _project_lookup_cache[cache_key] = None
-    raise KeyError("audiobook_project_not_found")
+    return collections_db.get_audiobook_project_by_project_id(project_ref)
 
 
 def _project_row_project_id(row, fallback: str) -> str:
