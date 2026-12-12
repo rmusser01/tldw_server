@@ -52,6 +52,12 @@ All paths under `tldw_Server_API/` unless noted.
 | Claim retrieval failure | Falls back to base documents |
 | Rebuild job failure | Isolated at the worker boundary with sanitized codes |
 
+### Adaptive provider recovery
+
+When `CLAIMS_ADAPTIVE_THROTTLE_ENABLED` is enabled, ingestion, extraction and verification share health for each provider and model within a process. Health uses five-minute sample windows even when `CLAIMS_MONITORING_ENABLED` is off. Exceeding the configured latency or error-rate threshold triggers fallback for 30 seconds after the latest result.
+
+After cooldown, one eligible request tests recovery while concurrent requests continue to fall back. Its result starts a fresh window. A fast success restores traffic and a failure or slow result restarts cooldown. The remaining-budget threshold and reservation checks still apply. A denied reservation or cancellation without a provider result frees the slot for the next eligible request.
+
 ## Config keys (selection; exact)
 
 `ENABLE_INGESTION_CLAIMS`, `CLAIM_EXTRACTOR_MODE`, `CLAIMS_MAX_PER_CHUNK` (3), `CLAIMS_EMBED` + model id, the `CLAIMS_LLM_*` family, `CLAIMS_JSON_PARSE_MODE` (lenient), `CLAIMS_ALIGNMENT_MODE`/`_THRESHOLD`, `CLAIMS_CONTEXT_WINDOW_CHARS`, `CLAIMS_EXTRACTION_PASSES`, `CLAIMS_LLM_TIMEOUT_SEC` (8), `CLAIMS_ENABLE_LOCAL_NLI`, `RAG_NLI_MODEL[_PATH]`, the `CLAIMS_JOB_BUDGET_*` family, `CLAIMS_ADAPTIVE_THROTTLE_*`, `CLAIMS_JOBS_*` (enabled/worker/queue/per-type retries), the rebuild family (`_ENABLED/_INTERVAL_SEC/_POLICY/_STALE_DAYS`), monitoring/cluster/alert/review-metrics families. Note: `Env_Vars.md` lists only ~8 claims keys — the module docs carry the rest.
