@@ -35,6 +35,8 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
 from tldw_Server_API.app.core.Chat.knowledge_save import visible_knowledge_text
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.fts_translator import FTSQueryTranslator
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_visibility import claim_visibility
+from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
 from tldw_Server_API.app.core.DB_Management.chacha.chat_history_queries import (
     get_chat_history_metadata,
     search_chat_history,
@@ -5567,14 +5569,21 @@ class ClaimsRetriever(BaseRetriever):
             return self._retrieve_via_media_backend(query)
 
         documents: list[Document] = []
+        visible, filters = claim_visibility(get_scope())
+        like_sql = (
+            "SELECT c.id, c.media_id, c.chunk_index, c.claim_text "  # nosec B608
+            "FROM Claims c JOIN Media m ON m.id = c.media_id "
+            f"WHERE c.claim_text LIKE ? AND {visible} LIMIT ?"
+        )
         try:
             # Try FTS on claims_fts first
             sql = (
-                "SELECT c.id, c.media_id, c.chunk_index, c.claim_text "
+                "SELECT c.id, c.media_id, c.chunk_index, c.claim_text "  # nosec B608
                 "FROM claims_fts JOIN Claims c ON claims_fts.rowid = c.id "
-                "WHERE claims_fts MATCH ? AND c.deleted = 0 LIMIT ?"
+                "JOIN Media m ON m.id = c.media_id "
+                f"WHERE claims_fts MATCH ? AND {visible} LIMIT ?"
             )
-            params = (query, int(self.config.max_results))
+            params = (query, *filters, int(self.config.max_results))
             rows = self._execute_query(sql, params)
             for r in rows:
                 doc_id = f"claim_{r['id']}"
@@ -5594,11 +5603,8 @@ class ClaimsRetriever(BaseRetriever):
                 )
             if not documents:
                 # Fallback to LIKE if FTS returns no rows
-                sql = (
-                    "SELECT id, media_id, chunk_index, claim_text FROM Claims "
-                    "WHERE deleted = 0 AND claim_text LIKE ? LIMIT ?"
-                )
-                params = (f"%{query}%", int(self.config.max_results))
+                sql = like_sql
+                params = (f"%{query}%", *filters, int(self.config.max_results))
                 rows = self._execute_query(sql, params)
                 for r in rows:
                     doc_id = f"claim_{r['id']}"
@@ -5618,11 +5624,8 @@ class ClaimsRetriever(BaseRetriever):
                     )
         except (AttributeError, OSError, RuntimeError, TypeError, ValueError) as e:
             logger.debug(f"Claims FTS failed, fallback to LIKE: {e}")
-            sql = (
-                "SELECT id, media_id, chunk_index, claim_text FROM Claims "
-                "WHERE deleted = 0 AND claim_text LIKE ? LIMIT ?"
-            )
-            params = (f"%{query}%", int(self.config.max_results))
+            sql = like_sql
+            params = (f"%{query}%", *filters, int(self.config.max_results))
             rows = self._execute_query(sql, params)
             for r in rows:
                 doc_id = f"claim_{r['id']}"
@@ -5683,8 +5686,9 @@ class ClaimsRetriever(BaseRetriever):
     async def get_metadata(self, doc_id: str) -> dict[str, Any]:
         try:
             cid = doc_id.replace("claim_", "")
-            sql = "SELECT * FROM Claims WHERE id = ?"
-            rows = self._execute_query(sql, (cid,))
+            visible, filters = claim_visibility(get_scope())
+            sql = f"SELECT c.* FROM Claims c JOIN Media m ON m.id = c.media_id WHERE c.id = ? AND {visible}"  # nosec B608
+            rows = self._execute_query(sql, (cid, *filters))
             return dict(rows[0]) if rows else {}
         except (AttributeError, TypeError, ValueError):
             return {}

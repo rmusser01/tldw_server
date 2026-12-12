@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_visibility import visible_claim_clusters
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import (
     MEDIA_NONCRITICAL_EXCEPTIONS,
 )
-
 
 _MEDIA_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = MEDIA_NONCRITICAL_EXCEPTIONS
 
@@ -17,18 +17,24 @@ def get_claim_clusters_by_ids(
     cluster_ids: list[int],
     *,
     owner_user_id: str | None = None,
+    visible_only: bool = False,
 ) -> list[dict[str, Any]]:
     """Load cluster text, optionally restricted to the explicit owner."""
     if not cluster_ids:
         return []
     placeholders = ",".join("?" * len(cluster_ids))
+    params: list[Any] = []
+    source = "claim_clusters"
+    if visible_only:
+        clusters, params = visible_claim_clusters()
+        source = f"({clusters})"
     sql = (
         "SELECT id, canonical_claim_text, updated_at "  # nosec B608
-        f"FROM claim_clusters WHERE id IN ({placeholders})"
+        f"FROM {source} displayed WHERE id IN ({placeholders})"
     )
-    params: list[Any] = [int(cid) for cid in cluster_ids]
+    params.extend(int(cid) for cid in cluster_ids)
     if owner_user_id is not None:
-        sql += " AND claim_clusters.user_id = ?"
+        sql += " AND displayed.user_id = ?"
         params.append(owner_user_id)
     rows = self.execute_query(sql, tuple(params)).fetchall()
     return [dict(row) for row in rows]
