@@ -16,7 +16,25 @@ SCORE_RUNS_DDL = """
 """
 
 
+SCORE_INPUTS_DDL = """
+    CREATE TABLE IF NOT EXISTS embedding_abtest_score_inputs (
+        test_id TEXT NOT NULL,
+        run_key TEXT NOT NULL,
+        identity_json TEXT NOT NULL,
+        PRIMARY KEY (test_id, run_key),
+        FOREIGN KEY (test_id, run_key) REFERENCES embedding_abtest_score_runs(test_id, run_key) ON DELETE CASCADE
+    )
+"""
+
+SCORE_TABLES = (SCORE_RUNS_DDL, SCORE_INPUTS_DDL)
+DELETE_SCORE_INPUTS = "DELETE FROM embedding_abtest_score_inputs WHERE test_id = ?"
 DELETE_SCORE_RUNS = "DELETE FROM embedding_abtest_score_runs WHERE test_id = ?"
+
+
+def ensure_score_tables(execute: Callable[..., Any]) -> None:
+    """Install execution receipts and their optional input evidence together."""
+    for statement in SCORE_TABLES:
+        execute(statement)
 
 
 def update_score_run(

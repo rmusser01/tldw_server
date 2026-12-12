@@ -200,14 +200,24 @@ async def test_abtest_reuses_collection_across_tests(tmp_path, monkeypatch):
     )
     db = EvaluationsDatabase(str(tmp_path / "evals.db"))
     test_id_1 = db.create_abtest(name="reuse-1", config=config.model_dump(), created_by="tester")
-    collection_hash = _compute_collection_hash(config, 0)
+    import tldw_Server_API.app.core.Evaluations.embeddings_abtest_service as service
+
+    monkeypatch.setenv("TESTING", "true")
+    snapshot = service.load_snapshot(config, _StubMediaDB(), "1")
+    revision = service._get_model_revision(config.arms[0].provider, config.arms[0].model)
+    collection_hash = _compute_collection_hash(config, 0, corpus_hash=snapshot.digest, revision=revision)
     db.upsert_abtest_arm(
         test_id=test_id_1,
         arm_index=0,
         provider=config.arms[0].provider,
         model_id=config.arms[0].model,
-        dimensions=None,
+        dimensions=2,
         collection_hash=collection_hash,
+        stats_json={"embedding_dim": 2},
+        metadata_json=dict(
+            revision, corpus_hash=snapshot.digest, collection_hash=collection_hash,
+            requested_dimensions=None, embedding_dim=2,
+        ),
         collection_name="shared_collection",
         status="ready",
     )
@@ -215,8 +225,6 @@ async def test_abtest_reuses_collection_across_tests(tmp_path, monkeypatch):
 
     async def _fail_embed(*_args, **_kwargs):
         raise AssertionError("embed should not be called for reuse")
-
-    import tldw_Server_API.app.core.Evaluations.embeddings_abtest_service as service
 
     monkeypatch.setattr(service, "_embed_texts", _fail_embed)
     monkeypatch.setattr(service, "_collection_exists", lambda _mgr, name: name == "shared_collection")

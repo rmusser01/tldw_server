@@ -24,7 +24,13 @@ from typing import Any, Literal, NotRequired, Optional, TypedDict
 
 from loguru import logger
 
-from tldw_Server_API.app.core.DB_Management.embeddings_abtest_execution import DELETE_SCORE_RUNS, SCORE_RUNS_DDL, update_score_run
+from tldw_Server_API.app.core.DB_Management.embeddings_abtest_execution import (
+    DELETE_SCORE_INPUTS,
+    DELETE_SCORE_RUNS,
+    SCORE_TABLES,
+    ensure_score_tables,
+    update_score_run,
+)
 from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import (
     ABTestDefinitionConflict,
     EmbeddingsABTestConfig,
@@ -668,7 +674,7 @@ class EvaluationsDatabase:
                     notes TEXT
                 )
             """)
-            cursor.execute(SCORE_RUNS_DDL)
+            ensure_score_tables(cursor.execute)
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS embedding_abtest_arms (
                     arm_id TEXT PRIMARY KEY,
@@ -1138,7 +1144,7 @@ class EvaluationsDatabase:
         """Create or upgrade evaluation-owned tables in the caller's transaction."""
         schema = (
             EvaluationsDatabase._POSTGRES_SCHEMA_DDL
-            + SCORE_RUNS_DDL
+            + ";\n".join(SCORE_TABLES)
             + ";\n"
             + "\n".join(build_owned_ephemeral_collections_rls_sql())
         )
@@ -1677,7 +1683,14 @@ class EvaluationsDatabase:
                 """,
                 (test_id, candidate["arm_id"], candidate["collection_name"], collection_hash, owner or ""),
             ).fetchone()
-            if not donor or not collection_exists(donor["collection_name"]):
+            # A concurrent refresh must not substitute a different shape or evidence after validation.
+            if not donor or donor["dimensions"] != candidate["dimensions"]:
+                return None
+            if dimensions is not None and dimensions != donor["dimensions"]:
+                return None
+            if any(self._json_maybe(donor[key]) != self._json_maybe(candidate[key]) for key in ("metadata_json", "stats_json")):
+                return None
+            if not collection_exists(donor["collection_name"]):
                 return None
             if donor["arm_id"] == arm_id:
                 conn.execute(
@@ -2099,6 +2112,25 @@ class EvaluationsDatabase:
                 cursor.execute("SELECT * FROM embedding_abtest_queries WHERE test_id = ?", (test_id,))
             return [dict(r) for r in cursor.fetchall()]
 
+    def bind_abtest_score_inputs(self, test_id: str, run_key: str, identity: str, owner: str) -> bool:
+        """Pin arm identities before scoring. Legacy partial scores have no provable input identity."""
+        with self._abtest_collection_transaction(owner) as conn:
+            conn.execute(
+                """INSERT INTO embedding_abtest_score_inputs (test_id, run_key, identity_json)
+                   SELECT test_id, run_key, ? FROM embedding_abtest_score_runs
+                   WHERE test_id = ? AND run_key = ? AND NOT completed
+                   AND NOT EXISTS (
+                       SELECT 1 FROM embedding_abtest_results
+                       WHERE test_id = ? AND substr(result_id, 1, ?) = ?
+                   ) ON CONFLICT (test_id, run_key) DO NOTHING""",
+                (identity, test_id, run_key, test_id, len(run_key), run_key),
+            )
+            row = conn.execute(
+                "SELECT identity_json FROM embedding_abtest_score_inputs WHERE test_id = ? AND run_key = ?",
+                (test_id, run_key),
+            ).fetchone()
+            return bool(row and row["identity_json"] == identity)
+
     def get_abtest_run_scores(self, test_id: str, result_prefix: str) -> list[dict[str, Any]]:
         """Load measured pairs from one scoring execution without their retrieval payloads."""
         if self._abtest_store:
@@ -2230,6 +2262,7 @@ class EvaluationsDatabase:
 
     def _delete_abtest_rows(self, conn, test_id: str, delete_idempotency: bool, owner: str | None) -> int:
         """Delete children first for historic foreign keys without ON DELETE CASCADE."""
+        conn.execute(DELETE_SCORE_INPUTS, (test_id,))
         conn.execute(DELETE_SCORE_RUNS, (test_id,))
         children = conn.execute("DELETE FROM embedding_abtest_results WHERE test_id = ?", (test_id,)).rowcount
         children += conn.execute("DELETE FROM embedding_abtest_queries WHERE test_id = ?", (test_id,)).rowcount
