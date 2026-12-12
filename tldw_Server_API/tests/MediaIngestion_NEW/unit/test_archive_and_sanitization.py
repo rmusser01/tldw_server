@@ -2,12 +2,151 @@ import tarfile
 import zipfile
 from io import BytesIO
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink import (
     FileValidator,
+    process_and_validate_file,
 )
+
+
+def _make_archive(path: Path, member: str, content: bytes) -> None:
+    """Write one small, ordinary file in the requested container format."""
+    if path.suffix == ".zip":
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr(member, content)
+    else:
+        with tarfile.open(path, "w") as archive:
+            info = tarfile.TarInfo(member)
+            info.size = len(content)
+            archive.addfile(info, BytesIO(content))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("outer_suffix, inner_suffix", [("zip", "tar"), ("tar", "zip"), ("zip", "zip"), ("tar", "tar")])
+@pytest.mark.parametrize("direct", [True, False], ids=["direct", "upload"])
+def test_each_archive_and_file_validated_once(
+    tmp_path: Path, outer_suffix: str, inner_suffix: str, direct: bool
+) -> None:
+    inner = tmp_path / f"inner.{inner_suffix}"
+    outer = tmp_path / f"outer.{outer_suffix}"
+    _make_archive(inner, "story.txt", b"An ordinary story.")
+    _make_archive(outer, inner.name, inner.read_bytes())
+    validator = FileValidator(custom_media_configs={"archive": {"allowed_mimetypes": None}})
+    with (
+        patch.object(validator, "validate_file", wraps=validator.validate_file) as validate,
+        patch.object(validator, "_scan_file_with_yara", wraps=validator._scan_file_with_yara) as scan,
+    ):
+        if direct:
+            result = validator.validate_archive_contents(outer)
+        else:
+            result = process_and_validate_file(outer, validator, original_filename=f"upload.{outer_suffix}")
+
+    assert result.is_valid, result.issues
+    paths = [Path(call.args[0]) for call in validate.call_args_list]
+    assert [path.name for path in paths] == [outer.name, inner.name, "story.txt"]
+    assert paths[0] == outer
+    assert [Path(call.args[0]) for call in scan.call_args_list] == paths
+
+
+@pytest.mark.unit
+def test_direct_archive_rejects_invalid_outer_file_before_opening(tmp_path: Path) -> None:
+    outer = tmp_path / "outer.zip"
+    _make_archive(outer, "story.txt", b"Short story")
+    validator = FileValidator(custom_media_configs={"archive": {"allowed_extensions": {".tar"}}})
+    with patch.object(zipfile, "ZipFile", wraps=zipfile.ZipFile) as opened:
+        result = validator.validate_archive_contents(outer)
+    assert not result.is_valid
+    assert "Claimed extension" in " ".join(result.issues)
+    opened.assert_not_called()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "rules",
+    [
+        {"allowed_extensions": {".zip"}, "allowed_mimetypes": None},
+        {"allowed_mimetypes": {"application/zip"}},
+    ],
+)
+def test_upload_keeps_staged_name_checks_without_another_scan(tmp_path: Path, rules: dict) -> None:
+    outer = tmp_path / "staged.tar"
+    _make_archive(outer, "story.txt", b"Short story")
+    validator = FileValidator(custom_media_configs={"archive": rules})
+    validator.magic_available = False
+    validator.python_magic_available = False
+    with patch.object(validator, "validate_file", wraps=validator.validate_file) as validate:
+        result = process_and_validate_file(outer, validator, original_filename="claimed.zip")
+    assert not result.is_valid
+    assert "staged.tar" in " ".join(result.issues)
+    validate.assert_called_once()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "staged_name, extensions, mimes, accepted",
+    [
+        ("no-extension", {".zip"}, set(), False),
+        ("lost.unknown-type", set(), {"application/zip"}, False),
+        ("lost.unknown-type", None, None, True),
+        ("lost.unknown-type", set(), set(), True),
+        ("copy.TAR", {".ZIP", ".TAR"}, {"APPLICATION/ZIP", "APPLICATION/X-TAR"}, True),
+    ],
+)
+def test_renamed_archive_matches_disk_filename_policy(
+    tmp_path: Path, staged_name: str, extensions: set[str] | None, mimes: set[str] | None, accepted: bool
+) -> None:
+    path = tmp_path / staged_name
+    _make_archive(path, "note.txt", b"Note")
+    validator = FileValidator(
+        custom_media_configs={"archive": {"allowed_extensions": extensions, "allowed_mimetypes": mimes}}
+    )
+    validator.magic_available = False
+    validator.python_magic_available = False
+    validator.archive_scanning_available = False
+    disk = validator.validate_file(path, media_type_key="archive")
+    result = process_and_validate_file(path, validator, original_filename="upload.zip")
+    assert result.is_valid == disk.is_valid == accepted
+    if accepted:
+        assert result.detected_mime_type == disk.detected_mime_type
+    else:
+        assert all(issue in " ".join(result.issues) for issue in disk.issues)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("direct", [True, False])
+def test_disabled_content_scanning_only_validates_the_container(tmp_path: Path, direct: bool) -> None:
+    outer = tmp_path / "outer.zip"
+    _make_archive(outer, "story.txt", b"Short story")
+    validator = FileValidator(custom_media_configs={"archive": {"scan_contents": False, "allowed_mimetypes": None}})
+    with patch.object(validator, "validate_file", wraps=validator.validate_file) as validate:
+        result = validator.validate_archive_contents(outer) if direct else process_and_validate_file(outer, validator)
+    assert result.is_valid, result.issues
+    validate.assert_called_once()
+    assert validate.call_args.args[0] == outer
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_shallow_email_upload_checks_only_the_container(tmp_path: Path) -> None:
+    from fastapi import UploadFile
+
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.input_sourcing import save_uploaded_files
+
+    outer = tmp_path / "mail.zip"
+    _make_archive(outer, "note.txt", b"Mail attachment")
+    upload = UploadFile(filename="emails.zip", file=BytesIO(outer.read_bytes()))
+    validator = FileValidator(custom_media_configs={"archive": {"allowed_mimetypes": None}})
+    with patch.object(validator, "validate_file", wraps=validator.validate_file) as validate:
+        saved, errors = await save_uploaded_files(
+            [upload], tmp_path, validator, allowed_extensions=[".zip"], skip_archive_scanning=True
+        )
+    assert not errors
+    validate.assert_called_once()
+    assert validate.call_args.args[0] == saved[0]["path"]
+    assert validate.call_args.kwargs["media_type_key"] == "archive"
 
 
 @pytest.mark.unit

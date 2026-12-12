@@ -312,6 +312,38 @@ def _extension_candidates(filename: Union[str, Path]) -> list[str]:
     return candidates
 
 
+def _extension_issue(filename: str, candidates: list[str], allowed: set[str] | None) -> str | None:
+    """Check a claimed or staged filename against the effective extension policy."""
+    if not allowed:
+        return None
+    if not candidates:
+        return f"Claimed filename '{filename}' has no extension."
+    if set(candidates).intersection(ext.lower() for ext in allowed):
+        return None
+    return f"Claimed extension '{candidates[0]}' from '{filename}' is not allowed. Allowed: {sorted(allowed)}"
+
+
+def _filename_mime(filename: str, path: Path) -> str | None:
+    """Use the supplied name first and the full local path as the secondary fallback."""
+    return mimetypes.guess_type(filename)[0] or mimetypes.guess_type(str(path))[0]
+
+
+def _mime_issue(
+    filename: str, mime: str | None, allowed: set[str] | None, normalized: set[str] | None = None
+) -> str | None:
+    """Check the effective MIME after any filename fallback, retaining the configured names in errors."""
+    if not allowed:
+        return None
+    if not mime:
+        return (
+            f"Unable to determine MIME for '{filename}', and extension-based MIME "
+            f"'<unknown>' is not allowed. Allowed: {allowed}"
+        )
+    if mime.lower() in (normalized if normalized is not None else {value.lower() for value in allowed}):
+        return None
+    return f"Detected MIME type '{mime}' for file '{filename}' is not allowed. Allowed: {allowed}"
+
+
 def _resolve_media_type_key(filename: Union[str, Path]) -> Optional[str]:
     """Resolve media type key using the extension candidates helper."""
     for candidate in _extension_candidates(filename):
@@ -648,21 +680,9 @@ class FileValidator:
 
         # 3. Validate extension (based on original_filename provided by user/client)
         claimed_candidates = _extension_candidates(_original_filename)
-        claimed_ext_display = claimed_candidates[0] if claimed_candidates else None
-        claimed_ext_display_str = claimed_ext_display or "<none>"
-        ext_allowed_lower: set[str] = set()
-        if final_allowed_extensions:
-            ext_allowed_lower = {ext.lower() for ext in final_allowed_extensions}
-            if not claimed_candidates:
-                issues.append(f"Claimed filename '{_original_filename}' has no extension.")
-            else:
-                matched_claimed_ext = next((candidate for candidate in claimed_candidates if candidate in ext_allowed_lower), None)
-                if matched_claimed_ext is None:
-                    allowed_list_display = sorted(final_allowed_extensions)
-                    issues.append(
-                        f"Claimed extension '{claimed_ext_display_str}' from '{_original_filename}' is not allowed. "
-                        f"Allowed: {allowed_list_display}"
-                    )
+        extension_issue = _extension_issue(_original_filename, claimed_candidates, final_allowed_extensions)
+        if extension_issue:
+            issues.append(extension_issue)
 
         # 4. Validate MIME type
         detected_mime_type: Optional[str] = None
@@ -670,9 +690,7 @@ class FileValidator:
         normalized_allowed_mimetypes = (
             {mt.lower() for mt in final_allowed_mimetypes} if final_allowed_mimetypes else None
         )
-        fallback_mime_type, _ = mimetypes.guess_type(_original_filename)
-        if not fallback_mime_type:
-            fallback_mime_type, _ = mimetypes.guess_type(str(current_file_path))
+        fallback_mime_type = _filename_mime(_original_filename, current_file_path)
         if self.magic_available:
             try:
                 # Constant getattr retains AttributeError fallback if cached availability outlives the module.
@@ -719,32 +737,20 @@ class FileValidator:
             ):
                 # OGM shares the Ogg signature and a valid video can lead with an audio stream.
                 normalized_allowed_mimetypes.update({"application/ogg", "audio/ogg", "video/ogg"})
-            fallback_lower = (fallback_mime_type or '').lower() or None
-            if detected_mime_type:
-                detected_lower = detected_mime_type.lower()
-                if detected_lower not in normalized_allowed_mimetypes:
-                    is_epub_zip = (
-                        media_type_key == "ebook"
-                        and detected_lower in {"application/zip", "application/x-zip-compressed"}
-                        and ".epub" in claimed_candidates
-                        and _is_epub_archive(current_file_path)
-                    )
-                    if is_epub_zip:
-                        detected_mime_type = "application/epub+zip"
-                    else:
-                        # Hard-fail if we have a detected MIME and it is not allowed.
-                        # Do NOT fall back to extension-derived MIME in this case.
-                        issues.append(
-                            f"Detected MIME type '{detected_mime_type}' for file '{_original_filename}' is not allowed. "
-                            f"Allowed: {final_allowed_mimetypes}"
-                        )
-            else:
-                # No detected MIME available; rely on extension guess if present
-                if fallback_lower is None or fallback_lower not in normalized_allowed_mimetypes:
-                    issues.append(
-                        f"Unable to determine MIME for '{_original_filename}', and extension-based MIME "
-                        f"'{fallback_mime_type or '<unknown>'}' is not allowed. Allowed: {final_allowed_mimetypes}"
-                    )
+            mime_issue = _mime_issue(
+                _original_filename, detected_mime_type, final_allowed_mimetypes, normalized_allowed_mimetypes
+            )
+            if mime_issue:
+                if (
+                    media_type_key == "ebook"
+                    and (detected_mime_type or "").lower() in {"application/zip", "application/x-zip-compressed"}
+                    and ".epub" in claimed_candidates
+                    and _is_epub_archive(current_file_path)
+                ):
+                    detected_mime_type = "application/epub+zip"
+                else:
+                    # A detected MIME mismatch must not fall back to an extension guess.
+                    issues.append(mime_issue)
 
         # For source-code files, be permissive on MIME mismatches in favor of
         # extension-based acceptance. Real-world code uploads often have ambiguous
@@ -763,7 +769,8 @@ class FileValidator:
 
         # For generic documents, permit extension-based acceptance when MIME is ambiguous or misclassified.
         # This handles cases where small text files are detected as vendor-specific types (e.g., application/x-mif).
-        if media_type_key in {'document', 'json'} and issues and ext_allowed_lower:
+        if media_type_key in {'document', 'json'} and issues and final_allowed_extensions:
+            ext_allowed_lower = {ext.lower() for ext in final_allowed_extensions}
             # Determine if the filename (claimed or on-disk) matches any allowed extension
             any_claimed_ok = any(candidate in ext_allowed_lower for candidate in claimed_candidates)
             any_disk_ok = any(candidate in ext_allowed_lower for candidate in (disk_candidates or []))
@@ -814,19 +821,46 @@ class FileValidator:
             issues.append("No configuration found for 'archive' type. Cannot validate archive contents.")
             return ValidationResult(False, issues, archive_path_obj)
 
+        result = self.validate_file(archive_path_obj, media_type_key="archive")
+        if not result:
+            issues.append(f"Archive file '{archive_path_obj.name}' itself is invalid.")
+            issues.extend(f"  - {issue}" for issue in result.issues)
+            return ValidationResult(False, issues, archive_path_obj)
+        return self._inspect_validated_archive(result, archive_config, _current_depth)
+
+    def _validate_archive_member(
+        self, path: Path, member_name: str, archive_name: str, config: dict, depth: int
+    ) -> list[str]:
+        """Validate a freshly extracted member once, then inspect nested contents when applicable."""
+        media_type = _resolve_media_type_key(path)
+        if not media_type:
+            return [f"Archive contains file with unsupported type: {member_name}"]
+
+        result = self.validate_file(path, original_filename=path.name, media_type_key=media_type)
+        if not result:
+            message = f"Invalid file in archive '{archive_name}': '{member_name}'"
+        elif media_type == "archive":
+            result = self._inspect_validated_archive(result, config, depth + 1)
+            if result:
+                return []
+            message = f"Invalid nested archive in '{archive_name}': '{member_name}'"
+        else:
+            return []
+        return [message, *(f"    - {issue}" for issue in result.issues)]
+
+    def _inspect_validated_archive(
+        self, archive_file_validation_result: ValidationResult, archive_config: dict, _current_depth: int
+    ) -> ValidationResult:
+        """Inspect only the exact file just admitted by this validator, without rescanning its bytes."""
+        archive_path_obj = archive_file_validation_result.file_path
+        if not archive_file_validation_result or archive_path_obj is None:
+            raise ValueError("Archive inspection requires a successful validation with a file path")
+        issues: list[str] = []
         max_depth = max(0, int(archive_config.get("max_depth", 2)))
         if _current_depth > max_depth:
             issues.append(
                 f"Archive nesting depth {_current_depth} exceeds maximum allowed depth {max_depth}."
             )
-            return ValidationResult(False, issues, archive_path_obj)
-
-        # Step 1: Validate the archive file itself
-        logging.debug(f"Validating archive file: {archive_path_obj.name}")
-        archive_file_validation_result = self.validate_file(archive_path_obj, media_type_key="archive")
-        if not archive_file_validation_result:
-            issues.append(f"Archive file '{archive_path_obj.name}' itself is invalid.")
-            issues.extend([f"  - {issue}" for issue in archive_file_validation_result.issues])
             return ValidationResult(False, issues, archive_path_obj)
 
         if not archive_config.get("scan_contents", False):
@@ -948,42 +982,9 @@ class FileValidator:
                             # Now that we've validated the path, proceed with extraction
                             try:
                                 zip_ref.extract(member, path=extract_dir)
-                                internal_file_path = intended_path
-
-                                # Determine media_type_key for internal file based on its extension
-                                internal_media_type_key = _resolve_media_type_key(internal_file_path)
-
-                                if not internal_media_type_key:
-                                    issues.append(
-                                        f"Archive contains file with unsupported type: {member.filename}"
-                                    )
-                                    continue
-
-                                logging.debug(
-                                    f"Validating internal file: {member.filename} (as {internal_media_type_key or 'generic'})")
-                                internal_validation_result = self.validate_file(
-                                    internal_file_path,
-                                    original_filename=internal_file_path.name,  # Use its own name
-                                    media_type_key=internal_media_type_key
-                                )
-                                if not internal_validation_result:
-                                    issues.append(
-                                        f"Invalid file in archive '{archive_path_obj.name}': '{member.filename}'")
-                                    issues.extend([f"    - {issue}" for issue in internal_validation_result.issues])
-                                    # Option: break on first internal error or collect all
-                                elif (
-                                    internal_media_type_key == "archive"
-                                    and archive_config.get("scan_contents")
-                                ):
-                                    nested_validation = self.validate_archive_contents(
-                                        internal_file_path,
-                                        _current_depth=_current_depth + 1,
-                                    )
-                                    if not nested_validation:
-                                        issues.append(
-                                            f"Invalid nested archive in '{archive_path_obj.name}': '{member.filename}'"
-                                        )
-                                        issues.extend([f"    - {issue}" for issue in nested_validation.issues])
+                                issues.extend(self._validate_archive_member(
+                                    intended_path, member.filename, archive_path_obj.name, archive_config, _current_depth
+                                ))
                             except _UPLOAD_SINK_NONCRITICAL_EXCEPTIONS as extract_err:
                                 issues.append(
                                     f"Error extracting/validating internal file '{member.filename}': {extract_err}")
@@ -1060,39 +1061,9 @@ class FileValidator:
                                         # Older Python versions without 'filter' support: we validated member type
                                         # and path above; continue extracting with the safer prerequisites enforced.
                                         tar.extract(tar_member, path=extract_dir)
-                                    internal_file_path = intended_path
-                                    internal_media_type_key = _resolve_media_type_key(internal_file_path)
-
-                                    if not internal_media_type_key:
-                                        issues.append(
-                                            f"Archive contains file with unsupported type: {tar_member.name}"
-                                        )
-                                        continue
-
-                                    logging.debug(
-                                        f"Validating internal file: {tar_member.name} (as {internal_media_type_key or 'generic'})")
-                                    internal_validation_result = self.validate_file(
-                                        internal_file_path,
-                                        original_filename=internal_file_path.name,
-                                        media_type_key=internal_media_type_key
-                                    )
-                                    if not internal_validation_result:
-                                        issues.append(
-                                            f"Invalid file in archive '{archive_path_obj.name}': '{tar_member.name}'")
-                                        issues.extend([f"    - {issue}" for issue in internal_validation_result.issues])
-                                    elif (
-                                        internal_media_type_key == "archive"
-                                        and archive_config.get("scan_contents")
-                                    ):
-                                        nested_validation = self.validate_archive_contents(
-                                            internal_file_path,
-                                            _current_depth=_current_depth + 1,
-                                        )
-                                        if not nested_validation:
-                                            issues.append(
-                                                f"Invalid nested archive in '{archive_path_obj.name}': '{tar_member.name}'"
-                                            )
-                                            issues.extend([f"    - {issue}" for issue in nested_validation.issues])
+                                    issues.extend(self._validate_archive_member(
+                                        intended_path, tar_member.name, archive_path_obj.name, archive_config, _current_depth
+                                    ))
                                 except _UPLOAD_SINK_NONCRITICAL_EXCEPTIONS as extract_err:
                                     issues.append(
                                         f"Error extracting/validating internal file '{tar_member.name}': {extract_err}")
@@ -1232,6 +1203,23 @@ def get_default_file_validator() -> FileValidator:
     return _default_file_validator
 
 
+def _staged_archive_name_issues(path: Path, config: dict, result: ValidationResult) -> list[str]:
+    """When an upload was renamed, retain the disk name checks of the former second pass."""
+    issues: list[str] = []
+    extension_issue = _extension_issue(path.name, _extension_candidates(path.name), config.get("allowed_extensions"))
+    if extension_issue:
+        issues.append(extension_issue)
+    # Byte-derived MIME is independent of the name. Only the extension fallback can change.
+    if result.mime_detection_source in {"fallback", "unavailable"}:
+        disk_mime = _filename_mime(path.name, path)
+        mime_issue = _mime_issue(path.name, disk_mime, config.get("allowed_mimetypes"))
+        if mime_issue:
+            issues.append(mime_issue)
+        result.detected_mime_type = disk_mime
+        result.mime_detection_source = "fallback" if disk_mime else "unavailable"
+    return issues
+
+
 def process_and_validate_file(
         file_path: Union[str, Path],
         validator: FileValidator,  # Pass an initialized FileValidator instance
@@ -1275,7 +1263,14 @@ def process_and_validate_file(
     if media_config:
         if media_type_key == "archive" and media_config.get("scan_contents"):
             logging.info("Scanning archive contents")
-            return validator.validate_archive_contents(p_file_path)
+            if _original_filename != p_file_path.name:
+                issues = _staged_archive_name_issues(p_file_path, media_config, validation_result)
+                if issues:
+                    return ValidationResult(False, [
+                        f"Archive file '{p_file_path.name}' itself is invalid.",
+                        *(f"  - {issue}" for issue in issues),
+                    ], p_file_path)
+            return validator._inspect_validated_archive(validation_result, media_config, 0)
 
         # Optional content sanitization step for HTML/XML if enabled in config.
         if media_config.get("sanitize") and media_type_key in {"html", "xml"}:

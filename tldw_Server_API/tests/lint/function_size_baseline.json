@@ -499,11 +499,6 @@
     "params": 27,
     "reason": null
   },
-  "tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink:FileValidator.validate_archive_contents": {
-    "lines": 319,
-    "params": 3,
-    "reason": null
-  },
   "tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib:process_single_video": {
     "lines": 447,
     "params": 30,
