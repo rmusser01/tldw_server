@@ -514,11 +514,6 @@
     "params": 30,
     "reason": null
   },
-  "tldw_Server_API.app.core.Ingestion_Media_Processing.download_utils:download_url_async": {
-    "lines": 367,
-    "params": 10,
-    "reason": null
-  },
   "tldw_Server_API.app.core.Ingestion_Media_Processing.input_sourcing:save_uploaded_files": {
     "lines": 479,
     "params": 7,
