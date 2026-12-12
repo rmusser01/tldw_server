@@ -19,8 +19,8 @@ by object id:
   dropped.
 * A Sync record that is lost leaves the rows pending for the next drain.
 * An outbox delete that is lost is cleaned up by the next drain, which finds
-  the history and publishes nothing twice. The delete is guarded by the kind
-  the drain listed, so a tombstone that upgrades a create in between stays
+  the history and publishes nothing twice. A tombstone that replaces a create
+  in between has a new sequence, so the delete cannot reach it: it stays
   pending and is published next, on top of the create.
 
 How each row ends:

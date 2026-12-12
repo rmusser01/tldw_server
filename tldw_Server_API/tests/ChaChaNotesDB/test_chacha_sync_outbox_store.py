@@ -147,7 +147,16 @@ def test_pending_rows_list_in_sequence_order_and_skip_failed_rows(db_factory: Ca
     assert db.sync_outbox.has_pending(OWNER) is False  # a failed row is not pending
 
 
-def test_a_tombstone_upgrades_a_create_in_place(db_factory: Callable[..., CharactersRAGDB]) -> None:
+def test_a_tombstone_replaces_a_create_and_goes_to_the_back_of_the_queue(
+    db_factory: Callable[..., CharactersRAGDB],
+) -> None:
+    """A tombstone orders after everything enqueued before it, its own children's tombstones included.
+
+    It used to upgrade the create in place and keep its sequence, so a chat
+    tombstone recorded after its messages' tombstones was published before
+    them, and a device that held the chat dropped those messages as orphans.
+    It still orders after its parent's create, which came earlier still.
+    """
     db = db_factory()
     _enqueue(db, domain="chat.conversation", object_id="chat-1")
     _enqueue(db, domain="chat.message", object_id="message-1", conversation_id="chat-1")
@@ -157,8 +166,9 @@ def test_a_tombstone_upgrades_a_create_in_place(db_factory: Callable[..., Charac
 
     tombstone = {"conversation_id": "chat-1", "tombstone_payload": {"id": "message-1"}}
     assert _enqueue(db, domain="chat.message", object_id="message-1", **tombstone) is True
-    [conversation, message, note] = db.sync_outbox.list_pending(OWNER, 10)
-    assert message["seq"] == create["seq"]  # it keeps its place behind its conversation
+    [conversation, note, message] = db.sync_outbox.list_pending(OWNER, 10)
+    assert [conversation["object_id"], note["object_id"]] == ["chat-1", "note-1"]
+    assert message["seq"] > note["seq"] > create["seq"]
     assert (message["kind"], message["tombstone_payload"]) == ("tombstone", {"id": "message-1"})
     assert message["conversation_id"] == "chat-1"
     assert (message["state"], message["attempts"], message["last_error_code"], message["last_attempt_at"]) == (
@@ -167,15 +177,39 @@ def test_a_tombstone_upgrades_a_create_in_place(db_factory: Callable[..., Charac
         None,
         None,
     )
-    assert [conversation["object_id"], note["object_id"]] == ["chat-1", "note-1"]
 
-    # A tombstone never goes back to a create, and the first tombstone payload stays.
+    # A tombstone never goes back to a create, and the first tombstone payload stays where it is.
     assert _enqueue(db, domain="chat.message", object_id="message-1", conversation_id="chat-1") is False
     assert _enqueue(
         db, domain="chat.message", object_id="message-1", conversation_id="chat-1", tombstone_payload={"id": "other"}
     ) is False
-    assert _row(db, "message-1")["kind"] == "tombstone"
-    assert db.sync_outbox.list_pending(OWNER, 10)[1]["tombstone_payload"] == {"id": "message-1"}
+    assert db.sync_outbox.list_pending(OWNER, 10) == [conversation, note, message]
+
+
+def test_a_chat_tombstone_orders_after_its_messages_tombstones_whatever_was_pending(
+    db_factory: Callable[..., CharactersRAGDB],
+) -> None:
+    """The direct chat delete records its messages' tombstones, then the chat's, in two transactions."""
+    db = db_factory()
+    _enqueue(db, domain="chat.conversation", object_id="chat-1")
+    for message_id in ("message-1", "message-2"):
+        _enqueue(db, domain="chat.message", object_id=message_id, conversation_id="chat-1")
+
+    for message_id in ("message-1", "message-2"):
+        _enqueue(
+            db,
+            domain="chat.message",
+            object_id=message_id,
+            conversation_id="chat-1",
+            tombstone_payload={"id": message_id},
+        )
+    _enqueue(db, domain="chat.conversation", object_id="chat-1", tombstone_payload={"id": "chat-1"})
+
+    assert [(row["object_id"], row["kind"]) for row in db.sync_outbox.list_pending(OWNER, 10)] == [
+        ("message-1", "tombstone"),
+        ("message-2", "tombstone"),
+        ("chat-1", "tombstone"),
+    ]
 
 
 def test_a_tombstone_reopens_a_failed_create(db_factory: Callable[..., CharactersRAGDB]) -> None:
@@ -187,7 +221,8 @@ def test_a_tombstone_reopens_a_failed_create(db_factory: Callable[..., Character
 
     assert _enqueue(db, domain="notes.note", object_id="note-1", tombstone_payload={"id": "note-1"}) is True
     [row] = db.sync_outbox.list_pending(OWNER, 10)
-    assert (row["seq"], row["kind"], row["state"], row["attempts"]) == (seq, "tombstone", "pending", 0)
+    assert (row["kind"], row["state"], row["attempts"]) == ("tombstone", "pending", 0)
+    assert row["seq"] > seq
 
 
 def test_a_new_tombstone_row_needs_no_create_first(db_factory: Callable[..., CharactersRAGDB]) -> None:
@@ -233,13 +268,15 @@ def test_delete_removes_only_the_given_rows(db_factory: Callable[..., Characters
     assert db.sync_outbox.delete(OWNER, [seqs[0]]) == 0  # deleting twice is harmless
 
 
-def test_the_kind_guard_keeps_a_row_a_tombstone_upgraded_meanwhile(
+def test_a_drain_settling_a_create_cannot_touch_the_tombstone_that_replaced_it(
     db_factory: Callable[..., CharactersRAGDB],
 ) -> None:
     """The drain publishes a create, then deletes its row in a later commit.
 
-    A tombstone enqueued in between upgrades that same row. Passing the kind
-    the drain saw keeps the tombstone, so the next drain still publishes it.
+    A tombstone enqueued in between replaces that row under a new sequence,
+    and neither engine ever reuses a sequence, so the drain's settle by the
+    create's sequence finds nothing, with or without the kind it listed. The
+    next drain still publishes the tombstone.
     """
     db = db_factory()
     _enqueue(db, domain="chat.message", object_id="message-1", conversation_id="chat-1")
@@ -248,12 +285,15 @@ def test_the_kind_guard_keeps_a_row_a_tombstone_upgraded_meanwhile(
         db, domain="chat.message", object_id="message-1", conversation_id="chat-1", tombstone_payload={"id": "message-1"}
     )
 
-    assert db.sync_outbox.record_attempt(OWNER, seen["seq"], error_code="adapter_rejected", failed=True, kind="create") is False
+    assert db.sync_outbox.record_attempt(OWNER, seen["seq"], error_code="x", failed=True, kind="create") is False
+    assert db.sync_outbox.record_attempt(OWNER, seen["seq"], error_code="x", failed=True) is False
     assert db.sync_outbox.delete(OWNER, [seen["seq"]], kind="create") == 0
+    assert db.sync_outbox.delete(OWNER, [seen["seq"]]) == 0
     [row] = db.sync_outbox.list_pending(OWNER, 10)
-    assert (row["seq"], row["kind"], row["state"]) == (seen["seq"], "tombstone", "pending")
+    assert (row["kind"], row["state"]) == ("tombstone", "pending")
+    assert row["seq"] > seen["seq"]
 
-    assert db.sync_outbox.delete(OWNER, [seen["seq"]], kind="tombstone") == 1
+    assert db.sync_outbox.delete(OWNER, [row["seq"]], kind="tombstone") == 1
     assert db.sync_outbox.list_pending(OWNER, 10) == []
 
 

@@ -10,15 +10,21 @@ deletes the rows it published.
 The object is the identity, one row per ``(owner_id, domain, object_id)``:
 
 - enqueueing an object again does nothing;
-- a tombstone upgrades a create in place, so it keeps its sequence (and its
-  place behind its parent) and is pending again with no attempts;
+- a tombstone replaces its object's create: in the caller's transaction the
+  create row is deleted and the tombstone inserted under a new sequence,
+  pending with no attempts (also when the create had failed). So a tombstone
+  orders after every row enqueued before it, its own children's tombstones
+  included: a chat deleted after its messages is published after them. It
+  still orders after its parent's create, which was enqueued earlier still;
 - a tombstone is never turned back into a create, and the first tombstone
   payload stays.
 
-``delete`` and ``record_attempt`` take an optional ``kind``: the kind of the
-row as the drain listed it. A tombstone can upgrade a create between the drain
-publishing it and deleting its row, and the guard keeps that tombstone pending
-for the next drain.
+Sequences are never reused (``AUTOINCREMENT`` on SQLite, an identity column
+on PostgreSQL). A tombstone can replace a create between the drain publishing
+that create and deleting its row; the drain's ``delete`` and
+``record_attempt`` name the create's sequence, so they cannot reach the
+tombstone, which stays pending for the next drain. Both also take an optional
+``kind``, the kind of the row as the drain listed it, as a second guard.
 
 ``delete`` and ``record_attempt`` commit their own write unless the caller has
 an explicit transaction open, which they join. On PostgreSQL the drain's reads
@@ -58,19 +64,13 @@ _DELETE_CHUNK = 500
 # The last_error_code of a row whose stored tombstone payload is not a JSON object.
 SYNC_OUTBOX_PAYLOAD_UNREADABLE = "sync_outbox_payload_unreadable"
 
-_ENQUEUE = """
+_INSERT = """
     INSERT INTO sync_outbox (owner_id, object_domain, object_id, conversation_id, kind, tombstone_payload_json, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT (owner_id, object_domain, object_id) DO UPDATE SET
-        kind = 'tombstone',
-        tombstone_payload_json = excluded.tombstone_payload_json,
-        conversation_id = COALESCE(sync_outbox.conversation_id, excluded.conversation_id),
-        state = 'pending',
-        attempts = 0,
-        last_attempt_at = NULL,
-        last_error_code = NULL
-    WHERE sync_outbox.kind = 'create' AND excluded.kind = 'tombstone'
+    ON CONFLICT (owner_id, object_domain, object_id) DO NOTHING
 """
+# A tombstone takes the place of its object's create under a new sequence (see the module docstring).
+_DROP_CREATE = "DELETE FROM sync_outbox WHERE owner_id = ? AND object_domain = ? AND object_id = ? AND kind = 'create'"
 _LIST_PENDING = """
     SELECT seq, owner_id, object_domain, object_id, conversation_id, kind, tombstone_payload_json,
            state, attempts, last_attempt_at, last_error_code, created_at
@@ -187,7 +187,7 @@ class SyncOutboxStore:
         A ``tombstone_payload`` (the id-only payload, never the content) makes
         the row a tombstone. A ``chat.message`` row names its conversation.
         Enqueueing the same object again does nothing, except that a tombstone
-        upgrades a create (see the module docstring). Every argument is checked
+        replaces a create under a new sequence (see the module docstring). Every argument is checked
         before any SQL runs, so a refusal leaves the caller's transaction usable.
         """
         if conn is None:
@@ -208,8 +208,10 @@ class SyncOutboxStore:
             else json.dumps(dict(tombstone_payload), sort_keys=True, separators=(",", ":"))
         )
         with _driver_errors("enqueue"):
+            if payload_json is not None:
+                conn.execute(_DROP_CREATE, (owner_id, domain, object_id))
             cursor = conn.execute(
-                _ENQUEUE,
+                _INSERT,
                 (
                     owner_id,
                     domain,
@@ -273,8 +275,7 @@ class SyncOutboxStore:
     def delete(self, owner_id: str, seqs: Iterable[int], *, kind: str | None = None) -> int:
         """Delete the owner's rows with these sequences and return how many went.
 
-        With ``kind``, a row is deleted only while it still has that kind, so
-        a create the drain published is kept if a tombstone upgraded it since.
+        With ``kind``, a row is deleted only while it still has that kind.
         """
         _require_text("owner_id", owner_id)
         _require_kind(kind)
