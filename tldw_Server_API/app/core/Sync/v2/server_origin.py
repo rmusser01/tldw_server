@@ -40,7 +40,7 @@ from .models import (
     server_frontend_mutation_enabled_for_policy,
 )
 from .personal_context_ongoing_contract import PersonalContextAuthorityMetadata
-from .service import STRANDED_TOMBSTONE_RESOLUTION_NOTE, SyncV2Service
+from .service import STRANDED_TOMBSTONE_RESOLUTION_NOTE, SyncV2Service, is_default_personal_dataset
 from .store import SyncV2Store
 
 SERVER_ORIGIN_DEVICE_ID = "server-origin"
@@ -1291,14 +1291,9 @@ def get_active_server_origin_sync_service_for_user(user_id: str) -> SyncV2Servic
     if not sync_v2_storage_exists_for_user(user_id):
         return None
     service = sync_v2_service_for_user(user_id)
-    for dataset in service.store.list_datasets_for_user(user_id):
-        if (
-            dataset.scope_type == "personal"
-            and dataset.metadata.get("default_personal") is True
-            and dataset.metadata.get("client_family") == "chatbook"
-        ):
-            return service
-    return None
+    if find_default_personal_dataset(service, user_id) is None:
+        return None
+    return service
 
 
 def canonical_payload_hash(payload: dict[str, object]) -> tuple[str, int]:
@@ -1335,11 +1330,7 @@ def find_default_personal_dataset(service: SyncV2Service, user_id: str) -> SyncD
     """
 
     for dataset in service.store.list_datasets_for_user(user_id):
-        if (
-            dataset.scope_type == "personal"
-            and dataset.metadata.get("default_personal") is True
-            and dataset.metadata.get("client_family") == "chatbook"
-        ):
+        if is_default_personal_dataset(dataset):
             return dataset
     return None
 
