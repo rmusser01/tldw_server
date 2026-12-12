@@ -706,7 +706,7 @@ async def delete_embeddings_abtest(
         response.headers["X-Idempotent-Replay"] = "true"
         response.headers["Idempotency-Key"] = idempotency_key
     elif result["abtests_deleted"]:
-        _audit_adapter.log_evaluation_deleted(user_id=identity.user_scope, eval_id=test_id)
+        await _audit_adapter.log_evaluation_deleted_async(user_id=identity.user_scope, eval_id=test_id)
     else:
         raise HTTPException(status_code=404, detail="A/B test not found")
     return {"status": "deleted", "test_id": test_id}
@@ -788,7 +788,7 @@ async def export_embeddings_abtest(
                 svc.db.record_idempotency("emb_abtest_export_json", idempotency_key, f"{test_id}:json", identity.created_by)
         except _EVALS_NONCRITICAL_EXCEPTIONS:
             pass
-        _audit_adapter.log_evaluation_exported(
+        await _audit_adapter.log_evaluation_exported_async(
             user_id=identity.user_scope,
             eval_id=test_id,
             eval_type="embeddings_abtest",
@@ -813,7 +813,7 @@ async def export_embeddings_abtest(
             svc.db.record_idempotency("emb_abtest_export_csv", idempotency_key, f"{test_id}:csv", identity.created_by)
     except _EVALS_NONCRITICAL_EXCEPTIONS:
         pass
-    _audit_adapter.log_evaluation_exported(
+    await _audit_adapter.log_evaluation_exported_async(
         user_id=identity.user_scope,
         eval_id=test_id,
         eval_type="embeddings_abtest",
