@@ -1927,6 +1927,7 @@ def create_embeddings_batch(
 ) -> list[list[float]]:
     """
     Creates embeddings for a batch of texts.
+    Only Hugging Face and ONNX use the allowlisted model storage directory.
 
     Accepted model_id formats for lookup in embedding_config.models:
     - provider:model  (e.g., "huggingface:sentence-transformers/all-MiniLM-L6-v2")
@@ -2004,11 +2005,9 @@ def create_embeddings_batch(
         )
         credentials_resolved = True
 
-    # Phase 2: RG middleware handles ingress rate limiting
-
-    # Ensure model_storage_base_dir exists and stays under the allowlist root
-    base_dir = _normalize_model_storage_base_dir(embedding_service_config.model_storage_base_dir)
-    os.makedirs(base_dir, exist_ok=True)
+    if isinstance(model_spec, (HFModelCfg, ONNXModelCfg)):
+        base_dir = _normalize_model_storage_base_dir(embedding_service_config.model_storage_base_dir)
+        os.makedirs(base_dir, exist_ok=True)
 
     EMBEDDINGS_REQUESTS.labels(provider=provider, model_id=model_id_to_use).inc()
     start_time_batch = time.time()
