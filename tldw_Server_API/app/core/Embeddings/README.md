@@ -20,6 +20,8 @@
   - Cache clear — `clear_cache`
   - Collections (create/list/delete/stats) — `create_collection`, `list_collections`, `delete_collection`, `get_collection_stats`
   - Health — `health_check`
+  - A single or bulk DLQ requeue returns the new Redis `live_entry_id`. The source stream and entry ID identify one publication. Retry with the same overrides after a lost response. Changed overrides or destinations return HTTP 409 or a bulk `conflict` result.
+  - Records with a quarantine state require explicit approval. A successful delete removes the source and its state together and keeps a replay receipt for 24 hours. Retained entries keep their state and receipt. To remove one later, request deletion with the same overrides. Cleanup rechecks quarantine and does not republish. A retry returns the original live ID even if the worker already consumed it. Recover a subsequent failure using its new DLQ entry ID.
   - DLQ/state/control — `list_dlq_items`, `requeue_dlq_item`, `requeue_dlq_bulk`, `get_dlq_stats`, `set_dlq_state`, `control_stage`
   - Media embeddings — tldw_Server_API/app/api/v1/endpoints/media_embeddings.py (`generate_embeddings`, `get_embeddings_status`, `delete_embeddings`)
 - Related Schemas:
