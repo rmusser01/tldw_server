@@ -104,9 +104,9 @@ export const TutorialPrompt: React.FC<{ excludedRoutes?: readonly string[] }> = 
     )
     const delayMs = Math.max(PROMPT_DELAY_MS, cooldownRemaining)
 
-    const firstTarget = primaryTutorial.requireFirstTargetForPrompt
-      ? primaryTutorial.steps[0]?.target
-      : undefined
+    const firstTarget =
+      primaryTutorial.promptTarget ??
+      (primaryTutorial.requireFirstTargetForPrompt ? primaryTutorial.steps[0]?.target : undefined)
     let currentPrompt: symbol | undefined
     const closePrompt = () => {
       if (!currentPrompt) return

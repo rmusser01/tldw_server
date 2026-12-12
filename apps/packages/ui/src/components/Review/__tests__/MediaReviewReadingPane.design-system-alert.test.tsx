@@ -198,6 +198,25 @@ describe("MediaReviewReadingPane product-state alerts", () => {
     expect(actions.removeFromSelection).not.toHaveBeenCalled()
   })
 
+  it("names the analysis link for what it does now that Compare lives in Media (2026-12-11 review F17)", () => {
+    const detail = makeDetail()
+    const navigate = vi.fn()
+    const state = {
+      ...makeState(detail, new Set()),
+      navigate,
+      selectedIds: [],
+      viewerItems: [],
+      previewedId: detail.id,
+      previewedDetail: detail,
+      previewIndex: 0
+    }
+    render(<MediaReviewReadingPane state={state} actions={makeActions()} />)
+
+    expect(screen.queryByText(/Generate analysis in Media/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Open item to generate analysis" }))
+    expect(navigate).toHaveBeenCalledWith(`/media?id=${detail.id}`)
+  })
+
   it("does not offer removal for a rendered card whose ID is outside the selection", () => {
     const state = { ...makeState(makeDetail(), new Set()), selectedIds: [99] }
     render(<MediaReviewReadingPane state={state} actions={makeActions()} />)

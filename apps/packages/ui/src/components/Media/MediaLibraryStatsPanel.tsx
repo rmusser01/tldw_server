@@ -29,7 +29,7 @@ const toPositiveFiniteNumber = (value: unknown): number | null => {
   return null
 }
 
-const extractWordCount = (item: MediaResultItem): number => {
+const extractWordCount = (item: MediaResultItem): number | null => {
   const raw = item?.raw
   const candidates = [
     raw?.word_count,
@@ -45,7 +45,7 @@ const extractWordCount = (item: MediaResultItem): number => {
     const parsed = toPositiveFiniteNumber(candidate)
     if (parsed != null) return Math.trunc(parsed)
   }
-  return 0
+  return null
 }
 
 const formatInteger = (value: number): string => {
@@ -70,9 +70,12 @@ export const MediaLibraryStatsPanel: React.FC<MediaLibraryStatsPanelProps> = ({
   const visibleCount = Array.isArray(results) ? results.length : 0
   const normalizedTotalCount = Number.isFinite(totalCount) ? Math.max(0, totalCount) : 0
 
+  // null when no visible item reports a count: list rows usually carry none,
+  // and "0" read as an empty library (2026-12-11 review F16).
   const wordCountVisible = useMemo(() => {
-    if (!Array.isArray(results) || results.length === 0) return 0
-    return results.reduce((sum, item) => sum + extractWordCount(item), 0)
+    if (!Array.isArray(results)) return null
+    const counts = results.map(extractWordCount).filter((count): count is number => count != null)
+    return counts.length > 0 ? counts.reduce((sum, count) => sum + count, 0) : null
   }, [results])
 
   const typeDistribution = useMemo(() => {
@@ -142,7 +145,14 @@ export const MediaLibraryStatsPanel: React.FC<MediaLibraryStatsPanelProps> = ({
                 })}
               </p>
               <p className="m-0 font-medium text-text" data-testid="media-library-stats-words">
-                {formatInteger(wordCountVisible)}
+                {wordCountVisible != null ? (
+                  formatInteger(wordCountVisible)
+                ) : (
+                  <>
+                    <span aria-hidden="true">—</span>
+                    <span className="sr-only">{UNAVAILABLE_STATE_LABEL}</span>
+                  </>
+                )}
               </p>
             </div>
             <div className="rounded border border-border bg-surface px-2 py-1">

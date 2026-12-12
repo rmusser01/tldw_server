@@ -539,7 +539,7 @@ describe("MediaReviewPage stage4 card density improvements", () => {
     })
 
     fireEvent.click(
-      screen.getByRole("button", { name: /generate analysis in media/i }),
+      screen.getByRole("button", { name: /open item to generate analysis/i }),
     )
     expect(mocks.navigate).toHaveBeenCalledWith("/media?id=2")
   })

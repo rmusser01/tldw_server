@@ -212,6 +212,14 @@ describe('ContentViewer stage 15 content announcements', () => {
     expect(onChat).toHaveBeenCalledOnce()
   })
 
+  it('names the Compare hand-off in Actions after the view it opens (2026-12-11 review F17)', async () => {
+    const onOpen = vi.fn()
+    render(<ContentViewer selectedMedia={mediaOne} content="Complete source" onOpenInMultiReview={onOpen} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Actions' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Open in Compare' }))
+    expect(onOpen).toHaveBeenCalledOnce()
+  })
+
   it('announces loading and ready status when content state changes', async () => {
     const { rerender } = render(
       <ContentViewer
