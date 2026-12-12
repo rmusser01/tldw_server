@@ -33,7 +33,9 @@ class MeasuredSQLite:
 
     async def fetch(self, sql, *params):
         plan = self.conn.execute("EXPLAIN QUERY PLAN " + sql, params).fetchall()
-        self.plans.append([row[3] for row in plan])
+        # Only pure schema introspection is exempt from the ledger range-search check.
+        if not (len(plan) == 1 and "pragma_table_info" in plan[0][3]):
+            self.plans.append([row[3] for row in plan])
         self.conn.set_progress_handler(self.count, 100)
         try:
             return self.conn.execute(sql, params).fetchall()
@@ -100,6 +102,8 @@ async def test_sqlite_router_range_search_and_work(tmp_path, options, filtered):
         if filtered:
             options.update(org_id=4, provider=" groq ", model="CHAT", token_id=6)
         db = MeasuredSQLite(conn)
+        # Schema capability reads count towards VM work but cannot use a ledger index.
+        assert ("ts",) in await db.fetch("SELECT name FROM pragma_table_info(?)", "llm_usage_log")
         status = await service.get_router_analytics_status(db=db, **options)
         breakdowns = await service.get_router_analytics_status_breakdowns(db=db, **options)
         # SQLite datetime() includes the complete end second, even for fractional values.
@@ -108,7 +112,7 @@ async def test_sqlite_router_range_search_and_work(tmp_path, options, filtered):
         assert len(db.plans) == 8
         for plan in db.plans:
             assert any("SEARCH llm_usage_log" in step and ">?" in step and "<?" in step for step in plan), plan
-        assert db.steps < 300  # fewer than 30k VM instructions across all eight queries
+        assert db.steps < 300  # fewer than 30k VM instructions including schema reads
 
 
 OUTCOMES = [
