@@ -1029,17 +1029,6 @@ async def _run_chat_non_stream_branch(state: ChatCompletionCall, deps: Any, llm_
             conversation_id=state.final_conversation_id,
             assistant_text=assistant_reply_text,
         )
-    # Track response size and return
-    if isinstance(encoded_payload, dict):
-        response_size = len(json.dumps(encoded_payload))
-        state.metrics.metrics.response_size_bytes.record(
-            response_size,
-            {
-                "provider": state.provider,
-                "model": state.model,
-                "streaming": "false",
-            },
-        )
     # Resource Governor: commit actual tokens if reserved
     try:
         gov = getattr(state.request.app.state, "rg_governor", None) if state.request is not None else None
@@ -1070,7 +1059,18 @@ async def _run_chat_non_stream_branch(state: ChatCompletionCall, deps: Any, llm_
         encoded_payload["tldw_media_source_sha256"] = state.analyzed_source_sha256
     if state.history_admission is not None:
         encoded_payload["tldw_history_admission_v1"] = state.history_admission
-    return JSONResponse(content=encoded_payload, headers=alias_headers or None)
+    # Measure the actual UTF-8 response, including the final metadata, without another JSON pass.
+    response = await asyncio.to_thread(JSONResponse, content=encoded_payload, headers=alias_headers or None)
+    if isinstance(encoded_payload, dict):
+        state.metrics.metrics.response_size_bytes.record(
+            len(response.body),
+            {
+                "provider": state.provider,
+                "model": state.model,
+                "streaming": "false",
+            },
+        )
+    return response
 
 
 async def _run_chat_stream_branch(state: ChatCompletionCall, deps: Any, llm_surface: str) -> Response:
