@@ -18,7 +18,7 @@ from pydantic import BaseModel
 
 from tldw_Server_API.app.core.Embeddings.metrics_integration import get_metrics
 from tldw_Server_API.app.core.Embeddings.rate_limiter import get_async_rate_limiter
-from tldw_Server_API.app.core.Embeddings.simplified_config import ProviderConfig, get_config
+from tldw_Server_API.app.core.Embeddings.simplified_config import ProviderConfig, get_config, validate_batching_limits
 from tldw_Server_API.app.core.Embeddings.vector_validation import validated_embedding_vectors
 from tldw_Server_API.app.core.Utils.tokenizer import count_tokens as _count_tokens
 
@@ -103,14 +103,16 @@ class RequestBatcher:
             config: Optional configuration override
         """
         self.config = config or get_config()
-        self.metrics = get_metrics()
-        self.rate_limiter = get_async_rate_limiter()
 
         # Batching settings
         self.enabled = self.config.batching.enabled
         self.max_batch_size = self.config.batching.max_batch_size
         self.batch_timeout_ms = self.config.batching.batch_timeout_ms
         self.adaptive_batching = self.config.batching.adaptive_batching
+        validate_batching_limits(self.max_batch_size, self.batch_timeout_ms)
+
+        self.metrics = get_metrics()
+        self.rate_limiter = get_async_rate_limiter()
 
         # Request queues per model
         self.queues: dict[tuple[str, str, str], deque] = {}

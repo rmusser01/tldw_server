@@ -214,3 +214,43 @@ async def test_shutdown_waits_for_accepted_requests_with_batching_disabled(batch
     finally:
         release.set()
         await asyncio.gather(caller, closing, return_exceptions=True)
+
+
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [("max_batch_size", 0), ("max_batch_size", -1), ("batch_timeout_ms", float("inf"))],
+)
+def test_injected_invalid_batch_limits_rejected_before_admission(setting, value):
+    config = EmbeddingsConfig()
+    setattr(config.batching, setting, value)
+    with pytest.raises(ValueError, match=setting):
+        request_batching.RequestBatcher(config=config)
+    assert any(setting in issue for issue in config.validate())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("adaptive", [False, True])
+@pytest.mark.parametrize("timeout_ms", [0, 0.5, 10])
+async def test_one_request_batch_limit_serves_repeated_submissions(monkeypatch, adaptive, timeout_ms):
+    config = EmbeddingsConfig(
+        providers=[ProviderConfig(name="huggingface", models=["test-model"])],
+        batching=BatchingConfig(max_batch_size=1, batch_timeout_ms=timeout_ms, adaptive_batching=adaptive),
+        security=SecurityConfig(enable_rate_limiting=False),
+    )
+    batcher = request_batching.RequestBatcher(config=config)
+    payloads = []
+
+    async def provider(texts, *args, **kwargs):
+        payloads.append(list(texts))
+        return [[float(text)] for text in texts]
+
+    monkeypatch.setattr(Embeddings_Create, "run_embeddings_batch", provider)
+    try:
+        for start in (0, 5):
+            calls = [submit(batcher, str(i)) for i in range(start, start + 5)]
+            assert await asyncio.wait_for(asyncio.gather(*calls), timeout=2) == [
+                [float(i)] for i in range(start, start + 5)
+            ]
+        assert payloads == [[str(i)] for i in range(10)]
+    finally:
+        await batcher.shutdown()
