@@ -8,7 +8,7 @@ import multiprocessing
 from contextlib import aclosing, closing
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
@@ -39,41 +39,74 @@ def test_openapi_identifies_live_sources_and_process_scope() -> None:
     assert "text/event-stream" in operation["responses"]["200"]["content"]
 
 
+@pytest.fixture
+def acp_runner(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    """Isolate the external process while enforcing session ownership and close."""
+    from tldw_Server_API.app.core.Agent_Client_Protocol import runner_client
+
+    owners: dict[str, int] = {}
+
+    async def create_session(cwd: str, mcp_servers: object, *, user_id: int) -> str:
+        session_id = str(uuid4())
+        owners[session_id] = user_id
+        return session_id
+
+    async def verify_session_access(session_id: str, user_id: int) -> bool:
+        return owners.get(session_id) == user_id
+
+    async def close_session(session_id: str) -> None:
+        del owners[session_id]
+
+    runner = SimpleNamespace(
+        is_running=True,
+        create_session=create_session,
+        verify_session_access=verify_session_access,
+        close_session=close_session,
+        agent_capabilities={},
+    )
+    monkeypatch.setenv("ACP_SANDBOX_ENABLED", "false")
+    monkeypatch.setattr(runner_client, "_runner_client", runner)
+    return owners
+
+
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_real_acp_session_handlers_publish_only_lifecycle_metadata(
-    bus: events.AdminEventBus, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    bus: events.AdminEventBus,
+    acp_runner: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    fresh_services,
 ) -> None:
     from tldw_Server_API.app.api.v1.endpoints import agent_client_protocol as acp
-    from tldw_Server_API.app.core.Agent_Client_Protocol import config, runner_client
+    from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
     from tldw_Server_API.app.core.DB_Management import ACP_Audit_DB
+    from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
     from tldw_Server_API.app.services import admin_acp_sessions_service
 
-    session_id = str(uuid4())
-    runner = SimpleNamespace(
-        is_running=True,
-        create_session=AsyncMock(return_value=session_id),
-        verify_session_access=AsyncMock(return_value=True),
-        close_session=AsyncMock(),
-        agent_capabilities={},
-    )
-    store = AsyncMock()
-    store.check_session_quota.return_value = None
-    store.register_session.return_value = None
-    monkeypatch.setattr(config, "load_acp_sandbox_config", lambda: None)
-    monkeypatch.setattr(runner_client, "_runner_client", runner)
-    monkeypatch.setattr(admin_acp_sessions_service, "_store", store)
-
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'users.db'}")
+    reset_settings()
     user = SimpleNamespace(id=701600)
     payload = acp.ACPSessionNewRequest(cwd="/private/work", agent_type="codex", name="Example", tags=["private"])
     response = await events.admin_events_stream(Request({"type": "http"}), categories=" AcP , ")
     async with aclosing(response.body_iterator) as frames:
         assert await frames.__anext__() == 'event: connected\ndata: {"subscriber_count": 1}\n\n'
-        with closing(ACP_Audit_DB.ACPAuditDB(str(tmp_path / "audit.db"))) as audit:
+        with (
+            closing(ACP_Audit_DB.ACPAuditDB(str(tmp_path / "audit.db"))) as audit,
+            closing(ACPSessionsDB(str(tmp_path / "sessions.db"))) as db,
+        ):
+            store = admin_acp_sessions_service.ACPSessionStore(db=db)
             monkeypatch.setattr(ACP_Audit_DB, "_audit_db", audit)
+            monkeypatch.setattr(admin_acp_sessions_service, "_store", store)
             session = await acp.acp_session_new(payload, user)
+            active = await store.get_session(session.session_id)
+            assert active is not None and active.status == "active"
+            assert active.user_id == acp_runner[session.session_id] == user.id
             await acp.acp_session_close(acp.ACPSessionCloseRequest(session_id=session.session_id), user)
-        common = {"session_id": session_id, "user_id": user.id}
+            closed = await store.get_session(session.session_id)
+            assert closed is not None and closed.status == "closed"
+            assert session.session_id not in acp_runner
+        common = {"session_id": session.session_id, "user_id": user.id}
         for name, expected in (
             ("acp_session_created", {**common, "agent_type": "codex", "name": "Example"}),
             ("acp_session_closed", common),
